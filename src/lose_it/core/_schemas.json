@@ -1564,6 +1564,32 @@
       "fields": [],
       "is_enum": true
     },
+    "com.loseit.core.client.model.GoalsSummary/2412232725": {
+      "deserialize_fn": "UOg",
+      "fields": [
+        "OBJECT",
+        "OBJECT",
+        "BOOLEAN",
+        "DOUBLE",
+        "OBJECT",
+        "OBJECT",
+        "DOUBLE",
+        "OBJECT",
+        "OBJECT",
+        "OBJECT",
+        "DOUBLE",
+        "DOUBLE",
+        "OBJECT",
+        "OBJECT",
+        "OBJECT",
+        "OBJECT",
+        "OBJECT",
+        "OBJECT",
+        "DOUBLE",
+        "BOOLEAN"
+      ],
+      "is_enum": false
+    },
     "com.loseit.core.client.model.GoalsSummary/26794011": {
       "deserialize_fn": "nPg",
       "fields": [
