@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- `loseit search` and `loseit describe-food` go through the Android app endpoint `GET gateway.loseit.com/foods/search` since Lose It ended web tracking (2026-12-17). One search returns up to 200 foods with nutrients and servings (gram and millilitre weights). `describe-food` now needs `--query` (the gateway has no lookup by id) and drops the web-only `primary_serving`, `cross_class_conversion` and `raw_nutrients_by_ord` fields. See docs/gateway-food-search.md.
+
+### Added
+
+- `LoseIt.search_foods(query, locale=None)` and `LoseIt.describe_app_food(food_id, query=...)` returning `AppFood` / `AppServing`; `HttpClient.get_gateway`.
+
 ### Fixed
 
 - `loseit delete` / `LoseIt.delete_entry` returned HTTP 500 for entries whose diary response carries no `DoXxxx` food identifier code — the empty string serialized as an empty token in the `deleteFoodLogEntry` envelope. Blank codes now fall back to `"AAAAAA"` (base64 zero-long), same placeholder trick as the DayDate fallback key. ([#78](https://github.com/phitoduck/lose-it/pull/78))

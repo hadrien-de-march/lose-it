@@ -19,6 +19,7 @@ typical SDK use needs only one import line::
 """
 
 from .client import Client, LoseIt
+from .core.food_search import AppFood, AppServing
 from .enums import MealType, ServingUnit
 from .models import (
     CrossClassConversion,
@@ -41,6 +42,8 @@ from .trash import (
 )
 
 __all__ = [
+    "AppFood",
+    "AppServing",
     "ChainedTrashSink",
     "Client",
     "ConsoleTrashSink",

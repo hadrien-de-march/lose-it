@@ -45,6 +45,7 @@ from ._logging import logger
 from .core import auth as _auth
 from .core import daily as _daily
 from .core import entries as _entries
+from .core import food_search as _food_search
 from .core import foods as _foods
 from .core import sections as _sections
 from .core._config import Config
@@ -63,6 +64,7 @@ from .core.auth import (
     load_token,
     save_token,
 )
+from .core.food_search import AppFood
 from .core.gateway import GatewayWrite
 from .core.init import get_daydate_key, get_init_day_keys
 from .enums import MealType, ServingUnit
@@ -242,6 +244,18 @@ class LoseIt:
         ``foods.search(li.http, ...)``.
         """
         return _foods.search(self.http, query)
+
+    def search_foods(self, query: str, *, locale: str | None = None) -> list[AppFood]:
+        """Search through the app's gateway: nutrients and servings in one call, up to 200 foods.
+
+        The web ``searchFoods`` RPC ended with web tracking (2026-12-17); this
+        is the read the Android app makes. See :mod:`lose_it.core.food_search`.
+        """
+        return _food_search.search_foods(self.http, query, locale=locale)
+
+    def describe_app_food(self, food_id: str, *, query: str, locale: str | None = None) -> AppFood:
+        """One food by id through the gateway, found by searching ``query`` (there is no lookup by id)."""
+        return _food_search.describe_food(self.http, food_id, query=query, locale=locale)
 
     def get_food(self, food_id: str | list[int]) -> FoodSearchResult:
         """Look up a food by ID (hex string or raw 16-byte list).

@@ -337,8 +337,8 @@ class HttpClient:
         )
         return resp.status_code
 
-    def post_gateway(self, body: bytes) -> bytes:
-        """POST a bundle to the app's sync gateway and return the protobuf reply.
+    def _gateway_session(self) -> httpx.Client:
+        """The app-shaped session every gateway call uses.
 
         A separate session, because the web client's defaults (GWT content
         type, origin, permutation headers) do not belong on an app request.
@@ -360,15 +360,28 @@ class HttpClient:
                 timeout=60.0,
                 transport=self._transport,
             )
-        logger.debug("post_gateway: POST {url} ({size} bytes)", url=GATEWAY_URL, size=len(body))
-        resp = self._gateway.post(
-            GATEWAY_URL,
-            content=body,
-            headers={"authorization": f"Bearer {self.token}"},
-        )
+        return self._gateway
+
+    def _gateway_body(self, resp: httpx.Response, what: str) -> bytes:
         if resp.status_code in (401, 403):
-            raise LoseItAuthError(f"HTTP {resp.status_code}: token expired or invalid")
+            raise LoseItAuthError(f"{what}: HTTP {resp.status_code}: token expired or invalid")
         if resp.status_code != 200:
-            raise LoseItError(f"gateway call failed: HTTP {resp.status_code}: {resp.text[:200]}")
-        logger.debug("post_gateway OK ({size} bytes)", size=len(resp.content))
+            raise LoseItError(f"{what} failed: HTTP {resp.status_code}: {resp.text[:200]}")
+        logger.debug("{what} OK ({size} bytes)", what=what, size=len(resp.content))
         return resp.content
+
+    def post_gateway(self, body: bytes) -> bytes:
+        """POST a bundle to the app's sync gateway and return the protobuf reply."""
+        logger.debug("post_gateway: POST {url} ({size} bytes)", url=GATEWAY_URL, size=len(body))
+        resp = self._gateway_session().post(
+            GATEWAY_URL, content=body, headers={"authorization": f"Bearer {self.token}"}
+        )
+        return self._gateway_body(resp, "gateway call")
+
+    def get_gateway(self, url: str, params: dict[str, str]) -> bytes:
+        """GET a read-only gateway resource (``/foods/search``) and return its protobuf body."""
+        logger.debug("get_gateway: GET {url}", url=url)
+        resp = self._gateway_session().get(
+            url, params=params, headers={"authorization": f"Bearer {self.token}"}
+        )
+        return self._gateway_body(resp, f"GET {url}")

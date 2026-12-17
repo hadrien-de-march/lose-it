@@ -9,6 +9,7 @@ are NOT called during dry-runs.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,10 @@ from typer.testing import CliRunner
 
 from lose_it.cli import app
 
+from . import _food_search_wire as wire
+
 SERVICE_URL = "https://www.loseit.com/web/service"
+SEARCH_RE = re.compile(r"https://gateway\.loseit\.com/foods/search\?.*")
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -81,8 +85,8 @@ def test_whoami_short_o_alias(env, runner: CliRunner) -> None:
 
 def test_search_json_output(env, runner: CliRunner, httpx_mock) -> None:
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     result = runner.invoke(app, ["-o", "json", "search", "tortilla"])
     assert result.exit_code == 0, result.output
@@ -94,7 +98,7 @@ def test_search_json_output(env, runner: CliRunner, httpx_mock) -> None:
     for r in payload["results"]:
         # Default output omits the raw byte array — ``food_id`` is the
         # only identifier the CLI itself accepts (--food-id, describe-food).
-        assert set(r) == {"name", "brand", "category", "food_id"}
+        assert {"name", "brand", "category", "food_id"} <= set(r) and "pk_bytes" not in r
         # ``food_id`` is the 32-char lowercase-hex form of the food's PK.
         assert isinstance(r["food_id"], str)
         assert len(r["food_id"]) == 32
@@ -104,14 +108,14 @@ def test_search_json_output(env, runner: CliRunner, httpx_mock) -> None:
 def test_search_json_output_verbose_includes_pk_bytes(env, runner: CliRunner, httpx_mock) -> None:
     """``-v`` adds the raw 16-int ``pk_bytes`` array next to ``food_id``."""
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     result = runner.invoke(app, ["-o", "json", "search", "tortilla", "-v"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     for r in payload["results"]:
-        assert set(r) == {"name", "brand", "category", "food_id", "pk_bytes"}
+        assert {"name", "brand", "category", "food_id", "pk_bytes"} <= set(r)
         assert len(r["pk_bytes"]) == 16
 
 
@@ -549,8 +553,8 @@ def test_log_food_id_real_run_posts_update(env, runner: CliRunner, httpx_mock) -
 def test_search_text_output_has_food_id_column(env, runner: CliRunner, httpx_mock) -> None:
     """The default text search table includes a Food ID column."""
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     result = runner.invoke(app, ["search", "tortilla"])
     assert result.exit_code == 0, result.output

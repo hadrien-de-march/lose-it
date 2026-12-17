@@ -9,6 +9,7 @@ same data — round-trippable back through ``toon_format.decode`` — under
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,10 @@ from typer.testing import CliRunner
 
 from lose_it.cli import app
 
+from . import _food_search_wire as wire
+
 SERVICE_URL = "https://www.loseit.com/web/service"
+SEARCH_RE = re.compile(r"https://gateway\.loseit\.com/foods/search\?.*")
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -80,12 +84,12 @@ def test_whoami_toon_is_not_json(env, runner: CliRunner) -> None:
 def test_search_toon_output(env, runner: CliRunner, httpx_mock) -> None:
     """``-o toon search`` round-trips through ``toon_format.decode``."""
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     json_result = runner.invoke(app, ["-o", "json", "search", "tortilla"])
     toon_result = runner.invoke(app, ["-o", "toon", "search", "tortilla"])
@@ -106,12 +110,12 @@ def test_search_toon_is_more_compact_than_json(env, runner: CliRunner, httpx_moc
     format tweaks in toon-format upstream.
     """
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "search_foods_tortilla.txt").read_text(),
+        url=SEARCH_RE,
+        content=wire.RESPONSE,
     )
     json_result = runner.invoke(app, ["-o", "json", "search", "tortilla"])
     toon_result = runner.invoke(app, ["-o", "toon", "search", "tortilla"])
