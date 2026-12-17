@@ -129,7 +129,9 @@ def new_food_entry(
 def scaled_serving(previous: Serving, amount: float) -> Serving:
     """``previous`` (an earlier entry of the same food, same measure) scaled to ``amount``."""
     if previous.measure not in UNITS.values():
-        raise ValueError(f"previous serving is in {previous.measure[1]!r}, not grams or millilitres")
+        raise ValueError(
+            f"previous serving is in {previous.measure[1]!r}, not grams or millilitres"
+        )
     if previous.quantity <= 0:
         raise ValueError("previous serving has no quantity to scale from")
     ratio = amount / previous.quantity
@@ -141,7 +143,9 @@ def scaled_serving(previous: Serving, amount: float) -> Serving:
 # ── sending ─────────────────────────────────────────────────────────────────
 
 
-def _send(http: HttpClient, entries: list[FoodLogEntry], rows: list[EntityValue]) -> tuple[int, int]:
+def _send(
+    http: HttpClient, entries: list[FoodLogEntry], rows: list[EntityValue]
+) -> tuple[int, int]:
     """Send one transaction; return its id and when it left. Raises if not acknowledged."""
     token = current_sync_token(http)
     transaction_id = next_transaction_id()
@@ -192,8 +196,14 @@ def _read_back(http: HttpClient, sent: list[FoodLogEntry], since_ms: int) -> lis
         if attempt:
             time.sleep(READBACK_PAUSE_S)
         feed = _feed_entries(http, since_ms - _FEED_MARGIN_MS)
-        stored = {e.context.unique_id: feed[e.context.unique_id] for e in sent if e.context.unique_id in feed}
-        if all(e.context.unique_id in stored and _matches(e, stored[e.context.unique_id]) for e in sent):
+        stored = {
+            e.context.unique_id: feed[e.context.unique_id]
+            for e in sent
+            if e.context.unique_id in feed
+        }
+        if all(
+            e.context.unique_id in stored and _matches(e, stored[e.context.unique_id]) for e in sent
+        ):
             return [stored[e.context.unique_id] for e in sent]
     missing = [e.context.unique_id.hex() for e in sent if e.context.unique_id not in stored]
     differ = [
@@ -214,8 +224,14 @@ def _section_row(entry: FoodLogEntry, section: int | None) -> list[EntityValue]:
         raise ValueError(f"a snack section needs meal 3 (snacks), got meal {entry.context.meal}")
     value = section_value(section)
     return [
-        EntityValue(entry.context.unique_id, ENTITY_TYPE_FOOD_LOG_ENTRY, FOOD_LOG_TYPE_EXTRA, value,
-                    False, entry.context.last_updated)
+        EntityValue(
+            entry.context.unique_id,
+            ENTITY_TYPE_FOOD_LOG_ENTRY,
+            FOOD_LOG_TYPE_EXTRA,
+            value,
+            False,
+            entry.context.last_updated,
+        )
     ]
 
 
@@ -233,7 +249,9 @@ def add_food_entries(
     for entry in entries:
         if entry.context.deleted or entry.serving.measure not in UNITS.values():
             raise ValueError(f"entry {entry.context.unique_id.hex()} is deleted or not in g/ml")
-    rows = [row for e in entries for row in _section_row(e, (sections or {}).get(e.context.unique_id))]
+    rows = [
+        row for e in entries for row in _section_row(e, (sections or {}).get(e.context.unique_id))
+    ]
     transaction_id, started = _send(http, entries, rows)
     stored = _read_back(http, entries, started)
     return [FoodEntryWrite(e.context.unique_id.hex(), transaction_id, e) for e in stored]
@@ -254,14 +272,22 @@ def add_food_entry(
 ) -> FoodEntryWrite:
     """Write one entry (see :func:`new_food_entry`) and read it back."""
     entry = new_food_entry(
-        food=food, day=day, meal=meal, amount=amount, unit=unit,
-        base_units=base_units, nutrients=nutrients, entry_order=entry_order,
+        food=food,
+        day=day,
+        meal=meal,
+        amount=amount,
+        unit=unit,
+        base_units=base_units,
+        nutrients=nutrients,
+        entry_order=entry_order,
     )
     sections = {entry.context.unique_id: section} if section is not None else None
     return add_food_entries(http, [entry], sections=sections)[0]
 
 
-def delete_food_entry(http: HttpClient, entry_id: str, *, db_bytes: bytes | None = None) -> FoodEntryWrite:
+def delete_food_entry(
+    http: HttpClient, entry_id: str, *, db_bytes: bytes | None = None
+) -> FoodEntryWrite:
     """Delete the entry ``entry_id`` (account-database ``UniqueId`` hex) and read it back.
 
     The entry is re-sent whole with ``deleted = 1``, as the app removes one. Its
@@ -299,18 +325,28 @@ WHERE f.UniqueId = ?
 
 def _entry_from_row(row: sqlite3.Row) -> FoodLogEntry:
     context = EntryContext(
-        unique_id=row["UniqueId"], day_number=row["Date"], meal=row["MealType"],
-        entry_order=row["EntryOrder"], last_updated=row["LastUpdated"], created=row["Created"],
-        deleted=bool(row["Deleted"]), local_id=row["Id"],
+        unique_id=row["UniqueId"],
+        day_number=row["Date"],
+        meal=row["MealType"],
+        entry_order=row["EntryOrder"],
+        last_updated=row["LastUpdated"],
+        created=row["Created"],
+        deleted=bool(row["Deleted"]),
+        local_id=row["Id"],
     )
     food = FoodIdentifier(
-        unique_id=row["FoodUniqueId"], name=row["food_name"] or row["custom_name"] or "",
-        brand=row["brand"] or "", image=row["image"] or "", product_type=row["product_type"] or 0,
+        unique_id=row["FoodUniqueId"],
+        name=row["food_name"] or row["custom_name"] or "",
+        brand=row["brand"] or "",
+        image=row["image"] or "",
+        product_type=row["product_type"] or 0,
     )
     names = [n for n in KNOWN_NUTRIENTS if n != "weight"]
     nutrients = {n: float(row[_column(n)]) for n in names if row[_column(n)] is not None}
     measure = (row["MeasureId"], row["MeasureName"], row["MeasureNamePlural"])
-    return FoodLogEntry(context, food, Serving(row["Quantity"], row["BaseUnits"], measure, nutrients))
+    return FoodLogEntry(
+        context, food, Serving(row["Quantity"], row["BaseUnits"], measure, nutrients)
+    )
 
 
 def entry_from_account_db(db_bytes: bytes, entry_id: str) -> FoodLogEntry:
@@ -323,4 +359,3 @@ def entry_from_account_db(db_bytes: bytes, entry_id: str) -> FoodLogEntry:
     if row is None:
         raise FoodLogWriteError(f"entry {entry_id} is not in the account database")
     return _entry_from_row(row)
-
