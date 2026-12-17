@@ -179,13 +179,19 @@ class AppFood:
 
     @property
     def default_serving(self) -> AppServing | None:
-        return next((s for s in self.servings if s.is_default), self.servings[0] if self.servings else None)
+        return next(
+            (s for s in self.servings if s.is_default), self.servings[0] if self.servings else None
+        )
 
     def _per_base_unit(self, measure_id: int) -> float | None:
         for serving in self.servings:
             if serving.measure_id == measure_id and serving.base_units > 0:
                 return serving.quantity / serving.base_units
         return None
+
+    def has_id(self, key: bytes) -> bool:
+        """Whether key names this food, in web form or database form."""
+        return key in (self.unique_id, bytes(reversed(self.unique_id)))
 
     def nutrients_for(self, base_units: float) -> dict[str, float]:
         """Every nutrient for ``base_units`` base units of the food."""
@@ -313,6 +319,17 @@ def decode_search_response(buf: bytes) -> list[AppFood]:
     return [decode_food(raw) for raw in msg.get(1, [])]  # type: ignore[arg-type]
 
 
+def parse_food_id(food_id: str) -> bytes:
+    """The 16 bytes of a 32-char hex food id; ValueError names the bad id."""
+    try:
+        key = bytes.fromhex(food_id.strip())
+    except ValueError:
+        key = b""
+    if len(key) != 16:
+        raise ValueError(f"food id must be 32 hex chars; got {food_id!r}")
+    return key
+
+
 # ── calls ───────────────────────────────────────────────────────────────────
 
 
@@ -326,16 +343,16 @@ def search_foods(http: HttpClient, query: str, *, locale: str | None = None) -> 
     return foods
 
 
-def describe_food(http: HttpClient, food_id: str, *, query: str, locale: str | None = None) -> AppFood:
+def describe_food(
+    http: HttpClient, food_id: str, *, query: str, locale: str | None = None
+) -> AppFood:
     """The food whose web-form ``food_id`` (or database ``uniqueId``) is given, found by searching ``query``.
 
     The gateway has no lookup by id, so ``query`` (the food's name is best)
     must bring the food back among the search's 200 results.
     """
-    wanted = bytes.fromhex(food_id.strip())
-    if len(wanted) != 16:
-        raise ValueError(f"food id must be 32 hex chars; got {food_id!r}")
+    wanted = parse_food_id(food_id)
     for food in search_foods(http, query, locale=locale):
-        if wanted in (food.unique_id, bytes(reversed(food.unique_id))):
+        if food.has_id(wanted):
             return food
     raise LookupError(f"food {food_id} is not among the results of searching {query!r}")

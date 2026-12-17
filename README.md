@@ -260,7 +260,7 @@ $ loseit --help
 │ search         Search the LoseIt food database.                 │
 │ log            Search for a food and log it to a meal.          │
 │ diary          List the diary for a given date (default: today).│
-│ describe-food  Inspect one or more foods by ID; fetch concurrent│
+│ describe-food  Inspect one or more foods by ID, through search  │
 │ delete         Delete a diary entry. Writes to trash first.     │
 │ backup         Archive the diary to ~/.config/loseit/      │
 │ restore-backup Re-log archived entries that are missing on the  │
@@ -436,7 +436,7 @@ Friendly names are parsed from the browser's plain-JSON `Local State` file (the 
 **Bash:**
 
 ```bash
-$ loseit search "x-treme carb balance tortilla"
+$ loseit search "apple"
 ```
 
 **Output:**
@@ -444,14 +444,16 @@ $ loseit search "x-treme carb balance tortilla"
 ```text
   #  Food                                               Brand                Food ID
 ───  ────────────────────────────────────────────────── ──────────────────── ───────────
-  1  Xtreme Wellness Tortilla Wrap High Fiber Low Carb  Carb balance         9eba9129b8…
-  2  Tortilla Wraps, High Fiber, Low Carb, Xtreme Welln Mission Tortillas Ca 0d5f30bf42…
+  1  Apple, Medium                                                           3dc192704d…
+  2  Apple, Small                                                            ea08769d91…
 ```
 
 <details>
 <summary>click to view details...</summary>
 
-The `Food ID` column is the lowercase-hex form of the food's stable 16-byte primary key. The text view truncates it to 10 chars; the full 32-char value is in the JSON `food_id` field (`loseit search ... -o json`).
+Since Lose It ended web tracking (2026-12-17) the search goes through the Android app's endpoint, `GET gateway.loseit.com/foods/search?q=...` (see [docs/gateway-food-search.md](docs/gateway-food-search.md)). It returns up to 200 foods, each with its nutrients and every serving it can be logged in.
+
+The `Food ID` column is the lowercase-hex form of the food's stable 16-byte key, the same form the web search always printed. The JSON row keeps `name`, `brand`, `category` and `food_id`, and adds `unique_id` (the key as the account database stores it: `food_id` byte-reversed), `product_type`, `usda_num`, `loggable_in_grams` / `loggable_in_ml`, `grams_per_base_unit` / `ml_per_base_unit`, `default_serving`, `nutrients_per_serving`, `nutrients_per_100g` / `nutrients_per_100ml` and `servings`.
 
 </details>
 
@@ -579,35 +581,33 @@ $ loseit diary
 <details>
 <summary>click to view details...</summary>
 
-Inspect one or more foods by ID; emits labeled nutrient + cross-class conversion data. Foods are fetched concurrently via `asyncio.to_thread`, so N foods take ~max(per-request-latency) rather than the sum:
+Inspect one or more foods by ID. The app's gateway has no lookup by id, so `--query` (best the food's name) is searched once and the IDs are picked from its results; an ID it does not bring back is a `not_found` row. IDs are accepted in either form (`food_id` or `unique_id`).
 
 </details>
 
 **Bash:**
 
 ```bash
-$ loseit -o json describe-food 4465349443cea79c404de42baac3b73e c5d8f3b75e3045f0a98c7c7f5f4d9d6a
+$ loseit -o json describe-food 3dc192704de6fa803b446a60589933e9 --query "apple, medium"
 ```
 
-**Output:**
+**Output (shortened):**
 
 ```json
 {
-  "count": 2,
+  "count": 1,
   "foods": [
     {
-      "food_id": "4465349443cea79c404de42baac3b73e",
-      "name": "Lightly Breaded Chicken Strips ",
-      "brand": "Realgood Foods Co.",
-      "primary_serving": {"ordinal": 27, "unit": "serving", "native_qty_per_serving": 1.0},
-      "cross_class_conversion": {"per_serving_g": 112.0, "per_serving_ml": null},
-      "nutrients_per_serving": {
-        "calories": 120.0, "total_fat_g": 5.0, "saturated_fat_g": 1.5,
-        "cholesterol_mg": 60.0, "sodium_mg": 380.0, "carb_g": 4.0,
-        "fiber_g": 1.0, "sugar_g": 1.0, "protein_g": 21.0,
-        "serving_weight_g": 112.0,
-        "unknown_nutrient_18": 30.0, "unknown_nutrient_22": 300.0
-      }
+      "name": "Apple, Medium", "brand": "", "category": "Apple",
+      "food_id": "3dc192704de6fa803b446a60589933e9",
+      "unique_id": "e9339958606a443b80fae64d7092c13d",
+      "loggable_in_grams": true, "loggable_in_ml": false,
+      "grams_per_base_unit": 182.0, "ml_per_base_unit": null,
+      "default_serving": {"description": "1 Each", "quantity": 1.0, "measure": "Each",
+                          "base_units": 1.0, "grams": 182.0, "ml": null, "is_default": true},
+      "nutrients_per_serving": {"calories": 95.0, "carb_g": 25.0, "protein_g": 0.5},
+      "nutrients_per_100g": {"calories": 52.2, "carb_g": 13.7, "protein_g": 0.27},
+      "servings": []
     }
   ]
 }
@@ -616,7 +616,7 @@ $ loseit -o json describe-food 4465349443cea79c404de42baac3b73e c5d8f3b75e3045f0
 <details>
 <summary>click to view details...</summary>
 
-The `per_serving_g` / `per_serving_ml` values are what unlock cross-class `--serving-unit` logging (see `log` above). Useful for debugging which unit combinations a food supports.
+The web-era fields `primary_serving` (its `ordinal` was the web's `FoodMeasurement` enum), `cross_class_conversion` and `raw_nutrients_by_ord` are gone: `default_serving`, `grams_per_base_unit` / `ml_per_base_unit` and the named nutrients replace them. `LoseIt.describe_food` (the web RPC) is unchanged in Python; `LoseIt.describe_app_food(food_id, query=...)` is the gateway form.
 
 </details>
 

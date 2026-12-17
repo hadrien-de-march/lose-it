@@ -39,7 +39,6 @@ All commands honor the ``LOSEIT_*`` env vars for configuration (see
 
 from __future__ import annotations
 
-import asyncio
 import enum
 import json
 import webbrowser
@@ -56,12 +55,12 @@ import typer
 from ._logging import configure as _configure_logging
 from ._logging import logger
 from .client import LoseIt
-from .core.food_search import AppFood
 from .core._config import MEAL_NAMES, MissingConfigError
 from .core._dates import parse_date_arg
 from .core._portion import PortionError, validate_portion_args
 from .core._settings import DEFAULT_CONFIG_FILE
 from .core.auth import DEFAULT_TOKEN_FILE
+from .core.food_search import AppFood, parse_food_id
 from .enums import MealType, ServingUnit
 from .models import FoodLogEntry, FoodSearchResult
 
@@ -745,66 +744,75 @@ def describe_food(
         list[str],
         typer.Argument(
             help=(
-                "One or more 32-char hex food IDs (from `lose-it search` "
-                "output). Each ID's full nutrient + serving-size data is "
-                "fetched concurrently and emitted in JSON."
+                "One or more 32-char hex food IDs (from `loseit search` output). "
+                "Each ID's full nutrient + serving data is emitted in JSON."
+            ),
+        ),
+    ],
+    query: Annotated[
+        str,
+        typer.Option(
+            "--query",
+            "-q",
+            help=(
+                "A search that brings the foods back, best their name. The app's "
+                "gateway has no lookup by id, so the foods are found among the "
+                "results of this search (one search for all the IDs)."
             ),
         ),
     ],
 ) -> None:
-    """Inspect one or more foods by ID; fetch concurrently.
+    """Inspect one or more foods by ID, through the app's food search.
 
-    Each ID is described via :meth:`LoseIt.describe_food` in a thread, so
-    N foods take ~max(per-request-latency) rather than sum. Invalid IDs
-    or fetch failures surface as ``{"food_id", "error", "message"}`` rows
-    rather than killing the whole batch.
+    IDs the search does not return, or that are not hex, surface as
+    ``{"food_id", "error", "message"}`` rows rather than killing the batch.
     """
     fmt = _output_format(ctx)
-    logger.info("cli.describe_food: n={n}", n=len(food_ids))
-
-    def _safe_describe(li: LoseIt, fid: str) -> dict[str, Any]:
-        try:
-            desc = li.describe_food(fid)
-        except ValueError as exc:
-            return {"food_id": fid, "error": "invalid_food_id", "message": str(exc)}
-        except Exception as exc:
-            return {"food_id": fid, "error": "fetch_failed", "message": str(exc)}
-        return desc.to_dict()
-
-    async def _describe_many(li: LoseIt) -> list[dict[str, Any]]:
-        return await asyncio.gather(
-            *(asyncio.to_thread(_safe_describe, li, fid) for fid in food_ids)
-        )
-
+    logger.info("cli.describe_food: n={n} query={q!r}", n=len(food_ids), q=query)
     with _open_loseit(ctx) as li:
-        results = asyncio.run(_describe_many(li))
-
+        foods = li.search_foods(query)
+    results = [_describe_row(fid, foods, query) for fid in food_ids]
     if fmt is not OutputFormat.text:
         _emit_structured(fmt, {"count": len(results), "foods": results})
-    else:
-        for r in results:
-            if r.get("error"):
-                typer.secho(
-                    f"❌ {r['food_id']}: {r['error']} — {r.get('message', '')}",
-                    fg=typer.colors.RED,
-                    err=True,
-                )
-                continue
-            typer.secho(f"\n📋 {r['name']}", fg=typer.colors.CYAN, bold=True)
-            typer.echo(f"   brand={r['brand']!r} category={r['category']!r}")
-            typer.echo(f"   food_id={r['food_id']}")
-            ps = r["primary_serving"]
-            typer.echo(
-                f"   1 serving = {ps['native_qty_per_serving']} {ps['unit']} (ord={ps['ordinal']})"
-            )
-            cc = r["cross_class_conversion"]
-            if cc["per_serving_g"] is not None:
-                typer.echo(f"   per_serving_g = {cc['per_serving_g']}")
-            if cc["per_serving_ml"] is not None:
-                typer.echo(f"   per_serving_ml = {cc['per_serving_ml']}")
-            typer.echo("   nutrients:")
-            for label, val in r["nutrients_per_serving"].items():
-                typer.echo(f"     {label:<24} {val}")
+        return
+    for r in results:
+        _print_described(r)
+
+
+def _describe_row(food_id: str, foods: list[AppFood], query: str) -> dict[str, Any]:
+    """The JSON row for one requested ID, matched in web form or database form."""
+    try:
+        wanted = parse_food_id(food_id)
+    except ValueError as exc:
+        return {"food_id": food_id, "error": "invalid_food_id", "message": str(exc)}
+    for food in foods:
+        if food.has_id(wanted):
+            return food.to_dict()
+    return {
+        "food_id": food_id,
+        "error": "not_found",
+        "message": f"not among the results of searching {query!r}",
+    }
+
+
+def _print_described(r: dict[str, Any]) -> None:
+    """Text rendering of one ``describe-food`` row."""
+    if r.get("error"):
+        typer.secho(
+            f"❌ {r['food_id']}: {r['error']} — {r.get('message', '')}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        return
+    typer.secho(f"\n📋 {r['name']}", fg=typer.colors.CYAN, bold=True)
+    typer.echo(f"   brand={r['brand']!r} category={r['category']!r}")
+    typer.echo(f"   food_id={r['food_id']} unique_id={r['unique_id']}")
+    for s in r["servings"]:
+        mark = " (default)" if s["is_default"] else ""
+        typer.echo(f"   serving {s['description']}: grams={s['grams']} ml={s['ml']}{mark}")
+    typer.echo("   nutrients per default serving:")
+    for label, val in r["nutrients_per_serving"].items():
+        typer.echo(f"     {label:<24} {val:g}")
 
 
 @app.command()
