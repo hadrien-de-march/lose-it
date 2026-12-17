@@ -9,6 +9,8 @@
 ### Added
 
 - `LoseIt.search_foods(query, locale=None)` and `LoseIt.describe_app_food(food_id, query=...)` returning `AppFood` / `AppServing`; `HttpClient.get_gateway`.
+- Write and delete diary food entries through the app's sync gateway (transaction field 7, `FoodLogEntry`), in grams or millilitres only, now that web tracking has ended: `lose_it.core.food_log_write.add_food_entry` / `add_food_entries` / `delete_food_entry`. Each call requires the server's acknowledgement and a change-feed read-back of the entry, raises `FoodLogWriteError` naming the entry otherwise, and never resends. `lose_it.core.food_log` decodes and encodes the message; `lose_it.core.food_log_db` rebuilds an entry, or sizes a food in g/ml, from the account database. Field map and proof: `docs/gateway-food-log.md`.
+- `gateway.next_transaction_id` is strictly increasing within a process, so two writes in the same second never share an id.
 
 ### Fixed
 

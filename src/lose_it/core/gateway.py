@@ -183,11 +183,22 @@ class EntityValue:
         )
 
 
-def encode_transaction(transaction_id: int, entity_values: list[EntityValue]) -> bytes:
-    """An entity-only ``LoseItGatewayTransaction``, shaped like the app's own."""
+def encode_transaction(
+    transaction_id: int,
+    entity_values: list[EntityValue],
+    *,
+    food_log_entries: tuple[bytes, ...] = (),
+) -> bytes:
+    """A ``LoseItGatewayTransaction``, shaped like the app's own.
+
+    ``food_log_entries`` are encoded ``FoodLogEntry`` messages (field 7, see
+    :mod:`lose_it.core.food_log`); without them it is an entity-only transaction.
+    """
     if not 0 < transaction_id <= _INT32_MAX:
         raise ValueError(f"transactionId must be a positive int32, got {transaction_id}")
     out = _int_field(1, transaction_id)
+    for entry in food_log_entries:
+        out += _bytes_field(7, entry)
     for row in entity_values:
         out += _bytes_field(23, row.encode())
     return out + _int_field(16, TRANSACTION_VERSION)
@@ -255,9 +266,18 @@ def gateway_entity_id(entry_pk: bytes) -> bytes:
     return bytes(reversed(entry_pk))
 
 
+_last_transaction_id = 0
+
+
 def next_transaction_id() -> int:
-    """A fresh positive int32 id: epoch seconds (the app uses a local counter)."""
-    return int(time.time()) & _INT32_MAX
+    """A fresh positive int32 id: epoch seconds (the app uses a local counter).
+
+    Strictly increasing within a process, so two writes in the same second never
+    share an id.
+    """
+    global _last_transaction_id
+    _last_transaction_id = max(int(time.time()) & _INT32_MAX, _last_transaction_id + 1)
+    return _last_transaction_id
 
 
 # ── calls ───────────────────────────────────────────────────────────────────
