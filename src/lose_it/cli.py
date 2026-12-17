@@ -56,6 +56,7 @@ import typer
 from ._logging import configure as _configure_logging
 from ._logging import logger
 from .client import LoseIt
+from .core.food_search import AppFood
 from .core._config import MEAL_NAMES, MissingConfigError
 from .core._dates import parse_date_arg
 from .core._portion import PortionError, validate_portion_args
@@ -392,7 +393,7 @@ def _open_loseit(ctx: typer.Context | None = None) -> LoseIt:
         raise typer.Exit(code=2) from e
 
 
-def _print_search_results(results: list[FoodSearchResult]) -> None:
+def _print_search_results(results: list[FoodSearchResult] | list[AppFood]) -> None:
     """Render the search-results table for ``--output text``."""
     if not results:
         typer.echo("  No results.")
@@ -523,7 +524,7 @@ def search(
     fmt = _output_format(ctx)
     logger.info("cli.search: query={q!r} output={o} verbose={v}", q=query, o=fmt.value, v=verbose)
     with _open_loseit(ctx) as li:
-        results = li.search(query)
+        results = li.search_foods(query)
     if fmt is not OutputFormat.text:
         _emit_structured(
             fmt,
