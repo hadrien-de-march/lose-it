@@ -183,11 +183,22 @@ class EntityValue:
         )
 
 
-def encode_transaction(transaction_id: int, entity_values: list[EntityValue]) -> bytes:
-    """An entity-only ``LoseItGatewayTransaction``, shaped like the app's own."""
+def encode_transaction(
+    transaction_id: int,
+    entity_values: list[EntityValue],
+    *,
+    food_log_entries: tuple[bytes, ...] = (),
+) -> bytes:
+    """A ``LoseItGatewayTransaction``, shaped like the app's own.
+
+    ``food_log_entries`` are encoded ``FoodLogEntry`` messages (field 7, see
+    :mod:`lose_it.core.food_log`); without them it is an entity-only transaction.
+    """
     if not 0 < transaction_id <= _INT32_MAX:
         raise ValueError(f"transactionId must be a positive int32, got {transaction_id}")
     out = _int_field(1, transaction_id)
+    for entry in food_log_entries:
+        out += _bytes_field(7, entry)
     for row in entity_values:
         out += _bytes_field(23, row.encode())
     return out + _int_field(16, TRANSACTION_VERSION)
