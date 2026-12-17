@@ -17,7 +17,6 @@ have landed, so the caller reads the day before deciding anything.
 
 from __future__ import annotations
 
-import sqlite3
 import time
 import uuid
 from collections.abc import Mapping
@@ -27,7 +26,6 @@ from datetime import date
 from .._logging import logger
 from ._dates import day_number_for
 from ._http import HttpClient
-from .account_db import connect
 from .food_log import (
     FIXED_NUTRIENTS,
     MEASURE_GRAM,
@@ -36,12 +34,13 @@ from .food_log import (
     EntryContext,
     FoodIdentifier,
     FoodLogEntry,
+    FoodLogError,
     Serving,
     food_log_entries,
 )
+from .food_log_db import entry_from_account_db
 from .gateway import (
     EntityValue,
-    GatewayError,
     GatewayResponse,
     _user_id,
     current_sync_token,
@@ -63,7 +62,7 @@ _FEED_MARGIN_MS = 60_000
 _DAY_MS = 24 * 3600_000
 
 
-class FoodLogWriteError(GatewayError):
+class FoodLogWriteError(FoodLogError):
     """A food entry write or delete the server did not confirm. Never retried."""
 
 
@@ -154,8 +153,14 @@ def _send(
     )
     body = encode_bundle([transaction], sync_token=token, database_user_id=_user_id(http))
     started = _now_ms()
-    response = GatewayResponse.decode(http.post_gateway(body))
     ids = ", ".join(entry.context.unique_id.hex() for entry in entries)
+    try:
+        response = GatewayResponse.decode(http.post_gateway(body))
+    except Exception as exc:
+        raise FoodLogWriteError(
+            f"transaction {transaction_id} for entries {ids} got no usable answer ({exc}); it may "
+            "still have landed: read the day before writing again (never resend blindly)"
+        ) from exc
     logger.info("food_log_write: tx={tx} entries={n}", tx=transaction_id, n=len(entries))
     if transaction_id not in response.acked_transaction_ids:
         raise FoodLogWriteError(
@@ -235,6 +240,24 @@ def _section_row(entry: FoodLogEntry, section: int | None) -> list[EntityValue]:
     ]
 
 
+def _check_rows(http: HttpClient, rows: list[EntityValue], since_ms: int) -> None:
+    """Every section row sent must be in the change feed with its value."""
+    if not rows:
+        return
+    feed = fetch_changes(http, since_ms - _FEED_MARGIN_MS).entity_values()
+    stored = {(r.entity_id, r.entity_type, r.name): r.value for r in feed if not r.deleted}
+    wrong = [
+        r.entity_id.hex()
+        for r in rows
+        if stored.get((r.entity_id, r.entity_type, r.name)) != r.value
+    ]
+    if wrong:
+        raise FoodLogWriteError(
+            f"entries {wrong} were stored, but their snack section row is not in the change feed; "
+            "read the day before writing again (never resend blindly)"
+        )
+
+
 def add_food_entries(
     http: HttpClient, entries: list[FoodLogEntry], *, sections: Mapping[bytes, int] | None = None
 ) -> list[FoodEntryWrite]:
@@ -254,6 +277,7 @@ def add_food_entries(
     ]
     transaction_id, started = _send(http, entries, rows)
     stored = _read_back(http, entries, started)
+    _check_rows(http, rows, started)
     return [FoodEntryWrite(e.context.unique_id.hex(), transaction_id, e) for e in stored]
 
 
@@ -304,58 +328,3 @@ def delete_food_entry(
     transaction_id, started = _send(http, [gone], [])
     stored = _read_back(http, [gone], started)[0]
     return FoodEntryWrite(entry_id, transaction_id, stored)
-
-
-# ── the account database as a source ───────────────────────────────────────
-
-
-def _column(name: str) -> str:
-    return "".join(part.capitalize() for part in name.split("_"))
-
-
-_ENTRY_SQL = """
-SELECT f.*, a.Name AS food_name, a.ProductName AS brand, a.Image AS image,
-       a.ProductType AS product_type, c.Name AS custom_name
-FROM FoodLogEntries f
-LEFT JOIN ActiveFoods a ON a.UniqueId = f.FoodUniqueId
-LEFT JOIN CustomFoods c ON c.UniqueId = f.FoodUniqueId
-WHERE f.UniqueId = ?
-"""
-
-
-def _entry_from_row(row: sqlite3.Row) -> FoodLogEntry:
-    context = EntryContext(
-        unique_id=row["UniqueId"],
-        day_number=row["Date"],
-        meal=row["MealType"],
-        entry_order=row["EntryOrder"],
-        last_updated=row["LastUpdated"],
-        created=row["Created"],
-        deleted=bool(row["Deleted"]),
-        local_id=row["Id"],
-    )
-    food = FoodIdentifier(
-        unique_id=row["FoodUniqueId"],
-        name=row["food_name"] or row["custom_name"] or "",
-        brand=row["brand"] or "",
-        image=row["image"] or "",
-        product_type=row["product_type"] or 0,
-    )
-    names = [n for n in KNOWN_NUTRIENTS if n != "weight"]
-    nutrients = {n: float(row[_column(n)]) for n in names if row[_column(n)] is not None}
-    measure = (row["MeasureId"], row["MeasureName"], row["MeasureNamePlural"])
-    return FoodLogEntry(
-        context, food, Serving(row["Quantity"], row["BaseUnits"], measure, nutrients)
-    )
-
-
-def entry_from_account_db(db_bytes: bytes, entry_id: str) -> FoodLogEntry:
-    """The entry ``entry_id`` rebuilt from the account database, as the gateway carries it."""
-    connection = connect(db_bytes)
-    try:
-        row = connection.execute(_ENTRY_SQL, (bytes.fromhex(entry_id),)).fetchone()
-    finally:
-        connection.close()
-    if row is None:
-        raise FoodLogWriteError(f"entry {entry_id} is not in the account database")
-    return _entry_from_row(row)

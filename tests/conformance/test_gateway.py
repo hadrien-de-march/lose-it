@@ -193,3 +193,8 @@ def test_client_set_entry_section(test_config, fake_gateway):
         client.close()
     assert result.confirmed
     assert result.stored[GATEWAY_ID.hex()] == "2"
+
+
+def test_next_transaction_id_never_repeats_within_a_second():
+    first, second = gateway.next_transaction_id(), gateway.next_transaction_id()
+    assert second > first

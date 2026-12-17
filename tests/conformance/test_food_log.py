@@ -24,7 +24,7 @@ from lose_it.core.food_log import (
     display_quantity,
     food_log_entries,
 )
-from lose_it.core.food_log_write import entry_from_account_db
+from lose_it.core.food_log_db import entry_from_account_db
 from lose_it.core.gateway import _bytes_field, _fields, _int_field, _key, encode_transaction
 
 ENTRY_ID = bytes.fromhex("0f1e2d3c4b5a49788796a5b4c3d2e1f0")

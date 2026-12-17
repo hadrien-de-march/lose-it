@@ -1204,6 +1204,23 @@ with LoseIt.from_env() as li:
 
 The high-level `LoseIt` class wraps the lower-level RPC modules under `lose_it.core.{foods, entries, daily, init, auth}` — reach for those when you want direct control over a specific RPC (e.g. fixture capture).
 
+### Writing after web tracking ended (2026-12-17)
+
+The web RPC writer (`log_food`, `delete_entry`) stopped working when Lose It ended web tracking. Diary food entries are now written and deleted the way the Android app does it, through its sync gateway, in grams or millilitres only, and every call reads its entry back from the change feed before it returns:
+
+```python
+from lose_it.core.food_log_db import food_serving_from_account_db
+from lose_it.core.food_log_write import add_food_entry, delete_food_entry
+
+food, serving = food_serving_from_account_db(db_bytes, food_id_hex, 150.0, "g")
+written = add_food_entry(http, food=food, day=when, meal=2, amount=150.0, unit="g",
+                         base_units=serving.base_units, nutrients=serving.nutrients,
+                         entry_order=5)
+delete_food_entry(http, written.entry_id)
+```
+
+The message layout, how it was proven, the checks and the risks: [docs/gateway-food-log.md](docs/gateway-food-log.md).
+
 ## Develop
 
 ```bash

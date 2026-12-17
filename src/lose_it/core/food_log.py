@@ -32,7 +32,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field, replace
 
-from .gateway import _bytes_field, _fields, _int_field, _key
+from .gateway import GatewayError, _bytes_field, _fields, _int_field, _key
 
 #: ``LoseItGatewayTransaction`` field that carries food log entries.
 TRANSACTION_FOOD_LOG_ENTRIES = 7
@@ -89,6 +89,10 @@ _WIRE_TO_NAME = dict(NUTRIENT_MAP_ORDER)
 _NAME_TO_WIRE = {name: wire for wire, name in NUTRIENT_MAP_ORDER}
 
 Fields = list[tuple[int, int, int | bytes]]
+
+
+class FoodLogError(GatewayError):
+    """A food log entry or food that cannot be read, built or written."""
 
 
 def _double_field(number: int, value: float) -> bytes:

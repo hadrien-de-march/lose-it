@@ -266,9 +266,18 @@ def gateway_entity_id(entry_pk: bytes) -> bytes:
     return bytes(reversed(entry_pk))
 
 
+_last_transaction_id = 0
+
+
 def next_transaction_id() -> int:
-    """A fresh positive int32 id: epoch seconds (the app uses a local counter)."""
-    return int(time.time()) & _INT32_MAX
+    """A fresh positive int32 id: epoch seconds (the app uses a local counter).
+
+    Strictly increasing within a process, so two writes in the same second never
+    share an id.
+    """
+    global _last_transaction_id
+    _last_transaction_id = max(int(time.time()) & _INT32_MAX, _last_transaction_id + 1)
+    return _last_transaction_id
 
 
 # ── calls ───────────────────────────────────────────────────────────────────

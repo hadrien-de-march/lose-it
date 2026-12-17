@@ -17,7 +17,13 @@ import pytest
 
 from lose_it.core import food_log_write, gateway
 from lose_it.core._http import HttpClient
-from lose_it.core.food_log import MEASURE_GRAM, FoodIdentifier, FoodLogEntry, Serving
+from lose_it.core.food_log import (
+    MEASURE_GRAM,
+    FoodIdentifier,
+    FoodLogEntry,
+    FoodLogError,
+    Serving,
+)
 from lose_it.core.food_log_write import (
     FoodLogWriteError,
     add_food_entry,
@@ -40,6 +46,8 @@ class FakeGateway:
         self.writes: list[list[bytes]] = []
         self.drop = False
         self.hide = False
+        self.hide_rows = False
+        self.broken = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         parsed = _fields(request.content)
@@ -49,9 +57,13 @@ class FakeGateway:
         for f, w, tx in parsed:
             if f == 1 and w == 2:
                 out += self._apply(tx, now)
-        changed = [raw for raw, at in self.entries.values() if at >= token]
+        if self.broken and self.writes:
+            raise httpx.ReadTimeout("invented timeout", request=request)
+        changed = b"".join(_bytes_field(7, r) for r, at in self.entries.values() if at >= token)
+        if not self.hide_rows:
+            changed += b"".join(_bytes_field(23, row.encode()) for row in self.rows)
         if changed:
-            out += _bytes_field(3, _int_field(1, 1) + b"".join(_bytes_field(7, r) for r in changed))
+            out += _bytes_field(3, _int_field(1, 1) + changed)
         return httpx.Response(200, content=out + _int_field(4, now))
 
     def _apply(self, tx: bytes, now: int) -> bytes:
@@ -119,6 +131,20 @@ def test_add_with_a_snack_section_sends_the_row_in_the_same_transaction(server, 
         _add(http, meal=0, section=1)
 
 
+def test_a_section_row_missing_from_the_feed_raises(server, http):
+    server.hide_rows = True
+    with pytest.raises(FoodLogWriteError, match="snack section"):
+        _add(http, meal=3, section=2)
+    assert len(server.writes) == 1
+
+
+def test_a_transport_failure_after_sending_raises_and_is_not_retried(server, http):
+    server.broken = True
+    with pytest.raises(FoodLogWriteError, match="may still have landed"):
+        _add(http)
+    assert len(server.writes) == 1
+
+
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
 @pytest.mark.parametrize(
     ("overrides", "message"),
@@ -177,7 +203,7 @@ def test_delete_refuses_an_entry_already_deleted(server, http):
 
 
 def test_delete_of_an_unknown_entry_names_it(server, http):
-    with pytest.raises(FoodLogWriteError, match="ab" * 16):
+    with pytest.raises(FoodLogError, match="ab" * 16):
         delete_food_entry(http, "ab" * 16, db_bytes=tiny_database())
 
 
