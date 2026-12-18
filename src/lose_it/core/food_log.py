@@ -40,6 +40,8 @@ TRANSACTION_FOOD_LOG_ENTRIES = 7
 #: Measures an SDK write may use (``FoodLogEntries.MeasureId``/``MeasureName``).
 MEASURE_GRAM = (8, "Gram", "Grams")
 MEASURE_MILLILITER = (11, "Milliliter", "Milliliters")
+#: The plain-serving measure, written only by :mod:`lose_it.core.food_log_servings`.
+MEASURE_SERVING = (31, "Serving", "Servings")
 
 #: The ten fixed nutrient fields, in wire order 2..10 (field 1 is ``baseUnits``).
 FIXED_NUTRIENTS = (
