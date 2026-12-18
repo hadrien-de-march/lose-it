@@ -34,7 +34,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .food_log import (
-    FoodLogError,
     _blob,
     _double,
     _double_field,
@@ -43,13 +42,13 @@ from .food_log import (
     _text,
     _text_field,
 )
-from .gateway import _bytes_field, _fields, _int_field
+from .gateway import GatewayError, _bytes_field, _fields, _int_field
 
 #: ``LoseItGatewayTransaction`` field that carries exercise log entries.
 TRANSACTION_EXERCISE_LOG_ENTRIES = 8
 
 
-class ExerciseLogError(FoodLogError):
+class ExerciseLogError(GatewayError):
     """An exercise log entry or exercise that cannot be read, built or written."""
 
 

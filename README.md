@@ -1221,6 +1221,20 @@ delete_food_entry(http, written.entry_id)
 
 The message layout, how it was proven, the checks and the risks: [docs/gateway-food-log.md](docs/gateway-food-log.md).
 
+Exercise entries go through the same channel, with the calories burnt and the minutes given by the caller, for an exercise the account already has:
+
+```python
+from lose_it.core.exercise_log_db import known_exercise, latest_profile
+from lose_it.core.exercise_log_write import add_exercise_entry, delete_exercise_entry
+
+pick = known_exercise(db_bytes, exercise_id_hex)   # or browse known_exercises(db_bytes)
+written = add_exercise_entry(http, exercise=pick.exercise, category=pick.category, day=when,
+                             minutes=30, calories=310.0, profile=latest_profile(db_bytes))
+delete_exercise_entry(http, written.entry_id)
+```
+
+Layout, proof, checks and risks: [docs/gateway-exercise-log.md](docs/gateway-exercise-log.md).
+
 ## Develop
 
 ```bash
