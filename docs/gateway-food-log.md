@@ -14,6 +14,7 @@ Modules:
 | `lose_it.core.food_log` | The `FoodLogEntry` message (transaction field 7): encode, decode, the serving label |
 | `lose_it.core.food_log_db` | An existing entry, or a food sized in g/ml, read from the account database |
 | `lose_it.core.food_log_write` | `add_food_entry`, `add_food_entries`, `delete_food_entry`, each with a read-back |
+| `lose_it.core.food_log_servings` | `add_food_servings_entry`, `send_food_servings_entry`: plain servings, for foods with no weight (see [Plain servings](#plain-servings)) |
 
 ## Field map
 
@@ -129,6 +130,77 @@ A failed check, or a transport error once the request has left, raises `FoodLogW
 resent automatically**: an unacknowledged write may still have landed, so read the
 day before deciding to write again.
 
+## Plain servings
+
+`food_log_write` is grams or millilitres only, on purpose. A food with no weight,
+such as a custom "1 calorie" food (1 kcal per serving) logged N times to move a
+day's budget by N calories, goes through `lose_it.core.food_log_servings`, a
+separate entry point, so a gram caller can never fall into servings by accident.
+
+### Layout
+
+The same `FoodLogEntry` message, with the plain-serving measure:
+
+| Path | Value for a plain-serving entry |
+|---|---|
+| 4.1.1 | label by the same rule: `"1  Serving"`, `"85  Servings"` |
+| 4.1.2 | `BaseUnits` = servings x the food's base units per serving (1 for the "1 calorie" food) |
+| 4.1.3 | `Quantity` = the number of servings |
+| 4.1.4 | measure `31`, `"Serving"`, `"Servings"` |
+| 4.2 | the food's last-serving nutrients per base unit, times `BaseUnits`; for the "1 calorie" food only the energy is known: `Calories` = servings, the other fixed fields `-1`, and the map holds `energy` alone |
+
+The food is sized from the account database the way the app sizes it: base
+units per serving from its `ActiveFoods` last serving when that was in plain
+servings, else from its live `ActiveFoodServings` row for measure 31.
+
+### Proof
+
+Without sending anything (read-only database GET and change-feed read), on
+2026-12-19, over a 200-day change feed:
+
+- every "1 calorie" entry in the feed (83) uses measure 31 with
+  `BaseUnits = Quantity`, calories equal to the servings, the energy as the only
+  known nutrient, and the label rule above; all 83 decode and re-encode to the
+  **same bytes**;
+- rebuilt from the account database alone (`entry_from_account_db`), **83 of 83 are byte-identical**;
+- built as a new entry by `food_servings_from_account_db` + `new_food_servings_entry`
+  (with the feed entry's context), **56 of 83 are byte-identical**; the other 27
+  differ only in the calories, by at most 1.2e-12 kcal (the app's own float
+  rounding), and are identical once that last bit is taken from the feed;
+- `food_servings_from_account_db` gives the `BaseUnits` and calories of all 313
+  "1 calorie" entries of the account database from their servings alone;
+- informative, other plain-serving foods: 672 feed entries all round-trip to the
+  same bytes, and 612 are rebuilt byte-identical from the database sizing (the
+  rest differ by float-level nutrient digits, or by a food renamed since).
+
+The unit tests (`tests/conformance/test_food_log_servings.py`) pin the layout
+with an invented message spelled out field by field.
+
+### Writing
+
+```python
+from lose_it.core.food_log_servings import add_food_servings_entry
+
+written = add_food_servings_entry(
+    http, food_id=food_id_hex, servings=85, day=date(2026, 12, 17), meal=3,
+    entry_order=9, section=3, db_bytes=db,
+)
+```
+
+- **Refused before sending:** a food not in the account's `ActiveFoods` (the
+  gateway acknowledges, then drops, an entry for a food the account never used);
+  a food sized in grams or millilitres (use `food_log_write`); a food with no
+  plain-serving measure; servings that are not a finite number above 0.
+- **A caller that records the id first** builds the entry with
+  `food_servings_from_account_db` and `new_food_servings_entry`, stores
+  `entry.context.unique_id.hex()` (or sets its own id with `dataclasses.replace`),
+  then sends it with `send_food_servings_entry(http, entry, section=...)`.
+- **The checks** are the gram writer's own: one transaction, sent once; the
+  acknowledgement, a change-feed read-back of the entry (day, meal, food,
+  measure, quantity, calories) and of the snack-section row are required;
+  `FoodLogWriteError` otherwise; nothing is ever resent.
+- **Deleting** a plain-serving entry is `delete_food_entry`, as for any entry.
+
 ## Risks
 
 - The app also sends an `ActiveFoods` usage row (field 29) when it logs a food;
@@ -139,5 +211,7 @@ day before deciding to write again.
 - `context.id` is `-1` for SDK writes, as for every non-app writer in the feed.
 - The layout was proven against the feed, not against a live write from this SDK;
   the first live write should be read back from the account database as well.
+- The plain-serving writer was proven against the feed and the database, not by a
+  live write; its first live write should be read back from the account database as well.
 - Entry ids written through the old web API are web keys: the gateway id is the
   same 16 bytes reversed (`gateway_entity_id`).

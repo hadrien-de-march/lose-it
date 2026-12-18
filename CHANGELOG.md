@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added (0.17.0)
+
+- Log a food in plain SERVINGS through the app's sync gateway, for foods with no weight (a custom "1 calorie" food, 1 kcal per serving): `lose_it.core.food_log_servings.add_food_servings_entry(http, food_id=..., servings=..., day=..., meal=..., entry_order=..., section=None, db_bytes=None)`, or `new_food_servings_entry` + `send_food_servings_entry` for a caller that records the entry id first. A separate entry point: `food_log_write` stays grams or millilitres only. The food must be in the account's `ActiveFoods` with a plain-serving measure (sized by `food_servings_from_account_db`); a gram or millilitre food, an unknown food and a bad number of servings are refused before sending. Same send-once, acknowledgement and change-feed read-back as the gram writer, never resent. Layout proven on 83 of 83 feed entries; see `docs/gateway-food-log.md`, "Plain servings".
+- `food_log.MEASURE_SERVING` (`31`, `Serving`, `Servings`).
+
 ### Added (0.16.0)
 
 - Write and delete diary exercise entries through the app's sync gateway (transaction field 8, `ExerciseLogEntry`), with the calories burnt and the minutes given by the caller: `lose_it.core.exercise_log_write.add_exercise_entry` / `delete_exercise_entry`. Same rules as the food writes: the server's acknowledgement and a change-feed read-back are required, `ExerciseLogWriteError` names the entry otherwise, and nothing is ever resent. `lose_it.core.exercise_log` decodes and encodes the message (proven on 576 of 576 feed entries); `lose_it.core.exercise_log_db` lists the account's known exercises (`known_exercises`, `known_exercise`), the latest weight/EER/activity level (`latest_profile`) and rebuilds an existing entry. Field map and proof: `docs/gateway-exercise-log.md`.
