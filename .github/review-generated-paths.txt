@@ -1,0 +1,1 @@
+# Rendered by `hstack sync` from .hstack.yaml review.generated_paths (hstack#2206); do not edit, change .hstack.yaml and re-run hstack sync. Agent Review reads this file from the PR base commit: one glob per line, used only when a diff exceeds the reviewer context window.

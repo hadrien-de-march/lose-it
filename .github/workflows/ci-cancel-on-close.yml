@@ -1,0 +1,170 @@
+
+name: CI Cancel On Close
+
+# When a PR closes — merged OR abandoned — cancel every still-running CI run
+# for the exact head SHA from the close event. An abandoned PR no longer needs
+# a verdict; a merged PR is re-tested by main CI at the merge commit. Re-read
+# live PR state before acting so a delayed close event can never cancel a PR
+# that has since reopened, then filter by the event SHA so branch reuse or a
+# later push cannot be swept accidentally.
+#
+# Runs on the self-hosted pool: github-hosted (ubuntu-latest) runners are
+# UNAVAILABLE for these repos (ci_optimization_audit.md "Dropped #2"), so the
+# canceller cannot run off-pool. It is a tiny, best-effort cleanup job
+# (cancel a handful of runs, seconds of gh calls, no checkout/pytest): it may
+# queue briefly behind the contention, then frees far more slots than the one
+# it momentarily uses. Net-positive even with the queue delay.
+#
+# Head-ref scoped, so a merge's push-CI on `main` and sibling PRs are never
+# touched. The close-triggered cleanup workflows (this canceller and the
+# Medium Defer Watchdog) are excluded by name so the canceller never kills
+# the watchdog mid-recovery or itself.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+concurrency:
+  # One canceller per closed PR; never cancel a canceller-in-progress (we want
+  # every close to complete its sweep).
+  group: ci-cancel-on-close-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+
+    # Merged closes share the watchdog's existing maintenance job.
+    if: ${{ github.event.pull_request.merged != true }}
+
+    name: cancel in-progress CI runs for the closed PR
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    steps:
+
+      - name: cancel running CI runs on the PR head ref
+        id: cancel_closed_ci
+
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EVENT_HEAD_SHA" ]]; then
+            echo "::error::ci-cancel-on-close: close event for PR #$PR_NUMBER carried no head SHA; refusing to cancel branch-scoped runs blindly." >&2
+            exit 1
+          fi
+          live_err="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-live-runs.XXXXXX")"
+          if ! live_pr="$(gh pr view "$PR_NUMBER" --repo "$REPO" \
+              --json state,headRefName,headRefOid 2>"$live_err")"; then
+            echo "::error::ci-cancel-on-close: live PR probe failed for #$PR_NUMBER — $(cat "$live_err"). Refusing to cancel from an unverified close event." >&2
+            rm -f "$live_err"
+            exit 1
+          fi
+          rm -f "$live_err"
+          live_payload_preview="$(printf '%s' "$live_pr" | head -c 500)"
+          if ! live_state="$(printf '%s' "$live_pr" | jq -er '.state | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid state field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if ! live_head_ref="$(printf '%s' "$live_pr" | jq -er '.headRefName | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid headRefName field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if ! live_head_sha="$(printf '%s' "$live_pr" | jq -er '.headRefOid | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid headRefOid field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if [[ "$live_state" == "OPEN" ]]; then
+            echo "ci-cancel-on-close: PR #$PR_NUMBER is OPEN again; stale close event ignored."
+            exit 0
+          fi
+          if [[ "$live_state" != "CLOSED" && "$live_state" != "MERGED" ]]; then
+            echo "::warning::ci-cancel-on-close: PR #$PR_NUMBER live state is '$live_state', neither CLOSED nor MERGED; refusing to cancel from a stale close event." >&2
+            exit 0
+          fi
+          if [[ "$live_head_ref" != "$HEAD_REF" || "$live_head_sha" != "$EVENT_HEAD_SHA" ]]; then
+            echo "::warning::ci-cancel-on-close: PR #$PR_NUMBER head changed since the close event (event $HEAD_REF@$EVENT_HEAD_SHA, live $live_head_ref@$live_head_sha); refusing to cancel." >&2
+            exit 0
+          fi
+          if [[ "$live_state" == "MERGED" ]]; then
+            close_reason="merged (redundant — Main CI re-tests the merge commit)"
+          else
+            close_reason="abandoned"
+          fi
+
+          # Close-triggered cleanup workflows that MUST keep running on a
+          # closed PR — never cancel these (the watchdog recovers dropped
+          # deferrals; this canceller is the sweep itself). ANSI-C quoting so
+          # the newline is literal and no YAML block indentation leaks in.
+          keep_workflows=$'CI Cancel On Close\nMedium Defer Watchdog'
+
+          cancelled=0
+          failures=0
+          for status in queued in_progress; do
+            # Page the runs for this PR's head ref in the given state. Capture
+            # stderr so an auth/API/network failure is reported LOUDLY rather
+            # than silently treated as an empty list (which would report
+            # "0 cancelled" with no cause while closed-PR jobs keep a slot).
+            err="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-run.XXXXXX")"
+            if ! runs="$(gh run list --repo "$REPO" --branch "$HEAD_REF" \
+                          --status "$status" --limit 100 \
+                          --json databaseId,workflowName,headSha,event,displayTitle 2>"$err")"; then
+              echo "::warning::ci-cancel-on-close: 'gh run list' failed for repo=$REPO ref='$HEAD_REF' status=$status — $(cat "$err"). Skipping this status; orphaned runs may persist." >&2
+              rm -f "$err"
+              failures=$((failures + 1))
+              continue
+            fi
+            rm -f "$err"
+            # Extract the (id, workflow-name) rows via jq into a variable and
+            # CHECK jq's exit code FIRST (separately from the read loop). If jq
+            # is left inside the loop's process substitution its failure does
+            # not propagate under set -e, so a parse error (unexpected JSON /
+            # API change) would silently yield zero rows and the job would
+            # report "cancelled 0" as if it succeeded. The loop below is fed by
+            # process substitution, NOT a here-string: a here-string operator
+            # would collide with this template group's Jinja variable delimiter
+            # and break the .j2 render.
+            jqerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-parse.XXXXXX")"
+            if ! tsv="$(printf '%s' "$runs" | jq -r '.[] | [(.databaseId|tostring), .workflowName, .headSha, (.event // "unknown"), (.displayTitle // "")] | @tsv' 2>"$jqerr")"; then
+              echo "::warning::ci-cancel-on-close: jq failed to parse the run list for status=$status — $(cat "$jqerr"). Orphaned runs may persist." >&2
+              rm -f "$jqerr"
+              failures=$((failures + 1))
+              continue
+            fi
+            rm -f "$jqerr"
+            while IFS=$'\t' read -r rid wfname run_head_sha run_event run_title; do
+              [ -n "$rid" ] || continue
+              if [ "$rid" = "$SELF_RUN" ]; then continue; fi
+              if [[ "$run_head_sha" != "$EVENT_HEAD_SHA" ]]; then
+                echo "keeping run $rid (workflow '$wfname' belongs to head $run_head_sha, not close-event head $EVENT_HEAD_SHA)"
+                continue
+              fi
+              if printf '%s\n' "$keep_workflows" | grep -qxF "$wfname"; then
+                echo "keeping run $rid (workflow '$wfname' is close-triggered cleanup)"
+                continue
+              fi
+              echo "cancelling run $rid (workflow '$wfname', branch '$HEAD_REF', head '$EVENT_HEAD_SHA', status $status) — PR #$PR_NUMBER $close_reason"
+              cerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-command.XXXXXX")"
+              if gh run cancel "$rid" --repo "$REPO" 2>"$cerr"; then
+                cancelled=$((cancelled + 1))
+              elif grep -qiE 'cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
+                echo "  (run $rid already terminal — nothing to cancel)"
+              else
+                failures=$((failures + 1))
+                echo "::warning::ci-cancel-on-close: 'gh run cancel' failed for run $rid (workflow '$wfname', status $status) — $(cat "$cerr"). It may keep occupying a runner slot." >&2
+              fi
+              rm -f "$cerr"
+            done < <(printf '%s\n' "$tsv")
+          done
+          echo "ci-cancel-on-close: cancelled $cancelled run(s) for $close_reason PR #$PR_NUMBER (head '$HEAD_REF' at $EVENT_HEAD_SHA); failures=$failures."
+          [[ "$failures" -eq 0 ]]
+

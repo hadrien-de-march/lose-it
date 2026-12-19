@@ -1,0 +1,259 @@
+"""``scripts/check-platform``: the CLI. Read-only: it measures nothing new and changes nothing.
+
+    scripts/check-platform                    # every section, human table
+    scripts/check-platform --section shards   # one section (repeatable)
+    scripts/check-platform --json             # one JSON document
+    scripts/check-platform --offline          # caches only: no GitHub call
+    scripts/check-platform --live             # also run the configured production fleet reader
+    scripts/check-platform --archive          # also publish this run as an archived reading
+    scripts/check-platform --kpi              # the KPI table from the archive alone: no GitHub call
+    scripts/check-platform --archive-tick     # the scheduled archiver: one guarded, archived full board, then
+                                              # the programme-stall ping (one room post per stall)
+    scripts/check-platform --print-schedule   # the launchd agent that runs --archive-tick every interval
+
+The sections come from ``check_platform.sections.SECTIONS``; this file names none.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import deploy_evidence_config
+from deploy_evidence_config import EvidenceConfig
+
+from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
+from check_platform import kpi_schedule, programme_ping
+from check_platform import config as board_config
+from check_platform.context import CACHE_NAME, Context, GhReader, pinned_gh, state_dir
+from check_platform.gh_callers import declare_board_caller
+from check_platform.render import board_payload, render_json, render_table
+from check_platform.rows import BOARD_COMMAND, EXIT_UNKNOWN, Row, Status, exit_code, unknown_row
+from check_platform.section_clock import SectionClock, SectionDeadline, deadline_row
+from check_platform.sections import SECTIONS, Collector
+
+DEFAULT_PR_SAMPLE = 10
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="check-platform", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--section", action="append", choices=list(SECTIONS), help="repeatable; default: all")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--offline", action="store_true", help="answer from the board's cache only")
+    parser.add_argument("--live", action="store_true", help="also run the configured fleet reader (production)")
+    parser.add_argument("--prs", type=int, default=DEFAULT_PR_SAMPLE, help="merged PR heads the ci section samples")
+    parser.add_argument("--archive", action="store_true", help="also publish this run as a completed archive reading")
+    parser.add_argument("--kpi", action="store_true", help="answer the KPI table from the archive alone (no GitHub "
+                        "call); exit 3 when the archive is empty or stale")
+    parser.add_argument("--archive-tick", action="store_true", help="the scheduled archiver: a guarded full "
+                        "non-live board, archived; exit 75 when deferred")
+    parser.add_argument("--print-schedule", action="store_true", help="print the launchd agent of --archive-tick")
+    args = parser.parse_args(argv)
+    modes = [flag for flag, on in (("--kpi", args.kpi), ("--archive-tick", args.archive_tick),
+                                   ("--print-schedule", args.print_schedule)) if on]
+    if len(modes) > 1 or (modes and (args.archive or args.section or args.as_json or args.offline or args.live)):
+        parser.error(f"{' and '.join(modes)}: a mode takes no other mode and no --archive, --section, --json, "
+                     "--offline or --live")
+    return args
+
+
+def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collector] | None = None,
+                     clock: SectionClock | None = None) -> dict[str, list[Row]]:
+    """Run each section, timed and bounded by ``clock`` (hstack#6443); one that raises, returns nothing or runs past
+    its deadline is ONE UNKNOWN row, never a crash, and the next section runs."""
+    registry = SECTIONS if registry is None else registry
+    clock = SectionClock(ctx.board.section_deadline_seconds) if clock is None else clock
+    out: dict[str, list[Row]] = {}
+    for name in names:
+        try:
+            with clock.section(name):
+                rows = registry[name](ctx)
+            if not rows:
+                raise RuntimeError(f"section {name} produced no row, so it proved nothing")
+        except SectionDeadline as exc:
+            rows = [deadline_row(name, exc)]
+        except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+            rows = [unknown_row(f"{name}_section", name, "the section runs", exc)]
+        out[name] = rows
+    return out
+
+
+def _pin_refusal(repo: str) -> str:
+    """Freeze the ``gh`` account for this process; the refusal text when it cannot be resolved, else ``""``.
+
+    ``~/.config/gh/hosts.yml`` is shared by every project on a host, so an
+    un-pinned read answers as whichever account a peer made active. The scripts
+    group's ``pin_gh_token`` resolves the repository owner's account and
+    exports its token for every ``gh`` child, the reused helpers included.
+    """
+    try:
+        from codex_own_pr._gh_account import GhAccountPinError, pin_gh_token  # noqa: PLC0415 - optional group
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("codex_own_pr", "codex_own_pr._gh_account"):
+            raise
+        # The scripts group is not installed here: the deploy-evidence seam alone decides the account.
+        return ""
+    try:
+        pin_gh_token("read the platform board", owner=repo.split("/", 1)[0])
+    except GhAccountPinError as exc:
+        return str(exc)
+    return ""
+
+
+def account_refusal(evidence: EvidenceConfig, *, offline: bool) -> str:
+    """Why no live GitHub read may run, or ``""``.
+
+    A rendered ``repo.github_login`` is pinned per child by the group's seam, and an offline run reads
+    nothing; otherwise the owner's mapped account must resolve. The reader refuses EVERY live read on a
+    non-empty answer, the reused helpers' included: never the ambient account.
+    """
+    return "" if offline or evidence.github_login else _pin_refusal(evidence.repo)
+
+
+def report_failures(rows: list[Row]) -> None:
+    """One stderr line per DANGER, FAIL or UNKNOWN row, with its proof and action: a run whose stdout is redirected
+    still shows why it exits non-zero and what to do."""
+    for row in rows:
+        if row.status in (Status.DANGER, Status.FAIL, Status.UNKNOWN):
+            proof = "".join(f" | proof: {item}" for item in row.evidence)
+            print(f"check-platform: {row.status.value} {row.id}: {row.value}{proof} | ACTION: {row.action}",
+                  file=sys.stderr)
+
+
+def build_context(args: argparse.Namespace, now: datetime) -> Context:
+    evidence = deploy_evidence_config.load()
+    board = board_config.load()
+    offline = bool(args.offline)
+    cache = state_dir(board, Path.home()) / CACHE_NAME
+    # One throttle-retry budget per board run, shared by the owner runners through the reader (hstack#6443).
+    throttle = gh_throttle.ThrottleBudget()
+    budget = api_budget.CallBudget()  # every call is admitted against the run's ceilings before it is sent (a37)
+    reader = GhReader(cache, now, offline=offline, runner=api_budget.budgeted_runner(gh_throttle.throttled_runner(
+        pinned_gh(evidence.github_login), throttle), budget), refusal=account_refusal(evidence, offline=offline))
+    gh_throttle.share(reader, throttle)
+    api_budget.share(reader, budget)
+    return Context(repo_root=Path(args.repo_root).resolve(), now=now, gh=reader, evidence=evidence, board=board,
+                   offline=offline, live=bool(args.live), pr_sample=int(args.prs))
+
+
+def kpi_main(now: datetime) -> int:
+    """``--kpi``: the archived answer, or its named refusal (exit 3); an unreadable config or archive is exit 2."""
+    try:
+        evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
+        code, text = kpi.answer(archive.directory(state_dir(board, Path.home())), now, settings,
+                                repo=evidence.repo, timezone=board.timezone)
+    except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
+            KeyError, TypeError) as exc:
+        print(f"check-platform --kpi: cannot answer, the config or the archive is unreadable: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    print(text, file=sys.stdout if code == kpi.EXIT_OK else sys.stderr)
+    return code
+
+
+def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
+    """Publish this run as one completed reading; ``""`` or the named reason it could not be archived."""
+    try:
+        payload = {**board_payload(ctx, sections), "collector_sha": archive.collector_sha(ctx.repo_root)}
+        path = archive.write_archive(archive.directory(state_dir(ctx.board, ctx.home)), payload, datetime.now(UTC))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"check-platform --archive: the run was NOT archived: {exc}"
+    print(f"check-platform --archive: archived {path}", file=sys.stderr)
+    return ""
+
+
+def tick_main(now: datetime, repo_root: Path) -> int:
+    """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
+    the programme-stall ping (``programme_ping.py``, row a4) unless the archive deferred; its failure is the exit when
+    the archive's is not."""
+    try:
+        evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
+        runner = pinned_gh(evidence.github_login)
+        code = kpi_schedule.locked_tick(
+            archive.directory(state_dir(board, Path.home())), now, settings, board.timezone,
+            account_refusal(evidence, offline=False), lambda: kpi_schedule.read_quota(runner),
+            lambda: main(["--archive"]), list(SECTIONS))
+    except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
+            KeyError, TypeError) as exc:
+        print(f"check-platform --archive-tick: FAILED, nothing new was archived: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    if code == kpi_schedule.EXIT_DEFERRED:
+        # A deferral (quiet window, quota floor, an account pin that does not resolve) holds for the ping too: it
+        # must not call GitHub on credentials the archive just refused (hstack#6471).
+        return code
+    ping = programme_ping.board_tick(state_dir(board, Path.home()), datetime.now(UTC), Path(repo_root).resolve(),
+                                     evidence.repo, evidence.branch, board.room_listeners, runner,
+                                     dict(board.programme_ping_owners))
+    watch = gate_starvation_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), board.gate_starvation,
+                                             board.room_listeners, Path.home(), gate_starvation.when_in(board.timezone))
+    return programme_ping.after_archive(code, ping or watch)
+
+
+def print_schedule_main(repo_root: Path) -> int:
+    """``--print-schedule``: the launchd agent's plist on stdout, for the operator to install."""
+    try:
+        board, settings = board_config.load(), kpi_config.load()
+    except board_config.BoardConfigError as exc:
+        print(f"check-platform --print-schedule: the rendered config is unusable: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    try:
+        environment = {"PATH": kpi_schedule.tick_path(sys.executable, tuple(sys.version_info)),
+                       "GH_CONFIG_DIR": kpi_schedule.daemon_gh_config(Path(repo_root).resolve()),
+                       **kpi_schedule.checkout_environment(board.consumers, os.environ)}
+    except kpi_schedule.ScheduleError as exc:
+        print(f"check-platform --print-schedule: refused: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    archive_dir = archive.directory(state_dir(board, Path.home()))
+    sys.stdout.write(kpi_schedule.schedule_plist(
+        kpi_schedule.schedule_label(settings, board.state_dir_env), Path(repo_root).resolve() / BOARD_COMMAND,
+        archive_dir, settings.interval_minutes, environment).decode())
+    return 0
+
+
+def _mode_main(args: argparse.Namespace) -> int | None:
+    """The exit code of an archive mode (``--kpi``, ``--archive-tick``, ``--print-schedule``), else ``None``."""
+    if args.kpi:
+        return kpi_main(datetime.now(UTC))
+    if args.archive_tick:
+        return tick_main(datetime.now(UTC), args.repo_root)
+    if args.print_schedule:
+        return print_schedule_main(args.repo_root)
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    # A bulk reader (hstack#3983): its gh children meet the 30 % REST quota floor, not the default 10 %, so one
+    # run cannot spend the reserve a merge gate or a CI scaler needs. A class the caller already set wins.
+    os.environ.setdefault("HSTACK_GH_CLASS", "bulk")
+    # The board's gh calls carry its own caller name, so its host_gh_callers row can show them without grading
+    # them (hstack#5396). A caller name the parent already set wins, as for the class.
+    declare_board_caller(os.environ)
+    args = _parse_args(argv)
+    mode = _mode_main(args)
+    if mode is not None:
+        return mode
+    try:
+        ctx = build_context(args, datetime.now(UTC))
+    except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError) as exc:
+        print(f"check-platform: cannot start, the rendered config is unusable: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    clock = SectionClock(ctx.board.section_deadline_seconds)
+    with clock.on_signals():
+        sections = collect_sections(ctx, args.section or list(SECTIONS), clock=clock)
+    print(clock.summary(), file=sys.stderr)
+    every = [row for rows in sections.values() for row in rows]
+    print(render_json(ctx, sections) if args.as_json else render_table(ctx, sections))
+    report_failures(every)
+    refusal = archive_run(ctx, sections) if args.archive else ""
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return exit_code(every) or EXIT_UNKNOWN
+    return exit_code(every)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""The base the static preflight measures against: the PR's own base, held in a PER-WORKTREE ref.
+
+Ported from lose-it `scripts/pr_push_preflight_base.py` (origin/main 704a013), narrowed to what the
+preflight needs. The pushed branch is the worktree's current branch; its open PR's base comes from REST
+`pulls?head=<owner>:<branch>&state=open` (ETag-cached, :mod:`_gh_rest_etag_cache`), else the base the branch declares
+(`git config branch.<branch>.hstack-pr-base`), else `main`. REST, not `gh pr list --head`: on 2026-12-15 GitHub's
+GraphQL burst limit refused gh's `PullRequestList` query, so every push failed "cannot establish the PR base", while
+REST kept answering and 4,583 of 5,000 GraphQL points were left (hstack#6502, item 4).
+
+The base lands in ONE fixed ref, `refs/worktree/hstack-preflight-base`, never in `refs/remotes/origin/<base>`.
+Every linked worktree shares one ref store, so two agents pushing at once both took `refs/remotes/origin/main.lock`
+and the loser's push was refused ("cannot lock ref"). `refs/worktree/*` is private to each worktree
+(git-worktree(1)), and `--refmap=` stops git's opportunistic update of the shared remote-tracking ref, so no other
+process holds the ref this fetch writes. A worktree therefore never measures against another one's base.
+
+A base that cannot be read or fetched (no `gh`, offline, a deleted base) is NEVER a silent pass: the answer is
+`origin/main`, the preflight's old behaviour, with a WARNING naming the cause on stderr.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+
+from _gh_rest_etag_cache import RestUnavailable, Runner, get_all
+
+REMOTE = "origin"
+DEFAULT_BASE = "origin/main"
+FALLBACK_BRANCH = "main"
+#: Private to each worktree (git-worktree(1)); ONE fixed name so a deleted base never blocks a later one.
+WORKTREE_REF = "refs/worktree/hstack-preflight-base"
+#: `git config branch.<branch>.<this>`: the base a branch with no open PR yet declares.
+DECLARED_BASE_KEY = "hstack-pr-base"
+GH_TIMEOUT_SECONDS = 60
+FETCH_TIMEOUT_SECONDS = 120
+
+
+class BaseUnreadable(RuntimeError):
+    """The PR base could not be read or fetched; the message names the step and the cause."""
+
+
+def _run(argv: list[str], repo_root: Path, timeout: int) -> str:
+    try:
+        proc = subprocess.run(argv, cwd=str(repo_root), capture_output=True, text=True, check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise BaseUnreadable(f"`{' '.join(argv[:3])}` could not run: {type(exc).__name__}: {exc}") from exc
+    if proc.returncode != 0:
+        raise BaseUnreadable(f"`{' '.join(argv[:3])}` exited {proc.returncode}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def current_branch(repo_root: Path) -> str:
+    """The checked-out branch; a detached HEAD is unreadable (there is no PR to name)."""
+    return _run(["git", "symbolic-ref", "--short", "HEAD"], repo_root, FETCH_TIMEOUT_SECONDS)
+
+
+def _gh_in(repo_root: Path) -> Runner:
+    """A ``gh`` runner in *repo_root*, where gh fills ``{owner}``/``{repo}`` from the checkout's remote."""
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(argv, cwd=str(repo_root), capture_output=True, text=True, check=False,
+                                  timeout=GH_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RestUnavailable(f"`{' '.join(argv[:3])}` could not run: {type(exc).__name__}: {exc}") from exc
+    return run
+
+
+def open_pulls(repo_root: Path, branch: str) -> list[object]:
+    """The open PRs whose head is *branch* of this repository's owner, over REST; a failed read is BaseUnreadable."""
+    head = urllib.parse.quote(branch, safe="")
+    try:
+        return get_all(f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{head}&state=open", run=_gh_in(repo_root))
+    except RestUnavailable as exc:
+        raise BaseUnreadable(f"the open PR of branch {branch!r} could not be read over REST: {exc}") from exc
+
+
+def _row_base(row: object) -> str:
+    base = row.get("base") if isinstance(row, dict) else None
+    ref = base.get("ref") if isinstance(base, dict) else None
+    if not isinstance(ref, str) or not ref:
+        raise BaseUnreadable(f"an open PR row carries no base.ref: {str(row)[:200]}")
+    return ref
+
+
+def base_branch(repo_root: Path, branch: str) -> str:
+    """The base branch name of `branch`'s PR: the open PR's, else the declared one, else `main`."""
+    bases = sorted({_row_base(row) for row in open_pulls(repo_root, branch)})
+    if len(bases) > 1:
+        raise BaseUnreadable(f"branch {branch!r} has open PRs with different bases {bases}")
+    if bases:
+        return bases[0]
+    probe = subprocess.run(["git", "config", "--get", f"branch.{branch}.{DECLARED_BASE_KEY}"], cwd=str(repo_root),
+                           capture_output=True, text=True, check=False)
+    return probe.stdout.strip() or FALLBACK_BRANCH
+
+
+def fetch_base(repo_root: Path, base: str) -> str:
+    """Fetch `origin/<base>` fresh into the worktree-private ref and return that ref's name."""
+    _run(["git", "fetch", "--no-tags", "--refmap=", REMOTE, f"+refs/heads/{base}:{WORKTREE_REF}"], repo_root,
+         FETCH_TIMEOUT_SECONDS)
+    return WORKTREE_REF
+
+
+def resolve_base(repo_root: Path) -> str:
+    """The ref the preflight measures against: this worktree's PR base, or `origin/main` with a WARNING."""
+    try:
+        return fetch_base(repo_root, base_branch(repo_root, current_branch(repo_root)))
+    except (BaseUnreadable, ValueError) as exc:
+        print(f"static-preflight: WARNING the PR base could not be read ({exc}); measuring against {DEFAULT_BASE}",
+              file=sys.stderr)
+        return DEFAULT_BASE

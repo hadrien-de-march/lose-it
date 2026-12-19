@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Where the push record lives, and who this session is — read, never guessed.
+
+Split out of ``pr_push_record.py`` to keep that module under the fleet's
+400-line file cap once it grew a config-resolution layer the QTP donor never
+had (QTP hardcoded ``~/.loseit/pr-push-record.jsonl``; canonical reads
+``pr_push.record_dir`` from the consuming repo's ``.hstack.yaml`` instead, so
+one script serves every consumer without baking in a project name).
+
+``configured_record_dir`` returning ``None`` is not a failure: it is the
+``PRPushPolicy.record_dir`` default, meaning this consumer has not opted into
+the mechanism, same shape as ``scratch.ramdisk_mb = 0``. ``session_id``
+returning ``None`` is also not a failure: it means this PROCESS cannot name
+itself, so every verdict it produces must be UNKNOWN rather than a guessed OWN.
+
+``configured_record_dir`` parses ``.hstack.yaml`` through ``hstack.config``
+(the SAME parser ``.hstack.yaml``'s own knob is validated against), never a
+regex over the raw file: a hand-rolled line pattern accepted a comment after
+a quoted value as part of the path, swallowed an unquoted value's trailing
+comment INTO the path, and read any ``record_dir:`` key anywhere in the file,
+not only inside ``pr_push:`` (agent-review MEDIUM). The real parser rejects
+all three shapes the same way ``hstack sync`` would.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from hstack.pr_push_guards_policy import PrePushGuard
+    from hstack.pr_push_policy import PRPushPolicy
+
+#: ``CLAUDE_CODE_MESSAGING_SOCKET=/tmp/cc-socks/<pid>.sock`` — the main
+#: session's PID, INHERITED by every subagent it spawns. That inheritance is
+#: the whole point: a subagent's push must read as OWN to the session that
+#: spawned it. Not consumer-specific: it names the Claude Code tool, not a
+#: fleet repo.
+SOCKET_ENV: Final = "CLAUDE_CODE_MESSAGING_SOCKET"
+#: Explicit override for a manually assigned session identity, e.g. a runner
+#: or a shell with no messaging socket. Deliberately NOT per-consumer-prefixed
+#: (unlike ``pr_push.record_dir``): a record's key already carries the full
+#: repo identity (host+path), so two repos sharing this value on one host
+#: cannot collide — it would just mean the same session pushed to both.
+SESSION_ENV: Final = "HSTACK_SESSION_ID"
+#: Explicit override for the record directory (tests, and a runtime whose
+#: identity differs from the checkout it runs in), read before ``.hstack.yaml``.
+_RECORD_DIR_OVERRIDE: Final = "HSTACK_PR_PUSH_RECORD_DIR"
+#: The record's file name inside the configured directory.
+RECORD_FILE_NAME: Final = "pr-push-record.jsonl"
+
+
+class ConfigUnavailableError(RuntimeError):
+    """``.hstack.yaml`` exists but ``pr_push.record_dir`` could not be read.
+
+    Raised for BOTH failure classes a caller cannot safely tell apart at the
+    point it needs an answer: ``hstack`` is not importable in THIS
+    interpreter (a consumer whose installed ``hstack`` predates
+    ``PRPushPolicy``, or whose ``pr-push.sh`` runs under a bare ``python3``
+    outside the venv ``hstack`` actually lives in -- measured as a real gap
+    in the "safe to recommend universally" promise, agent-review MEDIUM),
+    and a malformed ``.hstack.yaml`` ``load_config`` itself refuses. Named so
+    a caller can choose to treat "cannot determine" the same as "not
+    configured" — a push that reaches this point has ALREADY succeeded
+    either way — rather than let a raw ``ModuleNotFoundError`` or
+    ``HstackConfigError`` traceback through.
+    """
+
+
+def _bridge_hstack_package() -> None:
+    """Prefer a source checkout's ``src/hstack`` over an installed package.
+
+    Mirrors ``duty-expectation.py``'s bridge exactly, and for the same
+    reason it is independent of ``configured_record_dir``'s ``start``
+    parameter (test-injected fixtures point at a bare directory, never at
+    this script's own checkout): a consumer has ``hstack`` pip-installed and
+    no ``src/hstack``, so this never fires for them; inside a checkout that
+    ships the package alongside this script, that tree is what this file was
+    written against, and PREPENDING (not appending) means it wins over a
+    stale installed copy.
+    """
+    own_root = repo_root()
+    src = own_root / "src"
+    if (src / "hstack").is_dir() and str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+
+
+def repo_root(start: Path | None = None) -> Path:
+    """The directory holding ``.hstack.yaml``, found by walking up.
+
+    Mirrors ``duty-expectation.py``'s ``_repo_root``: this script ships at
+    ``templates/scripts/`` and is symlinked into ``scripts/``, and
+    ``resolve()`` follows the link, so a fixed parent hop would land in the
+    wrong tree.
+    """
+    here = (start or Path(__file__)).resolve()
+    for candidate in (here, *here.parents):
+        if (candidate / ".hstack.yaml").is_file():
+            return candidate
+    return here.parent
+
+
+def configured_record_dir(
+    env: dict[str, str] | None = None, start: Path | None = None
+) -> Path | None:
+    """``pr_push.record_dir`` from ``.hstack.yaml``, expanded, or None.
+
+    None when the override is unset AND ``.hstack.yaml`` does not exist
+    (the ordinary state for a repo that has not run ``hstack init`` at
+    all, or a caller pointed at a bare directory in a test).
+
+    Raises :class:`ConfigUnavailableError` when ``.hstack.yaml`` DOES
+    exist but the answer cannot be produced -- ``hstack`` is not importable
+    in this interpreter, or the file is malformed, or is missing a required
+    top-level key unrelated to ``pr_push``. Neither is swallowed into
+    ``None``: a caller that read a "not configured" answer out of a genuine
+    read failure would believe it opted out when it never got the chance to
+    say so.
+    """
+    source = os.environ if env is None else env
+    override = source.get(_RECORD_DIR_OVERRIDE, "").strip()
+    if override:
+        return Path(override).expanduser()
+    config_path = repo_root(start) / ".hstack.yaml"
+    if not config_path.is_file():
+        return None
+    record_dir = _load_pr_push_policy(config_path).record_dir
+    return Path(record_dir).expanduser() if record_dir else None
+
+
+def _load_pr_push_policy(config_path: Path) -> PRPushPolicy:
+    """The ``pr_push`` block of ``config_path`` through ``hstack.config``, or raise."""
+    _bridge_hstack_package()
+    try:
+        from hstack.config import load_config
+
+        return load_config(config_path).pr_push
+    except Exception as exc:
+        raise ConfigUnavailableError(f"could not resolve pr_push from {config_path}: {exc}") from exc
+
+
+def configured_static_preflight(target_root: Path) -> tuple[str, ...] | None:
+    """``pr_push.static_preflight`` of ``target_root``'s ``.hstack.yaml``, or None.
+
+    None when the repository has no ``.hstack.yaml`` (nothing configured: the
+    caller runs its own default list). Raises :class:`ConfigUnavailableError`
+    when the file exists but cannot be read, for the reason given there; the
+    caller decides, loudly, what to do about it.
+    """
+    config_path = target_root / ".hstack.yaml"
+    if not config_path.is_file():
+        return None
+    return _load_pr_push_policy(config_path).static_preflight
+
+
+def configured_lane(target_root: Path) -> tuple[int, int, int]:
+    """``pr_push.lane_max``, ``lane_max_wait_seconds`` and ``lane_stale_admitted_seconds`` of ``target_root``.
+
+    The policy defaults when the repository has no ``.hstack.yaml``. Raises :class:`ConfigUnavailableError`
+    when the file exists but cannot be read or holds a bad value (the lane then refuses, never guesses).
+    """
+    config_path = target_root / ".hstack.yaml"
+    if not config_path.is_file():
+        return 3, 1200, 900
+    policy = _load_pr_push_policy(config_path)
+    return policy.lane_max, policy.lane_max_wait_seconds, policy.lane_stale_admitted_seconds
+
+
+def configured_prepush(target_root: Path) -> tuple[tuple[PrePushGuard, ...], str]:
+    """``pr_push.prepush_guards`` and ``pr_push.prepush_skip_rulings`` of ``target_root``'s ``.hstack.yaml``.
+
+    No guard and the default registry path when the repository has no ``.hstack.yaml``. Raises
+    :class:`ConfigUnavailableError` when the file exists but cannot be read or holds a bad entry: the guard set
+    then refuses, it never guesses a list.
+    """
+    config_path = target_root / ".hstack.yaml"
+    if not config_path.is_file():
+        return (), "scripts/prepush_skip_rulings.json"
+    policy = _load_pr_push_policy(config_path)
+    return policy.prepush_guards, policy.prepush_skip_rulings
+
+
+def session_id(env: dict[str, str] | None = None) -> str | None:
+    """This session's identity, or None when it cannot be established.
+
+    None is NOT an error: it means every verdict from this process must be
+    UNKNOWN, because a session that cannot name itself cannot recognise its
+    own push either. Guessing an identity here would manufacture a false OWN,
+    which is the one direction this whole mechanism exists to prevent.
+    """
+    source = os.environ if env is None else env
+    explicit = source.get(SESSION_ENV, "").strip()
+    if explicit:
+        return f"env:{explicit}"
+    socket_path = source.get(SOCKET_ENV, "").strip()
+    if socket_path:
+        stem = Path(socket_path).stem.strip()
+        if stem:
+            return f"claude:{stem}"
+    return None

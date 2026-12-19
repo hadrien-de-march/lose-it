@@ -1,0 +1,141 @@
+"""Readers of the ``daemons`` section (hstack#4408): a log's tail, the merge janitor's ticks, ``launchctl print``.
+
+Read-only by construction: the only program run is ``launchctl print``, which loads, unloads, kicks and
+restarts nothing. Every read that cannot answer raises :class:`MeasureError`, so the row reads UNKNOWN
+(operator rule 2026-11-15: a failed read is never green).
+
+The tick markers are the ones ``scripts/merge-janitor-tick.sh`` writes: a header
+``=== <prefix>-merge-janitor tick <UTC instant> (pid N) ===``, then ``=== tick OK <UTC instant> ===`` on a
+success, or a line carrying ``merge-janitor-tick FAILED`` on a failure. A tick with neither (a lock skip,
+or one still running) has no outcome and is not graded.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from check_platform.context import parse_instant, run_command
+from check_platform.rows import MeasureError
+
+#: How much of a log's end is read: about 600 merge-janitor ticks, enough to measure a long failure streak.
+TAIL_BYTES = 4 * 1024 * 1024
+TICK_HEADER = re.compile(r"^=== \S*merge-janitor tick (\S+) \(pid \d+\) ===$")
+TICK_OK = re.compile(r"^=== tick OK \S+ ===$")
+TICK_FAILED = "merge-janitor-tick FAILED"
+#: A result line that names one of these words is a failure.
+FAILURE_WORD = re.compile(r"\b(FAILED|FATAL)\b")
+LAST_EXIT = re.compile(r"^\s*last exit code = (.+?)\s*$", re.MULTILINE)
+NOT_LOADED = "Could not find service"
+OK, FAILED = "OK", "FAILED"
+
+
+@dataclass(frozen=True)
+class LogTail:
+    """The last lines of a log; ``truncated`` when the file is longer than what was read."""
+
+    lines: tuple[str, ...]
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class Tick:
+    """One merge-janitor tick: when it started, how it ended (``None``: no outcome) and its error line."""
+
+    started: datetime
+    outcome: str | None = None
+    error: str = ""
+
+
+def read_tail(path: Path, limit: int = TAIL_BYTES) -> LogTail:
+    """The last ``limit`` bytes of ``path`` as lines; an unreadable file is a named failure."""
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - limit))
+            data = handle.read()
+    except OSError as exc:
+        raise MeasureError(f"read {path}", f"{type(exc).__name__}: {exc}") from exc
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    truncated = size > limit
+    # A cut tail starts mid-line: that first fragment is not a line of the log.
+    return LogTail(tuple(lines[1:] if truncated else lines), truncated)
+
+
+def _ended(tick: Tick, line: str) -> Tick:
+    if tick.outcome is not None:
+        return tick
+    if TICK_OK.match(line):
+        return Tick(tick.started, OK)
+    if TICK_FAILED in line:
+        return Tick(tick.started, FAILED, line.strip())
+    return tick
+
+
+def janitor_ticks(lines: Sequence[str], path: Path) -> list[Tick]:
+    """Every tick the lines hold, oldest first; a header whose instant does not parse is a named failure."""
+    ticks: list[Tick] = []
+    for line in lines:
+        header = TICK_HEADER.match(line)
+        if header:
+            try:
+                ticks.append(Tick(parse_instant(header.group(1))))
+            except ValueError as exc:
+                raise MeasureError(f"read {path}", f"tick header {line!r}: {exc}") from exc
+        elif ticks:
+            ticks[-1] = _ended(ticks[-1], line)
+    return ticks
+
+
+def failure_streak(finished: Sequence[Tick]) -> list[Tick]:
+    """The failed ticks at the end of ``finished`` (ticks with an outcome), oldest first."""
+    streak: list[Tick] = []
+    for tick in reversed(finished):
+        if tick.outcome != FAILED:
+            break
+        streak.append(tick)
+    return streak[::-1]
+
+
+def newest_result(lines: Sequence[str], pattern: str) -> str | None:
+    """The newest line matching ``pattern`` (a unit's result lines), stripped; ``None`` when none does."""
+    compiled = re.compile(pattern)
+    for line in reversed(lines):
+        if compiled.search(line):
+            return line.strip()
+    return None
+
+
+def launchctl_last_exit(label: str) -> int | None:
+    """``launchctl print``'s last exit code of ``label`` in this user's GUI domain; ``None``: it never exited.
+
+    Raises :class:`MeasureError` when ``launchctl`` is absent (not macOS), the unit is not loaded, or the
+    answer carries no parseable ``last exit code``.
+    """
+    launchctl = shutil.which("launchctl")
+    if launchctl is None:
+        raise MeasureError("launchctl print", "launchctl is not on this host's PATH (launchd units are macOS only)")
+    target = f"gui/{os.getuid()}/{label}"
+    proc = run_command([launchctl, "print", target], timeout=30.0)
+    answer = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0:
+        detail = "not loaded" if NOT_LOADED in answer else f"exit {proc.returncode}"
+        raise MeasureError(f"launchctl print {target}", f"{detail}: {answer[-200:]}")
+    found = LAST_EXIT.search(proc.stdout)
+    if found is None:
+        raise MeasureError(f"launchctl print {target}", "the answer carries no `last exit code = ...` line")
+    return _exit_code(found.group(1), target)
+
+
+def _exit_code(text: str, target: str) -> int | None:
+    if text == "(never exited)":
+        return None
+    code = re.match(r"-?\d+", text)
+    if code is None:
+        raise MeasureError(f"launchctl print {target}", f"unparseable last exit code {text!r}")
+    return int(code.group(0))

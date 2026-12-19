@@ -1,0 +1,332 @@
+name: Artifact Purge
+
+# Recurring sweep of stale Actions artifacts. Source: hstack#964
+# (QTP #2477 hit "Artifact storage quota has been hit", which cascaded
+# into ``ci`` FAILURE and SKIPPED ``agent-review`` because GitHub
+# Actions has no per-repo retention default that prevents the
+# seed-dump cache from accumulating). The architectural fix is
+# hstack#969 / ci-shared-stash.sh (eliminates ``actions/upload-artifact``
+# for single-host self-hosted fleets); this workflow is the standing
+# defense-in-depth net so a future upload site that forgets
+# ``retention-days`` cannot quietly refill the cap.
+#
+# Calibration (hstack#964 follow-up, 2026-05-26 incident postmortem):
+# the account-wide free quota is 500 MB shared across artifacts +
+# packages for every repo on the same account. QTP's pre-stash
+# cadence wrote ~310 MB/day of intermediate ``ci-seed-dump-*``
+# artifacts — under the previous nightly-only 72 h cutoff, peak
+# accumulation could reach ~900 MB, far above the cap. With a 24 h
+# cutoff and a 6-hourly cron the steady-state ceiling drops to
+# ~80 MB (worst case 6 h × upload rate), restoring headroom for
+# every repo sharing the account even before consumers finish
+# migrating to the host-local stash.
+#
+# Runner pool: ``ci_control_workflow_runner_labels`` (hstack#1581).
+# This block previously argued for a hardcoded ``ubuntu-latest``, on
+# two grounds. The first still holds and is now expressed through the
+# knob instead of a literal: the job is a thin loop of ``gh api``
+# DELETE calls, so it belongs on whichever pool a consumer designates
+# for pure API/orchestration work, never on a heavy test lane.
+#
+# The second ground — "cron reliability matters more, and the
+# worst-case on a sleeping self-hosted Mac is skip a tick and catch up
+# at the next one" — inverted in practice. On this fleet's account
+# GitHub-hosted runners cannot start AT ALL ("recent account payments
+# have failed or your spending limit needs to be increased"), so the
+# pin did not trade a rare skipped tick for reliability; it skipped
+# EVERY tick. This workflow had never produced a run in any of the
+# three repos checked. A pool that is sometimes asleep strictly beats
+# one that never starts, and the 6-hourly cadence plus a 24 h cutoff
+# already tolerates a missed window by design.
+#
+# Note the asymmetry with ``medium-defer-watchdog.yml``, which carried
+# the same pin: that one is a MERGE-GATE tripwire and its failures
+# were loud (a red check on every merged PR), while this one fails
+# silently because nothing downstream waits on it. Silent is worse to
+# find, not better to have.
+
+on:
+  schedule:
+    # Every 6 h at :17 past — 4 ticks per day at 00:17, 06:17, 12:17,
+    # 18:17 UTC. The 17-minute offset spreads purge runs across
+    # adopting repos so they don't all hit GitHub's REST API at the
+    # same instant. The 6-hourly cadence pairs with the 24 h default
+    # cutoff so the worst-case accumulation window between sweeps is
+    # one cron interval, not one day — see the calibration block
+    # above for the quota arithmetic. That is the default;
+    # `watchdog_schedules.artifact_purge` in .hstack.yaml sets a consumer's
+    # own (hstack#4343), and a sparser one lengthens that window to its
+    # interval.
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_age_hours:
+        description: 'Max artifact age in hours (default 24; tightened from 72 in hstack#964 follow-up — see the calibration block at the top of this workflow).'
+        required: false
+        default: '24'
+        type: string
+      dry_run:
+        description: 'List candidates without deleting.'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  # ``actions: write`` is required to call
+  # ``DELETE /repos/{owner}/{repo}/actions/artifacts/{artifact_id}``.
+  # ``GITHUB_TOKEN`` is scoped to this workflow only — no PAT needed.
+  actions: write
+
+concurrency:
+  # One purge at a time per repo. ``cancel-in-progress: true`` because
+  # a scheduled tick that arrives while another purge is still
+  # running adds no information — the next tick will sweep whatever
+  # the cancelled run missed.
+  group: artifact-purge
+  cancel-in-progress: true
+
+jobs:
+  purge:
+    name: delete stale artifacts
+    # ``ci_control_workflow_runner_labels`` — pure gh-API orchestration, kept
+    # off the heavy test-lane pool by the knob that expresses exactly that
+    # (hstack#1328), not by a hardcoded literal no config can reach. It carried
+    # the same GitHub-hosted ``ubuntu-latest`` pin as ``medium-defer-watchdog``
+    # and, on a fleet whose account cannot start GitHub-hosted runners, had
+    # never produced a run in any of the three repos checked — failing
+    # invisibly rather than red, because nothing downstream waits on it
+    # (hstack#1581).
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    steps:
+      - name: Delete artifacts older than the cutoff
+
+        env:
+
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          MAX_AGE_HOURS: ${{ inputs.max_age_hours || '24' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          # Every temp file this step creates, removed on ANY exit path.
+          # Registering them was unnecessary on ``ubuntu-latest`` — the whole VM
+          # was discarded after the job, so a leak could not accumulate. This
+          # job now runs every six hours on a long-lived self-hosted host
+          # (hstack#1581), where an unremoved file per run is exactly the shape
+          # that leaked 17.4 GB into a runner data volume in hstack#1550. The
+          # explicit ``rm -f`` calls below stay: they release each file at its
+          # last use, and this trap is the backstop for every other exit path.
+          PURGE_TMP_FILES=()
+          cleanup_purge_tmp_files() {
+            rm -f ${PURGE_TMP_FILES+"${PURGE_TMP_FILES[@]}"}
+          }
+          trap cleanup_purge_tmp_files EXIT
+
+          # Compute the ISO-8601 UTC cutoff, portably. This job used to be
+          # pinned to ``ubuntu-latest``, where GNU coreutils ``date -d`` is
+          # preinstalled, and its comment said a BSD fallback "isn't needed
+          # because this job is pinned to ubuntu". That pin is gone
+          # (hstack#1581 — GitHub-hosted runners cannot start on this fleet),
+          # so the assumption behind it is gone too: on the macOS pool
+          # ``date -d`` exits with "illegal option -- d" and, under ``set -e``,
+          # the purge would have stayed dead in a new way.
+          #
+          # BSD first, then GNU, then fail LOUD naming both errors — the same
+          # shape ``runner-health-watchdog.yml``'s ``_github_utc_epoch`` uses.
+          # A silent fallback here would delete against a wrong cutoff.
+          case "${MAX_AGE_HOURS}" in
+            ''|*[!0-9]*)
+              echo "artifact-purge: max_age_hours must be a positive integer, got '${MAX_AGE_HOURS}'" >&2
+              exit 1
+              ;;
+          esac
+          # Strip leading zeros BEFORE testing for zero, and use the normalised
+          # value from here on. The digit test above cannot do it: an arm of
+          # ``0`` rejects only the single-character zero, so ``00`` is
+          # all-digits, is not that one string, and passed the guard entirely.
+          # It then computed a cutoff at the CURRENT time, and the purge
+          # selects everything older than the cutoff -- i.e. essentially every
+          # artifact in the repo, rather than refusing a non-positive age.
+          # Normalising also removes any chance of a ``date`` implementation
+          # reading ``010`` as octal.
+          max_age_hours="${MAX_AGE_HOURS#"${MAX_AGE_HOURS%%[!0]*}"}"
+          if [ -z "${max_age_hours}" ]; then
+            echo "artifact-purge: max_age_hours must be a positive integer, got '${MAX_AGE_HOURS}'" >&2
+            exit 1
+          fi
+          cutoff_err="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge.XXXXXX")"
+          PURGE_TMP_FILES+=("${cutoff_err}")
+          if cutoff="$(date -u -v-"${max_age_hours}"H +%Y-%m-%dT%H:%M:%SZ 2>"${cutoff_err}")"; then
+            :
+          else
+            bsd_err="$(tr '\n' ' ' < "${cutoff_err}")"
+            if cutoff="$(date -u -d "${max_age_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ 2>"${cutoff_err}")"; then
+              :
+            else
+              gnu_err="$(tr '\n' ' ' < "${cutoff_err}")"
+              rm -f "${cutoff_err}"
+              echo "artifact-purge: cannot compute a UTC cutoff ${max_age_hours}h ago (BSD date -v: ${bsd_err:-no stderr}; GNU date -d: ${gnu_err:-no stderr})" >&2
+              exit 1
+            fi
+          fi
+          rm -f "${cutoff_err}"
+          echo "artifact-purge: cutoff=${cutoff} (max_age_hours=${max_age_hours}, dry_run=${DRY_RUN})"
+
+          # Stream artifacts older than the cutoff into a per-run temp file.
+          # NOT a fixed ``/tmp/...`` path: this job used to run on
+          # ``ubuntu-latest``, where every job got its own VM and a constant
+          # name was private by construction. It now shares a long-lived
+          # self-hosted host with every other repo's purge (hstack#1581), and
+          # the per-repo ``concurrency`` group does not serialise ACROSS repos,
+          # so two purges would read and delete from each other's candidate
+          # list.
+          # ``--paginate`` walks every page; the jq filter selects by
+          # the artifact's ``created_at`` (NOT ``updated_at`` — the
+          # GitHub API only mutates ``updated_at`` on download, which
+          # would let frequently-downloaded artifacts evade the
+          # cutoff and accumulate forever).
+          candidates="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-candidates.XXXXXX")"
+          PURGE_TMP_FILES+=("${candidates}")
+          gh api "repos/${REPO}/actions/artifacts" --paginate \
+            --jq ".artifacts[] | select(.created_at < \"${cutoff}\") | \"\(.id) \(.workflow_run.id // \"none\") \(.created_at) \(.size_in_bytes) \(.name)\"" \
+            > "${candidates}"
+
+          candidate_count="$(wc -l < "${candidates}" | tr -d ' ')"
+          echo "artifact-purge: candidates=${candidate_count}"
+          if [ "${candidate_count}" = "0" ]; then
+            echo "artifact-purge: nothing to delete — quota stayed bounded since last run"
+            exit 0
+          fi
+
+          # Show a sample so the run log carries enough evidence to
+          # debug an unexpected mass-deletion without re-querying the
+          # API.
+          echo "artifact-purge: first 20 candidates (id run_id created_at size_bytes name):"
+          head -20 "${candidates}"
+
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "artifact-purge: dry_run=true — listed candidates only, no deletions"
+            exit 0
+          fi
+
+          # Per-artifact DELETE. Each iteration captures ``gh``'s
+          # stderr (which carries the HTTP status from the REST API)
+          # so an all-failed run distinguishes 403 (token scope) from
+          # 404 (race with another purge / manual deletion) from 500
+          # (API outage). Discarding stderr made the final "see
+          # per-id stderr above" message point to evidence that did
+          # not exist — hstack#964 LOW finding follow-up.
+          deleted=0
+          failed=0
+          already_gone=0
+          skipped_live=0
+          err_log="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-error.XXXXXX")"
+          PURGE_TMP_FILES+=("${err_log}")
+          # An artifact of a run that is still queued or in progress is never
+          # deleted, whatever its age: a run re-attempted a day later, or one
+          # queued behind a saturated pool, still owns the artifacts of its
+          # earlier attempts, and deleting them mid-run breaks the very job
+          # that uploaded them. Ask the API for the owning run's status; only
+          # `completed` -- or a run that no longer exists (HTTP 404) -- frees
+          # its artifacts. An unreadable status skips the artifact and counts
+          # as a failure, so the purge goes red instead of guessing.
+          run_status_cache="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-runs.XXXXXX")"
+          PURGE_TMP_FILES+=("${run_status_cache}")
+          status_err="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-status.XXXXXX")"
+          PURGE_TMP_FILES+=("${status_err}")
+          # Memoised per run: one run usually owns many artifacts, so this
+          # costs one API call per run, not per artifact. stderr is kept apart
+          # from the status so a gh warning can never read as a status value.
+          owning_run_status() {
+            local cached run_status
+            cached="$(awk -v run="$1" '$1 == run { print $2; exit }' "${run_status_cache}")"
+            if [ -n "${cached}" ]; then
+              printf '%s\n' "${cached}"
+              return 0
+            fi
+            if run_status="$(gh api "repos/${REPO}/actions/runs/$1" --jq '.status' 2>"${status_err}")"; then
+              if [ -z "${run_status}" ]; then
+                echo "empty status for run $1" > "${status_err}"
+                return 1
+              fi
+            elif grep -q "HTTP 404" "${status_err}"; then
+              run_status="completed"
+            else
+              return 1
+            fi
+            printf '%s %s\n' "$1" "${run_status}" >> "${run_status_cache}"
+            printf '%s\n' "${run_status}"
+          }
+          while read -r id run_id rest; do
+            if [ -z "${id}" ]; then
+              continue
+            fi
+            if [ "${run_id}" != "none" ]; then
+              if ! run_status="$(owning_run_status "${run_id}")"; then
+                failed=$((failed + 1))
+                echo "artifact-purge: cannot read the status of run ${run_id} owning artifact id=${id}; NOT deleting it: $(head -1 "${status_err}")" >&2
+                printf 'id=%s run=%s status-read failed\n%s\n---\n' "${id}" "${run_id}" "$(cat "${status_err}")" >> "${err_log}"
+                continue
+              fi
+              if [ "${run_status}" != "completed" ]; then
+                skipped_live=$((skipped_live + 1))
+                echo "artifact-purge: artifact id=${id} belongs to run ${run_id} (status=${run_status}); kept until that run completes"
+                continue
+              fi
+            fi
+            # ``set -e`` would abort the loop the first time
+            # ``gh api`` returns non-zero, because the command-
+            # substitution's exit status propagates to the
+            # surrounding assignment — making the per-id diagnostic
+            # branch dead code. Wrap in ``if`` so ``set -e`` is
+            # suppressed for the conditional while the real exit
+            # code lands in ``api_rc`` for the ``else`` arm to log.
+            if api_err="$(gh api -X DELETE "repos/${REPO}/actions/artifacts/${id}" 2>&1 >/dev/null)"; then
+              api_rc=0
+              deleted=$((deleted + 1))
+            else
+              api_rc=$?
+              first_err_line="$(printf '%s\n' "${api_err}" | head -1)"
+              case "${api_err}" in
+                *"HTTP 404"*)
+                  # NOT a failure. The candidate list is a snapshot, so an
+                  # artifact can expire or be deleted between listing and
+                  # DELETE. 404 means it is already gone, which is exactly the
+                  # outcome this job wants.
+                  already_gone=$((already_gone + 1))
+                  echo "artifact-purge: artifact id=${id} already absent (HTTP 404) — counted as done" >&2
+                  ;;
+                *)
+                  failed=$((failed + 1))
+                  echo "artifact-purge: DELETE failed for artifact id=${id} rc=${api_rc} err=${first_err_line:-<empty>} (continuing)" >&2
+                  printf 'id=%s rc=%s\n%s\n---\n' "${id}" "${api_rc}" "${api_err}" >> "${err_log}"
+                  ;;
+              esac
+            fi
+          done < "${candidates}"
+          echo "artifact-purge: deleted=${deleted} already_gone=${already_gone} skipped_live=${skipped_live} failed=${failed} candidates=${candidate_count}"
+
+          # ANY genuine failure is loud, and loud means an Actions annotation
+          # rather than a line in stderr. Tolerating partial failure used to be
+          # justified by "a single 404 race shouldn't page the operator", which
+          # was fair -- but a 404 is now counted as already_gone, because the
+          # artifact being absent IS the outcome this job wants. That removes
+          # the only reason to stay quiet about the rest: a 403 is a token
+          # scope problem and a 5xx is an API outage, and neither fixes itself.
+          # Leaving those green hid an undeletable artifact across scheduled
+          # runs with the evidence only in stderr (review round 3 on
+          # hstack#1581).
+          if [ "${failed}" -gt "0" ]; then
+            if [ "${deleted}" = "0" ] && [ "${already_gone}" = "0" ] && [ "${skipped_live}" = "0" ]; then
+              echo "::error::artifact-purge: every candidate failed (${failed} of ${candidate_count}: DELETE or owning-run status read) — token scope or API outage?"
+            else
+              echo "::error::artifact-purge: ${failed} of ${candidate_count} candidates failed, DELETE or owning-run status read (${deleted} deleted, ${already_gone} already gone, ${skipped_live} kept for a live run) — a persistent failure will not clear itself"
+            fi
+            echo "artifact-purge: per-id gh stderr follows:" >&2
+            cat "${err_log}" >&2 || true
+            exit 1
+          fi

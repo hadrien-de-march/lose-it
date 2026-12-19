@@ -1,0 +1,357 @@
+name: PR CI Observability Watchdog
+
+# hstack#1275: detect the false-green PR shape where an open PR head has no
+# usable PR-head run for the canonical CI workflow, but GitHub still
+# shows a check row from a separate push/backstop workflow such as
+# ``empty-pr-push-backstop``. The watchdog is PR-specific, so it lives outside
+# runner-health: runner-health answers "is the pool degraded?", while this
+# answers "did a PR head fail to get a real PR CI verdict?".
+#
+# Remediation uses the canonical CI workflow's documented ``workflow_dispatch``
+# input (`pr=<number>`), which re-resolves the PR's current head/base without
+# pushing an empty commit. The scheduled run exits red whenever it dispatches or
+# fails to dispatch a repair, so the operator gets a visible alarm instead of a
+# green scheduled run hiding the false-green PR surface.
+#
+# hstack#1731: a CONFLICTING PR is runless BY DESIGN — GitHub creates no
+# ``pull_request`` run while the PR has a merge conflict, and it stops
+# refreshing ``refs/pull/<N>/merge``, which keeps pointing at a merge against
+# an OLDER base. ``ci.yml``'s dispatch path checks out exactly that merge ref,
+# so dispatching for a conflicting head would grade a stale tree and burn a
+# pool slot every tick without ever producing a verdict for the current base.
+# The watchdog therefore dispatches ONLY for ``mergeable == MERGEABLE`` and
+# reports the other states by name (CONFLICTING: resolve against the base and
+# push; UNKNOWN: GitHub has not computed mergeability yet, re-probed next tick).
+#
+# hstack#5080: GitHub starves this cron (21 of 336 scheduled runs in 7 days),
+# so it is no longer the first repair. ``empty-pr-push-backstop.yml`` runs on
+# every push and repairs its own head after a short bounded wait; this
+# watchdog is that backstop's own backstop. Both run the SAME per-PR logic,
+# rendered from ``pr-ci-runless-repair.partial.j2``, so they cannot drift: a
+# ``startup_failure`` run (no job ever started, hstack#4881) is no run, a run
+# cancelled by CI fail-fast after a failed job keeps its verdict, and a draft
+# is reported, never dispatched (its gated lanes skip; ``ready_for_review``
+# fires its run). hstack#5109: both filter the open PRs by base first, with
+# the partial's ``pr_ci_filter_by_base``: a PR whose base is not ``main`` is
+# runless BY DESIGN, so it is reported and never probed or dispatched.
+
+on:
+  schedule:
+    # Every 30 min by default; `watchdog_schedules.pr_ci_observability_watchdog`
+    # in .hstack.yaml sets a consumer's own (hstack#4343).
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-ci-observability-watchdog
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: detect PR heads missing real CI
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    steps:
+      - name: Probe open PR heads and dispatch missing CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          findings=()
+          runless_drafts=()
+          pr_ci_probe_err="$(mktemp "${TMPDIR:-/tmp}/hstack-observability-probe.XXXXXX")"
+          trap 'rm -f "$pr_ci_probe_err"' EXIT
+
+          # ---- pr-ci-runless-repair.partial.j2 (hstack#5080) -----------------
+          # ONE source for the per-PR repair of a head that got no usable
+          # ci.yml run, rendered into BOTH pr-ci-observability-watchdog.yml
+          # (cron, every open PR) and empty-pr-push-backstop.yml (every push,
+          # its own head) so the two cannot drift. The push backstop is the fast
+          # path: GitHub starves the watchdog's */30 cron (21 of 336 runs in 7
+          # days, hstack#5080), which stays as the backstop's own backstop.
+          # Callers set REPO and pr_ci_probe_err (a writable file for gh stderr).
+
+          _pr_ci_has_nonblank() {
+            [[ -n "${1//[[:space:]]/}" ]]
+          }
+
+          # A tab is IFS whitespace, so `read` collapses an empty field and shifts every later one into the wrong
+          # variable (hstack#5088, hstack#5109). GitHub's GraphQL declares these fields non-null (mergeable is the
+          # MERGEABLE/CONFLICTING/UNKNOWN enum), yet each open-PR projection prints a sentinel no real value can be
+          # for a null or empty string field, as in `.headRefName | pr_ci_field(":missing-head-ref")`.
+          PR_CI_TSV_JQ_DEFS='def pr_ci_field($missing): if . == null or . == "" then $missing else . end;'
+
+          # The only base ci.yml subscribes to (`pull_request: branches: [main]`). A PR on any other base is runless
+          # BY DESIGN (stacked-pr/notice reports it), so neither workflow probes or dispatches it (hstack#5109).
+          PR_CI_BASE_BRANCH=main
+          PR_CI_STACKED_SAID=""
+
+          # Split the TSV open-PR rows $1 by the base in column $2 BEFORE any count or probe: sets PR_CI_ELIGIBLE_ROWS
+          # to the rows on PR_CI_BASE_BRANCH and PR_CI_STACKED to "#<pr>" per other PR, and prints one "$3: ..." line
+          # per stacked PR, once per run (keyed by PR number: its head can move between polls). A row with no base, or
+          # whose base `cut` failed to extract, is in neither: rc 2, PR_CI_BASE_ERROR names every one.
+          pr_ci_filter_by_base() {
+            local rows="$1" column="$2" prefix="$3" row pr base head line rc
+            PR_CI_ELIGIBLE_ROWS=""
+            PR_CI_BASE_ERROR=""
+            PR_CI_STACKED=()
+            while IFS= read -r row; do
+              [[ -n "$row" ]] || continue
+              pr="${row%%$'\t'*}"
+              rc=0
+              base="$(printf '%s\n' "$row" | cut -f "$column" 2>"$pr_ci_probe_err")" || rc=$?
+              if [[ "$rc" -ne 0 ]]; then
+                PR_CI_BASE_ERROR+="${PR_CI_BASE_ERROR:+; }PR #${pr}: cut failed extracting baseRefName from column ${column} (exit ${rc}): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              elif [[ "$base" == "$PR_CI_BASE_BRANCH" ]]; then
+                PR_CI_ELIGIBLE_ROWS+="${row}"$'\n'
+              elif [[ -z "$base" || "$base" == ":missing-base-ref" ]]; then
+                PR_CI_BASE_ERROR+="${PR_CI_BASE_ERROR:+; }PR #${pr}: missing PR baseRefName in the open-PR listing"
+              else
+                PR_CI_STACKED+=("#${pr}")
+                head="${row#*$'\t'}"
+                line="${prefix}: PR #${pr} ${head%%$'\t'*}: base '${base}' is not ${PR_CI_BASE_BRANCH}, so ci.yml never runs for this stacked PR (stacked-pr/notice reports it); not dispatched"
+                [[ $'\n'"$PR_CI_STACKED_SAID" == *$'\n'"${pr}"$'\n'* ]] || { echo "$line"; PR_CI_STACKED_SAID+="${pr}"$'\n'; }
+              fi
+            done < <(printf '%s\n' "$rows")
+            [[ -z "$PR_CI_BASE_ERROR" ]] || return 2
+          }
+
+          # "<id>\t<status>\t<conclusion>" for every ci.yml pull_request or
+          # workflow_dispatch run of head $1.
+          pr_ci_run_rows() {
+            gh api --paginate "repos/${REPO}/actions/runs?head_sha=$1&per_page=100" \
+              --jq '.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and (.event == "pull_request" or .event == "workflow_dispatch")) | [.id, .status, (.conclusion // "")] | @tsv' \
+              2>"$pr_ci_probe_err"
+          }
+
+          # A usable run is live, or finished with a verdict. A startup_failure
+          # never started a job (GitHub's "workflow file issue", seen while the
+          # owner's API quota was at 0, hstack#4881), so it is no run at all.
+          pr_ci_usable_runs() {
+            printf '%s\n' "$1" | awk -F '\t' 'NF && ($2 != "completed" || ($3 != "cancelled" && $3 != "skipped" && $3 != "startup_failure")) { print }'
+          }
+
+          # ci.yml cancels its own run when a lane fails (fleet-wide fail-fast, Agent PR Review included), so a run
+          # that DELIVERED a verdict ends `cancelled`, with the job that failed still `failure`. That run is coverage:
+          # dispatching again only re-runs the same failing head, review included (LuminaSpot #287, 2026-10-27: four
+          # Agent Reviews of one head). A run cancelled because a newer head superseded it has no failed job and stays
+          # non-coverage. Prints the run id; rc 1 none, rc 2 probe failed.
+          _pr_ci_failfast_verdict_run() {
+            local run_id run_status run_conclusion failed_jobs
+            while IFS=$'\t' read -r run_id run_status run_conclusion; do
+              [[ "${run_status:-}" == "completed" && "${run_conclusion:-}" == "cancelled" ]] || continue
+              failed_jobs="$(gh api --paginate "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "failure") | .id' 2>"$pr_ci_probe_err")" || return 2
+              if _pr_ci_has_nonblank "$failed_jobs"; then
+                printf '%s\n' "$run_id"
+                return 0
+              fi
+            done < <(printf '%s\n' "$1")
+            return 1
+          }
+
+          # Classify the ci.yml coverage of head $1. Sets PR_CI_COVERAGE to
+          # covered | failfast | runless | probe_failed, and PR_CI_COVERAGE_DETAIL
+          # to the reason in words.
+          pr_ci_head_coverage() {
+            local rows usable_rows failfast_run startup_runs failfast_rc=0 filter_rc=0
+            PR_CI_COVERAGE=probe_failed
+            PR_CI_COVERAGE_DETAIL=""
+            if ! rows="$(pr_ci_run_rows "$1")"; then
+              PR_CI_COVERAGE_DETAIL="failed to inspect CI workflow runs: $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            # A failed filter is a failed probe: its empty output would read as
+            # runless (a dispatch), its partial output as coverage (hstack#5088).
+            usable_rows="$(pr_ci_usable_runs "$rows" 2>"$pr_ci_probe_err")" || filter_rc=$?
+            if [[ "$filter_rc" -ne 0 ]]; then
+              PR_CI_COVERAGE_DETAIL="failed to filter the CI workflow runs of ${REPO} at $1 (exit ${filter_rc}): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            if _pr_ci_has_nonblank "$usable_rows"; then
+              PR_CI_COVERAGE=covered
+              PR_CI_COVERAGE_DETAIL="a live or finished .github/workflows/ci.yml run is attached"
+              return 0
+            fi
+            failfast_run="$(_pr_ci_failfast_verdict_run "$rows")" || failfast_rc=$?
+            if [[ "$failfast_rc" -eq 0 ]]; then
+              PR_CI_COVERAGE=failfast
+              PR_CI_COVERAGE_DETAIL="run ${failfast_run} was cancelled by CI fail-fast after a job failed; its verdict stands"
+              return 0
+            fi
+            if [[ "$failfast_rc" -eq 2 ]]; then
+              PR_CI_COVERAGE_DETAIL="failed to inspect the jobs of a cancelled CI run: $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            PR_CI_COVERAGE=runless
+            PR_CI_COVERAGE_DETAIL="no usable .github/workflows/ci.yml pull_request/workflow_dispatch run"
+            startup_runs="$(printf '%s\n' "$rows" | awk -F '\t' '$3 == "startup_failure" { printf "%s%s", sep, $1; sep = ", " }')"
+            if _pr_ci_has_nonblank "$startup_runs"; then
+              PR_CI_COVERAGE_DETAIL="${PR_CI_COVERAGE_DETAIL} (startup_failure run ${startup_runs} never started a job, hstack#4881)"
+            fi
+          }
+
+          # Why ONE runless head must NOT be dispatched: args subject, pr, head
+          # branch, isDraft, mergeable, reason. Returns 0 and sets PR_CI_REPAIR
+          # (draft | missing_ref | conflicting | unknown_mergeable) and
+          # PR_CI_REPAIR_LINE when it refuses; returns 1 for a MERGEABLE ready PR.
+          _pr_ci_dispatch_refusal() {
+            local subject="$1" pr="$2" head_ref="$3" is_draft="$4" mergeable="$5" reason="$6"
+            if [[ "$is_draft" == "true" ]]; then
+              PR_CI_REPAIR=draft
+              PR_CI_REPAIR_LINE="${subject} (draft): ${reason}; NOT dispatched: a draft's CI lanes and Agent Review skip, and marking it ready fires its pull_request run"
+            elif [[ -z "$head_ref" || "$head_ref" == ":missing-head-ref" ]]; then
+              PR_CI_REPAIR=missing_ref
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; auto-dispatch FAILED: missing PR headRefName"
+            elif [[ "$mergeable" == "CONFLICTING" ]]; then
+              PR_CI_REPAIR=conflicting
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; NOT dispatched: PR is CONFLICTING with its base, so GitHub creates no pull_request run and refs/pull/${pr}/merge is stale (hstack#1731). Resolve the conflict against the base branch and push; the run appears on the new head."
+            elif [[ "$mergeable" != "MERGEABLE" ]]; then
+              PR_CI_REPAIR=unknown_mergeable
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; NOT dispatched: mergeable='${mergeable}' (expected MERGEABLE; GitHub has not computed mergeability yet)"
+            else
+              return 1
+            fi
+            return 0
+          }
+
+          # Act on ONE runless head: args pr, head sha, head branch, isDraft,
+          # mergeable, reason. Dispatches ci.yml only for a MERGEABLE ready PR,
+          # on its own head branch (--ref <head branch>, so the dispatched run's
+          # SHA is the PR head). Sets PR_CI_REPAIR to dispatched |
+          # dispatch_failed or a _pr_ci_dispatch_refusal state, and
+          # PR_CI_REPAIR_LINE to one line naming the PR, the head and why.
+          pr_ci_repair_runless_head() {
+            local pr="$1" head_sha="$2" head_ref="$3" is_draft="$4" mergeable="$5" reason="$6"
+            local subject="PR #${pr} ${head_sha}" dispatch_err dispatch_detail
+            if _pr_ci_dispatch_refusal "$subject" "$pr" "$head_ref" "$is_draft" "$mergeable" "$reason"; then
+              return 0
+            fi
+            dispatch_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pr-ci-dispatch.XXXXXX")"
+            if gh workflow run ci.yml --repo "$REPO" --ref "$head_ref" -f "pr=${pr}" 2>"$dispatch_err"; then
+              PR_CI_REPAIR=dispatched
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; dispatched ci.yml workflow_dispatch pr=${pr} ref=${head_ref}"
+            else
+              dispatch_detail="$(tr '\n' ' ' < "$dispatch_err")"
+              PR_CI_REPAIR=dispatch_failed
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; auto-dispatch FAILED for ref=${head_ref}: ${dispatch_detail}"
+            fi
+            rm -f "$dispatch_err"
+          }
+          # ---- end pr-ci-runless-repair.partial.j2 ----------------------------
+
+
+          _unique_csv() {
+            awk 'NF && !seen[$0]++ { if (printed) printf ", "; printf "%s", $0; printed=1 }'
+          }
+
+          _record_probe_failure() {
+            local message="$1"
+            local detail
+            detail="$(tr '\n' ' ' < "$pr_ci_probe_err")"
+            findings+=("${message}: ${detail}")
+          }
+
+          # What the head's check rows show: the false-green shape of hstack#1275
+          # is a head whose only row is empty-pr-push-backstop. This probe needs
+          # `checks: read`, which the push backstop does not hold, so it stays
+          # here, outside the shared partial. rc 1: the probe failed.
+          _check_rows_reason() {
+            local check_names check_count non_backstop_count
+            check_names="$(gh api --paginate "repos/${REPO}/commits/$1/check-runs?per_page=100" \
+              --jq '.check_runs[].name' 2>"$pr_ci_probe_err")" || return 1
+            check_count="$(printf '%s\n' "$check_names" | awk 'NF { count++ } END { print count + 0 }')"
+            non_backstop_count="$(printf '%s\n' "$check_names" | awk 'NF && $0 != "empty-pr-push-backstop" { count++ } END { print count + 0 }')"
+            if [[ "$check_count" -gt 0 && "$non_backstop_count" -eq 0 ]]; then
+              echo "only the empty-pr-push-backstop check row exists"
+            elif [[ "$check_count" -eq 0 ]]; then
+              echo "no check runs"
+            else
+              echo "check rows exist ($(printf '%s\n' "$check_names" | _unique_csv))"
+            fi
+          }
+
+          if ! pr_rows="$(gh pr list --repo "$REPO" --state open --limit 1000 \
+            --json number,headRefOid,headRefName,isDraft,url,mergeable,baseRefName \
+            --jq "${PR_CI_TSV_JQ_DEFS}"' .[] | [.number, (.headRefOid | pr_ci_field(":missing-head-oid")), (.headRefName | pr_ci_field(":missing-head-ref")), .isDraft, (.url | pr_ci_field(":missing-url")), (.mergeable | pr_ci_field(":missing-mergeable")), (.baseRefName | pr_ci_field(":missing-base-ref"))] | @tsv' \
+            2>"$pr_ci_probe_err")"; then
+            _record_probe_failure "failed to list open PRs for ${REPO}"
+          fi
+
+          # The push backstop's own base filter (hstack#5109): a stacked PR is
+          # runless by design, so it is reported, never probed or dispatched.
+          if ! pr_ci_filter_by_base "${pr_rows:-}" 7 "pr-ci-observability-watchdog"; then
+            findings+=("${PR_CI_BASE_ERROR}")
+          fi
+
+          # Every field is sentinelled, so read never shifts a column (hstack#5088).
+          while IFS=$'\t' read -r pr_number head_sha head_ref is_draft pr_url mergeable _; do
+            [[ -n "${pr_number:-}" ]] || continue
+            # Probing the sentinel finds no run and would dispatch a head nobody named (hstack#5124).
+            if [[ "$head_sha" == ":missing-head-oid" ]]; then
+              findings+=("PR #${pr_number}: missing PR headRefOid in the open-PR listing; not probed or dispatched")
+              continue
+            fi
+
+            pr_ci_head_coverage "$head_sha"
+            case "$PR_CI_COVERAGE" in
+              covered) continue ;;
+              failfast)
+                echo "pr-ci-observability-watchdog: PR #${pr_number} ${head_sha}: ${PR_CI_COVERAGE_DETAIL}, so nothing is dispatched"
+                continue
+                ;;
+              probe_failed)
+                findings+=("PR #${pr_number} ${head_sha}: ${PR_CI_COVERAGE_DETAIL}")
+                continue
+                ;;
+              runless) ;;
+              *)
+                findings+=("PR #${pr_number} ${head_sha}: unknown coverage state '${PR_CI_COVERAGE}' from pr_ci_head_coverage")
+                continue
+                ;;
+            esac
+
+            if ! check_reason="$(_check_rows_reason "$head_sha")"; then
+              _record_probe_failure "PR #${pr_number} ${head_sha}: failed to inspect check runs"
+              continue
+            fi
+
+            pr_ci_repair_runless_head "$pr_number" "$head_sha" "$head_ref" "$is_draft" "${mergeable:-}" \
+              "${check_reason}; ${PR_CI_COVERAGE_DETAIL}"
+            echo "pr-ci-observability-watchdog: ${PR_CI_REPAIR_LINE}" >&2
+            # A draft cannot merge, so it is no false-green surface: reported, never red.
+            if [[ "$PR_CI_REPAIR" == "draft" ]]; then
+              runless_drafts+=("#${pr_number}")
+            else
+              findings+=("${PR_CI_REPAIR_LINE} ${pr_url}")
+            fi
+          done < <(printf '%s' "$PR_CI_ELIGIBLE_ROWS")
+
+          if [[ "${#findings[@]}" -gt 0 ]]; then
+            echo "pr-ci-observability-watchdog: false-green PR CI surface detected" >&2
+            printf ' - %s\n' "${findings[@]}" >&2
+            exit 1
+          fi
+
+          # A runless draft is no false-green surface, but the summary must not
+          # claim it has CI (hstack#5088).
+          # Nor that a stacked PR has CI: ci.yml never runs for it (hstack#5109).
+          scope_note=""
+          if [[ "${#PR_CI_STACKED[@]}" -gt 0 ]]; then
+            scope_note=" (stacked PR(s) ${PR_CI_STACKED[*]} are not into ${PR_CI_BASE_BRANCH}, so ci.yml never runs for them: reported above, not probed)"
+          fi
+          if [[ "${#runless_drafts[@]}" -gt 0 ]]; then
+            echo "pr-ci-observability-watchdog: every open ready PR head into ${PR_CI_BASE_BRANCH} has a usable PR-head CI run; runless draft(s) ${runless_drafts[*]} have none and are reported above, not dispatched${scope_note}"
+            exit 0
+          fi
+          echo "pr-ci-observability-watchdog: all open PR heads into ${PR_CI_BASE_BRANCH} have a usable PR-head CI run${scope_note}"

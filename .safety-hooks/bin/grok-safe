@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Thin launcher shim for ``grok-safe``.
+#
+# Lives in .safety-hooks/bin so that once safety hooks are active,
+# the user can simply type `grok-safe "task"`.
+
+set -eu
+
+# CDPATH is unset per capture (hstack#1777): on a relative invocation an
+# exported CDPATH makes ``cd`` print its destination on stdout, which would
+# be captured into the path. ``cd``s stdout is discarded for the same reason.
+SCRIPT_DIR="$(unset CDPATH; cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
+REPO_ROOT="$(unset CDPATH; cd "$SCRIPT_DIR/../.." >/dev/null && pwd)"
+
+TARGET="$REPO_ROOT/scripts/grok-safe.sh"
+
+if [ -x "$TARGET" ]; then
+  exec "$TARGET" "$@"
+else
+  echo "hstack/grok-safe: could not find $TARGET" >&2
+  echo "hstack/grok-safe: make sure you have run 'hstack sync' in this repo." >&2
+  exit 127
+fi
