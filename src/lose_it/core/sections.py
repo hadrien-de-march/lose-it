@@ -106,7 +106,14 @@ def patch_entity_value(
         connection.deserialize(db_bytes)
         cursor = connection.execute(
             _UPDATE_SQL,
-            (value, deleted_int, timestamp, entry_pk, ENTITY_TYPE_FOOD_LOG_ENTRY, FOOD_LOG_TYPE_EXTRA),
+            (
+                value,
+                deleted_int,
+                timestamp,
+                entry_pk,
+                ENTITY_TYPE_FOOD_LOG_ENTRY,
+                FOOD_LOG_TYPE_EXTRA,
+            ),
         )
         action = "update"
         if cursor.rowcount == 0:

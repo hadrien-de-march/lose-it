@@ -1,0 +1,99 @@
+"""``gh`` reads of a repository under ANOTHER owner, as that owner's mapped account (hstack#4383).
+
+The board's own reader runs as one login (``github_login``). A repository of another organization, such as a pool
+member or a consumer under ``Datasight-Platform``, is private to that organization's account, so the board's login
+gets a 404 for it and the row reads UNKNOWN. :func:`owner_runner` maps the owner to its account through the daemons'
+``_daemon_gh_user_map.json`` (``codex_own_pr._gh_account``); :func:`owner_json` reads through it, cached and counted
+like every other board read. A repository of the board's own owner, or an owner the map does not name, keeps the
+board's reader.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from collections.abc import Callable, Sequence
+
+from deploy_evidence_deadline import run
+
+from check_platform.api_budget import admit
+from check_platform.context import Context, GhRunner, json_key
+from check_platform.gh_throttle import budget_of, retry_throttled
+from check_platform.rows import MeasureError, raise_for_gh_failure
+
+
+def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
+    """A ``gh`` runner for ``repo`` under ANOTHER owner, as that owner's mapped account; ``None``: the board's own
+    reader answers. A private repository of another organization is never read, and never 404s, as the board's
+    own account."""
+    owner = repo.split("/", 1)[0]
+    if owner == own_owner:
+        return None
+    try:
+        from codex_own_pr._gh_account import expected_account  # noqa: PLC0415 - optional scripts group
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("codex_own_pr", "codex_own_pr._gh_account"):
+            raise
+        return None
+    account = expected_account(owner=owner)
+    if not account:
+        return None
+    token_env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+
+    def runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        # `gh auth token --user` answers that account's token whichever account (or GH_TOKEN) is active.
+        proc = run(["gh", "auth", "token", "--user", account], env=token_env)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise MeasureError(f"gh auth token --user {account}", (proc.stderr or "no token").strip()[-300:])
+        return run(["gh", *argv], env={**os.environ, "GH_TOKEN": proc.stdout.strip()})
+
+    return runner
+
+
+def owner_json(ctx: Context, path: str, *, jq: str, ttl: float, runner: GhRunner | None,
+               before_live: Callable[[], None] | None = None) -> object:
+    """``gh api <path> --jq <jq>`` through ``runner`` (an :func:`owner_runner`), or the board's reader for ``None``.
+
+    The owner's answer is cached under its own key (``|as-owner``), so it never mixes with an answer the board's
+    login gave for the same path, and counts one call when it runs. ``before_live`` runs on a cache MISS only, just
+    before the call is counted: a caller's call budget refuses there, so a fresh cached answer is still served once
+    the budget is spent (hstack#5711).
+    """
+    if runner is None:
+        return ctx.gh.json(path, jq=jq, ttl=ttl, before_live=before_live)
+    owned = runner
+
+    def produce() -> object:
+        if before_live is not None:
+            before_live()
+        admit(ctx.gh, ["api", path, "--jq", jq])
+        ctx.gh.calls += 1
+        proc = retry_throttled(budget_of(ctx.gh), lambda: owned(["api", path, "--jq", jq]), f"gh api {path}")
+        if proc.returncode != 0:
+            raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
+        return json.loads(proc.stdout)
+
+    return ctx.gh.remember(owner_json_key(path, jq, owned=True), ttl, produce)
+
+
+def owner_json_key(path: str, jq: str, *, owned: bool) -> str:
+    """The cache key :func:`owner_json` reads ``path`` under: the owner's answer has its own."""
+    return json_key(path, jq) + ("|as-owner" if owned else "")
+
+
+def owner_json_uncached(ctx: Context, path: str, *, jq: str, runner: GhRunner | None,
+                        before_live: Callable[[], None] | None = None) -> object:
+    """:func:`owner_json` that never reads or writes the cache: a verification read that must see GitHub NOW. It is a
+    live call, so ``before_live`` (the caller's budget check) always runs and the call is counted."""
+    if before_live is not None:
+        before_live()
+    if runner is None:
+        return ctx.gh.json_uncached(path, jq=jq)
+    ctx.gh.may_read_uncached("REST")
+    admit(ctx.gh, ["api", path, "--jq", jq])
+    ctx.gh.calls += 1
+    proc = retry_throttled(budget_of(ctx.gh), lambda: runner(["api", path, "--jq", jq]), f"gh api {path}")
+    if proc.returncode != 0:
+        raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
+    return json.loads(proc.stdout)

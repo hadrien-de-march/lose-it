@@ -1,0 +1,129 @@
+name: Main Verdict Watchdog
+
+# Report when main is RED or has no current test verdict
+# (hstack porting program, Prompt 16). Rendered beside the canonical main-ci.yml.
+#
+# THE GAP THIS CLOSES. Under `main_ci.mode_select` a push to
+# main runs NO test lane and the run still concludes
+# `success`. Every reader of the run conclusion sees green, while the newest run
+# that actually tested anything may be red, or days old. So the watchdog reads
+# the verdict from the `Main CI full verification` JOB (the jobs endpoint is
+# where the truth is), and reports the ABSENCE of a verdict inside the window
+# as loudly as a failure: RED > UNVERIFIED > GREEN, in ONE rolling issue.
+#
+# COST. One `gh api` listing plus one jobs read per run until the verdict is
+# known, every three hours and after CI completes on the contract ref, on the
+# control pool. Completion triggers reduce dependence on delayed cron delivery.
+# It changes nothing CI runs;
+# it only decides whether anybody is told. Logic and tests:
+# scripts/pytest_freshness_watchdog.py, tests/test_pytest_freshness_watchdog.py.
+
+on:
+  workflow_run:
+    workflows: [CI, Main CI]
+    types: [completed]
+    branches: ['main']
+  schedule:
+    # Every 3 h at :41 by default; `watchdog_schedules.main_verdict_watchdog`
+    # in .hstack.yaml sets a consumer's own (hstack#4343).
+    - cron: "41 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the decision; touch no issue"
+        type: boolean
+        default: false
+
+# Naming ANY permission drops every unnamed one to `none`: `actions: read` is
+# what lets it read runs and jobs at all on a private repository.
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  # One at a time: two concurrent ticks could both find no rolling issue and
+  # both create one. A half-finished run has already mutated issues, so the
+  # next one queues behind it rather than cancelling it.
+  group: main-verdict-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: main carries a green test verdict within 192 h
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    # The verdict, handed to `attribute` so it never re-derives one of its own.
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      red_run_id: ${{ steps.verdict.outputs.red_run_id }}
+      red_head_sha: ${{ steps.verdict.outputs.red_head_sha }}
+    steps:
+      - name: Check out the watchdog
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          # Its own directory: a control job must not `git clean` the shared
+          # workspace a heavy lane keeps warm on the same listener.
+          path: .ci-main-verdict-watchdog
+          clean: false
+
+      - name: Classify the verdict and keep the rolling issue
+        id: verdict
+        working-directory: .ci-main-verdict-watchdog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          # Data, never source: read as $VAR so an input can never execute.
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "${REPO}"
+            --workflow main-ci.yml
+            --branch "main"
+            --window-hours "192"
+            --verdict-job "Main CI full verification"
+            --refill-hint "gh workflow run main-ci.yml --ref main -f merge_sha=<tip sha>"
+            --github-output "${GITHUB_OUTPUT}"
+          )
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          # Control Python: the first of $HSTACK_CONTROL_PYTHON, python3.12, python3 at 3.12 or newer.
+          control_python=""
+          control_python_why=""
+          for control_candidate in "${HSTACK_CONTROL_PYTHON:-}" python3.12 python3; do
+            [[ -n "${control_candidate}" ]] || continue
+            if ! control_path="$(command -v -- "${control_candidate}")"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
+              continue
+            fi
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+              continue
+            fi
+            # The last line: an interpreter may warn on stderr first.
+            control_version="${control_version##*$'\n'}"
+            control_major="${control_version%% *}"
+            control_minor="${control_version#* }"
+            if ! [[ "${control_major}" =~ ^[0-9]+$ && "${control_minor}" =~ ^[0-9]+$ ]]; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): printed '${control_version}', not a version"
+              continue
+            fi
+            if (( control_major < 3 || (control_major == 3 && control_minor < 12) )); then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor}, older than 3.12"
+              continue
+            fi
+            control_python="${control_path}"
+            break
+          done
+          if [[ -z "${control_python}" ]]; then
+            echo "::error title=No control Python::no Python 3.12 or newer on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            exit 1
+          fi
+          echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
+          "${control_python}" scripts/pytest_freshness_watchdog.py "${args[@]}"

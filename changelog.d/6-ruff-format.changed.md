@@ -1,0 +1,1 @@
+- Format the 9 source and conformance-test files that `ruff format --check` flagged on main, so the CI lint job starts green; no behaviour change.

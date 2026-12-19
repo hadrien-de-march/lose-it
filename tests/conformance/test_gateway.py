@@ -65,7 +65,9 @@ class FakeGateway:
                 out += _int_field(1, tx_id)
             changed = [row for row, at in self.rows.values() if at >= token]
             if changed:
-                out += _bytes_field(3, _int_field(1, 1) + b"".join(_bytes_field(23, r.encode()) for r in changed))
+                out += _bytes_field(
+                    3, _int_field(1, 1) + b"".join(_bytes_field(23, r.encode()) for r in changed)
+                )
         return httpx.Response(200, content=out + _int_field(4, now) + _int_field(5, now))
 
 

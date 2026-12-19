@@ -1,0 +1,485 @@
+name: Agent PR Review (manual dispatch)
+
+# Manual-only trigger. The automated reviewer runs as the ``agent-review``
+# job inside ``ci.yml`` on every PR; this workflow exists so an operator
+# can re-run the reviewer on a specific PR without pushing a no-op commit
+# (e.g. to retry after an upstream-CLI outage clears, or to confirm a
+# verdict after re-authenticating Claude/Codex on the runner).
+#
+# Both this workflow AND ci.yml's agent-review job invoke the same
+# canonical reviewer at ``.github/agent-review.sh`` (legacy
+# ``scripts/agent-review.sh`` accepted transitionally — see ci.yml.j2's
+# overlay step for the full self-approval-guard rationale). The
+# canonical reviewer cascade is codex, then grok, then claude.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Per-(workflow, pr_number) lane: at most one manual re-dispatch for
+  # a given PR runs at a time. ``cancel-in-progress: true`` is
+  # intentional here (vs. ``false`` in ci.yml's per-(workflow, ref)
+  # lane) because manual re-dispatch implies the operator wants the
+  # LATEST review, not the in-flight one. hstack#641 (per-runner
+  # concurrency cap mitigation 1).
+  group: agent-pr-review-${{ github.event.inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Agent PR Review (manual)
+    # Self-hosted: the reviewer invokes ``claude`` and ``codex`` CLIs that live
+    # on the self-hosted pool only. Targets the configurable
+    # ``ci_self_hosted_runner_labels`` (default macOS/ARM64) so a consumer whose
+    # CLIs live on different hardware points it there. Mirrors ci.yml's
+    # agent-review job pinning.
+    runs-on: [self-hosted, pool-review]
+    # Match the automatic path: a 30-minute model budget still needs setup,
+    # checkout, verdict publication, and cleanup headroom.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      statuses: write
+      # hstack#1392: agent-review.sh resolves its numeric job id via the
+      # list-jobs endpoint (for per-attempt verdict-comment binding), which
+      # requires ``actions: read``; without it the scoped token 403s and binding
+      # degrades to the run-id / publication-window fallback.
+      actions: read
+    # Runner-scoped concurrency on top of the workflow-level per-PR
+    # lane above. Without this, two manual re-dispatches on DIFFERENT
+    # PRs land on the same self-hosted Mac at once. Job-name suffix
+    # HARDCODED to ``review`` because ``${{ github.job }}`` is
+    # unavailable at concurrency-eval time (collapses all jobs into one
+    # lane). ``queue: max`` keeps cross-PR manual-review backlog FIFO
+    # instead of replacing the older pending rerun when a newer PR is
+    # dispatched onto the same lane. See ci.yml.j2's quality job for
+    # the rationale. hstack#652 + #656.
+    concurrency:
+      group: runner-self-hosted-${{ github.workflow }}-review
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Isolate $TMPDIR for this CI job
+        # See ci.yml.j2's quality job for the full rationale
+        # (hstack#652).
+        shell: bash
+        run: |
+          JOB_TMP="${RUNNER_TEMP}/hstack-job-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+          mkdir -p "$JOB_TMP"
+          echo "TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+          echo "HSTACK_WORKTREE_LOCK_TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+          echo "Isolated TMPDIR=$JOB_TMP for job ${{ github.job }} (run ${{ github.run_id }} attempt ${{ github.run_attempt }})"
+
+      - name: Resolve PR metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          PR_NUMBER: ${{ github.event.inputs.pr_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          payload="$(gh pr view "$PR_NUMBER" --repo "$REPO" \
+            --json number,url,baseRefName,headRefName,headRefOid,isCrossRepository)"
+          number="$(echo "$payload" | jq -r '.number')"
+          url="$(echo "$payload" | jq -r '.url')"
+          base_ref="$(echo "$payload" | jq -r '.baseRefName')"
+          head_sha="$(echo "$payload" | jq -r '.headRefOid')"
+          is_cross="$(echo "$payload" | jq -r '.isCrossRepository')"
+          should_run="true"
+          skip_reason=""
+          # hstack#1397: this workflow is an explicit operator rerun, so draft
+          # state is not an exclusion. Automatic draft admission remains in
+          # ci.yml and re-triggers on ready_for_review.
+          if [[ "$is_cross" == "true" ]]; then
+            should_run="false"; skip_reason="Cross-repo PRs cannot run the manual review."
+          elif [[ "$base_ref" != "main" ]]; then
+            should_run="false"; skip_reason="Only PRs targeting main can run the manual review."
+          fi
+          {
+            echo "number=$number"
+            echo "url=$url"
+            echo "base_ref=$base_ref"
+            echo "head_sha=$head_sha"
+            echo "should_run=$should_run"
+            echo "skip_reason=$skip_reason"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Reject ineligible PR
+        if: steps.meta.outputs.should_run != 'true'
+        run: |
+          echo "Refusing PR #${{ steps.meta.outputs.number }}: ${{ steps.meta.outputs.skip_reason }}" >&2
+          exit 1
+
+      # Mirror ci.yml's overlay-from-main pattern: the reviewer that runs
+      # MUST come from the canonical branch (main), never from the PR
+      # head, otherwise a malicious PR could rewrite the reviewer to
+      # always pass. PR head is checked out for diff context only.
+      - name: Checkout PR head (for diff + repo state)
+        if: steps.meta.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Bring main's trusted scripts in BEFORE running any pre-flight
+      # step. Otherwise the sweep below would execute the PR head's
+      # copy of ``ci-preflight-sweep.sh``, which an attacker PR could
+      # rewrite to do anything (kill -9 -1, exfiltrate the runner's
+      # secrets, etc.) on the self-hosted reviewer host. The same
+      # subdir is then reused by the "Overlay main's reviewer" step
+      # below to source the canonical agent-review.sh and prompt.
+      # Origin: agent-review HIGH on PR #645.
+      - name: Checkout main's trusted scripts (cannot be modified by the PR)
+        if: steps.meta.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _reviewer_main
+          fetch-depth: 1
+          # Sparse cone: only the directories this job reads from
+          # ``_reviewer_main`` (the sweep, the reviewer and its siblings,
+          # ``shell/hstack.zsh``). A full checkout downloaded main's whole
+          # tree on every review to copy a handful of files. No ``filter:``:
+          # in actions/checkout v4 it overrides ``sparse-checkout``
+          # (hstack#1771), and v4 already fetches a sparse checkout with
+          # blob:none. ``tests/test_reviewer_main_sparse_checkout.py`` pins
+          # this list against every ``_reviewer_main/<path>`` the job reads.
+          sparse-checkout: |
+            .github
+            scripts
+            shell
+
+      - name: Pre-flight orphan-process sweep
+        # hstack#641 mitigation 2: kill stale codex/claude worker
+        # subprocesses on the self-hosted runner before this manual
+        # re-dispatch spawns its own. See ci.yml.j2's ``quality`` job
+        # for the full rationale (positional-argv allowlist, supervisor
+        # backstop, age threshold). Best-effort; never fails the job.
+        #
+        # We deliberately invoke the copy from ``_reviewer_main``
+        # (main's canonical) rather than the PR head's
+        # ``scripts/ci-preflight-sweep.sh`` so a malicious PR cannot
+        # tamper with the sweep script and run arbitrary code on the
+        # self-hosted reviewer before the self-approval guard
+        # activates. Origin: agent-review HIGH on PR #645.
+        if: steps.meta.outputs.should_run == 'true'
+        run: |
+          if [[ -x _reviewer_main/scripts/ci-preflight-sweep.sh ]]; then
+            bash _reviewer_main/scripts/ci-preflight-sweep.sh
+          else
+            echo "_reviewer_main/scripts/ci-preflight-sweep.sh not present on main; skipping sweep (transitional state on the first PR adopting the script)."
+          fi
+
+      - name: Runner state snapshot
+        # hstack#641 mitigation 5. Best-effort.
+        if: steps.meta.outputs.should_run == 'true'
+        run: |
+          echo "=== top -l 1 (head 20) ==="
+          top -l 1 -n 0 2>/dev/null | head -n 20 || true
+          echo "=== sysctl vm.loadavg ==="
+          sysctl -n vm.loadavg 2>/dev/null || true
+          echo "=== orphan worker count (matching sweep allowlist) ==="
+          orphan_total="$(ps -axwwo args= 2>/dev/null \
+            | grep -E '(-m codex_own_pr (run|batch|probe-engine|daemon)|/codex-own-pr\.sh|claude --dangerously-skip-permissions -p)' \
+            | grep -v -E '_daemon-loop|codex-own-pr-daemon\.sh|claude-own-pr-daemon\.sh' \
+            | wc -l \
+            | tr -d ' ' \
+            || echo unknown)"
+          echo "orphan_worker_processes=${orphan_total}"
+
+      - name: Overlay main's reviewer into the working tree
+        if: steps.meta.outputs.should_run == 'true'
+        run: |
+          # Source lookup order matches ci.yml.j2's agent-review job:
+          # (1) ``.github/agent-review.sh`` (current canonical, hstack v0.4+),
+          # (2) ``scripts/agent-review.sh`` (legacy, transitional fallback).
+          # See ci.yml.j2 for the full overlay-guard rationale.
+          if [ -f _reviewer_main/.github/agent-review.sh ] && \
+             [ -f _reviewer_main/.github/agent-review-prompt.md ]; then
+            reviewer_src_sh="_reviewer_main/.github/agent-review.sh"
+            reviewer_src_policy="_reviewer_main/.github/agent-review-policy.sh"
+            reviewer_src_prompt="_reviewer_main/.github/agent-review-prompt.md"
+          elif [ -f _reviewer_main/scripts/agent-review.sh ] && \
+               [ -f _reviewer_main/scripts/agent-review-prompt.md ]; then
+            reviewer_src_sh="_reviewer_main/scripts/agent-review.sh"
+            reviewer_src_policy="_reviewer_main/scripts/agent-review-policy.sh"
+            reviewer_src_prompt="_reviewer_main/scripts/agent-review-prompt.md"
+          else
+            echo "FATAL: main lacks agent-review.sh in both .github/ and scripts/." >&2
+            exit 1
+          fi
+          # This directory lives in the PR checkout. Recreate it from scratch
+          # so an optional asset missing from trusted main can never leave a
+          # same-named PR-head executable or shell fragment behind. Mirrors
+          # ci.yml.j2's overlay; without it a PR-head
+          # .hstack-reviewer/agent-review-policy.sh would survive the
+          # no-policy-on-main branch below and pick its own reviewers.
+          rm -rf .hstack-reviewer
+          mkdir -p .hstack-reviewer
+          cp "${reviewer_src_sh}" .hstack-reviewer/agent-review.sh
+          cp "${reviewer_src_prompt}" .hstack-reviewer/agent-review-prompt.md
+          # The propagated reviewer POLICY, staged from TRUSTED MAIN beside the
+          # script. agent-review.sh resolves it at $SCRIPT_DIR, which is this
+          # directory, so without this copy a policy synced into the consumer
+          # is INERT in every real run and the review silently keeps the
+          # built-in defaults (agent-review HIGH on hstack#1904). Read from
+          # main, never from the PR head: a PR must not be able to choose the
+          # reviewers or raise the effort ceiling that judges it. The file is
+          # OPTIONAL — a consumer that has not synced one simply has none.
+          if [[ -f "${reviewer_src_policy}" ]]; then
+            cp "${reviewer_src_policy}" .hstack-reviewer/agent-review-policy.sh
+            echo "Staged main's reviewer policy from ${reviewer_src_policy}."
+          else
+            echo "No reviewer policy on main at ${reviewer_src_policy}; built-in defaults apply."
+          fi
+          # The codex WEEKLY-HEADROOM helper, staged from TRUSTED MAIN beside the
+          # script for the same reason as the policy: agent-review.sh resolves
+          # it at $SCRIPT_DIR, which is this directory. It reads a codex
+          # account's auth.json, so it is never taken from the PR head. A main
+          # that has not synced it yet has none: the cascade then FAILS CLOSED
+          # (every codex rung is skipped as WEEKLY-HEADROOM-UNPROVABLE, naming
+          # the missing file) rather than spending the account's extra credits.
+          reviewer_src_headroom="$(dirname "${reviewer_src_sh}")/codex_weekly_headroom.py"
+          if [[ -f "${reviewer_src_headroom}" ]]; then
+            cp "${reviewer_src_headroom}" .hstack-reviewer/codex_weekly_headroom.py
+            echo "Staged main's codex weekly-headroom helper from ${reviewer_src_headroom}."
+          else
+            echo "::warning title=Codex weekly-headroom helper missing on main::${reviewer_src_headroom} is absent on main, so every codex reviewer rung will be skipped as WEEKLY-HEADROOM-UNPROVABLE (fail closed). Run hstack sync to render it beside agent-review.sh."
+          fi
+          # Its token refresher (hstack#6072), loaded by path from beside the helper
+          # after a 401: it reads and REWRITES auth.json and posts the refresh token,
+          # so it too comes from TRUSTED MAIN only. A main without it leaves none:
+          # a 401 then stays WEEKLY-HEADROOM-UNPROVABLE, as before.
+          reviewer_src_refresher="$(dirname "${reviewer_src_sh}")/codex_token_refresh.py"
+          if [[ -f "${reviewer_src_refresher}" ]]; then
+            cp "${reviewer_src_refresher}" .hstack-reviewer/codex_token_refresh.py
+            echo "Staged main's codex token refresher from ${reviewer_src_refresher}."
+          else
+            echo "::warning title=Codex token refresher missing on main::${reviewer_src_refresher} is absent on main, so an expired codex reviewer token is not refreshed (the rung stays WEEKLY-HEADROOM-UNPROVABLE). Run hstack sync to render it beside agent-review.sh."
+          fi
+          # The Claude review APPROVAL helper (founders' decision 2026-12-16,
+          # hstack#6573), its four modules beside it, staged from TRUSTED MAIN for the
+          # same reason as the headroom helper: agent-review.sh resolves it at
+          # $SCRIPT_DIR, and it is the one thing that lets a Claude rung run, so it
+          # is never taken from the PR head. A main without it leaves none: every
+          # Claude rung is then skipped as CLAUDE-REVIEW-APPROVAL-UNPROVABLE.
+          for reviewer_grant_file in claude_review_grants.py claude_review_grants_flows.py claude_review_grants_ledger.py claude_review_grants_ops.py claude_review_grants_rules.py; do
+            reviewer_src_grant="$(dirname "${reviewer_src_sh}")/${reviewer_grant_file}"
+            if [[ -f "${reviewer_src_grant}" ]]; then
+              cp "${reviewer_src_grant}" ".hstack-reviewer/${reviewer_grant_file}"
+            else
+              echo "::warning title=Claude review approval helper missing on main::${reviewer_src_grant} is absent on main, so every Claude reviewer rung will be skipped as CLAUDE-REVIEW-APPROVAL-UNPROVABLE (fail closed). Run hstack sync to render it beside agent-review.sh."
+            fi
+          done
+          echo "Staged main's Claude review approval helper (where present)."
+          # The claude-api rung helper (founders' decision 2026-12-18, hstack#6573), sourced by
+          # agent-review.sh from beside it: it handles the API key, so it is staged from TRUSTED
+          # MAIN only. A main without it leaves none: the claude-api rung is skipped, fail closed.
+          reviewer_src_api="$(dirname "${reviewer_src_sh}")/agent-review-claude-api.sh"
+          if [[ -f "${reviewer_src_api}" ]]; then
+            cp "${reviewer_src_api}" .hstack-reviewer/agent-review-claude-api.sh
+          else
+            echo "::warning title=claude-api rung helper missing on main::${reviewer_src_api} is absent on main, so the claude-api reviewer rung will be skipped (fail closed). Run hstack sync to render it beside agent-review.sh."
+          fi
+          # theme-medium-trackers PR 2: the theme deferral tracker reader agent-review.sh imports at
+          # $SCRIPT_DIR (render_followup_originals: _own_pr_review_state_manifest.theme_tracker_body,
+          # _theme_inventory_scope.theme_scope and their import closure), staged from TRUSTED MAIN's scripts/ like the helper above, never from the
+          # PR head. A main without them leaves none: a theme tracker is then an INCOMPLETE row, so its
+          # follow-up cannot defer (fail closed).
+          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _deferral_original_dismissal _own_pr_review_state_followup; do
+            if [[ -f "_reviewer_main/scripts/${reviewer_module}.py" ]]; then
+              cp "_reviewer_main/scripts/${reviewer_module}.py" ".hstack-reviewer/${reviewer_module}.py"
+            else
+              echo "::warning title=Theme tracker reader missing on main::scripts/${reviewer_module}.py is absent on main, so a theme deferral tracker is graded INCOMPLETE (fail closed). Run hstack sync."
+            fi
+          done
+          chmod +x .hstack-reviewer/agent-review.sh
+          # The trusted-hstack-source resolution step (below) falls back
+          # to sourcing ``shell/hstack.zsh`` for ``$HSTACK_REPO`` /
+          # ``$HSTACK_TRUSTED_SOURCE``. Stage it from main alongside the
+          # reviewer so the fallback can read a copy that the PR head
+          # cannot rewrite.
+          if [[ -f _reviewer_main/shell/hstack.zsh ]]; then
+            cp _reviewer_main/shell/hstack.zsh .hstack-reviewer/hstack.zsh
+          fi
+          rm -rf _reviewer_main
+
+      - name: Resolve trusted local hstack source
+        id: trusted_hstack_source
+        if: steps.meta.outputs.should_run == 'true'
+        run: |
+          candidate="${HSTACK_TRUSTED_SOURCE:-${HSTACK_REPO:-}}"
+          hstack_version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          pattern = re.compile(r'^\s*hstack_version\s*:\s*(.*?)\s*(?:#.*)?$')
+          for line in Path('.hstack.yaml').read_text(encoding='utf-8').splitlines():
+              match = pattern.match(line)
+              if match is None:
+                  continue
+              print(match.group(1).strip().strip('\'"'))
+              raise SystemExit(0)
+          raise SystemExit('missing hstack_version in .hstack.yaml')
+          PY
+          )"
+          # The overlaid reviewer comes from main, so any repo-path
+          # fallback must also come from main rather than the PR head.
+          if [[ -z "$candidate" ]] && [[ -r .hstack-reviewer/hstack.zsh ]]; then
+            source .hstack-reviewer/hstack.zsh
+            candidate="${HSTACK_TRUSTED_SOURCE:-${HSTACK_REPO:-}}"
+          fi
+          # hstack#3526: a checkout that predates the pinned release tag sent the reviewer to `gh repo clone`, which a
+          # consumer's token cannot do for a private hstack. The trusted render was then unavailable, so every
+          # template path a sync PR added was reported as a REDIRECT_TO_HSTACK entry (16 throwaway issues for one
+          # consumer's 0.14.3 sync). Fetch exactly that tag from the checkout's own origin first, as
+          # managed-drift-guard does (hstack#2731): additive only, and an existing tag is never moved (no `+`).
+          if [[ -n "$candidate" ]] \
+            && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+            && ! git -C "$candidate" rev-parse --verify --quiet "v${hstack_version}^{commit}" >/dev/null 2>&1; then
+            fetch_err="$(mktemp "${TMPDIR:-/tmp}/hstack-review-tag-fetch.XXXXXX")"
+            if GIT_TERMINAL_PROMPT=0 git -C "$candidate" -c gc.auto=0 fetch --quiet --no-tags origin \
+                 "refs/tags/v${hstack_version}:refs/tags/v${hstack_version}" 2>"$fetch_err"; then
+              echo "Fetched tag v${hstack_version} into trusted local hstack source $candidate from its origin."
+            else
+              echo "Trusted local hstack source $candidate lacks tag v${hstack_version}, and fetching it from its origin failed:"
+              sed 's/^/[git fetch origin tag] /' "$fetch_err"
+            fi
+            rm -f "$fetch_err"
+          fi
+          if [[ -n "$candidate" ]] \
+            && git -C "$candidate" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+            && git -C "$candidate" rev-parse --verify --quiet "v${hstack_version}^{commit}" >/dev/null 2>&1; then
+            echo "path=$candidate" >> "$GITHUB_OUTPUT"
+            echo "Using trusted local hstack source for v${hstack_version}: $candidate"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "No trusted local hstack source resolved for v${hstack_version}; reviewer will fall back to gh repo clone."
+          fi
+
+      - name: Detect ghcr wheel-pull eligibility
+        # hstack#1266 review: the ``secrets`` context is NOT available in a
+        # step-level ``if:`` (only env/github/steps/needs/... are), so expose
+        # whether the HSTACK_PACKAGE_TOKEN secret is set as a step OUTPUT that
+        # the oras install gates on. This keeps the external setup action — and
+        # any wheel-pull cost — entirely OFF for consumers that did not opt in.
+        id: wheel_fallback
+        if: steps.meta.outputs.should_run == 'true'
+        env:
+          HSTACK_PACKAGE_TOKEN: ${{ secrets.HSTACK_PACKAGE_TOKEN }}
+        run: |
+          if [[ -n "${HSTACK_PACKAGE_TOKEN:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install oras (ghcr wheel-pull fallback for the trusted render)
+        # hstack#1265: when no local hstack checkout is resolved above
+        # (HSTACK_TRUSTED_SOURCE empty — the cross-org case where the runner
+        # account cannot read the private hstack source), agent-review.sh
+        # falls back to ``oras pull``-ing the pinned hstack wheel from the
+        # private ghcr package using HSTACK_PACKAGE_TOKEN, so the runner can
+        # render expected hashes WITHOUT read access to the hstack source.
+        # GATED on the HSTACK_PACKAGE_TOKEN secret being present (the
+        # wheel_fallback output) so a consumer that did NOT opt in NEVER
+        # installs this external action: when the secret is unset the step is
+        # skipped and agent-review.sh's source-clone path is unchanged — truly
+        # inert, no new failure point for non-opted-in consumers (hstack#1266
+        # review). KLLM carried this in a consumer overlay before it was
+        # promoted here.
+        if: steps.meta.outputs.should_run == 'true' && steps.wheel_fallback.outputs.enabled == 'true'
+        uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4 (pinned to a commit SHA: a token-backed step follows, so a mutable tag is a supply-chain risk — hstack#1268 review HIGH)
+
+      - name: Run agent review cascade
+        if: steps.meta.outputs.should_run == 'true'
+        env:
+          # See ci.yml.j2's cascade step for the rationale; manual
+          # re-dispatches must respect the same repo / org variable
+          # so the operator's flip applies whether the review runs
+          # via the per-PR job or this manual workflow.
+          AGENT_REVIEW_PRIMARY: ${{ vars.AGENT_REVIEW_PRIMARY }}
+          AGENT_REVIEW_REVIEWERS: ${{ vars.AGENT_REVIEW_REVIEWERS }}
+          # The claude-api rung's key (founders' decision 2026-12-18, hstack#6573): an Anthropic
+          # Console API key from the Actions secret of the same name. agent-review.sh moves it out
+          # of the environment at once and exports it only to that rung, which always runs LAST.
+          # No secret: the rung is skipped and the log says so; the key is never printed.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Its daily cap per repository, from review.claude_api.daily_reviews of .hstack.yaml
+          # (default 20); past it the rung is skipped: more needs the founders' approval.
+          AGENT_REVIEW_CLAUDE_API_DAILY_REVIEWS: "20"
+          # The plan-login anti-burst gap (founders' decision 2026-12-18, hstack#6573), from
+          # review.claude_plan.min_gap_minutes (default 10): at most one plan-login review in flight per
+          # repository and this many minutes between two starts; otherwise the plan rung is skipped.
+          AGENT_REVIEW_CLAUDE_PLAN_MIN_GAP_MINUTES: "10"
+          # Rungs taken OUT of the rotation while they stay configured, credentials kept
+          # (hstack#6573): never probed, never invoked. UNITED with the staged policy's
+          # value, so this variable can disable a rung at once and can never re-enable one.
+          AGENT_REVIEW_DISABLED_REVIEWERS: ${{ vars.AGENT_REVIEW_DISABLED_REVIEWERS }}
+          # The fleet ledger of founders' approvals of Claude reviews (hstack#6573),
+          # baked from review.claude_grants.ledger_repo; empty = this repository. The
+          # ledger TOKEN is never here: the approval helper reads it from its own file.
+          AGENT_REVIEW_CLAUDE_GRANT_LEDGER_REPO: ""
+          AGENT_REVIEW_FALLBACKS: ${{ vars.AGENT_REVIEW_FALLBACKS }}
+          AGENT_REVIEW_STAGE_PROBE: ${{ vars.AGENT_REVIEW_STAGE_PROBE }}
+          AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS: ${{ vars.AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS }}
+          AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS: ${{ vars.AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS }}
+          # hstack#3010: an over-limit claude/grok stage reviews the PR completely
+          # in bounded parts plus one cross-contract request instead of failing.
+          # Baked from ``review.packed_review`` (default "0": it turns one failed
+          # call into N+1 billed calls). The adapter runs from a TRUSTED hstack
+          # ``src`` (AGENT_REVIEW_PACKING_SRC) or the pinned verified install;
+          # the two windows are the accounts' effective context sizes.
+          AGENT_REVIEW_PACKED_REVIEW: "0"
+          AGENT_REVIEW_PACKING_SRC: ${{ vars.AGENT_REVIEW_PACKING_SRC }}
+          AGENT_REVIEW_PACKED_CLAUDE_CONTEXT_TOKENS: ${{ vars.AGENT_REVIEW_PACKED_CLAUDE_CONTEXT_TOKENS }}
+          AGENT_REVIEW_PACKED_GROK_CONTEXT_TOKENS: ${{ vars.AGENT_REVIEW_PACKED_GROK_CONTEXT_TOKENS }}
+          # hstack#3137: part requests in flight at once (script default 8); the cross
+          # request still runs alone, after every part.
+          AGENT_REVIEW_PACKED_CONCURRENCY: ${{ vars.AGENT_REVIEW_PACKED_CONCURRENCY }}
+          # The Codex reviewer's model: a repository variable over the fleet
+          # default. While the Codex weekly headroom is at or under the
+          # low-headroom percent (and above the 5 % skip floor), the reviewer
+          # runs the low-headroom model at its effort, and it is back on
+          # CODEX_REVIEW_MODEL by itself after the weekly reset: nothing is
+          # stored (OPERATOR RULING 2026-11-20; agent-review.sh "CODEX
+          # LOW-HEADROOM MODEL"). A value the script refuses skips the codex
+          # rung loudly, named; it never picks a model silently.
+          CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL || 'gpt-6.3-astra' }}
+          CODEX_REVIEW_LOW_HEADROOM_PERCENT: ${{ vars.CODEX_REVIEW_LOW_HEADROOM_PERCENT || '30' }}
+          CODEX_REVIEW_LOW_HEADROOM_MODEL: ${{ vars.CODEX_REVIEW_LOW_HEADROOM_MODEL || 'gpt-6.3-astra' }}
+          CODEX_REVIEW_LOW_HEADROOM_EFFORT: ${{ vars.CODEX_REVIEW_LOW_HEADROOM_EFFORT || 'low' }}
+          # The reasoning-effort CEILING for the WHOLE cascade, forwarded like
+          # its AGENT_REVIEW_* siblings so a repository variable reaches the
+          # script (hstack#1905). Before this line the knob was documented by
+          # agent-review.sh but INERT here: an operator lowering spend to
+          # ``medium`` kept reviewing at the script default, silently and in
+          # the expensive direction. Empty / unset = script default; a value
+          # the script does not accept is its problem to report, not ours.
+          CODEX_REVIEW_REASONING_EFFORT: ${{ vars.CODEX_REVIEW_REASONING_EFFORT }}
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          HSTACK_TRUSTED_SOURCE: ${{ steps.trusted_hstack_source.outputs.path }}
+          # hstack#1265: classic read:packages PAT for the ghcr wheel-pull
+          # fallback when no local hstack source is resolved (cross-org
+          # consumer). Empty when the secret is unset -> agent-review.sh keeps
+          # the source-clone path, so this is inert until an operator adds the
+          # HSTACK_PACKAGE_TOKEN secret to the consumer repo.
+          HSTACK_PACKAGE_TOKEN: ${{ secrets.HSTACK_PACKAGE_TOKEN }}
+          PR_NUMBER: ${{ steps.meta.outputs.number }}
+          PR_URL: ${{ steps.meta.outputs.url }}
+          REVIEW_SHA: ${{ steps.meta.outputs.head_sha }}
+        run: |
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          bash .hstack-reviewer/agent-review.sh

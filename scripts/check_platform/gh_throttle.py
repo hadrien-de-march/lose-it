@@ -1,0 +1,109 @@
+"""Bounded retries of a ``gh`` call GitHub throttled, one budget per board run (hstack#6443, hstack#6433).
+
+GitHub's secondary rate limit comes in bursts: a call it refuses with ``You have exceeded a secondary rate limit`` or
+HTTP 429 usually answers a few seconds later. Such a call is read again after a backoff (:data:`BACKOFF_SECONDS`), at
+most :data:`RETRIES_PER_CALL` times per call and :data:`RETRIES_PER_RUN` times per board run, whichever door the call
+takes: the board's own reader (:func:`throttled_runner`, wrapped once in ``cli.build_context``) and an owner's runner
+(``owner_reader``) draw on the SAME :class:`ThrottleBudget`, registered against the run's reader (:func:`share`,
+:func:`budget_of`). Past either bound the refused answer is returned as it is, so its row reads UNKNOWN naming it, and
+one throttled account can never stretch a board past its interval. Every retry, and the first refusal past the run's
+bound, is named on stderr. A retry is a second request of the same read: it is not counted as another board call. The
+section deadline (``section_clock``) still bounds every wait: a backoff sleep is interrupted by it.
+
+A read whose transport failed before GitHub answered (:data:`TRANSIENT_MARKERS`: a TLS handshake or dial timeout, a
+reset connection, an unexpected EOF) is retried the same way, on the same bounds: on 2026-12-15 one
+``net/http: TLS handshake timeout`` turned all three rows of the reviews section UNKNOWN for an hour. Any other
+failure (a 404, a 5xx, the REST quota floor's own refusal) is never retried here.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from weakref import WeakKeyDictionary
+
+#: What a throttled answer's stderr carries, matched case-insensitively.
+THROTTLE_MARKERS = ("secondary rate limit", "http 429")
+#: What a read whose transport failed before any GitHub answer carries (gh's Go HTTP client), matched the same way.
+TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
+#: The waits before each retry of one call; their count is the per-call bound.
+BACKOFF_SECONDS = (5.0, 20.0)
+RETRIES_PER_CALL = len(BACKOFF_SECONDS)
+RETRIES_PER_RUN = 6
+
+Proc = subprocess.CompletedProcess[str]
+Runner = Callable[[Sequence[str]], Proc]
+
+
+@dataclass
+class ThrottleBudget:
+    """The throttle retries one board run may still spend, and whether running out was already named."""
+
+    left: int = RETRIES_PER_RUN
+    spent_named: bool = False
+
+
+_BUDGETS: WeakKeyDictionary[object, ThrottleBudget] = WeakKeyDictionary()
+
+
+def share(reader: object, budget: ThrottleBudget) -> None:
+    """Register ``budget`` as the run's budget of ``reader`` (the board's ``GhReader``)."""
+    _BUDGETS[reader] = budget
+
+
+def budget_of(reader: object) -> ThrottleBudget:
+    """The run's budget of ``reader``; a reader nobody registered gets its own, as bounded."""
+    return _BUDGETS.setdefault(reader, ThrottleBudget())
+
+
+def is_throttled(proc: Proc) -> bool:
+    text = (proc.stderr or "").lower()
+    return proc.returncode != 0 and any(marker in text for marker in THROTTLE_MARKERS)
+
+
+def transient_cause(proc: Proc) -> str | None:
+    """The transport failure a failed read names (a :data:`TRANSIENT_MARKERS` entry), else ``None``."""
+    text = (proc.stderr or "").lower()
+    return next((marker for marker in TRANSIENT_MARKERS if marker in text), None) if proc.returncode != 0 else None
+
+
+def _retry_cause(proc: Proc, what: str) -> str | None:
+    """Why ``proc`` is read again (``GitHub throttled ...``, ``... failed before GitHub answered``), else ``None``."""
+    if is_throttled(proc):
+        return f"GitHub throttled {what}"
+    transient = transient_cause(proc)
+    return f"{what} failed before GitHub answered ({transient})" if transient else None
+
+
+def retry_throttled(budget: ThrottleBudget, call: Callable[[], Proc], what: str) -> Proc:
+    """``call()``, read again after each backoff while GitHub throttles it or its transport fails, within the call's
+    and the run's bounds."""
+    proc = call()
+    for delay in BACKOFF_SECONDS:
+        cause = _retry_cause(proc, what)
+        if cause is None:
+            return proc
+        if budget.left <= 0:
+            if not budget.spent_named:
+                budget.spent_named = True
+                print(f"check-platform: {cause}; the {RETRIES_PER_RUN} throttle retries of this board run are spent, "
+                      "so it and every later throttled call read as they answered", file=sys.stderr)
+            return proc
+        budget.left -= 1
+        print(f"check-platform: {cause}; read again in {delay:g}s ({budget.left} throttle retries left this board "
+              "run)", file=sys.stderr)
+        time.sleep(delay)
+        proc = call()
+    return proc
+
+
+def throttled_runner(runner: Runner, budget: ThrottleBudget) -> Runner:
+    """``runner`` with its throttled answers retried on ``budget``."""
+
+    def run(argv: Sequence[str]) -> Proc:
+        return retry_throttled(budget, lambda: runner(argv), f"gh {' '.join(argv[:2])}")
+
+    return run

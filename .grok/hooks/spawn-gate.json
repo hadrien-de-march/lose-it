@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(spawn_subagent|Task)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/grok-launch-gate: git rev-parse --show-toplevel failed; cannot find the repo scripts\" >&2; exit 2; }; exec python3 -I \"$root/scripts/agent_effort_gate_grok.py\"",
+            "timeout": 10,
+            "failClosed": true
+          }
+        ]
+      }
+    ]
+  }
+}

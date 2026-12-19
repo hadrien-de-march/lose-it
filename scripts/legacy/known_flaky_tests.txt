@@ -1,0 +1,25 @@
+# Known-flaky tests on the hstack self-hosted runner pool.
+#
+# Format: one entry per line, matched against the `FAILED tests/<file>::<test_name>`
+# line in the agent-review CI log.
+#
+# Comments (lines starting with #) and blank lines are ignored.
+#
+# An entry HERE means: when this test fails on a CI run, the daemon's
+# /own-pr-ci-failed prompt (templates/claude/commands/own-pr-ci-failed.md)
+# treats it as a Bucket C runner-environmental flake AND tries one
+# direct run/job rerun before escalating with USER DECISION REQUIRED.
+#
+# Do NOT add a test here just to silence a real failure. The escalation
+# path makes runner-environmental failures visible; auto-skip would
+# hide them. Add an entry only when:
+#   1. The failure has a known root cause that is NOT in the diff, AND
+#   2. There is an open hstack issue tracking the canonical fix, AND
+#   3. The fix is non-trivial (otherwise just fix it).
+#
+# Entries SHOULD reference the tracking issue. Format: `<test> # hstack#<N>`.
+
+tests/test_engine.py::TestEdgeCases::test_worktree_claim_quarantines_permission_denied_absolute_path_inside_worktree  # hstack pool-exhaustion under concurrent runner jobs; hstack#519 fixture canonicalization tracks
+tests/test_engine.py::TestEdgeCases::test_worktree_claim_quarantines_poisoned_slot_with_unpublished_work  # same pool-exhaustion family
+tests/test_codex_own_pr_wrapper.py::test_wrapper_refuses_to_reset_when_salvage_push_fails  # rc=127 on stripped-PATH runner; hstack#518 runner-setup runbook tracks
+tests/test_agent_review.py::TestReviewerFailureSummaries::test_infrastructure_comment_preserves_chatgpt_model_pin_hint  # rc=127 on stripped-PATH runner; same root cause

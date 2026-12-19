@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Quota-only gh entry point for daemon PATHs; other commands keep their normal resolution.
+
+The real ``gh`` is ``HSTACK_REAL_GH`` when set, else the first NATIVE executable named ``gh`` on PATH: every
+script wrapper (a file starting with ``#!``, or carrying the ``hstack-gh-wrapper`` marker) is skipped, so a
+second wrapper that execs "the next gh on PATH" can no longer bounce calls back here (hstack#4407).
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+SELF = Path(__file__).resolve()
+PIN_VAR = "HSTACK_REAL_GH"
+DEPTH_VAR = "HSTACK_GH_QUOTA_SHIM_DEPTH"
+CHAIN_VAR = "HSTACK_GH_QUOTA_SHIM_CHAIN"
+WRAPPER_MARKER = b"hstack-gh-wrapper"
+MAX_DEPTH = 3
+
+
+def is_wrapper(path: Path) -> bool:
+    with path.open("rb") as handle:
+        head = handle.read(4096)
+    return head.startswith(b"#!") or WRAPPER_MARKER in head
+
+
+def pinned_gh(pin: str) -> str:
+    path = Path(pin)
+    if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+        raise RuntimeError(f"{PIN_VAR}={pin!r} is not an absolute path to an executable file; "
+                           "point it at the real gh binary or unset it")
+    return str(path)
+
+
+def real_gh() -> str:
+    pin = os.environ.get(PIN_VAR, "")
+    if pin:
+        return pinned_gh(pin)
+    inspected = os.get_exec_path()
+    for directory in inspected:
+        candidate = Path(directory or ".") / "gh"
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        resolved = candidate.resolve()
+        if resolved != SELF and not is_wrapper(resolved):
+            return str(resolved)
+    raise RuntimeError(f"no native gh on PATH (script wrappers skipped); inspected: {os.pathsep.join(inspected)}; "
+                       f"install gh or set {PIN_VAR} to its absolute path")
+
+
+def chain() -> list[str]:
+    return [hop for hop in os.environ.get(CHAIN_VAR, "").split(os.pathsep) if hop]
+
+
+def checked_depth() -> int:
+    depth = int(os.environ.get(DEPTH_VAR, "0"))
+    if not 0 <= depth < MAX_DEPTH:
+        raise ValueError(f"quota shim recursion depth {depth} is outside 0..{MAX_DEPTH - 1}; "
+                         f"gh chain: {' -> '.join([*chain(), str(SELF)])}")
+    return depth
+
+
+def main() -> int:
+    try:
+        depth = checked_depth()
+        executable = real_gh()
+        os.environ[DEPTH_VAR] = str(depth + 1)
+        os.environ[CHAIN_VAR] = os.pathsep.join([*chain(), str(SELF), executable])
+        sys.path.insert(0, str(SELF.parent.parent / "bin"))
+        from gh_quota_floor import main as run_floor
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        print(f"hstack/gh-quota: {exc}", file=sys.stderr)
+        return 127
+    return run_floor(["run", "--gh", executable, "--", *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

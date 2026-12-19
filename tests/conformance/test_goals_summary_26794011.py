@@ -22,12 +22,28 @@ _INTEGER = "java.lang.Integer/3438268394"
 # Field kinds in declaration order, read from deserializer ``nPg`` of the
 # BFC488B2F9DCB4070D92CF9DD2B23810 permutation, with the token each one gets.
 _FIELDS: list[tuple[str, object]] = [
-    ("OBJECT", 0), ("OBJECT", 0), ("BOOLEAN", 1), ("DOUBLE", 1.5),
-    ("OBJECT", 0), ("OBJECT", 0), ("DOUBLE", 2.5), ("OBJECT", 0),
-    ("OBJECT", 0), ("OBJECT", 0), ("DOUBLE", 3.5), ("BOOLEAN", 0),
-    ("DOUBLE", 4.5), ("OBJECT", 0), ("OBJECT", 0), ("OBJECT", 0),
-    ("OBJECT", 0), ("OBJECT", 0), ("OBJECT", 0), ("OBJECT", 0),
-    ("DOUBLE", 5.5), ("BOOLEAN", 1),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("BOOLEAN", 1),
+    ("DOUBLE", 1.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 2.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 3.5),
+    ("BOOLEAN", 0),
+    ("DOUBLE", 4.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 5.5),
+    ("BOOLEAN", 1),
 ]
 _SENTINEL = 42
 

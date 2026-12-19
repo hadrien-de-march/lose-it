@@ -1,0 +1,375 @@
+"""The usage scan's transcript cache ACROSS runs: a warm ``gauge`` reads only the lines it can count.
+
+MEASURED 2026-12-05 on one Mac (load 46-65, 34 transcripts written in the hour, 2.4 GB): a room's ``claude-cli``
+member never got a turn, because its budget gate (``gauge --hours 1``) took 153-247 s and the driver stopped it at
+60 s. 85 % of that time decoded lines that cannot feed the gauge: tool results, attachments, snapshots, and old calls.
+
+Kept per transcript path in ``$HSTACK_USAGE_BURN_CACHE_DIR`` (default ``~/.hstack/claude-usage-burn-cache``, ``off``
+turns it off; written atomically, dropped once unseen for ``KEEP_S``): the file's identity, size and mtime, the end
+of its last COMPLETE line, and one verdict per complete line, window-free, taken from the record step 1 decoded:
+
+* INERT: its type is a text other than ``assistant`` and no output's fields repeat a key: ``read_line`` returns
+  nothing and records no failure for it, whatever the windows, the meter or the mode.
+* TIMED: an ``assistant`` record with the same clean fields and a readable instant: ``read_line`` returns nothing and
+  records nothing for it while that instant is outside both requested windows (``_read_record``, steps 2-4).
+* RAW: anything else: always read again and judged in full, as a run without the cache judges it.
+
+A warm read skips the INERT lines and the TIMED lines outside the windows, reads the others at their offsets in line
+order, then reads only the bytes after the kept end: its result is the full read's. An entry is used only for the same
+file (path, device, inode), not shrunk, its mtime unchanged when its size is, the same pipeline sources
+(``pipeline_digest``), and the same first and last ``ANCHOR_BYTES`` before the kept end. ASSUMED, as the runtime
+writes them: a transcript is only appended to. A damaged entry is ignored with a stderr note and rebuilt; the cache
+never changes a figure. Only the CLI process installs it (``install``); a library caller reads every line.
+"""
+
+from __future__ import annotations
+
+import heapq
+import os
+import re
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatch
+from hashlib import blake2b
+from pathlib import Path
+from typing import BinaryIO
+
+from claude_usage_burn_cache_entry import FORMAT, Entry, entry_in
+from claude_usage_burn_cache_entry import entry_out as entry_out  # the format, kept importable from here
+from claude_usage_burn_line import CARRIER_TYPE, Seen, Wants, Window, _groups, record_ts
+from claude_usage_burn_model import FileShrank, JsonObject, open_regular
+from claude_usage_label_json import RECORD_ERRORS, resolutions
+
+PREFIX = "claude_usage_burn"
+ENV = "HSTACK_USAGE_BURN_CACHE_DIR"
+#: An entry unseen this long is dropped: the longest window a scan reads is the 7-day week, plus a day.
+KEEP_S = 8 * 86400.0
+#: How many bytes at each end of the kept region are compared before a kept entry is trusted.
+ANCHOR_BYTES = 1 << 16
+WHITESPACE = b" \t\r\n"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+#: The modules whose code can decide a line's verdict or what the scan reads of it: EVERY ``claude_usage_*.py`` beside
+#: this one (a list of named modules missed ``claude_usage_burn_kinds.py``, review of 36273b5c3), so a change to any of
+#: them rebuilds every entry once.
+PIPELINE_GLOB = "claude_usage_*.py"
+#: Every file the cache writes starts with this: ``prune`` deletes nothing else (review of 36273b5c3).
+FILE_PREFIX = "claude-transcript-verdicts-"
+#: The exact names the cache writes: ``entry_file``'s, and ``mkstemp``'s temporary files beside them (its random part:
+#: letters, digits, underscores). A file that merely starts with the prefix is not one (review of c34feba30).
+OWNED = re.compile(re.escape(FILE_PREFIX) + r"[0-9a-f]{32}(?:\.json|[A-Za-z0-9_]{1,16}\.tmp)")
+INERT, TIMED, RAW = "inert", "timed", "raw"
+#: Judges one line the scan must read: ``(raw bytes, line number, the classifier or None) -> its record or None``.
+type Process[T] = Callable[[bytes, int, Seen], T | None]
+
+
+def note(what: str) -> None:
+    """A loud, never-refusing note on stderr: the cache only saves time, so its failure is a full read."""
+    print(f"{PREFIX}: WARNING: transcript cache: {what}", file=sys.stderr)
+
+
+def pipeline_digest(directory: Path = Path(__file__).resolve().parent) -> str:
+    """The digest of the format and of every ``PIPELINE_GLOB`` module's name and bytes, in name order. A directory
+    that cannot be listed raises its own error, and one holding no such module a ``FileNotFoundError`` naming it: a
+    digest of the format alone would vouch for no code (review of 57784d4d5)."""
+    modules = sorted(module for module in directory.iterdir() if fnmatch(module.name, PIPELINE_GLOB))
+    if not modules:
+        raise FileNotFoundError(f"no {PIPELINE_GLOB} module in {directory}: the cache cannot name its scan code")
+    digest = blake2b(str(FORMAT).encode())
+    for module in modules:
+        digest.update(module.name.encode() + b"\0" + module.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def micros(moment: datetime) -> int:
+    """An aware instant as whole microseconds since the epoch: exact, as ``instant`` reads it back."""
+    return (moment - EPOCH) // timedelta(microseconds=1)
+
+
+def instant(value: int) -> datetime:
+    return EPOCH + timedelta(microseconds=value)
+
+
+def verdict(record: JsonObject) -> tuple[str, int]:
+    """A decoded record's window-free verdict (the module docstring) and, TIMED, its instant in microseconds."""
+    try:
+        kind = record.get("type")
+        groups = _groups(record, Wants(None, None)).values()
+        if not isinstance(kind, str) or not all(_single(fields) for fields in groups):
+            return RAW, 0
+        if kind != CARRIER_TYPE:
+            return INERT, 0
+        problems: list[tuple[str, BaseException]] = []
+        moment = record_ts(record, problems)
+        return (TIMED, micros(moment)) if moment is not None and not problems else (RAW, 0)
+    except RECORD_ERRORS:
+        return RAW, 0
+
+
+def _single(fields: JsonObject) -> bool:
+    readings = resolutions(fields)
+    return readings is not None and len(readings) == 1 and readings[0] is fields
+
+
+def outside(value: int, windows: tuple[Window, Window]) -> bool:
+    """Whether a TIMED line's instant is outside every requested window ([start, end), None: not requested)."""
+    moment = instant(value)
+    return not any(window is not None and window[0] <= moment < window[1] for window in windows)
+
+
+class Builder:
+    """The entry a full read extends, one complete line at a time (``start`` then ``commit``)."""
+
+    def __init__(self, base: Entry) -> None:
+        self.entry = base
+        self.pending: tuple[int, int, int] = (0, 0, 0)
+        self.kind: tuple[str, int] = (RAW, 0)
+
+    def blank(self, lineno: int, end: int) -> None:
+        self.entry.lines, self.entry.consumed = lineno, end
+
+    def start(self, lineno: int, offset: int, raw: bytes, prefiltered: bool) -> Seen:
+        """Open a complete line as RAW; the returned classifier turns it INERT or TIMED from its decoded record."""
+        self.pending, self.kind = (lineno, offset, len(raw)), (RAW, 0)
+        if prefiltered:
+            self.entry.prefiltered.append(lineno)
+
+        def seen(record: JsonObject) -> None:
+            self.kind = verdict(record)
+        return seen
+
+    def commit(self) -> None:
+        lineno, offset, length = self.pending
+        kind, moment = self.kind
+        if kind == TIMED:
+            self.entry.timed.append([lineno, offset, length, moment])
+        elif kind == RAW:
+            self.entry.raw.append([lineno, offset, length])
+        self.entry.nonblank += 1
+        self.entry.lines, self.entry.consumed = lineno, offset + length
+
+
+def anchors(fd: int, end: int) -> tuple[str, str]:
+    """The digests of the first and the last ``ANCHOR_BYTES`` before ``end``."""
+    head = os.pread(fd, min(ANCHOR_BYTES, end), 0)
+    start = max(0, end - ANCHOR_BYTES)
+    return blake2b(head).hexdigest(), blake2b(os.pread(fd, end - start, start)).hexdigest()
+
+
+def read_at(fd: int, path: Path, row: list[int]) -> bytes:
+    """A kept line's bytes, which must still be one complete line of its length (``FileShrank`` otherwise)."""
+    lineno, offset, length = row[:3]
+    data = os.pread(fd, length, offset)
+    if len(data) != length or not data.endswith(b"\n"):
+        raise FileShrank(f"changed while it was read (line {lineno}: {len(data)} of {length} bytes at byte {offset} "
+                         f"or no line end): {path}")
+    return data
+
+
+class TranscriptCache:
+    """The cache directory: one entry file per transcript path, named by the path's digest."""
+
+    def __init__(self, directory: Path, pipeline: str) -> None:
+        self.directory, self.pipeline = directory, pipeline
+
+    def entry_file(self, path: Path) -> Path:
+        return self.directory / f"{FILE_PREFIX}{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
+
+    def load(self, path: Path) -> Entry | None:
+        """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note."""
+        where = self.entry_file(path)
+        try:
+            with open_regular(where) as handle:
+                return entry_in(handle.read())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, TypeError, RecursionError) as error:  # JSON and UTF-8 errors are ValueErrors
+            note(f"the entry {where} for {path} is ignored and rebuilt by a full read ({type(error).__name__}: "
+                 f"{error})")
+            return None
+
+    def save(self, path: Path, entry: Entry) -> None:
+        """Write ``entry`` atomically (a temporary file renamed over it): a reader sees the old entry or the new."""
+        where = self.entry_file(path)
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            handle, temporary = tempfile.mkstemp(prefix=where.stem, suffix=".tmp", dir=self.directory)
+            with os.fdopen(handle, "wb") as out:
+                out.write(entry_out(entry))
+            os.replace(temporary, where)
+        except OSError as error:
+            note(f"the entry {where} for {path} could not be written ({type(error).__name__}: {error})")
+
+    def touch(self, path: Path) -> None:
+        """Mark ``path``'s unchanged entry as seen now, so ``prune`` keeps it."""
+        try:
+            os.utime(self.entry_file(path))
+        except OSError as error:
+            note(f"the entry for {path} could not be marked as seen ({type(error).__name__}: {error})")
+
+    def legacy(self, item: Path) -> bool:
+        """Whether ``item`` is an entry the first release wrote with no ``FILE_PREFIX`` (#5868): a checked entry whose
+        name is the digest of the transcript path it stores. A name alone proves nothing (review of 57784d4d5)."""
+        if item.suffix != ".json" or len(item.stem) != 32 or item.stem.strip("0123456789abcdef"):
+            return False
+        try:
+            with open_regular(item) as handle:
+                entry = entry_in(handle.read())
+        except FileNotFoundError:
+            return False  # a concurrent prune took it
+        except OSError as error:  # unreadable: left in place, and said (review of c34feba30)
+            note(f"{item} is left in place: it could not be read to prove it is a cache entry ({type(error).__name__}: "
+                 f"{error})")
+            return False
+        except (ValueError, TypeError, RecursionError):
+            return False  # not a cache entry: not ours, left in place
+        return self.entry_file(Path(entry.path)).name == FILE_PREFIX + item.name
+
+    def prune(self, now: float) -> None:
+        """Drop every entry (and left-over temporary file) unseen for ``KEEP_S``: the cache stays bounded."""
+        try:
+            listed = list(os.scandir(self.directory))
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            note(f"{self.directory} could not be listed for pruning ({type(error).__name__}: {error})")
+            return
+        for item in listed:
+            try:
+                owned = OWNED.fullmatch(item.name) is not None
+                if item.stat().st_mtime < now - KEEP_S and (owned or self.legacy(Path(item.path))):
+                    os.unlink(item.path)
+            except FileNotFoundError:
+                continue  # a concurrent prune took it
+            except OSError as error:
+                note(f"{item.path} could not be pruned ({type(error).__name__}: {error})")
+
+    def usable(self, path: Path, fd: int) -> Entry | None:
+        """``path``'s entry when it checks out on this descriptor (the module docstring), else None."""
+        entry = self.load(path)
+        if entry is None or not entry.fits(path, os.fstat(fd)):
+            return None
+        if entry.pipeline != self.pipeline:
+            note(f"the entry for {path} was written by other scan code: it is rebuilt by a full read")
+            return None
+        if anchors(fd, entry.consumed) != (entry.head, entry.tail):
+            note(f"{path} changed before byte {entry.consumed} (its anchors differ): it is read in full")
+            return None
+        return entry
+
+    def records[T](self, path: Path, full: bool, windows: tuple[Window, Window], prefilter: Callable[[bytes], bool],
+                process: Process[T], skipped: Callable[[int], None]) -> Iterator[T]:
+        """Every record ``process`` finds in ``path``, as a read of every line finds them, in line order. ``full``:
+        every line is judged (else only those ``prefilter`` passes); ``skipped(n)``: n judged lines were skipped."""
+        with open_regular(path) as opened:
+            fd = opened.fileno()
+            entry = self.usable(path, fd)
+            if entry is not None:
+                yield from replay(fd, path, entry, (full, windows), process, skipped)
+            base = entry or Entry(str(path), 0, 0, 0, 0.0)
+            builder = Builder(base) if full else None
+            kept = None if entry is None else entry.consumed
+            yield from fresh(opened.handle, path, (base.consumed, base.lines, opened.size), (full, prefilter),
+                             process, builder)
+            if builder is None or kept == base.consumed or base.lines == 0:
+                if entry is not None:
+                    self.touch(path)  # used, nothing added: kept from pruning
+                return
+            self.keep(path, fd, base)
+
+    def keep(self, path: Path, fd: int, entry: Entry) -> None:
+        """Save what the next read may resume from, stamped with the file's identity and anchors now."""
+        info = os.fstat(fd)
+        entry.dev, entry.ino, entry.size, entry.mtime = info.st_dev, info.st_ino, info.st_size, info.st_mtime
+        entry.head, entry.tail = anchors(fd, entry.consumed)
+        entry.pipeline = self.pipeline
+        self.save(path, entry)
+
+
+def replay[T](fd: int, path: Path, entry: Entry, how: tuple[bool, tuple[Window, Window]], process: Process[T],
+           skipped: Callable[[int], None]) -> Iterator[T]:
+    """The kept region: each RAW line and each TIMED line inside a window read at its offset and judged, in line
+    order; every other line the scan would judge is only counted (``skipped``)."""
+    full, windows = how
+    allowed = None if full else set(entry.prefiltered)
+    total, judged = (entry.nonblank if full else len(entry.prefiltered)), 0
+    for row in heapq.merge(entry.timed, entry.raw):
+        if allowed is not None and row[0] not in allowed or len(row) == 4 and outside(row[3], windows):
+            continue
+        judged += 1
+        found = process(read_at(fd, path, row), row[0], None)
+        if found is not None:
+            yield found
+    skipped(total - judged)
+
+
+def fresh[T](handle: BinaryIO, path: Path, where: tuple[int, int, int], how: tuple[bool, Callable[[bytes], bool]],
+          process: Process[T], builder: Builder | None) -> Iterator[T]:
+    """The bytes after the kept end, judged as a read of every line judges them; a FULL read records each complete
+    line's verdict in ``builder``. ``where``: (start offset, its line number, the file's size at open). The read STOPS
+    after an unterminated line: a writer finishing it meanwhile would hand its rest to the iterator as a line of its
+    own, and the kept end must stay before it (review of 36273b5c3)."""
+    offset, lineno, size = where
+    full, prefilter = how
+    handle.seek(offset)
+    for raw in handle:
+        lineno, complete = lineno + 1, raw.endswith(b"\n")
+        if not raw.strip(WHITESPACE):
+            offset += len(raw)
+            if not complete:
+                break
+            if builder is not None:
+                builder.blank(lineno, offset)
+            continue
+        passes = prefilter(raw)
+        seen = builder.start(lineno, offset, raw, passes) if builder is not None and complete else None
+        found = process(raw, lineno, seen) if full or passes else None
+        if seen is not None and builder is not None:
+            builder.commit()
+        offset += len(raw)
+        if found is not None:
+            yield found
+        if not complete:
+            break
+    if offset < size:
+        raise FileShrank(f"shrank while it was read ({size} bytes at open, {offset} read): {path}")
+
+
+def check_usable(directory: Path) -> None:
+    """Create, list and write in ``directory`` BEFORE a cache is installed on it: ``prune`` swallows listing errors,
+    so an unusable directory (a regular file, no permission) would otherwise leave a live cache that warns on every
+    transcript. Raises the ``OSError`` that ``install_or_note`` turns into the one diagnostic (hstack#6521 section)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with os.scandir(directory) as entries:
+        next(entries, None)
+    with tempfile.TemporaryFile(dir=directory):
+        pass
+
+
+def install(directory: Path | None = None) -> TranscriptCache | None:
+    """Turn the cache on for this process (the CLI's ``__main__`` only): every full ``scan`` then runs through it.
+    ``$HSTACK_USAGE_BURN_CACHE_DIR`` names the directory, ``off`` turns it off. Entries unseen for ``KEEP_S`` go."""
+    import claude_usage_burn_scan as scan  # here: the scan module imports this one
+
+    configured = os.environ.get(ENV, "")
+    if configured == "off":
+        return None
+    chosen = directory or Path(configured or Path.home() / ".hstack/claude-usage-burn-cache").expanduser()
+    check_usable(chosen)
+    cache = TranscriptCache(chosen, pipeline_digest())
+    cache.prune(time.time())
+    scan.CACHE = cache
+    return cache
+
+
+def install_or_note(directory: Path | None = None) -> TranscriptCache | None:
+    """``install`` for a ``__main__`` block: an unusable directory is one stderr line naming it and the error, then the
+    scan runs uncached (the cache only saves time; never a silent fallback). Never call it at import time."""
+    try:
+        return install(directory)
+    except OSError as exc:
+        where = directory or os.environ.get(ENV) or "~/.hstack/claude-usage-burn-cache"
+        note(f"cannot install in {where}: {exc}; this run reads every transcript line")
+        return None

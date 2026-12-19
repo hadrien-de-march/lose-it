@@ -1,0 +1,67 @@
+name: Draft Watchdog
+
+# Fails loud if any open PR in this repo has been a draft for more than
+# the threshold. The no-drafts rule was bypassed in hstack#917 because it
+# was doc-only. The CLI hook (``scripts/claude-block-dangerous.sh``)
+# blocks ``gh pr create --draft`` and both own-pr daemons auto-heal
+# drafts within one poll. This watchdog is the cross-cutting tripwire
+# that fires regardless of which agent/tool created the draft, so a
+# regression in either mechanical layer surfaces within minutes instead
+# of festering until a release.
+
+on:
+  schedule:
+    # Every 5 minutes by default — short enough that a slipped draft is
+    # caught before a human is likely to merge it manually. GitHub clamps
+    # cron to >=5 min for free-tier; this is the minimum that the scheduler
+    # accepts. A consumer sets its own with `watchdog_schedules.draft_watchdog`
+    # in .hstack.yaml (hstack#4343).
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+  pull_request:
+    # Sanity check: any PR that touches the watchdog workflow itself
+    # runs it once on PR open / push so the diff cannot land broken.
+    paths:
+      - ".github/workflows/draft-watchdog.yml"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  # One watchdog run at a time. ``cancel-in-progress: true`` because
+  # the latest scheduled tick subsumes earlier pending ticks — no
+  # information is lost by cancelling.
+  group: draft-watchdog
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    name: refuse open drafts
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 3
+    steps:
+      - name: enumerate open drafts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          drafts="$(gh pr list --repo "${{ github.repository }}" --state open --search 'is:draft' --json number,title,url,createdAt,headRefName --limit 1000)"
+          if [ -z "$drafts" ] || [ "$drafts" = "[]" ]; then
+            echo "draft-watchdog: no open drafts — OK"
+            exit 0
+          fi
+          echo "draft-watchdog: open drafts detected (no-drafts rule violated)" >&2
+          printf '%s\n' "$drafts" | python3 -c '
+          from __future__ import annotations
+          import json, sys
+          data = json.load(sys.stdin)
+          for entry in data:
+              print(f"  - #{entry[\"number\"]} {entry[\"title\"]!r} head={entry[\"headRefName\"]!r} url={entry[\"url\"]}", file=sys.stderr)
+          '
+          echo "" >&2
+          echo "Fix: convert each draft to ready (gh pr ready <pr>) and add do-not-merge if WIP." >&2
+          echo "Both own-pr daemons auto-heal drafts within one poll; if this watchdog fires," >&2
+          echo "the daemon either isn't running or the heal step failed — check daemon logs." >&2
+          exit 1

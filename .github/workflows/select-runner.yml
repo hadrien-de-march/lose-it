@@ -1,0 +1,197 @@
+name: Select runner (reusable)
+
+# Reusable workflow that probes GitHub-hosted Ubuntu billing and picks
+# between self-hosted (macOS/ARM64) and ubuntu-latest, exposing the
+# decision as an output consumers can feed into their own ``runs-on``.
+#
+# Canonical ``ci.yml`` calls this as ``uses: ./.github/workflows/select-runner.yml``.
+# Consumer-owned supplementary workflows (e.g. DS's
+# ``api-coverage.yml``) call it the same way — no need to duplicate the
+# ~100-line owner-type-probe + billing-API + jq-parse + failure-mode
+# distinction logic.
+#
+# Surfaces both the ``runner`` output (JSON array for ``fromJSON()``
+# into ``runs-on``) and the ``selected`` label (``self-hosted`` /
+# ``ubuntu-latest`` / ``workflow_dispatch``) for logging.
+
+on:
+  workflow_call:
+    outputs:
+      runner:
+        description: 'JSON array ready for a downstream fromJSON(...) runs-on value.'
+        value: ${{ jobs.select-runner.outputs.runner }}
+      selected:
+        description: 'Human-readable label naming which runner was picked and why.'
+        value: ${{ jobs.select-runner.outputs.selected }}
+
+permissions:
+  contents: read
+
+jobs:
+  select-runner:
+    name: Pick runner (github-hosted vs self-hosted)
+    runs-on: [ubuntu-latest]
+    # 10, not 2 (hstack#1685, hstack#1765). The budget counts from job START and
+    # includes ``Set up job`` and ``Complete job``, which on a loaded self-hosted
+    # host took 22s + 114s on their own (TravelVibeManager run 33135605045). At 2
+    # minutes GitHub cancelled the job before its fall-back-to-self-hosted
+    # branch could run, and a cancelled selector skips every lane below it.
+    # The probe itself is bounded by PROBE_CALL_DEADLINE_SECONDS per call, so
+    # this cap is a hang guard with headroom, not the probe's pacing.
+    timeout-minutes: 10
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+      selected: ${{ steps.pick_runner.outputs.selected }}
+    steps:
+      - name: Probe GitHub-hosted availability
+        id: pick_runner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          SELF_HOSTED_JSON='["ubuntu-latest"]'
+          UBUNTU_JSON='["ubuntu-latest"]'
+
+          # An explicit repository policy precedes event and billing heuristics.
+
+          echo "runner=${UBUNTU_JSON}" >> "$GITHUB_OUTPUT"
+          echo "selected=ubuntu-latest" >> "$GITHUB_OUTPUT"
+
+          echo "Configured ci_runner=github-hosted; billing probe skipped"
+          exit 0
+
+          # Every API call below gets its own deadline (hstack#1685). An unbounded
+          # call on a loaded host outlived the whole job budget, so the job was
+          # cancelled and the self-hosted fallback below never ran. On expiry the
+          # call is killed (its whole process group: TERM, then KILL) and exits
+          # 124, which takes the same logged fallback as a 403 or a network error.
+          # perl rather than timeout(1): stock macOS runners ship no timeout(1).
+          PROBE_CALL_DEADLINE_SECONDS=60
+          probe_api() {
+            perl -e '
+              my $deadline = shift @ARGV;
+              my $pid = fork() // die "select-runner: fork failed: $!\n";
+              if ($pid == 0) { setpgrp(0, 0); exec(@ARGV) or die "select-runner: exec $ARGV[0] failed: $!\n"; }
+              $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 2; kill("KILL", -$pid); exit 124; };
+              alarm($deadline);
+              waitpid($pid, 0);
+              exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
+            ' "$PROBE_CALL_DEADLINE_SECONDS" gh api "$@"
+          }
+          # Names the cause of a failed probe call: a deadline kill reads
+          # differently from a 403, so the operator is not sent chasing auth.
+          probe_failure() {
+            local rc="$1" what="$2"
+            if [[ "$rc" -eq 124 ]]; then
+              echo "::warning::${what} exceeded its ${PROBE_CALL_DEADLINE_SECONDS}s deadline and was killed (rc=124)."
+            else
+              echo "::warning::${what} failed (rc=${rc})."
+            fi
+          }
+
+          # workflow_dispatch is typically a human re-running something that
+          # failed: prefer self-hosted because the 6-runner pool has capacity
+          # and the operator wants a fast local iteration, not queue time.
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "runner=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "selected=self-hosted (workflow_dispatch)" >> "$GITHUB_OUTPUT"
+            echo "workflow_dispatch → self-hosted"
+            exit 0
+          fi
+
+          # Billing API may 403 on fine-grained tokens or on orgs whose
+          # billing endpoint is private. Treat ANY non-numeric response as
+          # unreadable and fail safe to self-hosted — but surface the
+          # underlying cause on stderr, do not silently degrade.
+          #
+          # The endpoint differs by owner type:
+          #   * Users: ``/users/<name>/settings/billing/actions``
+          #   * Orgs:  ``/orgs/<name>/settings/billing/actions``
+          # Probe ``/users/<owner>`` first to read the ``type`` field, which
+          # is either ``"User"`` or ``"Organization"``, then pick the right
+          # billing endpoint. Without this, an org-owned repo with plenty of
+          # Ubuntu minutes silently routes every job to self-hosted because
+          # the user endpoint 404s for the org name.
+          owner_type_json_err="${RUNNER_TEMP:-/tmp}/owner-type.err"
+          if owner_type="$(probe_api "/users/${{ github.repository_owner }}" --jq '.type' 2>"$owner_type_json_err")"; then
+            case "$owner_type" in
+              Organization) billing_path="/orgs/${{ github.repository_owner }}/settings/billing/actions" ;;
+              User)         billing_path="/users/${{ github.repository_owner }}/settings/billing/actions" ;;
+              *)
+                echo "::warning::Unknown owner type '${owner_type}' from /users/${{ github.repository_owner }}; defaulting to self-hosted."
+                echo "runner=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+                echo "selected=self-hosted (unknown owner type)" >> "$GITHUB_OUTPUT"
+                rm -f "$owner_type_json_err"
+                exit 0
+                ;;
+            esac
+          else
+            probe_failure "$?" "Owner-type probe /users/${{ github.repository_owner }}"
+            echo "::warning::Failed to probe owner type for ${{ github.repository_owner }}:"
+            cat "$owner_type_json_err" >&2 || true
+            echo "::warning::Defaulting to self-hosted (billing endpoint selection is impossible without knowing owner type)."
+            echo "runner=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "selected=self-hosted (owner-type probe failed)" >> "$GITHUB_OUTPUT"
+            rm -f "$owner_type_json_err"
+            exit 0
+          fi
+          rm -f "$owner_type_json_err"
+          echo "Owner type: ${owner_type} → billing endpoint: ${billing_path}"
+
+          # Three failure modes to distinguish at the billing endpoint:
+          #  * gh api exits non-zero → network / 403 / auth, or rc=124 when
+          #    PROBE_CALL_DEADLINE_SECONDS killed it. Log the full response
+          #    body so the operator sees the HTTP error.
+          #  * jq exits non-zero → response is not JSON, or missing expected
+          #    fields (.included_minutes / .minutes_used_breakdown.UBUNTU).
+          #    Log the jq stderr AND the first 500 chars of the response so
+          #    we can see what shape shipped.
+          #  * jq succeeds but yields a non-numeric value → should be
+          #    impossible given ``floor``, but log for safety.
+          selected="unknown"
+          billing_stderr="${RUNNER_TEMP:-/tmp}/billing-api.err"
+          jq_stderr="${RUNNER_TEMP:-/tmp}/billing-jq.err"
+          if billing="$(probe_api "$billing_path" 2>"$billing_stderr")"; then
+            if minutes_left="$(printf '%s' "$billing" | jq -r '(.included_minutes - .minutes_used_breakdown.UBUNTU) | floor' 2>"$jq_stderr")"; then
+              if [[ "$minutes_left" =~ ^-?[0-9]+$ ]]; then
+                if [[ "$minutes_left" -gt 50 ]]; then
+                  selected="ubuntu-latest"
+                  echo "Billing API: ${minutes_left} Ubuntu minutes remaining → ubuntu-latest"
+                else
+                  selected="self-hosted"
+                  echo "Billing API: ${minutes_left} Ubuntu minutes remaining (≤50) → self-hosted"
+                fi
+              else
+                echo "::warning::Billing API returned a non-numeric minutes value: '${minutes_left}'. Response shape:"
+                printf '%s\n' "${billing:0:500}"
+              fi
+            else
+              echo "::warning::Failed to parse billing API response via jq. jq stderr:"
+              cat "$jq_stderr" >&2 || true
+              echo "Offending response (first 500 chars):"
+              printf '%s\n' "${billing:0:500}"
+            fi
+          else
+            probe_failure "$?" "Billing probe ${billing_path}"
+            echo "::warning::Billing API unreadable (403 / network / auth / deadline). gh api stderr:"
+            cat "$billing_stderr" >&2 || true
+            if [[ -n "${billing:-}" ]]; then
+              echo "Response body (first 500 chars):"
+              printf '%s\n' "${billing:0:500}"
+            fi
+          fi
+          rm -f "$billing_stderr" "$jq_stderr"
+
+          if [[ "$selected" == "unknown" ]]; then
+            selected="self-hosted"
+            echo "::warning::Cannot determine GitHub-hosted Ubuntu capacity from the billing API. Defaulting to self-hosted. See earlier log lines for the parse/API error that triggered this."
+          fi
+
+          if [[ "$selected" == "self-hosted" ]]; then
+            echo "runner=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+          else
+            echo "runner=${UBUNTU_JSON}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "selected=${selected}" >> "$GITHUB_OUTPUT"
+          echo "Selected runner: ${selected}"

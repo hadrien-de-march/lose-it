@@ -1,0 +1,1514 @@
+#!/usr/bin/env bash
+# Safety wrapper for gh — guard PR merge and PR-state mutation paths.
+#
+# A direct ``gh pr merge`` (bare / --admin / --squash / --merge / --rebase,
+# or arming ``--auto``) bypasses the script-only merge gate
+# (guarded-gh-pr-merge.sh + pr-merge-preflight.sh) that enforces the
+# DESIGN_CONFLICT/HIGH block, CI-green, and current-SHA Agent-Review verdict
+# preconditions — even under ultramerge (hstack#890; consumer repos have
+# merged past the gate via bare/admin merges).
+# REOPENING a PR to manufacture a fresh CI event is forbidden: it destroys the
+# review/audit state while GitHub already exposes direct run/job reruns
+# (``gh run rerun``). The guard covers ``gh pr reopen``; ``gh issue reopen``
+# (the issues API also addresses PR numbers); REST PATCHes of ``pulls/<n>`` or
+# ``issues/<n>`` with ``state=open``; and GraphQL ``reopenPullRequest``.
+#
+# CLOSING is ALLOWED (operator ruling 2026-09-11). It used to be blocked as a
+# back-door to reopen, which made retiring a stale tracker or a redundant PR
+# impossible for an agent while the actual treadmill stayed one ``reopen``
+# away. A close is terminal and manufactures no CI event; the audit trail
+# survives it. What is still refused is the thing that re-runs checks.
+#
+# This is the EXEC-time peer to the Claude PreToolUse hook
+# (scripts/claude-block-dangerous.sh). That hook parses a command STRING and
+# so cannot enumerate every shell spelling that ends up running gh
+# (``bash -lc '…'``, ``env -S '…'``, ``if gh …; then``, ``timeout``/``xargs``
+# wrappers, command substitution). This wrapper fires AFTER the shell has
+# resolved all of that: it receives gh's real argv, so every invocation that
+# resolves ``gh`` through PATH is covered uniformly — no command-string
+# tokenizing needed. The hook still covers the one case PATH resolution does
+# not: a full-path ``/opt/homebrew/bin/gh`` that never reaches this wrapper.
+#
+# gh ALSO expands a configured alias after this wrapper execs the real binary,
+# so ``gh <alias>`` that reaches a merge would slip past the direct-argv
+# check. The alias map is finite, so we resolve a non-built-in first
+# positional via the real gh and block when the EFFECTIVE command — the
+# expansion's positionals plus the argv gh appends to a regular alias — leads
+# with ``pr merge``. ``gh alias set p pr`` + ``gh p merge`` (expansion ``pr``,
+# appended ``merge``) is caught this way, not just a literal ``pr merge``
+# expansion.
+#
+# Allowed (passed through to the real gh):
+#   * anything that is not a direct merge or PR close/reopen mutation
+#   * ``gh pr merge --disable-auto`` (un-arm an already-armed auto-merge)
+#   * a merge invoked via guarded-gh-pr-merge.sh, which exports
+#     LOSEIT_GUARDED_PR_MERGE=1 (the script's no-prefix
+#     fallback ``GUARDED_PR_MERGE=1`` is honored too)
+#   * LOSEIT_ALLOW_DANGEROUS=1 (blanket operator escape hatch)
+#   * a PR/issue REOPEN NAMED by LOSEIT_OPERATOR_AUTHORIZED
+#     (scoped to one target; never exempts ``pr merge``)
+
+set -eu
+
+# ---------------------------------------------------------------------------
+# Re-entrancy guard -- identical in every PATH-walking safety-hook wrapper.
+# A ``gh`` placed AHEAD of the wrappers on PATH which delegates back
+# through PATH (a test stub, a caching shim, another checkout's tooling) is
+# resolved by ``_find_real_gh`` below, re-resolves ``gh``, finds this
+# wrapper again, and the pair forks until the process table is full. Measured
+# at 5,583 processes on 2026-09-04 (hstack#1787) and 10,827 on 2026-09-08,
+# the second hitting the per-user process ceiling so that every unrelated
+# session on the host failed with ``fork: Resource temporarily unavailable``.
+# The full rationale -- including why this is a DEPTH bound rather than a
+# boolean, and why the counter is ``HSTACK_``-prefixed rather than
+# per-consumer-prefixed -- is in the ``git`` wrapper, which is where the
+# 2026-09-08 cycle ran.
+# ---------------------------------------------------------------------------
+# WHY A RE-ENTRY IS LEARNED OUT OF BAND. The depth counter below bounds a
+# runaway loop, but it cannot tell this wrapper that the answer to a PROBE came
+# from an impostor: a shim that runs this wrapper as a child and then reports a
+# status of its own chooses that status freely, and it controls both streams
+# too. For `gh alias list` the dangerous forgery is the QUIET one -- delegate,
+# discard, `exit 0` -- because an empty alias map with status 0 is exactly what
+# a machine with no aliases returns. That map made `gh p merge` (alias `p` ->
+# `pr`) look like a command with no alias to expand, so it reached the real gh
+# UNCLASSIFIED and walked past the merge guard (agent-review HIGH).
+#
+# So the probe is told about the re-entry through a file its PARENT created and
+# named in the environment. An impostor in the middle can rewrite the status and
+# both streams; it cannot un-write this. (It could refuse to pass the variable
+# on, which is why the probe's other checks are KEPT rather than replaced.)
+if [ -n "${HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GH:-}" ]; then
+  if ! printf 'reentered: %s -- gh %s\n' "$0" "$*" >> "$HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GH"; then
+    echo "hstack/gh: cannot record probe re-entry in $HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GH" >&2
+  fi
+  echo "hstack/gh: REFUSING to run: reached from INSIDE another safety wrapper's resolver probe." >&2
+  echo "hstack/gh: wrapper: $0" >&2
+  echo "hstack/gh: command: gh $*" >&2
+  echo "hstack/gh: cause:   a correct resolution never lands on a wrapper - this one skips every" >&2
+  echo "hstack/gh:          .safety-hooks/bin entry - so a PATH entry ahead of the real gh is" >&2
+  echo "hstack/gh:          delegating back through PATH and put it back in the loop." >&2
+  echo "hstack/gh: PATH=$PATH" >&2
+  exit 127
+fi
+
+HSTACK_SAFETY_WRAPPER_MAX_DEPTH=8
+HSTACK_SAFETY_WRAPPER_DEPTH_GH="${HSTACK_SAFETY_WRAPPER_DEPTH_GH:-0}"
+case "$HSTACK_SAFETY_WRAPPER_DEPTH_GH" in
+  ''|*[!0-9]*) HSTACK_SAFETY_WRAPPER_DEPTH_GH=0 ;;
+esac
+if [ "$HSTACK_SAFETY_WRAPPER_DEPTH_GH" -ge "$HSTACK_SAFETY_WRAPPER_MAX_DEPTH" ]; then
+  echo "hstack/gh: REFUSING to run: this wrapper has been re-entered $HSTACK_SAFETY_WRAPPER_MAX_DEPTH times in one process chain." >&2
+  echo "hstack/gh: wrapper: $0" >&2
+  echo "hstack/gh: command: gh $*" >&2
+  echo "hstack/gh: cause:   a PATH entry AHEAD of every .safety-hooks/bin provides a 'gh' that" >&2
+  echo "hstack/gh:          re-resolves 'gh' through PATH, so this wrapper finds it, it finds this" >&2
+  echo "hstack/gh:          wrapper, and the pair forks until the process table is exhausted." >&2
+  echo "hstack/gh: fix:     have that entry exec the real gh by ABSOLUTE path (never a PATH lookup)," >&2
+  echo "hstack/gh:          or move that entry BEHIND the real gh's own directory. Moving it just" >&2
+  echo "hstack/gh:          after .safety-hooks/bin does NOT help: this wrapper SKIPS those" >&2
+  echo "hstack/gh:          entries, so an impostor sitting immediately behind them is still the" >&2
+  echo "hstack/gh:          first non-wrapper 'gh' it finds. Order it wrappers, real gh, impostor." >&2
+  echo "hstack/gh: NOT a fix: putting a real gh ahead of the wrapper directories silences this" >&2
+  echo "hstack/gh:          message by DISABLING the wrapper - every protected-checkout and" >&2
+  echo "hstack/gh:          destructive-command check it makes stops running, with no escape" >&2
+  echo "hstack/gh:          hatch recorded. Keep .safety-hooks/bin ahead of the real binary." >&2
+  echo "hstack/gh: PATH=$PATH" >&2
+  exit 127
+fi
+export HSTACK_SAFETY_WRAPPER_DEPTH_GH=$((HSTACK_SAFETY_WRAPPER_DEPTH_GH + 1))
+
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+GUARDED_VAR="LOSEIT_GUARDED_PR_MERGE"
+OPERATOR_AUTHORIZED_VAR="LOSEIT_OPERATOR_AUTHORIZED"
+
+# Echo the path to the real gh (first PATH entry outside .safety-hooks/bin).
+# A full-path invocation of the real gh bypasses this wrapper by design.
+_find_real_gh() {
+  local IFS=:
+  local p
+  for p in $PATH; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
+    esac
+    if [ -x "$p/gh" ]; then
+      printf '%s\n' "$p/gh"
+      return 0
+    fi
+  done
+  return 1
+}
+
+REAL_GH="$(_find_real_gh || true)"
+if [ -z "$REAL_GH" ]; then
+  echo "hstack/gh: could not find real gh on PATH." >&2
+  exit 127
+fi
+
+# The operator escape passes everything through. The guarded-merge marker is
+# deliberately narrower: it exempts only ``pr merge`` below and MUST NOT exempt
+# PR close/reopen mutations merely because it leaked into a child process.
+# NOTE: like every .safety-hooks wrapper, these env escapes are honored on
+# trust (an agent could set them); the gate is fail-safe against good-faith
+# omission, not an adversary, and full-path gh bypasses regardless.
+if [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]; then
+  exec "$REAL_GH" "$@"
+fi
+guarded_merge=0
+if [ "${!GUARDED_VAR:-0}" = "1" ] || [ "${GUARDED_PR_MERGE:-0}" = "1" ]; then
+  guarded_merge=1
+fi
+
+# Classify a gh argv into the facts that decide a merge block: the first two
+# POSITIONAL arguments (skipping flags, and the separate-token value of
+# ``--repo``/``-R``/``--hostname``) and whether the allowed
+# ``--disable-auto`` un-arm is
+# present. ``--disable-auto=<value>`` is NOT the un-arm — gh reads ``=false``
+# as AutoMergeDisable=false and merges — so it does not exempt. The target
+# NUMBER a scoped operator authorization names is NOT read here: it comes from
+# ``_authorizable_target``, which reads the argv the way gh does and refuses
+# what it cannot read that way. Results land
+# in globals (``_cls_*``) so the caller stays in THIS shell: ``_block_merge``
+# must be able to ``exit`` the wrapper, not merely a command-substitution
+# subshell. The same classifier is reused on an alias expansion below.
+_classify_gh_argv() {
+  _cls_pos1=""
+  _cls_pos2=""
+  _cls_disable_auto=0
+  local _n=0 _skip=0 _a
+  for _a in "$@"; do
+    if [ "$_skip" = "1" ]; then
+      _skip=0
+      continue
+    fi
+    case "$_a" in
+      # gh applies the LAST ``--disable-auto`` flag, so track it last-wins:
+      # bare ``--disable-auto`` un-arms (exempt); ``--disable-auto=<value>``
+      # (incl. ``=false``/``=true``) is NOT the un-arm — gh proceeds to MERGE,
+      # so a later ``=value`` must RESET the exemption a prior bare flag set
+      # (``--disable-auto --disable-auto=false --squash`` is a real merge —
+      # agent-review HIGH on #1035).
+      --disable-auto) _cls_disable_auto=1 ;;
+      --disable-auto=*) _cls_disable_auto=0 ;;
+      --repo|-R|--hostname) _skip=1 ;;
+      -*) : ;;
+      *)
+        _n=$((_n + 1))
+        # Only the first two positionals are read (the gh command and its
+        # subcommand). The authorization TARGET comes from
+        # ``_authorizable_target``, which scans argv under its own flag model,
+        # not from this classifier.
+        if [ "$_n" = "1" ]; then
+          _cls_pos1="$_a"
+        elif [ "$_n" = "2" ]; then
+          _cls_pos2="$_a"
+        fi
+        ;;
+    esac
+  done
+}
+
+# The PR/issue state verbs this wrapper BLOCKS, and therefore the ONLY verbs an
+# authorization can be about. One definition, consulted by the classifier below,
+# by the command-side target parser and by the entry validator. Before it each
+# of the three carried its own ``close|reopen`` list, so when the 2026-09-11
+# ruling unblocked ``close`` the authorization went on modelling a verb nothing
+# could ever block -- an authorization path no command could reach, and tests
+# asserting behaviour that no longer existed (agent-review HIGH on hstack#1748
+# round 26). Adding a verb back to the guard now re-arms authorization for it in
+# the same edit.
+_is_blocked_state_verb() {
+  case "$1" in
+    reopen) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Classify PR reopen mutations. Results land in
+# ``_cls_pr_state_mutation`` so this can run for direct argv and for the
+# effective argv of a regular gh alias. REST input files are opaque here; a
+# PATCH to a pull endpoint using ``--input`` therefore fails closed.
+_classify_pr_state_mutation() {
+  _cls_pr_state_mutation=""
+  _classify_gh_argv "$@"
+  # OPERATOR RULING 2026-09-11: agents MAY close issues and PRs. Only REOPEN
+  # remains blocked. The hazard this guard was written for is the close ->
+  # REOPEN cycle, which manufactures a fresh CI event and destroys the review
+  # verdict on a head; a close ALONE cannot manufacture anything -- it is a
+  # terminal state, and the audit trail survives it. Blocking close as a
+  # back-door to reopen made the common, harmless act (retiring a stale
+  # tracker, closing a redundant PR) impossible while the actual treadmill
+  # stayed one `reopen` away.
+  if { [ "$_cls_pos1" = "pr" ] || [ "$_cls_pos1" = "issue" ]; } \
+    && _is_blocked_state_verb "$_cls_pos2"; then
+    _cls_pr_state_mutation="$_cls_pos1 $_cls_pos2"
+    return 0
+  fi
+  [ "$_cls_pos1" = "api" ] || return 0
+
+  local _args=("$@") _i=0 _tok
+  local _method="" _pr_or_issue_endpoint=0 _graphql_endpoint=0
+  local _state_field=0 _opaque_state_field=0 _opaque_input=0 _opaque_graphql_query=0
+  while [ "$_i" -lt "$#" ]; do
+    _tok="${_args[$_i]}"
+    case "$_tok" in
+      -X|--method)
+        _i=$((_i + 1))
+        if [ "$_i" -lt "$#" ]; then
+          _method="${_args[$_i]}"
+        fi
+        ;;
+      # ``gh api`` accepts both ``-XPATCH`` and ``-X=PATCH``. Match the
+      # equals form first: the generic ``-X*`` strip would otherwise leave
+      # ``=PATCH`` and silently miss the mutation.
+      -X=*) _method="${_tok#-X=}" ;;
+      -X*) _method="${_tok#-X}" ;;
+      --method=*) _method="${_tok#--method=}" ;;
+      repos/*/pulls/[0-9]*|/repos/*/pulls/[0-9]*|\
+      repos/*/issues/[0-9]*|/repos/*/issues/[0-9]*|\
+      */repos/*/pulls/[0-9]*|*/repos/*/issues/[0-9]*) _pr_or_issue_endpoint=1 ;;
+      graphql|graphql\?*|graphql\#*|/graphql|*/graphql|*/graphql\?*|*/graphql\#*)
+        _graphql_endpoint=1
+        ;;
+      # Only ``state=open`` -- a REOPEN -- is still a blocked mutation.
+      # ``state=closed`` is the sanctioned close (ruling 2026-09-11).
+      state=open|--field=state=open|--raw-field=state=open|-F=state=open|\
+      -f=state=open|-Fstate=open|-fstate=open) _state_field=1 ;;
+      --input)
+        _opaque_input=1
+        _i=$((_i + 1))
+        ;;
+      --input=*) _opaque_input=1 ;;
+      -F|--field)
+        # Typed fields dereference ``@file``/``@-``. A lifecycle state loaded
+        # that way is opaque to this wrapper, just like a GraphQL query file.
+        # Inspect the look-ahead without consuming it so literal query bodies
+        # still reach the close/reopen-name matcher on the next iteration.
+        if [ $((_i + 1)) -lt "$#" ]; then
+          case "${_args[$((_i + 1))]}" in
+            state=@*) _opaque_state_field=1 ;;
+            query=@*) _opaque_graphql_query=1 ;;
+          esac
+        fi
+        ;;
+      -F=state=@*|--field=state=@*|-Fstate=@*) _opaque_state_field=1 ;;
+      -F=query=@*|--field=query=@*|-Fquery=@*) _opaque_graphql_query=1 ;;
+      *reopenPullRequest*)
+        _cls_pr_state_mutation="GraphQL reopen"
+        return 0
+        ;;
+    esac
+    _i=$((_i + 1))
+  done
+  if [ "$_graphql_endpoint" = "1" ] \
+    && { [ "$_opaque_input" = "1" ] || [ "$_opaque_graphql_query" = "1" ]; }; then
+    _cls_pr_state_mutation="opaque GraphQL input/query"
+    return 0
+  fi
+  _method="$(printf '%s' "$_method" | tr '[:lower:]' '[:upper:]')"
+  if [ "$_method" = "PATCH" ] && [ "$_pr_or_issue_endpoint" = "1" ] \
+    && { [ "$_state_field" = "1" ] || [ "$_opaque_state_field" = "1" ] \
+      || [ "$_opaque_input" = "1" ]; }; then
+    _cls_pr_state_mutation="REST pull state PATCH"
+  fi
+}
+
+# This wrapper's OWN argv is already shell-parsed — no command-string
+# tokenizing needed. It is a blockable ``pr merge`` iff the first two
+# positionals are exactly ``pr`` then ``merge`` (a lone ``--disable-auto``
+# un-arm is exempt; every other merge form is blocked).
+_classify_gh_argv "$@"
+pos1="$_cls_pos1"
+pos2="$_cls_pos2"
+disable_auto="$_cls_disable_auto"
+
+# A SCOPED operator authorization for ONE PR-state mutation.
+#
+# The blanket ``${ALLOW_DANGEROUS_VAR}=1`` escape passes EVERYTHING through —
+# including a bare ``gh pr merge --admin``. So an agent told by its operator to
+# reopen one PR had to disable the merge gate for the whole shell to do it.
+# That is a strictly worse trade than the action being authorized, and it is
+# the only path the wrapper offered, so it is the path that got used.
+#
+# The verb is REOPEN because reopen is what is left to authorize: the
+# 2026-09-11 ruling unblocked ``close`` outright, and a command that is never
+# blocked needs no authorization to reach gh.
+#
+# This variable authorizes exactly the mutation the operator named and nothing
+# else. Its value is one or more entries separated by ``;``, each spelled as
+# the command it permits:
+#
+#     LOSEIT_OPERATOR_AUTHORIZED="pr reopen 7384"
+#     LOSEIT_OPERATOR_AUTHORIZED="pr reopen 7384; issue reopen 91"
+#
+# Deliberate limits, each of which is what stops this becoming
+# ``ALLOW_DANGEROUS`` with extra syllables:
+#
+#   * It NEVER exempts ``pr merge``. A merge asserts tests-green + the
+#     current-SHA review verdict, which no env var should be able to assert on
+#     the operator's behalf; merges keep the script-only gate
+#     (guarded-gh-pr-merge.sh), and an operator who means to override that
+#     merges in the GitHub UI themselves.
+#   * The NUMBER is mandatory on both sides. ``pr reopen`` with no number
+#     (gh infers the current branch's PR) is NOT authorizable, and neither is
+#     an entry without one: a wildcard authorization is a blanket
+#     authorization.
+#   * Only the ergonomic ``gh pr|issue reopen <number>`` form is covered.
+#     The REST-PATCH and GraphQL spellings carry no reliably extractable
+#     target here, so they stay blocked and still need the blanket escape —
+#     an unparsed target must never be treated as a matching one.
+#   * The VERB must be one this wrapper blocks (``_is_blocked_state_verb``).
+#     An entry naming a ``close`` is refused as malformed rather than accepted
+#     and never matched: since the 2026-09-11 ruling a close reaches gh on its
+#     own, so such an entry records an intent the wrapper is not acting on.
+#   * A bare number means the repository GH ITSELF resolves for this checkout,
+#     and the object a command acts on is likewise whatever GH ITSELF resolves
+#     it to -- see "Which object is authorized" below. A checkout gh cannot
+#     resolve (a fork clone with no ``gh repo set-default``) authorizes nothing
+#     until the operator spells the repository out.
+#   * A MALFORMED entry is a hard refusal, not a silent skip. If the operator's
+#     intent was written down wrong, the honest answer is to say so, not to
+#     fall through to a block whose message never mentions the attempt.
+#
+# Like every escape in this wrapper these are honored on trust: an agent can
+# set them, and a full-path ``gh`` bypasses the wrapper entirely. What changes
+# is blast radius and auditability — one named target instead of a shell-wide
+# off switch, and a stderr line recording what was authorized.
+# The host a host-less entry ("pr reopen owner/repo#7384") names. An entry is
+# written by the operator, so what it MEANS is defined here rather than
+# inferred from gh; what a COMMAND targets is asked of gh (below), host
+# included, and the two are compared host and all. Overridable so a consumer
+# whose fleet lives on an Enterprise instance can name its own host instead of
+# forking this file.
+OPERATOR_AUTH_HOST_VAR="LOSEIT_OPERATOR_AUTH_HOST"
+# Lowercased only inside the blocked-mutation branch below: it forks, and this
+# point is reached by EVERY gh call in every agent session, nearly all of which
+# never read it (agent-review LOW on hstack#1748 round 29).
+_OA_ENTRY_HOST="${!OPERATOR_AUTH_HOST_VAR:-github.com}"
+
+# Normalize an entry's repository spec to "<owner>/<repo>", lowercased, or
+# return 1. An entry names a repository, never a host or a URL, so anything but
+# exactly two non-empty segments is malformed (hstack#1641: a resolver used as
+# a GUARD refuses what it cannot model rather than answering wrongly).
+_oa_normalize_repo() {
+  local _r="$1"
+  case "$_r" in */*/*|/*|*/|"") return 1 ;; */*) : ;; *) return 1 ;; esac
+  case "$_r" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+  printf '%s\n' "$_r" | tr '[:upper:]' '[:lower:]'
+}
+
+# --- Which object is authorized: gh's answer, not a model of gh -------------
+#
+# Twenty-five review rounds on hstack#1748 found the same defect in new places:
+# this wrapper RE-IMPLEMENTED gh's target resolution (the --repo/-R spellings,
+# GH_REPO, GH_HOST, ``gh repo set-default``, the sole-remote fallback, the
+# default host) and every divergence from gh was a way to authorize one object
+# and mutate another -- an empty trailing ``--repo=``, a sole configured
+# Enterprise host with GH_HOST unset, a remote URL behind a git ``insteadOf``
+# rewrite. Enumerating one more case per round never closes that class.
+#
+# So the wrapper no longer decides the target. It asks gh: the read-only
+# ``gh <kind> view <number>`` with the SAME repository-selection tokens, the
+# SAME environment and the SAME working directory as the mutation, and compares
+# the host/owner/repo/number of the URL gh answers with against the
+# authorization. Whatever gh would resolve, it resolves here too, by
+# construction. Anything gh cannot answer, or answers with something that is
+# not the URL of that number, refuses with the reason named.
+
+# "<host>/<owner>/<repo>" (lowercased) of a gh object URL naming number $2, or
+# 1 when $1 is not exactly https://HOST/OWNER/REPO/(pull|issues)/$2.
+_oa_key_from_url() {
+  local _u="$1" _num="$2" _host _owner _repo _seg _n
+  case "$_u" in https://*) _u="${_u#https://}" ;; *) return 1 ;; esac
+  case "$_u" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+  _host="${_u%%/*}" ; _u="${_u#*/}"
+  _owner="${_u%%/*}" ; _u="${_u#*/}"
+  _repo="${_u%%/*}" ; _u="${_u#*/}"
+  _seg="${_u%%/*}" ; _n="${_u#*/}"
+  [ -n "$_host" ] && [ -n "$_owner" ] && [ -n "$_repo" ] || return 1
+  case "$_seg" in pull|issues) : ;; *) return 1 ;; esac
+  [ "$_n" = "$_num" ] || return 1
+  printf '%s/%s/%s\n' "$_host" "$_owner" "$_repo" | tr '[:upper:]' '[:lower:]'
+}
+
+# Ask gh ITSELF which object "<kind> view <number>" names under the given
+# repository tokens and the inherited environment; print its key. $1 = kind,
+# $2 = number, the rest = repository-selection tokens exactly as the mutation
+# spelled them. gh's own stderr is left to reach the operator unfiltered.
+_oa_gh_view_key() {
+  local _kind="$1" _num="$2" _url _rc=0
+  shift 2
+  _url="$("$REAL_GH" "$_kind" view "$@" --json url --jq .url -- "$_num")" || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    echo "hstack/gh: 'gh ${_kind} view ${_num}' exited ${_rc} (the gh message is above)." >&2
+    return 1
+  fi
+  _oa_key_from_url "$_url" "$_num" && return 0
+  echo "hstack/gh: 'gh ${_kind} view ${_num}' answered '${_url}', not the URL of #${_num}." >&2
+  return 1
+}
+
+# The refusal for a command whose target gh itself could not establish.
+_oa_report_unresolved_target() {
+  echo "hstack/gh: NOT AUTHORIZED - ${OPERATOR_AUTHORIZED_VAR} is set, but gh could not establish" >&2
+  echo "hstack/gh: which object 'gh ${_want_kind} ${_want_verb} ${_want_num}' acts on, so no authorization" >&2
+  echo "hstack/gh: can be matched against it. It was asked with repository arguments" >&2
+  echo "hstack/gh: '${_cls_auth_repo_args[*]-}', GH_REPO='${GH_REPO:-}', GH_HOST='${GH_HOST:-}'." >&2
+  echo "hstack/gh: Remedy: name the repository on the command (--repo [HOST/]OWNER/REPO) and" >&2
+  echo "hstack/gh: in the authorization:" >&2
+  echo "hstack/gh:   export ${OPERATOR_AUTHORIZED_VAR}='${_want_kind} ${_want_verb} <owner>/<repo>#${_want_num}'" >&2
+}
+
+# Resolve, once, the object this command acts on. Sets ``_oa_target_key`` and
+# ``_oa_target_state`` (the CALLER's locals, reached by dynamic scoping);
+# returns 1, having said why, when gh cannot establish it.
+_oa_ensure_target_key() {
+  if [ -n "$_oa_target_state" ]; then
+    [ "$_oa_target_state" = "ok" ]
+    return
+  fi
+  _oa_target_state="failed"
+  _oa_target_key="$(_oa_gh_view_key "$_want_kind" "$_want_num" \
+    ${_cls_auth_repo_args[@]+"${_cls_auth_repo_args[@]}"})" || {
+    _oa_report_unresolved_target
+    return 1
+  }
+  _oa_target_state="ok"
+}
+
+# Resolve, once, what a BARE entry names: the same number in the repository gh
+# resolves for this checkout -- no repository tokens and GH_REPO unset, which
+# are exactly the two redirects a bare entry does not follow. Sets
+# ``_oa_checkout_key`` (empty when gh cannot resolve one; never matches).
+_oa_ensure_checkout_key() {
+  [ -z "$_oa_checkout_state" ] || return 0
+  _oa_checkout_state="failed"
+  _oa_checkout_key="$(unset GH_REPO; _oa_gh_view_key "$_want_kind" "$_want_num")" || {
+    _oa_checkout_key=""
+    return 0
+  }
+  _oa_checkout_state="ok"
+}
+
+# Split one ";"-separated entry and validate it. Sets ``_oa_kind``/``_oa_verb``/
+# ``_oa_num``/``_oa_repo`` on success; EXITS the wrapper on a malformed entry,
+# because a silently-skipped bad entry surfaces as the generic block and hides
+# that an authorization was attempted and mis-spelled.
+# The loud refusal for a mis-spelled authorization. Its own function for the
+# 30-line cap (agent-review MEDIUM on hstack#1748 round 8); the parser is then
+# only the validation rules, which is the part worth reading.
+_oa_report_malformed_entry() {
+  local _entry="$1"
+  echo "hstack/gh: BLOCKED - ${OPERATOR_AUTHORIZED_VAR} entry '${_entry}' is malformed." >&2
+  echo "hstack/gh: expected '<pr|issue> reopen [<owner>/<repo>#]<number>'," >&2
+  echo "hstack/gh: ';'-separated, e.g." >&2
+  echo "hstack/gh:   ${OPERATOR_AUTHORIZED_VAR}='pr reopen 7384; issue reopen 91'" >&2
+  echo "hstack/gh:   ${OPERATOR_AUTHORIZED_VAR}='pr reopen <owner>/<repo>#7384'" >&2
+  echo "hstack/gh: REOPEN is the only authorizable verb: a close is not blocked" >&2
+  echo "hstack/gh: (operator ruling 2026-09-11) and reaches gh with no" >&2
+  echo "hstack/gh: authorization at all, so an entry naming one is a mis-written" >&2
+  echo "hstack/gh: authorization rather than a redundant one." >&2
+  echo "hstack/gh: A bare number means the repository this shell is standing in;" >&2
+  echo "hstack/gh: name the repository when --repo/-R or GH_REPO points elsewhere." >&2
+  echo "hstack/gh: The repository is '<owner>/<repo>' ONLY -- never a host or a URL." >&2
+  echo "hstack/gh: Every entry names host '${_OA_ENTRY_HOST}', set by ${OPERATOR_AUTH_HOST_VAR};" >&2
+  echo "hstack/gh: a fleet on another GitHub host sets that variable, e.g." >&2
+  echo "hstack/gh:   export ${OPERATOR_AUTH_HOST_VAR}=ghe.example.com" >&2
+  echo "hstack/gh: An EMPTY entry counts as malformed: a stray ';' is a mis-written" >&2
+  echo "hstack/gh: authorization, not an absent one." >&2
+  echo "hstack/gh: refusing rather than ignoring it: a mis-written authorization must" >&2
+  echo "hstack/gh: not silently degrade into 'no authorization was given', which would" >&2
+  echo "hstack/gh: surface as the generic block and hide the operator's actual intent." >&2
+  exit 1
+}
+
+# A normalizer that could not RUN is not a malformed entry, and must not be
+# reported as one. $1 = the offending spec, $2 = the status, $3 = its stderr.
+_oa_report_unnormalizable_entry() {
+  echo "hstack/gh: BLOCKED - ${OPERATOR_AUTHORIZED_VAR} entry names repository '${1}'," >&2
+  echo "hstack/gh: but the repository normalizer could not be RUN (status ${2})." >&2
+  echo "hstack/gh: This is NOT a spelling mistake in the entry: the check that" >&2
+  echo "hstack/gh: would have judged it never completed, so the authorization" >&2
+  echo "hstack/gh: cannot be established either way and is refused." >&2
+  [ -z "${3:-}" ] || echo "hstack/gh: normalizer stderr: ${3}" >&2
+}
+
+# Whether an entry names a well-formed repository spec. 0 = yes; 1 = no (a
+# malformed spec); 2 = the normalizer could not run -- which is reported as
+# ITSELF here rather than folded into the typo report.
+#
+# stderr is CAPTURED while only the normalization OUTPUT is discarded. Sending
+# both to /dev/null mapped an execution failure onto the malformed-entry
+# result, so a correctly-spelled entry produced a spelling complaint and the
+# real cause was lost (agent-review MEDIUM on hstack#1748 round 17).
+# ``_oa_normalize_repo`` never writes to stderr and returns 1 for exactly its
+# malformed cases, so stderr output -- or any status but 0 and 1 -- is the
+# normalizer failing rather than the entry being wrong.
+_oa_entry_repo_is_wellformed() {
+  local _spec="$1" _err _rc=0
+  _err="$(_oa_normalize_repo "$_spec" 2>&1 >/dev/null)" || _rc=$?
+  if [ -n "$_err" ] || { [ "$_rc" -ne 0 ] && [ "$_rc" -ne 1 ]; }; then
+    _oa_report_unnormalizable_entry "$_spec" "$_rc" "$_err"
+    # 2, not 1: this has ALREADY been reported, and reported as an execution
+    # failure. Returning the same status as "malformed" made the caller add a
+    # spelling complaint on top of it, so the operator was told both that the
+    # normalizer had crashed AND that they had typed the entry wrongly
+    # (agent-review MEDIUM on hstack#1748 round 18).
+    return 2
+  fi
+  [ "$_rc" -eq 0 ]
+}
+
+_operator_authorization_parse_entry() {
+  local _entry="$1" _rest _ok=1 _oa_already_reported=0
+  # Collapse whitespace runs, then trim, so "  pr   reopen  7384 " and
+  # "pr reopen 7384" are the same authorization.
+  _entry="$(printf '%s' "$_entry" | tr -s '[:space:]' ' ')"
+  _entry="${_entry# }"
+  _entry="${_entry% }"
+  _oa_kind="${_entry%% *}"
+  _rest="${_entry#* }"
+  _oa_verb="${_rest%% *}"
+  _oa_num="${_rest#* }"
+  # An entry MAY name the repository: "<owner>/<repo>#<number>". A PR number is
+  # only unique WITHIN one repository, so a bare number cannot authorize a
+  # mutation on its own -- it means "the repository this wrapper is standing
+  # in", which is resolved and COMPARED at use time rather than assumed. Only
+  # the SHAPE is checked here; normalization needs the checkout's host and
+  # happens in ``_operator_authorization_allows``.
+  _oa_repo=""
+  case "$_oa_num" in
+    *"#"*)
+      # Exactly ONE separator. With more than one, "%%#*" takes the text before
+      # the first and "##*#" the text after the last, so whatever sits between
+      # them is discarded in silence: 'pr reopen owner/repo#junk#7384' parsed as
+      # repository owner/repo and number 7384 and AUTHORIZED the mutation,
+      # where the entry is malformed and owed the loud refusal below
+      # (agent-review MEDIUM on hstack#1748).
+      case "${_oa_num#*#}" in *"#"*) _ok=0 ;; esac
+      _oa_repo="${_oa_num%%#*}"
+      _oa_num="${_oa_num##*#}"
+      # NOT a hand-written "has a slash" test. That accepted 'owner//repo',
+      # '/repo', 'owner/' and 'a/b/c', which the matcher's normaliser then
+      # refused -- so the entry quietly matched nothing instead of earning the
+      # loud refusal this validator promises for every malformed authorization
+      # (agent-review MEDIUM on hstack#1748 round 12). One definition of "a
+      # well-formed repository spec", asked here too. Host-less: an entry names
+      # a repository, never a host.
+      _oa_entry_repo_is_wellformed "$_oa_repo" || case "$?" in
+        2) _ok=0 ; _oa_already_reported=1 ;;
+        *) _ok=0 ;;
+      esac
+      ;;
+  esac
+  # Validate each field on its own. A combined pattern is where this kind of
+  # check goes subtly wrong: "[0-9]*" matches "7384x" too, so the number is
+  # tested for a NON-digit rather than for a leading digit.
+  case "$_oa_kind" in pr|issue) : ;; *) _ok=0 ;; esac
+  _is_blocked_state_verb "$_oa_verb" || _ok=0
+  case "$_oa_num" in "" | *[!0-9]*) _ok=0 ;; esac
+  # A one- or two-field entry leaves _rest == _entry, so the cases above already
+  # rejected it; spell the shape check out rather than rely on that coincidence.
+  case "$_entry" in *" "*" "*) : ;; *) _ok=0 ;; esac
+  [ "$_ok" = "1" ] && return 0
+  # Only when nothing more specific has already spoken. A refusal that names
+  # two different causes for one entry teaches the operator to trust neither.
+  [ "$_oa_already_reported" = "1" ] || _oa_report_malformed_entry "$_entry"
+  # ``_oa_report_malformed_entry`` ends in ``exit 1``, so this line is reached
+  # ONLY on the already-reported path -- and it must refuse exactly as hard.
+  # Returning instead would have let an entry whose normalizer crashed carry on
+  # as though it had merely been skipped, which is the degradation into "no
+  # authorization was given" that the reporter above refuses by name.
+  exit 1
+}
+
+# Split an authorization value on ';' and hand each field to $2, in order.
+#
+# ONE definition, because two had already drifted: the empty-field rule diverged
+# between the validator and the matcher, and round 12's globbing hole had to be
+# closed at both (agent-review MEDIUM on hstack#1748 round 13).
+#
+# ``set --`` cannot be lifted out of a function -- it sets THAT function's
+# positional parameters -- so the iterator owns the split and calls BACK. Bash
+# scopes locals dynamically, so the callback still sees its caller's variables
+# and nothing needs threading through.
+#
+# NOGLOB while splitting: unquoted expansion is splitting AND pathname
+# expansion, so without it 'pr reopen *' expanded against the working directory
+# and a file named "pr reopen 7384" turned a malformed authorization into a valid
+# one (agent-review HIGH on hstack#1748 round 12). The caller's setting is
+# restored, never assumed.
+#
+# NO empty-field skip: an empty field is malformed, not absent, and the callback
+# owns that judgement.
+_oa_for_each_entry() {
+  local _raw="$1" _cb="$2" _entry _rc=0
+  local _IFS_SAVE="$IFS" _OA_GLOB_WAS_ON=1
+  case "$-" in *f*) _OA_GLOB_WAS_ON=0 ;; esac
+  set -f
+  IFS=';'
+  # Deliberate word-split on the ';' separator, with globbing off.
+  # shellcheck disable=SC2086
+  set -- $_raw
+  IFS="$_IFS_SAVE"
+  [ "$_OA_GLOB_WAS_ON" = "0" ] || set +f
+  for _entry in "$@"; do
+    "$_cb" "$_entry" || _rc=$?
+  done
+  return "$_rc"
+}
+
+# Validate EVERY authorization entry, independently of whether this argv has a
+# resolvable target.
+#
+# ``_operator_authorization_allows`` also parses each entry, but it is only
+# reached when the argv yields an unambiguous target, so a malformed entry
+# combined with (say) an unknown gh flag produced only the generic block --
+# contradicting the loud malformed-entry contract the parser exists to keep
+# (agent-review MEDIUM on hstack#1748). Malformedness is a property of the
+# operator's variable alone, so it is checked from the variable alone.
+#
+# Reporting a malformed entry does NOT authorize anything: the parser exits
+# non-zero on a bad entry, and a well-formed variable simply returns here and
+# leaves the surrounding block to refuse the command as before.
+_operator_authorization_validate_entries() {
+  local _raw="${!OPERATOR_AUTHORIZED_VAR:-}"
+  [ -n "$_raw" ] || return 0
+  # The parser owns the loud refusal, including for an EMPTY field: a stray ';'
+  # is a mis-written authorization, not an absent one.
+  #
+  # A TRAILING ';' is unaffected: bash drops the trailing null field, so
+  # 'pr reopen 7384;' still splits to one entry (measured, not assumed).
+  _oa_for_each_entry "$_raw" _operator_authorization_parse_entry
+}
+
+# The key the parsed entry (``_oa_repo``) authorizes, in ``_oa_entry_key_out``
+# (the caller's local), EMPTY when it cannot be established -- which never
+# matches anything. A named repository lives on ``_OA_ENTRY_HOST``; a bare
+# number names this checkout's repository as gh resolves it. A variable rather
+# than stdout so the checkout resolution, which caches, runs in THIS shell.
+_oa_entry_key() {
+  local _r
+  if [ -z "$_oa_repo" ]; then
+    _oa_ensure_checkout_key
+    _oa_entry_key_out="$_oa_checkout_key"
+    return 0
+  fi
+  _r="$(_oa_normalize_repo "$_oa_repo")" || _r=""
+  _oa_entry_key_out="${_r:+${_OA_ENTRY_HOST}/${_r}}"
+}
+
+# Right kind, right verb, right NUMBER, wrong object -- the confusing near-miss.
+# Reporting the generic block here would hide the one fact the operator needs:
+# that the authorization WAS read, and does not cover this target. $1 = the
+# entry as spelled, $2 = the key it names (empty when unresolvable), $3 = the
+# key gh resolved the command to. Reported only once NO entry covered it.
+_oa_report_repo_mismatch() {
+  echo "hstack/gh: ${OPERATOR_AUTHORIZED_VAR} entry '${1}' names '${2:-<unresolvable>}#${_want_num}'," >&2
+  echo "hstack/gh: but gh resolves this command to '${3}#${_want_num}'." >&2
+  echo "hstack/gh: A number is unique only WITHIN a repository on a host, so that" >&2
+  echo "hstack/gh: authorization does not cover this mutation." >&2
+  [ -n "$2" ] || echo "hstack/gh: (a bare number names the checkout repository, which gh could not resolve.)" >&2
+}
+
+# Walk every ';'-separated authorization and set ``_matched`` when one names
+# exactly the object gh resolves this mutation to. ``_matched`` and ``_want_*``
+# are the CALLER's locals: bash scopes locals dynamically, so the assignment
+# reaches the caller that declared it.
+#
+# gh is consulted LAZILY -- only once an entry agrees on kind, verb and number --
+# so the ordinary refused command costs no API call.
+_oa_match_one_entry() {
+  local _entry="$1" _oa_entry_key_out=""
+  # Every entry is validated BEFORE any match returns, so a typo in the second
+  # authorization is still reported when the first one matches.
+  _operator_authorization_parse_entry "$_entry"
+  [ "$_oa_kind" = "$_want_kind" ] && [ "$_oa_verb" = "$_want_verb" ] \
+    && [ "$_oa_num" = "$_want_num" ] || return 0
+  _oa_ensure_target_key || return 0
+  _oa_entry_key
+  if [ -n "$_oa_entry_key_out" ] && [ "$_oa_entry_key_out" = "$_oa_target_key" ]; then
+    _matched=1
+    _oa_matched_repo="$_oa_target_key"
+    return 0
+  fi
+  # Deferred, not printed: a LATER entry may still authorize this command,
+  # and a near-miss report followed by a pass-through line contradicts itself.
+  _oa_mismatches+=("${_oa_kind} ${_oa_verb} ${_oa_repo:+${_oa_repo}#}${_oa_num}|${_oa_entry_key_out}")
+}
+
+_oa_scan_entries() {
+  local _raw="${!OPERATOR_AUTHORIZED_VAR:-}" _oa_mismatches=() _m
+  _oa_for_each_entry "$_raw" _oa_match_one_entry
+  [ "$_matched" != "1" ] || return 0
+  for _m in ${_oa_mismatches[@]+"${_oa_mismatches[@]}"}; do
+    _oa_report_repo_mismatch "${_m%%|*}" "${_m#*|}" "$_oa_target_key"
+  done
+}
+
+_operator_authorization_allows() {
+  # $1 = "pr"|"issue", $2 = the blocked verb ("reopen"), $3 = the target number (empty
+  # when the argv is ambiguous -- see ``_authorizable_target``). The
+  # repository-selection tokens are in ``_cls_auth_repo_args``. Returns 0 iff an
+  # entry names exactly the object gh resolves this mutation to.
+  local _want_kind="$1" _want_verb="$2" _want_num="$3"
+  local _raw="${!OPERATOR_AUTHORIZED_VAR:-}"
+  [ -n "$_raw" ] || return 1
+  [ -n "$_want_num" ] || return 1
+  local _matched=0 _oa_target_key="" _oa_target_state=""
+  local _oa_checkout_key="" _oa_checkout_state=""
+  _oa_scan_entries
+  [ "$_matched" = "1" ]
+}
+
+# Resolve the target of an ergonomic PR-state mutation, or EMPTY when the argv
+# is ambiguous. Sets ``_cls_auth_target``.
+#
+# This is the load-bearing half, and it is where the naive version was WRONG.
+# ``_classify_gh_argv`` consumes the separate-token value of ``--repo``/``-R``/
+# ``--hostname`` and nothing else, so for
+#
+#     gh pr reopen --comment 7384 7385
+#
+# it counts 7384 as the third POSITIONAL — while gh itself reads 7384 as the
+# value of ``--comment`` and reopens **7385**. An authorization for 7384 would
+# have passed that through and reopened a PR the operator never named
+# (agent-review HIGH on hstack#1748).
+#
+# So the target is resolved only from an argv this wrapper can read the same way
+# gh does, and ANY doubt yields empty (i.e. no authorization, still blocked):
+#
+#   * separate-token value flags are enumerated and their values consumed;
+#   * an ``--opt=value`` token is self-contained and safe even when unknown;
+#   * ANY OTHER flag is unrecognized -> refuse, because an unknown flag MIGHT
+#     take a separate-token value and steal the number. A future gh flag then
+#     costs an explicit refusal, never a mis-targeted mutation;
+#   * exactly three positionals, or refuse.
+#
+# The repository-selection tokens are COLLECTED verbatim into
+# ``_cls_auth_repo_args`` and never interpreted here: they are handed, unchanged,
+# to gh's own read-only ``view`` (see "Which object is authorized"), so gh
+# applies its own last-wins, empty-value, host and environment rules to them.
+# One argv token, classified. Sets ``_oa_arg_kind`` to:
+#   option      -- a known flag that changes nothing about WHICH object is named
+#   option-skip -- a known flag whose VALUE is the next token
+#   repo-next   -- -R/--repo whose value is the next token
+#   repo-self   -- -R/--repo with its value attached (possibly EMPTY)
+#   positional  -- an operand
+#   ambiguous   -- an unknown flag; the caller must not authorize anything
+#
+# Its own function because ``_authorizable_target`` reached 39 executable lines
+# against the fleet's 30-line cap (agent-review MEDIUM on hstack#1748 round 8),
+# along the seam that was already there: classifying one token and accumulating
+# the scan are two jobs.
+_oa_classify_arg() {
+  local _a="$1"
+  _oa_arg_kind=""
+  case "$_a" in
+    # ``-R``/``--repo`` is gh's ONLY inherited flag that changes WHICH
+    # repository is addressed (``gh pr edit --help`` INHERITED FLAGS:
+    # ``-R, --repo [HOST/]OWNER/REPO``). Every spelling is passed on to gh's
+    # resolution unchanged -- an empty attached value included, which gh reads
+    # as "no override" (agent-review HIGH on hstack#1748 round 25).
+    #
+    # Passing it on beats refusing: an agent working across a fleet of repos
+    # passes --repo routinely, and a guard that refuses the legitimate case is
+    # worse than the hole it closes -- it is the thing that gets bypassed.
+    --repo|-R) _oa_arg_kind="repo-next" ;;
+    --repo=*|-R?*) _oa_arg_kind="repo-self" ;;
+    # Separate-token values that cannot change WHICH object is addressed.
+    # ``gh pr reopen`` and ``gh issue reopen`` both take ``-c, --comment`` and
+    # nothing else. ``--reason``/``-r`` (an ``issue close`` flag) and
+    # ``--yes``/``-y`` were allowlisted while ``close`` was authorizable; on
+    # ``reopen`` they are flags this wrapper cannot vouch for, so they fall to
+    # the ambiguous arm below with every other unknown flag.
+    --comment|-c) _oa_arg_kind="option-skip" ;;
+    # The attached form of that same known flag.
+    # This is an ALLOWLIST on purpose. The previous ``--*=*) : ;;`` accepted
+    # EVERY unknown ``--opt=value``, which let ``--repo=other/project`` and any
+    # future target-redirecting flag through while the separate-token spelling
+    # was refused (agent-review HIGH on hstack#1748).
+    --comment=*|-c=*) _oa_arg_kind="option" ;;
+    # ``--delete-branch``/``-d`` is NOT named here. It is a flag of ``gh pr
+    # close`` (rounds 14/15 refused it by name so the operator was told the
+    # command also deleted the head branch), and ``close`` is no longer a
+    # blocked mutation, so no argv carrying it can reach this classifier. On
+    # ``reopen`` it is simply an unknown flag, which the ``-*`` arm below
+    # refuses as ambiguous -- the right refusal, and one that does not claim a
+    # branch deletion the command never asked for.
+    -*) _oa_arg_kind="ambiguous" ;;
+    *) _oa_arg_kind="positional" ;;
+  esac
+}
+
+# The collected positionals, validated into ``_cls_auth_target`` or left empty.
+# Split out of ``_authorizable_target`` for the 30-line cap (agent-review MEDIUM
+# on hstack#1748 round 8): scanning argv and judging the operand shape are two
+# jobs, and only the second is worth reading on its own.
+_oa_target_from_positionals() {
+  local _n="$1" _p1="$2" _p2="$3" _p3="$4"
+  [ "$_n" = "3" ] || return 0
+  case "$_p1" in pr|issue) : ;; *) return 0 ;; esac
+  _is_blocked_state_verb "$_p2" || return 0
+  case "$_p3" in "" | *[!0-9]*) return 0 ;; esac
+  _cls_auth_target="$_p3"
+}
+
+# Consume the value of a flag whose value is a SEPARATE token, collecting it
+# with its -R/--repo flag when it is a repository. Clears both bits of state, so
+# the scan loop cannot leave one of them set.
+#
+# Its own function because ``_authorizable_target`` stood AT the 30-line limit
+# rather than under it (agent-review MEDIUM on hstack#1748 round 10).
+_oa_absorb_flag_value() {
+  _skip=0
+  if [ "$_repo_next" = "1" ]; then
+    _cls_auth_repo_args+=("$1")
+    _repo_next=0
+  fi
+}
+
+_authorizable_target() {
+  _cls_auth_target=""
+  _cls_auth_repo_args=()
+  _oa_matched_repo=""
+  local _n=0 _skip=0 _a _p1="" _p2="" _p3="" _repo_next=0
+  for _a in "$@"; do
+    if [ "$_skip" = "1" ]; then
+      _oa_absorb_flag_value "$_a"
+      continue
+    fi
+    _oa_classify_arg "$_a"
+    case "$_oa_arg_kind" in
+      repo-self) _cls_auth_repo_args+=("$_a") ; continue ;;
+      repo-next) _cls_auth_repo_args+=("$_a") ; _skip=1 ; _repo_next=1 ; continue ;;
+      option-skip) _skip=1 ; continue ;;
+      option) continue ;;
+      ambiguous) return 0 ;;   # unknown flag -> ambiguous -> no authorization
+    esac
+    _n=$((_n + 1))
+    case "$_n" in
+      1) _p1="$_a" ;;
+      2) _p2="$_a" ;;
+      3) _p3="$_a" ;;
+      *) return 0 ;;  # a fourth positional -> ambiguous
+    esac
+  done
+  # A value flag with no value left is an argv gh itself rejects; handing its
+  # tail to ``view`` would let the next token be read as that value.
+  [ "$_skip" = "0" ] || return 0
+  _oa_target_from_positionals "$_n" "$_p1" "$_p2" "$_p3"
+}
+
+_block_pr_state_mutation() {
+  echo "hstack/gh: BLOCKED - 'gh $1' REOPENS a PR or issue, forbidden in agent sessions." >&2
+  echo "hstack/gh: preserve the PR state and head SHA. Retry the existing failed unit directly:" >&2
+  echo "hstack/gh:   gh run rerun --job <job-database-id>" >&2
+  echo "hstack/gh:   gh run rerun <run-id> --failed" >&2
+  echo "hstack/gh:   gh run rerun <run-id>  # whole cancelled run only" >&2
+  echo "hstack/gh: If the OPERATOR told you to reopen this exact PR, authorize" >&2
+  echo "hstack/gh: that one target rather than disabling the guard:" >&2
+  echo "hstack/gh:   export ${OPERATOR_AUTHORIZED_VAR}='<pr|issue> reopen <number>'" >&2
+  echo "hstack/gh: A bare number means THIS repository; when --repo/-R or GH_REPO" >&2
+  echo "hstack/gh: point elsewhere, name it: '<pr|issue> reopen <owner>/<repo>#<number>'." >&2
+  echo "hstack/gh: Blanket override (also disables the MERGE gate): export ${ALLOW_DANGEROUS_VAR}=1." >&2
+  exit 1
+}
+
+_classify_pr_state_mutation "$@"
+if [ -n "$_cls_pr_state_mutation" ]; then
+  _OA_ENTRY_HOST="$(printf '%s\n' "$_OA_ENTRY_HOST" | tr '[:upper:]' '[:lower:]')"
+  # Only the ergonomic ``gh <pr|issue> reopen <number>`` form carries a
+  # target this wrapper can name; ``_cls_pr_state_mutation`` for a REST/GraphQL
+  # spelling is a description, not a command, and pos1/pos2 do not match it.
+  _authorizable_target "$@"
+  # BEFORE the target short-circuit below: a malformed authorization must be
+  # reported whether or not this particular argv resolves (hstack#1748).
+  _operator_authorization_validate_entries
+  if [ -n "$_cls_auth_target" ] \
+    && _operator_authorization_allows "$_cls_pos1" "$_cls_pos2" "$_cls_auth_target"; then
+    echo "hstack/gh: OPERATOR-AUTHORIZED - 'gh $_cls_pos1 $_cls_pos2 $_cls_auth_target' resolves (per gh) to" >&2
+    echo "hstack/gh: '${_oa_matched_repo}', which ${OPERATOR_AUTHORIZED_VAR} names; passing through." >&2
+    exec "$REAL_GH" "$@"
+  fi
+  _block_pr_state_mutation "$_cls_pr_state_mutation"
+fi
+
+# hstack#5531: where the BASE sets review.medium_trackers.mode: theme, a hand-made
+# per-parent MEDIUM tracker ('Deferred MEDIUM findings from #<pr>') bypasses the
+# theme module. The helper reads the mode from origin/<default>:.hstack.yaml, so a
+# branch cannot turn it off; an unreadable base is reported and allowed (per_parent
+# is the default). Its exit status is the verdict: 0 allows, 1 refuses.
+_guard_theme_tracker() {
+  [ "$_cls_pos1" = "issue" ] || return 0
+  case "$_cls_pos2" in create|new) : ;; *) return 0 ;; esac
+  local _helper
+  _helper="$(dirname "${BASH_SOURCE[0]}")/gh_theme_tracker_guard.py"
+  if [ ! -f "$_helper" ] || ! command -v python3 >/dev/null 2>&1; then
+    echo "hstack/gh: WARNING - cannot run $_helper (missing file or python3); theme-tracker guard skipped (hstack#5531)." >&2
+    return 0
+  fi
+  python3 "$_helper" "$ALLOW_DANGEROUS_VAR" -- "$@" || exit 1
+}
+
+# A consumer's retro F57: a bare ``gh workflow run deploy-candidate.yml`` ran the 336-job FULL suite to re-prove 2
+# shards. Where the BASE .hstack.yaml lists gh_wrapper.workflow_required_inputs, a ``gh workflow run`` or a
+# ``gh api .../actions/workflows/<wf>/dispatches`` of a listed workflow that omits one of its inputs (or leaves
+# it empty) is refused; ``${WORKFLOW_DISPATCH_OVERRIDE_VAR}='<reason>'`` passes it, logged. Python starts only
+# for an argv holding the word ``workflow`` or the text ``dispatches`` (any case), wherever a flag put it; the
+# helper reads the argv the way gh does. Its exit status is the verdict: 0 allows, 1 refuses.
+WORKFLOW_DISPATCH_OVERRIDE_VAR="LOSEIT_WORKFLOW_DISPATCH_OVERRIDE"
+_guard_workflow_dispatch() {
+  local _a _candidate=0
+  for _a in "$@"; do
+    case "$_a" in
+      workflow|*[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh][Ee][Ss]*) _candidate=1 ;;
+    esac
+  done
+  [ "$_candidate" = "1" ] || return 0
+  local _helper
+  _helper="$(dirname "${BASH_SOURCE[0]}")/gh_workflow_dispatch_guard.py"
+  if [ ! -f "$_helper" ] || ! command -v python3 >/dev/null 2>&1; then
+    echo "hstack/gh: BLOCKED - cannot run $_helper (missing file or python3) to check a workflow dispatch (workflow dispatch guard, retro F57)." >&2
+    echo "hstack/gh: re-sync the safety hooks, or export ${WORKFLOW_DISPATCH_OVERRIDE_VAR}='<reason>' with the file present." >&2
+    exit 1
+  fi
+  python3 "$_helper" "$WORKFLOW_DISPATCH_OVERRIDE_VAR" "$REAL_GH" -- "$@" || exit 1
+}
+
+_classify_gh_argv "$@"
+_guard_theme_tracker "$@"
+_guard_workflow_dispatch "$@"
+
+_block_merge() {
+  echo "hstack/gh: BLOCKED - 'gh $1' reaches a direct PR merge, forbidden in agent sessions." >&2
+  echo "hstack/gh: it bypasses the merge gate (guarded-gh-pr-merge.sh) that enforces the" >&2
+  echo "hstack/gh: DESIGN_CONFLICT/HIGH block, CI-green, and current-SHA Agent-Review verdict" >&2
+  echo "hstack/gh: even under ultramerge (hstack#890). Merge in-process via:" >&2
+  echo "hstack/gh:   bash scripts/guarded-gh-pr-merge.sh <PR>" >&2
+  echo "hstack/gh: To cancel an already-armed auto-merge: 'gh pr merge <pr> --disable-auto' (allowed)." >&2
+  echo "hstack/gh: Operator override: export ${ALLOW_DANGEROUS_VAR}=1, or merge via the GitHub UI." >&2
+  exit 1
+}
+
+# 1) Direct ``gh pr merge``.
+if [ "$pos1" = "pr" ] && [ "$pos2" = "merge" ] \
+  && [ "$disable_auto" = "0" ] && [ "$guarded_merge" = "0" ]; then
+  _block_merge "pr merge"
+fi
+
+# 2) Aliases. gh alias list is YAML, and both names and expansions can be
+# serialized with quotes or block scalars. Parse the complete mapping with
+# PyYAML (a declared hstack runtime dependency), mirror gh's google/shlex
+# lexer, choose the longest alias-name prefix at any command depth, and resolve
+# regular alias chains until they reach a core command. Any ambiguity, cycle,
+# parser drift, partial helper output, or unavailable dependency fails closed.
+# An empty alias map is INDISTINGUISHABLE from a genuine one, so the map alone
+# can never establish that the probe reached the real gh. Only the marker can.
+_refuse_reentered_alias_probe() {
+  local _captured="$1"
+  shift
+  echo "hstack/gh: BLOCKED - the 'gh alias list' probe re-entered this wrapper." >&2
+  # The child's own words, VERBATIM. A refusal that summarises them throws away
+  # the wrapper path, the offending command and the guard's own remedy -- the
+  # only text that says WHICH PATH entry is delegating.
+  if [ -n "$_captured" ]; then
+    echo "hstack/gh: the probe said:" >&2
+    printf '%s\n' "$_captured" >&2
+  fi
+  echo "hstack/gh: wrapper: $0" >&2
+  echo "hstack/gh: command: gh $*" >&2
+  echo "hstack/gh: cause:   a PATH entry ahead of the real gh delegates back through PATH, so the" >&2
+  echo "hstack/gh:          alias map this guard vets came from the impostor rather than from gh." >&2
+  echo "hstack/gh:          An empty map reads as 'no such alias' and would let 'gh <alias> merge'" >&2
+  echo "hstack/gh:          reach the real gh unclassified, which is the guard this wrapper IS." >&2
+  echo "hstack/gh: PATH=$PATH" >&2
+  exit 127
+}
+
+_guard_alias_expansion() {
+  [ -n "$pos1" ] || return 0
+  local _alias_rc=0 _alias_list _alias_err _marker _err_file _reentered=0
+  local _helper_rc=0 _helper_output _line _last_index _index
+  local _alias_mode _alias_name _alias_literal_merge _alias_literal_state
+  local _protocol=() _alias_effective_argv=()
+
+  # ONE invocation, not two. The old shape ran `alias list` a second time to
+  # recover the stderr it had just discarded, which asked the impostor the same
+  # question twice and let the two answers disagree.
+  _marker="$(mktemp "${TMPDIR:-/tmp}/hstack-gh-alias-marker.XXXXXX")" || {
+    echo "hstack/gh: BLOCKED - cannot create the alias-probe re-entry marker." >&2
+    exit 1
+  }
+  _err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-gh-alias-err.XXXXXX")" || {
+    rm -f "$_marker"
+    echo "hstack/gh: BLOCKED - cannot create the alias-probe stderr capture." >&2
+    exit 1
+  }
+  _alias_list="$(HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GH="$_marker" \
+    "$REAL_GH" alias list 2>"$_err_file")" || _alias_rc=$?
+  _alias_err="$(cat "$_err_file")"
+  [ -s "$_marker" ] && _reentered=1
+  rm -f "$_marker" "$_err_file"
+  # The marker outranks whatever the probe REPORTED, including a clean exit 0.
+  if [ "$_reentered" = "1" ]; then
+    _refuse_reentered_alias_probe "$_alias_err" "$@"
+  fi
+  if [ "$_alias_rc" != "0" ]; then
+    echo "hstack/gh: BLOCKED - cannot vet '$pos1' as a gh alias: 'gh alias list' failed (rc=$_alias_rc)." >&2
+    [ -n "$_alias_err" ] && echo "hstack/gh:   $_alias_err" >&2
+    echo "hstack/gh: failing closed before a possible merge or PR lifecycle mutation." >&2
+    echo "hstack/gh: fix gh/config or set ${ALLOW_DANGEROUS_VAR}=1." >&2
+    exit 1
+  fi
+  # An answer the probe ESTABLISHED can still have printed something -- a gh
+  # warning, a deprecation notice, a config complaint. Swallowing it hides a
+  # diagnostic the operator is entitled to. Forwarded, and weighed nowhere.
+  if [ -n "$_alias_err" ]; then
+    printf '%s\n' "$_alias_err" >&2
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "hstack/gh: BLOCKED - python3 is required to vet gh aliases." >&2
+    exit 1
+  fi
+
+  _helper_output="$(
+    printf '%s' "$_alias_list" | python3 -c '
+import json
+import re
+import sys
+
+
+def decode_scalar(token, label):
+    if token.startswith(chr(39)):
+        if len(token) < 2 or not token.endswith(chr(39)):
+            raise ValueError(f"unterminated single-quoted {label}")
+        return token[1:-1].replace(chr(39) * 2, chr(39))
+    if token.startswith("\""):
+        try:
+            value = json.loads(token)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid double-quoted {label}: {exc}") from exc
+        if not isinstance(value, str):
+            raise ValueError(f"{label} is not a string")
+        return value
+    return token
+
+
+def split_mapping_row(line):
+    if line.startswith(chr(39)):
+        index = 1
+        while index < len(line):
+            if line[index] != chr(39):
+                index += 1
+            elif index + 1 < len(line) and line[index + 1] == chr(39):
+                index += 2
+            else:
+                index += 1
+                break
+        if index > len(line) or not line[index:].startswith(":"):
+            raise ValueError("malformed single-quoted alias name")
+        key_token = line[:index]
+        value_token = line[index + 1 :].lstrip()
+    elif line.startswith("\""):
+        index = 1
+        escaped = False
+        while index < len(line):
+            char = line[index]
+            index += 1
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == "\"":
+                break
+        if index > len(line) or not line[index:].startswith(":"):
+            raise ValueError("malformed double-quoted alias name")
+        key_token = line[:index]
+        value_token = line[index + 1 :].lstrip()
+    else:
+        delimiter = line.find(": ")
+        if delimiter < 0:
+            delimiter = len(line) - 1 if line.endswith(":") else -1
+        if delimiter < 1:
+            raise ValueError(f"malformed alias mapping row {line!r}")
+        key_token = line[:delimiter]
+        value_token = line[delimiter + 1 :].lstrip()
+    return decode_scalar(key_token, "alias name"), value_token
+
+
+def parse_alias_mapping(text):
+    # `gh alias list` emits one top-level YAML string mapping. Decode that
+    # narrow, deterministic shape with the stdlib so wrapper availability does
+    # not depend on whichever project virtualenv happens to own `python3`.
+    lines = text.splitlines()
+    aliases = {}
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[:1].isspace():
+            raise ValueError("unexpected indented YAML outside an alias block")
+        name, value_token = split_mapping_row(line)
+        if name in aliases:
+            raise ValueError(f"duplicate alias name {name!r}")
+        if value_token.startswith(("|", ">")):
+            if not re.fullmatch(r"[|>][1-9]?[+-]?", value_token):
+                raise ValueError(f"unsupported alias block header {value_token!r}")
+            block = []
+            while index < len(lines) and (
+                not lines[index].strip() or lines[index][:1].isspace()
+            ):
+                block.append(lines[index])
+                index += 1
+            nonblank = [row for row in block if row.strip()]
+            if nonblank and any(not row[:1].isspace() for row in nonblank):
+                raise ValueError("alias block scalar is not indented")
+            indent = min(
+                (len(row) - len(row.lstrip()) for row in nonblank),
+                default=0,
+            )
+            # Literal/folded distinctions are immaterial to the gh shell lexer:
+            # both spaces and newlines delimit command words.
+            value = "\n".join(row[indent:] if row.strip() else "" for row in block)
+        else:
+            value = decode_scalar(value_token, "alias expansion")
+        aliases[name] = value
+    return aliases
+
+
+ROOT_BUILTINS = {
+    "alias", "api", "auth", "browse", "cache", "completion", "config",
+    "extension", "gist", "help", "issue", "label", "org", "pr", "project",
+    "release", "repo", "ruleset", "run", "search", "secret", "status",
+    "variable", "version", "workflow",
+}
+VALUE_FLAGS = {"--repo", "-R", "--hostname"}
+SPACE = " \t\r\n"
+
+
+def google_shlex_split(text):
+    # Exact port of github.com/google/shlex default lexer states used by gh.
+    start, word, escaping, escaping_quoted, double_quoted, single_quoted, comment = range(7)
+    state = start
+    token = []
+    tokens = []
+    index = 0
+    while True:
+        eof = index == len(text)
+        char = "" if eof else text[index]
+        if not eof:
+            index += 1
+
+        if state == start:
+            if eof:
+                return tokens
+            if char in SPACE:
+                continue
+            if char == "\"":
+                state = double_quoted
+            elif char == chr(39):
+                state = single_quoted
+            elif char == "\\":
+                state = escaping
+            elif char == "#":
+                state = comment
+            else:
+                token = [char]
+                state = word
+        elif state == word:
+            if eof or char in SPACE:
+                tokens.append("".join(token))
+                token = []
+                state = start
+                if eof:
+                    return tokens
+            elif char == "\"":
+                state = double_quoted
+            elif char == chr(39):
+                state = single_quoted
+            elif char == "\\":
+                state = escaping
+            else:
+                token.append(char)
+        elif state == escaping:
+            if eof:
+                raise ValueError("EOF after escape character")
+            token.append(char)
+            state = word
+        elif state == escaping_quoted:
+            if eof:
+                raise ValueError("EOF after escape character in double quotes")
+            token.append(char)
+            state = double_quoted
+        elif state == double_quoted:
+            if eof:
+                raise ValueError("EOF while expecting closing double quote")
+            if char == "\"":
+                state = word
+            elif char == "\\":
+                state = escaping_quoted
+            else:
+                token.append(char)
+        elif state == single_quoted:
+            if eof:
+                raise ValueError("EOF while expecting closing single quote")
+            if char == chr(39):
+                state = word
+            else:
+                token.append(char)
+        elif state == comment:
+            if eof:
+                return tokens
+            if char == "\n":
+                state = start
+
+
+def invocation_positionals(argv):
+    positionals = []
+    indexes = []
+    skip_value = False
+    for index, arg in enumerate(argv):
+        if skip_value:
+            skip_value = False
+            continue
+        if arg in VALUE_FLAGS:
+            skip_value = True
+            continue
+        if arg.startswith("-"):
+            continue
+        positionals.append(arg)
+        indexes.append(index)
+    return positionals, indexes
+
+
+def name_variants(name):
+    variants = [[name]]
+    try:
+        split_name = google_shlex_split(name)
+    except ValueError:
+        return variants
+    if split_name and split_name not in variants:
+        variants.append(split_name)
+    return variants
+
+
+def find_alias(argv, aliases):
+    positionals, indexes = invocation_positionals(argv)
+    best = None
+    best_width = -1
+    for name, expansion in aliases.items():
+        for name_tokens in name_variants(name):
+            width = len(name_tokens)
+            if width == 1 and name_tokens[0] in ROOT_BUILTINS:
+                continue
+            if width > len(positionals) or positionals[:width] != name_tokens:
+                continue
+            candidate = (name, expansion, argv[indexes[width - 1] + 1 :])
+            if width > best_width:
+                best = candidate
+                best_width = width
+            elif width == best_width and best is not None and best[0] != name:
+                raise ValueError(
+                    f"ambiguous aliases {best[0]!r} and {name!r} match the same command prefix"
+                )
+    return best
+
+
+def expand_regular(expansion, args):
+    extra = []
+    for index, arg in enumerate(args, start=1):
+        if "$" not in expansion:
+            extra.append(arg)
+        else:
+            expansion = expansion.replace(f"${index}", arg)
+    if re.search(r"\$\d", expansion):
+        raise ValueError("not enough arguments for parameterized alias")
+    return google_shlex_split(expansion) + extra, expansion
+
+
+def emit(*lines):
+    for line in lines:
+        if not isinstance(line, str) or "\n" in line or "\r" in line:
+            raise ValueError("alias protocol value contains a newline")
+        print(line)
+
+
+try:
+    aliases = parse_alias_mapping(sys.stdin.read())
+    if not isinstance(aliases, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str)
+        for key, value in aliases.items()
+    ):
+        raise ValueError("gh alias list did not decode to a string mapping")
+
+    current = list(sys.argv[1:])
+    visited = []
+    trace = []
+    mode = "NONE"
+    for _depth in range(64):
+        match = find_alias(current, aliases)
+        if match is None:
+            mode = "NONE" if not visited else "CORE"
+            break
+        name, expansion, appended = match
+        if name in visited:
+            raise ValueError(f"recursive alias cycle at {name!r}")
+        visited.append(name)
+        trace.append(expansion)
+        if expansion.startswith("!"):
+            mode = "SHELL"
+            break
+        current, expanded_text = expand_regular(expansion, appended)
+        trace[-1] = expanded_text
+    else:
+        raise ValueError("alias expansion exceeded 64 levels")
+
+    if mode == "NONE":
+        emit("OK", "NONE", "END")
+    else:
+        if any(token == "" for token in current):
+            raise ValueError("empty alias argv token cannot be represented safely")
+        literal_merge = any(re.search(r"pr\s+merge", item) for item in trace)
+        literal_state = any(
+            re.search(
+                r"(pr|issue)\s+reopen|reopenPullRequest",
+                item,
+            )
+            for item in trace
+        )
+        emit(
+            "OK",
+            mode,
+            " -> ".join(visited),
+            "1" if literal_merge else "0",
+            "1" if literal_state else "0",
+        )
+        if mode == "CORE":
+            emit(*current)
+        else:
+            # Shell aliases are opaque programs, but gh passes their remaining
+            # invocation arguments through as positional parameters. Preserve
+            # those immutable caller arguments so the wrapper can at least
+            # fail closed on lifecycle verbs supplied dynamically.
+            emit(*appended)
+        emit("END")
+except Exception as exc:
+    print(f"cannot safely resolve gh alias: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+' "$@" 2>&1
+  )" || _helper_rc=$?
+
+  if [ "$_helper_rc" != "0" ]; then
+    echo "hstack/gh: BLOCKED - cannot safely resolve gh alias '$pos1' (rc=$_helper_rc)." >&2
+    [ -n "$_helper_output" ] && echo "hstack/gh:   $_helper_output" >&2
+    exit 1
+  fi
+  while IFS= read -r _line; do
+    _protocol+=("$_line")
+  done < <(printf '%s\n' "$_helper_output")
+  if [ "${#_protocol[@]}" -lt 3 ] || [ "${_protocol[0]}" != "OK" ]; then
+    echo "hstack/gh: BLOCKED - invalid alias-helper protocol for '$pos1'." >&2
+    exit 1
+  fi
+  _last_index=$((${#_protocol[@]} - 1))
+  if [ "${_protocol[$_last_index]}" != "END" ]; then
+    echo "hstack/gh: BLOCKED - incomplete alias-helper output for '$pos1'." >&2
+    exit 1
+  fi
+
+  _alias_mode="${_protocol[1]}"
+  if [ "$_alias_mode" = "NONE" ]; then
+    [ "${#_protocol[@]}" = "3" ] || {
+      echo "hstack/gh: BLOCKED - malformed empty alias result for '$pos1'." >&2
+      exit 1
+    }
+    return 0
+  fi
+  if { [ "$_alias_mode" != "CORE" ] && [ "$_alias_mode" != "SHELL" ]; } \
+    || [ "${#_protocol[@]}" -lt 6 ]; then
+    echo "hstack/gh: BLOCKED - malformed alias resolution for '$pos1'." >&2
+    exit 1
+  fi
+  _alias_name="${_protocol[2]}"
+  _alias_literal_merge="${_protocol[3]}"
+  _alias_literal_state="${_protocol[4]}"
+  for ((_index = 5; _index < _last_index; _index++)); do
+    _alias_effective_argv+=("${_protocol[$_index]}")
+  done
+
+  if [ "$_alias_literal_state" = "1" ]; then
+    _block_pr_state_mutation "$_alias_name"
+  fi
+  if [ "$_alias_mode" = "SHELL" ]; then
+    if [ "$_alias_literal_merge" = "1" ]; then
+      _block_merge "$_alias_name"
+    fi
+    # A shell alias can splice caller arguments into an otherwise harmless-
+    # looking stored command (for example ``!gh pr \"$1\" \"$2\"``). The
+    # expansion is intentionally never evaluated here; conservatively block
+    # guarded lifecycle verbs present in its positional arguments.
+    # ``close`` is NOT listed (ruling 2026-09-11): agents MAY close issues and
+    # PRs, and this dispatch is the SECOND place that verdict has to be
+    # spelled. The literal-alias regex above was the first; leaving ``close``
+    # here kept ``gh scm close 123`` refused through a shell alias while the
+    # direct spelling was allowed -- the same ruling answered two different
+    # ways depending on how the caller reached it.
+    for _line in ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}; do
+      case "$_line" in
+        reopen) _block_pr_state_mutation "$_alias_name" ;;
+        merge) _block_merge "$_alias_name" ;;
+      esac
+    done
+    return 0
+  fi
+
+  _classify_gh_argv ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}
+  _classify_pr_state_mutation ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}
+  if [ -n "$_cls_pr_state_mutation" ]; then
+    _block_pr_state_mutation "$_alias_name"
+  fi
+  _classify_gh_argv ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}
+  _guard_theme_tracker ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}
+  _guard_workflow_dispatch ${_alias_effective_argv[@]+"${_alias_effective_argv[@]}"}
+  if [ "$_cls_disable_auto" = "0" ] && [ "$guarded_merge" = "0" ] \
+    && { [ "$_alias_literal_merge" = "1" ] \
+      || { [ "$_cls_pos1" = "pr" ] && [ "$_cls_pos2" = "merge" ]; }; }; then
+    _block_merge "$_alias_name"
+  fi
+}
+
+_guard_alias_expansion "$@"
+
+# The REST bucket is shared by every session and daemon of the account, and one
+# bulk reader can drain it for all of them (hstack#3982). The floor refuses a
+# REST read below its caller's class (HSTACK_GH_CLASS: bulk | default |
+# critical) so the reserve stays for merges, CI scalers and production deploys; writes, GraphQL and
+# rate_limit always pass. It runs an admitted read as its child and stops it
+# mid-run if the bucket crosses the floor (a --paginate read or `run watch`
+# sends many requests). Exit 75 is the refusal; it admits on its own failure.
+# A checkout synced before the helper existed has no floor.
+# Only the groups the helper can judge (the REST_WRITE_VERBS groups plus api) start
+# Python; every other group skips it. Critical calls enter for the ETag cache
+# and ledger too; the floor itself never refuses them (#4211). A call that
+# starts with a flag (`gh --repo o/r run list`) goes to the helper too, which
+# finds its command words the way gh does. The `pr` group enters only for the
+# call ledger (hstack#4879): it is no core read, so the floor never judges it.
+_quota_floor="$(dirname "${BASH_SOURCE[0]}")/gh_quota_floor.py"
+# The poll floor (hstack#4872): an identical GET GitHub answered under this many seconds ago is served from the ETag
+# cache with no request; `.hstack.yaml` `gh_quota.poll_floor_seconds` sets it, the caller's environment overrides it.
+export HSTACK_GH_POLL_FLOOR_SECONDS="${HSTACK_GH_POLL_FLOOR_SECONDS:-60}"
+case "${1:-}" in
+  api|pr|run|workflow|release|cache|variable) _quota_candidate=1 ;;
+  -?*) _quota_candidate=1 ;;
+  *) _quota_candidate=0 ;;
+esac
+if [ "$_quota_candidate" = "1" ] \
+  && [ -f "$_quota_floor" ] && command -v python3 >/dev/null 2>&1; then
+  exec python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
+fi
+
+exec "$REAL_GH" "$@"

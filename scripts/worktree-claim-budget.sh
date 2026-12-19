@@ -1,0 +1,95 @@
+# shellcheck shell=bash
+# worktree-claim: the actor's disk budget at claim (programme actor-budgets-2026-12, row 4; docs/plans/
+# actor-budgets-2026-12.md). Sourced by worktree-claim-admission.sh; not executable on its own.
+#
+# Before a top-level claim takes its slot, `actor_budgets.py check` (beside this file) reads the claiming actor's
+# held disk (`disk_gib`) and net disk rate (`disk_net_gib_per_hour`) against its budget in `actor_budgets:`
+# (OPERATOR RULING 2026-12-01, DECIDED on lose-it#18222, comments 7316500222 and 7318102239). The actor is
+# this repo (its slug) x the runtime of the pool the claim lands in (WORKTREE_ROOT, or HSTACK_WORKTREE_RUNTIME).
+#   * OK or UNKNOWN: the claim goes on. UNKNOWN (no fresh measure, a check that cannot run) only warns: a budget
+#     check that fails never blocks a claim. The check never measures here (--no-measure): a measure takes minutes.
+#   * OVER: the claim first reaps THIS actor's own idle slots, the same auto-safe sweep a disk-floor refusal runs,
+#     restricted to the claim's own pool root (CLEAN_OWN_ROOT), so another runtime's or repo's slot is never
+#     touched; then it checks again (the check credits what every release and reap freed since the measure); then,
+#     still OVER, it refuses with exit 75, naming the actor, each reading, its budget and how to clear it.
+#   * --urgent (money at risk or the operator's approval, hstack#4582) passes an OVER: the check logs the override
+#     with the urgent reason to its override log, and the claim takes its usual urgent path.
+# The gate runs once per claim, in the outermost claim only: a locked child and a retry skip it. Running work is
+# never stopped. HSTACK_WORKTREE_BUDGET_CHECK=0 turns the gate off for one command (said on stderr). A host with
+# no measure history has nothing to check: the check itself resolves the history ($HSTACK_ACTOR_HISTORY_LOG, else
+# the configured actor_budgets.history.path, the file `history record` writes) and, given --if-history, answers OK
+# without one. This script never guesses that path (hstack#5666: a configured path was missed and the gate skipped).
+
+CLAIM_BUDGET_REFUSED_RC=75
+CLAIM_BUDGET_RESOURCES=(--resource disk_gib --resource disk_net_gib_per_hour)
+
+# The check's answer for this claim: stdout is the check's text, the return code its exit status.
+_claim_budget_check() {
+  python3 "$_wc_dir/actor_budgets.py" check --repo "${repo_slug:-}" --cwd "$WORKTREE_ROOT" \
+    --runtime "${HSTACK_WORKTREE_RUNTIME:-auto}" --no-measure --if-history "${CLAIM_BUDGET_RESOURCES[@]}" "$@"
+}
+
+# Run the check; sets CLAIM_BUDGET_VERDICT to OK, OVER or UNKNOWN and CLAIM_BUDGET_TEXT to its answer.
+_claim_budget_read() {
+  local rc=0
+  CLAIM_BUDGET_TEXT="$(_claim_budget_check "$@")" || rc=$?
+  CLAIM_BUDGET_VERDICT=UNKNOWN
+  if [[ "$rc" -eq "$CLAIM_BUDGET_REFUSED_RC" ]]; then
+    CLAIM_BUDGET_VERDICT=OVER
+  elif [[ "$rc" -eq 0 && "$CLAIM_BUDGET_TEXT" == OK:* ]]; then
+    CLAIM_BUDGET_VERDICT=OK
+  elif [[ "$rc" -ne 0 ]]; then
+    CLAIM_BUDGET_TEXT="the budget check exited ${rc}: ${CLAIM_BUDGET_TEXT}"
+  fi
+  return 0
+}
+
+# Reap this actor's own idle slots: the auto-safe sweep of the claim's own pool root, per-slot mutex as the
+# unlocked claim's deferred cleanup takes it.
+_claim_budget_reap() {
+  local clean_output clean_diag clean_rc=0 per_slot="${CLEAN_PER_SLOT_MUTEX:-0}"
+  # Unlocked (a top-level claim): the sweep takes the mutex per slot. Inside a caller's transaction it holds it.
+  [[ -n "${HSTACK_WORKTREE_MUTATION_FD+x}" ]] || CLEAN_PER_SLOT_MUTEX=1
+  CLEAN_OWN_ROOT="$WORKTREE_ROOT"
+  _worktree_capture clean_output clean_diag cmd_clean --auto-safe || clean_rc=$?
+  CLEAN_OWN_ROOT="" CLEAN_PER_SLOT_MUTEX="$per_slot"
+  printf '%s\n' "$clean_output" >&2
+  [[ -z "$clean_diag" ]] || printf '%s\n' "$clean_diag" >&2
+  [[ "$clean_rc" -eq 0 ]] || echo "worktree-claim: the budget reap ended with status ${clean_rc}; checking the budget again anyway." >&2
+  return 0
+}
+
+# ``_claim_budget_refuse <what was tried>``: the refusal, naming the actor's readings and every way out.
+_claim_budget_refuse() {
+  echo "ERROR: worktree-claim: claim for agent '${agent}' REFUSED by its actor budget, ${1}. Nothing was claimed. The check said:" >&2
+  printf '%s\n' "$CLAIM_BUDGET_TEXT" >&2
+  echo "To proceed: release this actor's own finished worktrees (bash ${_wc_entry} list; bash ${_wc_entry} release <slot>), or let the hourly reclaim free the merged ones; the budget is config with its ruling (actor_budgets: in the host .hstack.yaml, python3 ${_wc_dir}/actor_budgets.py budgets); money at risk or the operator's approval: claim ${agent} --urgent <kind>:<what> (logged)." >&2
+  return "$CLAIM_BUDGET_REFUSED_RC"
+}
+
+# The gate itself: ``_claim_budget_gate <claim arguments>``. Returns 0 to go on with the claim, else the refusal.
+_claim_budget_gate() {
+  [[ "${CLAIM_LOCKED_CHILD:-0}" -eq 0 && "${HSTACK_WORKTREE_AUTO_CLEAN_RETRIED:-0}" != 1 ]] || return 0
+  if [[ "${HSTACK_WORKTREE_BUDGET_CHECK:-1}" == 0 ]]; then
+    echo "worktree-claim: HSTACK_WORKTREE_BUDGET_CHECK=0: the actor budget is not checked for this claim." >&2
+    return 0
+  fi
+  local agent=""
+  _claim_parse_args "$@" || return 1
+  _claim_budget_read
+  if [[ "$CLAIM_BUDGET_VERDICT" == UNKNOWN ]]; then
+    echo "WARNING: worktree-claim: the actor budget could not be read; the claim goes on: ${CLAIM_BUDGET_TEXT%%$'\n'*}" >&2
+  fi
+  [[ "$CLAIM_BUDGET_VERDICT" == OVER ]] || return 0
+  if [[ -n "$CLAIM_URGENT_REASON" ]]; then
+    _claim_budget_read --override "urgent claim of ${agent}: ${CLAIM_URGENT_REASON}"
+    printf '%s\n' "$CLAIM_BUDGET_TEXT" >&2
+    [[ "$CLAIM_BUDGET_VERDICT" != OVER ]] || _claim_budget_refuse "the --urgent override could not be logged" || return $?
+    return 0
+  fi
+  echo "worktree-claim: claim for agent '${agent}': its actor is over its disk budget; reaping its own idle slots under ${WORKTREE_ROOT}, then checking again." >&2
+  _claim_budget_reap
+  _claim_budget_read
+  [[ "$CLAIM_BUDGET_VERDICT" == OVER ]] || return 0
+  _claim_budget_refuse "after reaping its own idle slots under ${WORKTREE_ROOT}"
+}

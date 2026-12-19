@@ -1,0 +1,296 @@
+# shellcheck shell=bash
+# worktree-claim helpers: a claim builds or resets its slot at a PRIVATE STAGING PATH and moves it to the slot path
+# only once it is complete. Sourced by worktree-claim-create.sh.
+#
+# Measured on a consumer on 2026-12-05: a claim ran 158 s, past its caller's 120 s tool timeout, so the caller went
+# on; its agent found the slot in `git worktree list`, started editing it, and the claim's reset (`checkout -f -B`,
+# `checkout -- .`, `clean -fdx`) erased the edits. Five review rounds of #5861 each closed one window in which an
+# agent writes into a slot still being built or reset, and each found the next: checks on a slot path that is
+# visible half-ready cannot converge. So the slot path never exists half-ready, and nothing lists the staging tree:
+#   * A new slot is added at `<pool root>/.claim-staging/<slot>.<pid>/<slot>` and, in the same hold of the mutex,
+#     its registration is locked (`git worktree lock`, so no prune drops it) and pointed at the SLOT path: from then
+#     on `git worktree list` names only the slot path, which does not exist yet. It is populated, reset and checked
+#     at the staging path, then renamed to the slot path under the mutex (refused when the slot path exists) and
+#     unlocked. The exports are printed only after that.
+#   * A pre-existing slot the claim resets is locked and renamed to its staging path under the mutex, once the safety
+#     judgement cleared it; its registration keeps naming the slot path, which is absent while it is reset.
+#   * The staging path is on the pool root's volume (clonefile(2) and the renames stay cheap), and its last component
+#     is the slot name, so git names its admin dir `.git/worktrees/<slot>` as the slot path would.
+#   * A failure removes or quarantines only the staging tree, never a slot path, and drops the registration's lock
+#     so a prune can clear it. The staging dir and the registration lock of a claim whose process is gone (a killed
+#     claim) are removed by the next claim. worktree-assert.sh refuses a staging path, and the gc occupancy veto
+#     (gc_worktree_occupancy.sh) reads one as claimed.
+
+# The staging dir's name under the pool root. worktree-assert.sh and gc_worktree_occupancy.sh name it too.
+CLAIM_STAGING_DIRNAME=".claim-staging"
+# The start of the reason of a staged slot's registration lock; the reaper reads the pid after it. The reason never
+# names the staging path: `git worktree list` prints it.
+CLAIM_STAGE_LOCK_REASON="worktree-claim staging pid"
+CLAIM_STAGE_ADMIN=""  # the staged slot's admin dir (.git/worktrees/<slot>), carried through the hand-off
+
+# Print the staging path of slot $1 for the claim whose long-lived process is $2.
+_claim_stage_path() {
+  printf '%s/%s/%s.%s/%s\n' "${WORKTREE_ROOT%/}" "$CLAIM_STAGING_DIRNAME" "$1" "$2" "$1"
+}
+
+# 0 when process $1 is gone: only `kill -0` saying "No such process" (the populating rule, _slot_populating_pid_gone).
+_claim_stage_pid_gone() {
+  local probe=""
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 1
+  probe="$(LC_ALL=C kill -0 "$1" 2>&1)" && return 1
+  [[ "$probe" == *'No such process'* ]]
+}
+
+# Under the mutex: remove the staging dir and the registration lock of every claim whose process is gone, then prune
+# their registrations. Returns 1, said, when one cannot be removed or the prune fails.
+_claim_stage_reap() {
+  local dir out="" reaped=0
+  for dir in "${WORKTREE_ROOT%/}/${CLAIM_STAGING_DIRNAME}"/*.*; do
+    [[ -d "$dir" && ! -L "$dir" ]] && _claim_stage_pid_gone "${dir##*.}" || continue
+    if ! out="$(rm -rf -- "$dir" 2>&1)"; then
+      echo "ERROR: worktree-claim: cannot remove '${dir}', the staging dir of a claim whose process ${dir##*.} is gone: ${out//$'\n'/ | }; nothing was claimed." >&2
+      return 1
+    fi
+    echo "NOTE: worktree-claim: removed '${dir}', the staging dir of a claim whose process ${dir##*.} is gone." >&2
+    reaped=1
+  done
+  _claim_stage_unlock_dead || return 1
+  [[ "$reaped" -eq 0 && "$__claim_stage_unlocked" -eq 0 ]] || _claim_stage_prune
+}
+
+# Drop the registration locks a claim whose process is gone left on its staged slot. Sets __claim_stage_unlocked.
+_claim_stage_unlock_dead() {
+  local common="" lock reason=""
+  __claim_stage_unlocked=0
+  common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  for lock in "$common"/worktrees/*/locked; do
+    [[ -f "$lock" ]] && reason="$(<"$lock")" && [[ "$reason" == "${CLAIM_STAGE_LOCK_REASON} "* ]] || continue
+    reason="${reason#"${CLAIM_STAGE_LOCK_REASON} "}"
+    _claim_stage_pid_gone "${reason%%[!0-9]*}" || continue
+    rm -f -- "$lock" || return 1
+    __claim_stage_unlocked=1
+  done
+}
+
+# Drop the registrations of staged slots removed from disk. Returns 1, naming git's message, when the prune fails.
+_claim_stage_prune() {
+  local out=""
+  out="$(git -C "$REPO" worktree prune 2>&1)" && return 0
+  echo "ERROR: worktree-claim: 'git worktree prune' in '${REPO}' failed: ${out//$'\n'/ | }." >&2
+  return 1
+}
+
+# Prove staging path $1 is free and make its parent. Returns 1, said, when it cannot.
+_claim_stage_fresh() {
+  local out=""
+  if [[ -e "$1" || -L "$1" ]]; then
+    echo "ERROR: worktree-claim: the staging path '$1' of slot '${sname}' already exists although this claim's process names it; nothing was claimed in it." >&2
+    return 1
+  fi
+  out="$(mkdir -p -- "${1%/*}" 2>&1)" && return 0
+  echo "ERROR: worktree-claim: cannot create the staging dir '${1%/*}' of slot '${sname}': ${out//$'\n'/ | }." >&2
+  return 1
+}
+
+# In _claim_create_worktree's scope, under the mutex, before a slot whose path holds no worktree is added: refuse a
+# non-worktree path there, reap dead claims' staging (so the home branch is judged without their registrations),
+# judge an existing home branch BEFORE a worktree is added on it (hstack#3733), and point wt_path at a fresh staging
+# path (the slot path stays in slot_path). Returns 1 when the slot was skipped or the claim stopped.
+_claim_stage_before_add() {
+  local staging
+  CLAIM_STAGE_ADMIN=""
+  _claim_refuse_non_worktree_path
+  [[ -z "$__r__claim_try_slot" ]] || return 1
+  staging="$(_claim_stage_path "$sname" "${CLAIM_SPLIT_POPULATOR_PID:-$$}")"
+  if ! _claim_stage_reap || ! _claim_stage_fresh "$staging"; then
+    echo "ERROR: worktree-claim: slot '${sname}' has no staging path to be built at (above); the claim is refused." >&2
+    [[ "$reused_existing_claim" -ne 0 ]] || rm -rf "$ld"
+    __r__claim_try_slot=1
+    return 1
+  fi
+  wt_path="$staging"
+  _claim_home_branch_reusable
+}
+
+# Under the mutex, right after the add at the staging path: lock the registration and point it at the slot path, so
+# `git worktree list` never names the staging path. Returns 1, said, when it cannot.
+_claim_stage_hide() {
+  local admin="" out="" pid="${wt_path%/*}"
+  pid="${pid##*.}"
+  if admin="$(git -C "$wt_path" rev-parse --absolute-git-dir 2>&1)" && [[ -d "$admin" ]] &&
+     out="$(git -C "$REPO" worktree lock --reason "${CLAIM_STAGE_LOCK_REASON} ${pid}: being built, not ready" "$wt_path" 2>&1)" &&
+     out="$(_claim_stage_pin_gitfile "$wt_path" "$admin" 2>&1)" &&
+     printf '%s\n' "${slot_path}/.git" > "${admin}/gitdir"; then
+    CLAIM_STAGE_ADMIN="$admin"
+    return 0
+  fi
+  echo "ERROR: worktree-claim: cannot lock the registration of slot '${sname}' and point it at '${slot_path}' (admin dir '${admin}': ${out//$'\n'/ | }); the claim is refused." >&2
+  return 1
+}
+
+# In _claim_bring_to_origin_main's scope, once the safety judgement cleared a pre-existing worktree: lock it and
+# rename it to its staging path, under the mutex, before anything resets it. Returns 1 when the slot was skipped or
+# the claim stopped.
+_claim_stage_out() {
+  [[ "$wt_path" == "$slot_path" ]] || return 0  # a slot this claim added is built at its staging path already
+  local staging admin
+  # hstack#3733: the probes judged a pre-existing worktree's HEAD. Off its home branch, they never saw that branch,
+  # which the reset's checkout -B moves, so its tip must be on origin/main too, or the slot is skipped, left in place.
+  if [[ "$had_preexisting_worktree" -eq 1 && "$pre_probe_branch" != "worktree-home/${sname}" ]] &&
+     ! _claim_home_branch_reusable; then
+    return 1
+  fi
+  staging="$(_claim_stage_path "$sname" "$$")"
+  # An unresolved admin dir (the git message is above) is passed on empty: the locked step refuses to pin it and
+  # skips the slot, never renaming a worktree whose Gitfile it could not make absolute.
+  admin="$(git -C "$slot_path" rev-parse --absolute-git-dir)" || admin=""
+  _claim_split_locked _claim_stage_move_out "$staging" "$admin" || return 1
+  [[ -z "$__r__claim_try_slot" ]] || return 1
+  wt_path="$staging" CLAIM_STAGE_ADMIN="$admin"
+}
+
+# Under the mutex: lock the slot's pre-existing worktree and rename it to staging path $1, its Gitfile first pinned to
+# admin dir $2. A worktree git refuses to lock (one already locked) or that cannot be renamed is left as it is and
+# skipped, its claim lock released.
+_claim_stage_move_out() {
+  local out="" pid="${1%/*}"
+  pid="${pid##*.}"  # the claim's long-lived process, never this locked step's own
+  if _claim_stage_reap && _claim_stage_fresh "$1" &&
+     out="$(git -C "$REPO" worktree lock --reason "${CLAIM_STAGE_LOCK_REASON} ${pid}: being reset, not ready" "$slot_path" 2>&1)"; then
+    out="$({ _claim_stage_pin_gitfile "$slot_path" "$2" && mv -- "$slot_path" "$1"; } 2>&1)" && return 0
+    git -C "$REPO" worktree unlock "$slot_path" >&2 || echo "WARNING: worktree-claim: '${slot_path}' stays locked (above)." >&2
+  fi
+  out="${out//$'\n'/ | }"
+  echo "NOTE: skipping slot '${sname}': its worktree '${slot_path}' cannot be locked and moved to its staging path '$1' to be reset (${out:-see above}); it is left in place and the claim goes on to the next slot index." >&2
+  slot_skip_reasons+=("  - ${sname}: worktree '${slot_path}' cannot be locked and moved to its staging path to be reset (${out:-see the claim log}); left in place and the index skipped")
+  rm -rf "$ld"
+  _claim_stage_drop_parent "$1"
+  return 1
+}
+
+# Tracker #5708 (parent #5865): write worktree $1's Gitfile as the absolute admin dir $2 before a staging rename moves
+# it. With worktree.useRelativePaths=true git writes a Gitfile relative to the worktree's depth, which a rename from or
+# to the staging path (a different depth) breaks. Only a linked worktree's Gitfile (a regular file) is rewritten.
+_claim_stage_pin_gitfile() {
+  local gitfile=""
+  if [[ "$2" != /* || ! -d "$2" || ! -f "$1/.git" || -L "$1/.git" ]]; then
+    echo "cannot pin the Gitfile of '$1': admin dir '$2' is not an absolute directory or '$1/.git' is not a Gitfile" >&2
+    return 1
+  fi
+  gitfile="$(mktemp "$1/.git.claim.XXXXXX")" || return 1
+  if printf 'gitdir: %s\n' "$2" > "$gitfile" && mv -f -- "$gitfile" "$1/.git"; then
+    return 0
+  fi
+  rm -f -- "$gitfile"
+  return 1
+}
+
+# Remove the parent of staging path $1 when the staged tree is gone from it, and prune registrations under the mutex
+# held by the caller. A path outside the staging dir, or a parent still holding something, is left alone; a failure
+# here is said and does not stop the claim (the next claim reaps what is left once this process has ended).
+_claim_stage_drop_parent() {
+  local parent="${1%/*}" out=""
+  [[ "$parent" == */"${CLAIM_STAGING_DIRNAME}"/* && -d "$parent" && ! -e "$1" ]] || return 0
+  if ! out="$(rmdir -- "$parent" 2>&1)"; then
+    echo "WARNING: worktree-claim: cannot remove the staging dir '${parent}': ${out//$'\n'/ | }." >&2
+  fi
+  _claim_stage_prune || echo "WARNING: worktree-claim: the registration of '${1}' is left to the next prune." >&2
+}
+
+# Remove the staged tree of a slot this claim added, in _clone_abandon_slot's scope (sets rm_diag on failure). A
+# registration _claim_stage_hide locked and pointed at the slot path is first pointed back at the staged tree and
+# unlocked, so `git worktree remove` names and removes it as any worktree.
+_claim_stage_remove_tree() {
+  if [[ -n "$CLAIM_STAGE_ADMIN" && "$wt_path" != "${slot_path:-$wt_path}" ]] &&
+     ! rm_diag="$({ printf '%s\n' "${wt_path}/.git" > "${CLAIM_STAGE_ADMIN}/gitdir" &&
+                   rm -f -- "${CLAIM_STAGE_ADMIN}/locked"; } 2>&1)"; then
+    rm_diag="cannot point the registration '${CLAIM_STAGE_ADMIN}' back at '${wt_path}': ${rm_diag}"
+    return 1
+  fi
+  _worktree_capture rm_out rm_diag git -C "$REPO" worktree remove --force "$wt_path"
+}
+
+# In _claim_try_slot_finish's scope, once the staged worktree passed its post-condition: rename it to the slot path
+# and unlock its registration, under the mutex. Returns 1 when the claim stopped.
+_claim_stage_publish() {
+  [[ "$wt_path" != "$slot_path" ]] || return 0
+  _claim_split_locked _claim_stage_move_in || return 1
+  [[ -z "$__r__claim_try_slot" ]] || return 1
+  wt_path="$slot_path"
+}
+
+# Under the mutex: rename the ready staged tree to the slot path, refused when the slot path exists, then unlock its
+# registration. A refused rename removes a tree this claim added (its claim lock and new branch with it) or
+# quarantines a pre-existing one it moved out; the slot path is never touched. Either way the claim stops.
+_claim_stage_move_in() {
+  local out="the slot path already exists" staging="$wt_path"
+  if [[ ! -e "$slot_path" && ! -L "$slot_path" ]] && out="$(mv -- "$staging" "$slot_path" 2>&1)"; then
+    _claim_stage_drop_parent "$staging"
+    out="$(git -C "$REPO" worktree unlock "$slot_path" 2>&1)" && return 0
+    echo "ERROR: worktree-claim: slot '${sname}' is at '${slot_path}' but its registration cannot be unlocked: ${out//$'\n'/ | }. Nothing was exported; the claim is refused." >&2
+    __r__claim_try_slot=1
+    return 1
+  fi
+  echo "ERROR: worktree-claim: slot '${sname}' is ready at its staging path '${staging}' but cannot be moved to '${slot_path}': ${out//$'\n'/ | }. Nothing was exported; the claim is refused." >&2
+  __r__claim_try_slot=1
+  if [[ "$had_preexisting_worktree" -eq 0 ]]; then
+    _clone_abandon_slot
+  else
+    quarantine_slot "staging_move_failed" "$staging" ||
+      echo "ERROR: worktree-claim: quarantining the staged slot '${sname}' failed too (above): inspect '${staging}' and '${ld}'." >&2
+  fi
+  return 1
+}
+
+# At the end of a slot's attempt, for a slot given up on while staged: a staged tree still there (quarantined in
+# place, HSTACK_WORKTREE_SIDECAR=0) goes back to its free slot path, where an in-place quarantine has always left it;
+# one removed or quarantined into .incidents/ gets its registration unlocked and pruned. A verdict the claim already
+# reached is kept (a locked step starts with none).
+_claim_stage_tidy() {
+  [[ -n "${slot_path:-}" && "$wt_path" != "$slot_path" ]] || return 0
+  local verdict="$__r__claim_try_slot"
+  _claim_split_locked _claim_stage_settle || verdict="${verdict:-1}"  # an incomplete step was said: stop
+  [[ -z "$verdict" ]] || __r__claim_try_slot="$verdict"
+  return 0
+}
+
+# Under the mutex: return a staged tree the claim gave up on to its free slot path, or release its registration.
+_claim_stage_settle() {
+  local out="the slot path already exists"
+  if [[ ! -e "$wt_path" && ! -L "$wt_path" ]]; then
+    local held=0
+    [[ -z "$CLAIM_STAGE_ADMIN" || ! -f "${CLAIM_STAGE_ADMIN}/locked" ]] || held=1
+    [[ "$held" -eq 0 ]] || rm -f -- "${CLAIM_STAGE_ADMIN}/locked"
+    _claim_stage_drop_parent "$wt_path"
+    # A quarantine moved the tree away while its locked registration still held the home branch, so the give-up
+    # step kept the branch (hstack#3726): judge it again now that the registration is pruned.
+    if [[ "$held" -eq 1 && ! -d "$ld" ]] && git -C "$REPO" show-ref --verify --quiet "refs/heads/worktree-home/${sname}"; then
+      _claim_drop_abandoned_branch
+    fi
+    return 0
+  fi
+  _claim_stage_quarantined_in_place || return 1
+  if [[ ! -e "$slot_path" && ! -L "$slot_path" ]] && out="$(mv -- "$wt_path" "$slot_path" 2>&1)" &&
+     out="$(git -C "$REPO" worktree unlock "$slot_path" 2>&1)"; then
+    echo "NOTE: worktree-claim: slot '${sname}', given up on while staged, is back at '${slot_path}'." >&2
+    # An in-place quarantine's breadcrumb named the staging path; it names where the worktree is now.
+    [[ ! -f "${ld}/blocked_by_path" ]] || printf '%s\n' "$slot_path" > "${ld}/blocked_by_path"
+    _claim_stage_drop_parent "$wt_path"
+    return 0
+  fi
+  echo "WARNING: worktree-claim: slot '${sname}', given up on while staged, stays at its staging path '${wt_path}' (${out//$'\n'/ | }); the next claim removes it once this process has ended." >&2
+}
+
+# Tracker #5708 (parent #5865): 0 when the claim lock records an in-place quarantine of exactly this staged tree (a
+# fail_reason, and a blocked_by_path naming the staging path), the one case a staged tree goes back to its slot path.
+# Any other staged tree left behind (a refused, half-built slot whose removal failed) never passed the publish
+# checks: it stays at its staging path, said, and the step returns 1.
+_claim_stage_quarantined_in_place() {
+  local blocked_path=""
+  if [[ -s "${ld}/fail_reason" && -f "${ld}/blocked_by_path" ]] && blocked_path="$(<"${ld}/blocked_by_path")" &&
+     [[ "$blocked_path" == "$wt_path" ]]; then
+    return 0
+  fi
+  echo "ERROR: worktree-claim: refusing to restore staged slot '${sname}' from '${wt_path}' to '${slot_path}': lock '${ld}' does not record an in-place quarantine of that staged path (blocked_by_path: '${blocked_path:-none}'); it stays at its staging path, for the next claim to remove once this process has ended." >&2
+  return 1
+}

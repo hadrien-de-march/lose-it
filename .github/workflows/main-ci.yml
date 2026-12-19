@@ -1,0 +1,419 @@
+name: Main CI
+# The SHA under verification is in the run name, so a run can never be read as
+# "main CI passed" without naming WHICH commit it passed on.
+run-name: Main CI — ${{ inputs.quality_only == 'true' && 'quality' || github.event_name }} on ${{ inputs['merge_sha'] || github.sha }}
+
+# ---------------------------------------------------------------------------
+# CANONICAL MAIN CI (hstack porting program, Prompt 16). Rendered only for a
+# consumer whose `.hstack.yaml` names this file in `focus_review.full_main_ci`.
+#
+# Every tested byte and final `main-ci/full` status belongs to the dispatched
+# `merge_sha` or pushed/scheduled `github.sha`. Validate it before checkout:
+# an empty ref selects the tip. `scripts/main-ci-verify-head.sh` proves HEAD and
+# default-branch ancestry; the verdict requires the lane to export that same SHA.
+#
+# MODES come from `scripts/main_ci_mode_select.py` (`main_ci.mode_select`):
+#   workflow_dispatch -> full (the focus-waiver post-merge verification)
+#   schedule          -> full (rendered only with `main_ci.full_schedule_cron`)
+#   push              -> skip (rendered only with `main_ci.mode_select: true`):
+#                        a push runs NO heavy lane — its PR CI and the next
+#                        full run are its gates — and stamps NO verdict, so a
+#                        skipped push can never read as a verified `main`.
+# `delta` needs the coverage selector (Prompt 7) and a host last-tested stamp,
+# neither of which this template carries; the selector is asked with an
+# unprovable docs reason, so it can never answer delta here, and the select job
+# refuses any mode it does not implement rather than verify less.
+#
+# Why a SEPARATE workflow and not a `push` trigger on `ci.yml`: a push run on
+# ci.yml publishes check rows under the PR run's names and can mask it
+# (hstack#1193); no job name here matches a ci.yml check.
+# ---------------------------------------------------------------------------
+on:
+  workflow_dispatch:
+    inputs:
+      merge_sha:
+        description: >-
+          The exact 40-character commit SHA to verify. An abbreviation, a
+          branch name or an empty value is REFUSED, never resolved to a tip.
+        required: true
+        type: string
+      full:
+        description: >-
+          Only "true" is supported: this workflow runs the COMPLETE gate. Any
+          other value fails the run rather than verify less than was asked.
+        required: false
+        default: "true"
+        type: string
+      quality_only:
+        description: '"true" runs ONLY the exact-SHA Main CI quality job; no full gate, no verdict stamp.'
+        required: false
+        default: "false"
+        type: string
+  schedule:
+    - cron: "41 5 * * *"
+permissions:
+  contents: read
+concurrency:
+  # Push runs are mode=skip and disposable: they share one group, so a merge
+  # burst churns only them. Every other run is keyed on the SHA it verifies, so
+  # GitHub's one-pending-run-per-group rule can never evict a verification a
+  # waived merge owes (`cancel-in-progress: false` keeps a running one alive).
+  # `-quality`: one pending run per group, so a quality-only dispatch must not share the full run's.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || inputs['merge_sha'] || github.sha }}${{ inputs.quality_only == 'true' && '-quality' || '' }}
+  cancel-in-progress: false
+jobs:
+  select-main-mode:
+    name: Main CI mode
+    # A quality-only request has an explicit mode and validates its inputs in the quality job.
+    if: ${{ inputs.quality_only != 'true' }}
+    # Control job: one checkout + one Python process, never a heavy slot.
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      sha: ${{ steps.validate.outputs.sha }}
+    steps:
+      - &validate_main_ci_sha
+        name: Validate the SHA under verification (before any checkout)
+        # INLINE on purpose: it runs before the repository is in the workspace,
+        # and `actions/checkout` with an empty `ref:` falls back to the tip.
+        id: validate
+        shell: bash
+        env:
+          DISPATCH_SHA: ${{ inputs['merge_sha'] }}
+          EVENT_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL: ${{ inputs.full }}
+        run: |
+          set -euo pipefail
+          sha="${EVENT_SHA}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            sha="${DISPATCH_SHA}"
+            if [ "${FULL}" != "true" ]; then
+              echo "::error title=Main CI refused::full='${FULL}' is unsupported; this workflow only runs the COMPLETE gate (full='true')."
+              exit 1
+            fi
+          fi
+          case "${sha}" in
+            *[!0-9a-f]* | "")
+              echo "::error title=Main CI refused::SHA '${sha}' is not lowercase hexadecimal; a full 40-character commit SHA is required."
+              exit 1
+              ;;
+          esac
+          if [ "${#sha}" -ne 40 ]; then
+            echo "::error title=Main CI refused::SHA '${sha}' is ${#sha} characters; a FULL 40-character SHA is required."
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Main CI (${EVENT_NAME}) verifies ${sha}."
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validate.outputs.sha }}
+          fetch-depth: 1
+          # Its own directory: a control job must not `git clean` the shared
+          # workspace a heavy lane keeps warm on the same listener.
+          path: .ci-main-ci-select
+          clean: false
+
+      - name: Select the Main CI mode
+        id: select
+        working-directory: .ci-main-ci-select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_FULL: ${{ inputs.full || 'false' }}
+          QUALITY_ONLY: ${{ inputs.quality_only || 'false' }}
+        run: |
+          set -euo pipefail
+          [ "${QUALITY_ONLY}" = "false" ] || { echo "::error title=Main CI refused::Main CI mode requires quality_only=false; quality-only requests use their direct gate (got '${QUALITY_ONLY}')."; exit 1; }
+          # A dispatch can verify a SHA that PREDATES the selector (hstack
+          # re-verifying #1871's merge exited 127). Only a definite "not
+          # tracked" answer reads as pre-selector, and then only a non-push run
+          # (a dispatch or schedule, which always verifies the complete gate) is
+          # run full; a probe git cannot answer is a failure, never a guess.
+          probe_rc=0
+          why="$(git ls-files --error-unmatch -- scripts/main_ci_mode_select.py 2>&1 >/dev/null)" || probe_rc=$?
+          if (( probe_rc == 1 )) && [ "${EVENT_NAME}" != "push" ]; then
+            echo "::notice::scripts/main_ci_mode_select.py is not tracked in this commit, which predates the mode selector; a ${EVENT_NAME} run verifies it FULL."
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if (( probe_rc != 0 )); then
+            echo "::error title=Main CI refused::could not use scripts/main_ci_mode_select.py at this commit for a ${EVENT_NAME} run (git ls-files exited ${probe_rc}: ${why//$'\n'/ })."
+            exit 1
+          fi
+          # The helper resolves the Python (hstack#5886) and gives one without PyYAML a venv (#3376); a commit predating it uses MAIN_CI_PYTHON or python3.
+          py="${MAIN_CI_PYTHON:-python3}"; if [ -f scripts/main-ci-python.sh ]; then py="$(bash scripts/main-ci-python.sh)"; fi
+          out="$("${py}" scripts/main_ci_mode_select.py --event-name "${EVENT_NAME}" \
+            --dispatch-full "${DISPATCH_FULL}" --docs-reason not-evaluated --repo-root . < /dev/null)"
+          printf '%s\n' "${out}"
+          mode="$(printf '%s\n' "${out}" | sed -n 's/^mode=//p')"
+          case "${mode}" in
+            full | skip) ;;
+            *)
+              echo "::error title=Main CI refused::the mode selector chose '${mode:-<none>}' for event '${EVENT_NAME}'. This workflow implements only full and skip; it will not report a Main CI verdict for anything else."
+              exit 1
+              ;;
+          esac
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+
+  full-main-ci:
+    name: Main CI full verification
+    needs: [select-main-mode]
+    if: ${{ needs.select-main-mode.result == 'success' && needs.select-main-mode.outputs.mode == 'full' }}
+    # Heavy: the whole local quality gate, host-semaphore bounded.
+    runs-on: [ubuntu-latest]
+    # 45 is a CEILING: the CI janitor's dead-runner bound derives from the
+    # largest `timeout-minutes` in this file (`max * 60 + 900 <= 3600`).
+    timeout-minutes: 45
+    # The lane clock (hstack#1749): the compute pool's admission wait is charged
+    # to THIS job's budget (`scripts/ci_pool_client.py` `wait_budget`), so an
+    # unadmittable lane exits 75 with a named refusal instead of being cut at
+    # the wall. CI_LANE_TIMEOUT_MINUTES MUST equal `timeout-minutes` above.
+    env:
+      CI_LANE_TIMEOUT_MINUTES: "45"
+      CI_LANE_START_EPOCH_FILE: /tmp/hstack-ci-lane-start-${{ github.run_id }}-${{ github.run_attempt }}-full-main-ci.epoch
+      # Wait for host admission inside the rest of the job, not the 720 s default (hstack#4398). The gate keeps
+      # `main_ci.full_gate_run_minutes` (20 min) of the 45; `wait_budget` cuts the wait
+      # by the time already spent. A lane still refused exits 75 and the verdict job reads it as NOT RUN.
+      HSTACK_CI_HOST_SEMAPHORE_TIMEOUT_SECONDS: "1500"
+      HSTACK_CI_HOST_SEMAPHORE_JOB_RESERVE_SECONDS: "1200"
+    concurrency:
+      group: runner-self-hosted-${{ github.workflow }}-full-main-ci-${{ needs.select-main-mode.outputs.sha }}
+      queue: max
+      cancel-in-progress: false
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      # "true" only when the pool PROVABLY refused admission and no test ran (`ci_pool_client.publish_refusal`).
+      admission_refused: ${{ steps.gate.outputs.admission_refused }}
+      # Set only when the LAST step succeeded, i.e. after every gating step
+      # did: tells "cut by the wall AFTER the gate passed" from a failure.
+      gate_passed_sha: ${{ steps.gate-passed.conclusion == 'success' && steps.gate-passed.outputs.sha || '' }}
+    steps:
+      - name: Record the lane start clock
+        # FIRST step: GitHub's timeout clock is already running, so the
+        # earliest in-job instant is the least wrong proxy for it.
+        run: date +%s > "$CI_LANE_START_EPOCH_FILE"
+
+      - name: Isolate $TMPDIR for this CI job
+        shell: bash
+        run: |
+          JOB_TMP="${RUNNER_TEMP}/hstack-job-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+          mkdir -p "$JOB_TMP"
+          echo "TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+          echo "HSTACK_WORKTREE_LOCK_TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.select-main-mode.outputs.sha }}
+          # Full history: the verify step proves ancestry from the default branch.
+          fetch-depth: 0
+
+      - name: Prove the checked-out tree IS the SHA under verification
+        id: verify
+        shell: bash
+        env:
+          MERGE_SHA: ${{ needs.select-main-mode.outputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/main-ci-verify-head.sh
+
+      - name: Pre-flight orphan-process sweep
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ -x scripts/ci-preflight-sweep.sh ]]; then
+            bash scripts/ci-preflight-sweep.sh
+          else
+            echo "scripts/ci-preflight-sweep.sh not present in this consumer; skipping sweep."
+          fi
+
+      - name: Prepare the toolchain (fresh venv, frontend deps)
+        shell: bash
+        run: bash scripts/main-ci-prepare-env.sh
+
+      - name: Run the repo-local quality gate (complete, host-semaphore bounded)
+        # The SAME invocation as ci.yml's quality lane: this run stands in for
+        # PR lanes a focus window deferred, so it must be the same gate, and it
+        # queues on the host-wide semaphore with every repo's heavy lane.
+        # ``.hstack.yaml: ci_quality_gate_cpu`` renders ``--cpu`` here as in
+        # ci.yml: without it the pool prices this run as an 8-worker lane, which
+        # a 7-CPU pool refuses every time (hstack#3956).
+        id: gate
+        shell: bash
+        run: python3 scripts/ci-host-semaphore.py run --cpu 1 -- bash scripts/run-local-quality-gate.sh
+
+      - name: Record that every gating step passed
+        # MUST stay the last step, with no `if:` and no `continue-on-error`
+        # anywhere above it — only then does its success prove the gate.
+        id: gate-passed
+        env:
+          VERIFIED_SHA: ${{ steps.verify.outputs.verified_sha }}
+        run: echo "sha=${VERIFIED_SHA}" >> "$GITHUB_OUTPUT"
+
+  main-ci-quality:
+    # The exact-SHA static gate a deploy proves; never a ci.yml check name (hstack#1193).
+    name: Main CI quality
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.quality_only == 'true' }}
+    runs-on: [ubuntu-latest]  # main_ci.quality_runner_labels, else the review pool (agent-review > quality > the rest)
+    timeout-minutes: 15
+    concurrency:
+      group: runner-self-hosted-${{ github.workflow }}-main-ci-quality-${{ inputs['merge_sha'] }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - *validate_main_ci_sha
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validate.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Prove the checked-out tree IS the SHA under verification
+        shell: bash
+        env:
+          MERGE_SHA: ${{ steps.validate.outputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/main-ci-verify-head.sh
+      # hstack#4984: a `quality_runner_labels` universal-pool box has no venv-capable python3.12 on PATH, and the
+      # quality steps build their venv with it. The PR `quality` job's own probe and fallback, shared, not copied.
+      - name: Check for existing python3.12
+        # ``actions/setup-python@v5`` defaults its tool cache to
+        # ``/Users/runner/hostedtoolcache`` on macOS, which the self-
+        # hosted macOS runner (running as ``hadriendemarch`` or any
+        # non-``runner`` user) can't write — the step fails with
+        # ``mkdir: /Users/runner: Permission denied``. Probe first:
+        # when ``python3.12`` is already on PATH (typical on self-
+        # hosted macOS via ``brew install python@3.12``), skip
+        # setup-python entirely. On ubuntu-latest the probe misses
+        # and setup-python runs normally.
+        id: probe_python
+        run: |
+          if ! command -v python3.12 >/dev/null 2>&1; then
+            echo "python3.12 not on PATH; setup-python will install it"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          # ``venv`` below needs ensurepip, and "on PATH" does not prove it: a
+          # Debian/Ubuntu runner image ships /usr/bin/python3.12 WITHOUT the
+          # python3.12-venv package (hstack#4464, #4703), so this probe used to
+          # skip setup-python there and the venv step then died on ensurepip.
+          # Homebrew's and setup-python's interpreters carry it.
+          elif ! ensurepip_err="$(python3.12 -I -c 'import ensurepip' 2>&1)"; then
+            # The interpreter's own words, so a missing shared library reads as what it is, not as "no ensurepip".
+            echo "python3.12 on PATH ($(command -v python3.12)) cannot import ensurepip, so it cannot build the venv; setup-python will install a complete one. It said:"
+            printf '%s\n' "$ensurepip_err" | sed 's/^/  /'
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "python3.12 already on PATH: $(command -v python3.12)"
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure Python 3.12 via setup-python (fallback)
+        if: steps.probe_python.outputs.present != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 'Install uv'
+        run: 'python3 -m venv .venv-uv && .venv-uv/bin/python -m pip install --quiet uv'
+      - name: 'uv sync'
+        run: '.venv-uv/bin/uv sync --frozen --python 3.12'
+      - name: 'Ruff'
+        run: '.venv-uv/bin/uv run ruff check src tests'
+      - name: 'Ruff format'
+        run: '.venv-uv/bin/uv run ruff format --check src tests'
+      - name: 'Pytest (default suite, requires_auth excluded)'
+        run: '.venv-uv/bin/uv run pytest'
+      - name: 'Validate changelog fragments'
+        run: 'python3 scripts/changelog_fragments.py --check'
+
+  main-ci-verdict:
+    name: Main CI verdict
+    needs: [select-main-mode, full-main-ci]
+    # `always()` so a cancelled or timed-out verification still leaves a loud
+    # FAILURE stamp. A push run that selected `skip` stamps nothing: it ran no
+    # test, so it has no verdict to give.
+    # A quality-only dispatch never stamps main-ci/full, even when its selector died before naming a mode.
+    if: ${{ always() && inputs.quality_only != 'true' && needs.select-main-mode.outputs.mode != 'skip' && needs.select-main-mode.outputs.mode != 'quality' }}
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write
+    # One verdict at a time per SHA, queued rather than cancelled: two stamps
+    # racing on one commit could leave the older one as the newest status.
+    concurrency:
+      group: runner-self-hosted-${{ github.workflow }}-verdict-${{ needs.select-main-mode.outputs.sha || inputs['merge_sha'] || github.sha }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Stamp the verdict on the SHA under verification
+        id: stamp
+        # Green needs TWO facts: the gate passed (job success, or cancelled with
+        # `gate_passed_sha` set by its last step) AND `verified_sha` equals the
+        # SHA. A selector that failed exported no SHA: the stamp then goes on
+        # the dispatched/pushed SHA, re-validated below.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          MERGE_SHA: ${{ needs.select-main-mode.outputs.sha || inputs['merge_sha'] || github.sha }}
+          SELECT_RESULT: ${{ needs.select-main-mode.result }}
+          LANE_RESULT: ${{ needs.full-main-ci.result }}
+          GATE_REFUSED: ${{ needs.full-main-ci.outputs.admission_refused }}  # "true": the gate was refused host admission, no test ran
+          VERIFIED_SHA: ${{ needs.full-main-ci.outputs.verified_sha }}
+          GATE_PASSED_SHA: ${{ needs.full-main-ci.outputs.gate_passed_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "${MERGE_SHA}" in
+            *[!0-9a-f]* | "")
+              echo "::error title=Main CI verdict refused::SHA '${MERGE_SHA}' is not a lowercase hexadecimal SHA; no status can be posted."
+              exit 1
+              ;;
+          esac
+          if [ "${#MERGE_SHA}" -ne 40 ]; then
+            echo "::error title=Main CI verdict refused::SHA '${MERGE_SHA}' is not a full 40-character SHA."
+            exit 1
+          fi
+          state="failure"
+          description="full Main CI did not verify ${MERGE_SHA}"
+          if [ "${LANE_RESULT}" = "success" ] && [ "${VERIFIED_SHA}" = "${MERGE_SHA}" ]; then
+            state="success"
+            description="full Main CI passed on ${MERGE_SHA}"
+          elif [ "${LANE_RESULT}" = "cancelled" ] && [ "${VERIFIED_SHA}" = "${MERGE_SHA}" ] \
+            && [ "${GATE_PASSED_SHA}" = "${MERGE_SHA}" ]; then
+            state="success"
+            description="full Main CI passed on ${MERGE_SHA}; job cancelled at its wall after the gate"
+            echo "::warning title=Main CI passed, then hit its job wall::every gating step succeeded on ${MERGE_SHA}; the job concluded 'cancelled' only afterwards."
+          fi
+          if [ "${GATE_REFUSED:-}" = "true" ] && [ "${LANE_RESULT}" = "failure" ]; then state="error"; description="NOT RUN: host admission refused; no test ran on ${MERGE_SHA}"; fi  # a refusal is not a test result (hstack#4398): `error`, never `failure`; a gate that ran and failed has no such output
+          status_stderr="$(mktemp "${TMPDIR:-/tmp}/main-ci-status-post.XXXXXX")"
+          post_rc=0
+          gh api --method POST "repos/${REPO}/statuses/${MERGE_SHA}" \
+            -f "state=${state}" -f "context=main-ci/full" \
+            -f "target_url=${RUN_URL}" -f "description=${description}" \
+            >/dev/null 2>"${status_stderr}" || post_rc=$?
+          if [ "${post_rc}" -ne 0 ]; then
+            echo "::error title=Main CI verdict NOT recorded on ${MERGE_SHA}::POST repos/${REPO}/statuses/${MERGE_SHA} (context=main-ci/full, state=${state}) failed with rc=${post_rc}: $(tr '\n' ' ' < "${status_stderr}"). The commit carries NO Main CI status, which reads like a run never dispatched."
+            printf '## Main CI verdict could NOT be recorded\n\n- repository: `%s`\n- commit: `%s`\n- intended state: `%s` (context `main-ci/full`)\n- `gh api` exit code: `%s`\n\ngh stderr:\n\n```\n%s\n```\n\nThe commit carries NO Main CI status. Re-dispatch this workflow for that SHA once the API failure is understood.\n' \
+              "${REPO}" "${MERGE_SHA}" "${state}" "${post_rc}" "$(cat "${status_stderr}")" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            rm -f "${status_stderr}"
+            exit 1
+          fi
+          rm -f "${status_stderr}"
+          if [ "${state}" = "error" ]; then echo "refusal_stamped=true" >> "${GITHUB_OUTPUT}"; printf '## Main CI did NOT RUN for `%s`\n\nThe quality gate was REFUSED host admission (exit 75): no test ran, so this run gives NO verdict. It is neither a test failure nor a pass; commit status `main-ci/full` is `error`.\n\nThe refused job names the holders in its log. Rerun that exact job once the host has capacity: `gh run rerun --job <job-id>`.\n' "${MERGE_SHA}" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; echo "::error title=Main CI NOT RUN for ${MERGE_SHA} (host admission refused; not a test failure)::the gate was refused host admission and ran no test; main-ci/full=error. Rerun the exact refused job once the host has capacity."; exit 1; fi
+          if [ "${state}" != "success" ]; then
+            printf '## Main CI FAILED for `%s`\n\n- verification job: `%s`\n- SHA it proved it tested: `%s`\n\nIf this commit landed under a focus-review waiver its PR test lanes never ran: fix forward or request a revert.\n' "${MERGE_SHA}" "${LANE_RESULT}" "${VERIFIED_SHA:-<none>}" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error title=Main CI FAILED for ${MERGE_SHA}::mode selector '${SELECT_RESULT}', verification job '${LANE_RESULT}', verified_sha '${VERIFIED_SHA:-<none>}'. If this commit landed under a focus-review waiver its PR test lanes never ran: fix forward or request a revert."
+            exit 1
+          fi
+          echo "Main CI verified ${MERGE_SHA}; commit status main-ci/full=success posted."
+
+      - name: Main CI NOT RUN (host admission refused)
+        # A marker the freshness watchdog reads from this job's steps (`pytest_freshness_gh.NOT_RUN_STEP`, hstack#4398):
+        # the verification job concludes `failure` on a refusal, so without it the watchdog would read a red run.
+        # It RUNS (conclusion success) only when the stamp step itself decided NOT RUN (`refusal_stamped` output, written
+        # beside `state=error` and nowhere else), so it can never contradict the posted status.
+        if: ${{ always() && steps.stamp.outputs.refusal_stamped == 'true' }}
+        env:
+          MERGE_SHA: ${{ needs.select-main-mode.outputs.sha || github.sha }}
+        run: echo "Main CI did NOT RUN on ${MERGE_SHA} because the gate was refused host admission and no test ran."

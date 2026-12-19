@@ -1,0 +1,485 @@
+#!/usr/bin/env bash
+# Safety wrapper for rm.
+#
+# Blocks catastrophic rm -rf targets:
+#   - rm -rf /
+#   - rm -rf /* (including the shell-expanded top-level entries)
+#   - rm -rf ~  or  rm -rf $HOME
+#   - rm -rf ANY known shared-repo root (HSTACK + every peer + the
+#     current consumer repo, derived from each ``<PREFIX>_REPO`` env var
+#     plus the wrapper's installed location as a defence-in-depth
+#     fallback).
+#
+# Bypass: ``<PREFIX>_ALLOW_DANGEROUS=1`` for THIS wrapper's own prefix
+# only — peer prefixes' bypass vars do NOT disable this wrapper's
+# checks.
+#
+# **Design (hstack#478 round-4 HIGH redesign — Option A).** Each rendered
+# wrapper carries the FULL list of peer prefixes the renderer knew about
+# (``all_repo_exports``: current repo + HSTACK + peers). The wrapper checks
+# every protected root in a single pass and honors any peer's bypass env
+# var, then delegates to the real binary (skipping every
+# ``.safety-hooks/bin`` entry on PATH). NO cascade, NO inherited env-var
+# state, NO PATH-order-dependent enforcement gap. Each rendered wrapper
+# is fully self-sufficient: which wrapper actually runs (the leftmost on
+# PATH) is irrelevant to enforcement correctness because every wrapper
+# applies every check the renderer knew about.
+
+set -eu
+
+# ---------------------------------------------------------------------------
+# Re-entrancy guard -- identical in every PATH-walking safety-hook wrapper.
+# A ``rm`` placed AHEAD of the wrappers on PATH which delegates back
+# through PATH (a test stub, a caching shim, another checkout's tooling) is
+# resolved by ``_real_rm`` below, re-resolves ``rm``, finds this
+# wrapper again, and the pair forks until the process table is full. Measured
+# at 5,583 processes on 2026-09-04 (hstack#1787) and 10,827 on 2026-09-08,
+# the second hitting the per-user process ceiling so that every unrelated
+# session on the host failed with ``fork: Resource temporarily unavailable``.
+# The full rationale -- including why this is a DEPTH bound rather than a
+# boolean, and why the counter is ``HSTACK_``-prefixed rather than
+# per-consumer-prefixed -- is in the ``git`` wrapper, which is where the
+# 2026-09-08 cycle ran.
+# ---------------------------------------------------------------------------
+HSTACK_SAFETY_WRAPPER_MAX_DEPTH=8
+HSTACK_SAFETY_WRAPPER_DEPTH_RM="${HSTACK_SAFETY_WRAPPER_DEPTH_RM:-0}"
+case "$HSTACK_SAFETY_WRAPPER_DEPTH_RM" in
+  ''|*[!0-9]*) HSTACK_SAFETY_WRAPPER_DEPTH_RM=0 ;;
+esac
+if [ "$HSTACK_SAFETY_WRAPPER_DEPTH_RM" -ge "$HSTACK_SAFETY_WRAPPER_MAX_DEPTH" ]; then
+  echo "hstack/rm: REFUSING to run: this wrapper has been re-entered $HSTACK_SAFETY_WRAPPER_MAX_DEPTH times in one process chain." >&2
+  echo "hstack/rm: wrapper: $0" >&2
+  echo "hstack/rm: command: rm $*" >&2
+  echo "hstack/rm: cause:   a PATH entry AHEAD of every .safety-hooks/bin provides a 'rm' that" >&2
+  echo "hstack/rm:          re-resolves 'rm' through PATH, so this wrapper finds it, it finds this" >&2
+  echo "hstack/rm:          wrapper, and the pair forks until the process table is exhausted." >&2
+  echo "hstack/rm: fix:     have that entry exec the real rm by ABSOLUTE path (never a PATH lookup)," >&2
+  echo "hstack/rm:          or move that entry BEHIND the real rm's own directory. Moving it just" >&2
+  echo "hstack/rm:          after .safety-hooks/bin does NOT help: this wrapper SKIPS those" >&2
+  echo "hstack/rm:          entries, so an impostor sitting immediately behind them is still the" >&2
+  echo "hstack/rm:          first non-wrapper 'rm' it finds. Order it wrappers, real rm, impostor." >&2
+  echo "hstack/rm: NOT a fix: putting a real rm ahead of the wrapper directories silences this" >&2
+  echo "hstack/rm:          message by DISABLING the wrapper - every protected-checkout and" >&2
+  echo "hstack/rm:          destructive-command check it makes stops running, with no escape" >&2
+  echo "hstack/rm:          hatch recorded. Keep .safety-hooks/bin ahead of the real binary." >&2
+  echo "hstack/rm: PATH=$PATH" >&2
+  exit 127
+fi
+export HSTACK_SAFETY_WRAPPER_DEPTH_RM=$((HSTACK_SAFETY_WRAPPER_DEPTH_RM + 1))
+
+# Peer prefixes this wrapper knows about. Templated from
+# ``all_repo_exports`` so the rendering repo's own prefix is always
+# present even when this wrapper is rendered for a non-HSTACK consumer.
+PEER_PREFIXES=(
+
+  "HSTACK"
+
+  "LOSEIT"
+
+  "KLLM"
+
+  "DS"
+
+  "QTP"
+
+  "TVM"
+
+  "FVM"
+
+  "LSPOT"
+
+  "TDVM"
+
+  "LMEM"
+
+  "SVM"
+
+  "DSC"
+
+  "WVM"
+
+  "LVM"
+
+  "LI"
+
+  "LTRACE"
+
+)
+
+# Bypass: ONLY honor THIS wrapper's own ``<PREFIX>_ALLOW_DANGEROUS``
+# env var, NOT every peer's. Iterating ``PEER_PREFIXES`` here would
+# widen the per-prefix escape hatch — e.g. ``HSTACK_ALLOW_DANGEROUS=1``
+# in a peer wrapper bypassing ``rm -rf "$<PEER>_REPO"`` even when
+# ``<PEER>_ALLOW_DANGEROUS`` is unset. The bypass contract is per-prefix:
+# each repo's bypass var disables ONLY that repo's wrapper's checks
+# (round-5 HIGH #3 on hstack#478).
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+
+_own_allow_dangerous_enabled() {
+  [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]
+}
+
+# Defence-in-depth: the wrapper's installed location ``../..`` is the
+# repo root that owns this very wrapper file. Even if every
+# ``<PREFIX>_REPO`` env var is unset (a stripped environment, a fresh
+# shell), the installed-location guard still blocks deleting the repo
+# that holds the wrapper.
+#
+# CDPATH is unset in the capture subshell (hstack#1777): on a RELATIVE
+# invocation ``cd`` consults an exported CDPATH, prints the directory it
+# landed in on stdout, and may land in a DIFFERENT directory of the same
+# relative name. Either way the protected root was wrong, and the guard
+# waved ``rm -rf`` of this very repo through. ``cd``s own stdout is also
+# discarded so only ``pwd`` contributes to the value.
+_wrapper_repo_root() {
+  (unset CDPATH; cd "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null 2>&1 && pwd -P)
+}
+
+# Skip every ``.safety-hooks/bin`` entry on PATH and exec the first real
+# ``rm`` we find. Each wrapper is fully self-sufficient (see top
+# comment), so there is no need to cascade into a peer wrapper — peers
+# would just re-run the same checks against the same env vars.
+_real_rm() {
+  local IFS=:
+  local p
+  for p in $PATH; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      */.safety-hooks/bin) continue ;;
+    esac
+    if [ -x "$p/rm" ]; then
+      "$p/rm" "$@"
+      return $?
+    fi
+  done
+  echo "hstack/rm: could not find real rm on PATH." >&2
+  exit 127
+}
+
+# Bypass scope is TARGET-AWARE (round-6 HIGH on hstack#478): we do
+# NOT take an early-exit on the wrapper's OWN ``<PREFIX>_ALLOW_DANGEROUS``,
+# because that early-exit disabled deletion protection for OTHER
+# repos' roots. Without this fix, ``<PEER>_ALLOW_DANGEROUS=1 rm -rf
+# "$HSTACK_REPO"`` skipped every protection (the peer wrapper's OWN
+# bypass disabled ALL of its checks, including the HSTACK_REPO match).
+# Instead, bypass is checked per-operand against the SPECIFIC
+# protected root that matched: ``<MATCHED_PREFIX>_ALLOW_DANGEROUS=1``
+# is required to delete that repo's root. The wrapper's OWN
+# ``<PREFIX>_ALLOW_DANGEROUS`` only bypasses universal ``/``/``~``/
+# ``$HOME`` checks where there is no specific protected-repo target.
+
+has_recursive=0
+for a in "$@"; do
+  case "$a" in
+    -?*)
+      flags="${a#-}"
+      case "$flags" in
+        *r*|*R*) has_recursive=1 ;;
+      esac
+      ;;
+    --recursive) has_recursive=1 ;;
+    --) break ;;
+  esac
+done
+
+# Canonicalize a path for safe comparison. Resolves symlinks, strips
+# trailing slashes, and handles missing components so that
+# ``rm -rf "$REPO/"`` (trailing slash) or an ``rm -rf`` aimed at a
+# SYMLINK whose target is the repo root cannot bypass that guard
+# just because the raw argument string differs from ``repo_root``.
+#
+# Fail-closed contract (no silent fallback to the raw string):
+# tries ``realpath`` first (works on GNU and BSD coreutils for
+# existing paths), then Python 3 ``os.path.realpath`` (handles
+# non-existent paths and is uniformly available). If BOTH fail,
+# ``_canonicalize`` logs the underlying error to stderr and exits
+# non-zero — callers MUST treat this as a block, not a passthrough,
+# because silently comparing the raw string would re-introduce the
+# trailing-slash / symlink bypass the caller is trying to guard
+# against. Bypass via ``${PREFIX}_ALLOW_DANGEROUS=1`` is still
+# available for the operator when canonicalization is genuinely
+# impossible (missing ``python3``, pathological filesystem).
+# True only when "$1" is genuinely absent: neither it nor a symlink by that
+# name exists, AND its nearest existing ancestor is a directory this process may
+# search. ``[ -e ]`` is also false when an ancestor denies traversal (EACCES);
+# that is a lookup error, not absence (#3360). Same helper as the git wrapper's:
+# each wrapper is self-sufficient, so it is not shared.
+_is_genuinely_absent() {
+  local path="$1" dir
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    return 1
+  fi
+  case "$path" in
+    /*) ;;
+    *) path="${PWD%/}/${path}" ;;
+  esac
+  dir="${path%/*}"
+  while [ -n "$dir" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+    dir="${dir%/*}"
+  done
+  [ -n "$dir" ] || dir=/
+  [ -d "$dir" ] && [ -x "$dir" ]
+}
+
+_canonicalize() {
+  local p="$1"
+  local resolved errmsg
+  # ``realpath`` refuses a path that does not exist (BSD always, GNU without
+  # ``-m``), so for an absent path it can only fail and print a line that the
+  # Python step below then makes moot. Every peer's ``<PREFIX>_REPO`` is
+  # canonicalized on every recursive rm, so a peer not cloned on this host put
+  # that line into the stderr of every caller (2026-10-23). An absent path goes
+  # straight to Python, which resolves it; the fail-closed contract is unchanged.
+  # "Absent" means genuinely absent: a path hidden by an ancestor that denies
+  # traversal still goes through realpath, whose failure is reported (#3360).
+  if ! _is_genuinely_absent "$p" && command -v realpath >/dev/null 2>&1; then
+    if resolved="$(realpath "$p" 2>&1)"; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+    errmsg="$resolved"
+    echo "hstack/rm: realpath failed for '$p': $errmsg" >&2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if resolved="$(python3 -c 'import os.path, sys; print(os.path.realpath(sys.argv[1]))' "$p" 2>&1)"; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+    errmsg="$resolved"
+    echo "hstack/rm: python3 os.path.realpath failed for '$p': $errmsg" >&2
+  else
+    echo "hstack/rm: python3 not on PATH; cannot canonicalize '$p'." >&2
+  fi
+  return 1
+}
+
+# Fail closed when ``_canonicalize`` cannot verify a path during a
+# recursive rm. Logs the reason so the operator can fix the root
+# cause (missing toolchain, bad filesystem state) or bypass via
+# ``<PREFIX>_ALLOW_DANGEROUS=1`` if they truly intend the deletion.
+_block_on_canonicalize_failure() {
+  local label="$1"
+  local path="$2"
+  echo "hstack/rm: BLOCKED - cannot canonicalize $label ('$path'); refusing recursive rm." >&2
+  echo "hstack/rm: above stderr lines name the canonicalization failure cause." >&2
+  echo "hstack/rm: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+  exit 1
+}
+
+if [ "$has_recursive" = "1" ]; then
+  # Build the set of protected canonical roots: every peer's
+  # ``<PREFIX>_REPO`` (when set) plus the wrapper's own installed
+  # location. The wrapper-self path is the defence-in-depth fallback
+  # for stripped environments — even if every env var is unset, the
+  # installed-location guard still fires. ``protected_allow_vars``
+  # is a parallel array carrying the bypass env var name for each
+  # protected root, so the per-operand check can consult the SPECIFIC
+  # repo's ALLOW (round-6 HIGH on hstack#478).
+  protected_roots=()
+  protected_labels=()
+  protected_allow_vars=()
+  wrapper_repo_root="$(_wrapper_repo_root)"
+  if [ -n "$wrapper_repo_root" ]; then
+    wrapper_repo_canonical="$(_canonicalize "$wrapper_repo_root")" \
+      || _block_on_canonicalize_failure "wrapper-installed repo_root" "$wrapper_repo_root"
+    protected_roots+=("$wrapper_repo_canonical")
+    protected_labels+=("wrapper-installed repo")
+    # The wrapper-installed root has no peer prefix to map to —
+    # use the wrapper's OWN bypass var (matches the legacy
+    # ``rm -rf "$<OWN>_REPO"`` with ``<OWN>_ALLOW_DANGEROUS=1``).
+    protected_allow_vars+=("$ALLOW_DANGEROUS_VAR")
+  fi
+  for prefix in "${PEER_PREFIXES[@]}"; do
+    var="${prefix}_REPO"
+    repo_root="${!var:-}"
+    [ -n "$repo_root" ] || continue
+    repo_canonical="$(_canonicalize "$repo_root")" \
+      || _block_on_canonicalize_failure "${var}" "$repo_root"
+    protected_roots+=("$repo_canonical")
+    protected_labels+=("${var}")
+    protected_allow_vars+=("${prefix}_ALLOW_DANGEROUS")
+  done
+  # Also canonicalize ``$HOME`` so ``rm -rf $HOME/`` with trailing
+  # slash, or ``rm -rf $SYMLINK_TO_HOME``, can't slip past the
+  # literal-match case below. Fail closed if HOME is unset or
+  # uncanonicalizable — a recursive rm that can't verify the HOME
+  # boundary is the same class of hazard as one that can't verify
+  # the repo-root boundary.
+  if [ -z "${HOME:-}" ]; then
+    echo "hstack/rm: BLOCKED - HOME is unset; cannot verify recursive rm won't hit the home directory." >&2
+    echo "hstack/rm: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+    exit 1
+  fi
+  home_canonical="$(_canonicalize "$HOME")" \
+    || _block_on_canonicalize_failure "HOME" "$HOME"
+  # Walk arguments with explicit option-vs-operand split. A leading
+  # ``--`` terminates options; before it, entries starting with ``-``
+  # (e.g. ``-rf``, ``-r``, ``-f``, ``--one-file-system``) are flags,
+  # NOT targets — canonicalizing them would fail (they aren't paths)
+  # and the old implementation then blocked legitimate scoped
+  # deletions like ``rm -rf -- /tmp/foo`` at the ``_canonicalize -rf``
+  # step, which a consumer PR's agent-review flagged as a real bug.
+  # Skip options; only canonicalize operands.
+  options_terminated=0
+  for a in "$@"; do
+    if [ "$options_terminated" = "0" ]; then
+      case "$a" in
+        --) options_terminated=1; continue ;;
+        -*) continue ;;
+      esac
+    fi
+    # Pre-classify the operand by RAW argument shape (before
+    # canonicalization). These flags are CONSULTED LATER, after the
+    # protected-root match has had a chance to fire — so a top-level
+    # path that ALSO happens to be a peer's protected root (e.g.
+    # ``rm -rf /repo`` when a peer has ``<PREFIX>_REPO=/repo``)
+    # falls through to the per-prefix ALLOW guard instead of
+    # bypassing via OWN_ALLOW (round-2 HIGH on hstack#489 review).
+    universal_target_seen=0
+    top_level_target_seen=0
+    case "$a" in
+      /|"~"|"$HOME")
+        universal_target_seen=1
+        ;;
+      /*)
+        # Strip trailing slashes before classifying. Without this,
+        # ``rm -rf /tmp/`` had ``${a#/}`` = ``tmp/`` which matches
+        # ``*/*)`` (the "nested" branch) and skipped the BLOCKED
+        # exit, leaving ``/tmp/`` deletable without an
+        # ``<PREFIX>_ALLOW_DANGEROUS`` opt-in (round-1 HIGH on
+        # hstack#489 review). Also covers ``/tmp///`` and similar.
+        a_top_check="${a%"${a##*[!/]}"}"
+        if [ -z "$a_top_check" ]; then
+          a_top_check="/"  # ``rm -rf /////`` collapses to ``/``
+        fi
+        # Collapse repeated leading slashes (round-3 HIGH on
+        # hstack#489 review). Two reasons this matters:
+        #   1. Without collapse, ``///tmp/`` left ``//tmp`` after the
+        #      single ``${a_top_check#/}`` strip below; the inner
+        #      ``/`` matched ``*/*`` (nested branch) and skipped the
+        #      top-level block.
+        #   2. The canonical re-classifier below catches this on Linux
+        #      (realpath collapses ``///tmp`` → ``/tmp``), but on
+        #      macOS ``/tmp`` is a symlink to ``/private/tmp`` so
+        #      realpath produces a nested canonical and the
+        #      re-classifier leaves both flags off. Collapsing in raw
+        #      shape closes the macOS gap.
+        # Repeatedly strip leading slashes until exactly one remains
+        # so ``///tmp`` and ``//tmp`` and ``/tmp`` all classify as
+        # the same top-level shape.
+        while [ "${a_top_check#//}" != "$a_top_check" ]; do
+          a_top_check="${a_top_check#/}"
+        done
+        case "${a_top_check#/}" in
+          */*) ;;
+          *) top_level_target_seen=1 ;;
+        esac
+        ;;
+    esac
+
+    a_canonical="$(_canonicalize "$a")" \
+      || _block_on_canonicalize_failure "argument" "$a"
+
+    # Re-classify by CANONICAL shape so corner cases that escape the
+    # raw-shape classifier still hit the universal/top-level guards
+    # (round-3 HIGHs on hstack#489 review): ``rm -rf /tmp/..``
+    # canonicalizes to ``/`` (universal); ``rm -rf ///tmp`` (multiple
+    # leading slashes — realpath collapses) canonicalizes to ``/tmp``
+    # (top-level). The raw-shape classifier above sees the exotic
+    # spelling and misses both. Re-running classification on the
+    # canonical path catches them. Adds positive flags only — a
+    # raw-shape match already set the flag; the canonical pass never
+    # clears it.
+    if [ "$a_canonical" = "/" ]; then
+      universal_target_seen=1
+    else
+      case "${a_canonical#/}" in
+        */*) ;;
+        *)
+          [ -n "$a_canonical" ] && top_level_target_seen=1
+          ;;
+      esac
+    fi
+
+    # Universal targets (``/`` / ``~`` / ``$HOME`` and any operand
+    # that canonicalizes to ``/``) MUST be checked BEFORE the
+    # protected-root loop (round-4 HIGH on hstack#489 review). A
+    # misconfigured peer with ``<PEER>_REPO=/`` plus
+    # ``<PEER>_ALLOW_DANGEROUS=1`` would otherwise turn ``rm -rf /``
+    # into a peer-scoped protected-root match and bypass via the
+    # peer's allow flag — letting any peer escape the universal
+    # guard. The universal escape-hatch contract is per-wrapper:
+    # only THIS wrapper's OWN ``<PREFIX>_ALLOW_DANGEROUS=1`` may
+    # override a universal-target delete. Top-level paths (round-2
+    # HIGH) still defer to the protected-root loop afterwards so
+    # peer-scoped bypass for ``rm -rf /repo`` continues to work.
+    if [ "$universal_target_seen" = "1" ]; then
+      if _own_allow_dangerous_enabled; then
+        continue
+      fi
+      echo "hstack/rm: BLOCKED - refusing to recursively delete $a." >&2
+      echo "hstack/rm: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+      exit 1
+    fi
+
+    # HOME canonical match (universal target via realpath). The raw
+    # ``"$HOME"`` literal already triggered universal_target_seen
+    # above; this catches operands that resolve to HOME via realpath
+    # (symlinks, ``"$HOME/"`` with trailing slash, etc.). MUST run
+    # BEFORE the protected-root loop (round-5 HIGH on hstack#489
+    # review): a misconfigured peer with ``<PEER>_REPO=$HOME`` plus
+    # ``<PEER>_ALLOW_DANGEROUS=1`` would otherwise turn the HOME
+    # delete into a peer-scoped protected-root match and bypass the
+    # universal HOME guard. Symmetric to the round-4 fix that moved
+    # the ``/`` universal-target check before the loop.
+    if [ "$a_canonical" = "$home_canonical" ]; then
+      if _own_allow_dangerous_enabled; then
+        continue
+      fi
+      echo "hstack/rm: BLOCKED - refusing to recursively delete the home directory." >&2
+      echo "hstack/rm: argument '$a' resolves to '$a_canonical' which matches HOME '$home_canonical'." >&2
+      echo "hstack/rm: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+      exit 1
+    fi
+
+    # Protected-root match: target-aware bypass only the SPECIFIC
+    # matched repo's ALLOW_DANGEROUS env var disables this delete. A
+    # peer's bypass (e.g. <PEER>_ALLOW_DANGEROUS=1 while the operand
+    # matches HSTACK_REPO) does NOT apply.
+    idx=0
+    matched_root=0
+    while [ "$idx" -lt "${#protected_roots[@]}" ]; do
+      if [ "$a_canonical" = "${protected_roots[$idx]}" ]; then
+        match_allow_var="${protected_allow_vars[$idx]}"
+        if [ "${!match_allow_var:-0}" = "1" ]; then
+          matched_root=1
+          break
+        fi
+        echo "hstack/rm: BLOCKED - refusing to recursively delete a protected repo root (${protected_labels[$idx]})." >&2
+        echo "hstack/rm: argument '$a' resolves to '$a_canonical' which matches '${protected_roots[$idx]}'." >&2
+        echo "hstack/rm: bypass with ${match_allow_var}=1 if you really mean it." >&2
+        exit 1
+      fi
+      idx=$((idx + 1))
+    done
+    if [ "$matched_root" = "1" ]; then
+      continue
+    fi
+
+    # Top-level fallback — only fires when no protected-root match
+    # consumed the operand. This preserves the round-2 contract
+    # where ``rm -rf /repo`` (a peer's protected root that also has
+    # a top-level shape) goes through the per-prefix ALLOW guard
+    # instead of being bypassable via OWN_ALLOW.
+    if [ "$top_level_target_seen" = "1" ]; then
+      if _own_allow_dangerous_enabled; then
+        continue
+      fi
+      echo "hstack/rm: BLOCKED - refusing to recursively delete top-level path $a." >&2
+      echo "hstack/rm: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+      exit 1
+    fi
+  done
+fi
+
+_real_rm "$@"

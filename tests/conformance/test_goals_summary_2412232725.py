@@ -24,11 +24,26 @@ _INTEGER = "java.lang.Integer/3438268394"
 # 768A09C54FFFF874085610873AE46A16 permutation (``XFd`` object, ``eGd``
 # boolean, ``fGd`` number), with the token each one gets.
 _FIELDS: list[tuple[str, object]] = [
-    ("OBJECT", 0), ("OBJECT", 0), ("BOOLEAN", 1), ("DOUBLE", 1.5),
-    ("OBJECT", 0), ("OBJECT", 0), ("DOUBLE", 2.5), ("OBJECT", 0),
-    ("OBJECT", 0), ("OBJECT", 0), ("DOUBLE", 3.5), ("DOUBLE", 4.5),
-    ("OBJECT", 0), ("OBJECT", 0), ("OBJECT", 0), ("OBJECT", 0),
-    ("OBJECT", 0), ("OBJECT", 0), ("DOUBLE", 5.5), ("BOOLEAN", 1),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("BOOLEAN", 1),
+    ("DOUBLE", 1.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 2.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 3.5),
+    ("DOUBLE", 4.5),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("OBJECT", 0),
+    ("DOUBLE", 5.5),
+    ("BOOLEAN", 1),
 ]
 _SENTINEL = 42
 

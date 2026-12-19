@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/codex-own-pr-batch.sh [pr-number-or-url ...] [-- extra instructions]
+       bash scripts/codex-own-pr-batch.sh --all-open [-- extra instructions]
+       printf '%s\n' 1449 1450 | bash scripts/codex-own-pr-batch.sh
+
+Owns multiple PRs sequentially. Inputs may be PR numbers, PR URLs, or a pasted
+multiline list from stdin. Any extra instructions after `--` are forwarded to
+each single-PR run. `--all-open` expands to every currently open non-draft PR number.
+EOF
+}
+
+require_command() {
+  local cmd="$1"
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Missing required command: $cmd" >&2
+    exit 2
+  fi
+}
+
+normalize_pr_ref() {
+  local token="$1"
+  token="${token//$'\r'/}"
+  token="${token#"${token%%[![:space:]]*}"}"
+  token="${token%"${token##*[![:space:]]}"}"
+  [[ -z "$token" ]] && return 1
+  [[ "$token" =~ ^#?[0-9]+$ ]] && {
+    token="${token#\#}"
+    printf '%s\n' "$token"
+    return 0
+  }
+  [[ "$token" =~ ^https://github\.com/.+/pull/([0-9]+)/?$ ]] && {
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  }
+  return 1
+}
+
+collect_inputs() {
+  local token normalized
+
+  for token in "$@"; do
+    if normalized="$(normalize_pr_ref "$token")"; then
+      printf '%s\n' "$normalized"
+    else
+      echo "Skipping unrecognized PR reference: $token" >&2
+    fi
+  done
+
+  if [[ ! -t 0 ]]; then
+    while IFS= read -r token; do
+      if normalized="$(normalize_pr_ref "$token")"; then
+        printf '%s\n' "$normalized"
+      elif [[ -n "${token//[[:space:]]/}" ]]; then
+        echo "Skipping unrecognized PR reference from stdin: $token" >&2
+      fi
+    done
+  fi
+}
+
+if [[ "${1:-}" =~ ^(-h|--help)$ ]]; then
+  usage
+  exit 0
+fi
+
+require_command git
+require_command gh
+require_command python3
+
+readonly BLOCKED_ON_USER_DECISION_EXIT=23
+
+repo_root="$(git rev-parse --show-toplevel)"
+single_script="$repo_root/scripts/codex-own-pr.sh"
+
+if [[ -n "${OWN_PR_GH_USER:-}" ]]; then
+  gh auth switch --user "$OWN_PR_GH_USER" >/dev/null
+fi
+
+is_fork_pr() {
+  local pr_ref="$1"
+  gh pr view "$pr_ref" --json isCrossRepository --jq .isCrossRepository
+}
+
+if [[ ! -f "$single_script" ]]; then
+  echo "Missing single-PR wrapper: $single_script" >&2
+  exit 2
+fi
+
+refs=()
+extra_args=()
+mode="refs"
+all_open=false
+
+for arg in "$@"; do
+  if [[ "$arg" == "--" ]]; then
+    mode="extra"
+    continue
+  fi
+  if [[ "$mode" == "refs" ]]; then
+    if [[ "$arg" == "--all-open" ]]; then
+      all_open=true
+    else
+      refs+=("$arg")
+    fi
+  else
+    extra_args+=("$arg")
+  fi
+done
+
+all_refs=()
+while IFS= read -r normalized_ref; do
+  [[ -n "$normalized_ref" ]] || continue
+  all_refs+=("$normalized_ref")
+done < <(collect_inputs "${refs[@]}")
+
+if [[ "$all_open" == true ]]; then
+  while IFS= read -r open_pr; do
+    [[ -n "$open_pr" ]] || continue
+    all_refs+=("$open_pr")
+  done < <(gh pr list --state open --limit 1000 --json number,isDraft,isCrossRepository --jq '.[] | select((.isDraft | not) and (.isCrossRepository | not)) | .number')
+fi
+
+if [[ ${#all_refs[@]} -eq 0 ]]; then
+  usage >&2
+  exit 2
+fi
+
+unique_refs=()
+while IFS= read -r unique_ref; do
+  [[ -n "$unique_ref" ]] || continue
+  unique_refs+=("$unique_ref")
+done < <(printf '%s\n' "${all_refs[@]}" | python3 -c 'import sys; seen=set(); out=[]; 
+for line in sys.stdin:
+    ref=line.strip()
+    if ref and ref not in seen:
+        seen.add(ref)
+        out.append(ref)
+print("\n".join(out))')
+
+if [[ ${#unique_refs[@]} -eq 0 ]]; then
+  echo "No valid PR references found." >&2
+  exit 2
+fi
+
+printf 'Batch queue (%d PRs):\n' "${#unique_refs[@]}"
+printf ' - %s\n' "${unique_refs[@]}"
+
+results_file="$(mktemp)"
+batch_exit_code=0
+trap 'rm -f "$results_file"' EXIT
+
+for pr_ref in "${unique_refs[@]}"; do
+  echo
+  echo "=== Owning PR $pr_ref ==="
+  if [[ "$(is_fork_pr "$pr_ref")" == "true" ]]; then
+    printf '%s\t%s\n' "$pr_ref" "skipped(fork-pr)" >>"$results_file"
+    echo "Skipping unsupported fork PR $pr_ref in batch mode." >&2
+    continue
+  fi
+  if bash "$single_script" "$pr_ref" "${extra_args[@]}"; then
+    printf '%s\t%s\n' "$pr_ref" "completed" >>"$results_file"
+  else
+    status=$?
+    if [[ "$status" -eq "$BLOCKED_ON_USER_DECISION_EXIT" ]]; then
+      printf '%s\t%s\n' "$pr_ref" "blocked(user-decision)" >>"$results_file"
+      echo "PR $pr_ref is blocked on explicit user decision; continuing batch." >&2
+      continue
+    fi
+    printf '%s\t%s\n' "$pr_ref" "stopped(exit=$status)" >>"$results_file"
+    echo "Stopping batch on $pr_ref (exit=$status)." >&2
+    batch_exit_code="$status"
+    break
+  fi
+done
+
+echo
+echo "Batch summary:"
+while IFS=$'\t' read -r pr_ref outcome; do
+  printf ' - %s: %s\n' "$pr_ref" "$outcome"
+done <"$results_file"
+
+exit "$batch_exit_code"

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Safety wrapper for ``claude`` CLI.
+#
+# PATH shim for the AI-CLI privilege-escalation guard. Lives on PATH
+# via ``.safety-hooks/bin`` prepended in ``activate-safety-hooks.sh``,
+# so every ``exec('claude', ...)`` from any child of the activation
+# shell (``bash -lc '...'``, launchd daemons, spawned scripts) lands
+# here first and cannot bypass the check by resolving the real binary
+# directly. A prior shell-function-only approach only covered the
+# activation shell itself; a consumer's review caught that gap.
+#
+# Two-stage check:
+#
+#   1. Permissionless path (``--dangerously-skip-permissions``,
+#      ``-a never``, ``--approval-mode=never``, ``--permissionless``)
+#      + sudo keyword in args = ABSOLUTE hard block.
+#      ``<PREFIX>_ALLOW_DANGEROUS=1`` does NOT bypass this branch,
+#      because no human is in the loop to approve the escalation
+#      mid-run.
+#
+#   2. Non-permissionless + sudo keyword in args is gated on
+#      ``<PREFIX>_ALLOW_DANGEROUS=1``. Operator sees the prompt
+#      and approves each escalation.
+#
+# Everything else execs the real ``claude`` binary resolved from PATH
+# (with ``.safety-hooks/bin`` filtered out so we don't recurse).
+
+set -eu
+
+# ---------------------------------------------------------------------------
+# Re-entrancy guard -- identical in every PATH-walking safety-hook wrapper.
+# A ``claude`` placed AHEAD of the wrappers on PATH which delegates back
+# through PATH (a test stub, a caching shim, another checkout's tooling) is
+# resolved by ``_real_claude`` below, re-resolves ``claude``, finds this
+# wrapper again, and the pair forks until the process table is full. Measured
+# at 5,583 processes on 2026-09-04 (hstack#1787) and 10,827 on 2026-09-08,
+# the second hitting the per-user process ceiling so that every unrelated
+# session on the host failed with ``fork: Resource temporarily unavailable``.
+# The full rationale -- including why this is a DEPTH bound rather than a
+# boolean, and why the counter is ``HSTACK_``-prefixed rather than
+# per-consumer-prefixed -- is in the ``git`` wrapper, which is where the
+# 2026-09-08 cycle ran.
+# ---------------------------------------------------------------------------
+HSTACK_SAFETY_WRAPPER_MAX_DEPTH=8
+HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE="${HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE:-0}"
+case "$HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE" in
+  ''|*[!0-9]*) HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE=0 ;;
+esac
+if [ "$HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE" -ge "$HSTACK_SAFETY_WRAPPER_MAX_DEPTH" ]; then
+  echo "hstack/claude: REFUSING to run: this wrapper has been re-entered $HSTACK_SAFETY_WRAPPER_MAX_DEPTH times in one process chain." >&2
+  echo "hstack/claude: wrapper: $0" >&2
+  echo "hstack/claude: command: claude $*" >&2
+  echo "hstack/claude: cause:   a PATH entry AHEAD of every .safety-hooks/bin provides a 'claude' that" >&2
+  echo "hstack/claude:          re-resolves 'claude' through PATH, so this wrapper finds it, it finds this" >&2
+  echo "hstack/claude:          wrapper, and the pair forks until the process table is exhausted." >&2
+  echo "hstack/claude: fix:     have that entry exec the real claude by ABSOLUTE path (never a PATH lookup)," >&2
+  echo "hstack/claude:          or move that entry BEHIND the real claude's own directory. Moving it just" >&2
+  echo "hstack/claude:          after .safety-hooks/bin does NOT help: this wrapper SKIPS those" >&2
+  echo "hstack/claude:          entries, so an impostor sitting immediately behind them is still the" >&2
+  echo "hstack/claude:          first non-wrapper 'claude' it finds. Order it wrappers, real claude, impostor." >&2
+  echo "hstack/claude: NOT a fix: putting a real claude ahead of the wrapper directories silences this" >&2
+  echo "hstack/claude:          message by DISABLING the wrapper - every protected-checkout and" >&2
+  echo "hstack/claude:          destructive-command check it makes stops running, with no escape" >&2
+  echo "hstack/claude:          hatch recorded. Keep .safety-hooks/bin ahead of the real binary." >&2
+  echo "hstack/claude: PATH=$PATH" >&2
+  exit 127
+fi
+export HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE=$((HSTACK_SAFETY_WRAPPER_DEPTH_CLAUDE + 1))
+
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+
+_contains_sudo() {
+  local joined
+  joined="$*"
+  [[ "$joined" == *sudo* ]]
+}
+
+_is_permissionless() {
+  while [ "$#" -gt 0 ]; do
+    local arg="$1"
+    local next="${2-}"
+    case "${arg}" in
+      --dangerously-skip-permissions|--permissionless)
+        return 0
+        ;;
+      -a|--approval-mode)
+        if [[ "${next}" == "never" ]]; then
+          return 0
+        fi
+        ;;
+      -a=never|--approval-mode=never)
+        return 0
+        ;;
+    esac
+    shift
+  done
+  return 1
+}
+
+_real_claude() {
+  # Skip EVERY ``.safety-hooks/bin`` directory on PATH, not just our
+  # own. By convention, every file under any ``.safety-hooks/bin`` is
+  # an hstack-managed shim for THIS same guard — a sibling repo's
+  # ``claude`` in its own ``.safety-hooks/bin`` is another wrapper, not
+  # the real CLI, and exec'ing it would either bounce between shims or
+  # run another repo's guard instead of the actual binary. If the real
+  # ``claude`` is missing from the non-safety-hooks PATH entries, exit
+  # 127 (fail loud) — a real binary misplaced under ``.safety-hooks/bin``
+  # is a misconfiguration, not a fallback to accept.
+  local IFS=:
+  local p
+  for p in $PATH; do
+    case "$p" in
+      .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
+    esac
+    if [ -x "$p/claude" ]; then
+      exec "$p/claude" "$@"
+    fi
+  done
+  echo "hstack/claude: could not find real claude on PATH." >&2
+  exit 127
+}
+
+if _contains_sudo "$@"; then
+  if _is_permissionless "$@"; then
+    printf '%s\n' \
+      "Blocked claude: prompts or args containing 'sudo' cannot be run permissionless." \
+      "This block is ABSOLUTE — ${ALLOW_DANGEROUS_VAR}=1 does NOT bypass it." \
+      "Drop the permissionless flag AND set ${ALLOW_DANGEROUS_VAR}=1 to escalate interactively." >&2
+    exit 64
+  fi
+
+  if [ "${!ALLOW_DANGEROUS_VAR:-0}" != "1" ]; then
+    printf '%s\n' \
+      "Blocked claude: 'sudo' requires explicit user permission." \
+      "If the user approved it, rerun once with ${ALLOW_DANGEROUS_VAR}=1 claude ..." >&2
+    exit 64
+  fi
+fi
+
+_real_claude "$@"

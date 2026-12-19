@@ -1,0 +1,77 @@
+"""Row ``main_deploy_candidate_dispatches``: producer dispatches not ending in success in 24 h, split by ref.
+
+Programme loseit-reference-2026-12, row a35, ported from the reference's ``main_dispatch_outcomes`` (the reference wins;
+its ref classes became a knob). WHY (its retro finding of 2026-11-22): one count of failed ``workflow_dispatch`` runs
+of the deploy-candidate producer mixes causes. On the deploy branch a failure is a re-dispatch into a red already
+known there; on a refresher's exact-SHA tags it is a first detection of a new red, by design. The row grades the
+TOTAL against ``merge_flow.dispatch_target_per_day`` (default 3) and the split, by ``merge_flow.dispatch_classes``
+(the deploy branch always first, everything else "other refs"), says which half to work on. A retro metric, not a
+merge or deploy gate: over target is a WARN.
+
+Reads: one REST listing of the producer's dispatches created in the last 24 h (cached :data:`TTL_LIVE_SECONDS`).
+More than one page is refused (UNKNOWN), never split partially.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Final
+
+from check_platform.context import TTL_LIVE_SECONDS, Context
+from check_platform.rows import MeasureError, Row, Status
+
+ROW: Final = "main_deploy_candidate_dispatches"
+SECTION: Final = "merge_flow"
+WINDOW: Final = timedelta(hours=24)
+PAGE: Final = 100
+RUNS_JQ: Final = "{total: .total_count, runs: [.workflow_runs[]|{id,head_branch,status,conclusion}]}"
+OTHER: Final = "other refs"
+
+
+def target(workflow: str, per_day: int) -> str:
+    return (f"at most {per_day} {workflow} dispatches a day not ending in success, all refs "
+            "(merge_flow.dispatch_target_per_day)")
+
+
+def ref_class(branch: str, classes: tuple[tuple[str, str], ...]) -> str:
+    """The label of the first class whose ref equals ``branch``, or prefixes it when it ends in ``-`` or ``/``."""
+    for label, ref in classes:
+        if branch == ref or (ref.endswith(("-", "/")) and branch.startswith(ref)):
+            return label
+    return OTHER
+
+
+def _runs(ctx: Context, workflow: str) -> list[dict[str, object]]:
+    since = (ctx.now - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ").replace(":", "%3A")
+    path = (f"repos/{ctx.repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch"
+            f"&created=%3E%3D{since}&per_page={PAGE}")
+    payload = ctx.gh.json(path, jq=RUNS_JQ, ttl=TTL_LIVE_SECONDS)
+    runs = payload.get("runs") if isinstance(payload, dict) else None
+    total = payload.get("total") if isinstance(payload, dict) else None
+    if not isinstance(runs, list) or not isinstance(total, int) or isinstance(total, bool):
+        raise MeasureError(f"gh api {path}", f"no `runs` list / `total` count in {payload!r:.200}")
+    if total != len(runs):
+        raise MeasureError(f"gh api {path}", f"{total} dispatches in 24 h but one page holds {len(runs)}: "
+                           "the split would be partial")
+    return [run for run in runs if isinstance(run, dict)]
+
+
+def build(ctx: Context, per_day: int, extra: tuple[tuple[str, str], ...]) -> Row:
+    workflow, branch = ctx.evidence.producer_workflow, ctx.evidence.branch
+    classes = ((branch, branch), *extra)
+    runs = [run for run in _runs(ctx, workflow) if run.get("status") == "completed"]
+    counts = {label: [0, 0] for label in (*(label for label, _ref in classes), OTHER)}
+    for run in runs:
+        tally = counts[ref_class(str(run.get("head_branch", "")), classes)]
+        tally[0] += 1
+        tally[1] += run.get("conclusion") != "success"
+    failed = sum(not_ok for _total, not_ok in counts.values())
+    split = "; ".join(f"{label} {not_ok} of {total}" for label, (total, not_ok) in counts.items())
+    value = (f"{failed} of {len(runs)} completed dispatches in the 24 h to {ctx.when(ctx.now)} did not end in "
+             f"success (not-success of total: {split})")
+    evidence = (f"gh run list --workflow {workflow} --event workflow_dispatch",)
+    if failed <= per_day:
+        return Row(ROW, SECTION, Status.PASS, value, target(workflow, per_day), evidence)
+    return Row(ROW, SECTION, Status.WARN, value, target(workflow, per_day), evidence,
+               f"a `{branch}` failure re-ran a shard already red there: fix that red before dispatching again; a "
+               "failure on a refresher's tag is a NEW red: fix the test or the merge its verdict line names")

@@ -1,0 +1,576 @@
+name: Empty-PR push backstop
+
+# Push-only backstop, split out of ``ci.yml`` per hstack#1193.
+#
+# ``ci.yml`` triggers on ``pull_request`` + ``workflow_dispatch`` ONLY: a push
+# run and a pull_request run publish check rows under the SAME names for the
+# SAME head SHA, and when the lightweight push run reported first the PR's
+# rollup was composed entirely of its SKIPPED/no-op rows -- a false-green merge
+# hole (hstack#1193; the ``cancelled`` sibling is hstack#2137). The ``ci.yml``
+# NOTE says a push-only backstop MUST live in a SEPARATE workflow with DISTINCT
+# check names; this is that workflow. Its one job is named
+# ``empty-pr-push-backstop``, which no ``ci.yml`` job uses, so it can never
+# occupy -- or mask -- a required-check rollup slot.
+#
+# Four steps, all pure ``gh`` API (no checkout, no clone):
+#   1. stamp ``pr-ci/expected`` pending on every freshly pushed head, so the
+#      merge box never reads "All checks have passed" off this backstop alone
+#      while the real CI run is still queued; ``ci.yml``'s ``CI gate`` aggregate
+#      is the writer that resolves the context;
+#   2. post a ``stacked-pr/notice`` status naming why a PR whose base is not
+#      ``main`` gets no CI and no Agent Review at all (``ci.yml`` subscribes to
+#      ``pull_request: branches: [main]`` only);
+#   3. on the first recovery push after GitHub auto-closed an EMPTY PR, fail
+#      when the branch diff against the closed PR's base is still empty;
+#   4. repair a runless head (hstack#5080): when no usable ``ci.yml`` run
+#      attaches to this head within a short bounded wait, dispatch
+#      ``ci.yml -f pr=<N>`` for a MERGEABLE ready PR, with the same per-PR
+#      logic as ``pr-ci-observability-watchdog.yml``, whose starved cron is
+#      now this step's own backstop.
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+  # The pending stamp (step 1) and the stacked-PR notice (step 2) are commit
+  # statuses.
+  statuses: write
+  # The runless-head repair (step 4) lists this head's ``ci.yml`` runs and
+  # their jobs, and dispatches ``ci.yml`` (a dispatch made with GITHUB_TOKEN
+  # does start a run: GitHub's documented exception for workflow_dispatch).
+  actions: write
+
+# Its OWN concurrency bucket, separate from ``ci.yml``'s groups, so a push run
+# never cancels an in-flight PR run (or vice versa).
+concurrency:
+  group: empty-pr-push-backstop-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  empty-pr-push-backstop:
+    # Control pool (``ci_control_workflow_runner_labels``): pure ``gh`` API +
+    # python3, seconds of work. On a heavy test-lane slot the pending stamp
+    # would queue behind the very CI run it has to precede.
+    runs-on: [ubuntu-latest]
+    # The work is tiny; the ceiling is runner-startup headroom under pool
+    # contention, so a slow hand-off cannot time the backstop out before it
+    # stamps or skips. It also covers step 4's bounded wait
+    # (CI_ATTACH_WAIT_SECONDS, 2 min) with room to spare.
+    timeout-minutes: 12
+    steps:
+      - name: Stamp head pending until real CI attaches (kills the false-green window)
+        # This backstop is the check that attaches to a new head first, so on
+        # its own it would make GitHub show a green merge box while the real
+        # CI run is still queued. Stamp ``pr-ci/expected`` pending at once;
+        # the ``CI gate`` aggregate in ``ci.yml`` flips it to success/failure.
+        #
+        # Runner startup can be delayed long enough for that aggregate to
+        # finish FIRST. Never replace a final verdict with a late pending
+        # stamp, and re-check after posting: that closes the read/post race in
+        # which the aggregate resolves between the first probe and the POST.
+        # Fail LOUD: a status-API error fails this step with the call and its
+        # output named. A silently missing pending stamp is exactly the
+        # false-green window this step exists to close, so it must be visible
+        # (rerun the exact job once the API answers). Later steps still run.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          final_state() {
+            local statuses
+            if ! statuses="$(gh api "repos/$REPO/commits/$HEAD_SHA/statuses?per_page=100" 2>&1)"; then
+              printf '::error::pending-stamp: status probe GET repos/%s/commits/%s/statuses failed: %s\n' "$REPO" "$HEAD_SHA" "$statuses" >&2
+              return 2
+            fi
+            printf '%s' "$statuses" | python3 -c '
+          import json, sys
+          rows = json.load(sys.stdin)
+          print(next((row["state"] for row in rows
+                      if row.get("context") == "pr-ci/expected"
+                      and row.get("state") != "pending"), ""))
+          '
+          }
+
+          before="$(final_state)" || exit 1
+          if [[ -n "$before" ]]; then
+            echo "pr-ci/expected on $HEAD_SHA is already final (${before}); refusing to overwrite it with pending."
+            exit 0
+          fi
+
+          if ! gh api "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state=pending -f context="pr-ci/expected" \
+            -f description="Real CI run for this head has not reported yet — do not trust a green box" \
+            --silent; then
+            echo "::error::pending-stamp: POST repos/$REPO/statuses/$HEAD_SHA (pr-ci/expected=pending) failed; this head has NO pending protection until the exact job is rerun."
+            exit 1
+          fi
+
+          # CI resolved inside the read/post window: restore its final state as
+          # the NEWEST status so this late stamp cannot strand a green head at
+          # pending.
+          after="$(final_state)" || exit 1
+          if [[ -n "$after" ]]; then
+            case "$after" in
+              success) desc="All CI lanes green" ;;
+              *) desc="One or more CI lanes did not pass" ;;
+            esac
+            if ! gh api "repos/$REPO/statuses/$HEAD_SHA" \
+              -f state="$after" -f context="pr-ci/expected" -f description="$desc" \
+              --silent; then
+              echo "::error::pending-stamp: restoring the final pr-ci/expected=${after} on $HEAD_SHA failed; the head is stranded at pending until the exact job is rerun."
+              exit 1
+            fi
+          fi
+
+      - name: Report a stacked-PR base (base != main gets zero CI)
+        # A PR whose base is another feature branch NEVER gets a ``ci.yml`` or
+        # Agent Review run -- not queued, not skipped, nothing to look at. This
+        # backstop is the one thing that reports on every push regardless of
+        # base, so it makes that silence loud: a DISTINCT ``stacked-pr/notice``
+        # status naming the real cause, instead of the generic pending stamp
+        # above reading as "just queued" forever.
+        #
+        # The decision logic is ``scripts/stacked_pr_notice_status.py``
+        # (scripts group, unit-tested), fetched at THIS head via the contents
+        # API rather than cloning for one file. A consumer without the scripts
+        # group fails here, naming the missing file. Every failure is LOUD and
+        # fails the step: an unreported stacked base is the silence this step
+        # exists to end. ``!cancelled()`` keeps it running after a failed stamp.
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if ! script_py="$(gh api "repos/$REPO/contents/scripts/stacked_pr_notice_status.py?ref=$HEAD_SHA" --jq '.content' | base64 -d)"; then
+            echo "::error::stacked-pr/notice: could not fetch scripts/stacked_pr_notice_status.py at $HEAD_SHA (GET repos/$REPO/contents failed); is the hstack scripts group enabled?"
+            exit 1
+          fi
+          script_file="$(mktemp "${TMPDIR:-/tmp}/stacked-pr-notice.XXXXXX")"
+          printf '%s' "$script_py" > "$script_file"
+
+          if ! open_prs_json="$(gh pr list --repo "$REPO" --state open --head "$REF_NAME" --json number,baseRefName)"; then
+            echo "::error::stacked-pr/notice: listing the open PRs for $REF_NAME failed"
+            exit 1
+          fi
+
+          if ! status_json="$(python3 "$script_file" --ref-name "$REF_NAME" --open-prs-json "$open_prs_json")"; then
+            echo "::error::stacked-pr/notice: scripts/stacked_pr_notice_status.py could not classify $REF_NAME"
+            exit 1
+          fi
+          if [[ "$status_json" == "null" ]]; then
+            echo "No open PR for ${REF_NAME}; nothing to report for stacked-pr/notice."
+            exit 0
+          fi
+
+          context="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["context"])' <<<"$status_json")"
+          state="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' <<<"$status_json")"
+          description="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["description"])' <<<"$status_json")"
+          echo "stacked-pr/notice: state=${state} description=${description}"
+
+          if ! gh api "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state="$state" -f context="$context" -f description="$description" \
+            --silent; then
+            echo "::error::stacked-pr/notice: POST repos/$REPO/statuses/$HEAD_SHA ($context=$state) failed"
+            exit 1
+          fi
+
+      - name: Resolve empty-PR target
+        id: target
+        if: ${{ !cancelled() }}
+        # Arms ONLY on the first recovery push after GitHub auto-closed an
+        # empty PR. GitHub rewrites a closed PR's headRefOid to the CURRENT
+        # branch tip on later pushes, so the selector cannot key off the old
+        # tip SHA; instead it needs a closed, unmerged PR on this head branch
+        # closed within the last hour of THIS run. The head commit timestamp is
+        # deliberately not used: recovery pushes often reuse older commits.
+        #
+        # If the branch already has an OPEN PR again, the pull_request run is
+        # authoritative and carries the live base; keying off the closed PR's
+        # stale base could fail a push whose live PR diff is non-empty.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          open_prs="$(gh pr list --repo "$REPO" --state open --head "$REF_NAME" --json number)"
+          open_pr_count="$(python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' <<<"$open_prs")"
+          if [[ "$open_pr_count" -gt 0 ]]; then
+            echo "Open PR already exists for ${REF_NAME}; skipping the push-path closed-PR recovery guard."
+            echo "should_check=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          closed_pr_json="$(gh pr list --repo "$REPO" --state closed --head "$REF_NAME" \
+            --json number,baseRefName,mergedAt,closedAt,url)"
+          target_row="$(
+            CLOSED_PR_JSON="$closed_pr_json" python3 <<'PY'
+          import json
+          import os
+          from datetime import datetime, timedelta, timezone
+
+          LOOKBACK = timedelta(hours=1)
+          now = datetime.now(timezone.utc)
+          candidates = []
+          for row in json.loads(os.environ["CLOSED_PR_JSON"]):
+              closed_at = row.get("closedAt")
+              if row.get("mergedAt") is not None or not closed_at:
+                  continue
+              closed = datetime.fromisoformat(closed_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+              if closed <= now and now - closed <= LOOKBACK:
+                  candidates.append((closed, row))
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          if candidates:
+              row = candidates[0][1]
+              print("\t".join([str(row["number"]), row["baseRefName"], row.get("closedAt", ""), row.get("url", "")]))
+          PY
+          )"
+          if [[ -z "$target_row" ]]; then
+            echo "No recently closed unmerged PR for ${REF_NAME}; push-path empty-PR detection skipped."
+            echo "should_check=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          IFS=$'\t' read -r pr_number base_ref closed_at pr_url <<< "$target_row"
+          if [[ -z "$base_ref" ]]; then
+            echo "::error::empty-pr-push-backstop could not resolve a base branch for closed PR #${pr_number} on ${REF_NAME}."
+            exit 1
+          fi
+          # Fail-loud: an unresolvable base tip is a real error, not a skip.
+          base_sha="$(gh api "repos/$REPO/branches/$base_ref" --jq .commit.sha)"
+
+          echo "Push-path target: PR #${pr_number} (${pr_url}), closed at ${closed_at}, base=${base_ref}@${base_sha}, now=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "should_check=true"
+            echo "base_sha=$base_sha"
+            echo "head_sha=$HEAD_SHA"
+            echo "pr_number=$pr_number"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify PR diff is non-empty
+        if: ${{ !cancelled() && steps.target.outputs.should_check == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ steps.target.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          # GitHub's three-dot compare IS the merge-base diff (``git merge-base``
+          # + ``git diff``), served with no clone. Zero files on page one means
+          # zero files. Fail-loud: a compare-API error fails the step.
+          compare_json="$(gh api "repos/$REPO/compare/${BASE_SHA}...${HEAD_SHA}")"
+          read -r files additions deletions <<< "$(
+            printf '%s' "$compare_json" | python3 -c '
+          import json, sys
+          files = json.load(sys.stdin).get("files") or []
+          print(len(files), sum(f.get("additions", 0) for f in files), sum(f.get("deletions", 0) for f in files))'
+          )"
+          echo "closed PR #${PR_NUMBER} recovery push diff ${BASE_SHA}...${HEAD_SHA}: files=${files} additions=${additions} deletions=${deletions}"
+
+          if [ "$files" -eq 0 ] && [ "$additions" -eq 0 ] && [ "$deletions" -eq 0 ]; then
+            echo "::error::Recovery push for auto-closed PR #${PR_NUMBER} still has an EMPTY diff against its base (files=0, additions=0, deletions=0). This is the structural signal of a commit-stomp: a force-push removed every commit that made the PR meaningful. Inspect the branch reflog and restore the dropped commits before reopening."
+            exit 1
+          fi
+          echo "PR has a non-empty diff. OK."
+
+      - name: Repair a runless head (no usable ci.yml run inside the wait bound)
+        # hstack#5080. A head whose ``pull_request`` event GitHub dropped, or whose only ``ci.yml`` run is a jobless ``startup_failure``
+        # (hstack#4881), gets no CI and no Agent Review, and the watchdog's */30 cron (fired 21 of 336 times in 7 days)
+        # left it waiting hours. This push run polls THIS head for a usable ``ci.yml`` run until a wall-clock deadline
+        # CI_ATTACH_WAIT_SECONDS after the step starts (no poll begins after it; timeout-minutes caps the job), then runs
+        # the watchdog's per-PR repair from pr-ci-runless-repair.partial.j2: ``ci.yml -f pr=<N> --ref <head branch>``
+        # only for a MERGEABLE ready PR on the base ci.yml subscribes to. Every skip and dispatch prints one line naming
+        # the PR, the head and the reason; an API error or a failed dispatch fails the step. A newer push cancels this
+        # run (concurrency group above). The cron watchdog stays as this step's own backstop.
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          # The deadline (wall clock from the step's start) and the poll interval. A pull_request run attaches
+          # seconds after the push, even when it then queues (a queued run is usable), so two minutes is ample.
+          CI_ATTACH_WAIT_SECONDS: "120"
+          CI_ATTACH_POLL_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          pr_ci_probe_err="$(mktemp "${TMPDIR:-/tmp}/hstack-backstop-repair.XXXXXX")"
+          trap 'rm -f "$pr_ci_probe_err"' EXIT
+          # ---- pr-ci-runless-repair.partial.j2 (hstack#5080) -----------------
+          # ONE source for the per-PR repair of a head that got no usable
+          # ci.yml run, rendered into BOTH pr-ci-observability-watchdog.yml
+          # (cron, every open PR) and empty-pr-push-backstop.yml (every push,
+          # its own head) so the two cannot drift. The push backstop is the fast
+          # path: GitHub starves the watchdog's */30 cron (21 of 336 runs in 7
+          # days, hstack#5080), which stays as the backstop's own backstop.
+          # Callers set REPO and pr_ci_probe_err (a writable file for gh stderr).
+
+          _pr_ci_has_nonblank() {
+            [[ -n "${1//[[:space:]]/}" ]]
+          }
+
+          # A tab is IFS whitespace, so `read` collapses an empty field and shifts every later one into the wrong
+          # variable (hstack#5088, hstack#5109). GitHub's GraphQL declares these fields non-null (mergeable is the
+          # MERGEABLE/CONFLICTING/UNKNOWN enum), yet each open-PR projection prints a sentinel no real value can be
+          # for a null or empty string field, as in `.headRefName | pr_ci_field(":missing-head-ref")`.
+          PR_CI_TSV_JQ_DEFS='def pr_ci_field($missing): if . == null or . == "" then $missing else . end;'
+
+          # The only base ci.yml subscribes to (`pull_request: branches: [main]`). A PR on any other base is runless
+          # BY DESIGN (stacked-pr/notice reports it), so neither workflow probes or dispatches it (hstack#5109).
+          PR_CI_BASE_BRANCH=main
+          PR_CI_STACKED_SAID=""
+
+          # Split the TSV open-PR rows $1 by the base in column $2 BEFORE any count or probe: sets PR_CI_ELIGIBLE_ROWS
+          # to the rows on PR_CI_BASE_BRANCH and PR_CI_STACKED to "#<pr>" per other PR, and prints one "$3: ..." line
+          # per stacked PR, once per run (keyed by PR number: its head can move between polls). A row with no base, or
+          # whose base `cut` failed to extract, is in neither: rc 2, PR_CI_BASE_ERROR names every one.
+          pr_ci_filter_by_base() {
+            local rows="$1" column="$2" prefix="$3" row pr base head line rc
+            PR_CI_ELIGIBLE_ROWS=""
+            PR_CI_BASE_ERROR=""
+            PR_CI_STACKED=()
+            while IFS= read -r row; do
+              [[ -n "$row" ]] || continue
+              pr="${row%%$'\t'*}"
+              rc=0
+              base="$(printf '%s\n' "$row" | cut -f "$column" 2>"$pr_ci_probe_err")" || rc=$?
+              if [[ "$rc" -ne 0 ]]; then
+                PR_CI_BASE_ERROR+="${PR_CI_BASE_ERROR:+; }PR #${pr}: cut failed extracting baseRefName from column ${column} (exit ${rc}): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              elif [[ "$base" == "$PR_CI_BASE_BRANCH" ]]; then
+                PR_CI_ELIGIBLE_ROWS+="${row}"$'\n'
+              elif [[ -z "$base" || "$base" == ":missing-base-ref" ]]; then
+                PR_CI_BASE_ERROR+="${PR_CI_BASE_ERROR:+; }PR #${pr}: missing PR baseRefName in the open-PR listing"
+              else
+                PR_CI_STACKED+=("#${pr}")
+                head="${row#*$'\t'}"
+                line="${prefix}: PR #${pr} ${head%%$'\t'*}: base '${base}' is not ${PR_CI_BASE_BRANCH}, so ci.yml never runs for this stacked PR (stacked-pr/notice reports it); not dispatched"
+                [[ $'\n'"$PR_CI_STACKED_SAID" == *$'\n'"${pr}"$'\n'* ]] || { echo "$line"; PR_CI_STACKED_SAID+="${pr}"$'\n'; }
+              fi
+            done < <(printf '%s\n' "$rows")
+            [[ -z "$PR_CI_BASE_ERROR" ]] || return 2
+          }
+
+          # "<id>\t<status>\t<conclusion>" for every ci.yml pull_request or
+          # workflow_dispatch run of head $1.
+          pr_ci_run_rows() {
+            gh api --paginate "repos/${REPO}/actions/runs?head_sha=$1&per_page=100" \
+              --jq '.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and (.event == "pull_request" or .event == "workflow_dispatch")) | [.id, .status, (.conclusion // "")] | @tsv' \
+              2>"$pr_ci_probe_err"
+          }
+
+          # A usable run is live, or finished with a verdict. A startup_failure
+          # never started a job (GitHub's "workflow file issue", seen while the
+          # owner's API quota was at 0, hstack#4881), so it is no run at all.
+          pr_ci_usable_runs() {
+            printf '%s\n' "$1" | awk -F '\t' 'NF && ($2 != "completed" || ($3 != "cancelled" && $3 != "skipped" && $3 != "startup_failure")) { print }'
+          }
+
+          # ci.yml cancels its own run when a lane fails (fleet-wide fail-fast, Agent PR Review included), so a run
+          # that DELIVERED a verdict ends `cancelled`, with the job that failed still `failure`. That run is coverage:
+          # dispatching again only re-runs the same failing head, review included (LuminaSpot #287, 2026-10-27: four
+          # Agent Reviews of one head). A run cancelled because a newer head superseded it has no failed job and stays
+          # non-coverage. Prints the run id; rc 1 none, rc 2 probe failed.
+          _pr_ci_failfast_verdict_run() {
+            local run_id run_status run_conclusion failed_jobs
+            while IFS=$'\t' read -r run_id run_status run_conclusion; do
+              [[ "${run_status:-}" == "completed" && "${run_conclusion:-}" == "cancelled" ]] || continue
+              failed_jobs="$(gh api --paginate "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "failure") | .id' 2>"$pr_ci_probe_err")" || return 2
+              if _pr_ci_has_nonblank "$failed_jobs"; then
+                printf '%s\n' "$run_id"
+                return 0
+              fi
+            done < <(printf '%s\n' "$1")
+            return 1
+          }
+
+          # Classify the ci.yml coverage of head $1. Sets PR_CI_COVERAGE to
+          # covered | failfast | runless | probe_failed, and PR_CI_COVERAGE_DETAIL
+          # to the reason in words.
+          pr_ci_head_coverage() {
+            local rows usable_rows failfast_run startup_runs failfast_rc=0 filter_rc=0
+            PR_CI_COVERAGE=probe_failed
+            PR_CI_COVERAGE_DETAIL=""
+            if ! rows="$(pr_ci_run_rows "$1")"; then
+              PR_CI_COVERAGE_DETAIL="failed to inspect CI workflow runs: $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            # A failed filter is a failed probe: its empty output would read as
+            # runless (a dispatch), its partial output as coverage (hstack#5088).
+            usable_rows="$(pr_ci_usable_runs "$rows" 2>"$pr_ci_probe_err")" || filter_rc=$?
+            if [[ "$filter_rc" -ne 0 ]]; then
+              PR_CI_COVERAGE_DETAIL="failed to filter the CI workflow runs of ${REPO} at $1 (exit ${filter_rc}): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            if _pr_ci_has_nonblank "$usable_rows"; then
+              PR_CI_COVERAGE=covered
+              PR_CI_COVERAGE_DETAIL="a live or finished .github/workflows/ci.yml run is attached"
+              return 0
+            fi
+            failfast_run="$(_pr_ci_failfast_verdict_run "$rows")" || failfast_rc=$?
+            if [[ "$failfast_rc" -eq 0 ]]; then
+              PR_CI_COVERAGE=failfast
+              PR_CI_COVERAGE_DETAIL="run ${failfast_run} was cancelled by CI fail-fast after a job failed; its verdict stands"
+              return 0
+            fi
+            if [[ "$failfast_rc" -eq 2 ]]; then
+              PR_CI_COVERAGE_DETAIL="failed to inspect the jobs of a cancelled CI run: $(tr '\n' ' ' < "$pr_ci_probe_err")"
+              return 0
+            fi
+            PR_CI_COVERAGE=runless
+            PR_CI_COVERAGE_DETAIL="no usable .github/workflows/ci.yml pull_request/workflow_dispatch run"
+            startup_runs="$(printf '%s\n' "$rows" | awk -F '\t' '$3 == "startup_failure" { printf "%s%s", sep, $1; sep = ", " }')"
+            if _pr_ci_has_nonblank "$startup_runs"; then
+              PR_CI_COVERAGE_DETAIL="${PR_CI_COVERAGE_DETAIL} (startup_failure run ${startup_runs} never started a job, hstack#4881)"
+            fi
+          }
+
+          # Why ONE runless head must NOT be dispatched: args subject, pr, head
+          # branch, isDraft, mergeable, reason. Returns 0 and sets PR_CI_REPAIR
+          # (draft | missing_ref | conflicting | unknown_mergeable) and
+          # PR_CI_REPAIR_LINE when it refuses; returns 1 for a MERGEABLE ready PR.
+          _pr_ci_dispatch_refusal() {
+            local subject="$1" pr="$2" head_ref="$3" is_draft="$4" mergeable="$5" reason="$6"
+            if [[ "$is_draft" == "true" ]]; then
+              PR_CI_REPAIR=draft
+              PR_CI_REPAIR_LINE="${subject} (draft): ${reason}; NOT dispatched: a draft's CI lanes and Agent Review skip, and marking it ready fires its pull_request run"
+            elif [[ -z "$head_ref" || "$head_ref" == ":missing-head-ref" ]]; then
+              PR_CI_REPAIR=missing_ref
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; auto-dispatch FAILED: missing PR headRefName"
+            elif [[ "$mergeable" == "CONFLICTING" ]]; then
+              PR_CI_REPAIR=conflicting
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; NOT dispatched: PR is CONFLICTING with its base, so GitHub creates no pull_request run and refs/pull/${pr}/merge is stale (hstack#1731). Resolve the conflict against the base branch and push; the run appears on the new head."
+            elif [[ "$mergeable" != "MERGEABLE" ]]; then
+              PR_CI_REPAIR=unknown_mergeable
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; NOT dispatched: mergeable='${mergeable}' (expected MERGEABLE; GitHub has not computed mergeability yet)"
+            else
+              return 1
+            fi
+            return 0
+          }
+
+          # Act on ONE runless head: args pr, head sha, head branch, isDraft,
+          # mergeable, reason. Dispatches ci.yml only for a MERGEABLE ready PR,
+          # on its own head branch (--ref <head branch>, so the dispatched run's
+          # SHA is the PR head). Sets PR_CI_REPAIR to dispatched |
+          # dispatch_failed or a _pr_ci_dispatch_refusal state, and
+          # PR_CI_REPAIR_LINE to one line naming the PR, the head and why.
+          pr_ci_repair_runless_head() {
+            local pr="$1" head_sha="$2" head_ref="$3" is_draft="$4" mergeable="$5" reason="$6"
+            local subject="PR #${pr} ${head_sha}" dispatch_err dispatch_detail
+            if _pr_ci_dispatch_refusal "$subject" "$pr" "$head_ref" "$is_draft" "$mergeable" "$reason"; then
+              return 0
+            fi
+            dispatch_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pr-ci-dispatch.XXXXXX")"
+            if gh workflow run ci.yml --repo "$REPO" --ref "$head_ref" -f "pr=${pr}" 2>"$dispatch_err"; then
+              PR_CI_REPAIR=dispatched
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; dispatched ci.yml workflow_dispatch pr=${pr} ref=${head_ref}"
+            else
+              dispatch_detail="$(tr '\n' ' ' < "$dispatch_err")"
+              PR_CI_REPAIR=dispatch_failed
+              PR_CI_REPAIR_LINE="${subject}: ${reason}; auto-dispatch FAILED for ref=${head_ref}: ${dispatch_detail}"
+            fi
+            rm -f "$dispatch_err"
+          }
+          # ---- end pr-ci-runless-repair.partial.j2 ----------------------------
+
+          _repair_fail() {
+            echo "::error::runless-repair: $1" >&2
+            exit 1
+          }
+
+          for bound in CI_ATTACH_WAIT_SECONDS CI_ATTACH_POLL_SECONDS; do
+            [[ "${!bound}" =~ ^[0-9]+$ ]] || _repair_fail "${bound}='${!bound}' is not a whole number of seconds"
+          done
+          (( CI_ATTACH_POLL_SECONDS > 0 )) || _repair_fail "CI_ATTACH_POLL_SECONDS must be at least 1"
+          # A real deadline (hstack#5088): no poll starts after it; polls_left caps the sleeps at wait/poll.
+          _repair_now() {
+            local rc=0
+            repair_now="$(date +%s 2>"$pr_ci_probe_err")" || rc=$?
+            [[ "$rc" -eq 0 && "$repair_now" =~ ^[0-9]+$ ]] || _repair_fail "${REPO} ${REF_NAME} at ${HEAD_SHA}: date +%s failed (exit ${rc}, output '${repair_now}'): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+          }
+          _repair_now
+          deadline=$(( repair_now + CI_ATTACH_WAIT_SECONDS ))
+          polls_left=$(( CI_ATTACH_WAIT_SECONDS / CI_ATTACH_POLL_SECONDS ))
+
+          while :; do
+            if ! pr_rows="$(gh pr list --repo "$REPO" --state open --head "$REF_NAME" \
+              --json number,headRefOid,headRefName,isDraft,mergeable,baseRefName \
+              --jq "${PR_CI_TSV_JQ_DEFS}"' .[] | [.number, (.headRefOid | pr_ci_field(":missing-head-oid")), (.headRefName | pr_ci_field(":missing-head-ref")), .isDraft, (.mergeable | pr_ci_field(":missing-mergeable")), (.baseRefName | pr_ci_field(":missing-base-ref"))] | @tsv' \
+              2>"$pr_ci_probe_err")"; then
+              _repair_fail "listing the open PRs of ${REF_NAME} failed: $(tr '\n' ' ' < "$pr_ci_probe_err")"
+            fi
+            # Count only the PRs on the base ci.yml runs for: a stacked PR on this branch must not hide the one into
+            # main (hstack#5109). No PR into main yet (none, or only stacked: hstack#5287), or a stale head: poll on.
+            pr_ci_filter_by_base "$pr_rows" 6 "runless-repair" || _repair_fail "${REF_NAME} at ${HEAD_SHA}: ${PR_CI_BASE_ERROR}"
+            no_head="$(awk -F '\t' '$2 == ":missing-head-oid" { print $1; exit }' <<<"$PR_CI_ELIGIBLE_ROWS" 2>"$pr_ci_probe_err")" || _repair_fail "${REF_NAME} at ${HEAD_SHA}: awk failed scanning the PRs into ${PR_CI_BASE_BRANCH} for a missing headRefOid (exit $?): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+            [[ -z "$no_head" ]] || _repair_fail "PR #${no_head} ${HEAD_SHA}: missing PR headRefOid for ${REF_NAME} in the open-PR listing"
+            pr_count="$(awk 'NF { count++ } END { print count + 0 }' <<<"$PR_CI_ELIGIBLE_ROWS" 2>"$pr_ci_probe_err")" || _repair_fail "${REF_NAME} at ${HEAD_SHA}: awk failed counting the PRs into ${PR_CI_BASE_BRANCH} (exit $?): $(tr '\n' ' ' < "$pr_ci_probe_err")"
+            waiting=""
+            if [[ "$pr_count" -eq 0 && "${#PR_CI_STACKED[@]}" -gt 0 ]]; then
+              waiting="only stacked PR(s) ${PR_CI_STACKED[*]} for ${REF_NAME} at ${HEAD_SHA}, no PR into ${PR_CI_BASE_BRANCH}"
+            elif [[ "$pr_count" -eq 0 ]]; then
+              waiting="no open PR for ${REF_NAME} at ${HEAD_SHA}"
+            elif [[ "$pr_count" -gt 1 ]]; then
+              echo "runless-repair: ${pr_count} open PRs into ${PR_CI_BASE_BRANCH} share ${REF_NAME} at ${HEAD_SHA}; not dispatched, the cron watchdog probes each one"
+              exit 0
+            else
+              IFS=$'\t' read -r pr_number pr_head head_ref is_draft mergeable _ <<<"$PR_CI_ELIGIBLE_ROWS"
+              if [[ "$pr_head" != "$HEAD_SHA" ]]; then
+                waiting="PR #${pr_number}'s head is ${pr_head}, not this push's ${HEAD_SHA}"
+              elif [[ "$head_ref" == ":missing-head-ref" ]]; then
+                _repair_fail "PR #${pr_number} ${HEAD_SHA}: missing PR headRefName for ${REF_NAME} in the open-PR listing"
+              else
+                pr_ci_head_coverage "$HEAD_SHA"
+                case "$PR_CI_COVERAGE" in
+                  covered|failfast)
+                    echo "runless-repair: PR #${pr_number} ${HEAD_SHA}: ${PR_CI_COVERAGE_DETAIL}; not dispatched"
+                    exit 0
+                    ;;
+                  probe_failed) _repair_fail "PR #${pr_number} ${HEAD_SHA}: ${PR_CI_COVERAGE_DETAIL}" ;;
+                  runless) ;;
+                  *) _repair_fail "PR #${pr_number} ${HEAD_SHA}: unknown coverage state '${PR_CI_COVERAGE}' from pr_ci_head_coverage" ;;
+                esac
+              fi
+            fi
+            (( polls_left > 0 )) || break
+            _repair_now
+            (( repair_now + CI_ATTACH_POLL_SECONDS <= deadline )) || break
+            polls_left=$(( polls_left - 1 ))
+            sleep "$CI_ATTACH_POLL_SECONDS"
+            _repair_now
+            (( repair_now <= deadline )) || break
+          done
+
+          if [[ -n "$waiting" ]]; then
+            echo "runless-repair: last poll found ${waiting} (${CI_ATTACH_WAIT_SECONDS}s polling deadline); not dispatched (the cron watchdog probes every open PR)"
+            exit 0
+          fi
+
+          pr_ci_repair_runless_head "$pr_number" "$HEAD_SHA" "$head_ref" "$is_draft" "${mergeable:-}" \
+            "last poll found no usable ci.yml run (${CI_ATTACH_WAIT_SECONDS}s polling deadline, ${CI_ATTACH_POLL_SECONDS}s poll interval): ${PR_CI_COVERAGE_DETAIL}"
+          case "$PR_CI_REPAIR" in
+            dispatched|draft|conflicting|unknown_mergeable) echo "runless-repair: ${PR_CI_REPAIR_LINE}" ;;
+            dispatch_failed|missing_ref) _repair_fail "${PR_CI_REPAIR_LINE}" ;;
+            *) _repair_fail "PR #${pr_number} ${HEAD_SHA}: unknown repair state '${PR_CI_REPAIR}' from pr_ci_repair_runless_head" ;;
+          esac

@@ -209,7 +209,9 @@ def encode_transaction(
     return out + _int_field(16, TRANSACTION_VERSION)
 
 
-def encode_bundle(transactions: list[bytes], *, sync_token: int, database_user_id: int | None) -> bytes:
+def encode_bundle(
+    transactions: list[bytes], *, sync_token: int, database_user_id: int | None
+) -> bytes:
     """A ``LoseItGatewayTransactionBundleRequest``.
 
     ``maxFoodLastUpdated`` (field 3) is left out, as the app leaves it out.
@@ -238,7 +240,9 @@ class GatewayResponse:
         try:
             parsed = _fields(buf)
         except (ValueError, IndexError) as exc:
-            raise GatewayError(f"gateway answered with something that is not protobuf: {buf[:60]!r}") from exc
+            raise GatewayError(
+                f"gateway answered with something that is not protobuf: {buf[:60]!r}"
+            ) from exc
         scalars = {number: value for number, wire, value in parsed if wire == 0}
         return cls(
             acked_transaction_ids=tuple(
@@ -247,7 +251,9 @@ class GatewayResponse:
             sync_token=int(scalars[4]) if 4 in scalars else None,  # type: ignore[arg-type]
             server_timestamp=int(scalars[5]) if 5 in scalars else None,  # type: ignore[arg-type]
             transactions=tuple(
-                bytes(value) for number, wire, value in parsed if number == 3 and wire == 2  # type: ignore[arg-type]
+                bytes(value)
+                for number, wire, value in parsed
+                if number == 3 and wire == 2  # type: ignore[arg-type]
             ),
         )
 
@@ -321,7 +327,9 @@ class GatewayWrite:
         return self.acknowledged and all(value is not None for value in self.stored.values())
 
 
-def send_entity_values(http: HttpClient, rows: list[EntityValue], *, verify: bool = True) -> GatewayWrite:
+def send_entity_values(
+    http: HttpClient, rows: list[EntityValue], *, verify: bool = True
+) -> GatewayWrite:
     """Send ``rows`` as one transaction, then read them back from the change feed."""
     if not rows:
         raise ValueError("nothing to send")
