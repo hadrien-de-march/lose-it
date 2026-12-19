@@ -93,11 +93,13 @@ jobs:
       - name: Install dependencies (uv sync)
         run: uv sync --frozen
 
+      # Only the package and its tests: the hstack-rendered scripts/, .github/ and
+      # .safety-hooks/ follow hstack's own lint and are checked by its quality lane.
       - name: ruff check
-        run: uv run ruff check .
+        run: uv run ruff check src tests
 
       - name: ruff format --check
-        run: uv run ruff format --check .
+        run: uv run ruff format --check src tests
 
       - name: gitleaks (scan diff + history)
         uses: gitleaks/gitleaks-action@v2
