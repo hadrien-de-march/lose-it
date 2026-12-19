@@ -156,6 +156,7 @@ def _payload(
     head_sha: str,
     token: str,
     owner_pid: int | None = None,
+    owner_fields: dict[str, object] | None = None,
 ) -> str:
     pid = os.getpid()
     payload: dict[str, object] = {
@@ -176,6 +177,8 @@ def _payload(
         # against it (see ``deferral_claim_expiry._owner_is_confirmed_dead``).
         payload["owner_pid"] = owner_pid
         payload["owner_pid_start"] = process_start(owner_pid)
+    # hstack#6745: an owner token and its heartbeat TTL, validated by the caller.
+    payload.update(owner_fields or {})
     return json.dumps(payload)
 
 
@@ -186,6 +189,7 @@ def _publish(
     head_sha: str,
     token: str,
     owner_pid: int | None = None,
+    owner_fields: dict[str, object] | None = None,
 ) -> bool:
     """Link a FULLY-WRITTEN claim into place. False if one already exists.
 
@@ -194,7 +198,7 @@ def _publish(
     called a LIVE claim corrupt and unlinked it (agent-review HIGH on #6059
     round 2).
     """
-    staging = _stage_claim(path, _payload(repo, parent_pr, head_sha, token, owner_pid))
+    staging = _stage_claim(path, _payload(repo, parent_pr, head_sha, token, owner_pid, owner_fields))
     try:
         try:
             os.link(staging, path)

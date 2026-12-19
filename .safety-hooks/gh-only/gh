@@ -72,7 +72,20 @@ def main() -> int:
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         print(f"hstack/gh-quota: {exc}", file=sys.stderr)
         return 127
+    watch_for_cache_heal()
     return run_floor(["run", "--gh", executable, "--", *sys.argv[1:]])
+
+
+def watch_for_cache_heal() -> None:
+    """Copy stderr through gh_cache_heal.py's watcher: on a rate-limit report it removes gh's cached rate-limit
+    answers, which gh would otherwise serve after the bucket refilled (2026-12-19: five hours of failed reads)."""
+    try:
+        from gh_cache_heal import watch_stderr
+    except ImportError as exc:
+        print(f"hstack/gh-quota: gh cache self-heal unavailable ({exc}); a cached rate-limit answer is not purged",
+              file=sys.stderr)
+        return
+    watch_stderr(os.environ)
 
 
 if __name__ == "__main__":

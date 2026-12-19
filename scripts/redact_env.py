@@ -66,7 +66,10 @@ def secret_key(key: str) -> bool:
 
 def _url(value: str) -> str:
     """``value`` with a URL password masked: everything between ``://user:`` and the LAST ``@`` (masking more than
-    the password when a later ``@`` exists, never less)."""
+    the password when a later ``@`` exists, never less). A later ``@`` is never read as a path character, even in
+    ``https://h.example:8443/users/@alice``: ``h.example:8443/users/`` may as well be a user and a password holding
+    a ``/`` (``https://user.name:123/x/@h:8443/db``), and no reading tells the two apart, so the redactor masks
+    (hstack#6139 #6211, decided on #6723 after three review rounds each found a leak in a path-``@`` exception)."""
     scheme = value.find("://")
     at = value.rfind("@")
     if scheme < 0 or at < scheme:
@@ -99,9 +102,15 @@ def _record(record: str) -> str:
 
 
 def _records(text: str) -> list[str]:
-    """The NUL-framed records of ``text``; the empty piece after the final NUL is not a record."""
-    records = text.split("\0")
-    return records[:-1] if records[-1] == "" else records
+    """The NUL-framed records of ``text``: each ends with a NUL and holds an ``=``. A stream cut partway through a
+    record, or a record without ``=``, is refused, so a partial dump never passes as complete (hstack#6139 #6211)."""
+    if not text.endswith("\0"):
+        raise UnknownFormat("the NUL-framed stream ends partway through a record (no NUL after the last one)")
+    records = text[:-1].split("\0")
+    for number, record in enumerate(records, 1):
+        if "=" not in record:
+            raise UnknownFormat(f"NUL-framed record {number} has no '='")
+    return records
 
 
 def _secret_field(key: str, name: JsonNode) -> bool:
@@ -158,7 +167,7 @@ def _walk_keys(node: JsonNode) -> Iterator[str]:
 def keys_only(text: str) -> str:
     """The key names of ``text``, one per line, never a value; raises ``UnknownFormat`` when no format reads it."""
     if "\0" in text:
-        keys = [record.split("=", 1)[0] for record in _records(text) if "=" in record]
+        keys = [record.split("=", 1)[0] for record in _records(text)]
     else:
         keys = list(_walk_keys(_parse_json(text)))
     return "".join(key + "\n" for key in keys)

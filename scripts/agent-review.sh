@@ -4774,6 +4774,20 @@ def base_moved(body):
             f"{current.strip() or 'unavailable'}: reviewing in full")
 
 
+def usable_files(diff, reason):
+    """``(files, reason, moves)``: the parsed delta, or None and why. A rename-only, mode-only or binary file section
+    names no ``---`` / ``+++`` path, so it records nothing in ``ranges`` and a MEDIUM on that file would read as
+    unchanged code and drop to LOW: such a delta is unusable and the round is a full review (loseit-reference-2026-12
+    a23). ``moves`` is the parsed delta whatever its headers (None: no delta): its ``rename from`` / ``rename to``
+    paths still re-anchor the previous findings at this head on that full review (hstack#4837)."""
+    moves = None if diff is None else parsed(diff)
+    bare = 0 if moves is None else sum(1 for entry in moves if not entry["named"])
+    if bare:
+        return None, (f"{reason}: {bare} file section(s) carry no ---/+++ header (a rename-only, mode-only or binary "
+                      "change), so a finding on them cannot be told from untouched code"), moves
+    return moves, reason, moves
+
+
 def graded_delta(reviewed):
     """hstack#6445: on a re-review of the SAME head (a body edit: an empty delta), the delta the previous verdict on
     this head graded, from the newest verdict on an older head, as ``proof_*`` keys, with ``proof_origins``: the
@@ -4793,7 +4807,7 @@ def graded_delta(reviewed):
     if refused:
         return unproven(f"the verdict on {baseline['sha'][:12]} is no delta baseline: {refused}")
     diff, reason = delta(baseline["sha"])
-    files = None if diff is None else parsed(diff)
+    files, reason, _ = usable_files(diff, reason)
     if files is None:
         return unproven(reason)
     return {"proof_ranges": ranges(files), "proof_removed": removed(files), "proof_seams": seams(files),
@@ -4827,9 +4841,9 @@ def context():
     if moved:
         return {"round": number, "previous": None, "unreadable": f"the newest verdict, on {prev['sha'][:12]}, {moved}"}, None
     diff, reason = ("", "the same head as that verdict: only the PR body changed since") if same_head(prev["sha"]) else delta(prev["sha"])
-    files = None if diff is None else parsed(diff)
+    files, reason, moves = usable_files(diff, reason)
     previous = {"label": prev["label"], "sha": prev["sha"], "body_sha256": prev["body_sha256"],
-                "items": anchored(found, files), "redirects": anchored(carried_redirects, files)}
+                "items": anchored(found, moves), "redirects": anchored(carried_redirects, moves)}
     return {"round": number, "previous": previous, "delta_ranges": None if files is None else ranges(files),
             "delta_removed": None if files is None else removed(files),
             "delta_seams": None if files is None else seams(files), "delta_reason": reason,
@@ -10394,6 +10408,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/claude",
   ".safety-hooks/bin/codex",
   ".safety-hooks/bin/gh",
+  ".safety-hooks/bin/gh_cache_heal.py",
   ".safety-hooks/bin/gh_etag_cache.py",
   ".safety-hooks/bin/gh_etag_response.py",
   ".safety-hooks/bin/gh_etag_store.py",
@@ -10401,6 +10416,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/gh_quota_credential.py",
   ".safety-hooks/bin/gh_quota_floor.py",
   ".safety-hooks/bin/gh_quota_ledger.py",
+  ".safety-hooks/bin/gh_quota_seen.py",
   ".safety-hooks/bin/gh_theme_tracker_guard.py",
   ".safety-hooks/bin/gh_workflow_dispatch_guard.py",
   ".safety-hooks/bin/git",
@@ -10614,6 +10630,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/backlog_eta_cells.py",
   "scripts/board_page.py",
   "scripts/brief_lint.py",
+  "scripts/brief_lint_repair.py",
   "scripts/brief_lint_shape.py",
   "scripts/brief_lint_waits.py",
   "scripts/brief_lint_weekday.py",
@@ -11107,6 +11124,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/codex_own_pr/_theme_supersede.py",
   "scripts/codex_own_pr/_theme_tracker_checks.py",
   "scripts/codex_own_pr/_theme_tracker_pick.py",
+  "scripts/codex_own_pr/_tracker_listing.py",
   "scripts/codex_own_pr/_ultramerge_payload.py",
   "scripts/codex_own_pr/_watchset_logging.py",
   "scripts/codex_own_pr/child.py",
@@ -11181,6 +11199,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deferral_claim.py",
   "scripts/deferral_claim_expiry.py",
   "scripts/deferral_claim_file.py",
+  "scripts/deferral_claim_owner.py",
+  "scripts/deferral_claim_owner_cli.py",
   "scripts/deferral_closure_fetch.py",
   "scripts/deferral_closure_probe.py",
   "scripts/deferral_commit_closure.py",
@@ -11215,6 +11235,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_evidence_etag.py",
   "scripts/deploy_evidence_gate.py",
   "scripts/deploy_evidence_gh.py",
+  "scripts/deploy_evidence_jobs_cache.py",
   "scripts/deploy_evidence_partition.py",
   "scripts/deploy_evidence_ratelimit.py",
   "scripts/deploy_evidence_shards.py",

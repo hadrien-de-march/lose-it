@@ -46,6 +46,7 @@ from codex_own_pr._mdw_reviews import (
     _no_trusted_verdict_result,
     _trusted_orchestration_snapshot,
 )
+from codex_own_pr._tracker_listing import json_pages, refusals_as
 from codex_own_pr.state import resolve_daemon_agent
 
 if TYPE_CHECKING:
@@ -321,15 +322,14 @@ def _merged_row_number(row: object, *, index: int, repo: str) -> int:
 
 
 def _open_prs_recently_updated(run_gh: GhRunner, *, repo: str, limit: int) -> list[int]:
-    """The *limit* most-recently-updated OPEN PRs, refusing an unreadable listing."""
-    rows = _gh_json(
-        run_gh,
-        [
-            "pr", "list", "--repo", repo, "--state", "open",
-            "--search", "sort:updated-desc",
-            "--limit", str(limit), "--json", "number",
-        ],
-    )
+    """The *limit* most-recently-updated OPEN PRs, refusing an unreadable listing. Read through the REST pulls
+    listing, never ``gh pr list --search``: GitHub's search has its own 30-a-minute limit, which starved every
+    deferral path of a consumer on 2026-12-19."""
+    url = f"repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page={min(limit, 100)}"
+    raw = run_gh(["api", url, "--paginate"] if limit > 100 else ["api", url])
+    with refusals_as(OrchestrateDeferError):
+        pages = json_pages(raw, f"the open PR listing of {repo}")
+    rows: object = [row for page in pages for row in page][:limit]
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
         and isinstance(row.get("number"), int)
@@ -337,7 +337,7 @@ def _open_prs_recently_updated(run_gh: GhRunner, *, repo: str, limit: int) -> li
         for row in rows
     ):
         raise OrchestrateDeferError(
-            f"gh pr list --state open for {repo} returned {rows!r:.200}; "
+            f"the open PR listing of {repo} returned {rows!r:.200}; "
             "expected a list of objects with an integer 'number'. Refusing to "
             "sweep zero PRs on an unreadable target enumeration"
         )

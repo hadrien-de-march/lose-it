@@ -67,6 +67,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from codex_own_pr import _tracker_listing as tracker_listing
+
 if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_bodies import OrchestrateDeferError as OrchestrateDeferError
     from codex_own_pr._daemon_defer_bodies import _theme_policy_for_defer, _theme_section_resolver
@@ -109,7 +111,6 @@ if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_tracker_identity import _validated_issue_state as _validated_issue_state
     from codex_own_pr._daemon_defer_tracker_search import (
         _current_issue_body,
-        _exact_title_page,
         _title_match_live_status,
     )
     from codex_own_pr._daemon_defer_tracker_search import _exact_title_matches as _exact_title_matches
@@ -238,26 +239,19 @@ def _open_issues_by_title(*, repo: str, title: str) -> list[int]:
     new findings and the closed one stays as audit history (hstack#1104
     agent-review HIGH). When OPEN matches exist the oldest number wins
     (deterministic if a race left duplicates).
+
+    Read LIVE from the REST listing of the open ``deferred-medium`` trackers
+    (``_tracker_listing``, ``fresh=True``: this runs under the filing claim, so
+    a tracker filed seconds ago is seen), never from GitHub's issue search,
+    whose 30-a-minute limit starved every deferral of a consumer on 2026-12-19
+    and whose lagging index hid a just-filed tracker (hstack#5721). The live
+    listing refreshes the shared cache for the readers. A per-parent title also
+    reads its parent's timeline, so an OPEN exact-title tracker without the
+    label (legacy ``codex:fix``, mislabelled) is still reused and re-labelled
+    (hstack#1691), as the title search did.
     """
-    query = ["--state", "all", "--search", f'"{title}" in:title']
-    context = f"gh issue list for {repo} with {query!r} returned"
-    rows = _exact_title_page(repo=repo, query=query, title=title)
-    open_matches, closed_matches = _exact_title_matches(
-        rows, title=title, context=context
-    )
-    if open_matches:
-        return open_matches
-    if closed_matches:
-        # Loud, not silent: a CLOSED-only match means we deliberately file
-        # a fresh issue rather than re-point a resolved tracker.
-        logger.info(
-            "orchestrate-defer: tracking issue title %r has only CLOSED "
-            "match(es) (e.g. #%d) — the prior deferral already resolved; "
-            "filing a FRESH issue for the current findings and leaving the "
-            "closed one as audit history.",
-            title, closed_matches[0],
-        )
-    return []
+    with tracker_listing.refusals_as(OrchestrateDeferError):
+        return tracker_listing.filing_title_numbers(lambda args: _run_gh(list(args)), repo=repo, title=title)
 
 
 def _create_or_reuse_after_failure(

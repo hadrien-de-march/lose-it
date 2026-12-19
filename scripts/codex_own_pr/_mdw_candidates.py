@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import TYPE_CHECKING, NoReturn
 
+from codex_own_pr import _tracker_listing as tracker_listing
 from codex_own_pr._daemon_orchestrate_defer import (
     _TRACKING_ISSUE_SOURCE_SHA_RE,
     DEFERRED_MEDIUM_LABEL,
@@ -47,25 +48,25 @@ def _seam() -> ModuleType:
     return importlib.import_module("codex_own_pr.medium_defer_watchdog")
 
 
-def _tracker_candidate_queries(*, title: str, current_head: str) -> list[list[str]]:
-    """The query forms that can surface a tracker for this head.
-
-    Three shapes, because no single one covers the field. Searching the full
-    SOURCE SHA in the body is title-independent and is what finds a tracker
-    filed under a different wording; verified against the real duplicate pair
-    that motivated hstack#1516, where the query returns both rows. The title
-    search is kept beside it for a tracker whose body the search index has not
-    caught up with. Neither covers an ABBREVIATED Source SHA —
-    ``_bounded_sha_matches`` accepts a 7-to-40 hex prefix, GitHub tokenizes
-    ``2db99b9b`` and ``2db99b9b68ff…`` differently, and there is no prefix
-    search — so the LABEL enumeration closes that, depending on no text matching
-    at all (hstack#1517 review HIGH).
+def _tracker_candidate_queries() -> list[list[str]]:
+    """The label enumerations, every state: they depend on no text matching at
+    all, so they also find a tracker stamped with an ABBREVIATED Source SHA,
+    which ``_bounded_sha_matches`` accepts as a 7-to-40 hex prefix (hstack#1517
+    review HIGH). The head-in-body and exact-title candidates come from the
+    shared listing (``_listed_candidates``), never from GitHub's issue search.
     """
-    return [
-        ["--search", f"{current_head} in:body"],
-        ["--search", f'"{title}" in:title'],
-        *(["--label", label] for label in (DEFERRED_MEDIUM_LABEL, "codex:fix")),
-    ]
+    return [["--label", label] for label in (DEFERRED_MEDIUM_LABEL, "codex:fix")]
+
+
+def _listed_candidates(run_gh: GhRunner, *, repo: str, title: str, current_head: str) -> list[dict[str, object]]:
+    """The OPEN trackers of the shared listing whose body names this head in full
+    (title-independent, hstack#1516) or whose title is exactly this deferral's.
+    These were GitHub issue SEARCHES (30 a minute; starved on 2026-12-19); the
+    TTL-cached listing serves discovery only, as every candidate is re-read live
+    (``_reread_issue_row``) before it is acted on."""
+    with tracker_listing.refusals_as(OrchestrateDeferError):
+        rows = tracker_listing.open_trackers(run_gh, repo=repo)
+    return [row for row in rows if row.get("title") == title or current_head in str(row.get("body", ""))]
 
 
 def _refuse_saturated_label_page(
@@ -175,10 +176,14 @@ def _tracker_candidate_rows(
     seen: set[int] = set()
     rows: list[dict[str, object]] = []
     saturated: list[tuple[str, ...]] = []
-    for query in _tracker_candidate_queries(title=title, current_head=current_head):
+    pages = [_LabelScanPage(rows=_listed_candidates(run_gh, repo=repo, title=title, current_head=current_head),
+                            saturated=False)]
+    for query in _tracker_candidate_queries():
         page = _tracker_query_page(run_gh, repo=repo, query=query)
         if page.saturated:
             saturated.append(tuple(query))
+        pages.append(page)
+    for page in pages:
         for row in page.rows:
             number = row.get("number")
             if isinstance(number, int) and not isinstance(number, bool):

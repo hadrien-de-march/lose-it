@@ -362,12 +362,15 @@ def rerun_args(repo: str, decision: Decision) -> list[str]:
     return ["run", "rerun", "--job", str(decision.job_id), "--repo", repo]
 
 
-def record_body(head: str, decision: Decision, attempt: int, policy: Policy) -> str:
-    """The PR comment that records one attempt; the next tick reads its marker line back."""
+def record_body(head: str, decision: Decision, attempt: int, policy: Policy, rerun: list[str]) -> str:
+    """The PR comment that records one attempt; the next tick reads its marker line back.
+
+    ``rerun`` is the exact argv the tick runs (``rerun_args``), shown verbatim after ``gh`` so the command
+    in the comment carries ``--repo`` and works from any directory (hstack#6139 section #6260)."""
     return (
         f"<!-- {MARKER} head={head} key={decision.key} -->\n"
         f"Agent Review re-run {attempt} of at most {policy.max_attempts} on head `{head[:12]}`: the newest "
         f"verdict is INFRASTRUCTURE and its retry is {decision.reason}, so the janitor re-runs job "
-        f"{decision.job_id} of run {decision.run_id} (`gh run rerun --job {decision.job_id}`; "
+        f"{decision.job_id} of run {decision.run_id} (`gh {' '.join(rerun)}`; "
         "hstack#5392). Nothing else was re-run, pushed or dispatched.\n"
     )

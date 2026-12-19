@@ -107,9 +107,9 @@ lane_settings="$(python3 "$lane" settings --repo-root "$repo_root")" || {
   echo "pr-push: REFUSED - invalid preflight, lane or pre-push guard configuration (cause above); nothing was pushed." >&2
   exit 2
 }
-read -r lane_member_var lane_mode guards_mode <<<"$lane_settings"
-# This push's whole subtree carries its PID: a NESTED pr-push.sh whose marker names a live ancestor takes no second slot.
-export "${lane_member_var}=${!lane_member_var:-$$}"
+read -r _ lane_mode guards_mode <<<"$lane_settings"
+# No marker is exported here: `push_lane.py run` sets it on the slotted command only (hstack#6393), so a NESTED
+# pr-push.sh under a slot takes no second one while the pushes of an unslotted phase still queue.
 # Only a push that moves a branch queues; the classifier's `skip` (tags only, a deletion, a dry run) holds no slot.
 # An unclassifiable push (the preflight missing, or switched off) reads as a branch push: it queues.
 lane_kind=run

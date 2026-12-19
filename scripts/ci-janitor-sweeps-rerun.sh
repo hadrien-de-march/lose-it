@@ -97,7 +97,7 @@ janitor_plan_is_actionable() {
   case "${plan%%|*}" in
     job) return 0 ;;
     none|refuse)
-      echo "ci-janitor: NOT rerunning run ${run_id} (${context}) — ${plan#*|}. The janitor re-runs ONLY one exact job (gh run rerun --job <job-database-id>, CLAUDE.md \"Git Workflow\"); rerun the named job(s) that way by hand once whatever cancelled them is understood." >&2
+      echo "ci-janitor: NOT rerunning run ${run_id} (${context}) — ${plan#*|}. The janitor re-runs ONLY one exact job (gh run rerun --job <job-database-id> --repo ${REPO}, CLAUDE.md \"Git Workflow\"); rerun the named job(s) that way by hand once whatever cancelled them is understood." >&2
       return 1 ;;
     *)
       printf 'ci-janitor: FATAL: the rerun-plan oracle returned %q for run %s (%s) — explicit dispatch only\n' \

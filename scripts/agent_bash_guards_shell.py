@@ -16,17 +16,36 @@ import shlex
 from dataclasses import dataclass
 
 # Control operators that end a simple command, longest first.
-_OPERATORS = ("&&", "||", "$(", ";", "|", "&", "\n", "(", ")", "`")
+_OPERATORS = ("&&", "||", ";", "|", "&", "\n", "(", ")")
+# The operators as read before hstack#6755, a substitution's edges included: the floor pass of ``reading_passes``.
+_FLOOR_OPERATORS = ("&&", "||", "$(", ";", "|", "&", "\n", "(", ")", "`")
+# Unquoted openers of a substitution, whose inner text is its own command list (hstack#6755).
+_SUBSTITUTIONS = ("$(", "<(", ">(", "`")
+# The one word a substitution leaves in the command around it: the path bash gives a process substitution.
+SUBSTITUTED_WORD = "/dev/fd/63"
+# Openers whose output is unknown text, which may be nothing: an empty unquoted expansion leaves no word at all.
+_COMMAND_SUBSTITUTIONS = ("$(", "`")
+# Marker pieces around a substitution's own pieces (``scoped=True``): its ``cd`` stays inside its subshell.
+ENTER, LEAVE = "<substitution>", "</substitution>"
+# Readings of one piece past which it is not read: each command substitution in it multiplies them by up to three.
+_MAX_READINGS = 128
+# Nesting depth past which a command is not read (a guard against runaway recursion, never a real script).
+_MAX_NESTING = 16
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # Reserved words that may precede a command in the same simple-command slot (`until ! pgrep ...; do ...`).
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "}"})
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _REDIRECT = re.compile(r"\d*(?:<>|<<?|>>?|&>>?|>&|<&)(.*)", re.DOTALL)
+_RAW_REDIRECT = re.compile(r"\d*(?:<>|<<?|>>?|&>>?|>&|<&)")  # the same operator in the RAW text (``_scan``)
 # A redirection glued to the word before it (``cat<.env``); a quoted ``<`` / ``>`` reads the same, which errs closed.
 _GLUED = re.compile(r"(?<=[^\s\d<>&])(\d*(?:&>>?|<>|<<?|>>?|>&|<&))(.*)", re.DOTALL)
 # Wrapper -> how many plain arguments it takes before the wrapped command.
 _WRAPPERS = {"env": 0, "command": 0, "nohup": 0, "time": 0, "nice": 0, "exec": 0, "sudo": 0, "timeout": 1}
+
+
+# One piece: the operator before it and its readings, the first with every substitution as ``SUBSTITUTED_WORD``.
+_Piece = tuple[str, list[str]]
 
 
 class ShellReadError(ValueError):
@@ -65,16 +84,99 @@ def _quote_step(ch: str, quote: str) -> str:
     return ch if ch in "'\"" else ""
 
 
-def _operator_at(command: str, i: int) -> str:
+def _operator_at(command: str, i: int, operators: tuple[str, ...] = _OPERATORS) -> str:
     """The control operator starting at ``i``, or ''; the ``&`` of ``2>&1``, ``&>`` and ``<&`` is a redirection."""
-    op = next((o for o in _OPERATORS if command.startswith(o, i)), "")
+    op = next((o for o in operators if command.startswith(o, i)), "")
     if op == "&" and ((i > 0 and command[i - 1] in "<>") or command.startswith(">", i + 1)):
         return ""
     return op
 
 
-def split_pieces(command: str) -> list[tuple[str, str]]:
-    """``(operator before it, piece)`` for each piece between unquoted control operators."""
+def _substitution_close(command: str, i: int, opener: str) -> int:
+    """Index of the character that closes the substitution whose inner text starts at ``i``: the next unescaped
+    backtick for a backtick, else the ``)`` that balances it, quotes, escapes and nested parentheses respected."""
+    depth, quote = 1, ""
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if opener == "`" and ch == "`":
+            return i
+        if opener != "`" and not quote and ch in "()":
+            depth += 1 if ch == "(" else -1
+            if depth == 0:
+                return i
+        quote = "" if opener == "`" else _quote_step(ch, quote)
+        i += 1
+    raise ShellReadError(f"the {opener!r} substitution is not closed")
+
+
+def _substitution(command: str, i: int, opener: str, depth: int, scoped: bool) -> tuple[list[_Piece], int]:
+    """The pieces of the substitution opening at ``i`` (its own first command tagged with ``opener``, between ENTER
+    and LEAVE markers when scoped) and the index just past its closing character."""
+    if depth >= _MAX_NESTING:
+        raise ShellReadError(f"substitutions nested over {_MAX_NESTING} deep")
+    start = i + len(opener)
+    close = _substitution_close(command, start, opener)
+    inner = _split(command[start:close], depth + 1, opener, scoped)
+    return ([(ENTER, [""]), *inner, (LEAVE, [""])] if scoped else inner), close + 1
+
+
+def _extend(readings: list[str], opener: str) -> list[str]:
+    """``readings`` after a substitution: each with ``SUBSTITUTED_WORD``, then, for a command substitution, each with
+    nothing (an empty unquoted expansion leaves no word) and each with a space (an expansion that is or ends a word
+    break: ``command$(printf ' ')cat .env`` runs ``command cat .env``; only after a word, where it differs from
+    nothing); duplicates dropped, at most ``_MAX_READINGS``."""
+    grown = [text + SUBSTITUTED_WORD for text in readings]
+    if opener in _COMMAND_SUBSTITUTIONS:
+        grown += readings + [text + " " for text in readings if text and not text[-1].isspace()]
+    grown = list(dict.fromkeys(grown))
+    if len(grown) > _MAX_READINGS:
+        raise ShellReadError(f"one command holds more substitutions than its {_MAX_READINGS} readings cover")
+    return grown
+
+
+def _split(command: str, depth: int, first: str, scoped: bool) -> list[_Piece]:
+    """``(operator before it, readings)`` per piece; see ``split_pieces`` and ``read_pieces``."""
+    pieces: list[_Piece] = []
+    before, texts, quote, i = first, [""], "", 0
+    while i < len(command):
+        ch = command[i]
+        step = command[i:i + 2] if ch == "\\" and quote != "'" else ch
+        opener = "" if quote else next((o for o in _SUBSTITUTIONS if command.startswith(o, i)), "")
+        op = "" if quote or opener or len(step) == 2 else _operator_at(command, i)
+        if opener:
+            inner, i = _substitution(command, i, opener, depth, scoped)
+            pieces.extend(inner)
+            texts = _extend(texts, opener)
+        elif op:
+            pieces.append((before, texts))
+            before, texts, i = op, [""], i + len(op)
+        else:
+            quote = quote if len(step) == 2 else _quote_step(ch, quote)
+            texts, i = [text + step for text in texts], i + len(step)
+    if quote:
+        raise ShellReadError(f"unbalanced {quote} quote")
+    pieces.append((before, texts))
+    return pieces
+
+
+def split_pieces(command: str, scoped: bool = False) -> list[tuple[str, str]]:
+    """``(operator before it, piece)`` for each piece between unquoted control operators.
+
+    An unquoted substitution (``$(...)``, a backtick pair, ``<(...)``, ``>(...)``) does not end its command: its inner
+    text becomes pieces of their own (listed first, its first command tagged with the opener), and the command around
+    it keeps ONE word in its place, ``SUBSTITUTED_WORD``, so ``cat <(true) .env`` still reads ``.env`` (hstack#6755).
+    Before, ``(`` and ``)`` ended the command there and ``.env`` read as a new command name. With ``scoped``, each
+    substitution's pieces sit between an ``(ENTER, "")`` and a ``(LEAVE, "")`` piece. ``read_pieces`` adds the
+    readings where a command substitution expands to nothing."""
+    return [(before, texts[0]) for before, texts in _split(command, 0, "", scoped)]
+
+
+def floor_pieces(command: str) -> list[tuple[str, str]]:
+    """``(operator before it, piece)`` as the guards read ``command`` before hstack#6755: every ``(``, ``)``, ``$(``
+    and backtick ends a command, so the text after a substitution reads as a command of its own."""
     pieces: list[tuple[str, str]] = []
     before, start, quote, i = "", 0, "", 0
     while i < len(command):
@@ -82,13 +184,12 @@ def split_pieces(command: str) -> list[tuple[str, str]]:
         if ch == "\\" and quote != "'":
             i += 2
             continue
-        if not quote:
-            op = _operator_at(command, i)
-            if op:
-                pieces.append((before, command[start:i]))
-                before, i = op, i + len(op)
-                start = i
-                continue
+        op = "" if quote else _operator_at(command, i, _FLOOR_OPERATORS)
+        if op:
+            pieces.append((before, command[start:i]))
+            before, i = op, i + len(op)
+            start = i
+            continue
         quote = _quote_step(ch, quote)
         i += 1
     if quote:
@@ -97,19 +198,73 @@ def split_pieces(command: str) -> list[tuple[str, str]]:
     return pieces
 
 
-def words_of(piece: str) -> tuple[list[str], bool]:
-    """The shell words of one piece, redirections removed, and whether a ``<`` redirection feeds its stdin."""
+def reading_passes(command: str, scoped: bool = False) -> list[list[tuple[str, str, bool]]]:
+    """The readings of ``command`` as passes, each read in order on its own: ``read_pieces``, then, when ``command``
+    holds a substitution, ``floor_pieces``. The floor reads a substitution's output as a command break (the text after
+    it a new command), so the guards never allow what they refused before hstack#6755."""
+    passes = [read_pieces(command, scoped)]
+    if any(opener in command for opener in _SUBSTITUTIONS):
+        passes.append([(before, piece, False) for before, piece in floor_pieces(command)])
+    return passes
+
+
+def read_pieces(command: str, scoped: bool = False) -> list[tuple[str, str, bool]]:
+    """``(operator before it, piece, alternate)``: each piece of ``split_pieces`` (``alternate`` False), followed by
+    its other readings (``alternate`` True), one per combination of each of its command substitutions being a word,
+    nothing or a word break.
+
+    Bash drops an empty unquoted expansion, so ``cat .env$(true)`` and ``$(true) cat .env`` run ``cat .env``, while
+    a non-empty one is a word (``grep -e $(echo T) .env`` reads ``.env``), and each substitution of one command goes
+    its own way (``grep $(echo .) .env$(true)`` runs ``grep . .env``): a guard checks every reading."""
+    return [(before, text, n > 0) for before, texts in _split(command, 0, "", scoped) for n, text in enumerate(texts)]
+
+
+def _scan(piece: str) -> tuple[list[bool], list[str]]:
+    """``(redirects, tokens)`` of one piece: its ``shlex`` words, every bare ``#`` inside a word escaped first (shlex
+    would start a comment there, the shell reads a character: ``git stash push -m task#42``; hstack#6754), and per
+    word whether its raw text starts with a redirection operator written bare, no quote or backslash up to the
+    operator's end: ``grep -e '>|TOKEN' .env`` passes a pattern, ``2>&1`` and ``>"out"`` redirect (#6723)."""
+    starts: list[bool] = []
+    out: list[str] = []
+    quote, in_word, i = "", False, 0
+    while i < len(piece):
+        ch, step = piece[i], 1
+        if quote:
+            quote = "" if ch == quote else quote
+            step = 2 if ch == "\\" and quote == '"' else 1
+        elif ch == "#" and not in_word:
+            end = piece.find("\n", i)
+            step = (len(piece) if end < 0 else end) - i  # a comment: kept for shlex to drop
+        elif ch in " \t\r\n":
+            in_word = False
+        else:
+            if not in_word:
+                starts.append(_RAW_REDIRECT.match(piece, i) is not None)
+                in_word = True
+            out.append("\\" if ch == "#" else "")
+            quote = ch if ch in "'\"" else ""
+            step = 2 if ch == "\\" else 1
+        out.append(piece[i:i + step])
+        i += step
     try:
-        tokens = shlex.split(piece, comments=True)
+        return starts, shlex.split("".join(out), comments=True)
     except ValueError as exc:
         raise ShellReadError(str(exc)) from exc
+
+
+def words_of(piece: str) -> tuple[list[str], bool]:
+    """The shell words of one piece, redirections removed, and whether a ``<`` redirection feeds its stdin; a quoted
+    or escaped operator is a word, never a redirection, and a ``#`` inside a word stays in it (:func:`_scan`)."""
+    bare, tokens = _scan(piece)
+    if len(bare) != len(tokens):
+        raise ShellReadError(f"cannot tell its quoted words apart ({len(tokens)} words, {len(bare)} starts)")
     words: list[str] = []
     skip, fed = False, False
-    for token in tokens:
+    for token, unquoted in zip(tokens, bare):
         if skip:
             skip = False
             continue
-        redirect = _REDIRECT.fullmatch(token)
+        redirect = _REDIRECT.fullmatch(token) if unquoted else None
         if redirect:
             skip = redirect.group(1) == ""
             fed = fed or token.lstrip("0123456789").startswith("<")
@@ -129,11 +284,8 @@ def _split_redirect(token: str) -> tuple[str, str] | None:
 
 def redirections(piece: str) -> list[tuple[str, str]]:
     """``(operator, target)`` per redirection of one piece, in order: ``('2>', '&1')``, ``('<', '.env')``, also one
-    glued to a word (``cat<.env``)."""
-    try:
-        tokens = shlex.split(piece, comments=True)
-    except ValueError as exc:
-        raise ShellReadError(str(exc)) from exc
+    glued to a word (``cat<.env``); a ``#`` inside a word stays in it (:func:`_scan`)."""
+    _redirects, tokens = _scan(piece)
     found: list[tuple[str, str]] = []
     skip = False
     for i, token in enumerate(tokens):
@@ -207,16 +359,41 @@ def _next_cwd(words: list[str], cwd: str, home: str) -> str:
 
 
 def simple_commands(command: str, cwd: str, home: str, depth: int = 0) -> list[Simple]:
-    """Every simple command of ``command``, in order, descending into shell ``-c`` scripts (four levels at most)."""
+    """Every simple command of ``command``, in order, descending into shell ``-c`` scripts (four levels at most): the
+    commands of each pass of ``reading_passes``, each pass following ``cd`` from ``cwd`` on its own."""
     found: list[Simple] = []
-    for before, piece in split_pieces(strip_heredocs(command)):
+    for pieces in reading_passes(strip_heredocs(command), scoped=True):
+        found.extend(_pass_commands(pieces, cwd, home, depth))
+    return found
+
+
+def _pass_commands(pieces: list[tuple[str, str, bool]], cwd: str, home: str, depth: int) -> list[Simple]:
+    """The simple commands of one reading pass. A ``cd`` inside a substitution moves only that substitution's later
+    commands (it runs in a subshell); an alternate reading runs from the directory its primary reading ran from."""
+    found: list[Simple] = []
+    outer: list[str] = []
+    prior = cwd
+    for before, piece, alternate in pieces:
+        if before in (ENTER, LEAVE):
+            cwd = _scope_cwd(before, cwd, outer)
+            continue
+        here = prior if alternate else cwd
+        prior = here
         raw, fed = words_of(piece)
         words = command_words(raw)
         if not words:
             continue
-        found.append(Simple(tuple(words), cwd, fed or before == "|"))
+        found.append(Simple(tuple(words), here, fed or before in ("|", ">(")))
         script = inner_script(words)
         if script is not None and depth < 4:
-            found.extend(simple_commands(script, cwd, home, depth + 1))
-        cwd = _next_cwd(words, cwd, home)
+            found.extend(simple_commands(script, here, home, depth + 1))
+        cwd = _next_cwd(words, here, home)
     return found
+
+
+def _scope_cwd(marker: str, cwd: str, outer: list[str]) -> str:
+    """The directory after a substitution marker: ENTER saves ``cwd`` on ``outer``, LEAVE restores the saved one."""
+    if marker == ENTER:
+        outer.append(cwd)
+        return cwd
+    return outer.pop()

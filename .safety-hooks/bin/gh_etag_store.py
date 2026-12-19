@@ -21,8 +21,8 @@ from pathlib import Path
 
 from gh_quota_ledger import CACHE_CAUSES, TOKEN_SHAPES
 
-MAX_ENTRIES = 512
-MAX_BYTES = 32 * 1024 * 1024
+MAX_ENTRIES = 4096
+MAX_BYTES = 256 * 1024 * 1024
 MAX_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_AGE_SECONDS = 24 * 3600
 _ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{1,1024}"')

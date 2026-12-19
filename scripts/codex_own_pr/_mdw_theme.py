@@ -54,16 +54,14 @@ from _tracker_commit_close import CommitCloseError, commit_closing_prs
 from deferral_theme_split import split_discharges
 
 from codex_own_pr import deferral_theme_tracker as dtt
-from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import (
     OrchestrateDeferError,
-    _exact_title_matches,
-    _validated_issue_rows,
     build_defer_comment_body,
 )
 from codex_own_pr._mdw_config import _WATCHDOG_DEFERRER_PHRASE, GhRunner, WatchdogResult, _gh_json
 from codex_own_pr._mdw_records import _premerge_base_sha
 from codex_own_pr._theme_supersede import append_and_supersede
+from codex_own_pr._theme_tracker_pick import holder_rows
 
 if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_modes import _ModeSpec
@@ -85,18 +83,11 @@ def theme_policy_at_merge(run_gh: GhRunner, *, repo: str, pr_number: int, merge_
         raise OrchestrateDeferError(f"PR #{pr_number}: {exc}") from exc
 
 
-def _theme_numbers(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:
-    """Every issue titled exactly ``title``, OPEN first then CLOSED, oldest first in each."""
-    query = dtk.exact_title_query(title)
-    rows = dtk._parsed_json(run_gh, ["issue", "list", "--repo", repo, *query,
-                                     "--json", "number,state,title", "--limit", str(dtk.TITLE_SEARCH_LIMIT)])
-    validated = _validated_issue_rows(rows, repo=repo, query=query,
-                                      required_fields=(("state", str), ("title", str)))
-    if len(validated) >= dtk.TITLE_SEARCH_LIMIT:
-        raise OrchestrateDeferError(f"the {title!r} search filled its {dtk.TITLE_SEARCH_LIMIT}-row page in {repo}; "
-                                    "a section beyond it would be invisible, refusing to file another")
-    open_numbers, closed = _exact_title_matches(validated, title=title, context=f"gh issue list for {repo}")
-    return [*open_numbers, *closed]
+def _theme_numbers(run_gh: GhRunner, *, repo: str, title: str, parent: int) -> list[int]:
+    """Every issue titled exactly ``title`` that references parent #``parent`` (a section of it), OPEN first then
+    CLOSED, oldest first in each: one read of the parent's timeline (``holder_rows``), never a search."""
+    rows = sorted(holder_rows(run_gh, repo=repo, title=title, parent=parent))
+    return [n for n, state in rows if state == "OPEN"] + [n for n, state in rows if state != "OPEN"]
 
 
 def _same_commit(a: str, b: str) -> bool:
@@ -153,7 +144,7 @@ def existing_section_tracker(
     The section must carry ``expected_lines``, the current verdict's MEDIUM records: a second review of the
     same head can change them, and the append path dedups on the SHA alone, so a mismatch is refused here.
     """
-    for number in _theme_numbers(run_gh, repo=repo, title=theme_title(theme)):
+    for number in _theme_numbers(run_gh, repo=repo, title=theme_title(theme), parent=parent):
         row = dtt._view(run_gh, repo=repo, number=number)
         state = _state(row, number, permission_for)
         matching = [s for s in state.counted if s.parent == parent and _same_commit(s.source_sha, head)]

@@ -53,9 +53,9 @@ def evidence_commands(config_text: str, source: str) -> dict[str, str]:
     """``standing_programmes.evidence_readers`` of a config text (name to command); absent is empty."""
     raw = yaml_load(config_text, source) if config_text.strip() else {}
     block = raw.get(KNOB) if isinstance(raw, dict) else None
-    readers = block.get("evidence_readers") if isinstance(block, dict) else None
-    if readers is None:
-        return {}
+    if not isinstance(block, dict) or "evidence_readers" not in block:
+        return {}  # only an omitted key declares nothing: an explicit null is refused below (hstack#6139 #6209)
+    readers = block["evidence_readers"]
     if not isinstance(readers, dict) or not all(
             isinstance(name, str) and name and isinstance(cmd, str) and cmd.strip() for name, cmd in readers.items()):
         raise Unreadable(f"{source}: {KNOB}.evidence_readers must map a reader name to a non-empty command string; "
@@ -75,10 +75,16 @@ def _run(evidence: Evidence, command: str, repo_root: Path) -> str:
     if result.returncode:
         raise Unreadable(f"reader command {command!r} exited {result.returncode}: "
                          f"{result.stderr.strip()[:300]}")
-    return result.stdout.strip()
+    return result.stdout  # raw: _record counts its lines
 
 
 def _record(evidence: Evidence, command: str, out: str) -> dict[str, object]:
+    """The one-line job record ``out`` holds, with a known state and a non-empty string ``id``; else Unreadable.
+    Only the line's own final newline may follow it: a blank line before or after it is a second line."""
+    lines = out.removesuffix("\n").split("\n")
+    if len(lines) != 1:
+        raise Unreadable(f"reader command {command!r} must print exactly one JSON line; got {len(lines)} lines "
+                         f"({out[:80]!r})")
     try:
         record: object = json.loads(out)
     except ValueError as exc:
@@ -86,6 +92,10 @@ def _record(evidence: Evidence, command: str, out: str) -> dict[str, object]:
     if not isinstance(record, dict) or record.get("state") not in STATES:
         raise Unreadable(f"reader command {command!r} must print an object whose state is one of "
                          f"{list(STATES)}; got {out[:120]!r}")
+    ident = record.get("id")
+    if not isinstance(ident, str) or not ident.strip():
+        raise Unreadable(f"reader command {command!r} must print a non-empty string 'id' for the job; "
+                         f"got {ident!r}")
     return record
 
 
@@ -97,7 +107,7 @@ def read_command(evidence: Evidence, commands: dict[str, str], repo_root: Path, 
         raise Unreadable(f"no command is declared for it in {KNOB}.evidence_readers of the "
                          f".hstack.yaml (declared: {sorted(commands) or 'none'})")
     record = _record(evidence, command, _run(evidence, command, repo_root))
-    state, ident = record["state"], record.get("id", "?")
+    state, ident = record["state"], str(record["id"])
     if state == "failed":
         raise NotFresh(f"newest matching job {ident} failed")
     if state == "running":

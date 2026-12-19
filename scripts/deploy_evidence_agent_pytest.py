@@ -186,8 +186,8 @@ def unanswered_reds(evidence: AgentEvidence, sha: str) -> list[str]:
             fix = f"until a newer green run with the whole-file credit covers all of: {', '.join(run.named)}"
             what = ", ".join(run.named)
         else:
-            what = "its selection names no test file"
-            fix = "and no later green can clear it: its selection cannot be resolved to exact test files"
+            what = "its selection cannot be resolved to exact test files"  # a directory beside a file, -k, -m...
+            fix = "and no later green can clear it"
         reds.append(f"{run.label} on {sha[:12]} is red (pytest status {run.rc}; {what}): evidence against this "
                     f"commit {fix}")
     return reds

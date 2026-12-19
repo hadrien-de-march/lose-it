@@ -14,7 +14,9 @@ files: a list that long may be cut, so it is read as touching the suite (never a
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Collection, Sequence
+from datetime import datetime
 from typing import Protocol, TypeVar
 
 from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_text, gh_api
@@ -144,6 +146,35 @@ def apply(  # noqa: UP047 (a 3.12-only type-parameter list would break the group
         note = f"{note}; {refused}" if refused else ""
     return [job.rejected(note or f"{job.name} is red on the run of {sha}", covered=bool(note))
             if note or job.name in red else job for job in found]
+
+
+def proof_floor(found: Sequence[_Job], sha: str, cache: CompareCache) -> datetime | None:
+    """The committer date of the ancestor whose run ``found`` was just REJECTED for a covered diff (no credit
+    lifted it), else ``None``.
+
+    A run created before that date tested an OLDER head, whose diff to ``sha`` holds every change of this one, so
+    its jobs could only be rejected too: the walk skips it (hstack 0.15.88: reading every run of the 192 h window
+    ran out the 600 s budget). An exact revert could make such an older diff exempt-only; skipping it then refuses,
+    never accepts, so the fence only gets stricter. Read from the compare body :func:`apply` already fetched."""
+    head = found[0].head_sha if found else sha
+    if head == sha or not found[0].covered_diff or head not in cache:
+        return None
+    base = cache[head].get("base_commit")
+    commit = base.get("commit") if isinstance(base, dict) and base.get("sha") == head else None
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    stamp = committer.get("date") if isinstance(committer, dict) else None
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")) if isinstance(stamp, str) else None
+
+
+def raise_floor(floor: datetime, found: Sequence[_Job], sha: str, cache: CompareCache) -> datetime:
+    """``floor`` (the oldest run creation the walk still reads) raised to :func:`proof_floor` when that is later,
+    saying so on stderr."""
+    candidate = proof_floor(found, sha, cache)
+    if candidate is None or candidate <= floor:
+        return floor
+    print(f"deploy-evidence: run {found[0].run_id} on ancestor {found[0].head_sha[:12]} is rejected for its diff; "
+          f"runs created before {candidate:%Y-%m-%dT%H:%M:%SZ} tested older heads and are not read", file=sys.stderr)
+    return candidate
 
 
 def rejected_notes(jobs: Sequence[_Job], owed: Collection[str]) -> str:

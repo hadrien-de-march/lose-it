@@ -19,7 +19,10 @@ logged to ``$HSTACK_AGENT_AUDIT_DIR/brief-lint-overrides.jsonl`` (default ``~/.h
 The hook runs beside ``agent_effort_gate.py`` on the Agent tool and never replaces it.
 
 CLI: ``python3 scripts/brief_lint.py [--model <model>] <brief file | ->`` exits 0 clean, 1 with every defect named.
-Hook: ``python3 scripts/brief_lint.py --hook`` (Agent PreToolUse payload on stdin).
+Hook: ``python3 scripts/brief_lint.py --hook`` (Agent PreToolUse payload on stdin). In ``refuse`` mode a missing or
+differently worded ``Waits:``, ``Handoff:`` or (critical) ``Changes:`` line is repaired, not refused: the launch is
+allowed with the corrected brief as ``updatedInput`` (``brief_lint_repair.py``). A free-text value is at most 402
+characters, ``Failure modes:`` 1,200; a longer one is named "too long" with both lengths.
 """
 
 from __future__ import annotations
@@ -38,7 +41,8 @@ MAX_TURNS = 150
 MODES = ("off", "warn", "refuse")
 DEFAULT_MODE = "warn"
 MODE_ENV = "HSTACK_BRIEF_LINT_MODE"
-_TEXT = r"\S(?:.{0,400}\S)?"  # a bounded, non-blank, single-line value
+TEXT_LIMIT, LIST_LIMIT = 402, 1200  # characters of a free-text value; `Failure modes:` is naturally a list
+_TEXT = r"\S(?:.{0,400}\S)?"  # a bounded, non-blank, single-line value, at most TEXT_LIMIT characters
 #: The value grammar of every key the lint reads; each pattern must match the WHOLE value.
 GRAMMAR: dict[str, re.Pattern[str]] = {
     "Task class": re.compile(r"critical|investigation|mechanical"),
@@ -49,7 +53,7 @@ GRAMMAR: dict[str, re.Pattern[str]] = {
     ),
     "Owns PR": re.compile(rf"#[0-9]{{1,7}}|new: {_TEXT}"),
     "Changes": re.compile(rf"(?:code|docs|none)(?:: {_TEXT})?"),
-    "Failure modes": re.compile(_TEXT),
+    "Failure modes": re.compile(rf"\S(?:.{{0,{LIST_LIMIT - 2}}}\S)?"),
     "Scope": re.compile(_TEXT),
     "Runbook": re.compile(_TEXT),
     "Tier override": re.compile(_TEXT),
@@ -82,6 +86,18 @@ NOT_CRITICAL_CHANGES = {
     "docs": "a docs or ledger PR: class it `Task class: investigation` with `Scope: <the PR>`",
     "none": "no diff (merge, rebase, re-stamp, census): class it `Task class: mechanical` or `investigation`",
 }
+#: A filled example of every line a brief must carry, printed with the defect that names it.
+EXAMPLES = {
+    "Task class": "Task class: investigation",
+    "Handoff": "Handoff: 150 tool calls, PROGRESS.md in /tmp/scratchpad/my-task",
+    "Waits": "Waits: foreground chunks of at most 150 s on its exit condition; never end the turn while it runs",
+    "Owns PR": "Owns PR: #1234` (or `Owns PR: new: the lint repairs boilerplate lines",
+    "Changes": "Changes: code",
+    "Failure modes": "Failure modes: a stale cache passes the gate -> test it refuses; one copy edited -> regenerator "
+                     "check",
+    "Scope": "Scope: why does the quality lane fail on PR #1234?",
+    "Runbook": "Runbook: bash scripts/remote-tests.sh tests/test_x.py, then post the PASS or FAIL line",
+}
 AUDIT_DIR_ENV = "HSTACK_AGENT_AUDIT_DIR"
 OVERRIDE_LOG = "brief-lint-overrides.jsonl"
 FIX = (
@@ -112,15 +128,24 @@ def parse(text: str) -> tuple[dict[str, str], list[str]]:
         elif key == "Waits" and (waits := load_sibling("brief_lint_waits").waits_defect(value, GRAMMAR[key])):
             defects.append(waits)
         elif GRAMMAR[key].fullmatch(value) is None:
-            defects.append(f"`{key}: {value[:80]}` does not match its grammar")
+            defects.append(grammar_defect(key, value))
         else:
             values[key] = value
     return values, defects
 
 
+def grammar_defect(key: str, value: str) -> str:
+    """The exact defect of a value its grammar refuses: too long (with both lengths), else the line to write."""
+    limit = LIST_LIMIT if key == "Failure modes" else TEXT_LIMIT
+    if len(value) > limit:
+        return f"`{key}:` is too long: {len(value)} > {limit} characters; shorten it to one line of at most {limit}"
+    return f"`{key}: {value[:80]}` does not match its grammar; write it like `{EXAMPLES.get(key, key + ': <value>')}`"
+
+
 def missing(values: dict[str, str], wanted: dict[str, str], what: str) -> list[str]:
-    """One defect per wanted key absent from ``values``."""
-    return [f"{what} has no valid `{key}:` line ({why})" for key, why in wanted.items() if key not in values]
+    """One defect per wanted key absent from ``values``, with a filled example of the line to add."""
+    return [f"{what} has no valid `{key}:` line ({why}); add one alone on its line, e.g. `{EXAMPLES[key]}`"
+            for key, why in wanted.items() if key not in values]
 
 
 def turn_cap_defects(values: dict[str, str]) -> list[str]:
@@ -287,6 +312,33 @@ def run_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str]:
         return (2 if mode == "refuse" else 0), f"brief_lint hook: {type(error).__name__}: {error}"
 
 
+def repaired_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str, dict[str, object] | None]:
+    """``run_hook``; in ``refuse`` mode the boilerplate lines are repaired first (``brief_lint_repair.py``), and a
+    launch that then passes returns its corrected tool input, to send back as ``updatedInput`` with an allow."""
+    try:
+        refusing = configured_mode(root) == "refuse"
+        fixed = load_sibling("brief_lint_repair").repair_payload(raw, parse) if refusing else None
+    except Exception:  # noqa: BLE001 - not swallowed: run_hook reports the same error, and refuses in refuse mode
+        fixed = None
+    if fixed is None:
+        return (*run_hook(raw, root, log), None)
+    repaired_raw, tool_input, keys = fixed
+    code, message = run_hook(repaired_raw, root, log)
+    if code:
+        return code, f"{message}\n(The hook repairs {', '.join(keys)} by itself; fix only the lines listed.)", None
+    return 0, load_sibling("brief_lint_repair").note(keys), tool_input
+
+
+def hook_output(message: str, updated: dict[str, object] | None) -> str:
+    """The hook's stdout JSON: an allow with the corrected input, or a warning shown to the user and the model."""
+    if updated is not None:
+        return json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": message,
+            "updatedInput": updated, "additionalContext": message}})
+    return json.dumps({"systemMessage": message, "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": message}})
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI: a brief to lint, or --hook for the Agent PreToolUse payload on stdin."""
     parser = argparse.ArgumentParser(description="Lint a subagent brief (exact Key: value lines)")
@@ -300,10 +352,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.hook:
-        code, message = run_hook(sys.stdin.read(), Path(__file__).resolve().parents[1])
-        if message and code == 0:  # a warning: shown to the user and given to the model, the launch goes on
-            print(json.dumps({"systemMessage": message, "hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "additionalContext": message}}))
+        code, message, updated = repaired_hook(sys.stdin.read(), Path(__file__).resolve().parents[1])
+        if updated is not None:  # repaired: one stderr line, and the corrected brief as updatedInput
+            print(message, file=sys.stderr)
+        if message and code == 0:  # a warning or a repair: the launch goes on
+            print(hook_output(message, updated))
         elif message:
             print(message, file=sys.stderr)
         return code

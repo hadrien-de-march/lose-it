@@ -32,6 +32,7 @@ _PID_MAX = 2 ** 31 - 1
 # Injected by ``deferral_claim`` immediately after loading this module.
 ClaimStoreError: Any = None
 process_start: Any = None
+heartbeat_expired: Any = None
 
 def _owner_is_confirmed_dead(path: Path, holder: dict[str, object]) -> bool:
     """Whether an explicitly-named OWNER process is proven dead.
@@ -108,7 +109,14 @@ def _is_expired(path: Path, holder: dict[str, object] | None) -> bool:
     (:func:`_owner_is_confirmed_dead`) -- checked first, and only relevant for
     the claims that opted into an ``owner_pid``. Every other claim's behaviour
     here is unchanged from before that parameter existed.
+
+    **A claim carrying an owner token digest is live exactly while its heartbeat
+    is** (hstack#6745, ``deferral_claim_owner.heartbeat_expired``): no pid of
+    it is probed, because the pid of a per-command shell says nothing about
+    the agent that ran it.
     """
+    if holder is not None and "owner_token_sha256" in holder:
+        return bool(heartbeat_expired(path, holder))
     if holder is not None and _owner_is_confirmed_dead(path, holder):
         return True
     age = _claim_age(path, holder)

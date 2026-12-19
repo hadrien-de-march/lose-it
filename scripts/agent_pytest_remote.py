@@ -56,9 +56,11 @@ from agent_pytest_github import (  # noqa: E402
     run_cmd,
     run_status_of,
     say,
+    seal_argv,
     state_argv,
 )
 from agent_pytest_queue import Wait, await_slot, give_back  # noqa: E402
+from agent_pytest_record import RECORDER_JOB  # noqa: E402
 from agent_pytest_slots import (  # noqa: E402
     DEFAULT_MAX_CONCURRENT,
     DISPATCH_CUTOFF_SECONDS,
@@ -87,6 +89,12 @@ MAX_STATE_MISSES = 4
 #: What a state read may raise and still be retried: an unparsable answer, or the ``gh`` call itself failing (a fresh
 #: run id read as not-found, a network error: hstack#6156). An identity refusal (another run, another title) is not.
 TRANSIENT_READ_ERRORS = (ValueError, KeyError, CommandFailed)
+#: The title of the error annotation the tested job writes when it refuses to run beside its own recorder
+#: (templates/ci/workflows/agent-pytest.yml.j2, hstack#6139 section #6157). Only a diagnostic, never a result.
+OVERLAP_TITLE = "agent-pytest recorder overlap"
+OVERLAP_KNOB = "agent_pytest.recorder_runner_labels"
+#: The tested job's name in templates/ci/workflows/agent-pytest.yml.j2: only its annotation is read.
+TESTED_JOB = "agent pytest (tested commit)"
 
 
 @dataclass
@@ -106,6 +114,13 @@ class Watch:
         """The elapsed time no sleep may cross: the finish deadline, and for a queued run the start deadline too."""
         finish_limit = self.dispatch_offset + self.finish_deadline
         return min(self.start_deadline, finish_limit) if queued else finish_limit
+
+    def sleep_within(self, queued: bool, pause: float) -> None:
+        """Sleep ``pause`` at most, and never past the limit: the clock is read AFTER the status read, whose own time
+        is spent, and a fractional rest is not rounded up (hstack#5796, #6294). Nothing left: no sleep."""
+        remaining = self.sleep_limit(queued) - (self.clock() - self.started)
+        if remaining > 0:
+            self.sleep(min(pause, remaining))
 
 
 def _final(watch: Watch, why: str, still: Callable[[str], bool]) -> str:
@@ -127,23 +142,26 @@ def _final(watch: Watch, why: str, still: Callable[[str], bool]) -> str:
 
 
 def wait_run(watch: Watch) -> None:
-    """Return once the run reads ``completed``; raise RemoteRefusal (after cancelling) when a deadline passes."""
-    misses = 0
+    """Return once the run reads ``completed``; raise RemoteRefusal (after cancelling) when a deadline passes.
+
+    ``queued`` is the last SUCCESSFUL read's classification (a dispatched run starts queued): a failed read keeps
+    it, so a run last seen queued still meets its start deadline when the read at that deadline fails
+    (hstack#6139 section #6157); ``_final`` then takes the one confirming read."""
+    misses, queued = 0, True
     while True:
         elapsed = watch.clock() - watch.started
         try:
             status = watch.read()
-            misses = 0
+            misses, queued = 0, status in QUEUED_STATES
         except TRANSIENT_READ_ERRORS as exc:
             misses += 1
             say(f"WARNING: reading the run's state failed (miss {misses} of {MAX_STATE_MISSES} in a row): {exc}")
             if misses >= MAX_STATE_MISSES:  # _final returns only for a run that completed after all
                 _final(watch, f"the run's state was unreadable {misses} times in a row: {exc}", lambda _s: True)
                 return
-            status, pause = "", STATE_RETRY_SECONDS
+            status = ""
         if status == "completed":
             return
-        queued = status in QUEUED_STATES
         if queued and elapsed >= watch.start_deadline:
             status = _final(watch, f"no runner started the run within {watch.start_deadline:.0f} s",
                             lambda s: s in QUEUED_STATES)
@@ -152,10 +170,9 @@ def wait_run(watch: Watch) -> None:
                             lambda s: s != "completed")
         if status == "completed":
             return
-        if status:
-            pause = QUEUED_POLL_SECONDS if queued else RUN_POLL_SECONDS
-        limit = watch.sleep_limit(queued)
-        watch.sleep(max(1.0, min(pause, limit - elapsed)))
+        queued = status in QUEUED_STATES if status else queued
+        pause = (QUEUED_POLL_SECONDS if queued else RUN_POLL_SECONDS) if status else STATE_RETRY_SECONDS
+        watch.sleep_within(queued, pause)
 
 
 def require_exact_head(run: Runner, root: Path, paths: list[str]) -> str:
@@ -200,6 +217,33 @@ def dispatch_and_collect(run: Runner, root: Path, sha: str, argv: list[str], clo
     return result, leftovers + unreleased
 
 
+def _overlap_refused(lane: Lane, run_id: int) -> bool:
+    """Whether run ``run_id``'s TESTED job wrote the overlap refusal annotation and no recorder job succeeded. A
+    lookup that fails says why (the run, the lookup, the error) and is ``False``, so the download failure stands."""
+    try:
+        answer = json.loads(checked(lane.run, seal_argv(lane.repo, run_id), lane.root, f"reading run {run_id}"))
+        jobs = answer["data"]["resource"]["checkSuite"]["checkRuns"]["nodes"]
+        notes = [note for job in jobs if job.get("name") == TESTED_JOB for note in job["annotations"]["nodes"]]
+    except (RemoteRefusal, ValueError, KeyError, TypeError, AttributeError) as exc:
+        say(f"WARNING: run {run_id}: reading its jobs' annotations to diagnose the missing artifact failed: {exc}")
+        return False
+    recorded = any(job.get("name") == RECORDER_JOB and job.get("conclusion") == "SUCCESS" for job in jobs)
+    return not recorded and any(note.get("title") == OVERLAP_TITLE for note in notes)
+
+
+def _collect(lane: Lane, run_id: int, request_id: str, sha: str) -> Result:
+    """``collect``; when the artifact download fails because the tested job refused to run beside its recorder,
+    the refusal names the setting to change instead of a bare download failure (hstack#6139 section #6157)."""
+    try:
+        return collect(lane.run, lane.root, lane.repo, run_id, request_id, sha)
+    except CommandFailed as exc:
+        if not _overlap_refused(lane, run_id):
+            raise
+        raise RemoteRefusal(f"run {run_id} tested nothing: its tested job refused to share a runner class with the "
+                            f"recorder job; set `{OVERLAP_KNOB}` in .hstack.yaml to a runner class of the recorder's "
+                            "own and sync (a retry before that refuses the same way)") from exc
+
+
 def require_tested_head(result: Result, head: str) -> None:
     """A result counts only for the commit its requester asked about: the SHA the run tested must be the
     requester's head, or the route refuses with a line naming both and never reports it (hstack#6722: a shared slot
@@ -235,7 +279,7 @@ def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clo
                        clock=clock.monotonic, started=started, start_deadline=clock.start_deadline,
                        finish_deadline=clock.finish_deadline, dispatch_offset=dispatch_offset))
         held.terminal = True
-        result = collect(lane.run, lane.root, lane.repo, run_id, request_id, sha)
+        result = _collect(lane, run_id, request_id, sha)
     finally:
         unreleased = give_back(lane, held)
     return result, [unreleased] if unreleased else []

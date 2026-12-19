@@ -14,12 +14,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_bodies import OrchestrateDeferError
     from codex_own_pr._daemon_defer_issue_rows import (
-        _TITLE_PASS_FIELDS,
-        _TRACKER_SEARCH_LIMIT,
-        _TRACKER_SEARCH_WIDEN_FACTOR,
         _refuse_saturated_page,
         _validated_issue_number,
-        _validated_page_rows,
     )
     from codex_own_pr._daemon_defer_modes import OrchestrationMode
     from codex_own_pr._daemon_defer_review import _run_gh
@@ -213,28 +209,6 @@ def _reuse_open_title_match(
             candidates, repo, parent_pr, title, "; ".join(not_reusable),
         )
     return None
-
-
-def _exact_title_page(*, repo: str, query: list[str], title: str) -> list[dict[str, object]]:
-    """The exact-title rows, enumerated: a page that fills its window is re-asked once wider, then refused.
-
-    A full page is not an answer WHATEVER it holds. The OPEN matches on it
-    are only candidates -- every one is live-checked, and every one can have
-    closed or been retitled since the list -- so returning them off a full
-    page let the caller fall through to the SHA pass and file a duplicate
-    beside a same-title tracker standing past the window (round-48 review of
-    hstack#1566). Same rule as the title-independent pass, applied to the
-    pass that runs first; the page is asked once more, wider, so a repo whose
-    tracker history merely fills the first window still gets an answer.
-    """
-    limit = _TRACKER_SEARCH_LIMIT
-    rows = _validated_page_rows(repo=repo, query=query, fields=_TITLE_PASS_FIELDS, limit=limit)
-    if len(rows) >= limit:
-        limit = _TRACKER_SEARCH_LIMIT * _TRACKER_SEARCH_WIDEN_FACTOR
-        rows = _validated_page_rows(repo=repo, query=query, fields=_TITLE_PASS_FIELDS, limit=limit)
-    if len(rows) >= limit:
-        _refuse_saturated_page(repo=repo, query=query, limit=limit, what=f"the exact title {title!r}")
-    return rows
 
 
 def _current_issue_body(*, repo: str, number: int) -> str:

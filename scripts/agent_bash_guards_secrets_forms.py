@@ -42,6 +42,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 
+from agent_bash_guards_search import GREP_FAMILY, grep_reads_env_file
 from agent_bash_guards_shell import command_words, inner_script, resolve_dir
 
 NONE, PRINTS, FILE, UNFRAMED, KEYLESS, LEAKS = 0, 1, 2, 3, 4, 5
@@ -248,6 +249,8 @@ def _reads_env_file(name: str, args: Sequence[str]) -> bool:
     unless an ``-e`` / ``-f`` option carries it, in which case every operand counts (a stray value fails closed)."""
     if name == "sed":
         return any(env_file(a) for a in args if not a.startswith("-"))
+    if name in GREP_FAMILY:
+        return grep_reads_env_file(args, env_file)  # a grep read word by word (hstack#6139 #6211)
     operands = [a for a in args if not a.startswith("-")]
     pattern_given = any(a.startswith(("-e", "-f", "--regexp", "--file", "--expression")) for a in args)
     if name in _PATTERN_FIRST and not pattern_given:

@@ -35,9 +35,8 @@ A proof from a run on an ANCESTOR of the target counts only when the diff ancest
 suite covers (hstack#6236, ``deploy_evidence_ancestor``): v0.15.60 was tagged on a proof 20+ merges old and
 shipped red. A rejected run names itself in the MISSING message, and a SATISFIED message names the head it ran on.
 
-``judge`` is pure; ``read_producer_jobs`` and ``read_newest_per_shard`` are the only I/O, through the group's
-``deploy_evidence_api`` seam. "Contains" is GitHub's compare API (``ahead``/``identical``), as in the exact-SHA
-quality tool.
+``judge`` is pure; the two readers are the only I/O (``deploy_evidence_api``; a finished attempt's jobs come
+from ``deploy_evidence_jobs_cache``). "Contains" is GitHub's compare API (``ahead``/``identical``).
 """
 
 from __future__ import annotations
@@ -59,6 +58,7 @@ from deploy_evidence_ancestor import (  # noqa: E402
     contains,
     no_eligible_run,
     proof_heads,
+    raise_floor,
     rejected_notes,
 )
 from deploy_evidence_api import (  # noqa: E402
@@ -71,6 +71,7 @@ from deploy_evidence_api import (  # noqa: E402
     workflow_runs,
 )
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
+from deploy_evidence_jobs_cache import CACHE_DIR_NAME, cached_jobs  # noqa: E402
 from deploy_evidence_partition import PartitionFence, by_assignment, recorded_assignment  # noqa: E402
 
 #: The run-name mark of a targeted producer dispatch (see the module docstring).
@@ -203,7 +204,8 @@ def _shard_jobs(config: EvidenceConfig, run: dict[str, object], job_prefix: str 
     created = _parse_time(field_text(run, "created_at", "a producer run"))
     assert created is not None
     rows: list[tuple[str, str | None, datetime | None, str, str | None]] = []
-    for job in run_jobs(config.repo, run_id, login=config.github_login):
+    for job in cached_jobs(config.state_path / CACHE_DIR_NAME, config.repo, run, config.proof_ttl_hours,
+                           lambda: run_jobs(config.repo, run_id, login=config.github_login)):
         name = str(field_text(job, "name", f"a job of run {run_id}"))
         if not name.startswith(job_prefix):
             continue
@@ -277,16 +279,13 @@ def _proof_runs(config: EvidenceConfig, source: _Source, query: str) -> Iterator
 
 def read_producer_jobs(config: EvidenceConfig, sha: str, now: datetime, *, satisfied_at: datetime | None = None,
                        credit: AncestorCredit | None = None) -> tuple[ShardJob, ...]:
-    """Shard-lane jobs of the producer (and caller) runs within the TTL whose head ``sha`` contains, newest
-    run first across every source (merged by run id).
+    """Shard-lane jobs of the producer (and caller) runs within the TTL whose head ``sha`` contains, newest first.
 
-    With ``satisfied_at`` (the instant the caller will :func:`judge` at), the walk STOPS as soon as the jobs read
-    so far satisfy the rule there: no older run can change that verdict, and reading every run of the window cost
-    about 400 API calls and three minutes, and ended UNKNOWN on ONE older 502 (hstack#4147). While a shard is
-    still owed, and without ``satisfied_at``, every run of the window is read. ``credit`` is passed to the ancestor
-    rule (``deploy_evidence_ancestor.apply``): agent-pytest evidence on ``sha`` that may cover an ancestor's diff.
+    With ``satisfied_at`` (the instant the caller will :func:`judge` at), the walk STOPS once the jobs read satisfy
+    the rule there (hstack#4147); without it, or while a shard is owed, it reads on, but never a run created before
+    the newest ancestor rejected for its diff (``deploy_evidence_ancestor.raise_floor``). ``credit`` goes to
+    ``apply``: agent-pytest evidence on ``sha`` that may cover an ancestor's diff.
     """
-
     since = now - timedelta(hours=config.proof_ttl_hours)
     query = f"branch={config.branch}&created=>={since:%Y-%m-%dT%H:%M:%SZ}"
     cache: CompareCache = {}
@@ -294,12 +293,14 @@ def read_producer_jobs(config: EvidenceConfig, sha: str, now: datetime, *, satis
     fences = {source: _fence(config, sha, source, subtractive=True) for source in sources}
     jobs: list[ShardJob] = []
     red: set[str] = set()
+    floor = since
     for run, source in heapq.merge(*(_proof_runs(config, source, query) for source in sources), key=_newest_first):
         created = _parse_time(field_text(run, "created_at", "a producer run"))
-        if created is None or created < since:
+        if created is None or created < floor:
             continue
         found = _read_run(config, run, source, sha, cache, fences[source], fences[source])[0]
         found = apply(config, found, sha, cache, red, credit)
+        floor = raise_floor(floor, found, sha, cache)
         jobs.extend(found)
         if found and satisfied_at is not None and (
                 judge(tuple(jobs), satisfied_at, config.proof_ttl_hours).verdict is Verdict.SATISFIED):
