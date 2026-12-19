@@ -28,8 +28,10 @@ were not in the SDK notes; the names here are the database columns.
 | Field | Carries |
 |---|---|
 | 1 | transactionId (int32) |
+| 3 | ActiveExercises usage row (see [gateway-exercise-log.md](gateway-exercise-log.md)) |
 | 7 | **FoodLogEntry** (repeated) |
-| 8 | ExerciseLogEntry (`ExerciseLogEntries`: date 2, minutes 6, calories burned 7, uniqueId 8, lastUpdated 11). Not a companion of field 7 |
+| 8 | **ExerciseLogEntry** (repeated), mapped in [gateway-exercise-log.md](gateway-exercise-log.md). Not a companion of field 7 |
+| 13 | ActiveExerciseCategories row |
 | 16 | version = 2 |
 | 18 | CustomGoal values |
 | 23 | EntityValue (snack sections and other per-entity rows) |

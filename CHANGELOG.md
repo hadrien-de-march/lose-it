@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added (0.16.0)
+
+- Write and delete diary exercise entries through the app's sync gateway (transaction field 8, `ExerciseLogEntry`), with the calories burnt and the minutes given by the caller: `lose_it.core.exercise_log_write.add_exercise_entry` / `delete_exercise_entry`. Same rules as the food writes: the server's acknowledgement and a change-feed read-back are required, `ExerciseLogWriteError` names the entry otherwise, and nothing is ever resent. `lose_it.core.exercise_log` decodes and encodes the message (proven on 576 of 576 feed entries); `lose_it.core.exercise_log_db` lists the account's known exercises (`known_exercises`, `known_exercise`), the latest weight/EER/activity level (`latest_profile`) and rebuilds an existing entry. Field map and proof: `docs/gateway-exercise-log.md`.
+- `gateway.encode_transaction(exercise_log_entries=...)` carries exercise entries in field 8.
+
+### Changed (0.16.0)
+
+- The food writer's send-once and read-back steps moved to `lose_it.core._gateway_write`, shared with the exercise writer; `food_log_write` behaves as before.
+
 ### Changed
 
 - `loseit search` and `loseit describe-food` go through the Android app endpoint `GET gateway.loseit.com/foods/search` since Lose It ended web tracking (2026-12-17). One search returns up to 200 foods with nutrients and servings (gram and millilitre weights). `describe-food` now needs `--query` (the gateway has no lookup by id) and drops the web-only `primary_serving`, `cross_class_conversion` and `raw_nutrients_by_ord` fields. See docs/gateway-food-search.md.

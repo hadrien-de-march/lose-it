@@ -17,14 +17,14 @@ have landed, so the caller reads the day before deciding anything.
 
 from __future__ import annotations
 
-import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
-from .._logging import logger
 from ._dates import day_number_for
+from ._gateway_write import FEED_MARGIN_MS, latest_in_feed, read_back, send_once
+from ._gateway_write import now_ms as _now_ms
 from ._http import HttpClient
 from .food_log import (
     FIXED_NUTRIENTS,
@@ -39,16 +39,7 @@ from .food_log import (
     food_log_entries,
 )
 from .food_log_db import entry_from_account_db
-from .gateway import (
-    EntityValue,
-    GatewayResponse,
-    _user_id,
-    current_sync_token,
-    encode_bundle,
-    encode_transaction,
-    fetch_changes,
-    next_transaction_id,
-)
+from .gateway import EntityValue, fetch_changes
 from .sections import ENTITY_TYPE_FOOD_LOG_ENTRY, FOOD_LOG_TYPE_EXTRA, section_value
 
 UNITS = {"g": MEASURE_GRAM, "ml": MEASURE_MILLILITER}
@@ -58,7 +49,6 @@ KNOWN_NUTRIENTS = frozenset(FIXED_NUTRIENTS) | {name for _, name in NUTRIENT_MAP
 #: Change-feed reads after a write, and the pause between them (read-only).
 READBACK_ATTEMPTS = 3
 READBACK_PAUSE_S = 2.0
-_FEED_MARGIN_MS = 60_000
 _DAY_MS = 24 * 3600_000
 
 
@@ -73,10 +63,6 @@ class FoodEntryWrite:
     entry_id: str
     transaction_id: int
     entry: FoodLogEntry
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _check_nutrients(nutrients: Mapping[str, float]) -> None:
@@ -142,43 +128,30 @@ def scaled_serving(previous: Serving, amount: float) -> Serving:
 # ── sending ─────────────────────────────────────────────────────────────────
 
 
+def _key(entry: FoodLogEntry) -> bytes:
+    return entry.context.unique_id
+
+
+def _updated(entry: FoodLogEntry) -> int:
+    return entry.context.last_updated
+
+
 def _send(
     http: HttpClient, entries: list[FoodLogEntry], rows: list[EntityValue]
 ) -> tuple[int, int]:
     """Send one transaction; return its id and when it left. Raises if not acknowledged."""
-    token = current_sync_token(http)
-    transaction_id = next_transaction_id()
-    transaction = encode_transaction(
-        transaction_id, rows, food_log_entries=tuple(entry.encode() for entry in entries)
+    return send_once(
+        http,
+        ids=", ".join(_key(entry).hex() for entry in entries),
+        rows=rows,
+        error=FoodLogWriteError,
+        food_log_entries=tuple(entry.encode() for entry in entries),
     )
-    body = encode_bundle([transaction], sync_token=token, database_user_id=_user_id(http))
-    started = _now_ms()
-    ids = ", ".join(entry.context.unique_id.hex() for entry in entries)
-    try:
-        response = GatewayResponse.decode(http.post_gateway(body))
-    except Exception as exc:
-        raise FoodLogWriteError(
-            f"transaction {transaction_id} for entries {ids} got no usable answer ({exc}); it may "
-            "still have landed: read the day before writing again (never resend blindly)"
-        ) from exc
-    logger.info("food_log_write: tx={tx} entries={n}", tx=transaction_id, n=len(entries))
-    if transaction_id not in response.acked_transaction_ids:
-        raise FoodLogWriteError(
-            f"transaction {transaction_id} for entries {ids} was not acknowledged; it may still "
-            "have landed: read the day before writing again (never resend blindly)"
-        )
-    return transaction_id, started
 
 
 def _feed_entries(http: HttpClient, since_ms: int) -> dict[bytes, FoodLogEntry]:
     """The latest copy of every food entry in the change feed since ``since_ms``."""
-    latest: dict[bytes, FoodLogEntry] = {}
-    for transaction in fetch_changes(http, since_ms).transactions:
-        for entry in food_log_entries(transaction):
-            seen = latest.get(entry.context.unique_id)
-            if seen is None or entry.context.last_updated >= seen.context.last_updated:
-                latest[entry.context.unique_id] = entry
-    return latest
+    return latest_in_feed(http, since_ms, food_log_entries, _key, _updated)
 
 
 def _matches(sent: FoodLogEntry, stored: FoodLogEntry) -> bool:
@@ -196,29 +169,17 @@ def _matches(sent: FoodLogEntry, stored: FoodLogEntry) -> bool:
 
 def _read_back(http: HttpClient, sent: list[FoodLogEntry], since_ms: int) -> list[FoodLogEntry]:
     """Poll the change feed (read-only) until every sent entry is stored as sent."""
-    stored: dict[bytes, FoodLogEntry] = {}
-    for attempt in range(READBACK_ATTEMPTS):
-        if attempt:
-            time.sleep(READBACK_PAUSE_S)
-        feed = _feed_entries(http, since_ms - _FEED_MARGIN_MS)
-        stored = {
-            e.context.unique_id: feed[e.context.unique_id]
-            for e in sent
-            if e.context.unique_id in feed
-        }
-        if all(
-            e.context.unique_id in stored and _matches(e, stored[e.context.unique_id]) for e in sent
-        ):
-            return [stored[e.context.unique_id] for e in sent]
-    missing = [e.context.unique_id.hex() for e in sent if e.context.unique_id not in stored]
-    differ = [
-        e.context.unique_id.hex()
-        for e in sent
-        if e.context.unique_id in stored and not _matches(e, stored[e.context.unique_id])
-    ]
-    raise FoodLogWriteError(
-        f"acknowledged, but the change feed does not carry the entries as sent: missing {missing}, "
-        f"different {differ}; read the day before writing again (never resend blindly)"
+    return read_back(
+        http,
+        sent,
+        since_ms,
+        decode=food_log_entries,
+        key=_key,
+        updated=_updated,
+        matches=_matches,
+        error=FoodLogWriteError,
+        attempts=READBACK_ATTEMPTS,
+        pause_s=READBACK_PAUSE_S,
     )
 
 
@@ -244,7 +205,7 @@ def _check_rows(http: HttpClient, rows: list[EntityValue], since_ms: int) -> Non
     """Every section row sent must be in the change feed with its value."""
     if not rows:
         return
-    feed = fetch_changes(http, since_ms - _FEED_MARGIN_MS).entity_values()
+    feed = fetch_changes(http, since_ms - FEED_MARGIN_MS).entity_values()
     stored = {(r.entity_id, r.entity_type, r.name): r.value for r in feed if not r.deleted}
     wrong = [
         r.entity_id.hex()
