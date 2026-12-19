@@ -49,7 +49,13 @@ def _fixture_database(*, with_row: bytes | None = None, value: str = "3") -> byt
             connection.execute(
                 "INSERT INTO EntityValues (EntityId, EntityType, Name, Value, LastUpdated, Deleted)"
                 " VALUES (?, ?, ?, ?, ?, 0)",
-                (with_row, sections.ENTITY_TYPE_FOOD_LOG_ENTRY, sections.FOOD_LOG_TYPE_EXTRA, value, 1_700_000_000_000),
+                (
+                    with_row,
+                    sections.ENTITY_TYPE_FOOD_LOG_ENTRY,
+                    sections.FOOD_LOG_TYPE_EXTRA,
+                    value,
+                    1_700_000_000_000,
+                ),
             )
         connection.commit()
         return connection.serialize()
@@ -61,7 +67,9 @@ def _fixture_database(*, with_row: bytes | None = None, value: str = "3") -> byt
 
 
 def test_patch_inserts_row_keyed_by_entry_pk():
-    patched = sections.patch_entity_value(_fixture_database(), ENTRY_PK, "1", now_ms=1_790_000_000_000)
+    patched = sections.patch_entity_value(
+        _fixture_database(), ENTRY_PK, "1", now_ms=1_790_000_000_000
+    )
 
     row = sections.read_entity_value(patched, ENTRY_PK)
     assert row is not None
@@ -116,7 +124,9 @@ def test_patch_rejects_a_short_entry_key():
 def test_plain_section_value_reads_back_as_plain():
     """The reader treats a '3' row the same as a missing row."""
     database = _fixture_database(with_row=ENTRY_PK, value="1")
-    patched = sections.patch_entity_value(database, ENTRY_PK, sections.section_value(sections.SECTION_PLAIN))
+    patched = sections.patch_entity_value(
+        database, ENTRY_PK, sections.section_value(sections.SECTION_PLAIN)
+    )
     assert sections.read_entity_value(patched, ENTRY_PK)["value"] == "3"  # type: ignore[index]
 
 

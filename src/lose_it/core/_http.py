@@ -85,6 +85,7 @@ class LoseItAuthError(LoseItError):
 
 class HttpClient:
     """Owns the httpx session, headers, and cookies for a Lose It! account."""
+
     def __init__(self, config: Config, token: str, *, transport: httpx.BaseTransport | None = None):
         self.config = config
         self.token = token
@@ -310,8 +311,7 @@ class HttpClient:
             (
                 f"--{boundary}\r\n".encode(),
                 (
-                    f'Content-Disposition: form-data; name="database"; '
-                    f'filename="{filename}"\r\n'
+                    f'Content-Disposition: form-data; name="database"; filename="{filename}"\r\n'
                 ).encode(),
                 b"Content-Type: application/octet-stream\r\n\r\n",
                 data,
@@ -345,7 +345,9 @@ class HttpClient:
         The device id is stable per account, so the server sees one device.
         """
         if self._gateway is None:
-            device = str(uuid.uuid5(uuid.NAMESPACE_URL, f"lose-it-sdk/{self.config.user_id}")).upper()
+            device = str(
+                uuid.uuid5(uuid.NAMESPACE_URL, f"lose-it-sdk/{self.config.user_id}")
+            ).upper()
             self._gateway = httpx.Client(
                 headers={
                     "user-agent": GATEWAY_USER_AGENT,

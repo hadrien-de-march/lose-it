@@ -164,7 +164,9 @@ def _hex(value: object) -> str | None:
     return None
 
 
-def _food_name_maps(connection: sqlite3.Connection) -> tuple[dict[str, dict[str, str | None]], dict[str, dict[str, str | None]]]:
+def _food_name_maps(
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, dict[str, str | None]], dict[str, dict[str, str | None]]]:
     """Name/brand lookups keyed by food ``UniqueId`` hex."""
     active: dict[str, dict[str, str | None]] = {}
     for row in connection.execute(_FOOD_NAMES_SQL):

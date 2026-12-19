@@ -57,8 +57,22 @@ def _entry(
         "INSERT INTO FoodLogEntries (Date, MealType, EntryOrder, Quantity, MeasureName,"
         " Calories, Fat, SaturatedFat, Protein, Carbohydrates, UniqueId, FoodUniqueId,"
         " Deleted, LastUpdated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (day, meal, order, 1.0, measure, calories, 1.0, sat_fat, 2.0, 3.0,
-         pk, food_pk, deleted, 1_790_000_000_000),
+        (
+            day,
+            meal,
+            order,
+            1.0,
+            measure,
+            calories,
+            1.0,
+            sat_fat,
+            2.0,
+            3.0,
+            pk,
+            food_pk,
+            deleted,
+            1_790_000_000_000,
+        ),
     )
 
 
@@ -66,8 +80,12 @@ def _database() -> bytes:
     connection = sqlite3.connect(":memory:")
     try:
         connection.executescript(_SCHEMA)
-        connection.execute("INSERT INTO ActiveFoods VALUES (?, 'Greek Yogurt, Plain', 'Fage', 'Food')", (_FOOD_PK,))
-        connection.execute("INSERT INTO CustomFoods VALUES (?, 'Homemade Chili', 1, 0)", (_CUSTOM_PK,))
+        connection.execute(
+            "INSERT INTO ActiveFoods VALUES (?, 'Greek Yogurt, Plain', 'Fage', 'Food')", (_FOOD_PK,)
+        )
+        connection.execute(
+            "INSERT INTO CustomFoods VALUES (?, 'Homemade Chili', 1, 0)", (_CUSTOM_PK,)
+        )
         # breakfast, with a known sat fat
         _entry(connection, pk=_PK_A, meal=0, order=1, food_pk=_FOOD_PK, calories=150.0)
         # plain snacks
@@ -80,7 +98,9 @@ def _database() -> bytes:
             (_PK_C,),
         )
         # a deleted entry must not appear
-        _entry(connection, pk=bytes(16), meal=3, order=4, food_pk=_CUSTOM_PK, calories=999.0, deleted=1)
+        _entry(
+            connection, pk=bytes(16), meal=3, order=4, food_pk=_CUSTOM_PK, calories=999.0, deleted=1
+        )
         connection.commit()
         return connection.serialize()
     finally:
