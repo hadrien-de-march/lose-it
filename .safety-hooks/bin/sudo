@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Safety wrapper for sudo.
+#
+# Blocks sudo in AGENT sessions. Agent sessions running under
+# `claude --dangerously-skip-permissions` or `codex -a never -s danger-full-access`
+# should never need to escalate privileges; if they try, something is wrong.
+#
+# A HUMAN's interactive shell is NOT an agent session and is passed straight
+# through to the real sudo. This wrapper used to block unconditionally: its
+# header claimed "forbidden in agent sessions" but the code never checked
+# whether it WAS an agent session, and `shell/hstack.zsh` prepends
+# `.safety-hooks/bin` to PATH for EVERY shell including the operator's login
+# shell (hstack#477). The result was that the operator could not run sudo on
+# their own machine, which is neither the stated intent nor a safety property
+# anyone asked for.
+#
+# The gate keys on "am I an agent?", NOT on "am I interactive?". Interactivity
+# is the wrong axis: agents get a tty in some harnesses and humans pipe stdin
+# in others, so a tty test misclassifies both directions. Agent CLIs export a
+# session marker into every child shell, and a human login shell has none of
+# them, so the marker is the signal that actually separates the two.
+#
+# This is a guardrail, not a sandbox: an agent determined to escape can call
+# /usr/bin/sudo by absolute path and bypass the whole PATH shim. Keying on a
+# marker an agent could theoretically unset therefore costs nothing that was
+# not already free, and it buys back the operator's own shell.
+
+set -eu
+
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+
+# Resolve and exec the real sudo, skipping every .safety-hooks/bin entry so
+# sibling wrappers do not cascade.
+exec_real_sudo() {
+  # A re-entry guard, because the failure mode of getting the skip wrong is an
+  # INFINITE exec loop: this wrapper execs itself, which execs itself, and the
+  # operator gets a hang rather than an error (review of hstack#1626). exec
+  # replaces the process, so nothing else can notice; only a marker carried in
+  # the environment can. The privilege boundary scrubs the environment for the
+  # command it finally runs, so this does not leak past it.
+  if [ -n "${HSTACK_SUDO_WRAPPER_RESOLVING:-}" ]; then
+    echo "hstack/sudo: BUG - this wrapper re-entered itself while looking for the real binary." >&2
+    echo "hstack/sudo: PATH=$PATH" >&2
+    echo "hstack/sudo: refusing to loop. Invoke the real binary by absolute path instead." >&2
+    exit 127
+  fi
+  export HSTACK_SUDO_WRAPPER_RESOLVING=1
+  IFS=:
+  for p in $PATH; do
+    # A trailing slash is stripped and a RELATIVE entry is matched too. The
+    # previous pattern required a leading slash, so a PATH carrying
+    # ``.safety-hooks/bin`` unanchored did not match, the resolver found ITSELF,
+    # and the human-shell pass-through looped forever instead of running.
+    case "${p%/}" in
+      ".safety-hooks/bin"|*"/.safety-hooks/bin") continue ;;
+    esac
+    if [ -x "$p/sudo" ]; then
+      exec "$p/sudo" "$@"
+    fi
+  done
+  echo "hstack/sudo: could not find real sudo on PATH." >&2
+  exit 127
+}
+
+# 1. Explicit bypass.
+#
+# The bypass is THIS repo prefixed variable and nothing else. Every consumer
+# renders its own copy of this wrapper, `shell/hstack.zsh` prepends ALL of them
+# to PATH, and the wrappers deliberately do not cascade -- so the only wrapper
+# that runs is whichever repo happens to be leftmost, and the caller cannot
+# tell which that is.
+#
+# The tempting fix is to ALSO honour a universal HSTACK_ALLOW_DANGEROUS so that
+# one variable always works. It is REFUSED. CLAUDE.md documents per-prefix
+# isolation as the property -- a global bypass needs every prefix flag, and a
+# per-prefix opt-in cannot escape its prefix -- and honouring a foreign prefix
+# variable would retire that for every consumer, including a
+# `peer_visibility: isolated` box, which is the one that can least afford it.
+#
+# The usability problem it was meant to solve is answered by the REFUSAL
+# instead: the message below names the exact variable for the wrapper that
+# actually ran, and the bypass only ever matters on the path where that message
+# is printed. If that proves insufficient in practice the answer is a clearer
+# message, not a wider bypass (review of hstack#1626).
+if [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]; then
+  exec_real_sudo "$@"
+fi
+
+# 2. Agent detection, from TWO independent signals.
+#
+# An exported marker is something an agent CLI must CHOOSE to publish, and two
+# supported ones do not publish anything usable (review of hstack#1626):
+#
+#   * codex under the permissionless mode this repo documents,
+#     `-a never -s danger-full-access`, runs commands OUTSIDE a sandbox, so
+#     neither CODEX_SANDBOX nor CODEX_SANDBOX_NETWORK_DISABLED exists in the
+#     child environment at all. The markers below are precisely the ones that
+#     vanish in the mode where the guard matters most.
+#   * grok exports none of these names.
+#
+# Adding two more names would have closed those two holes and left the class
+# open: every future agent, and every existing one that changes what it
+# exports, is another silent pass-through discovered the same way. So ANCESTRY
+# is consulted as a second, independent signal. It is not something the agent
+# publishes -- it is what the kernel already knows about who spawned this
+# shell -- so it holds for a CLI that exports nothing.
+#
+# Markers are still checked FIRST: they are exact, they cost no forks, and the
+# refusal can name the variable that classified the session.
+AGENT_SESSION_MARKER=""
+AGENT_SESSION_REASON=""
+for marker in \
+  CLAUDECODE \
+  CLAUDE_CODE_ENTRYPOINT \
+  CLAUDE_CODE_SESSION_ID \
+  CODEX_SANDBOX \
+  CODEX_SANDBOX_NETWORK_DISABLED \
+  HSTACK_AGENT_SESSION
+do
+  if [ -n "${!marker:-}" ]; then
+    AGENT_SESSION_MARKER="$marker"
+    AGENT_SESSION_REASON="\$${marker}"
+    break
+  fi
+done
+
+# The ancestry walk. Bounded, because a pid loop must terminate even if ps
+# reports something unexpected, and 24 hops is far past any real agent -> shell
+# -> subshell chain. A read that fails or returns a non-pid ENDS the walk: this
+# signal may only ever ADD a detection, never subtract one, and an unreadable
+# ancestry is not evidence of a human.
+ANCESTRY_ERROR=""
+if [ -z "$AGENT_SESSION_MARKER" ]; then
+  ancestry_pid="${PPID:-0}"
+  ancestry_hops=0
+  while [ "$ancestry_hops" -lt 24 ]; do
+    case "$ancestry_pid" in
+      ''|*[!0-9]*)
+        ANCESTRY_ERROR="ps reported a parent pid that is not a number: '${ancestry_pid}'"
+        break
+        ;;
+    esac
+    # pid 1 is the top of the tree: a walk that gets here ENDED, it did not
+    # fail, and it must not report an error.
+    [ "$ancestry_pid" -gt 1 ] || break
+    # stderr is folded into the value and the exit code is checked, so a probe
+    # that cannot read the process table is DISTINGUISHABLE from one that read
+    # it and found a human. Discarding that difference is what let an
+    # unreadable ps look like proof of a human shell (hstack#1626 review).
+    # ``|| rc=$?`` because a failing command substitution in an
+    # ASSIGNMENT is itself a failing command under ``set -e``: the
+    # shell would exit here, before the rc could even be read, and
+    # the refusal path would never print anything at all.
+    ancestry_rc=0
+    ancestry_probe="$(ps -o comm= -p "$ancestry_pid" 2>&1)" || ancestry_rc=$?
+    if [ "$ancestry_rc" -ne 0 ] || [ -z "$ancestry_probe" ]; then
+      ANCESTRY_ERROR="ps -o comm= -p ${ancestry_pid} exited ${ancestry_rc}: ${ancestry_probe:-no output}"
+      break
+    fi
+    case "${ancestry_probe##*/}" in
+      claude|codex|grok)
+        AGENT_SESSION_MARKER="ancestry"
+        AGENT_SESSION_REASON="an ancestor process named ${ancestry_probe##*/}"
+        break
+        ;;
+    esac
+    # ``|| rc=$?`` because a failing command substitution in an
+    # ASSIGNMENT is itself a failing command under ``set -e``: the
+    # shell would exit here, before the rc could even be read, and
+    # the refusal path would never print anything at all.
+    ancestry_rc=0
+    ancestry_probe="$(ps -o ppid= -p "$ancestry_pid" 2>&1)" || ancestry_rc=$?
+    if [ "$ancestry_rc" -ne 0 ]; then
+      ANCESTRY_ERROR="ps -o ppid= -p ${ancestry_pid} exited ${ancestry_rc}: ${ancestry_probe:-no output}"
+      break
+    fi
+    ancestry_pid="$(printf '%s' "$ancestry_probe" | tr -d '[:space:]')"
+    ancestry_hops=$((ancestry_hops + 1))
+  done
+  # Falling out of the loop on the BOUND is an incomplete answer, not a clean
+  # one: a markerless agent sitting past the bound was classified as human and
+  # passed through, with nothing said (review of hstack#1626). Reaching pid 1
+  # exits the loop with hops still UNDER the bound, so only genuine exhaustion
+  # lands here.
+  if [ -z "$AGENT_SESSION_MARKER" ] && [ -z "$ANCESTRY_ERROR" ] && [ "$ancestry_hops" -ge 24 ]; then
+    ANCESTRY_ERROR="the ancestry walk reached its 24-hop bound without reaching pid 1, so the older ancestors were never examined"
+  fi
+fi
+
+# Neither signal fired => a human shell. Pass through untouched -- but SAY SO
+# when one of the two signals could not be read. This stays a pass-through by
+# design: ancestry may only ever ADD a detection, and turning an unreadable ps
+# into a refusal would re-block the operator through the back door, which is
+# the defect this wrapper exists to fix. What is NOT acceptable is doing it
+# silently: an agent that exports no marker is then handed real root with no
+# trace of why the second signal did not speak (hstack#1626 review MEDIUM).
+if [ -z "$AGENT_SESSION_MARKER" ]; then
+  if [ -n "$ANCESTRY_ERROR" ]; then
+    echo "hstack/sudo: NOTE the ancestry check could not read the process table - ${ANCESTRY_ERROR}." >&2
+    echo "hstack/sudo: no agent marker was set either, so this is being treated as a human shell and sudo will RUN." >&2
+    echo "hstack/sudo: if this is an agent session, export HSTACK_AGENT_SESSION=1 so the guard can see it." >&2
+  fi
+  exec_real_sudo "$@"
+fi
+
+# 3. Agent session => block, naming what classified it so the failure and its
+# cause are both obvious from the message alone.
+echo "hstack/sudo: BLOCKED - sudo is forbidden in agent sessions." >&2
+echo "hstack/sudo: detected agent session via ${AGENT_SESSION_REASON}." >&2
+echo "hstack/sudo: if you genuinely need root, exit the agent session and run sudo manually," >&2
+echo "hstack/sudo: or export ${ALLOW_DANGEROUS_VAR}=1 to bypass THIS wrapper" >&2
+echo "hstack/sudo: (not recommended)." >&2
+exit 1

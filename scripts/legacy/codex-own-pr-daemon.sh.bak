@@ -1,0 +1,1909 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  bash scripts/codex-own-pr-daemon.sh start [pr-number-or-url ...] [--all-open] [--interval SEC] [--max-runs-per-pr N] [--max-concurrent-children N] [-- extra instructions]
+  bash scripts/codex-own-pr-daemon.sh watch add <pr-number-or-url ...>
+  bash scripts/codex-own-pr-daemon.sh watch remove <pr-number-or-url ...>
+  bash scripts/codex-own-pr-daemon.sh status
+  bash scripts/codex-own-pr-daemon.sh stop
+
+Starts a background daemon that polls GitHub PR state and re-runs Codex when a
+watched PR changes. This is the actual "wake up and continue while I'm away"
+mechanism for the own-pr workflow.
+EOF
+}
+
+require_command() {
+  local cmd="$1"
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Missing required command: $cmd" >&2
+    exit 2
+  fi
+}
+
+ensure_github_identity() {
+  local gh_user="${OWN_PR_GH_USER:-}"
+  [[ -z "$gh_user" ]] && return 0
+  gh auth switch --user "$gh_user" >/dev/null
+}
+
+validate_dedicated_worktree() {
+  local repo_root="$1"
+  local git_common_dir git_dir qtp_repo_real repo_root_real
+
+  git_common_dir="$(git rev-parse --git-common-dir)"
+  git_dir="$(git rev-parse --git-dir)"
+  qtp_repo_real=""
+
+  if [[ -n "${LOSEIT_REPO:-}" ]]; then
+    qtp_repo_real="$(python3 - <<'PY'
+import os
+print(os.path.realpath(os.environ["LOSEIT_REPO"]))
+PY
+)"
+  fi
+
+  repo_root_real="$(python3 - "$repo_root" <<'PY'
+import os
+import sys
+print(os.path.realpath(sys.argv[1]))
+PY
+)"
+
+  if [[ ! -f "$repo_root/.git" ]]; then
+    echo "Refusing to run outside a linked git worktree. Claim a dedicated worktree first." >&2
+    exit 2
+  fi
+
+  if [[ "$git_common_dir" == "$git_dir" ]]; then
+    echo "Refusing to run from a regular clone. Claim a dedicated linked worktree first." >&2
+    exit 2
+  fi
+
+  if [[ -n "$qtp_repo_real" && "$repo_root_real" == "$qtp_repo_real" ]]; then
+    echo "Refusing to run from \$LOSEIT_REPO. Start from a dedicated worktree instead." >&2
+    exit 2
+  fi
+
+  if python3 - "$repo_root_real" <<'PY'
+import os
+import sys
+
+repo_root = os.path.realpath(sys.argv[1])
+dropbox_roots = [
+    os.path.realpath(os.path.expanduser("~/Dropbox")),
+    os.path.realpath(os.path.expanduser("~/Library/CloudStorage/Dropbox")),
+]
+
+for root in dropbox_roots:
+    try:
+        if os.path.commonpath([repo_root, root]) == root:
+            sys.exit(0)
+    except ValueError:
+        continue
+sys.exit(1)
+PY
+  then
+    echo "Refusing to run from a Dropbox-managed path. Claim a dedicated worktree outside Dropbox first." >&2
+    exit 2
+  fi
+}
+
+state_dir_for_repo() {
+  local repo_root="$1"
+  python3 - "$repo_root" <<'PY'
+import hashlib
+import os
+import sys
+
+repo_root = os.path.realpath(sys.argv[1])
+identity_parts = []
+
+identity_parts.append(repo_root)
+
+digest = hashlib.sha1("\n".join(identity_parts).encode("utf-8")).hexdigest()[:12]
+print(os.path.expanduser(f"~/.codex/loseit-pr-daemon/{digest}"))
+PY
+}
+
+repo_lock_dir_for_repo() {
+  local repo_root="$1"
+  python3 - "$repo_root" <<'PY'
+import hashlib
+import os
+import subprocess
+import sys
+
+repo_root = os.path.realpath(sys.argv[1])
+identity_parts = []
+
+try:
+    origin_url = subprocess.check_output(
+        ["git", "-C", repo_root, "remote", "get-url", "origin"],
+        text=True,
+    ).strip()
+except subprocess.CalledProcessError:
+    origin_url = ""
+if origin_url:
+    identity_parts.append(origin_url)
+
+try:
+    git_common_dir = subprocess.check_output(
+        ["git", "-C", repo_root, "rev-parse", "--git-common-dir"],
+        text=True,
+    ).strip()
+except subprocess.CalledProcessError:
+    git_common_dir = ""
+if git_common_dir:
+    identity_parts.append(os.path.realpath(os.path.join(repo_root, git_common_dir)))
+
+if not identity_parts:
+    identity_parts.append(repo_root)
+
+digest = hashlib.sha1("\n".join(identity_parts).encode("utf-8")).hexdigest()[:12]
+print(os.path.expanduser(f"~/.codex/loseit-pr-daemon/repo-locks/{digest}.lock"))
+PY
+}
+
+normalize_pr_ref() {
+  local token="$1"
+  token="${token//$'\r'/}"
+  token="${token#"${token%%[![:space:]]*}"}"
+  token="${token%"${token##*[![:space:]]}"}"
+  [[ -z "$token" ]] && return 1
+  [[ "$token" =~ ^#?[0-9]+$ ]] && {
+    printf '%s\n' "${token#\#}"
+    return 0
+  }
+  [[ "$token" =~ ^https://github\.com/.+/pull/([0-9]+)/?$ ]] && {
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  }
+  return 1
+}
+
+collect_refs() {
+  local token normalized
+  for token in "$@"; do
+    if normalized="$(normalize_pr_ref "$token")"; then
+      printf '%s\n' "$normalized"
+    else
+      echo "Skipping unrecognized PR reference: $token" >&2
+    fi
+  done
+}
+
+unique_lines() {
+  python3 -c 'import sys
+seen = set()
+for raw in sys.stdin:
+    line = raw.strip()
+    if line and line not in seen:
+        seen.add(line)
+        print(line)'
+}
+
+watch_refs_file_for_state_dir() {
+  local state_dir="$1"
+  printf '%s\n' "$state_dir/static-refs.txt"
+}
+
+excluded_watch_refs_file_for_state_dir() {
+  local state_dir="$1"
+  printf '%s\n' "$state_dir/excluded-refs.txt"
+}
+
+child_runtime_dir_for_state_dir() {
+  local state_dir="$1"
+  printf '%s\n' "$state_dir/children"
+}
+
+child_runtime_dir_for_pr() {
+  local state_dir="$1"
+  local pr_number="$2"
+  printf '%s\n' "$(child_runtime_dir_for_state_dir "$state_dir")/pr-$pr_number"
+}
+
+read_watch_refs_file() {
+  local refs_file="$1"
+  [[ -f "$refs_file" ]] || return 0
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    printf '%s\n' "$ref"
+  done <"$refs_file"
+}
+
+read_excluded_watch_refs_file() {
+  local refs_file="$1"
+  read_watch_refs_file "$refs_file"
+}
+
+write_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  mkdir -p "$(dirname "$refs_file")"
+  if [[ $# -eq 0 ]]; then
+    : >"$refs_file"
+    return 0
+  fi
+  printf '%s\n' "$@" | unique_lines >"$refs_file"
+}
+
+write_excluded_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  write_watch_refs_file "$refs_file" "$@"
+}
+
+add_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  local current_refs=() merged_refs=()
+  while IFS= read -r current_ref; do
+    [[ -n "$current_ref" ]] || continue
+    current_refs+=("$current_ref")
+  done < <(read_watch_refs_file "$refs_file")
+  if [[ $# -gt 0 ]]; then
+    current_refs+=("$@")
+  fi
+  if [[ ${#current_refs[@]} -gt 0 ]]; then
+    while IFS= read -r merged_ref; do
+      [[ -n "$merged_ref" ]] || continue
+      merged_refs+=("$merged_ref")
+    done < <(printf '%s\n' "${current_refs[@]}" | unique_lines)
+  fi
+  write_watch_refs_file "$refs_file" "${merged_refs[@]}"
+}
+
+add_excluded_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  add_watch_refs_file "$refs_file" "$@"
+}
+
+remove_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  local existing_refs=() kept_refs=() ref candidate drop
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    existing_refs+=("$ref")
+  done < <(read_watch_refs_file "$refs_file")
+  if [[ ${#existing_refs[@]} -gt 0 ]]; then
+    for ref in "${existing_refs[@]}"; do
+      drop=false
+      for candidate in "$@"; do
+        if [[ "$ref" == "$candidate" ]]; then
+          drop=true
+          break
+        fi
+      done
+      if [[ "$drop" == "false" ]]; then
+        kept_refs+=("$ref")
+      fi
+    done
+  fi
+  if [[ ${#kept_refs[@]} -eq 0 ]]; then
+    write_watch_refs_file "$refs_file"
+  else
+    write_watch_refs_file "$refs_file" "${kept_refs[@]}"
+  fi
+}
+
+remove_excluded_watch_refs_file() {
+  local refs_file="$1"
+  shift
+  remove_watch_refs_file "$refs_file" "$@"
+}
+
+resolve_daemon_state_dir_for_repo() {
+  local repo_root="$1"
+  local state_dir repo_lock_dir repo_lock_file
+  state_dir="$(state_dir_for_repo "$repo_root")"
+  repo_lock_dir="$(repo_lock_dir_for_repo "$repo_root")"
+  repo_lock_file="$repo_lock_dir/lock.env"
+
+  if [[ ! -f "$state_dir/daemon.pid" && -d "$repo_lock_dir" && -f "$repo_lock_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$repo_lock_file"
+    if [[ -n "${repo_state_dir:-}" ]]; then
+      state_dir="$repo_state_dir"
+    fi
+  fi
+
+  printf '%s\n' "$state_dir"
+}
+
+running_daemon_pid_for_state_dir() {
+  local state_dir="$1"
+  local pid_file="$state_dir/daemon.pid"
+  [[ -f "$pid_file" ]] || return 1
+  local daemon_pid
+  daemon_pid="$(cat "$pid_file")"
+  [[ -n "$daemon_pid" ]] || return 1
+  if ! kill -0 "$daemon_pid" 2>/dev/null; then
+    return 1
+  fi
+  if [[ "${LOSEIT_PR_DAEMON_SKIP_PID_COMMAND_CHECK:-0}" != "1" ]]; then
+    local process_command
+    process_command="$(ps -p "$daemon_pid" -o command= 2>/dev/null || true)"
+    if [[ -z "$process_command" ]]; then
+      return 1
+    fi
+    if [[ "$process_command" != *"codex-own-pr-daemon.sh _run-loop"* || "$process_command" != *"$state_dir"* ]]; then
+      return 1
+    fi
+  fi
+  printf '%s\n' "$daemon_pid"
+}
+
+mutate_watch_set() {
+  local mode="$1"
+  shift
+  local repo_root state_dir daemon_pid refs_file excluded_refs_file
+  repo_root="$(git rev-parse --show-toplevel)"
+  state_dir="$(resolve_daemon_state_dir_for_repo "$repo_root")"
+  if ! daemon_pid="$(running_daemon_pid_for_state_dir "$state_dir")"; then
+    echo "Daemon not running for this repo." >&2
+    exit 1
+  fi
+
+  local refs=() normalized_refs=()
+  while IFS= read -r normalized_ref; do
+    [[ -n "$normalized_ref" ]] || continue
+    normalized_refs+=("$normalized_ref")
+  done < <(collect_refs "$@")
+  if [[ ${#normalized_refs[@]} -eq 0 ]]; then
+    echo "No valid PR refs provided." >&2
+    exit 2
+  fi
+
+  refs_file="$(watch_refs_file_for_state_dir "$state_dir")"
+  excluded_refs_file="$(excluded_watch_refs_file_for_state_dir "$state_dir")"
+  case "$mode" in
+    add)
+      add_watch_refs_file "$refs_file" "${normalized_refs[@]}"
+      remove_excluded_watch_refs_file "$excluded_refs_file" "${normalized_refs[@]}"
+      echo "Added watched PRs: $(printf '%s ' "${normalized_refs[@]}")"
+      ;;
+    remove)
+      remove_watch_refs_file "$refs_file" "${normalized_refs[@]}"
+      add_excluded_watch_refs_file "$excluded_refs_file" "${normalized_refs[@]}"
+      local normalized_ref
+      for normalized_ref in "${normalized_refs[@]}"; do
+        stop_child_runtime_for_pr "$state_dir" "$normalized_ref"
+        rm -f "$state_dir/pr-${normalized_ref}.state"
+      done
+      echo "Removed watched PRs: $(printf '%s ' "${normalized_refs[@]}")"
+      ;;
+    *)
+      echo "Unknown watch mutation mode: $mode" >&2
+      exit 2
+      ;;
+  esac
+}
+
+read_active_child_record() {
+  local active_child_file="$1"
+  active_child_pid=""
+  active_child_pgid=""
+
+  if [[ ! -f "$active_child_file" ]]; then
+    return 1
+  fi
+
+  IFS=' ' read -r active_child_pid active_child_pgid <"$active_child_file" || true
+  [[ -n "${active_child_pid:-}" ]] || return 1
+  return 0
+}
+
+write_active_child_record() {
+  local active_child_file="$1"
+  local active_child_pid="$2"
+  local active_child_pgid="$3"
+  printf '%s %s\n' "$active_child_pid" "$active_child_pgid" >"$active_child_file"
+}
+
+write_pulse() {
+  local pulse_file="$1"
+  mkdir -p "$(dirname "$pulse_file")"
+  date -u +"%Y-%m-%dT%H:%M:%SZ" >"$pulse_file"
+}
+
+file_activity_signature() {
+  local target="$1"
+  python3 - "$target" <<'PY'
+from pathlib import Path
+import sys
+
+target = Path(sys.argv[1])
+if not target.exists():
+    print("missing 0 0")
+    raise SystemExit(0)
+stat = target.stat()
+print(f"ok {int(stat.st_mtime)} {stat.st_size}")
+PY
+}
+
+write_active_child_state() {
+  local child_state_file="$1"
+  local pr_ref="$2"
+  local active_child_pid="$3"
+  local active_child_pgid="$4"
+  local child_started_epoch="$5"
+  local last_activity_epoch="$6"
+  local idle_timeout_seconds="$7"
+  local max_runtime_seconds="$8"
+  local poll_interval_seconds="$9"
+  cat >"$child_state_file" <<EOF
+pr_ref=$(printf '%q' "$pr_ref")
+active_child_pid=$(printf '%q' "$active_child_pid")
+active_child_pgid=$(printf '%q' "$active_child_pgid")
+child_started_epoch=$child_started_epoch
+last_activity_epoch=$last_activity_epoch
+idle_timeout_seconds=$idle_timeout_seconds
+max_runtime_seconds=$max_runtime_seconds
+poll_interval_seconds=$poll_interval_seconds
+EOF
+}
+
+monitor_active_child() {
+  local active_child_pid="$1"
+  local active_child_pgid="$2"
+  local pulse_file="$3"
+  local log_file="$4"
+  local child_state_file="$5"
+  local pr_ref="$6"
+  local idle_timeout_seconds="$7"
+  local max_runtime_seconds="$8"
+  local poll_interval_seconds="$9"
+
+  local child_started_epoch last_activity_epoch now runtime_seconds idle_seconds
+  local last_log_signature current_log_signature
+
+  child_started_epoch="$(date +%s)"
+  last_activity_epoch="$child_started_epoch"
+  last_log_signature="$(file_activity_signature "$log_file")"
+  write_active_child_state \
+    "$child_state_file" \
+    "$pr_ref" \
+    "$active_child_pid" \
+    "$active_child_pgid" \
+    "$child_started_epoch" \
+    "$last_activity_epoch" \
+    "$idle_timeout_seconds" \
+    "$max_runtime_seconds" \
+    "$poll_interval_seconds"
+
+  while kill -0 "$active_child_pid" 2>/dev/null; do
+    write_pulse "$pulse_file"
+    now="$(date +%s)"
+    current_log_signature="$(file_activity_signature "$log_file")"
+    if [[ "$current_log_signature" != "$last_log_signature" ]]; then
+      last_activity_epoch="$now"
+      last_log_signature="$current_log_signature"
+    fi
+    write_active_child_state \
+      "$child_state_file" \
+      "$pr_ref" \
+      "$active_child_pid" \
+      "$active_child_pgid" \
+      "$child_started_epoch" \
+      "$last_activity_epoch" \
+      "$idle_timeout_seconds" \
+      "$max_runtime_seconds" \
+      "$poll_interval_seconds"
+
+    runtime_seconds=$((now - child_started_epoch))
+    idle_seconds=$((now - last_activity_epoch))
+
+    if [[ "$max_runtime_seconds" -gt 0 && "$runtime_seconds" -ge "$max_runtime_seconds" ]]; then
+      echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Child for PR $pr_ref exceeded max runtime ${max_runtime_seconds}s; terminating process group." >>"$log_file"
+      terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+      return 11
+    fi
+
+    if [[ "$idle_timeout_seconds" -gt 0 && "$idle_seconds" -ge "$idle_timeout_seconds" ]]; then
+      echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Child for PR $pr_ref produced no log output for ${idle_seconds}s; terminating process group as stalled." >>"$log_file"
+      terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+      return 10
+    fi
+
+    sleep "$poll_interval_seconds"
+  done
+
+  return 0
+}
+
+launch_new_session() {
+  local metadata_file="$1"
+  local log_file="$2"
+  local exit_file="$3"
+  local waited=0
+  shift 3
+
+  python3 - "$metadata_file" "$log_file" "$exit_file" "$@" <<'PY' &
+from pathlib import Path
+import os
+import signal
+import subprocess
+import sys
+
+metadata_file = Path(sys.argv[1])
+log_file = Path(sys.argv[2])
+exit_file = Path(sys.argv[3])
+argv = sys.argv[4:]
+
+with log_file.open("ab", buffering=0) as log_handle:
+    child = subprocess.Popen(
+        argv,
+        start_new_session=True,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+    )
+    metadata_file.write_text(f"{os.getpid()} {child.pid}\n", encoding="utf-8")
+
+    def _write_exit(rc: int) -> int:
+        exit_file.write_text(f"{rc}\n", encoding="utf-8")
+        return rc
+
+    def _forward(sig: int, _frame: object) -> None:
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except (PermissionError, ProcessLookupError):
+                pass
+        try:
+            rc = child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (PermissionError, ProcessLookupError):
+                    pass
+            rc = child.wait()
+        raise SystemExit(_write_exit(rc if rc >= 0 else 128 + sig))
+
+    signal.signal(signal.SIGTERM, _forward)
+    signal.signal(signal.SIGINT, _forward)
+    raise SystemExit(_write_exit(child.wait()))
+PY
+  launch_new_session_pid=$!
+  launch_new_session_pgid=""
+  while true; do
+    if read_active_child_record "$metadata_file"; then
+      launch_new_session_pgid="$active_child_pgid"
+      active_child_pid=""
+      active_child_pgid=""
+      return 0
+    fi
+    if ! kill -0 "$launch_new_session_pid" 2>/dev/null; then
+      break
+    fi
+    if [[ "$waited" -ge 50 ]]; then
+      break
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+
+  terminate_child_process_tree "$launch_new_session_pid" ""
+  echo "Failed to capture own-pr child session metadata before launch completed." >&2
+  return 1
+}
+
+child_claim_agent_name() {
+  local repo_root="$1"
+  local pr_number="$2"
+  printf '%s\n' "morpheus"
+}
+
+write_pr_child_state() {
+  local child_state_file="$1"
+  local pr_number="$2"
+  local pr_ref="$3"
+  local child_log_file="$4"
+  local active_child_pid="$5"
+  local active_child_pgid="$6"
+  local child_started_epoch="$7"
+  local last_activity_epoch="$8"
+  local last_log_signature="$9"
+  local idle_timeout_seconds="${10}"
+  local max_runtime_seconds="${11}"
+  local poll_interval_seconds="${12}"
+  local launch_fingerprint="${13}"
+  local current_head_oid="${14}"
+  local previous_attempt_fingerprint="${15}"
+  local pre_run_escalation_comment="${16}"
+  local launch_run_count="${17}"
+  local launch_last_success_fingerprint="${18}"
+  local launch_failure_count="${19}"
+  local launch_blocked_on_user_decision="${20}"
+  local launch_blocked_comment_published_at="${21}"
+  local launch_blocked_head_oid="${22}"
+  local forced_exit_code="${23:-}"
+  cat >"$child_state_file" <<EOF
+pr_number=$(printf '%q' "$pr_number")
+pr_ref=$(printf '%q' "$pr_ref")
+child_log_file=$(printf '%q' "$child_log_file")
+active_child_pid=$(printf '%q' "$active_child_pid")
+active_child_pgid=$(printf '%q' "$active_child_pgid")
+child_started_epoch=$child_started_epoch
+last_activity_epoch=$last_activity_epoch
+last_log_signature=$(printf '%q' "$last_log_signature")
+idle_timeout_seconds=$idle_timeout_seconds
+max_runtime_seconds=$max_runtime_seconds
+poll_interval_seconds=$poll_interval_seconds
+launch_fingerprint=$(printf '%q' "$launch_fingerprint")
+current_head_oid=$(printf '%q' "$current_head_oid")
+previous_attempt_fingerprint=$(printf '%q' "$previous_attempt_fingerprint")
+pre_run_escalation_comment=$(printf '%q' "$pre_run_escalation_comment")
+launch_run_count=$launch_run_count
+launch_last_success_fingerprint=$(printf '%q' "$launch_last_success_fingerprint")
+launch_failure_count=$launch_failure_count
+launch_blocked_on_user_decision=$launch_blocked_on_user_decision
+launch_blocked_comment_published_at=$(printf '%q' "$launch_blocked_comment_published_at")
+launch_blocked_head_oid=$(printf '%q' "$launch_blocked_head_oid")
+forced_exit_code=$(printf '%q' "$forced_exit_code")
+EOF
+}
+
+stop_child_runtime_for_pr() {
+  local state_dir="$1"
+  local pr_number="$2"
+  local child_dir child_pid_file child_state_file
+  child_dir="$(child_runtime_dir_for_pr "$state_dir" "$pr_number")"
+  child_pid_file="$child_dir/active-child.pid"
+  child_state_file="$child_dir/active-child.state"
+  if [[ -f "$child_pid_file" ]]; then
+    local active_child_pid="" active_child_pgid=""
+    if read_active_child_record "$child_pid_file"; then
+      terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+    fi
+  elif [[ -f "$child_state_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$child_state_file"
+    terminate_child_process_tree "${active_child_pid:-}" "${active_child_pgid:-}"
+  fi
+  rm -f "$child_dir/active-child.pid" "$child_dir/active-child.meta" "$child_dir/active-child.state" "$child_dir/exit.code"
+}
+
+terminate_child_process_tree() {
+  local active_child_pid="$1"
+  local active_child_pgid="$2"
+  local waited=0
+
+  if [[ -n "$active_child_pgid" ]]; then
+    kill -TERM "-$active_child_pgid" 2>/dev/null || true
+  fi
+  if [[ -n "$active_child_pid" ]]; then
+    kill -TERM "$active_child_pid" 2>/dev/null || true
+    while kill -0 "$active_child_pid" 2>/dev/null; do
+      if [[ "$waited" -ge 50 ]]; then
+        if [[ -n "$active_child_pgid" ]]; then
+          kill -KILL "-$active_child_pgid" 2>/dev/null || true
+        fi
+        kill -KILL "$active_child_pid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    wait "$active_child_pid" 2>/dev/null || true
+  fi
+}
+
+snapshot_pr() {
+  local pr_ref="$1"
+  local pr_json pr_number repo_name repo_owner repo_short_name review_comments_json review_threads_json
+
+  pr_json="$(gh pr view "$pr_ref" --json number,url,state,isDraft,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,latestReviews,comments)"
+  pr_number="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')"
+  repo_name="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+  repo_owner="${repo_name%%/*}"
+  repo_short_name="${repo_name#*/}"
+  review_comments_json="$(gh api --paginate --slurp "repos/$repo_name/pulls/$pr_number/comments?per_page=100")"
+  review_threads_json="$(gh api graphql --paginate --slurp \
+    -F owner="$repo_owner" \
+    -F repo="$repo_short_name" \
+    -F number="$pr_number" \
+    -f query='
+      query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+        repository(owner: $owner, name: $repo) {
+          pullRequest(number: $number) {
+            reviewThreads(first: 100, after: $endCursor) {
+              nodes {
+                id
+                path
+                isResolved
+                isOutdated
+                comments(last: 1) {
+                  nodes {
+                    id
+                    updatedAt
+                  }
+                }
+              }
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+            }
+          }
+        }
+      }
+    ')"
+
+  python3 - "$pr_json" "$review_comments_json" "$review_threads_json" <<'PY'
+import json
+import sys
+
+pr_payload = json.loads(sys.argv[1])
+review_comment_pages = json.loads(sys.argv[2])
+review_thread_pages = json.loads(sys.argv[3])
+review_comments = []
+for page in review_comment_pages:
+    review_comments.extend(page)
+pr_payload["reviewComments"] = review_comments
+review_threads = []
+for page in review_thread_pages:
+    review_threads.extend(
+        page.get("data", {})
+        .get("repository", {})
+        .get("pullRequest", {})
+        .get("reviewThreads", {})
+        .get("nodes", [])
+    )
+pr_payload["reviewThreads"] = review_threads
+print(json.dumps(pr_payload, sort_keys=True, separators=(",", ":")))
+PY
+}
+
+snapshot_fingerprint() {
+  python3 -c 'import hashlib
+import json
+import sys
+
+payload = json.load(sys.stdin)
+checks = []
+for item in payload.get("statusCheckRollup") or []:
+    typename = item.get("__typename")
+    if typename == "CheckRun":
+        checks.append(
+            {
+                "type": typename,
+                "name": item.get("name"),
+                "status": item.get("status"),
+                "conclusion": item.get("conclusion"),
+            }
+        )
+        continue
+    if typename == "StatusContext":
+        checks.append(
+            {
+                "type": typename,
+                "name": item.get("context"),
+                "status": "COMPLETED",
+                "conclusion": item.get("state"),
+            }
+        )
+checks.sort(key=lambda x: (x["type"] or "", x["name"] or ""))
+reviews = []
+for item in payload.get("latestReviews") or []:
+    author = (item.get("author") or {}).get("login")
+    reviews.append(
+        {
+            "author": author,
+            "state": item.get("state"),
+            "submittedAt": item.get("submittedAt"),
+        }
+    )
+reviews.sort(key=lambda x: ((x["submittedAt"] or ""), (x["author"] or ""), (x["state"] or "")))
+
+comments = []
+for item in payload.get("comments") or []:
+    body = item.get("body") or ""
+    if body.startswith("USER DECISION REQUIRED:"):
+        continue
+    comments.append(
+        {
+            "id": item.get("id"),
+            "author": (item.get("author") or {}).get("login"),
+            "publishedAt": item.get("publishedAt"),
+            "updatedAt": item.get("updatedAt"),
+            "bodyHash": hashlib.sha1(body.encode("utf-8")).hexdigest(),
+            "bodyKind": "comment",
+        }
+    )
+comments.sort(key=lambda x: ((x["updatedAt"] or x["publishedAt"] or ""), str(x["id"] or ""), (x["author"] or ""), x["bodyKind"]))
+review_comments = []
+for item in payload.get("reviewComments") or []:
+    review_comments.append(
+        {
+            "id": item.get("id"),
+            "author": ((item.get("user") or {}).get("login")),
+            "path": item.get("path"),
+            "inReplyTo": item.get("in_reply_to_id"),
+            "updatedAt": item.get("updated_at"),
+        }
+    )
+review_comments.sort(key=lambda x: ((x["updatedAt"] or ""), (x["path"] or ""), str(x["id"] or ""), str(x["inReplyTo"] or ""), (x["author"] or "")))
+review_threads = []
+for item in payload.get("reviewThreads") or []:
+    latest_comment = ((item.get("comments") or {}).get("nodes") or [{}])[-1]
+    review_threads.append(
+        {
+            "id": item.get("id"),
+            "path": item.get("path"),
+            "isResolved": item.get("isResolved"),
+            "isOutdated": item.get("isOutdated"),
+            "latestCommentId": latest_comment.get("id"),
+            "latestCommentUpdatedAt": latest_comment.get("updatedAt"),
+        }
+    )
+review_threads.sort(key=lambda x: ((x["path"] or ""), str(x["id"] or ""), str(x["latestCommentId"] or ""), (x["latestCommentUpdatedAt"] or "")))
+fingerprint = {
+    "state": payload.get("state"),
+    "isDraft": payload.get("isDraft"),
+    "headRefOid": payload.get("headRefOid"),
+    "reviewDecision": payload.get("reviewDecision"),
+    "mergeStateStatus": payload.get("mergeStateStatus"),
+    "checks": checks,
+    "reviews": reviews,
+    "comments": comments,
+    "reviewComments": review_comments,
+    "reviewThreads": review_threads,
+}
+print(json.dumps(fingerprint, sort_keys=True, separators=(",", ":")))' 
+}
+
+write_state() {
+  local file="$1"
+  local last_success_fingerprint="$2"
+  local run_count="$3"
+  local last_exit="$4"
+  local last_attempt_fingerprint="$5"
+  local failure_count="$6"
+  local next_retry_epoch="$7"
+  local blocked_on_user_decision="$8"
+  local blocked_comment_published_at="$9"
+  local blocked_head_oid="${10}"
+  cat >"$file" <<EOF
+last_success_fingerprint=$(printf '%q' "$last_success_fingerprint")
+run_count=$run_count
+last_exit=$last_exit
+last_attempt_fingerprint=$(printf '%q' "$last_attempt_fingerprint")
+failure_count=$failure_count
+next_retry_epoch=$next_retry_epoch
+blocked_on_user_decision=$blocked_on_user_decision
+blocked_comment_published_at=$(printf '%q' "$blocked_comment_published_at")
+blocked_head_oid=$(printf '%q' "$blocked_head_oid")
+EOF
+}
+
+latest_escalation_comment_published_at() {
+  python3 -c 'import json
+import sys
+
+payload = json.load(sys.stdin)
+timestamps = []
+for item in payload.get("comments") or []:
+    body = item.get("body") or ""
+    published_at = item.get("publishedAt") or ""
+    if body.startswith("USER DECISION REQUIRED:") and published_at:
+        timestamps.append(published_at)
+print(max(timestamps) if timestamps else "")'
+}
+
+has_external_response_after() {
+  local threshold="$1"
+  local owner_login="$2"
+  python3 -c 'import json
+import sys
+
+threshold = sys.argv[1]
+owner_login = sys.argv[2]
+payload = json.load(sys.stdin)
+def is_bot(author: str) -> bool:
+    return author.endswith("[bot]")
+for item in payload.get("comments") or []:
+    author = ((item.get("author") or {}).get("login")) or ""
+    body = item.get("body") or ""
+    published_at = item.get("publishedAt") or ""
+    updated_at = item.get("updatedAt") or published_at
+    if body.startswith("USER DECISION REQUIRED:"):
+        continue
+    if author != owner_login and not is_bot(author) and updated_at and updated_at > threshold:
+        print("true")
+        raise SystemExit(0)
+for item in payload.get("reviewComments") or []:
+    author = ((item.get("user") or {}).get("login")) or ""
+    updated_at = item.get("updated_at") or ""
+    if author != owner_login and not is_bot(author) and updated_at and updated_at > threshold:
+        print("true")
+        raise SystemExit(0)
+for item in payload.get("latestReviews") or []:
+    author = ((item.get("author") or {}).get("login")) or ""
+    submitted_at = item.get("submittedAt") or ""
+    if author != owner_login and not is_bot(author) and submitted_at and submitted_at > threshold:
+        print("true")
+        raise SystemExit(0)
+print("false")' "$threshold" "$owner_login"
+}
+
+launch_pr_child() {
+  local repo_root="$1"
+  local state_dir="$2"
+  local pr_number="$3"
+  local pr_ref="$4"
+  local extra_instructions="$5"
+  local launch_fingerprint="$6"
+  local current_head_oid="$7"
+  local previous_attempt_fingerprint="$8"
+  local pre_run_escalation_comment="$9"
+  local launch_run_count="${10}"
+  local launch_last_success_fingerprint="${11}"
+  local launch_failure_count="${12}"
+  local launch_blocked_on_user_decision="${13}"
+  local launch_blocked_comment_published_at="${14}"
+  local launch_blocked_head_oid="${15}"
+  local daemon_log_file="${16}"
+  local child_idle_timeout_seconds="${17}"
+  local child_max_runtime_seconds="${18}"
+  local child_poll_interval_seconds="${19}"
+
+  local child_dir child_pid_file child_meta_file child_state_file child_exit_file child_log_file
+  local single_script claim_script child_agent worktree_root child_command child_started_epoch last_log_signature
+  child_dir="$(child_runtime_dir_for_pr "$state_dir" "$pr_number")"
+  mkdir -p "$child_dir"
+  child_pid_file="$child_dir/active-child.pid"
+  child_meta_file="$child_dir/active-child.meta"
+  child_state_file="$child_dir/active-child.state"
+  child_exit_file="$child_dir/exit.code"
+  child_log_file="$child_dir/child.log"
+  single_script="$repo_root/scripts/codex-own-pr.sh"
+  claim_script="$repo_root/scripts/worktree-claim.sh"
+  child_agent="$(child_claim_agent_name "$repo_root" "$pr_number")"
+  worktree_root="${LOSEIT_WORKTREE_ROOT:-$(dirname "$repo_root")}"
+
+  rm -f "$child_pid_file" "$child_meta_file" "$child_state_file" "$child_exit_file"
+  child_started_epoch="$(date +%s)"
+  last_log_signature="$(file_activity_signature "$child_log_file")"
+
+  child_command=$(
+    cat <<EOF
+set -euo pipefail
+export LOSEIT_WORKTREE_ROOT=$(printf '%q' "$worktree_root")
+export LOSEIT_REPO=$(printf '%q' "$repo_root")
+export LOSEIT_ALLOW_DANGEROUS=1
+unset TERM_SESSION_ID
+export LOSEIT_CLAIM_TOKEN=loseit-pr-daemon-$(printf '%q' "$pr_number")-\$\$-\$(date +%s)
+cleanup() {
+  local rc=\$?
+  if [[ -n "\${WORKTREE_PATH:-}" && -d "\$WORKTREE_PATH" ]]; then
+    # hstack#107: the previous form silenced stderr AND swallowed
+    # non-zero exits via ``|| true`` — a failed release hid the leaked
+    # slot behind a zero exit, so operators saw only the downstream
+    # ``no free slot`` cascade. Mirror the canonical Python
+    # ``_release_claimed_worktree`` fix (hstack#99): capture output
+    # into a temp log, echo it on failure, and preserve the non-zero
+    # exit so the operator sees the root cause.
+    local release_log
+    release_log="\${TMPDIR:-/tmp}/own-pr-release-\$\$-\${RANDOM}.log"
+    if ! (cd "\$WORKTREE_PATH" && bash $(printf '%q' "$claim_script") release "\$WORKTREE_PATH") >"\$release_log" 2>&1; then
+      echo "ERROR: failed to release claimed worktree \$WORKTREE_PATH via $(printf '%q' "$claim_script")" >&2
+      cat "\$release_log" >&2
+      rm -f "\$release_log"
+      rc=1
+    else
+      rm -f "\$release_log"
+    fi
+  fi
+  exit \$rc
+}
+trap cleanup EXIT INT TERM
+if ! claim_env="\$(bash $(printf '%q' "$claim_script") claim $(printf '%q' "$child_agent"))"; then
+  echo "Failed to claim dedicated worktree for PR $(printf '%q' "$pr_number")" >&2
+  exit 1
+fi
+eval "\$claim_env"
+if [[ -z "\${WORKTREE_PATH:-}" || ! -d "\$WORKTREE_PATH" ]]; then
+  echo "Claim did not yield a valid WORKTREE_PATH for PR $(printf '%q' "$pr_number")" >&2
+  exit 1
+fi
+cd "\$WORKTREE_PATH"
+EOF
+  )
+  if [[ -n "$extra_instructions" ]]; then
+    child_command+=$'\n'
+    child_command+="bash $(printf '%q' "$single_script") $(printf '%q' "$pr_ref") $(printf '%q' "$extra_instructions")"
+  else
+    child_command+=$'\n'
+    child_command+="bash $(printf '%q' "$single_script") $(printf '%q' "$pr_ref")"
+  fi
+
+  if ! launch_new_session "$child_meta_file" "$child_log_file" "$child_exit_file" bash -lc "$child_command"; then
+    echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Failed to launch Codex for PR #$pr_number" >>"$daemon_log_file"
+    rm -f "$child_meta_file" "$child_exit_file"
+    return 1
+  fi
+
+  write_active_child_record "$child_pid_file" "$launch_new_session_pid" "$launch_new_session_pgid"
+  write_pr_child_state \
+    "$child_state_file" \
+    "$pr_number" \
+    "$pr_ref" \
+    "$child_log_file" \
+    "$launch_new_session_pid" \
+    "$launch_new_session_pgid" \
+    "$child_started_epoch" \
+    "$child_started_epoch" \
+    "$last_log_signature" \
+    "$child_idle_timeout_seconds" \
+    "$child_max_runtime_seconds" \
+    "$child_poll_interval_seconds" \
+    "$launch_fingerprint" \
+    "$current_head_oid" \
+    "$previous_attempt_fingerprint" \
+    "$pre_run_escalation_comment" \
+    "$launch_run_count" \
+    "$launch_last_success_fingerprint" \
+    "$launch_failure_count" \
+    "$launch_blocked_on_user_decision" \
+    "$launch_blocked_comment_published_at" \
+    "$launch_blocked_head_oid" \
+    ""
+}
+
+refresh_active_pr_children() {
+  local repo_root="$1"
+  local state_dir="$2"
+  local owner_login="$3"
+  local interval="$4"
+  local daemon_log_file="$5"
+  local active_children_count_ref="$6"
+  local active_count=0
+  local child_root child_state_file child_dir child_pid_file child_exit_file
+  child_root="$(child_runtime_dir_for_state_dir "$state_dir")"
+  mkdir -p "$child_root"
+
+  shopt -s nullglob
+  for child_dir in "$child_root"/pr-*; do
+    child_state_file="$child_dir/active-child.state"
+    child_pid_file="$child_dir/active-child.pid"
+    child_exit_file="$child_dir/exit.code"
+    [[ -f "$child_state_file" ]] || continue
+    # shellcheck disable=SC1090
+    source "$child_state_file"
+
+    if kill -0 "$active_child_pid" 2>/dev/null; then
+      local now current_log_signature runtime_seconds idle_seconds
+      now="$(date +%s)"
+      current_log_signature="$(file_activity_signature "$child_log_file")"
+      if [[ "$current_log_signature" != "$last_log_signature" ]]; then
+        last_activity_epoch="$now"
+        last_log_signature="$current_log_signature"
+      fi
+      runtime_seconds=$((now - child_started_epoch))
+      idle_seconds=$((now - last_activity_epoch))
+
+      if [[ "$max_runtime_seconds" -gt 0 && "$runtime_seconds" -ge "$max_runtime_seconds" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Child for PR $pr_ref exceeded max runtime ${max_runtime_seconds}s; terminating process group." >>"$daemon_log_file"
+        terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+        forced_exit_code=125
+      elif [[ "$idle_timeout_seconds" -gt 0 && "$idle_seconds" -ge "$idle_timeout_seconds" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Child for PR $pr_ref produced no log output for ${idle_seconds}s; terminating process group as stalled." >>"$daemon_log_file"
+        terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+        forced_exit_code=124
+      else
+        active_count=$((active_count + 1))
+      fi
+
+      write_pr_child_state \
+        "$child_state_file" \
+        "$pr_number" \
+        "$pr_ref" \
+        "$child_log_file" \
+        "$active_child_pid" \
+        "$active_child_pgid" \
+        "$child_started_epoch" \
+        "$last_activity_epoch" \
+        "$last_log_signature" \
+        "$idle_timeout_seconds" \
+        "$max_runtime_seconds" \
+        "$poll_interval_seconds" \
+        "$launch_fingerprint" \
+        "$current_head_oid" \
+        "$previous_attempt_fingerprint" \
+        "$pre_run_escalation_comment" \
+        "$launch_run_count" \
+        "$launch_last_success_fingerprint" \
+        "$launch_failure_count" \
+        "$launch_blocked_on_user_decision" \
+        "$launch_blocked_comment_published_at" \
+        "$launch_blocked_head_oid" \
+        "${forced_exit_code:-}"
+      continue
+    fi
+
+    local last_exit post_run_snapshot post_run_fingerprint post_run_head_oid latest_escalation_comment
+    local next_retry_epoch failure_count last_success_fingerprint blocked_on_user_decision blocked_comment_published_at blocked_head_oid
+    local completed_epoch backoff_seconds
+    if [[ -f "$child_exit_file" ]]; then
+      last_exit="$(cat "$child_exit_file" 2>/dev/null || true)"
+    else
+      last_exit=""
+    fi
+    if [[ -n "${forced_exit_code:-}" ]]; then
+      last_exit="$forced_exit_code"
+    fi
+    if [[ -z "$last_exit" ]]; then
+      last_exit=1
+    fi
+
+    completed_epoch="$(date +%s)"
+    post_run_fingerprint="$launch_fingerprint"
+    if post_run_snapshot="$(snapshot_pr "$pr_ref" 2>>"$daemon_log_file")"; then
+      post_run_fingerprint="$(printf '%s' "$post_run_snapshot" | snapshot_fingerprint)"
+    fi
+    post_run_head_oid="$(printf '%s' "$post_run_snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefOid"])' 2>/dev/null || printf '%s' "$current_head_oid")"
+    latest_escalation_comment="$(printf '%s' "$post_run_snapshot" | latest_escalation_comment_published_at 2>/dev/null || true)"
+
+    last_success_fingerprint="$launch_last_success_fingerprint"
+    failure_count="$launch_failure_count"
+    blocked_on_user_decision="$launch_blocked_on_user_decision"
+    blocked_comment_published_at="$launch_blocked_comment_published_at"
+    blocked_head_oid="$launch_blocked_head_oid"
+
+    if [[ "$last_exit" -eq 0 ]]; then
+      last_success_fingerprint="$post_run_fingerprint"
+      failure_count=0
+      next_retry_epoch=0
+    else
+      if [[ "$post_run_fingerprint" != "$previous_attempt_fingerprint" ]]; then
+        failure_count=1
+      else
+        failure_count=$((failure_count + 1))
+      fi
+      backoff_seconds=$((interval * (1 << (failure_count - 1))))
+      if [[ "$backoff_seconds" -gt 300 ]]; then
+        backoff_seconds=300
+      fi
+      next_retry_epoch=$((completed_epoch + backoff_seconds))
+    fi
+
+    if [[ -n "$latest_escalation_comment" && ( -z "$pre_run_escalation_comment" || "$latest_escalation_comment" > "$pre_run_escalation_comment" ) ]]; then
+      blocked_on_user_decision=1
+      blocked_comment_published_at="$latest_escalation_comment"
+      blocked_head_oid="$post_run_head_oid"
+    elif [[ "$last_exit" -eq 0 ]]; then
+      blocked_on_user_decision=0
+      blocked_comment_published_at=""
+      blocked_head_oid=""
+    fi
+
+    write_state \
+      "$state_dir/pr-${pr_number}.state" \
+      "$last_success_fingerprint" \
+      "$((launch_run_count + 1))" \
+      "$last_exit" \
+      "$post_run_fingerprint" \
+      "$failure_count" \
+      "$next_retry_epoch" \
+      "$blocked_on_user_decision" \
+      "$blocked_comment_published_at" \
+      "$blocked_head_oid"
+
+    rm -f "$child_pid_file" "$child_state_file" "$child_exit_file" "$child_dir/active-child.meta"
+  done
+  shopt -u nullglob
+
+  printf -v "$active_children_count_ref" '%s' "$active_count"
+}
+
+run_loop() {
+  local repo_root="$1"
+  local state_dir="$2"
+  local interval="$3"
+  local max_runs="$4"
+  local max_concurrent_children="$5"
+  local all_open="$6"
+  local extra_instructions="$7"
+  shift 7
+  local static_refs=("$@")
+
+  local log_file="$state_dir/daemon.log"
+  local pulse_file="$state_dir/last_pulse"
+  local owner_login
+  local ready_file="${LOSEIT_PR_DAEMON_READY_FILE:-}"
+  local pid_file="$state_dir/daemon.pid"
+  local repo_lock_dir
+  local repo_lock_file
+  local refs=()
+  local watch_refs=()
+  local refs_file="$state_dir/static-refs.txt"
+  local excluded_refs_file
+  local excluded_refs=()
+  local child_idle_timeout_seconds="${LOSEIT_PR_DAEMON_CHILD_IDLE_TIMEOUT_SECONDS:-900}"
+  local child_max_runtime_seconds="${LOSEIT_PR_DAEMON_CHILD_MAX_RUNTIME_SECONDS:-2700}"
+  local child_poll_interval_seconds="${LOSEIT_PR_DAEMON_CHILD_POLL_SECONDS:-5}"
+
+  validate_dedicated_worktree "$repo_root"
+  ensure_github_identity
+  mkdir -p "$state_dir"
+  repo_lock_dir="$(repo_lock_dir_for_repo "$repo_root")"
+  repo_lock_file="$repo_lock_dir/lock.env"
+  owner_login="$(gh api user --jq .login)"
+  excluded_refs_file="$(excluded_watch_refs_file_for_state_dir "$state_dir")"
+  if [[ ! -f "$refs_file" && ${#static_refs[@]} -gt 0 ]]; then
+    write_watch_refs_file "$refs_file" "${static_refs[@]}"
+  fi
+  if [[ -n "$ready_file" ]]; then
+    printf '%s\n' "$$" >"$ready_file"
+  fi
+
+  cleanup_daemon_runtime_state() {
+    rm -f "$pid_file"
+    rm -f "$ready_file"
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+  }
+
+  stop_all_children() {
+    local child_root child_dir pr_number
+    child_root="$(child_runtime_dir_for_state_dir "$state_dir")"
+    mkdir -p "$child_root"
+    shopt -s nullglob
+    for child_dir in "$child_root"/pr-*; do
+      pr_number="${child_dir##*/pr-}"
+      stop_child_runtime_for_pr "$state_dir" "$pr_number"
+    done
+    shopt -u nullglob
+  }
+
+  trap 'stop_all_children; cleanup_daemon_runtime_state; exit 0' TERM INT
+
+  while true; do
+    local all_terminal=true active_children_count=0
+    write_pulse "$pulse_file"
+    refresh_active_pr_children "$repo_root" "$state_dir" "$owner_login" "$interval" "$log_file" active_children_count
+    refs=()
+    while IFS= read -r persisted_ref; do
+      [[ -n "$persisted_ref" ]] || continue
+      refs+=("$persisted_ref")
+    done < <(read_watch_refs_file "$refs_file")
+    excluded_refs=()
+    while IFS= read -r excluded_ref; do
+      [[ -n "$excluded_ref" ]] || continue
+      excluded_refs+=("$excluded_ref")
+    done < <(read_excluded_watch_refs_file "$excluded_refs_file")
+    if [[ "$all_open" == "true" ]]; then
+      while IFS= read -r open_pr; do
+        [[ -n "$open_pr" ]] || continue
+        local is_excluded=false excluded_ref
+        for excluded_ref in "${excluded_refs[@]}"; do
+          if [[ "$excluded_ref" == "$open_pr" ]]; then
+            is_excluded=true
+            break
+          fi
+        done
+        if [[ "$is_excluded" == "false" ]]; then
+          refs+=("$open_pr")
+        fi
+      done < <(gh pr list --state open --limit 1000 --json number,isDraft,isCrossRepository --jq '.[] | select(.isDraft | not) | select(.isCrossRepository | not) | .number')
+    fi
+    watch_refs=()
+    while IFS= read -r watch_ref; do
+      [[ -n "$watch_ref" ]] || continue
+      watch_refs+=("$watch_ref")
+    done < <(printf '%s\n' "${refs[@]}" | unique_lines)
+
+    if [[ ${#watch_refs[@]} -eq 0 ]]; then
+      if [[ "$all_open" == "true" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] No PRs to watch." >>"$log_file"
+        sleep "$interval"
+        continue
+      fi
+      echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] No watched PRs remain; exiting daemon." >>"$log_file"
+      stop_all_children
+      cleanup_daemon_runtime_state
+      return 0
+    fi
+
+    for pr_ref in "${watch_refs[@]}"; do
+      local snapshot state_file fingerprint number is_draft state url current_head_oid run_count last_success_fingerprint last_exit
+      local last_attempt_fingerprint failure_count next_retry_epoch current_epoch completed_epoch previous_attempt_fingerprint post_run_snapshot post_run_fingerprint
+      local blocked_on_user_decision blocked_comment_published_at blocked_head_oid latest_escalation_comment responded_after_block post_run_head_oid pre_run_escalation_comment
+      if ! snapshot="$(snapshot_pr "$pr_ref" 2>>"$log_file")"; then
+        all_terminal=false
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Failed to fetch PR $pr_ref" >>"$log_file"
+        continue
+      fi
+      number="$(printf '%s' "$snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')"
+      state="$(printf '%s' "$snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+      is_draft="$(printf '%s' "$snapshot" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["isDraft"]).lower())')"
+      url="$(printf '%s' "$snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
+      current_head_oid="$(printf '%s' "$snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefOid"])')"
+      fingerprint="$(printf '%s' "$snapshot" | snapshot_fingerprint)"
+      state_file="$state_dir/pr-${number}.state"
+      run_count=0
+      last_success_fingerprint=""
+      last_exit=0
+      last_attempt_fingerprint=""
+      failure_count=0
+      next_retry_epoch=0
+      blocked_on_user_decision=0
+      blocked_comment_published_at=""
+      blocked_head_oid=""
+      if [[ -f "$state_file" ]]; then
+        # shellcheck disable=SC1090
+        source "$state_file"
+      fi
+      current_epoch="$(date +%s)"
+      pre_run_escalation_comment="$(printf '%s' "$snapshot" | latest_escalation_comment_published_at 2>/dev/null || true)"
+
+      if [[ "$state" == "OPEN" ]]; then
+        all_terminal=false
+      fi
+      if [[ "$state" != "OPEN" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] PR #$number is $state; skipping." >>"$log_file"
+        stop_child_runtime_for_pr "$state_dir" "$number"
+        if [[ "$all_open" != "true" ]]; then
+          remove_watch_refs_file "$refs_file" "$number"
+          rm -f "$state_file"
+          echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Removed terminal PR #$number from watch set." >>"$log_file"
+        fi
+        continue
+      fi
+      if [[ "$is_draft" == "true" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] PR #$number is draft; skipping." >>"$log_file"
+        continue
+      fi
+      if [[ "$run_count" -ge "$max_runs" ]]; then
+        echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] PR #$number reached max_runs=$max_runs; skipping." >>"$log_file"
+        continue
+      fi
+      if [[ "$blocked_on_user_decision" -eq 1 ]]; then
+        responded_after_block="false"
+        if [[ -n "$blocked_comment_published_at" ]]; then
+          responded_after_block="$(printf '%s' "$snapshot" | has_external_response_after "$blocked_comment_published_at" "$owner_login")"
+        fi
+        if [[ "$current_head_oid" == "$blocked_head_oid" && "$responded_after_block" != "true" ]]; then
+          echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] PR #$number still blocked on explicit user decision; waiting for external reply." >>"$log_file"
+          continue
+        fi
+        blocked_on_user_decision=0
+        blocked_comment_published_at=""
+        blocked_head_oid=""
+      fi
+      if [[ "$fingerprint" == "$last_success_fingerprint" ]]; then
+        continue
+      fi
+      if [[ "$fingerprint" == "$last_attempt_fingerprint" && "$last_exit" -ne 0 && "$current_epoch" -lt "$next_retry_epoch" ]]; then
+        continue
+      fi
+      if [[ -f "$(child_runtime_dir_for_pr "$state_dir" "$number")/active-child.state" ]]; then
+        continue
+      fi
+      if [[ "$active_children_count" -ge "$max_concurrent_children" ]]; then
+        continue
+      fi
+
+      echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Launching Codex for PR #$number ($url)" >>"$log_file"
+      previous_attempt_fingerprint="$last_attempt_fingerprint"
+      if ! launch_pr_child \
+        "$repo_root" \
+        "$state_dir" \
+        "$number" \
+        "$pr_ref" \
+        "$extra_instructions" \
+        "$fingerprint" \
+        "$current_head_oid" \
+        "$previous_attempt_fingerprint" \
+        "$pre_run_escalation_comment" \
+        "$run_count" \
+        "$last_success_fingerprint" \
+        "$failure_count" \
+        "$blocked_on_user_decision" \
+        "$blocked_comment_published_at" \
+        "$blocked_head_oid" \
+        "$log_file" \
+        "$child_idle_timeout_seconds" \
+        "$child_max_runtime_seconds" \
+        "$child_poll_interval_seconds"
+      then
+        last_exit=1
+        completed_epoch="$(date +%s)"
+        last_attempt_fingerprint="$fingerprint"
+        failure_count=$((failure_count + 1))
+        backoff_seconds=$((interval * (1 << (failure_count - 1))))
+        if [[ "$backoff_seconds" -gt 300 ]]; then
+          backoff_seconds=300
+        fi
+        next_retry_epoch=$((completed_epoch + backoff_seconds))
+        write_state "$state_file" "$last_success_fingerprint" "$((run_count + 1))" "$last_exit" "$last_attempt_fingerprint" "$failure_count" "$next_retry_epoch" "$blocked_on_user_decision" "$blocked_comment_published_at" "$blocked_head_oid"
+        continue
+      fi
+      active_children_count=$((active_children_count + 1))
+    done
+
+    if [[ "$all_open" != "true" && ${#watch_refs[@]} -gt 0 && "$all_terminal" == "true" && "$active_children_count" -eq 0 ]]; then
+      echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] All watched PRs are terminal; exiting daemon." >>"$log_file"
+      stop_all_children
+      cleanup_daemon_runtime_state
+      return 0
+    fi
+
+    sleep "$interval"
+  done
+}
+
+start_daemon() {
+  local repo_root
+  repo_root="$(git rev-parse --show-toplevel)"
+  validate_dedicated_worktree "$repo_root"
+  ensure_github_identity
+  local state_dir repo_lock_dir repo_lock_file
+  state_dir="$(state_dir_for_repo "$repo_root")"
+  repo_lock_dir="$(repo_lock_dir_for_repo "$repo_root")"
+  repo_lock_file="$repo_lock_dir/lock.env"
+  mkdir -p "$state_dir"
+  mkdir -p "$(dirname "$repo_lock_dir")"
+
+  local pid_file="$state_dir/daemon.pid"
+  local log_file="$state_dir/daemon.log"
+  local config_file="$state_dir/config.env"
+  local refs_file
+  local ready_file="$state_dir/startup.ready"
+  local launch_wait_seconds="${LOSEIT_PR_DAEMON_READY_WAIT_SECONDS:-30}"
+  local child_idle_timeout_seconds="${LOSEIT_PR_DAEMON_CHILD_IDLE_TIMEOUT_SECONDS:-900}"
+  local child_max_runtime_seconds="${LOSEIT_PR_DAEMON_CHILD_MAX_RUNTIME_SECONDS:-2700}"
+  local child_poll_interval_seconds="${LOSEIT_PR_DAEMON_CHILD_POLL_SECONDS:-5}"
+  local max_concurrent_children="${LOSEIT_PR_DAEMON_MAX_CONCURRENT_CHILDREN:-4}"
+  local locked_repo_daemon_pid="" locked_repo_state_dir=""
+
+  local interval=30
+  local max_runs=40
+  local all_open=false
+  local refs=()
+  local extra_args=()
+  local mode="refs"
+
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--" ]]; then
+      mode="extra"
+      shift
+      continue
+    fi
+    if [[ "$mode" == "extra" ]]; then
+      extra_args+=("$1")
+      shift
+      continue
+    fi
+    case "$1" in
+      --all-open)
+        all_open=true
+        shift
+        ;;
+      --interval)
+        shift
+        interval="${1:?missing value for --interval}"
+        shift
+        ;;
+      --max-runs-per-pr)
+        shift
+        max_runs="${1:?missing value for --max-runs-per-pr}"
+        shift
+        ;;
+      --max-concurrent-children)
+        shift
+        max_concurrent_children="${1:?missing value for --max-concurrent-children}"
+        shift
+        ;;
+      *)
+        refs+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  local normalized_refs=()
+  local deduped_refs=()
+  if [[ ${#refs[@]} -gt 0 ]]; then
+    while IFS= read -r normalized_ref; do
+      [[ -n "$normalized_ref" ]] || continue
+      normalized_refs+=("$normalized_ref")
+    done < <(collect_refs "${refs[@]}")
+  fi
+  deduped_refs=()
+  if [[ ${#normalized_refs[@]} -gt 0 ]]; then
+    while IFS= read -r deduped_ref; do
+      [[ -n "$deduped_ref" ]] || continue
+      deduped_refs+=("$deduped_ref")
+    done < <(printf '%s\n' "${normalized_refs[@]}" | unique_lines)
+    normalized_refs=("${deduped_refs[@]}")
+  else
+    normalized_refs=()
+  fi
+  if [[ "$all_open" != "true" && ${#normalized_refs[@]} -eq 0 ]]; then
+    echo "No PRs provided. Use explicit refs or --all-open." >&2
+    exit 2
+  fi
+
+  local extra_instructions=""
+  if [[ ${#extra_args[@]} -gt 0 ]]; then
+    extra_instructions="${extra_args[*]}"
+  fi
+
+  if [[ -f "$pid_file" ]]; then
+    local existing_pid
+      if existing_pid="$(running_daemon_pid_for_state_dir "$state_dir")"; then
+      if [[ "$all_open" == "false" && ${#normalized_refs[@]} -gt 0 && "$interval" == "30" && "$max_runs" == "40" && "$max_concurrent_children" == "4" && -z "$extra_instructions" ]]; then
+        add_watch_refs_file "$(watch_refs_file_for_state_dir "$state_dir")" "${normalized_refs[@]}"
+        remove_excluded_watch_refs_file "$(excluded_watch_refs_file_for_state_dir "$state_dir")" "${normalized_refs[@]}"
+        echo "Added watched PRs to running daemon PID $existing_pid: $(printf '%s ' "${normalized_refs[@]}")"
+        echo "State dir: $state_dir"
+        exit 0
+      fi
+      echo "Daemon already running with PID $existing_pid" >&2
+      exit 2
+    fi
+    rm -f "$pid_file"
+  fi
+
+  cat >"$config_file" <<EOF
+repo_root=$(printf '%q' "$repo_root")
+interval=$interval
+max_runs=$max_runs
+all_open=$all_open
+extra_instructions=$(printf '%q' "$extra_instructions")
+static_refs=$(printf '%q ' "${normalized_refs[@]}")
+log_file=$(printf '%q' "$log_file")
+child_idle_timeout_seconds=$child_idle_timeout_seconds
+child_max_runtime_seconds=$child_max_runtime_seconds
+child_poll_interval_seconds=$child_poll_interval_seconds
+max_concurrent_children=$max_concurrent_children
+EOF
+
+  if ! mkdir "$repo_lock_dir" 2>/dev/null; then
+    if [[ -f "$repo_lock_file" ]]; then
+      # shellcheck disable=SC1090
+      source "$repo_lock_file"
+      locked_repo_daemon_pid="${repo_daemon_pid:-}"
+      locked_repo_state_dir="${repo_state_dir:-}"
+      local target_state_dir="$state_dir"
+      if [[ -n "$locked_repo_state_dir" ]]; then
+        target_state_dir="$locked_repo_state_dir"
+      fi
+      if [[ -n "$locked_repo_daemon_pid" ]] && locked_repo_daemon_pid="$(running_daemon_pid_for_state_dir "$target_state_dir")"; then
+        if [[ "$all_open" == "false" && ${#normalized_refs[@]} -gt 0 && "$interval" == "30" && "$max_runs" == "40" && "$max_concurrent_children" == "4" && -z "$extra_instructions" ]]; then
+          add_watch_refs_file "$(watch_refs_file_for_state_dir "$target_state_dir")" "${normalized_refs[@]}"
+          remove_excluded_watch_refs_file "$(excluded_watch_refs_file_for_state_dir "$target_state_dir")" "${normalized_refs[@]}"
+          echo "Added watched PRs to running daemon PID $locked_repo_daemon_pid: $(printf '%s ' "${normalized_refs[@]}")"
+          echo "State dir: $target_state_dir"
+          exit 0
+        fi
+        echo "Daemon already running with PID $locked_repo_daemon_pid for repo lock $repo_lock_dir" >&2
+        if [[ -n "$locked_repo_state_dir" ]]; then
+          echo "Active state dir: $locked_repo_state_dir" >&2
+        fi
+        exit 2
+      fi
+    fi
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    if ! mkdir "$repo_lock_dir" 2>/dev/null; then
+      echo "Failed to acquire repo-wide daemon lock at $repo_lock_dir" >&2
+      exit 2
+    fi
+  fi
+  refs_file="$(watch_refs_file_for_state_dir "$state_dir")"
+  write_watch_refs_file "$refs_file" "${normalized_refs[@]}"
+
+  rm -f "$ready_file"
+  local daemon_pid=""
+  if ! daemon_pid="$(python3 - "$log_file" "$ready_file" "$0" "$repo_root" "$state_dir" "$interval" "$max_runs" "$max_concurrent_children" "$all_open" "$extra_instructions" "${normalized_refs[@]}" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+log_file = Path(sys.argv[1])
+ready_file = sys.argv[2]
+script_path = sys.argv[3]
+argv = ["bash", script_path, "_run-loop", *sys.argv[4:]]
+env = dict(os.environ)
+env["LOSEIT_PR_DAEMON_READY_FILE"] = ready_file
+
+with log_file.open("ab", buffering=0) as log_handle:
+    child = subprocess.Popen(
+        argv,
+        start_new_session=True,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )
+
+print(child.pid)
+PY
+  )"; then
+    rm -f "$ready_file"
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Failed to launch daemon background process." >&2
+    exit 2
+  fi
+  if ! cat >"$repo_lock_file" <<EOF
+repo_daemon_pid=$(printf '%q' "$daemon_pid")
+repo_state_dir=$(printf '%q' "$state_dir")
+repo_root=$(printf '%q' "$repo_root")
+EOF
+  then
+    if [[ -n "$daemon_pid" ]]; then
+      terminate_child_process_tree "$daemon_pid" "$daemon_pid"
+    fi
+    rm -f "$ready_file" "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Failed to persist repo-wide daemon lock metadata at $repo_lock_file." >&2
+    exit 2
+  fi
+  echo "$daemon_pid" >"$pid_file"
+  local launch_waited=0
+  local launch_wait_limit=$((launch_wait_seconds * 10))
+  while [[ "$launch_waited" -lt "$launch_wait_limit" ]]; do
+    if [[ -f "$ready_file" ]]; then
+      local ready_pid
+      ready_pid="$(cat "$ready_file" 2>/dev/null || true)"
+      if [[ "$ready_pid" == "$daemon_pid" ]]; then
+        break
+      fi
+    fi
+    if ! kill -0 "$daemon_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+    launch_waited=$((launch_waited + 1))
+  done
+  if [[ ! -f "$ready_file" ]] || [[ "$(cat "$ready_file" 2>/dev/null || true)" != "$daemon_pid" ]] || ! kill -0 "$daemon_pid" 2>/dev/null; then
+    if [[ -n "$daemon_pid" ]]; then
+      terminate_child_process_tree "$daemon_pid" "$daemon_pid"
+    fi
+    rm -f "$pid_file" "$ready_file"
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Failed to launch daemon background process." >&2
+    exit 2
+  fi
+
+  echo "Started daemon PID $daemon_pid"
+  echo "State dir: $state_dir"
+  echo "Log file: $log_file"
+}
+
+status_daemon() {
+  local repo_root state_dir pid_file log_file pulse_file config_file repo_lock_dir repo_lock_file child_root legacy_child_state_file
+  local daemon_pid="" refs_file active_count=0
+  repo_root="$(git rev-parse --show-toplevel)"
+  state_dir="$(state_dir_for_repo "$repo_root")"
+  repo_lock_dir="$(repo_lock_dir_for_repo "$repo_root")"
+  repo_lock_file="$repo_lock_dir/lock.env"
+  pid_file="$state_dir/daemon.pid"
+  log_file="$state_dir/daemon.log"
+  pulse_file="$state_dir/last_pulse"
+  config_file="$state_dir/config.env"
+  legacy_child_state_file="$state_dir/active-child.state"
+  active_child_state_file="$state_dir/active-child.state"
+
+  if [[ ! -f "$pid_file" && -d "$repo_lock_dir" && -f "$repo_lock_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$repo_lock_file"
+    if [[ -n "${repo_state_dir:-}" ]]; then
+      state_dir="$repo_state_dir"
+      pid_file="$state_dir/daemon.pid"
+      log_file="$state_dir/daemon.log"
+      pulse_file="$state_dir/last_pulse"
+      config_file="$state_dir/config.env"
+      legacy_child_state_file="$state_dir/active-child.state"
+    fi
+  fi
+
+  if [[ ! -f "$pid_file" ]]; then
+    echo "Daemon not running for this repo."
+    exit 1
+  fi
+
+  if ! daemon_pid="$(running_daemon_pid_for_state_dir "$state_dir")"; then
+    rm -f "$pid_file"
+    if [[ -f "$repo_lock_file" ]]; then
+      # shellcheck disable=SC1090
+      source "$repo_lock_file"
+      if [[ "${repo_state_dir:-}" == "$state_dir" ]]; then
+        rm -f "$repo_lock_file"
+        rmdir "$repo_lock_dir" 2>/dev/null || true
+      fi
+    fi
+    echo "Daemon not running for this repo."
+    exit 1
+  fi
+
+  echo "Daemon running"
+  echo "PID: $daemon_pid"
+  echo "State dir: $state_dir"
+  [[ -f "$pulse_file" ]] && echo "Last pulse: $(cat "$pulse_file")"
+  [[ -f "$config_file" ]] && cat "$config_file"
+  refs_file="$(watch_refs_file_for_state_dir "$state_dir")"
+  if [[ -f "$refs_file" ]]; then
+    local watched_refs
+    watched_refs="$(tr '\n' ' ' <"$refs_file" | sed 's/[[:space:]]*$//')"
+    echo "watched_refs=$watched_refs"
+  fi
+  child_root="$(child_runtime_dir_for_state_dir "$state_dir")"
+  if [[ -d "$child_root" ]]; then
+    local child_dir
+    shopt -s nullglob
+    for child_dir in "$child_root"/pr-*; do
+      local child_state_file="$child_dir/active-child.state"
+      [[ -f "$child_state_file" ]] || continue
+      # shellcheck disable=SC1090
+      source "$child_state_file"
+      local now idle_for runtime_for child_status="active"
+      now="$(date +%s)"
+      idle_for=$((now - last_activity_epoch))
+      runtime_for=$((now - child_started_epoch))
+      if [[ "${idle_timeout_seconds:-0}" -gt 0 && "$idle_for" -ge "${idle_timeout_seconds:-0}" ]]; then
+        child_status="stalled"
+      fi
+      active_count=$((active_count + 1))
+      echo "child[$pr_ref].status=$child_status"
+      echo "child[$pr_ref].pid=${active_child_pid:-unknown}"
+      echo "child[$pr_ref].runtime_seconds=$runtime_for"
+      echo "child[$pr_ref].idle_seconds=$idle_for"
+      echo "child[$pr_ref].idle_timeout_seconds=${idle_timeout_seconds:-0}"
+      echo "child[$pr_ref].max_runtime_seconds=${max_runtime_seconds:-0}"
+    done
+    shopt -u nullglob
+    echo "active_children=$active_count"
+  fi
+  if [[ ! -d "$child_root" || "$active_count" -eq 0 ]] && [[ -f "$legacy_child_state_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$legacy_child_state_file"
+    local now idle_for runtime_for child_status="active"
+    now="$(date +%s)"
+    idle_for=$((now - last_activity_epoch))
+    runtime_for=$((now - child_started_epoch))
+    if [[ "${idle_timeout_seconds:-0}" -gt 0 && "$idle_for" -ge "${idle_timeout_seconds:-0}" ]]; then
+      child_status="stalled"
+    fi
+    echo "Child status: $child_status"
+    echo "Child PR: ${pr_ref:-unknown}"
+    echo "Child PID: ${active_child_pid:-unknown}"
+    echo "Child runtime seconds: $runtime_for"
+    echo "Child idle seconds: $idle_for"
+    echo "Child idle timeout seconds: ${idle_timeout_seconds:-0}"
+    echo "Child max runtime seconds: ${max_runtime_seconds:-0}"
+  fi
+  echo "Log tail:"
+  tail -n 20 "$log_file" 2>/dev/null || true
+}
+
+stop_daemon() {
+  local repo_root state_dir pid_file repo_lock_dir repo_lock_file
+  repo_root="$(git rev-parse --show-toplevel)"
+  state_dir="$(state_dir_for_repo "$repo_root")"
+  repo_lock_dir="$(repo_lock_dir_for_repo "$repo_root")"
+  repo_lock_file="$repo_lock_dir/lock.env"
+  pid_file="$state_dir/daemon.pid"
+
+  if [[ ! -f "$pid_file" && -d "$repo_lock_dir" && -f "$repo_lock_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$repo_lock_file"
+    if [[ -n "${repo_state_dir:-}" ]]; then
+      state_dir="$repo_state_dir"
+      pid_file="$state_dir/daemon.pid"
+    fi
+  fi
+
+  if [[ ! -f "$pid_file" ]]; then
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Daemon not running for this repo."
+    exit 1
+  fi
+  local daemon_pid
+  daemon_pid="$(cat "$pid_file")"
+  local child_root child_dir pr_number legacy_child_file legacy_child_meta_file legacy_child_state_file
+  child_root="$(child_runtime_dir_for_state_dir "$state_dir")"
+  if [[ -d "$child_root" ]]; then
+    shopt -s nullglob
+    for child_dir in "$child_root"/pr-*; do
+      pr_number="${child_dir##*/pr-}"
+      stop_child_runtime_for_pr "$state_dir" "$pr_number"
+    done
+    shopt -u nullglob
+  fi
+  legacy_child_file="$state_dir/active-child.pid"
+  legacy_child_meta_file="$state_dir/active-child.meta"
+  legacy_child_state_file="$state_dir/active-child.state"
+  if [[ -f "$legacy_child_file" ]]; then
+    local active_child_pid="" active_child_pgid=""
+    if read_active_child_record "$legacy_child_file"; then
+      terminate_child_process_tree "$active_child_pid" "$active_child_pgid"
+    fi
+    rm -f "$legacy_child_file"
+  fi
+  rm -f "$legacy_child_meta_file" "$legacy_child_state_file"
+  if kill "$daemon_pid" 2>/dev/null; then
+    local waited=0
+    while kill -0 "$daemon_pid" 2>/dev/null; do
+      if [[ "$waited" -ge 50 ]]; then
+        echo "Timed out waiting for daemon PID $daemon_pid to stop." >&2
+        exit 1
+      fi
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    rm -f "$pid_file"
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Stopped daemon PID $daemon_pid"
+  else
+    rm -f "$repo_lock_file"
+    rmdir "$repo_lock_dir" 2>/dev/null || true
+    echo "Failed to stop daemon PID $daemon_pid" >&2
+    exit 1
+  fi
+}
+
+main() {
+  require_command git
+  require_command gh
+  require_command python3
+  require_command codex
+
+  local action="${1:-}"
+  case "$action" in
+    start)
+      shift
+      start_daemon "$@"
+      ;;
+    watch)
+      shift
+      local watch_action="${1:-}"
+      case "$watch_action" in
+        add|remove)
+          shift
+          mutate_watch_set "$watch_action" "$@"
+          ;;
+        *)
+          echo "Unknown watch action: $watch_action" >&2
+          usage >&2
+          exit 2
+          ;;
+      esac
+      ;;
+    status)
+      status_daemon
+      ;;
+    stop)
+      stop_daemon
+      ;;
+    _run-loop)
+      shift
+      run_loop "$@"
+      ;;
+    -h|--help|"")
+      usage
+      ;;
+    *)
+      echo "Unknown action: $action" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

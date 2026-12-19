@@ -1,0 +1,125 @@
+name: Main CI Supersede Cancel
+
+# Cancel the SUPERSEDED live Main CI runs on main so the
+# newest run gets the heavy slot instead of queuing behind obsolete ones.
+# Rendered beside the canonical main-ci.yml unless `main_ci.supersede_cancel`
+# is false, dispatch-only Main CI included.
+#
+# The decision is scripts/main_ci_supersede.py. It cancels:
+#   * superseded PUSH runs (head is not the live tip), and
+#   * DISPATCH runs whose verified SHA is a PROVEN strict ancestor of the
+#     newest live verification run's SHA (OPERATOR RULING 2026-09-28: a green
+#     run on a descendant main SHA discharges the verification its ancestors'
+#     waived merges owe; scripts/main_ci_dispatch_supersede.py). Ancestry comes
+#     from the compare API; a failed or missing proof KEEPS the run.
+# It never cancels a schedule run or the newest verification run, and it
+# BOUNDS the in-progress cancel chain (K, env MAIN_CI_SUPERSEDE_MAX_CANCELS) so
+# some run always completes. Trade-off: a red descendant run must be bisected
+# across every merge it covered. This is the FAST layer;
+# scripts/ci-janitor-sweeps.sh sweep 3 is the off-pool backstop and calls the
+# SAME module, so the two can never disagree.
+#
+# Triggers: `push` fires on every merge; `workflow_run: requested` fires when a
+# new Main CI run is created, which is the moment a focus-aware merge's
+# DISPATCH run appears and supersedes the ones before it (a push-only trigger
+# runs before that dispatch exists, so it would always lag one merge behind).
+#
+# Best-effort by design: a probe or decision failure WARNS and exits 0, because
+# the janitor backstop is the loud, authoritative layer and hygiene must never
+# red `main`.
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["Main CI"]
+    types: [requested]
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  # Only the newest merge's canceller matters: a superseding push makes an
+  # older canceller's live-tip read stale.
+  group: main-ci-supersede-cancel
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: cancel superseded Main CI runs
+    # Control pool: a ~5-second gh + stdlib-python job. Never a heavy slot —
+    # and never a pool strictly smaller than the one the runs it frees occupy,
+    # or those runs starve it (the donor's 2026-07-25 deadlock).
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    steps:
+      - name: checkout (decision module)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # Its OWN directory: a root checkout's default `clean: true` would
+          # `git clean -ffdx` the workspace a heavy lane keeps warm here.
+          path: .ci-main-ci-supersede-cancel
+          clean: false
+
+      - name: cancel superseded in-progress Main CI runs
+        working-directory: .ci-main-ci-supersede-cancel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          BRANCH: main
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The LIVE tip, not the push SHA: a newer merge may have landed
+          # before this job got a runner, and the live tip's run is never cancelled.
+          tip_err="$(mktemp)"
+          if ! main_sha="$(gh api "repos/${REPO}/branches/${BRANCH}" --jq .commit.sha 2>"${tip_err}")"; then
+            echo "::warning::main-ci-supersede-cancel: could not read the live ${BRANCH} tip — $(cat "${tip_err}"). Skipping; the janitor backstop will retry."
+            rm -f "${tip_err}"; exit 0
+          fi
+          rm -f "${tip_err}"
+
+          runs_err="$(mktemp)"
+          if ! runs_json="$(bash scripts/main_ci_supersede_runs.sh "${REPO}" "${BRANCH}" 2>"${runs_err}")"; then
+            echo "::warning::main-ci-supersede-cancel: could not list/enrich Main CI runs — $(cat "${runs_err}"). Skipping; the janitor backstop will retry."
+            rm -f "${runs_err}"; exit 0
+          fi
+          rm -f "${runs_err}"
+
+          dec_err="$(mktemp)"
+          if ! decisions="$(printf '%s' "${runs_json}" | python3 scripts/main_ci_supersede.py --main-sha "${main_sha}" --main-branch "${BRANCH}" --include-status 2>"${dec_err}")"; then
+            echo "::warning::main-ci-supersede-cancel: decision module failed — $(cat "${dec_err}"). Skipping; the janitor backstop is the loud layer."
+            rm -f "${dec_err}"; exit 0
+          fi
+          # The module's observability log, surfaced whatever it says.
+          cat "${dec_err}" >&2
+          rm -f "${dec_err}"
+
+          cancelled=0
+          while IFS=$'\t' read -r rid expected_status expected_attempt expected_did_start reason superseder; do
+            [ -n "${rid}" ] || continue
+            [ "${rid}" != "${SELF_RUN}" ] || continue
+            echo "Main CI run ${rid} is superseded — ${reason}"
+            # The helper re-checks eligibility before EACH mutation (plain
+            # cancel, then force-cancel): a free reap that started since the
+            # decision would otherwise be preempted past the K bound, and a
+            # dispatch ancestor whose superseder was cancelled would lose the
+            # only run left to verify it. A plain cancel can answer success on a
+            # QUEUED run and leave it queued for hours (measured 2026-09-28), so
+            # it re-reads the status and falls back to force-cancel.
+            rc=0
+            bash scripts/main_ci_cancel_run.sh "${REPO}" "${rid}" \
+              "${expected_status}" "${expected_attempt}" "${expected_did_start}" ${superseder:+"${superseder}"} || rc=$?
+            case "${rc}" in
+              0) cancelled=$((cancelled + 1)) ;;
+              3) echo "  skipped Main CI run ${rid}: no longer eligible (reason above)" ;;
+              4) echo "::warning::main-ci-supersede-cancel: could not revalidate run ${rid} (see above); not cancelling it further. The janitor backstop will retry." ;;
+              *) echo "::warning::main-ci-supersede-cancel: run ${rid} did not settle after cancel + force-cancel (exit ${rc}, see above). It may hold a slot until the janitor backstop retries." ;;
+            esac
+          done < <(printf '%s\n' "${decisions}")
+          echo "main-ci-supersede-cancel: cancelled ${cancelled} superseded Main CI run(s) (live tip ${main_sha:0:9})."

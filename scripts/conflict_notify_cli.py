@@ -1,0 +1,167 @@
+"""The command line of ``conflict_notify.py``: the settings, the room, and the real git, gh and owner helpers.
+
+Everything here is read from the repository's own declarations (programme loseit-reference-2026-12, row b4a): the
+``conflict_notify`` section and ``repo`` facts of the checkout's `.hstack.yaml` (``conflict_notify_config``), and the
+room through the first ``check_platform.room_listeners`` entry of the rendered board config, posted through the
+programme-stall ping's own poster (``check_platform.programme_ping.room_poster``), never a second room client. No
+user, repository, room or host name is baked in.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import timedelta
+from importlib import import_module
+from pathlib import Path
+from types import ModuleType
+from typing import Final
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import conflict_notify as notify  # noqa: E402
+import conflict_notify_config as ncfg  # noqa: E402
+import conflict_notify_git as cgit  # noqa: E402
+import conflict_notify_owner as cown  # noqa: E402
+from conflict_notify_gh import gh_caller  # noqa: E402
+
+OWNER_TIMEOUT_SECONDS: Final = 120
+NO_MEMBER: Final = "unassigned"
+
+
+def _board_modules() -> tuple[ModuleType, ModuleType] | None:
+    """The board's config reader and the programme-stall ping, beside this script when the repository renders the
+    board (a dynamic import: the ``check_platform`` package is not part of the scripts group); else None."""
+    try:
+        return import_module("check_platform.config"), import_module("check_platform.programme_ping")
+    except ImportError as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "check_platform":
+            return None  # the package is absent: a repository that renders no board
+        raise ncfg.NotifyConfigError(
+            f"cannot import check_platform.config or check_platform.programme_ping: {exc}") from exc
+
+
+def board_room() -> tuple[notify.Room | None, str]:
+    """(the room poster, its member) of the first ``check_platform.room_listeners`` entry, or (None, why it is off)."""
+    modules = _board_modules()
+    if modules is None:
+        return None, "no check_platform package beside this script: room posts are off"
+    board_config, ping = modules
+    config_error: type[Exception] = board_config.BoardConfigError
+    try:
+        listeners: Sequence[object] = board_config.load().room_listeners
+    except config_error as exc:
+        raise ncfg.NotifyConfigError(f"the board config that names the room is unusable: {exc}") from exc
+    if not listeners:
+        return None, "check_platform.room_listeners declares no room: room posts are off"
+    post: notify.Room = ping.room_poster(listeners[0])
+    ping_error: type[Exception] = ping.PingError
+
+    def room(member: str, text: str) -> None:
+        try:
+            post(member, text)
+        except ping_error as exc:
+            raise notify.RoomError(str(exc)) from exc
+    return room, str(getattr(listeners[0], "member"))
+
+
+def run_owner(argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, timeout=OWNER_TIMEOUT_SECONDS,
+                          check=False)
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=(notify.__doc__ or "").split("\n", 1)[0])
+    p.add_argument("--checkout", type=Path, default=Path.cwd(), help="clone that runs git merge-tree (default: cwd)")
+    p.add_argument("--source-repo", type=Path, help="the shared checkout whose writer leases and worktrees name the "
+                   "owner (default: $<repo.env_var_prefix>_REPO)")
+    p.add_argument("--config", type=Path, help="the .hstack.yaml to read (default: <checkout>/.hstack.yaml)")
+    p.add_argument("--state", type=Path, help="the notice index (default: ~/.hstack/conflict-notify/<owner>__<name>"
+                   "/notices.json)")
+    p.add_argument("--gh-bin", default="gh", help="the gh CLI (the janitor passes its quota-ledger wrapper)")
+    p.add_argument("--dry-run", action="store_true", help="read and print what would be posted; write nothing")
+    return p
+
+
+def _source(args: argparse.Namespace, settings: ncfg.Settings) -> Path:
+    variable = f"{settings.env_var_prefix}_REPO"
+    source = args.source_repo or (Path(os.environ[variable]) if os.environ.get(variable) else None)
+    if source is None:
+        raise ncfg.NotifyConfigError(f"--source-repo (or ${variable}) is required to read writer leases")
+    return Path(source).resolve()
+
+
+def build(args: argparse.Namespace, settings: ncfg.Settings) -> notify.Deps:
+    checkout, source = args.checkout.resolve(), _source(args, settings)
+    room, sender = board_room()
+    if room is None:
+        print(f"conflict-notify: {sender}", file=sys.stderr)
+    members = cown.Members(settings.fallback_member or (sender if room else NO_MEMBER), settings.prefixes,
+                           settings.roots)
+    return notify.Deps(
+        repo=settings.github, login=settings.janitor_login, gh=gh_caller(args.gh_bin), room=room, tz=settings.timezone,
+        conflict=lambda pr, base, head, known: cgit.conflict(checkout, pr, base, head, known),
+        owner=lambda pr: cown.resolve(run_owner, source, pr, members),
+        prepare=lambda prs: cgit.fetch(checkout, [p.number for p in prs], {p.base for p in prs}))
+
+
+def _state(args: argparse.Namespace, settings: ncfg.Settings) -> Path:
+    slug = settings.github.replace("/", "__")
+    return args.state or Path.home() / ".hstack" / "conflict-notify" / slug / "notices.json"
+
+
+def _git_out(cwd: Path, *argv: str) -> str:
+    done = subprocess.run(["git", *argv], cwd=cwd, capture_output=True, text=True, timeout=OWNER_TIMEOUT_SECONDS,
+                          check=False)
+    if done.returncode:
+        raise ncfg.NotifyConfigError(f"git {' '.join(argv[:2])} in {cwd} exited {done.returncode}: "
+                                     f"{done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def _preview(args: argparse.Namespace, settings: ncfg.Settings, deps: notify.Deps) -> int:
+    """A dry run reads fresh refs in a throwaway bare repository, so the janitor's checkout is never written.
+
+    The scratch repository borrows the checkout's objects (alternates) and fetches from the checkout's own origin.
+    """
+    checkout = args.checkout.resolve()
+    origin = _git_out(checkout, "remote", "get-url", "origin")
+    if not Path(origin).is_absolute() and ":" not in origin.partition("/")[0] and not origin.startswith("~"):
+        origin = str((checkout / origin).resolve())  # a relative local origin means relative to the checkout
+    objects = Path(_git_out(checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+    with tempfile.TemporaryDirectory(prefix="conflict-notify-dry-") as directory:
+        scratch = Path(directory)
+        _git_out(scratch, "init", "--bare", "--quiet", ".")
+        _git_out(scratch, "remote", "add", "origin", origin)
+        (scratch / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+        scratch_deps = replace(
+            deps, conflict=lambda pr, base, head, known: cgit.conflict(scratch, pr, base, head, known),
+            prepare=lambda prs: cgit.fetch(scratch, [p.number for p in prs], {p.base for p in prs}))
+        minutes = timedelta(minutes=settings.min_age_minutes)
+        return notify.execute(scratch_deps, _state(args, settings), minutes, dry_run=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        settings = ncfg.load(args.config or args.checkout / ".hstack.yaml")
+        if not settings.enabled:
+            print("conflict-notify: off (conflict_notify.enabled: false)")
+            return 0
+        deps = build(args, settings)
+        if args.dry_run:
+            return _preview(args, settings, deps)
+    except (ncfg.NotifyConfigError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"conflict-notify: ERROR {type(exc).__name__}: {exc}; nothing written", file=sys.stderr)
+        return notify.EXIT_CONFIG
+    minutes = timedelta(minutes=settings.min_age_minutes)
+    return notify.execute(deps, _state(args, settings), minutes)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

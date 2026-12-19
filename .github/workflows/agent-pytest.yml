@@ -1,0 +1,300 @@
+name: Agent pytest
+
+# `scripts/gated-pytest.sh --remote <pytest args>` (scripts/agent_pytest_remote.py) tests an agent's EXACT commit
+# here instead of on the development host (OPERATOR ORDER 2026-11-24: "use the bloody VPSs for the CI run",
+# "not the mac"). Ported from the reference consumer's agent-pytest.yml (qtp-reference-2026-12/b8a).
+#
+# Exact commit: the caller pushes the SHA as a scratch tag (agent-pytest/<sha7>-<nonce>) so it is fetchable,
+# dispatches the default branch's copy of this file with `sha`, and the `tested` job checks out that SHA and refuses
+# any other. The caller reads pytest's own exit status from the artifact, never a job's conclusion, and deletes the
+# scratch tag on every path.
+#
+# Two jobs, so that the tested commit never shares a job with the program that records its result (hstack#6124):
+#
+#   tested   runs the tested commit's code (the consumer's setup, then pytest). Everything in it that follows the
+#            launcher step belongs to the tested commit: its code runs with the runner's account and can write the
+#            runner's command files (GITHUB_ENV, GITHUB_PATH), which a workflow `env:` cannot override. So nothing
+#            in this job is trusted after that step starts, and no file of it is published.
+#   record   runs NO code of the tested commit, in its own job: its own runner files, environment and workspace.
+#            It decides the result from what GitHub hands it (`needs.tested`), publishes the artifact, and prints
+#            the artifact's seal on its own check run, which the caller checks (scripts/agent_pytest_record.py).
+#            It runs on a runner CLASS the tested job never uses (hstack#6156): pool runners are reused job after
+#            job and keep what a job leaves outside its work folder, so a recorder on a runner that ran tested code
+#            could run what that code left. A declared overlap is refused at render; a derived one renders a
+#            tested job that refuses at its first step and a recorder GitHub never schedules; and the recorder
+#            refuses on the runner that ran the tested job.
+#
+# Rendered by hstack sync from `agent_pytest:` in .hstack.yaml (src/hstack/agent_pytest_knobs.py): runner labels,
+# setup script, pytest command, working directory and timeout. Edit them there.
+run-name: agent-pytest ${{ inputs.request_id }} ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full commit SHA to test (pushed by the caller as a scratch tag)
+        required: true
+        type: string
+      request_id:
+        description: The caller's nonce, so it can find this run and its artifact
+        required: true
+        type: string
+      pytest_args:
+        description: The pytest argv as a JSON array, paths relative to the repository root
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  tested:
+    name: agent pytest (tested commit)
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 30
+    # What the record job reads. `sha` and `runner` come from a step that ends before any code of the tested commit
+    # runs. `launcher` is the runner's own report of how the launcher step ended: no step output or command file
+    # can set it. `rc` and `tail` are step outputs of the launcher, which the tested commit's code could rewrite:
+    # the record job reads them as claims (scripts/agent_pytest_record.py).
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      runner: ${{ steps.verify.outputs.runner }}
+      launcher: ${{ steps.launch.outcome }}
+      rc: ${{ steps.launch.outputs.rc }}
+      tail: ${{ steps.launch.outputs.tail }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    defaults:
+      run:
+        working-directory: tested
+    steps:
+      # hstack#6156: this repository names no runner class for the recorder apart from this job's, so one runner
+      # could take both, and a reused runner keeps what tested code left on it (the cached actions too). Nothing
+      # is tested and the recorder job never runs: the caller reads "no result". Set
+      # `agent_pytest.recorder_runner_labels`.
+      - name: Refuse to test without a recorder runner of its own
+        working-directory: ${{ github.workspace }}
+        env:
+          AGENT_PYTEST_OVERLAP: "one runner could take both the tested and the recorder job of agent-pytest.yml: the recorder labels ['ubuntu-latest'] share ['ubuntu-latest'] with the tested labels ['ubuntu-latest']. The pool reuses a runner job after job, so the recorder could run what tested code left on it (hstack#6156). Set `agent_pytest.recorder_runner_labels` (or `ci_control_workflow_runner_labels`, or `runner_targets: {profile: universal-pool}`, whose light tier is `pool-light`) to a runner class the tested job never uses."
+        run: |
+          echo "agent-pytest: REFUSED, no result: ${AGENT_PYTEST_OVERLAP}" >&2
+          exit 1
+
+
+      # This workflow's own revision (github.workflow_sha), fetched fresh into `trusted/`: the caller dispatches the
+      # default branch's copy of this file, so a PR cannot change that revision. Nothing an earlier job left at the
+      # path survives, and the step fails unless the run was dispatched on the default branch and the checkout is
+      # that revision, clean.
+      - name: Discard any trusted checkout an earlier job left
+        working-directory: ${{ github.workspace }}
+        run: rm -rf trusted
+
+      - name: Check out the trusted revision (this workflow's own)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prove the trusted revision comes from the default branch
+        working-directory: trusted
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DISPATCH_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUSTED_PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+        run: |
+          set -euo pipefail
+          export PATH="$TRUSTED_PATH"
+          if [[ "${DISPATCH_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "agent-pytest: dispatched on ${DISPATCH_REF}, not the default branch ${DEFAULT_BRANCH}; the recorder would not be trusted" >&2
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$WORKFLOW_SHA" ]]; then
+            echo "agent-pytest: trusted HEAD is $actual, expected $WORKFLOW_SHA" >&2
+            exit 1
+          fi
+          changes=$(git status --porcelain --untracked-files=all)
+          if [[ -n "$changes" ]]; then
+            printf 'agent-pytest: trusted checkout at %s contains changes:\n%s\n' "$actual" "$changes" >&2
+            exit 1
+          fi
+
+      # The tested commit is cloned fresh as well: a repository an earlier job left on a persistent runner keeps
+      # that job's .git/config and hooks, which would run in the steps below, before the launcher.
+      - name: Discard any tested checkout an earlier job left
+        working-directory: ${{ github.workspace }}
+        run: rm -rf tested
+
+      - name: Checkout the exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          path: tested
+          fetch-depth: 1
+          persist-credentials: false
+          clean: false   # the step below removes everything untracked, ignored files included
+
+      # A file an earlier job left on a persistent runner (a generated test_*.py, an old venv) would be collected
+      # or imported and reported as this SHA's, so every untracked and ignored file goes, and the tree is proven
+      # clean and at the requested SHA before anything runs.
+      - name: Remove untracked files an earlier job left
+        id: verify
+        env:
+          AGENT_PYTEST_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          git clean -ffdx
+          leftover="$(git status --porcelain --untracked-files=all)"
+          if [ -n "$leftover" ]; then echo "$leftover"; echo "agent-pytest: the checkout of ${AGENT_PYTEST_SHA} is not clean"; exit 1; fi
+          head="$(git rev-parse HEAD)"
+          test "$head" = "${AGENT_PYTEST_SHA}"
+          { echo "sha=$head"; echo "runner=$RUNNER_NAME"; } >> "$GITHUB_OUTPUT"
+
+      - name: Check for existing python3.12
+        # ``actions/setup-python@v5`` defaults its tool cache to
+        # ``/Users/runner/hostedtoolcache`` on macOS, which the self-
+        # hosted macOS runner (running as ``hadriendemarch`` or any
+        # non-``runner`` user) can't write — the step fails with
+        # ``mkdir: /Users/runner: Permission denied``. Probe first:
+        # when ``python3.12`` is already on PATH (typical on self-
+        # hosted macOS via ``brew install python@3.12``), skip
+        # setup-python entirely. On ubuntu-latest the probe misses
+        # and setup-python runs normally.
+        id: probe_python
+        run: |
+          if ! command -v python3.12 >/dev/null 2>&1; then
+            echo "python3.12 not on PATH; setup-python will install it"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          # ``venv`` below needs ensurepip, and "on PATH" does not prove it: a
+          # Debian/Ubuntu runner image ships /usr/bin/python3.12 WITHOUT the
+          # python3.12-venv package (hstack#4464, #4703), so this probe used to
+          # skip setup-python there and the venv step then died on ensurepip.
+          # Homebrew's and setup-python's interpreters carry it.
+          elif ! ensurepip_err="$(python3.12 -I -c 'import ensurepip' 2>&1)"; then
+            # The interpreter's own words, so a missing shared library reads as what it is, not as "no ensurepip".
+            echo "python3.12 on PATH ($(command -v python3.12)) cannot import ensurepip, so it cannot build the venv; setup-python will install a complete one. It said:"
+            printf '%s\n' "$ensurepip_err" | sed 's/^/  /'
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "python3.12 already on PATH: $(command -v python3.12)"
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure Python 3.12 via setup-python (fallback)
+        if: steps.probe_python.outputs.present != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+
+      # The ONLY step that runs the tested commit's code, and it runs it as children of the trusted launcher, which
+      # is already started, with its environment fixed, when the first of them begins. The interpreter is looked up
+      # on a fixed search path.
+      - name: Run setup and the agent's pytest selection under the trusted launcher
+        id: launch
+        working-directory: ${{ github.workspace }}
+        env:
+          AGENT_PYTEST_SHA: ${{ inputs.sha }}
+          AGENT_PYTEST_ARGS: ${{ inputs.pytest_args }}
+          AGENT_PYTEST_SETUP: "python3.12 -m venv .venv-agent-pytest\n.venv-agent-pytest/bin/python -m pip install -e '.[dev]'\n"
+          AGENT_PYTEST_COMMAND: "[\".venv-agent-pytest/bin/python\", \"-m\", \"pytest\"]"
+          AGENT_PYTEST_WORKDIR: "."
+          TRUSTED_PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+        run: |
+          set -euo pipefail
+          py="$(PATH="$TRUSTED_PATH" command -v python3)"
+          exec "$py" -I "$GITHUB_WORKSPACE/trusted/scripts/agent_pytest_run.py" --repo "$GITHUB_WORKSPACE/tested" --runner "$RUNNER_NAME"
+
+  record:
+    name: agent pytest (trusted recorder)
+    needs: tested
+    # Also when the tested job failed (a red test run is a result) or was cut short (then: no result, said). Never
+    # (`false`) when one runner could take both jobs (hstack#6156, the tested job's first step says why): GitHub then
+    # never assigns the recorder to a machine tested code may have run on.
+    if: ${{ false }}
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+
+      # This workflow's own revision (github.workflow_sha), fetched fresh into `trusted/`: the caller dispatches the
+      # default branch's copy of this file, so a PR cannot change that revision. Nothing an earlier job left at the
+      # path survives, and the step fails unless the run was dispatched on the default branch and the checkout is
+      # that revision, clean.
+      - name: Discard any trusted checkout an earlier job left
+        working-directory: ${{ github.workspace }}
+        run: rm -rf trusted
+
+      - name: Check out the trusted revision (this workflow's own)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prove the trusted revision comes from the default branch
+        working-directory: trusted
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DISPATCH_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUSTED_PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+        run: |
+          set -euo pipefail
+          export PATH="$TRUSTED_PATH"
+          if [[ "${DISPATCH_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "agent-pytest: dispatched on ${DISPATCH_REF}, not the default branch ${DEFAULT_BRANCH}; the recorder would not be trusted" >&2
+            exit 1
+          fi
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$WORKFLOW_SHA" ]]; then
+            echo "agent-pytest: trusted HEAD is $actual, expected $WORKFLOW_SHA" >&2
+            exit 1
+          fi
+          changes=$(git status --porcelain --untracked-files=all)
+          if [[ -n "$changes" ]]; then
+            printf 'agent-pytest: trusted checkout at %s contains changes:\n%s\n' "$actual" "$changes" >&2
+            exit 1
+          fi
+
+      # The tested job's strings arrive as environment values of this one step and are never part of a command
+      # line. The recorder writes them to files and prints none of them; it prints only the dispatch's own pytest_args.
+      - name: Record the result
+        id: record
+        env:
+          # Keyed on the run and the attempt, never on the dispatcher's free-text request_id (hstack#6120).
+          AGENT_PYTEST_OUT: ${{ runner.temp }}/agent-pytest-${{ github.run_id }}-${{ github.run_attempt }}
+          AGENT_PYTEST_SHA: ${{ inputs.sha }}
+          # The dispatch input, printed hex-encoded beside the seal so a reader knows which files a result covers.
+          AGENT_PYTEST_ARGS: ${{ inputs.pytest_args }}
+          # `agent_pytest.whole_file_credit`: whether pytest_command keeps a whole test file's suite selection.
+          AGENT_PYTEST_WHOLE_FILE_CREDIT: "false"
+          AGENT_PYTEST_TESTED_SHA: ${{ needs.tested.outputs.sha }}
+          AGENT_PYTEST_TESTED_RUNNER: ${{ needs.tested.outputs.runner }}
+          AGENT_PYTEST_LAUNCHER: ${{ needs.tested.outputs.launcher }}
+          AGENT_PYTEST_RAW_RC: ${{ needs.tested.outputs.rc }}
+          AGENT_PYTEST_RAW_TAIL: ${{ needs.tested.outputs.tail }}
+          TRUSTED_PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+        run: |
+          set -euo pipefail
+          py="$(PATH="$TRUSTED_PATH" command -v python3)"
+          exec "$py" -I "$GITHUB_WORKSPACE/trusted/scripts/agent_pytest_record.py" --out "$AGENT_PYTEST_OUT"
+
+      # Only a folder the recorder wrote, and it replaces an artifact of the same name: any job of the run could
+      # have uploaded one. The caller accepts it only against the seal the step above printed.
+      - name: Upload the result
+        if: ${{ !cancelled() && (steps.record.outcome == 'success' || steps.record.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-pytest-${{ inputs.request_id }}
+          path: ${{ runner.temp }}/agent-pytest-${{ github.run_id }}-${{ github.run_attempt }}
+          # deploy_evidence.proof_ttl_hours in days, rounded up: a red result on a release SHA stays readable for
+          # the whole proof window, and the deploy gate refuses a run on the SHA it cannot read (hstack#6306).
+          retention-days: 8
+          if-no-files-found: error
+          overwrite: true

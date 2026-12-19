@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Read-only PLATFORM board: cost, CI speed, deploy speed, shard walls, branch health.
+# The package is scripts/check_platform/; its reference is docs/check_platform.md.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Pin the measured repo to the checkout that contains this wrapper, not the
+# caller's CWD: the board imports the measurers that sit beside it.
+WRAPPER_REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+has_repo_root=0
+for a in "$@"; do
+    case "$a" in
+        --repo-root|--repo-root=*) has_repo_root=1; break ;;
+    esac
+done
+if [ "$has_repo_root" -eq 0 ]; then
+    set -- --repo-root "$WRAPPER_REPO_ROOT" "$@"
+fi
+exec python3 -m check_platform.cli "$@"

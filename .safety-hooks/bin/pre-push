@@ -1,0 +1,2714 @@
+#!/usr/bin/env bash
+# Git pre-push hook. Install by symlinking to .git/hooks/pre-push in each repo
+# (or by wiring via `hstack doctor --install-hooks` once that lands).
+#
+# Blocks direct pushes to main/master. Always routes changes through a feature
+# branch + PR.
+#
+# Bypass: LOSEIT_ALLOW_DANGEROUS=1
+
+set -eu
+
+# hstack-safety-hook-owner: this file is generated and REPLACED by hstack; do not edit
+INSTALLER_PREFIX="LOSEIT"
+
+_HOOK_NAME=pre-push
+_HOOK_SUBJECT="the checkout being pushed"
+_HOOK_ACTION="this push"
+# The shared-checkout attribution every hstack git hook that must know WHICH shared checkout it runs in
+# carries (pre-push, post-checkout). The engine renders this partial INTO each hook, so every installed
+# hook stays one standalone file that the installer can bake and verify (hstack#3870).
+#
+# The including hook sets, before the include:
+#   _HOOK_NAME     its git hook name, the prefix of every message ("hstack/<name>:");
+#   _HOOK_SUBJECT  how a message names the checkout ("the checkout being pushed");
+#   _HOOK_ACTION   what an UNKNOWN attribution withholds the bypass from ("this push").
+
+# The shared-checkout paths BAKED IN at install time — the same records
+# pre-commit.j2 carries, substituted by the same installer. Without them this
+# hook could only ever know the prefix of whoever installed it LAST, and with
+# one absolute ``core.hooksPath`` serving several repos that meant repo B's
+# dangerous flag waived the guard while pushing repo A (review of hstack#1650).
+# There is deliberately no peer-prefix list: no peer's flag is ever honoured
+# here, so the hook has no use for one.
+BAKED_SHARED_ROOTS='@@HSTACK_SHARED_ROOTS@@'
+_UNBAKED_SENTINEL="@@HSTACK_SHARED""_ROOTS@@"
+
+# A directory by IDENTITY rather than by spelling, or non-zero if it cannot be
+# resolved. CDPATH is unset because a match there makes ``cd`` PRINT the
+# directory it chose, which would be captured as the answer.
+#
+# A failure is NAMED on stderr, with ``$2`` saying whose path it was and
+# ``cd``'s own diagnostic saying why. It used to be swallowed into a bare
+# return code, so a record that stopped resolving -- a moved worktree, a
+# removed symlink, a permission change -- silently degraded attribution to
+# UNKNOWN on every later push, with nothing telling the operator which record
+# or what to repair (round-5 review MEDIUM on hstack#1650). The caller runs
+# this in a command substitution, so stderr is the only channel that reaches
+# the operator.
+_canonical_dir() {
+  local resolved
+  if ! resolved="$(unset CDPATH; cd -P -- "$1" 2>&1 && pwd -P)"; then
+    echo "hstack/${_HOOK_NAME}: WARNING - ${2:-a path} names '$1', which cannot be resolved: ${resolved:-cd failed without a diagnostic}" >&2
+    return 1
+  fi
+  if [ -z "$resolved" ]; then
+    echo "hstack/${_HOOK_NAME}: WARNING - ${2:-a path} names '$1', which resolved to an empty path" >&2
+    return 1
+  fi
+  printf '%s' "$resolved"
+}
+
+# The prefix recorded for a checkout, or empty. Split so the lookup is one
+# named thing rather than a loop inline in the guard.
+_prefix_for_checkout() {
+  local want="$1" want_canonical baked_prefix baked_path baked_canonical
+  [ "$BAKED_SHARED_ROOTS" != "$_UNBAKED_SENTINEL" ] || return 1
+  [ -n "$BAKED_SHARED_ROOTS" ] || return 1
+  # Failure to resolve is not fatal: the raw comparison below still runs, so a
+  # checkout that cannot be reached behaves exactly as it did before.
+  want_canonical="$(_canonical_dir "$want" "$_HOOK_SUBJECT")" || want_canonical=""
+  local unresolved=0
+  while IFS=$'\t' read -r baked_prefix baked_path; do
+    [ -n "$baked_path" ] || continue
+    if [ "$baked_path" = "$want" ]; then
+      printf '%s' "$baked_prefix"
+      return 0
+    fi
+    # Spelling is not identity. The baked path is whatever the environment
+    # held at activation time -- it may carry ``..`` or a symlinked component
+    # -- while git reports a NORMALIZED root, so the two name one checkout in
+    # two ways and the string test misses. A miss is not neutral: it falls
+    # through to the broad peer-prefix bypass below, where ANY peer prefix's
+    # dangerous flag waives THIS repo's protected-branch block. A difference in
+    # spelling therefore silently widened the waiver across every repo sharing
+    # one ``core.hooksPath`` (hstack#1650 review HIGH).
+    if [ -z "$want_canonical" ]; then
+      unresolved=1
+      continue
+    fi
+    if ! baked_canonical="$(_canonical_dir "$baked_path" "the baked shared-checkout record for ${baked_prefix}")"; then
+      # A record naming a directory this host cannot resolve. It may BE this
+      # checkout under a spelling that no longer exists -- a removed symlink,
+      # a moved worktree -- and there is no way to tell from here. Attribution
+      # is therefore UNKNOWN rather than absent, which is a distinction the
+      # caller must make: "no records" widens the bypass to every peer prefix,
+      # and answering that for a checkout somebody DID bake a record for is
+      # how one repo's dangerous flag ends up waiving another repo's
+      # protected-branch block (hstack#1650 review HIGH). The record and the
+      # cause were just named above; this line says what follows from it.
+      echo "hstack/${_HOOK_NAME}: WARNING - attribution of this checkout is therefore UNKNOWN and no bypass flag is honoured for ${_HOOK_ACTION}; re-run scripts/activate-safety-hooks.sh from ${baked_prefix}'s checkout at its current location to repair the record." >&2
+      unresolved=1
+      continue
+    fi
+    if [ "$baked_canonical" = "$want_canonical" ]; then
+      printf '%s' "$baked_prefix"
+      return 0
+    fi
+  done < <(printf '%s\n' "$BAKED_SHARED_ROOTS")
+  [ "$unresolved" = "0" ] || return 2
+  return 1
+}
+
+_dangerous_for_prefix() {
+  case "$1" in
+    "" | *[!A-Za-z0-9_]* | [0-9]*) return 1 ;;
+  esac
+  local var="${1}_ALLOW_DANGEROUS"
+  [ "${!var:-0}" = "1" ]
+}
+
+# BUFFER FIRST, before any exit path. A pre-push hook is handed the ref list on
+# STDIN and it can only be read ONCE, so every consumer — this guard AND any
+# consumer hook we displaced — must be fed from the same buffered copy.
+tmp_input="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push.XXXXXX")"
+trap 'rm -f "$tmp_input"' EXIT
+cat >"$tmp_input"
+
+# TAG-ONLY PUSH FAST PATH. When EVERY pushed line's REMOTE ref is under
+# ``refs/tags/`` (a tag create, move or delete), the guards that only protect
+# BRANCHES are skipped: the PR-writer lease guard and the MEDIUM-defer gate,
+# both of which read ``refs/heads/*`` lines only, so for such a push they did
+# nothing but cost a python3 start and a ``gh`` probe. A fleet scratch tag
+# (``refs/tags/agent-pytest/<sha>-<nonce>``, pushed before every remote test
+# run) paid for them on every run. What still runs for a tag: the dangerous-
+# mode scoping above, the ISOLATION guard (a CONTENT guard: a tag can upload
+# commits that are on no branch, so they are scanned exactly as for a branch),
+# the protected-branch block (builtins only, and it cannot match a tag), and
+# any consumer hook chained by ``_exit_allowing``. Each line is parsed as the
+# four fields git documents (<local ref> <local sha> <remote ref> <remote
+# sha>), never by a substring of the whole input: one line that is not
+# exactly four fields, or one remote ref outside ``refs/tags/`` (a branch,
+# ``refs/heads/tags/x`` included), takes the full path. No line at all also
+# takes the full path, and so does a blank line or any unterminated last
+# line, whatever it holds.
+_push_is_tags_only() {
+  local remote_ref remote_sha extra last="" seen=0
+  # Git terminates every record, so an unterminated last one is malformed;
+  # checked on the raw bytes, because ``read`` splits a whitespace-only partial
+  # record down to nothing before any field check could see it. The sentinel
+  # makes the check positive: a command substitution strips a trailing newline
+  # and drops a NUL, so an empty capture cannot prove the last byte was one.
+  last="$(tail -c 1 "$tmp_input" && printf .)" || return 1
+  [ "$last" = $'\n.' ] || return 1
+  while read -r _ _ remote_ref remote_sha extra; do
+    if [ -z "$remote_sha" ] || [ -n "$extra" ]; then
+      return 1
+    fi
+    case "$remote_ref" in
+      refs/tags/?*) seen=1 ;;
+      *) return 1 ;;
+    esac
+  done <"$tmp_input"
+  [ "$seen" = "1" ]
+}
+_tags_only_push=0
+if _push_is_tags_only; then
+  _tags_only_push=1
+fi
+
+# A pre-existing consumer hook was preserved at install time rather than
+# overwritten: installing hstack must ADD a guard, never silently delete a
+# repo's own validation or security check (hstack#1650 review HIGH — the
+# activation script now writes into the configured ``core.hooksPath``, which is
+# exactly where a hook manager keeps one). Every path that ALLOWS the push hands
+# off to it, with the buffered ref list replayed on stdin and the original argv
+# (remote name, remote URL) intact.
+#
+# Run, do not ``exec``: exec would replace this process and the EXIT trap above
+# would never fire, leaking the temp file on every push.
+_exit_allowing() {
+  # A hook in ``pre-hstack.d/<same name>`` keeps its OWN basename, so a hook
+  # that selects its checks from ``basename "$0"`` still sees the name git
+  # would have given it. Activation never puts one there: it refuses over a
+  # foreign hook, because a hook moved to another directory loses what sits
+  # beside it (``dirname "$0"``). An operator who decided a hook does not
+  # depend on its location places it there by hand (hstack#1650).
+  local dir="${0%/*}" name="${0##*/}"
+  local preserved="${dir}/pre-hstack.d/${name}"
+  # The pre-#1650 layout, so an install made before the move still chains.
+  local legacy="${0}.pre-hstack"
+  if [ -x "$preserved" ]; then
+    "$preserved" "$@" <"$tmp_input"
+    exit $?
+  fi
+  if [ -x "$legacy" ]; then
+    "$legacy" "$@" <"$tmp_input"
+    exit $?
+  fi
+  exit 0
+}
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+
+# hstack#6433 / hstack#6502: every gh call this hook makes goes through scripts/gh_backoff.py, so GitHub's SECONDARY
+# rate limit (the primary limit's words with most of the quota left), or a call that times out, is retried with a
+# bounded backoff (20 s, 60 s, 120 s; Retry-After honoured) and then refused with a message that says so, while a
+# PRIMARY exhaustion is refused at once. stdout, stderr and the exit status pass through unchanged. A checkout
+# without the helper (a partial sync) calls gh directly, as before, and names the missing helper only when that call
+# fails: a successful answer stays byte-identical, so a caller that merges stderr into its value (2>&1) reads the same
+# value as before. The wrapper is not named `gh`: a `command -v gh` presence check must keep meaning "the gh binary
+# exists".
+_hstack_gh() {
+  local helper="${repo_root}/scripts/gh_backoff.py" rc=0
+  if [ -f "$helper" ]; then
+    python3 "$helper" -- gh "$@"
+    return
+  fi
+  gh "$@" || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "hstack/pre-push: NOTE ${helper} is missing (re-run hstack sync), so this gh call ran without the rate-limit backoff of hstack#6433" >&2
+  fi
+  return "$rc"
+}
+
+# Dangerous mode waives OUR guard, never the consumer hook we displaced.
+#
+# Scoped to the repo being PUSHED, not to whoever installed this file. When the
+# checkout has a baked prefix, ONLY that prefix's flag counts. When it does not
+# (an unbaked install, or a repo this hook was never activated for) the only
+# flag honoured is the INSTALLER's -- the single variable this hook read before
+# attribution existed. A peer's flag is never accepted: a per-prefix opt-in
+# must not escape its prefix (CLAUDE.md "Per-prefix escape hatch"), and an
+# earlier revision that looped over every peer prefix here let
+# a peer prefix's flag waive a push the hook could not even attribute
+# (hstack#1650 review HIGH).
+_attribution_rc=0
+_push_prefix="$(_prefix_for_checkout "$repo_root")" || _attribution_rc=$?
+[ "$_attribution_rc" = "0" ] || _push_prefix=""
+
+# EVERY prefix-scoped variable this hook reads is derived from one answer, so a
+# later gate cannot silently keep using the INSTALLER's prefix after the
+# dangerous flag was scoped to the checkout. That divergence was reachable:
+# with one core.hooksPath serving several repos, the installer prefix's
+# medium-push flag skipped the MEDIUM-defer gate while pushing a DIFFERENT
+# checkout (hstack#1650 review HIGH).
+#
+# An UNKNOWN attribution (rc=2) yields NO prefix at all, not the installer's.
+# The DANGEROUS branch below already refused to fall back there, but this line
+# fell back anyway, so every OTHER prefix-scoped flag -- the MEDIUM-defer bypass
+# among them -- went on reading the installer's name and the cross-repo bypass
+# this change closes was reachable through the second door (round-3 review
+# HIGH). An empty prefix is deliberate: a flag with no owner is honoured by
+# nobody, and every read of one is guarded below.
+if [ "$_attribution_rc" = "2" ]; then
+  EFFECTIVE_PREFIX=""
+else
+  EFFECTIVE_PREFIX="${_push_prefix:-$INSTALLER_PREFIX}"
+fi
+ALLOW_DANGEROUS_VAR="${EFFECTIVE_PREFIX:+${EFFECTIVE_PREFIX}_ALLOW_DANGEROUS}"
+# Prose only. With no attribution there is no flag to name, and saying so
+# beats advising a variable nothing reads.
+ALLOW_DANGEROUS_ADVICE="${ALLOW_DANGEROUS_VAR:-<none: this checkout could not be attributed to an installed prefix, so no bypass flag is honoured here>}"
+
+if [ -n "$_push_prefix" ]; then
+  if _dangerous_for_prefix "$_push_prefix"; then
+    _exit_allowing "$@"
+  fi
+elif [ "$_attribution_rc" = "2" ]; then
+  # Attribution was attempted against real records and came back UNKNOWN. The
+  # installer fallback below exists for a checkout nobody baked a record for;
+  # using it here would answer "unbaked" for a checkout somebody DID bake, and
+  # accept the installer's flag for a repo that may well be another prefix's.
+  :
+else
+  if _dangerous_for_prefix "$INSTALLER_PREFIX"; then
+    _exit_allowing "$@"
+  fi
+fi
+# PR-writer-lease guard. The guard script lives in the ``scripts`` group, which
+# a ``peer_visibility: isolated`` / minimal consumer must NOT sync (it is a
+# leaky operator-fleet group). When the script is absent, DEGRADE GRACEFULLY —
+# skip the lease check with a note rather than blocking every push (hstack#1203).
+# The lease guard is only meaningful when the daemon / lease tooling is present;
+# a solo consumer has no concurrent writers, so there is no lease to honor. The
+# protected-branch + force-push blocks below still apply. Same posture as the
+# MEDIUM-defer gate further down: no-op on a genuinely MISSING tool, but fail
+# CLOSED when the tool IS present yet cannot run (e.g. lease guard present but
+# python3 missing — that is a broken install, not a minimal deploy).
+scripts_dir="${repo_root}/scripts"
+lease_guard="${scripts_dir}/pr-writer-lease.py"
+# Degrade ONLY when the whole ``scripts`` group is genuinely not synced. That is
+# a RENDER-TIME fact, so it is rendered in rather than inferred from the
+# filesystem. Both earlier spellings inferred it and both were wrong: file-tests
+# on the guard (``! -f`` / ``! -e``) conflate "absent" with a permission failure
+# on a PRESENT guard, which must fail CLOSED (#1205 review); and the ``-d
+# scripts/`` test that replaced them assumed ``scripts/`` exists if and only if
+# the ``scripts`` group is synced — but the ``agent-safety`` group renders
+# ``check-isolation.sh`` and the two activation scripts into ``scripts/``
+# WITHOUT it. A freshly-synced isolated consumer therefore had a ``scripts/``
+# directory, no lease guard, and EVERY push refused as a "broken install" —
+# bricking exactly the shape whose only isolation-guard invoker is this hook.
+scripts_group_synced=1
+if [ "$_tags_only_push" = "1" ]; then
+  # Tag-only push: the lease guard reads refs/heads/* lines only, so it has
+  # nothing to check here (see the fast path at the top of this hook).
+  :
+elif [ -f "$lease_guard" ]; then
+  # Guard present and a regular file: run it; fail CLOSED if it cannot run.
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "hstack/pre-push: BLOCKED - python3 is required for the PR writer lease guard (which IS present)." >&2
+    exit 1
+  fi
+  if ! python3 "$lease_guard" guard-push --repo-root "$repo_root" <"$tmp_input"; then
+    exit 1
+  fi
+elif [ "$scripts_group_synced" = "0" ]; then
+  # The 'scripts' group is not synced — the isolated/solo shape. Genuinely
+  # nothing to guard; degrade with a note. The protected-branch + force-push
+  # blocks below still apply.
+  echo "hstack/pre-push: note - 'scripts' group not synced for this consumer; the PR writer lease guard is absent (e.g. an isolated/solo consumer). Skipping the lease check; protected-branch and force-push guards still apply." >&2
+else
+  # scripts/ IS present but the guard is missing / not a regular file /
+  # unreadable — a broken install or permission problem, NOT a minimal deploy.
+  echo "hstack/pre-push: BLOCKED - PR writer lease guard at $lease_guard is not a usable regular file though the 'scripts' group is present (broken install / permissions / dangling symlink). Refusing to push." >&2
+  exit 1
+fi
+
+# Isolation guard. ``scripts/check-isolation.sh`` ships in the ``agent-safety``
+# group, which an isolated consumer renders WITHOUT ``scripts`` — and the only
+# other invocation of it lives in ``scripts/run-local-quality-gate.sh``. Such a
+# consumer received the guard and never ran it, which is precisely the shape the
+# guard exists to protect. Running it here closes that hole, because
+# ``agent-safety`` and ``safety-hooks`` are both groups an isolated consumer
+# does render.
+#
+# Absence is a SKIP here, unlike in the quality gate, and the asymmetry is
+# deliberate: the gate ships in the SAME group as the guard, so a guard missing
+# THERE means a deliberate exclude or a deletion. This wrapper ships in a
+# DIFFERENT group, so a safety-hooks-only consumer legitimately has no guard to
+# run. Present-but-unusable still fails closed, same posture as the lease guard.
+#
+# What is scanned is the COMMITS BEING PUSHED, not the worktree. A worktree scan
+# here is trivially defeated and would be security theatre: commit a foreign
+# token, restore a clean worktree, push HEAD — the scan reads the clean file and
+# waves through the commit that actually publishes the reference. Each local SHA
+# on stdin is therefore scanned at its own tree via ``--rev``.
+#
+# EVERY newly published commit is scanned, not just each ref's tip. A push of
+# A->B->C where B introduces a foreign token and C removes it leaves B — and the
+# disclosure — permanently reachable in the remote's history, while a tip-only
+# scan reports the push clean. The range is what this push ADDS to the remote:
+# ``<remote sha>..<local sha>``, or, for a ref the remote does not have yet,
+# everything not already reachable from that remote.
+isolation_guard="${scripts_dir}/check-isolation.sh"
+# A SYMLINK is refused even when it resolves. ``-f`` follows the link, so a
+# guard replaced by a link to an external script that exits 0 was accepted and
+# the scan skipped -- the managed file is what this hook is entitled to run,
+# and its content is what review and the drift guard actually see. Every
+# rendered agent-safety script is a regular file, so nothing a sync produces
+# is refused here (round-7 review).
+if [ -f "$isolation_guard" ] && [ ! -L "$isolation_guard" ]; then
+  # THE DESTINATION, NOT THE NAME. Git passes the remote's name as $1 and the
+  # URL this push actually goes to as $2 — the `pushurl` when one is configured,
+  # and identical to $1 when the caller pushed to a URL directly. `git ls-remote
+  # <name>` answers about the FETCH url, so on a remote that fetches from A and
+  # pushes to B every tip of A became an exclusion: a commit only A carries was
+  # treated as already published and went to B unscanned, which is precisely the
+  # commit this guard exists to stop. Fall back to $1 when a caller (a test
+  # harness, a hand-run hook) passed only one argument.
+  # Replace the userinfo of any URL in the text with a marker. Applied to the
+  # push destination AND to git's own output, since git echoes the URL back.
+  _redact_userinfo() {
+    printf '%s' "$1" | sed -E 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]]+@#\1<redacted>@#g'
+  }
+  # Every walk below reads the REAL objects: a ``refs/replace/*`` ref (or a
+  # grafts file) is writable locally and would let a replaced advertised tip
+  # claim a leaking unpublished commit as its parent, so the ``^<tip>``
+  # exclusion would subtract it unscanned (hstack#6395, review round 3).
+  # A graft file that cannot exist (ENOTDIR), not /dev/null: git prints a
+  # deprecation hint on every command when the graft file opens.
+  export GIT_NO_REPLACE_OBJECTS=1
+  export GIT_GRAFT_FILE=/dev/null/hstack-no-grafts
+  isolation_remote="${2:-${1:-}}"
+  isolation_remote_name="${1:-}"
+  # A push destination may be an HTTPS URL carrying userinfo, and git repeats
+  # the URL in its own diagnostics, so every failure note printed the token to
+  # the terminal, to CI logs, and to whatever an agent session records
+  # (round-2 review). Both the destination this hook prints and the text git
+  # produced go through the redaction; the UNREDACTED value stays in
+  # ``isolation_remote`` because that is what git must actually be handed.
+  isolation_remote_shown="$(_redact_userinfo "$isolation_remote")"
+  isolation_scanned=""
+  isolation_excludes=""
+  isolation_tips_probed=0
+  # How many advertised-but-unfetched tips one push will try to fetch, in a
+  # single batched call. Bounds the argument list on a repository that
+  # advertises thousands of refs; exceeding it is reported, never silent.
+  ISOLATION_MAX_TIP_FETCH=64
+
+  # Resolve, ONCE per push, what the remote currently has. Failing to reach it is
+  # NOT fatal and NOT a silent pass: the exclude list simply stays empty, so the
+  # new ref's whole reachable history is scanned instead. Over-scanning is slow;
+  # under-scanning publishes an unscanned commit.
+  #
+  # git can exit 0 and STILL write to stderr -- an xcrun warning on a developer
+  # Mac, a safe.directory note -- so `2>&1` puts those words INSIDE a value the
+  # hook then reads as a list of object names. A word such as `warning:` becomes
+  # an invalid revision, the guard is asked about it, and the push is refused
+  # over git's own diagnostic (round-3 review). The two streams are captured
+  # apart: the SHA list stays machine-readable and the diagnostic still reaches
+  # the note, which is why it was being merged in the first place.
+  ISOLATION_CAPTURE_OUT=""
+  ISOLATION_CAPTURE_ERR=""
+  ISOLATION_CAPTURE_RC=0
+  isolation_capture() {
+    local err_file=""
+    err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-capture.XXXXXX")" || err_file=""
+    if [ -z "$err_file" ]; then
+      # REFUSE rather than run the command uncaptured: git echoes a push URL
+      # back, the URL may carry userinfo, and uncaptured stderr reaches this
+      # terminal without redaction (agent-review HIGH on hstack#1667). This is
+      # not the wider-scan degradation for a failing remote: nothing ran here.
+      echo "hstack/pre-push: cannot create a capture file in ${TMPDIR:-/tmp} for '$1 $2'; refusing the push rather than run git with unredacted stderr." >&2
+      exit 1
+    fi
+    ISOLATION_CAPTURE_RC=0
+    ISOLATION_CAPTURE_OUT="$("$@" 2>"$err_file")" || ISOLATION_CAPTURE_RC=$?
+    ISOLATION_CAPTURE_ERR="$(cat "$err_file")"
+    # A git that SUCCEEDS can still have said something worth reading -- an
+    # xcrun notice, a safe.directory warning. Only FAILING callers re-emit
+    # ISOLATION_CAPTURE_ERR, so on the success path the text was captured and
+    # then dropped, which is worse than never having redirected it. Redacted,
+    # because git echoes a push URL back and that URL may carry userinfo
+    # (round-9 review; the guard's own helper was fixed for this in round 8 and
+    # this sibling was not).
+    if [ "$ISOLATION_CAPTURE_RC" -eq 0 ] && [ -n "$ISOLATION_CAPTURE_ERR" ]; then
+      _redact_userinfo "$ISOLATION_CAPTURE_ERR" >&2
+      echo >&2
+    fi
+    rm -f "$err_file"
+    return 0
+  }
+
+  # Run ``git rev-list`` over <revision>... plus every remote exclusion, with
+  # the list on STDIN (one revision per line), never on argv. Each advertised
+  # tip is one ``^<sha>`` word in `isolation_excludes`, and a remote advertising
+  # ~20k refs made that argv too long to exec: git never started, rev-list
+  # "failed", and EVERY push of a new ref was refused (hstack#5351). The builtin
+  # printf has no exec limit, and ``--stdin`` takes the same revisions and the
+  # same caret exclusions, so the range is exactly the argv one. The excludes
+  # are split on whitespace exactly as the unquoted argv word was. Through
+  # isolation_capture, so stderr is captured and redacted as before. A list
+  # file that cannot be created or fully written REFUSES the push: running a
+  # partial list would exclude less (a wider scan at best) or nothing at all.
+  isolation_rev_list() {  # <revision>... -> ISOLATION_CAPTURE_OUT/ERR/RC
+    local list_file=""
+    list_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-revs.XXXXXX")" || list_file=""
+    if [ -z "$list_file" ]; then
+      echo "hstack/pre-push: BLOCKED - cannot create the revision list file ${TMPDIR:-/tmp}/hstack-pre-push-revs.XXXXXX for git rev-list --stdin; refusing the push rather than skip or narrow the isolation scan." >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$@" $isolation_excludes > "$list_file"; then
+      rm -f "$list_file"
+      echo "hstack/pre-push: BLOCKED - could not write the revision list file ${list_file} for git rev-list --stdin; refusing the push rather than scan a partial range." >&2
+      exit 1
+    fi
+    isolation_capture git rev-list --stdin < "$list_file"
+    rm -f "$list_file"
+    return 0
+  }
+
+  # Split across four functions so each stays inside the 30-line cap and so the
+  # three failure surfaces — listing, probing, fetching — each own their reporting.
+  # Probing and fetching return 0 on failure: their degradation is a WIDER but
+  # still bounded scan. The destination's listing is the exception: without it
+  # the scan is the whole history, so it refuses instead (hstack#6425).
+
+  # TWO LISTINGS, for two reasons. The FAST path, on every push, lists heads
+  # and tags only: a commit the remote carries under a branch or a tag is
+  # already published, so excluding its tip is correct. GitHub's
+  # ``refs/pull/*`` is NOT listed there: it dominates a busy remote
+  # (hstack#6364, measured on a consumer on 2026-12-13: 23,488 advertised refs,
+  # 20,125 of them ``refs/pull/*``, 86 %), and listing and parsing them put
+  # 122 s of a tags-only scratch-tag push inside this hook, past the 300 s
+  # bound of a remote test run. A tip not excluded only WIDENS the content
+  # scan (``^<sha>`` exclusions can only remove commits from it), so the fast
+  # path never skips a commit it would otherwise have scanned.
+  # The FULL listing (every advertised ref) is read only when the scan would
+  # REFUSE, by isolation_already_published below: a commit the remote already
+  # advertises under ANY ref - ``refs/pull/*``, a notes ref, a custom
+  # namespace - is already published, and refusing it would let one old
+  # leaking commit block every later push built on it. So a refusal stands
+  # only for a commit no advertised tip reaches, and the whole advertisement
+  # is paid on that rare path alone. A full listing that fails leaves the
+  # refusal standing (fail closed).
+  #
+  # AN UNREADABLE ADVERTISEMENT REFUSES THE PUSH (hstack#6425). Without the
+  # destination's heads and tags nothing can be excluded, and the scan used to
+  # fall back to the new ref's WHOLE history: correct, but unbounded. A
+  # consumer push over a dropped network walked 21,011 commits and sat in this
+  # hook for its full 3,600 s timeout. A failed listing tells the hook nothing
+  # new about the remote, so waiting an hour is no more correct than refusing
+  # now. The listing is tried 3 times (backoff 2 s, then 5 s; each attempt
+  # under git's own transport timeouts, as before), then the push is REFUSED,
+  # naming the remote, the failing step and git's redacted stderr. The temp
+  # file and the parse refuse the same way, at once. Nothing is skipped: the
+  # push simply does not happen, and a retry once the remote answers scans
+  # exactly what it always did. Returns 1 after the BLOCKED line; the caller
+  # (isolation_list_once) ends the hook.
+  isolation_list_remote_tips() {  # -> tips on stdout; 1 after a BLOCKED line when unreadable
+    local attempt=0 delay cause=""
+    for delay in 0 2 5; do
+      if [ "$delay" -ne 0 ]; then
+        echo "hstack/pre-push: note - ${cause}; retrying in ${delay} s." >&2
+        sleep "$delay"
+      fi
+      attempt=$((attempt + 1))
+      isolation_capture git ls-remote --heads --tags "$isolation_remote"
+      [ "$ISOLATION_CAPTURE_RC" -ne 0 ] || break
+      # git's stderr tells auth, permission, transport and invalid-remote
+      # failures apart; an exit code alone gave the operator nothing to act on.
+      cause="could not list ${isolation_remote_shown}'s heads and tags (step: git ls-remote, attempt ${attempt} of 3, exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}"))"
+    done
+    if [ "$ISOLATION_CAPTURE_RC" -eq 0 ]; then
+      cause=""
+      # ONE awk over a file, NOT a bash read loop. Bash reads a pipe one BYTE per
+      # read(2) so it never over-consumes, and the former loop (a process
+      # substitution, i.e. a pipe) therefore made ~1.3M system calls for the
+      # ~22.5k lines a GitHub remote advertises (refs/pull/* mostly): measured on
+      # a fleet consumer at load ~100 on 16 cores, that loop alone was 773 s of a
+      # 780 s traced push and the push took 212 s untraced, past the 300 s bound
+      # of a remote test run. The loop before THAT one was quadratic (~40 min).
+      # A file, not a pipeline: awk's own status is the whole status, so a parse
+      # failure is seen here and reported rather than read as a short list
+      # (round-4 review). Duplicate SHAs (a branch and its refs/pull/N/head) are
+      # dropped: excluding one twice changes nothing but the work.
+      isolation_first_fields "$ISOLATION_CAPTURE_OUT" \
+        || cause="could not read ${isolation_remote_shown}'s advertised heads and tags (step: ${ISOLATION_FIELDS_STEP})"
+    fi
+    if [ -n "$cause" ]; then
+      echo "hstack/pre-push: BLOCKED - ${cause}. Without the remote's advertisement the isolation scan cannot tell which commits it already publishes, and scanning the new ref's whole history is unbounded, so the push is refused rather than scanned for hours or skipped. Nothing was published; retry when the remote answers." >&2
+      return 1
+    fi
+    printf '%s\n' "$ISOLATION_FIELDS_OUT"
+    return 0
+  }
+
+  # The first whitespace-separated field of every non-blank line of <text>,
+  # each SHA once, in first-seen order, into ISOLATION_FIELDS_OUT. Returns 1
+  # (after saying why, once) when the parse could not run, with the failing
+  # step in ISOLATION_FIELDS_STEP. Each caller says what follows: the
+  # destination's listing refuses the push, origin's adds no exclusion, and
+  # the full listing keeps its refusal.
+  isolation_first_fields() {  # <text>
+    local fields_file="" rc=0
+    ISOLATION_FIELDS_OUT=""
+    ISOLATION_FIELDS_STEP=""
+    fields_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-fields.XXXXXX")" || fields_file=""
+    if [ -z "$fields_file" ]; then
+      ISOLATION_FIELDS_STEP="temp file"
+      echo "hstack/pre-push: note - could not create a temp file in ${TMPDIR:-/tmp} to read ${isolation_remote_shown}'s advertised refs." >&2
+      return 1
+    fi
+    printf '%s\n' "$1" > "$fields_file" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      # On stdin, not as an operand: awk reads an operand shaped like
+      # ``name=value`` (a relative TMPDIR such as ``cache=push``) as a variable
+      # assignment and would then parse the hook's drained stdin instead.
+      ISOLATION_FIELDS_OUT="$(awk 'NF && !seen[$1]++ { print $1 }' < "$fields_file")" || rc=$?
+    fi
+    rm -f "$fields_file"
+    if [ "$rc" -ne 0 ]; then
+      ISOLATION_FIELDS_OUT=""
+      ISOLATION_FIELDS_STEP="parse"
+      echo "hstack/pre-push: note - could not parse ${isolation_remote_shown}'s advertised refs (exit $rc)." >&2
+      return 1
+    fi
+    return 0
+  }
+
+  # Sort advertised tips into "already here" (excludable now) and "advertised but
+  # absent" (worth one batched fetch). Sets `isolation_excludes`,
+  # `isolation_missing_tips` and `isolation_missing_n` — bash 3.2 has no namerefs,
+  # so the shared state is named rather than passed back.
+  # ONE fork for the whole list, not one per tip. ``git cat-file -e`` in a loop
+  # spawned a process per advertised ref, and this partition now runs on the
+  # ORDINARY existing-ref push as well — so on a remote that advertises every
+  # ``refs/pull/*`` (GitHub does; hstack is past PR #1900) a plain ``git push``
+  # spawned thousands of processes before it had even decided whether the push
+  # was to a protected branch (agent-review MEDIUM on hstack#1667).
+  #
+  # ``--batch-check`` answers exactly the question the loop asked, for every tip
+  # at once: it prints ``<sha> <type> <size>`` for an object this clone HAS and
+  # ``<input> missing`` for one it does not — including for an input that is not
+  # a valid object name at all, which is the same "cannot be excluded" outcome
+  # the per-tip probe reached through rc 128. Still NO ``^{commit}`` peel, for
+  # the same reason as before: peeling turns "we never fetched this tip" into a
+  # hard failure and logs a scary note on the normal path.
+  #
+  # Split into a probe (one fork, sets `isolation_batch_verdicts`) and a sorter
+  # so each stays under the fleet function-size cap; the partition itself only
+  # sequences them.
+  isolation_partition_tips() {  # <tips>
+    isolation_missing_tips=""
+    isolation_missing_n=0
+    isolation_batch_verdicts=""
+    isolation_probe_tips "$1" || return 0
+    isolation_sort_verdicts "$isolation_batch_verdicts"
+    return 0
+  }
+
+  # Run the single ``git cat-file --batch-check`` over <tips> and leave its
+  # output in `isolation_batch_verdicts`. Returns non-zero (after saying why,
+  # once) when there is nothing to sort, so the caller degrades to a wider scan.
+  isolation_probe_tips() {  # <tips>
+    local batch_rc tips_file=""
+    # A redirect from a file, NOT a pipeline: without ``pipefail`` a pipeline
+    # reports only the LAST command's status, and a short or empty list read
+    # exactly like a complete one — the failure shape this file has already been
+    # bitten by twice. A here-string would say the same thing in one line and
+    # cannot be written here: these templates render with shell-safe Jinja
+    # delimiters, so ``<`` doubled OPENS a tag and the render, not the hook,
+    # would be what broke. Through isolation_capture so git's stderr cannot be
+    # parsed as an object name, and so a warning on the success path still
+    # reaches the operator redacted.
+    tips_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-tips.XXXXXX")" || tips_file=""
+    if [ -z "$tips_file" ]; then
+      # Degrade, do not refuse: unlike isolation_capture (which would otherwise
+      # run git with unredacted stderr) nothing unsafe happens by skipping this
+      # — the exclude list stays empty and the scan is wider.
+      echo "hstack/pre-push: note - could not create a temp file in ${TMPDIR:-/tmp} to test ${isolation_remote_shown}'s advertised tips; excluding fewer commits and scanning more." >&2
+      return 1
+    fi
+    printf '%s\n' "$1" > "$tips_file"
+    isolation_capture git cat-file --batch-check < "$tips_file"
+    rm -f "$tips_file"
+    batch_rc="$ISOLATION_CAPTURE_RC"
+    if [ "$batch_rc" -ne 0 ]; then
+      # Degrade the documented way: nothing is excluded, the scan is wider, the
+      # push still happens. Said ONCE for the whole list rather than per tip.
+      echo "hstack/pre-push: note - could not test ${isolation_remote_shown}'s advertised tips against the local object store (git cat-file --batch-check exited $batch_rc: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); excluding fewer commits and scanning more." >&2
+      return 1
+    fi
+    isolation_batch_verdicts="$ISOLATION_CAPTURE_OUT"
+    return 0
+  }
+
+  # Sort ``--batch-check`` lines into excludes (present) and missing tips
+  # (advertised but absent); lines with no verdict field are counted and
+  # reported once.
+  #
+  # A verdict line is ``<name> missing`` / ``<name> ambiguous`` for a tip this
+  # clone does not have, ``<name> <type> <size>`` for one it has, and anything
+  # with no second field is unreadable. ABSENT is not absent-and-therefore-
+  # unpublished: the remote advertises it, so everything behind it IS
+  # published, including commits this clone has by another route. Dropping it
+  # would re-scan that history and could refuse a push over a token the remote
+  # already serves, so a missing tip is collected and its boundary fetched,
+  # exactly as the existing-ref path does. An unreadable line is neither
+  # excluded nor fetched: counted, and reported once.
+  #
+  # awk over a FILE, not a bash read loop over a pipe: bash reads a pipe one
+  # byte per read(2), so the former loop cost ~1.3M system calls on a remote
+  # advertising ~22.5k refs and, on a host at load ~100, longer than the push
+  # it guarded (same defect as isolation_list_remote_tips). One awk pass per
+  # output keeps every step linear and leaves awk's status the whole status.
+  # Any failure excludes NOTHING from this list, the documented wider scan.
+  isolation_sort_verdicts() {  # <batch-check output>
+    local verdict_file="" missing="" excludes="" counts="" rc=0
+    verdict_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-verdicts.XXXXXX")" || verdict_file=""
+    if [ -z "$verdict_file" ]; then
+      echo "hstack/pre-push: note - could not create a temp file in ${TMPDIR:-/tmp} to sort ${isolation_remote_shown}'s tip verdicts; excluding fewer commits and scanning more." >&2
+      return 0
+    fi
+    printf '%s\n' "$1" > "$verdict_file" || rc=$?
+    [ "$rc" -ne 0 ] || missing="$(isolation_verdicts_awk missing "$verdict_file")" || rc=$?
+    [ "$rc" -ne 0 ] || excludes="$(isolation_verdicts_awk excludes "$verdict_file")" || rc=$?
+    [ "$rc" -ne 0 ] || counts="$(isolation_verdicts_awk counts "$verdict_file")" || rc=$?
+    rm -f "$verdict_file"
+    case "$counts" in
+      [0-9]*" "[0-9]*) ;;
+      *) [ "$rc" -ne 0 ] || rc=70 ;;
+    esac
+    if [ "$rc" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not sort ${isolation_remote_shown}'s tip verdicts (exit $rc); excluding fewer commits and scanning more." >&2
+      return 0
+    fi
+    isolation_missing_n="${counts%% *}"
+    # Appended only when non-empty: a lone separator would read as a missing
+    # tip, and the fetch below would then run with no SHA at all, i.e. fetch
+    # the remote's default refspecs on every push.
+    [ -z "$missing" ] || isolation_missing_tips="${isolation_missing_tips} ${missing}"
+    [ -z "$excludes" ] || isolation_excludes="${isolation_excludes} ${excludes}"
+    if [ "${counts##* }" -gt 0 ]; then
+      echo "hstack/pre-push: note - ${counts##* } line(s) of git cat-file --batch-check output could not be read as a tip verdict; those boundaries are not excluded, so the scan is wider." >&2
+    fi
+    return 0
+  }
+
+  # One pass of the verdict sort over <file>: ``missing`` prints the absent
+  # tips, ``excludes`` prints ``^<sha>`` for the present ones (both space-
+  # separated, as the variables they feed always were), ``counts`` prints
+  # ``<missing> <unreadable>``. The file goes on stdin, never as an operand
+  # (see isolation_first_fields).
+  isolation_verdicts_awk() {  # <missing|excludes|counts> <file>
+    awk -v mode="$1" '
+      BEGIN { ORS = (mode == "counts") ? "\n" : " " }
+      NF == 0 { next }
+      NF == 1 { unreadable++; next }
+      $2 ~ /^(missing|ambiguous)/ { absent++; if (mode == "missing") print $1; next }
+      { if (mode == "excludes") print "^" $1 }
+      END { if (mode == "counts") print absent + 0, unreadable + 0 }
+    ' < "$2"
+  }
+
+  # ONE batched fetch, not one per tip: a repository advertising thousands of
+  # refs (GitHub publishes every `refs/pull/*`) would otherwise turn a push
+  # into thousands of round trips. The cap bounds the argument list, and going
+  # over it is SAID rather than silently truncated — a scan that quietly
+  # covered less than it could is how this class of bug started.
+  isolation_fetch_missing_tips() {
+    local tip probe rc=0 missing="$isolation_missing_tips" still_absent=0
+    if [ "$isolation_missing_n" -gt "$ISOLATION_MAX_TIP_FETCH" ]; then
+      # Over the cap the fetch is SKIPPED, not truncated. Truncating fetched the
+      # first ${ISOLATION_MAX_TIP_FETCH} of thousands — a DIFFERENT batch on
+      # every push, because the previous batch was present by then — so each
+      # push permanently grew the object store with unrelated ``refs/pull/*``
+      # heads and still never completed the boundary set (agent-review MEDIUM on
+      # hstack#1667). The degradation is the same one this whole path documents:
+      # fewer exclusions, a wider scan, the push still happens. Under the cap
+      # the boundary set CAN be completed in one fetch, so it still is.
+      echo "hstack/pre-push: note - ${isolation_missing_n} advertised tips of ${isolation_remote_shown} are not in this clone, over the ${ISOLATION_MAX_TIP_FETCH} this hook will fetch at once; fetching none of them and scanning wider rather than growing this clone by an arbitrary ${ISOLATION_MAX_TIP_FETCH} on every push. Run: git fetch ${isolation_remote_shown}" >&2
+      return 0
+    fi
+    # Through isolation_capture, like every other git call here: a SUCCESSFUL
+    # fetch can still warn, and a bare capture dropped that text on success and
+    # the probe loop below overwrote it (agent-review MEDIUM on hstack#1667).
+    isolation_fetch_args
+    isolation_capture git $isolation_fetch_config fetch --quiet --no-tags $isolation_fetch_negotiation "$isolation_remote" $missing
+    probe="$ISOLATION_CAPTURE_ERR"
+    rc="$ISOLATION_CAPTURE_RC"
+    if [ "$rc" -ne 0 ]; then
+      # Best-effort by design, loud by necessity: a server that refuses
+      # fetch-by-SHA leaves the safe wider scan, and the reason distinguishes
+      # that from auth, permission and transport failures.
+      echo "hstack/pre-push: note - could not fetch ${isolation_missing_n} advertised tip(s) of ${isolation_remote_shown} (git fetch exited $rc: $(_redact_userinfo "${probe:-no output}")); commits already published behind them cannot be identified, so the scan is wider and a refusal may be about history this push does not publish." >&2
+      return 0
+    fi
+    for tip in $missing; do
+      # Re-probe rather than assume: a partial fetch leaves some absent, and
+      # excluding an object the repo does not have makes `rev-list` fail closed
+      # on a push that was fine.
+      rc=0
+      probe="$(git cat-file -e "$tip" 2>&1)" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        isolation_excludes="${isolation_excludes} ^${tip}"
+      else
+        # Explicitly counted, NOT left as the loop's exit status. As the last
+        # command of the last iteration, a bare `[ rc -eq 0 ] && ...` returned 1
+        # for a still-absent final tip, so `set -e` killed the hook — the exact
+        # opposite of the documented wider-scan fallback, and it swallowed the
+        # `git cat-file` cause on the way out.
+        still_absent=$((still_absent + 1))
+      fi
+    done
+    if [ "$still_absent" -gt 0 ]; then
+      echo "hstack/pre-push: note - ${still_absent} advertised tip(s) of ${isolation_remote_shown} are still absent after the fetch (last: $(_redact_userinfo "${probe:-no output}")); those boundaries cannot be excluded, so the scan is wider." >&2
+    fi
+    return 0
+  }
+
+  # The remote's advertised SHAs, listed ONCE per push into
+  # `isolation_advertised`: the nothing-new check and the exclusions read the
+  # same listing.
+  isolation_list_once() {
+    [ "$isolation_listed" = "1" ] && return 0
+    isolation_listed=1
+    [ -n "$isolation_remote" ] || return 0
+    # A non-zero status is a refusal the lister already explained: an
+    # advertisement it could not read (hstack#6425) or a capture refusal. The
+    # `exit` or `return` inside it ended just this substitution, so the hook
+    # itself exits here.
+    isolation_advertised="$(isolation_list_remote_tips)" || exit 1
+    return 0
+  }
+
+  isolation_prepare_remote_tips() {
+    [ "$isolation_tips_probed" = "1" ] && return 0
+    isolation_tips_probed=1
+    isolation_list_once
+    if [ -n "$isolation_advertised" ]; then
+      isolation_partition_tips "$isolation_advertised"
+      [ -z "$isolation_missing_tips" ] || isolation_fetch_missing_tips
+    fi
+    isolation_add_origin_tips
+    return 0
+  }
+
+  # ALREADY PUBLISHED ON ORIGIN. A push to ANOTHER remote (a research box, a
+  # mirror) that holds few refs excluded only that remote's tips, so the scan
+  # re-checked commits the repository's ``origin`` already publishes: a
+  # consumer's box pushes of one commit each sat 1 h 28 min in this hook on
+  # 2026-12-14, past their 30 min timeout, re-scanning the previous day's
+  # main (hstack#6395). Those commits are not published by this push in any
+  # sense the guard cares about, so for a non-origin destination the heads and
+  # tags ORIGIN ITSELF ADVERTISES are excluded too. Only the advertisement
+  # counts, never ``refs/remotes/origin/*``: a local ref is writable by any
+  # local process, so a commit parked under a fake one would skip the scan.
+  # And only when origin resolves to this repository's GitHub home (see
+  # isolation_origin_is_github_home): an origin pointed at a local path would
+  # advertise local commits as published. A tip absent here is skipped (no
+  # fetch: that only widens the scan), and a listing that fails adds nothing,
+  # with a note. A push to origin is unchanged: its own listing above already
+  # is origin's advertisement.
+  isolation_add_origin_tips() {
+    local saved_shown="$isolation_remote_shown"
+    isolation_destination_is_origin && return 0
+    isolation_origin_is_github_home || return 0
+    isolation_capture git ls-remote --heads --tags origin
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not list origin's heads and tags (git ls-remote exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); excluding only ${isolation_remote_shown}'s own tips, so commits origin already publishes are scanned again." >&2
+      return 0
+    fi
+    isolation_remote_shown="origin"
+    if isolation_first_fields "$ISOLATION_CAPTURE_OUT" && [ -n "$ISOLATION_FIELDS_OUT" ]; then
+      # The absent tips the partition finds are dropped, never fetched.
+      isolation_partition_tips "$ISOLATION_FIELDS_OUT"
+    fi
+    isolation_remote_shown="$saved_shown"
+    isolation_missing_tips=""
+    isolation_missing_n=0
+    return 0
+  }
+
+  # 0 when origin, with every ``url.<base>.insteadOf`` rewrite applied (``git
+  # ls-remote --get-url``), is THIS repository's GitHub home: github.com and
+  # the rendered ``repo.github`` path, over https or ssh (userinfo ignored,
+  # case-insensitive, an optional ``.git``). A local path, ``file://``, a
+  # ``<helper>::`` transport, another host or another repository is not
+  # evidence of publication: origin's tips are then not excluded, with a note.
+  # The authority is checked whole, not by "what follows the last @": a URL
+  # carrying a query, a fragment, a backslash or whitespace is refused outright
+  # (``https://attacker.example?@github.com/...`` has the host attacker.example,
+  # review round 2 HIGH), and so is an authority with more than one ``@``.
+  isolation_origin_is_github_home() {
+    local url rest authority want
+    want="$(printf '%s' "hadrien-de-march/lose-it" | tr '[:upper:]' '[:lower:]')"
+    isolation_capture git ls-remote --get-url origin
+    url="$(printf '%s' "$ISOLATION_CAPTURE_OUT" | tr '[:upper:]' '[:lower:]')"
+    url="${url%/}"
+    url="${url%.git}"
+    case "$url" in
+      *'?'* | *'#'* | *'\'* | *[[:space:]]*) rest="" ;;
+      https://*) rest="${url#https://}" ;;
+      ssh://*) rest="${url#ssh://}" ;;
+      git@github.com:*) rest="github.com/${url#git@github.com:}" ;;
+      *) rest="" ;;
+    esac
+    authority="${rest%%/*}"
+    if [ "$ISOLATION_CAPTURE_RC" -eq 0 ] && [ -n "$want" ] && [ "$authority" != "$rest" ] \
+      && [ "${authority##*@}" = "github.com" ] && [ "${authority#*@}" = "${authority##*@}" ] \
+      && [ "${rest#*/}" = "$want" ]; then
+      return 0
+    fi
+    # The rejected URL itself is never printed: one with several ``@`` defeats
+    # the userinfo redaction and would put its credential on stderr (round 3).
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not resolve origin (git ls-remote --get-url exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); excluding only ${isolation_remote_shown}'s own tips." >&2
+    else
+      echo "hstack/pre-push: note - origin is not github.com/hadrien-de-march/lose-it under the accepted URL rules, so what it advertises is not taken as published; excluding only ${isolation_remote_shown}'s own tips." >&2
+    fi
+    return 1
+  }
+
+  # 0 when this push goes to ``origin`` (or nowhere known), so no origin tip is
+  # added: by name, or by a destination URL equal to origin's url or one of its
+  # pushurls (a push by URL, or another remote naming the same place). Exact
+  # string equality: a mismatch only adds origin's advertisement, never local refs.
+  # A config read that fails other than "key absent" (exit 1, silent) is said
+  # and treated as origin, i.e. nothing is added.
+  isolation_destination_is_origin() {
+    local origin_urls nl="
+"
+    [ -n "$isolation_remote" ] || return 0
+    [ "$isolation_remote_name" != "origin" ] || return 0
+    [ "$isolation_remote" != "origin" ] || return 0
+    isolation_origin_config remote.origin.url || return 0
+    [ -n "$ISOLATION_CAPTURE_OUT" ] || return 0
+    origin_urls="$ISOLATION_CAPTURE_OUT"
+    isolation_origin_config remote.origin.pushurl || return 0
+    origin_urls="${origin_urls}${nl}${ISOLATION_CAPTURE_OUT}"
+    # One URL per line, so a whole-line match is an exact URL match.
+    case "${nl}${origin_urls}${nl}" in
+      *"${nl}${isolation_remote}${nl}"*) return 0 ;;
+    esac
+    return 1
+  }
+
+  # ``git config --get-all <key>`` into ISOLATION_CAPTURE_OUT; an absent key
+  # (exit 1, nothing on stderr) reads as empty. Returns 1 after a note on any
+  # other failure.
+  isolation_origin_config() {  # <key>
+    isolation_capture git config --get-all "$1"
+    [ "$ISOLATION_CAPTURE_RC" -ne 0 ] || return 0
+    ISOLATION_CAPTURE_OUT=""
+    if [ "$ISOLATION_CAPTURE_RC" -eq 1 ] && [ -z "$ISOLATION_CAPTURE_ERR" ]; then
+      return 0
+    fi
+    echo "hstack/pre-push: note - could not read $1 (git config exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); not excluding origin's tips." >&2
+    return 1
+  }
+
+  # The FULL advertisement (every ref, not only heads and tags), listed ONCE
+  # and only on the refusal path (see the comment above
+  # isolation_list_remote_tips), into `isolation_full_excludes`: the
+  # ``^<sha>`` of each advertised tip present here, after the same bounded
+  # fetch of absent tips (ISOLATION_MAX_TIP_FETCH) the fast path uses. The
+  # fast exclusions are saved and restored around the shared partition and
+  # fetch helpers. Returns 1, after saying why, when the remote could not be
+  # listed or parsed: the caller then keeps its refusal.
+  isolation_list_full_once() {
+    [ "$isolation_full_listed" = "1" ] && return "$isolation_full_rc"
+    isolation_full_listed=1
+    isolation_full_rc=1
+    [ -n "$isolation_remote" ] || return 1
+    local saved_excludes="$isolation_excludes"
+    isolation_capture git ls-remote "$isolation_remote"
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not list ${isolation_remote_shown}'s refs (git ls-remote exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); whether the remote already advertises the flagged commit under a ref outside its heads and tags is unknown, so the refusal below stands." >&2
+      return 1
+    fi
+    isolation_first_fields "$ISOLATION_CAPTURE_OUT" || return 1
+    # Nothing advertised at all: nothing is already published, so nothing to exempt.
+    [ -n "$ISOLATION_FIELDS_OUT" ] || return 1
+    isolation_excludes=""
+    isolation_partition_tips "$ISOLATION_FIELDS_OUT"
+    [ -z "$isolation_missing_tips" ] || isolation_fetch_missing_tips
+    isolation_full_excludes="$isolation_excludes"
+    isolation_excludes="$saved_excludes"
+    isolation_full_rc=0
+    return 0
+  }
+
+  # 0 when <sha> is reachable from a tip of the FULL advertisement, i.e. the
+  # remote already publishes it and this push does not. ``<sha> ^<tips>`` is
+  # empty exactly when some excluded tip reaches <sha> (an ancestor of a
+  # reached commit is reached too). Any failure returns 1: the refusal stands.
+  isolation_already_published() {  # <sha>
+    local saved_excludes="$isolation_excludes"
+    isolation_list_full_once || return 1
+    [ -n "$isolation_full_excludes" ] || return 1
+    isolation_excludes="$isolation_full_excludes"
+    isolation_rev_list "$1"
+    isolation_excludes="$saved_excludes"
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not test whether ${isolation_remote_shown} already advertises $1 (git rev-list exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); the refusal below stands." >&2
+      return 1
+    fi
+    [ -z "$ISOLATION_CAPTURE_OUT" ]
+  }
+
+  # NOTHING NEW LEAVES. When every SHA this push sends is itself one the remote
+  # advertises, git uploads no object: the remote has each of them and, as a
+  # ref tip, everything behind it. There is no commit to enumerate or scan, so
+  # the missing-tip fetch, the rev-list and the content scan are skipped. The
+  # fleet's scratch tag on main's tip is this shape, and paid a 42.7 s fetch
+  # plus 13 s of enumeration for nothing (a fleet consumer, 2026-12-07, load 86). Only an
+  # EXACT advertisement counts: "reachable from an advertised tip" would need
+  # objects this clone may lack. Anything else, and any failure here (no temp
+  # file, a parse error), takes the full path; an unreadable listing has
+  # already refused the push in isolation_list_once (hstack#6425).
+  isolation_sends_nothing_new() {
+    local check_file="" verdict="" rc=0
+    [ "$isolation_pushed_odd" = "0" ] && [ -n "$isolation_pushed_shas" ] || return 1
+    isolation_list_once
+    [ -n "$isolation_advertised" ] || return 1
+    check_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-pushed.XXXXXX")" || return 1
+    # The listing, a separator no SHA can equal, then the pushed SHAs: one file
+    # on stdin (see isolation_first_fields for why never an operand).
+    { printf '%s\n' "$isolation_advertised" '--'; printf '%s\n' $isolation_pushed_shas; } > "$check_file" || rc=$?
+    [ "$rc" -ne 0 ] || verdict="$(awk '
+      !sep { if ($0 == "--") sep = 1; else if (NF) advertised[$1] = 1; next }
+      NF && !($1 in advertised) { new++ }
+      END { print (sep && !new) ? "none" : "some" }
+    ' < "$check_file")" || rc=$?
+    rm -f "$check_file"
+    [ "$rc" -eq 0 ] && [ "$verdict" = "none" ]
+  }
+
+  # NEGOTIATE FROM THE PUSHED COMMITS ONLY. A fetch by SHA still runs git's
+  # have/want negotiation, which by default offers the server commits from
+  # EVERY local ref; a fleet checkout carries thousands of worktree branches,
+  # and that walk was 42.7 s of a 61.2 s traced tag push. The tips fetched here
+  # are boundaries near what is pushed, so the pushed commits are the useful
+  # "haves". What the fetch brings in (the requested SHAs) is the same either
+  # way; only the pack may be larger. ``--negotiation-tip`` exists from git
+  # 2.19; a git reporting an older or unreadable version gets the ``skipping``
+  # negotiator instead, which bounds the walk without naming tips. Sets
+  # `isolation_fetch_config` (before ``fetch``) and
+  # `isolation_fetch_negotiation` (after it), once per push.
+  isolation_fetch_args() {
+    [ "$isolation_fetch_args_set" = "1" ] && return 0
+    isolation_fetch_args_set=1
+    local version major minor sha
+    isolation_capture git version
+    version="${ISOLATION_CAPTURE_OUT#git version }"
+    major="${version%%.*}"
+    minor="${version#*.}"
+    minor="${minor%%.*}"
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
+    if [ -n "$isolation_pushed_shas" ] && { [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 19 ]; }; }; then
+      for sha in $isolation_pushed_shas; do
+        isolation_fetch_negotiation="${isolation_fetch_negotiation} --negotiation-tip=${sha}"
+      done
+    else
+      isolation_fetch_config="-c fetch.negotiationAlgorithm=skipping"
+    fi
+    return 0
+  }
+
+  isolation_listed=0
+  isolation_advertised=""
+  isolation_full_listed=0
+  isolation_full_rc=1
+  isolation_full_excludes=""
+  isolation_fetch_args_set=0
+  isolation_fetch_config=""
+  isolation_fetch_negotiation=""
+  # The local SHA of every line that publishes something (an all-zero one is a
+  # delete, which publishes nothing), read exactly as the scan loop below
+  # reads them. A push of deletes only lists nothing and fetches nothing. A
+  # value that is not lowercase hex (git never sends one) is not collected,
+  # since it would be word-split and globbed below, and it denies the
+  # nothing-new path: the scan loop judges that line as it always did.
+  isolation_pushed_shas=""
+  isolation_pushed_odd=0
+  while read -r _ isolation_pushed _ _ <&3; do
+    case "$isolation_pushed" in
+      *[!0-9a-f]*) isolation_pushed_odd=1 ;;
+      *[!0]*) isolation_pushed_shas="${isolation_pushed_shas} ${isolation_pushed}" ;;
+    esac
+  done 3<"$tmp_input"
+  isolation_nothing_new=0
+  if isolation_sends_nothing_new; then
+    isolation_nothing_new=1
+  fi
+  # The refs are read from fd 3, not stdin: every command in this loop --
+  # the guard, and a consumer extension it runs -- inherits stdin, and one
+  # that drained it consumed the REMAINING ref lines, so a second pushed ref
+  # that leaked was never scanned (agent-review HIGH on hstack#1667).
+  while read -r _ local_sha _ remote_sha <&3; do
+    case "$local_sha" in
+      # An all-zero (or empty) local SHA is a ref DELETION: it publishes no tree,
+      # so there is nothing to scan.
+      *[!0]*) ;;
+      *) continue ;;
+    esac
+    # Any other value is an OBJECT, and not necessarily a commit. `git rev-list`
+    # on a blob or a tree exits 0 with NO output, so a ref that publishes a
+    # non-commit -- a lightweight tag pointing straight at a blob, say --
+    # enumerated as an empty push and the guard reported clean having scanned
+    # nothing at all, which is the silent clean this hook exists to prevent
+    # (round-6 review). The type is settled FIRST. An annotated tag peels to
+    # its commit and is scanned normally; anything that does not peel is
+    # REFUSED, because a push this hook cannot enumerate must not be reported
+    # as one it examined.
+    #
+    # TWO conditions, kept apart because they call for different words. An
+    # object that cannot be READ is an enumeration failure -- the range could
+    # not be listed, which is what the refusal below the case says. An object
+    # that reads fine and simply is not a commit is a different fact, and
+    # telling the operator "could not enumerate" about a blob they deliberately
+    # pushed would send them looking for a broken object store.
+    isolation_capture git cat-file -t "$local_sha"
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      echo "hstack/pre-push: BLOCKED - could not enumerate the commits this push would publish: ${local_sha} could not be read (git cat-file exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}"))." >&2
+      exit 1
+    fi
+    isolation_kind="$ISOLATION_CAPTURE_OUT"
+    isolation_capture git rev-parse --verify --quiet "${local_sha}^{commit}"
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ] || [ -z "$ISOLATION_CAPTURE_OUT" ]; then
+      echo "hstack/pre-push: BLOCKED - ${local_sha} is a ${isolation_kind}, not a commit, so the isolation guard cannot enumerate or scan what this push would publish. Push a commit (or an annotated tag on one), or bypass deliberately with ${ALLOW_DANGEROUS_VAR}=1." >&2
+      exit 1
+    fi
+    local_sha="$ISOLATION_CAPTURE_OUT"
+    # Settled once before this loop (isolation_sends_nothing_new): every SHA
+    # this push sends is already advertised, so it publishes no commit and
+    # there is nothing to enumerate or scan. The type check above still ran.
+    if [ "$isolation_nothing_new" = "1" ]; then
+      continue
+    fi
+    isolation_rc=0
+    # Initialised here, not only in the branch that sets them: the note below
+    # reads both, and a push with no remote name on argv never enters the fetch
+    # branch at all — `set -u` would abort on the unset variable.
+    isolation_fetch_rc=0
+    isolation_fetch=""
+    # A remote SHA the local repo does not HAVE cannot anchor a range. That is
+    # not a broken push: the remote branch may carry commits never fetched here,
+    # which is exactly the state a force-push overwrites. Treat it like a new
+    # ref — subtract what the remote currently has and scan the rest — rather
+    # than refusing every such push or, worse, skipping the scan.
+    case "$remote_sha" in
+      *[!0]*)
+        # ``cat-file -e`` on the BARE object exits 1 for "no such object" - the
+        # EXPECTED case here, an unfetched remote tip - and 128 for a malformed
+        # name or an unreadable object database. Both take the same (safer,
+        # wider) fallback, but only the second is worth reporting: silently
+        # degrading enumeration on a broken repo is how a scan gets quietly
+        # weakened. Peeling with ``^{commit}`` would make the EXPECTED case 128
+        # too and put a scary note on the normal path.
+        isolation_probe_rc=0
+        isolation_probe="$(git cat-file -e "$remote_sha" 2>&1)" || isolation_probe_rc=$?
+        if [ "$isolation_probe_rc" -ne 0 ] && [ -n "$isolation_remote" ]; then
+          # Try to OBTAIN the boundary rather than guess without it. Dropping
+          # `^<remote sha>` re-scans everything behind that tip, so a foreign
+          # token in a commit the remote ALREADY publishes refuses a force-push
+          # over history the push does not touch. One targeted fetch usually
+          # supplies it; servers that refuse fetch-by-SHA leave the safe wider
+          # scan, which is why this is best-effort and quiet on failure.
+          isolation_fetch_args
+          isolation_capture git $isolation_fetch_config fetch --quiet --no-tags $isolation_fetch_negotiation "$isolation_remote" "$remote_sha"
+          isolation_fetch="$ISOLATION_CAPTURE_ERR"
+          isolation_fetch_rc="$ISOLATION_CAPTURE_RC"
+          if [ "$isolation_fetch_rc" -eq 0 ]; then
+            isolation_probe_rc=0
+            isolation_probe=""
+          fi
+        fi
+        if [ "$isolation_probe_rc" -eq 0 ]; then
+          # Subtract the OTHER advertised tips as well, not just this ref's old
+          # one. "Already published" is a property of the REMOTE, not of the ref
+          # being pushed: a commit the remote already serves under some other ref
+          # is not published again by this push, and re-scanning it would refuse
+          # the push over history the remote already has - the same rule the new-
+          # ref path below follows, applied consistently.
+          isolation_prepare_remote_tips
+          isolation_rev_list "$local_sha" "^${remote_sha}"
+          isolation_revs="$ISOLATION_CAPTURE_OUT"
+          isolation_rc="$ISOLATION_CAPTURE_RC"
+          isolation_revs_err="$ISOLATION_CAPTURE_ERR"
+        else
+          if [ "$isolation_probe_rc" -gt 1 ]; then
+            echo "hstack/pre-push: note - could not test whether $remote_sha is present locally (git cat-file exited $isolation_probe_rc: ${isolation_probe:-no output}); enumerating the wider range instead." >&2
+          else
+            # Say it, because it changes what a refusal MEANS: without the old
+            # tip the scan cannot tell which commits the remote already has, so a
+            # block here may be about history this push does not publish.
+            # WHY the fetch failed matters: auth, permission, transport and
+            # "this server does not serve arbitrary SHAs" call for different
+            # responses, and the operator cannot tell them apart from a bare
+            # "could not be fetched".
+            echo "hstack/pre-push: note - $remote_sha (the remote's current tip for this ref) is not in this clone and could not be fetched (git fetch exited ${isolation_fetch_rc}: $(_redact_userinfo "${isolation_fetch:-no output}")), so already-published commits behind it cannot be identified; scanning wider. If this refuses a commit the remote already has, run: git fetch ${isolation_remote_shown}" >&2
+          fi
+          isolation_prepare_remote_tips
+          isolation_rev_list "$local_sha"
+          isolation_revs="$ISOLATION_CAPTURE_OUT"
+          isolation_rc="$ISOLATION_CAPTURE_RC"
+          isolation_revs_err="$ISOLATION_CAPTURE_ERR"
+        fi
+        ;;
+      *)
+        # New ref on the remote. Exclude what the remote already has, so a first
+        # push of a feature branch does not re-scan the entire history behind it
+        # — but ask the REMOTE what it has, never the local remote-tracking refs.
+        # `--not --remotes` subtracts local mirrors, which go stale the moment a
+        # branch is deleted or force-pushed elsewhere; subtracting commits the
+        # remote no longer has can empty the range and publish a leaking commit
+        # unscanned. `git ls-remote` is the authority, and the push is about to
+        # contact that remote anyway.
+        isolation_prepare_remote_tips
+        isolation_rev_list "$local_sha"
+        isolation_revs="$ISOLATION_CAPTURE_OUT"
+        isolation_rc="$ISOLATION_CAPTURE_RC"
+        isolation_revs_err="$ISOLATION_CAPTURE_ERR"
+        ;;
+    esac
+    if [ "$isolation_rc" -ne 0 ]; then
+      # Fail CLOSED: a push whose contents could not be enumerated must not be
+      # reported as scanned.
+      echo "hstack/pre-push: BLOCKED - could not enumerate the commits this push would publish (git rev-list exited $isolation_rc): $(_redact_userinfo "${isolation_revs_err:-no output}")" >&2
+      exit 1
+    fi
+    for isolation_sha in $isolation_revs; do
+      # One scan per distinct commit — overlapping ranges across several pushed
+      # refs otherwise re-scan the same trees.
+      case " ${isolation_scanned} " in
+        *" ${isolation_sha} "*) continue ;;
+      esac
+      isolation_scanned="${isolation_scanned} ${isolation_sha}"
+      isolation_guard_rc=0
+      bash "$isolation_guard" --rev "$isolation_sha" || isolation_guard_rc=$?
+      # Before any refusal: a commit the remote already advertises under a ref
+      # the fast listing leaves out (``refs/pull/*`` and the like) is not
+      # published by this push, so it is not refused (see the comment above
+      # isolation_list_remote_tips). Only on this path is the full listing read.
+      if [ "$isolation_guard_rc" -ne 0 ] && isolation_already_published "$isolation_sha"; then
+        echo "hstack/pre-push: note - commit $isolation_sha did not pass the isolation scan, but ${isolation_remote_shown} already advertises it (under a ref outside its heads and tags, such as refs/pull/*), so this push does not publish it; not refusing over history the remote already has." >&2
+        continue
+      fi
+      if [ "$isolation_guard_rc" -eq 1 ]; then
+        echo "hstack/pre-push: BLOCKED - the isolation guard failed for commit $isolation_sha, which this push would publish (see above). That commit references a project outside this repo's declared universe. Removing the reference in a LATER commit does not help - $isolation_sha stays reachable in the remote's history - so rewrite it out, or register the peer in .hstack.yaml if it genuinely belongs." >&2
+        exit 1
+      fi
+      if [ "$isolation_guard_rc" -ne 0 ]; then
+        # The guard separates ESTABLISHED (exit 1) from COULD NOT LOOK (exit 2
+        # and up), and this message used to assert the first for both. A push
+        # blocked because a revision could not be read was told its commit
+        # names a foreign project, sending the operator to hunt a token that is
+        # not there (round-9 review). Both still BLOCK -- a scan that did not
+        # run is not evidence of a clean commit -- but they say which happened.
+        echo "hstack/pre-push: BLOCKED - the isolation guard could not COMPLETE its scan of commit $isolation_sha (exit ${isolation_guard_rc}; its own reason is above), so whether that commit references a project outside this repo's declared universe is unknown. This is an operational failure, not an established finding: nothing here says the commit is dirty, and nothing says it is clean. Fix what the guard reported, or bypass deliberately with ${ALLOW_DANGEROUS_VAR}=1." >&2
+        exit 1
+      fi
+    done
+  done 3<"$tmp_input"
+elif [ -L "$isolation_guard" ]; then
+  # Every symlink lands here, resolving or not. A DANGLING one answers false to
+  # both ``-f`` and ``-e``, so without this test it would reach the skip branch
+  # and silently disable the only invoker an isolated consumer has. A RESOLVING
+  # one is refused for a different reason: it runs a file this hook was never
+  # given, chosen by whoever created the link.
+  echo "hstack/pre-push: BLOCKED - isolation guard at $isolation_guard is a SYMLINK. The guard must be the managed regular file that 'hstack sync' writes: a link runs whatever it points at, which is not the reviewed content, and a dangling one would skip the cross-repo-reference check entirely. Replace it with 'hstack sync', or bypass deliberately with ${ALLOW_DANGEROUS_VAR}=1." >&2
+  exit 1
+elif [ -e "$isolation_guard" ]; then
+  echo "hstack/pre-push: BLOCKED - isolation guard at $isolation_guard exists but is not a regular file (a directory, socket, FIFO or device node). Refusing to push rather than skip the cross-repo-reference check." >&2
+  exit 1
+elif [ "1" = "1" ]; then
+  # The guard is ABSENT but this consumer syncs the group that ships it, so the
+  # sync that wrote THIS hook wrote the guard too. Its absence is a deletion or a
+  # deliberate sync-exclude, not a minimal deploy - and skipping here would let
+  # one ``rm`` disable the only isolation-guard invoker an isolated consumer has.
+  # Same rendered-fact reasoning as ``scripts_group_synced`` above, and the same
+  # decision already taken for ``run-local-quality-gate.sh`` (missing = exit 5).
+  echo "hstack/pre-push: BLOCKED - isolation guard MISSING at $isolation_guard, but this consumer syncs the group that ships it. Either it was deleted or the sync excludes it; both mean the cross-repo-reference check would silently not run. Restore it with 'hstack sync', or bypass deliberately with ${ALLOW_DANGEROUS_VAR}=1." >&2
+  exit 1
+fi
+# Else: a safety-hooks-only consumer that never had a guard to run. Skipping is
+# correct there - there is no signal in that shape saying one was expected.
+
+while read -r _ _ remote_ref _; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      echo "hstack/pre-push: BLOCKED - direct push to $remote_ref is forbidden." >&2
+      echo "hstack/pre-push: push to a feature branch and open a PR instead." >&2
+      echo "hstack/pre-push: bypass with ${ALLOW_DANGEROUS_ADVICE}=1 if you really mean it." >&2
+      exit 1
+      ;;
+  esac
+done <"$tmp_input"
+
+# MEDIUM defer gate (Rule 2/3): a non-follow-up parent whose latest Agent
+# Review has HIGH=0 + MEDIUM/LOW >= 1 is classified ``medium_only_defer`` and
+# the push is refused — pushing another MEDIUM-only fix into the parent is the
+# treadmill this gate exists to stop; defer and merge instead.
+#
+# This now fires under BOTH ``review.medium_blocks_merge`` policies. It
+# previously fired only under the advisory opt-out, because the strict policy
+# routed to a ``medium_findings`` state that fell through here. That state is
+# REMOVED: the merge gate honours a VALIDATED medium-only deferral under strict
+# too, so strict MEDIUMs are deferred, not pushed. Genuine strict in-parent
+# fixes (HIGH present alongside) classify ``high_findings`` and still fall
+# through untouched.
+#
+# Bypass: ``LOSEIT_ALLOW_MEDIUM_PUSH=1`` for the
+# rare case where you genuinely need to push to the parent (e.g.
+# fixing the title/body that the classifier itself reads, or a typo
+# in a docstring that the reviewer didn't flag). Skipped silently
+# when ``gh`` or the classifier script aren't available — same
+# posture as the lease guard: fail-loud on hostile state, no-op on
+# missing tools.
+#
+# ``${VAR:+...}`` so an empty EFFECTIVE_PREFIX names NO variable rather than
+# the bare ``_ALLOW_MEDIUM_PUSH``, which anyone could export. The read below
+# then has nothing to expand and the gate stays ON -- the direction an
+# unattributable checkout has to fail in.
+ALLOW_MEDIUM_PUSH_VAR="${EFFECTIVE_PREFIX:+${EFFECTIVE_PREFIX}_ALLOW_MEDIUM_PUSH}"
+ALLOW_MEDIUM_PUSH_ADVICE="${ALLOW_MEDIUM_PUSH_VAR:-<none: this checkout could not be attributed to an installed prefix, so no bypass flag is honoured here>}"
+# Read through a named variable rather than an indirect expansion of a possibly
+# EMPTY name: ``${!x}`` with x unset expands to nothing, which would compare
+# equal to nothing and is one typo away from reading as "allowed".
+_allow_medium_push=0
+if [ -n "$ALLOW_MEDIUM_PUSH_VAR" ]; then
+  _allow_medium_push="${!ALLOW_MEDIUM_PUSH_VAR:-0}"
+fi
+classifier="${repo_root}/scripts/own_pr_review_state.py"
+
+# Shared by TWO call sites (hstack#1945): the BLOCK-path own-code/main-resident
+# diagnosis further down, and the UNCONSUMMATABLE-carve-out CI-red-cause
+# exception. A single implementation so the two can never disagree about what
+# "own code" means - duplicating the git-diff classification was the thing the
+# issue asked NOT to repeat.
+#
+# Reads (caller-set globals): classifier_json, classifier_json_rc, remote_sha,
+# repo_root, json_probe_error.
+# Sets: diag - a multi-line "scope=<own_code|main_resident|probe_failed>"
+# blob; on scope=own_code, one "own_cite: <path:line>" line follows per
+# citation that lands inside this PR's own diff (origin/main...<reviewed
+# head>). A probe FAILURE (not-yet-run classifier, unreadable git diff) is
+# surfaced as scope=probe_failed + probe_error, never silently downgraded.
+# The inline scope probe is ONE python3 process whose source is assembled from
+# the four named stages below (hstack#1970: one ~70-line function was over the
+# 30-line cap). Order is load-bearing: the classifier JSON is parsed first, so a
+# JSON error exits 3 before git runs; the diff is read and turned into changed
+# +line ranges; the citations are classified last.
+_hstack_scope_py_load_cites() {
+  printf '%s\n' '
+import json, os, re, subprocess, sys
+try:
+    d = json.load(sys.stdin)
+except Exception as exc:
+    sys.stderr.write("own_pr_review_state.py --json output was not parseable JSON: %r\n" % (exc,))
+    sys.exit(3)
+cites = (d.get("medium_citations") or []) + (d.get("low_citations") or [])'
+}
+
+# Diff base = the reviewed head (remote SHA the review ran on), falling back to
+# HEAD only if no valid remote SHA was supplied (e.g. probe run by hand).
+_hstack_scope_py_run_diff() {
+  printf '%s\n' '
+reviewed = (os.environ.get("REVIEWED_SHA") or "").strip()
+ref = reviewed if re.fullmatch(r"[0-9a-f]{7,40}", reviewed) else "HEAD"
+spec = "origin/main...%s" % ref
+out = None
+probe_err = ""
+try:
+    cp = subprocess.run(
+        ["git", "diff", "-U0", spec],
+        cwd=sys.argv[1], capture_output=True, text=True, timeout=30,
+    )
+    if cp.returncode != 0:
+        probe_err = "git diff -U0 %s rc=%d: %s" % (
+            spec, cp.returncode, (cp.stderr or "").strip()[:300],
+        )
+    else:
+        out = cp.stdout
+except Exception as exc:
+    probe_err = "git diff -U0 %s errored: %r" % (spec, exc)
+if out is None:
+    print("scope=probe_failed")
+    print("probe_error: %s" % probe_err)
+    sys.exit(0)'
+}
+
+# Map each changed file to its added/changed +line RANGES so a finding on an
+# UNCHANGED line in a partially-changed file is NOT misread as own-code - match
+# the cited line, not just the file.
+_hstack_scope_py_parse_ranges() {
+  printf '%s\n' '
+ranges: dict = {}
+cur = None
+for line in out.splitlines():
+    if line.startswith("+++ b/"):
+        cur = line[6:]
+        ranges.setdefault(cur, [])
+    elif line.startswith("@@") and cur is not None:
+        m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+        if m:
+            start = int(m.group(1))
+            count = int(m.group(2)) if m.group(2) is not None else 1
+            if count > 0:
+                ranges[cur].append((start, start + count - 1))'
+}
+
+_hstack_scope_py_classify() {
+  printf '%s\n' '
+
+def _is_own(cite):
+    path, _, num = cite.rpartition(":")
+    try:
+        ln = int(num)
+    except ValueError:
+        return False
+    return any(a <= ln <= b for a, b in ranges.get(path, []))
+
+
+own_cites = [c for c in cites if _is_own(c)]
+if own_cites:
+    print("scope=own_code")
+    for c in own_cites:
+        print("own_cite: %s" % c)
+else:
+    print("scope=main_resident")'
+}
+
+_hstack_scope_py_program() {
+  _hstack_scope_py_load_cites
+  _hstack_scope_py_run_diff
+  _hstack_scope_py_parse_ranges
+  _hstack_scope_py_classify
+}
+
+# Runs the assembled probe against the classifier JSON. Sets diag; any probe
+# crash, non-zero exit or empty output becomes scope=probe_failed naming the
+# captured stderr (or the exit code when there was none).
+_hstack_run_scope_probe() {
+  diag_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-diag.XXXXXX")"
+  if diag="$(printf '%s' "$classifier_json" | REVIEWED_SHA="$remote_sha" python3 -c "$(_hstack_scope_py_program)" "$repo_root" 2>"$diag_err")"; then
+    diag_rc=0
+  else
+    diag_rc=$?
+  fi
+  if [ "$diag_rc" -ne 0 ] || [ -z "$diag" ]; then
+    diag_cause="$(tr '\n' ' ' <"$diag_err" | sed 's/  */ /g')"
+    [ -n "$diag_cause" ] || diag_cause="(no stderr; inline diagnosis exited ${diag_rc} with empty output)"
+    diag="$(printf 'scope=probe_failed\nprobe_error: inline scope diagnosis failed: %s\n' "$diag_cause")"
+  fi
+  rm -f "$diag_err"
+}
+
+_hstack_diagnose_medium_scope() {
+  if [ "$classifier_json_rc" -eq 0 ]; then
+    _hstack_run_scope_probe
+  else
+    diag="$(printf 'scope=probe_failed\nprobe_error: own_pr_review_state.py --json exited non-zero (rc=%s): %s\n' "$classifier_json_rc" "${json_probe_error:-no stderr was captured}")"
+  fi
+}
+
+# hstack#6398: with scripts/declared_merge_gates.py missing, decide whether the
+# BASE declares pr_push.merge_gates, read exactly where the helper reads it
+# (refs/remotes/origin/<base>:.hstack.yaml), never the pusher's working tree: a
+# head that drops the knob must not hide the missing helper, and a head that
+# adds it must not raise a false warning. Sets declared_gate_note; a lookup
+# that fails is reported with its cause, never read as "no knob".
+_hstack_declared_gate_missing_note() {
+  local base base_rc=0 ref path path_rc=0 config config_rc=0
+  # REST, not `gh pr view --json baseRefName` (GraphQL): see _hstack_open_pr_number.
+  base="$(_hstack_gh api "repos/{owner}/{repo}/pulls/${pr_number}" --jq '.base.ref' </dev/null 2>&1)" || base_rc=$?
+  # A read that succeeded after a throttle carries the helper's own progress lines, merged in by 2>&1: not the ref.
+  [ "$base_rc" != 0 ] || base="$(printf '%s\n' "$base" | sed '/^gh-backoff: /d')"
+  if [ "$base_rc" != 0 ] || [ -z "$base" ] || [[ "$base" == *[[:space:]]* ]]; then
+    declared_gate_note="cannot tell whether the base declares pr_push.merge_gates while ${declared_gate_py} is missing: gh api repos/{owner}/{repo}/pulls/${pr_number} (.base.ref) exited ${base_rc}: ${base:-<no output>}"
+    return 0
+  fi
+  ref="refs/remotes/origin/${base}"
+  path="$(git -C "$repo_root" ls-tree --name-only "$ref" -- .hstack.yaml </dev/null 2>&1)" || path_rc=$?
+  if [ "$path_rc" != 0 ]; then
+    declared_gate_note="cannot tell whether the base declares pr_push.merge_gates while ${declared_gate_py} is missing: git ls-tree ${ref} exited ${path_rc}: ${path:-<no output>}"
+    return 0
+  fi
+  [ -n "$path" ] || return 0
+  config="$(git -C "$repo_root" show "${ref}:.hstack.yaml" </dev/null 2>&1)" || config_rc=$?
+  if [ "$config_rc" != 0 ]; then
+    declared_gate_note="cannot tell whether the base declares pr_push.merge_gates while ${declared_gate_py} is missing: git show ${ref}:.hstack.yaml exited ${config_rc}: ${config:-<no output>}"
+  elif [[ "$config" == *merge_gates* ]]; then
+    # The substring is only the helper's own cheap pre-filter; the YAML decides,
+    # so a comment or an empty list (the helper's "no gate") warns of nothing.
+    _hstack_base_gate_count "$config" "$ref"
+  fi
+}
+
+# Parses pr_push.merge_gates from a base .hstack.yaml the way the helper's
+# parse_gates does: a non-empty list warns that the helper is missing, an
+# empty or absent one says nothing, and unreadable YAML (or no PyYAML) is
+# reported with its cause.
+_hstack_base_gate_count() {
+  local count count_rc=0
+  count="$(printf '%s' "$1" | python3 -c '
+import sys
+import yaml
+data = yaml.safe_load(sys.stdin)
+block = data.get("pr_push") if isinstance(data, dict) else None
+gates = block.get("merge_gates", []) if isinstance(block, dict) else []
+if not isinstance(gates, list):
+    sys.exit("pr_push.merge_gates must be a list of gates; got %r" % (gates,))
+print(len(gates))
+' 2>&1)" || count_rc=$?
+  if [ "$count_rc" != 0 ] || ! [[ "$count" =~ ^[0-9]+$ ]]; then
+    declared_gate_note="cannot read pr_push.merge_gates from ${2}:.hstack.yaml while ${declared_gate_py} is missing: python3 exited ${count_rc}: ${count:-<no output>}"
+  elif [ "$count" != 0 ]; then
+    declared_gate_note="cannot run the merge gates ${2}:.hstack.yaml declares because ${declared_gate_py} is missing; run hstack sync to restore it"
+  fi
+}
+
+# hstack#6502 (slice 1 of PR C): the open PR of a branch, read over REST
+# (pulls?head=<owner>:<branch>), not `gh pr list --head`. On 2026-12-15 GitHub's
+# GraphQL burst limit refused gh's PullRequestList query, failing every push,
+# while REST kept answering; a plain GET also goes through gh's ETag cache.
+# Prints the newest open PR's number, or nothing when the branch has none; a
+# failed read (or a branch name that cannot be encoded) exits non-zero.
+_hstack_open_pr_number() {
+  local head endpoint rc
+  head="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1" </dev/null)" \
+    || return $?
+  endpoint="repos/{owner}/{repo}/pulls?head={owner}:${head}&state=open"
+  _hstack_gh api "$endpoint" --jq '.[0].number // empty' </dev/null || {
+    rc=$?
+    echo "re-run 'gh api \"${endpoint}\"' to reproduce" >&2
+    return "$rc"
+  }
+}
+
+# hstack#6502 (slice 2 of PR C): ``gh pr view <pr> --json <fields>`` read over
+# REST by scripts/gh_pr_view_rest.py, in the same shape and enum values the
+# probes below compare against; a failed REST read falls back, named on
+# stderr, to the same gh pr view, and a read that fails both ways exits
+# non-zero. HSTACK_PR_VIEW_TRANSPORT=graphql (the kill switch) makes the
+# gh pr view call itself; a checkout without the helper (a partial sync) says
+# so and reads with gh pr view, as before.
+_hstack_pr_view_json() {
+  local helper="${repo_root}/scripts/gh_pr_view_rest.py"
+  if [ "${HSTACK_PR_VIEW_TRANSPORT:-}" = graphql ]; then
+    _hstack_gh pr view "$1" --json "$2"
+    return
+  fi
+  if [ ! -f "$helper" ]; then
+    echo "hstack/pre-push: NOTE ${helper} is missing (re-run hstack sync); reading PR #$1 with gh pr view (GraphQL), as before hstack#6502" >&2
+    _hstack_gh pr view "$1" --json "$2"
+    return
+  fi
+  python3 "$helper" "$1" --json "$2"
+}
+
+# A tag-only push skips this gate: it reads refs/heads/* lines only (see the
+# fast path at the top of this hook).
+if [ "$_allow_medium_push" != "1" ] \
+    && [ "$_tags_only_push" != "1" ] \
+    && [ -f "$classifier" ] \
+    && command -v gh >/dev/null 2>&1; then
+  while read -r _ local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+      refs/heads/*) ;;
+      *) continue ;;
+    esac
+    branch="${remote_ref#refs/heads/}"
+    # A CLEAN gh exit with empty output = no open PR on this branch (e.g. first
+    # push of a feature branch); nothing to gate, let the push proceed. But a
+    # NON-ZERO gh exit is an auth/transport FAILURE, NOT "no PR": treating it as
+    # "no PR" would silently skip the fail-closed classifier gate below for what
+    # might be an open medium_only_defer PR. gh presence was confirmed above, so
+    # a failure here is hostile state — fail CLOSED and surface the cause rather
+    # than ``2>/dev/null || true`` it away (hstack#1145 review MEDIUM).
+    gh_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-gh.XXXXXX")"
+    if pr_number="$(_hstack_open_pr_number "$branch" 2>"$gh_err")"; then
+      rm -f "$gh_err"
+    else
+      gh_rc=$?
+      echo "hstack/pre-push: BLOCKED - could not list open PRs for branch '${branch}' (gh exited ${gh_rc}); refusing to push rather than silently skip the MEDIUM-defer gate. Cause:" >&2
+      sed 's/^/hstack\/pre-push:   /' "$gh_err" >&2 || true
+      rm -f "$gh_err"
+      echo "hstack/pre-push: bypass with ${ALLOW_MEDIUM_PUSH_ADVICE}=1 ONLY for a transient outage you have confirmed." >&2
+      exit 1
+    fi
+    [ -n "$pr_number" ] || continue
+    # We have already confirmed an OPEN PR for this branch, plus (above) that
+    # gh and the classifier script are present. A NON-ZERO classifier exit here
+    # is therefore a hostile/unexpected error (gh auth/transport, a JSON parse
+    # bug), NOT a missing tool — fail CLOSED and surface the cause rather than
+    # let ``2>/dev/null || true`` swallow it into an empty state that silently
+    # ALLOWS the push and bypasses the MEDIUM-defer gate (hstack#1141 review
+    # MEDIUM). stderr is captured separately so stdout stays the bare token.
+    classifier_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-cls.XXXXXX")"
+    if state="$(python3 "$classifier" "$pr_number" 2>"$classifier_err")"; then
+      rm -f "$classifier_err"
+    else
+      classifier_rc=$?
+      echo "hstack/pre-push: BLOCKED - could not classify PR #${pr_number} Agent Review state (own_pr_review_state.py exited ${classifier_rc}); refusing to push rather than silently bypass the MEDIUM-defer gate. Cause:" >&2
+      sed 's/^/hstack\/pre-push:   /' "$classifier_err" >&2 || true
+      rm -f "$classifier_err"
+      echo "hstack/pre-push: re-run 'python3 ${classifier} ${pr_number}' to reproduce; bypass with ${ALLOW_MEDIUM_PUSH_ADVICE}=1 ONLY for a transient outage you have confirmed." >&2
+      exit 1
+    fi
+    # DECIDED on hstack#4783, part c: past review.round_cap another fix push is
+    # one more loop. The classifier reads escalate_round_cap until a DECIDED:
+    # comment answers the round cap escalation, so the push waits for it.
+    if [ "$state" = "escalate_round_cap" ]; then
+      echo "hstack/pre-push: BLOCKED - PR #${pr_number} is past review.round_cap (state escalate_round_cap, DECIDED on hstack#4783 part c). Post the escalation once with: python3 ${classifier} ${pr_number} --post-escalation ; then wait for a DECIDED: comment on the PR. Bypass with ${ALLOW_MEDIUM_PUSH_ADVICE}=1 only on the word of the operator." >&2
+      exit 1
+    fi
+    # ``high_findings`` / ``design_conflict`` / ``clean_pass`` / ``no_review``
+    # deliberately proceed: those are fixed in this parent (or are not findings
+    # at all), and the pushed head receives a fresh review.
+    if [ "$state" = "medium_only_defer" ]; then
+      # Every branch of the deferral guidance below ends in "defer, then merge
+      # the parent", so this gate assumes THREE things about a
+      # medium_only_defer parent: that the parent CAN be merged, that the
+      # deferral IS available, and that ``ci`` can be made green on the
+      # reviewed head. Each assumption has a failure mode that turns the
+      # block into a deadlock rather than a hold, and each gets its own
+      # exemption. The third is hstack#1649 and follows immediately; the
+      # other two are hstack#1515 and hstack#1571, below it.
+      # A branch DELETION supplies the reviewed remote SHA exactly like an
+      # ordinary push, so it would take the carve-out below and the hook would
+      # authorize DESTROYING the PR branch of a red medium_only_defer PR
+      # (hstack#1649 review HIGH). The carve-out exists to permit a push that
+      # GREENS ci; deleting the branch is not that. Git signals a deletion with
+      # an all-zero local object id. Anything that is not a real object id --
+      # including an empty field -- lands in the same branch, so the default is
+      # to withhold the carve-out rather than grant it.
+      ci_carveout_eligible=1
+      push_is_deletion=0
+      case "$local_sha" in
+        *[!0]*) ;;
+        *)
+          ci_carveout_eligible=0
+          push_is_deletion=1
+          echo "hstack/pre-push: note - this is a branch DELETION, so the unconsummatable-deferral carve-out does not apply; falling through to the block below." >&2
+          ;;
+      esac
+      # UNCONSUMMATABLE DEFERRAL: this gate's whole premise is "defer and MERGE
+      # instead". When ``ci`` is not green on the reviewed head that premise is
+      # FALSE - the tests-green merge gate refuses the merge, and this gate
+      # refuses the push that would green it, so the PR can neither merge nor
+      # progress and the deferral can never be consummated. Blocking there does
+      # not prevent a treadmill round; it prevents ALL forward motion, and the
+      # only ways out are a bypass env var or an admin merge, i.e. the gate
+      # manufactures the very bypasses it exists to make unnecessary.
+      #
+      # So: probe the ``ci`` aggregate on the REVIEWED head and, when it is not
+      # SUCCESS, ALLOW the push with the constraint stated loudly. This does not
+      # weaken the treadmill guard - a green-``ci`` defer head is still blocked,
+      # which is every ordinary case. It only unblocks the state where the
+      # sanctioned path is arithmetically unreachable.
+      #
+      # FAIL CLOSED, deliberately: an empty/unreadable ``ci`` state falls
+      # through to the block. "I could not read it" must never read as "it is
+      # red", or a gh outage would silently disable the gate entirely - the
+      # same swallow-into-empty-state defect hstack#1141 fixed just above.
+      #
+      # Parsed with python3, not ``--jq``: this hook already routes every other
+      # JSON read through ``python3 -c`` (jq is not a declared dependency), and
+      # a probe that silently no-ops on a jq-less host would fail OPEN here.
+      # ``gh`` is captured to a variable BEFORE the parse, never piped into it:
+      # on the left of a pipeline its exit code is discarded (no ``pipefail``
+      # here), so a gh that printed matching-head FAILURE JSON and THEN failed
+      # would parse clean, leave ``ci_probe_rc`` at 0, and allow the push --
+      # silently breaking the fail-closed-on-probe-failure guarantee this block
+      # advertises. Two statements, two exit codes, both checked.
+      # stderr goes to a file, never to /dev/null: an auth/transport failure and
+      # a still-running ci both land on the same fail-closed path, and without
+      # the cause an operator cannot tell "GitHub refused my token" from "wait
+      # five minutes". The probe reports its reason on EVERY outcome and the
+      # block path prints it (hstack#1649 review MEDIUM).
+      ci_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-ci.XXXXXX")"
+      ci_probe_rc=0
+      # REST first, not GraphQL: see _hstack_pr_view_json (hstack#6502).
+      ci_rollup_json="$(_hstack_pr_view_json "$pr_number" headRefOid,statusCheckRollup 2>"$ci_err")" || ci_probe_rc=$?
+      if [ "$ci_probe_rc" -eq 0 ] && [ -s "$ci_err" ]; then
+        # A successful read can still carry the REST-to-GraphQL fallback warning (hstack#6527 MEDIUM): show it once.
+        cat "$ci_err" >&2
+        : >"$ci_err"
+      fi
+      ci_state=""
+      ci_parse_rc=0
+      # Resolve the SAME consumer knobs the merge gate resolves, in the same
+      # order (prefixed var, then unprefixed fallback, then the default). The
+      # gate is configurable; hard-coding its DEFAULTS here would make the two
+      # disagree on exactly the repos that configured them, and a probe that
+      # says UNCONSUMMATABLE while the gate says mergeable opens a push the
+      # defer gate should have blocked (hstack#1649 review HIGH).
+      ci_presence_var="LOSEIT_TESTS_GREEN_PRESENCE_CHECKS"
+      ci_presence_raw="${!ci_presence_var:-${TESTS_GREEN_PRESENCE_CHECKS:-ci,CI gate}}"
+      ci_exempt_var="LOSEIT_TESTS_GREEN_EXEMPT_CHECK_NAMES"
+      ci_exempt_raw="${!ci_exempt_var:-${TESTS_GREEN_EXEMPT_CHECK_NAMES:-}}"
+      # hstack#1945: the narrow, SEPARATELY-LOGGED escape from the UNCONSUMMATABLE
+      # carve-out's blanket "Do NOT fold the deferred MEDIUM fix into this push".
+      # Same resolution order as every other consumer knob above: prefixed var,
+      # then unprefixed fallback, then the default (unset/0).
+      ci_red_cause_var="LOSEIT_MEDIUM_IS_CI_RED_CAUSE"
+      ci_red_cause_fallback_var="MEDIUM_IS_CI_RED_CAUSE"
+      ci_red_cause_val="${!ci_red_cause_var:-${MEDIUM_IS_CI_RED_CAUSE:-0}}"
+      # hstack#1651: the tests-green predicate itself is NOT restated here. It
+      # lives in scripts/tests_green_predicate.py, which guarded-gh-pr-merge.sh
+      # loads too, so this probe and the merge gate cannot disagree about which
+      # head the gate accepts. A hand-kept mirror here diverged from the gate
+      # five times (four hstack#1649 rounds, then same-head twin supersession,
+      # hstack#1879, which landed in the gate only). A missing copy fails CLOSED.
+      ci_predicate_py="${repo_root}/scripts/tests_green_predicate.py"
+      if [ "$ci_probe_rc" -eq 0 ]; then
+        ci_state="$(printf '%s' "$ci_rollup_json" \
+        | REVIEWED_SHA="$remote_sha" \
+          PRESENCE_RAW="$ci_presence_raw" \
+          EXEMPT_RAW="$ci_exempt_raw" \
+          NEVER_WAIVED_RAW="" \
+          ADVISORY_RAW="" \
+          FOCUS_SHED_RAW="" \
+          TESTS_GREEN_PREDICATE_PY="$ci_predicate_py" \
+          python3 -c '
+import importlib.util, json, os, sys
+
+
+def bail(reason):
+    # No token on stdout -> the caller fails CLOSED. The reason still reaches
+    # the operator, so a fail-closed is never a silent one.
+    sys.stderr.write("ci-probe: " + reason + "\n")
+    sys.exit(0)
+
+
+path = os.environ.get("TESTS_GREEN_PREDICATE_PY", "")
+if not os.path.isfile(path):
+    bail("the shared tests-green predicate %s is missing - re-run hstack sync to restore it; without it nothing about the merge gate can be concluded" % (path or "<unset>",))
+spec = importlib.util.spec_from_file_location("tests_green_predicate", path)
+tgp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tgp)
+try:
+    data = json.load(sys.stdin)
+except Exception as exc:
+    sys.stderr.write("ci-probe: rollup JSON is unparseable: %r\n" % (exc,))
+    sys.exit(1)
+reviewed = os.environ.get("REVIEWED_SHA", "")
+head = str(data.get("headRefOid") or "")
+# The rollup is evidence ONLY about the SHA the review scored. A moved remote
+# head tells us nothing at all, so conclude nothing.
+if head != reviewed:
+    bail("rollup describes head %s but the review scored %s - no evidence about the reviewed head" % (head or "<none>", reviewed or "<none>"))
+rows = tgp.rollup_rows(data.get("statusCheckRollup") or [])
+# The consumer knobs are resolved by the caller from the same vars the merge
+# gate reads. The literal none is the documented presence opt-out for a
+# consumer that genuinely runs no CI. The focus waive-FAILED knob is NOT
+# applied: focus-aware-merge exports it for ONE merge on its FOCUS route, so it
+# describes that merge, not the head, and the ordinary route the gate takes
+# without it is the one a push must be judged against.
+presence = {p.strip().lower() for p in os.environ.get("PRESENCE_RAW", "").split(",") if p.strip()}
+exempt = tgp.parse_name_list(os.environ.get("EXEMPT_RAW", ""))
+# merge_gate.never_waived_checks / advisory_check_patterns, rendered from the
+# same .hstack.yaml block the merge gate reads: an advisory row never blocks,
+# and a never-waived row is offered to no exemption.
+never_waived = tgp.parse_lane_list(os.environ.get("NEVER_WAIVED_RAW", ""))
+# merge_gate.focus_shed_checks are never-waived OFF the focus route, and the
+# ordinary route is the one this probe judges (see the waive-FAILED note above).
+never_waived = never_waived + tgp.parse_lane_list(os.environ.get("FOCUS_SHED_RAW", ""))
+gating, _advisory = tgp.split_advisory(rows, tgp.parse_lane_list(os.environ.get("ADVISORY_RAW", "")), never_waived)
+blocking = tgp.classify_rows(gating, exempt=exempt, never_waived=never_waived)[0]
+# An empty non-review rollup is "the checks have not been created yet", not
+# "they are terminal and hopeless". Fail closed rather than open a push on
+# silence. A consumer exemption does not make a populated rollup look empty.
+if not [r for r in rows if not tgp.is_review_exempt(r["name"], r["typename"])]:
+    bail("no non-review rows on the reviewed head %s - the rollup has not materialised, so nothing can be concluded" % (reviewed,))
+failing = ["%s=%s" % (n or "<unnamed>", c) for n, s, c in blocking if s == "COMPLETED" and c]
+running = [n or "<unnamed>" for n, s, c in blocking if not (s == "COMPLETED" and c)]
+if failing:
+    sys.stderr.write("ci-probe: the merge gate refuses %s - failing rows: %s\n" % (reviewed, "; ".join(failing)))
+    sys.stdout.write("UNCONSUMMATABLE")
+elif running:
+    bail("rows on %s have not finished (%s) - they may still go green, so no push is owed yet" % (reviewed, ", ".join(running)))
+elif presence == {"none"} or tgp.presence_satisfied(rows, presence):
+    sys.stderr.write("ci-probe: every non-review row on %s is green and the presence requirement (%s) is satisfied - the merge gate accepts it\n" % (reviewed, ",".join(sorted(presence)) or "<unset>"))
+    sys.stdout.write("MERGEABLE")
+else:
+    # Terminal, nothing failing, and yet no test aggregate ever reported
+    # SUCCESS - a SKIPPED-only ci is the common shape. NOTE: no apostrophes in
+    # this block, it lives inside python3 -c ... and one closes the string.
+    sys.stderr.write("ci-probe: every non-review row on %s is terminal but NO required test aggregate (%s) is COMPLETED+SUCCESS - the merge gate refuses it forever\n" % (reviewed, ",".join(sorted(presence))))
+    sys.stdout.write("UNCONSUMMATABLE")
+' 2>>"$ci_err")" || ci_parse_rc=$?
+      fi
+      if [ "$ci_state" = "UNCONSUMMATABLE" ] && [ "$ci_carveout_eligible" = "1" ]; then
+        echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT the tests-green merge gate REFUSES the reviewed head ${remote_sha}, so the deferral cannot be consummated as it stands. The probe names the refusing rows and the presence requirement:" >&2
+        ci_err_content="$(cat "$ci_err")"
+        printf '%s\n' "$ci_err_content" | sed 's/^/hstack\/pre-push:   /' >&2 || true
+        rm -f "$ci_err"
+        echo "hstack/pre-push: the deferral is UNCONSUMMATABLE in that state - the tests-green gate refuses the merge and this gate would refuse the push that greens it, so the PR could neither merge nor progress." >&2
+        echo "hstack/pre-push: CONSTRAINT - push ONLY what clears the tests-green refusal the probe named above (the refusing rows it listed, or the missing presence aggregate), which need not be the check called ci. Do NOT fold the deferred MEDIUM fix into this push, UNLESS the MEDIUM IS the ci-red cause - CLAUDE.md's documented exception (hstack#1945): a MEDIUM fixed in the parent re-triggers review on the new head and returns NEW findings, which is the treadmill this gate exists to stop." >&2
+        echo "hstack/pre-push: WHICH push clears it depends on WHERE the red lives (hstack#1683). Classify it (own-pr-ci-failed.md Step 2), then 'python3 ${classifier} ${pr_number} --json --ci-red-cause <cause>' names the one action: branch (this PR broke it) -> push ONLY the fix for the refusing rows; main_fixed (the same rows fail on the base, which has since been repaired) -> push ONLY a merge of origin/<base>, nothing else; main_broken (the base is still red) -> push NOTHING, the repair is a separate PR against the base; flake -> push NOTHING, rerun the exact failed job. A push voids this head review and the deferral Source SHA: re-stamp the deferral once the new head is reviewed." >&2
+        echo "hstack/pre-push: TO USE THE SANCTIONED EXCEPTION - all three, checked below: (1) the cited finding sits inside THIS PR's own diff (scope=own_code); (2) ${ci_red_cause_var}=1 (or ${ci_red_cause_fallback_var}=1) is set; (3) a top-level PR comment whose FIRST line starts with 'CI-RED-CAUSE:' names the finding's file:line AND the failing check." >&2
+        # hstack#1945: probe the three conditions and say ALLOWED or name the
+        # ones that failed - NEVER silently. The var gates the whole probe
+        # (condition 2 alone, cheap and local) so an operator who is not even
+        # attempting the exception pays no extra `gh`/classifier round-trip.
+        cred_allowed=0
+        cred_reason=""
+        if [ "$ci_red_cause_val" != "1" ]; then
+          cred_reason="condition (2) not met - neither ${ci_red_cause_var} nor ${ci_red_cause_fallback_var} is set to 1"
+        else
+          cred_json_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-cred-json.XXXXXX")"
+          cred_classifier_json_rc=0
+          cred_classifier_json="$(python3 "$classifier" "$pr_number" --json 2>"$cred_json_err")" || cred_classifier_json_rc=$?
+          cred_json_probe_error="$(cat "$cred_json_err")"
+          rm -f "$cred_json_err"
+          # hstack#1951 round-2 LOW: the ci-red-cause exception is scoped to
+          # MEDIUM findings only - CLAUDE.md's exception text and the
+          # medium_only_defer state it fires under both say MEDIUM, and a LOW
+          # is advisory, never the reason a deferral itself was needed. Strip
+          # low_citations before feeding the shared scope function so a
+          # LOW-only own-code citation can never satisfy conditions (1)/(3);
+          # the OTHER caller (the BLOCK-path diagnosis further down) is
+          # untouched and keeps reading both. Unparseable output passes
+          # through unchanged so the shared function's OWN parse-failure
+          # reporting (scope=probe_failed) still fires on the real cause,
+          # rather than one this filter introduced.
+          if [ "$cred_classifier_json_rc" -eq 0 ]; then
+            cred_classifier_json="$(printf '%s' "$cred_classifier_json" | python3 -c '
+import json, sys
+
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.stdout.write(raw)
+else:
+    if isinstance(d, dict):
+        d["low_citations"] = []
+    sys.stdout.write(json.dumps(d))
+')"
+          fi
+          # Feed the shared scope-diagnosis function (hstack#1945): it reads
+          # these exact global names.
+          classifier_json="$cred_classifier_json"
+          classifier_json_rc="$cred_classifier_json_rc"
+          json_probe_error="$cred_json_probe_error"
+          _hstack_diagnose_medium_scope
+          case "$diag" in
+            *scope=own_code*)
+              cred_own_cites="$(printf '%s\n' "$diag" | sed -n 's/^own_cite: //p')"
+              # The check names the ci-probe already found refusing (parsed
+              # from the SAME failing-rows line just printed above) - the
+              # disclosure comment must name one of THESE, not any check.
+              cred_failing_names="$(printf '%s\n' "$ci_err_content" \
+                | sed -n 's/.*failing rows: //p' \
+                | tr ';' '\n' \
+                | sed -e 's/^ *//' -e 's/ *$//' -e 's/=[^=]*$//')"
+              # The ci-probe only emits a "failing rows:" line on the
+              # ``if failing:`` shape. The presence-only UNCONSUMMATABLE shape
+              # (every non-review row terminal, but NO required test aggregate
+              # ever reached COMPLETED+SUCCESS - a terminal SKIPPED-only ``ci``
+              # is the common case) names no failing row at all, so
+              # ``cred_failing_names`` is empty. Condition (3) requires the
+              # disclosure to name "the failing check" - with nothing to
+              # corroborate that against, it can never be VERIFIED, so this
+              # fails closed WITHOUT even probing comments (a disclosure naming
+              # no check must never be sanctioned; agent-review HIGH).
+              if [ -z "$cred_failing_names" ]; then
+                cred_reason="condition (3) could not be checked - the ci probe named no failing rows (a presence-only UNCONSUMMATABLE shape, e.g. a terminal SKIPPED-only ci with no COMPLETED+SUCCESS aggregate), so no failing check name exists to corroborate a disclosure comment against"
+              else
+                cred_disc_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-cred-disc.XXXXXX")"
+                cred_disc_rc=0
+                # ``gh api --paginate`` on the REST issue-comments endpoint,
+                # NOT ``gh pr view --json comments``: the latter caps at the
+                # first 100 comments, exactly the hstack#1577 round-5 bug this
+                # mirrors (see the escalation probe above). ``--paginate`` can
+                # merge multi-page output into either one array or several
+                # concatenated arrays depending on gh version, so the python
+                # side decodes successive JSON documents rather than assuming
+                # one.
+                cred_comments_json="$(_hstack_gh api --paginate "repos/{owner}/{repo}/issues/${pr_number}/comments" 2>"$cred_disc_err")" || cred_disc_rc=$?
+                cred_disc_probe_error="$(cat "$cred_disc_err")"
+                rm -f "$cred_disc_err"
+                if [ "$cred_disc_rc" -ne 0 ]; then
+                  cred_reason="condition (3) could not be checked - 'gh api repos/{owner}/{repo}/issues/${pr_number}/comments' exited ${cred_disc_rc}: ${cred_disc_probe_error:-no stderr was captured}"
+                else
+                  cred_disc_py_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-cred-disc-py.XXXXXX")"
+                  # Two DIFFERENT outcomes must never collapse into one message
+                  # (agent-review MEDIUM): a clean NOMATCH (rc=0, "not met" -
+                  # no qualifying comment exists) versus a probe FAILURE (rc!=0,
+                  # unparseable/empty comments JSON - "could not be checked").
+                  # Swallowing the latter into "not met" would misreport a gh
+                  # API hiccup as a considered refusal.
+                  if cred_disc_out="$(
+                    COMMENTS_JSON="$cred_comments_json" \
+                    OWN_CITES="$(printf '%s' "$cred_own_cites" | tr '\n' '\037')" \
+                    FAILING_NAMES="$(printf '%s' "$cred_failing_names" | tr '\n' '\037')" \
+                    python3 -c '
+import json, os, sys
+
+raw = os.environ.get("COMMENTS_JSON") or ""
+# ``--paginate`` over an ARRAY endpoint: decode successive JSON documents
+# rather than assuming a single merged array (see the comment above).
+decoder = json.JSONDecoder()
+comments: list[object] = []
+index = 0
+documents = 0
+try:
+    while True:
+        while index < len(raw) and raw[index].isspace():
+            index += 1
+        if index >= len(raw):
+            break
+        obj, end = decoder.raw_decode(raw, index)
+        documents += 1
+        if isinstance(obj, list):
+            comments.extend(obj)
+        index = end
+except Exception as exc:
+    sys.stderr.write("ci-red-cause disclosure probe: comments JSON is unparseable: %r\n" % (exc,))
+    sys.exit(1)
+if not documents:
+    sys.stderr.write("ci-red-cause disclosure probe: empty response from the comments endpoint\n")
+    sys.exit(1)
+own_cites = [c for c in os.environ.get("OWN_CITES", "").split("\x1f") if c]
+failing_names = [n for n in os.environ.get("FAILING_NAMES", "").split("\x1f") if n]
+MARKER = "CI-RED-CAUSE:"
+for c in comments:
+    if not isinstance(c, dict):
+        continue
+    body = str(c.get("body") or "")
+    lines = body.splitlines()
+    first_line = lines[0].strip() if lines else ""
+    if not first_line.startswith(MARKER):
+        continue
+    if own_cites and not any(cite in body for cite in own_cites):
+        continue
+    # An EMPTY failing_names set can never be corroborated (the bash caller
+    # already fails closed before this probe ever runs for that shape) - so
+    # treat it the same as "named check absent" rather than vacuously true.
+    if not failing_names or not any(name in body for name in failing_names):
+        continue
+    print("MATCH")
+    print(str(c.get("html_url") or c.get("url") or ""))
+    sys.exit(0)
+print("NOMATCH")
+' 2>"$cred_disc_py_err"
+                  )"; then
+                    cred_disc_py_rc=0
+                  else
+                    cred_disc_py_rc=$?
+                  fi
+                  cred_disc_py_error="$(cat "$cred_disc_py_err")"
+                  rm -f "$cred_disc_py_err"
+                  if [ "$cred_disc_py_rc" -ne 0 ]; then
+                    cred_reason="condition (3) could not be checked - the disclosure probe could not classify the PR comments (rc=${cred_disc_py_rc}): ${cred_disc_py_error:-no stderr was captured}"
+                  else
+                    cred_disc_status="$(printf '%s\n' "$cred_disc_out" | sed -n '1p')"
+                    if [ "$cred_disc_status" = "MATCH" ]; then
+                      cred_allowed=1
+                      cred_url="$(printf '%s\n' "$cred_disc_out" | sed -n '2p')"
+                    else
+                      cred_reason="condition (3) not met - no top-level PR comment whose FIRST line starts with 'CI-RED-CAUSE:' names an own-code finding (${cred_own_cites:-<none>}) AND a currently-failing check (${cred_failing_names:-<none>})"
+                    fi
+                  fi
+                fi
+              fi
+              ;;
+            *scope=probe_failed*)
+              cred_reason="condition (1) could not be checked - scope=probe_failed: $(printf '%s\n' "$diag" | grep '^probe_error:' | head -1 || true)"
+              ;;
+            *)
+              cred_reason="condition (1) not met - the deferred finding is main_resident (already merged to main), not inside this PR's own diff"
+              ;;
+          esac
+        fi
+        if [ "$cred_allowed" = "1" ]; then
+          echo "hstack/pre-push: CI-RED-CAUSE EXCEPTION SANCTIONED - PR #${pr_number} head ${remote_sha}: the MEDIUM's own-code finding(s) (${cred_own_cites}) are disclosed as the ci-red cause in ${cred_url:-<comment url unavailable>}. Folding that fix into THIS push is allowed." >&2
+        else
+          echo "hstack/pre-push: CI-RED-CAUSE exception NOT granted - ${cred_reason:-no condition could be evaluated}. Falling back to the default constraint above: push ONLY what clears the tests-green refusal the probe named." >&2
+        fi
+        echo "hstack/pre-push: the new head VOIDS the current review verdict, so REBUILD both deferral artifacts (the 'deferred-medium' issue and the PR cross-link comment) re-stamped against the new SHA before merging." >&2
+        continue
+      fi
+      # The carve-out did not fire. When ci is genuinely green that is the
+      # ordinary, correct outcome and needs no narration. Every OTHER way to get
+      # here is a fail-closed, and a fail-closed whose cause is invisible is
+      # indistinguishable from the gate being broken - which is precisely how an
+      # operator ends up reaching for the bypass env var (hstack#1649 review
+      # MEDIUM). Name the cause, then fall through to the block below.
+      if [ "$ci_state" != "MERGEABLE" ]; then
+        echo "hstack/pre-push: note - the unconsummatable-deferral carve-out did NOT fire (gh exited ${ci_probe_rc}, probe exited ${ci_parse_rc}); failing CLOSED to the block below. Cause:" >&2
+        sed 's/^/hstack\/pre-push:   /' "$ci_err" >&2 || true
+      fi
+      rm -f "$ci_err"
+      # This gate assumes the parent CAN be merged, because every branch of the
+      # deferral guidance below ends in "merge the parent". A CONFLICTING parent
+      # breaks that assumption into a deadlock (hstack#1515): GitHub refuses to
+      # merge a conflicting PR by any method, resolving the conflict requires a
+      # push, and this gate blocks the push - leaving the honest operator to
+      # either stall the PR or misuse a bypass documented for transient outages.
+      #
+      #   * hstack#1515 - ``mergeable=CONFLICTING``. GitHub refuses to merge a
+      #     conflicting PR by any method, resolving the conflict requires a
+      #     push, and this gate blocks the push.
+      #   * hstack#1571 - the classifier's OWN repeat-defer rule. With
+      #     ``prior_deferral_present: true`` own_pr_review_state.py returns
+      #     ``medium_only_defer`` while its rationale says a REPEAT defer on
+      #     this parent is the whack-a-mole shape and to STOP and escalate
+      #     "rather than deferring again". The deferral is self-forbidden, so
+      #     the in-parent fix is the only remaining end state short of that
+      #     escalation - and that is exactly the push this gate blocks. The
+      #     operator is left choosing between stalling the PR and misusing
+      #     ``LOSEIT_ALLOW_MEDIUM_PUSH=1``, a bypass
+      #     documented for transient outages.
+      #
+      #     The repeat-defer exemption therefore requires the ESCALATION the
+      #     classifier demands to be ON THE RECORD, pinned to the REVIEWED head
+      #     (hstack#1577 review HIGH). ``prior_deferral_present`` never resets -
+      #     the prior round's cross-link keeps naming an older SHA forever - so
+      #     keying the exemption on that signal ALONE would open this parent's
+      #     push gate PERMANENTLY and let it grind through unlimited MEDIUM
+      #     rounds, which is the very treadmill this gate exists to stop. The
+      #     escalation is the brake, and it is the brake the policy already
+      #     prescribes: each extra round costs a fresh, operator-visible
+      #     ``USER DECISION REQUIRED:`` comment naming THAT round's head,
+      #     exactly as each deferral costs a ``**Source SHA:**`` cross-link
+      #     naming its own head. A stale escalation from an earlier round no
+      #     more unlocks this one than a stale deferral discharges the merge
+      #     gate.
+      #
+      # EITHER condition ALONE allows the push; they are probed independently
+      # and a parent that is both prints both reasons. Neither weakens the rule
+      # this gate exists for: the push changes the head SHA, which voids both
+      # the current verdict and the deferral Source SHA pin, so the merge gate
+      # still refuses until the deferral is re-stamped against the new head (or
+      # the fresh review comes back clean) - an amend-fix smuggled in alongside
+      # is scored by that fresh review exactly as if it had been pushed on its
+      # own.
+      #
+      # Both probes fail CLOSED. The classifier's ``--json`` payload is read
+      # FIRST because ``prior_deferral_present`` is now a DECISION input, not
+      # only diagnosis text; ONE invocation feeds both the decision and the
+      # scope diagnosis further down, so there is a single source and a single
+      # failure path. A NON-ZERO exit (gh auth/transport, a JSON parse bug) is
+      # NOT swallowed into an empty diag that would drop the own-code guidance
+      # and hide the cause (hstack#1141 review MEDIUM); it keeps the block, is
+      # reported as a probe failure, and is NEVER read as ``repeat``. The
+      # bare-token call already succeeded (we are inside medium_only_defer), so
+      # a failure here is rare. Both probes run before the decision even though
+      # either one is enough to ALLOW: the push-content guidance differs between
+      # them (the conflict exemption alone covers only the resolution, while a
+      # self-forbidden deferral makes the in-parent MEDIUM fix the point), so
+      # short-circuiting on the first hit would print the wrong instruction to a
+      # parent that is both.
+      json_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-json.XXXXXX")"
+      classifier_json_rc=0
+      classifier_json="$(python3 "$classifier" "$pr_number" --json 2>"$json_err")" || classifier_json_rc=$?
+      # ``repeat`` | ``first`` | EMPTY when unreadable.
+      defer_round_state=""
+      defer_round_count=""
+      defer_round_parse_rc=0
+      if [ "$classifier_json_rc" -eq 0 ]; then
+        defer_round_probe="$(printf '%s' "$classifier_json" | python3 -c 'import json, sys
+try:
+    payload = json.load(sys.stdin)
+    if not isinstance(payload, dict):
+        # Valid JSON of the wrong shape - e.g. [] - would make .get raise, and
+        # an empty read is only safe when it is REPORTED as unreadable.
+        raise TypeError("expected a JSON object, got %s" % type(payload).__name__)
+    present = payload.get("prior_deferral_present")
+    if not isinstance(present, bool):
+        # A missing key, null, or a non-bool cannot decide the exemption. Note
+        # a bare truthiness test would read the STRING "false" as True, i.e. it
+        # would OPEN the exemption on a malformed payload.
+        raise TypeError("prior_deferral_present is %r, not a bool" % (present,))
+    rounds = payload.get("defer_round")
+    print("%s:%s" % ("repeat" if present else "first", rounds if isinstance(rounds, int) else "?"))
+except Exception as exc:
+    # Exit non-zero as well as writing the cause, so a parser that CRASHED is
+    # distinguishable from one that ran and printed nothing.
+    sys.stderr.write("repeat-defer probe output was not a usable JSON object: %r\n" % (exc,))
+    sys.exit(3)
+' 2>>"$json_err")" || defer_round_parse_rc=$?
+        if [ "$defer_round_parse_rc" -eq 0 ]; then
+          defer_round_state="${defer_round_probe%%:*}"
+          defer_round_count="${defer_round_probe#*:}"
+        fi
+      fi
+      # Trim, so a stderr holding only a newline collapses to EMPTY and the
+      # no-stderr default below actually fires instead of printing one space.
+      json_probe_error="$(tr '\n' ' ' <"$json_err" | sed 's/  */ /g; s/^ *//; s/ *$//')"
+      rm -f "$json_err"
+      # Fail CLOSED on anything that is not a confirmed CONFLICTING: GitHub
+      # "CONFLICTING" here means the verdict the MERGE GATE would reach, not
+      # the mergeable field alone: mergeable=CONFLICTING OR
+      # mergeStateStatus=DIRTY (hstack#1622). Either is enough for
+      # guarded-gh-pr-merge.sh to refuse the merge, so either must be enough to
+      # open the push that resolves it - otherwise the two guards disagree and
+      # the PR cannot move at all.
+      #
+      # computes mergeable asynchronously, so UNKNOWN means "not computed yet",
+      # never "no conflict". An unreadable probe keeps the block AND surfaces
+      # its cause rather than being swallowed.
+      conflict_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-conflict.XXXXXX")"
+      conflict_state=""
+      conflict_observed=""
+      # ``|| rc=$?`` rather than ``if ! cmd``: inside an ``if !`` branch ``$?``
+      # is the NEGATED status, so the real gh exit code would be lost. Without
+      # it a gh that fails silently is indistinguishable from malformed output
+      # in the diagnostic (hstack#1518 review MEDIUM).
+      conflict_rc=0
+      conflict_parse_rc=0
+      # REST first, not GraphQL: see _hstack_pr_view_json (hstack#6502).
+      conflict_json="$(_hstack_pr_view_json "$pr_number" mergeable,mergeStateStatus 2>"$conflict_err")" || conflict_rc=$?
+      if [ "$conflict_rc" -eq 0 ]; then
+        # ``|| rc=$?`` so a parser failure cannot abort the hook under ``set -e``
+        # before the BLOCKED line is printed, leaving the cause stranded in the
+        # temp file nobody reads (hstack#1518 review MEDIUM). This covers BOTH a
+        # raise inside the parser and a python3 that will not start at all.
+        # Read BOTH conflict signals, and emit the SAME verdict the merge gate
+        # computes from them. The probe already requested mergeStateStatus but
+        # parsed only mergeable, so the two sides disagreed about what
+        # "conflicted" means: guarded-gh-pr-merge.sh refuses on
+        # mergeStateStatus in {BLOCKED, DIRTY} as well as on a non-mergeable
+        # mergeable, while this exemption fired only on mergeable=CONFLICTING.
+        # GitHub computes mergeable ASYNCHRONOUSLY, so DIRTY routinely arrives
+        # while mergeable is still UNKNOWN - and in that window the merge gate
+        # refused the merge AND this gate refused the push that would fix it,
+        # which is the deadlock hstack#1622 reports.
+        #
+        # BLOCKED is deliberately NOT a conflict: it is a branch-protection
+        # refusal (missing approvals / pending checks), and pushing does not
+        # clear it, so exempting it would hand back a bypass for a state this
+        # gate is meant to hold.
+        conflict_state="$(printf '%s' "$conflict_json" | python3 -c 'import json, sys
+try:
+    payload = json.load(sys.stdin)
+    if not isinstance(payload, dict):
+        # Valid JSON of the wrong shape - e.g. [] - would make .get raise, and
+        # an empty read is only safe when it is REPORTED as unreadable.
+        raise TypeError("expected a JSON object, got %s" % type(payload).__name__)
+    mergeable = str(payload.get("mergeable") or "").strip().upper()
+    merge_state = str(payload.get("mergeStateStatus") or "").strip().upper()
+    # One verdict token so the shell has no second copy of the rule to drift,
+    # followed by the OBSERVED state it was derived from. A safety-exemption
+    # log that says "mergeable=CONFLICTING" for a DIRTY-only result names a
+    # GitHub state that was never reported, which is the wrong thing to leave
+    # in an audit trail for a guard being waived.
+    if mergeable == "CONFLICTING" or merge_state == "DIRTY":
+        verdict = "CONFLICTING"
+    else:
+        verdict = mergeable or merge_state
+    print(verdict)
+    print("mergeable=%s mergeStateStatus=%s" % (mergeable or "<empty>", merge_state or "<empty>"))
+except Exception as exc:
+    sys.stderr.write("mergeable probe output was not a usable JSON object: %r\n" % (exc,))
+' 2>>"$conflict_err")" || conflict_parse_rc=$?
+        if [ "$conflict_parse_rc" -eq 0 ]; then
+          # Line 1 is the verdict token the gate compares; line 2 is the raw
+          # state it came from, carried so every message can name what GitHub
+          # actually reported instead of a token the shell inferred.
+          conflict_observed="$(printf '%s\n' "$conflict_state" | sed -n '2p')"
+          conflict_state="$(printf '%s\n' "$conflict_state" | sed -n '1p')"
+        else
+          conflict_state=""
+          conflict_observed=""
+        fi
+      fi
+      # Trim, so a stderr holding only a newline collapses to EMPTY and the
+      # no-stderr default below actually fires instead of printing one space.
+      conflict_probe_error="$(tr '\n' ' ' <"$conflict_err" | sed 's/  */ /g; s/^ *//; s/ *$//')"
+      rm -f "$conflict_err"
+      # Each probe's readable state + the rcs and stderr behind it, built ONCE
+      # because both the ALLOW and the BLOCK path report them (with different
+      # advice) and the facts must not drift between the two renderings. Empty
+      # state renders ``<unreadable>``.
+      conflict_probe_facts="mergeable=${conflict_state:-<unreadable>} (gh rc=${conflict_rc}, parser rc=${conflict_parse_rc}); ${conflict_probe_error:-no stderr was captured}"
+      repeat_probe_facts="prior_deferral_present=${defer_round_state:-<unreadable>} (own_pr_review_state.py --json rc=${classifier_json_rc}, parser rc=${defer_round_parse_rc}); ${json_probe_error:-no stderr was captured}"
+      # The escalation brake (see the header): probed ONLY on a confirmed repeat
+      # defer, because that is the only path it gates - a first-round parent and
+      # a purely CONFLICTING parent never pay for this call. ``present`` |
+      # ``absent`` | EMPTY when unreadable; EMPTY never unlocks.
+      #
+      # "Is the escalation VISIBLE" is answered by GitHub's own renderer (POST
+      # /markdown), not by an in-hook emulation of GFM - see ``_render`` below
+      # for why the emulation was deleted rather than extended. One render per
+      # comment that literally contains the headline text, so the usual cost is
+      # a single extra API call and a thread with no escalation costs none.
+      escalation_state=""
+      escalation_rc=0
+      escalation_parse_rc=0
+      escalation_probe_error=""
+      if [ "$defer_round_state" = "repeat" ]; then
+        escalation_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-escalation.XXXXXX")"
+        # ``gh api --paginate`` on the REST issue-comments endpoint, NOT
+        # ``gh pr view --json comments``: the latter returns only the FIRST 100
+        # comments, so on a long thread the escalation posted as comment 101 is
+        # invisible and the hook blocks forever - the very deadlock this change
+        # exists to remove (hstack#1577 round-5 review HIGH). ``{owner}``/
+        # ``{repo}`` resolve from the repo this hook is running in, like the
+        # ``gh pr list`` call above.
+        escalation_json="$(_hstack_gh api --paginate "repos/{owner}/{repo}/issues/${pr_number}/comments" 2>"$escalation_err")" || escalation_rc=$?
+        # A comment GitHub has MINIMIZED is still in the REST response and still
+        # renders, but the default PR view folds it away behind "show hidden".
+        # An escalation minimized AFTER it was posted therefore kept the
+        # exemption open while the operator saw nothing -- the same
+        # invisible-brake defect as a collapsed <details>, one level up
+        # (round-8 review HIGH). REST carries no flag for it; GraphQL does, on
+        # the SAME node id REST returns, so the two are joined on ``node_id``.
+        # A failure here leaves escalation_rc non-zero, which is the unreadable
+        # path: EMPTY state, and EMPTY never unlocks.
+        escalation_minimized=""
+        if [ "$escalation_rc" -eq 0 ]; then
+          escalation_nwo="$(_hstack_gh repo view --json owner,name --jq '.owner.login + " " + .name' 2>>"$escalation_err")" || escalation_rc=$?
+        fi
+        if [ "$escalation_rc" -eq 0 ]; then
+          escalation_minimized="$(_hstack_gh api graphql --paginate \
+            -F owner="${escalation_nwo%% *}" -F name="${escalation_nwo##* }" \
+            -F number="${pr_number}" \
+            -f query='
+              query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 100, after: $endCursor) {
+                      nodes { id isMinimized }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+              }' \
+            --jq '.data.repository.pullRequest.comments.nodes[] | select(.isMinimized) | .id' \
+            2>>"$escalation_err")" || escalation_rc=$?
+        fi
+        if [ "$escalation_rc" -eq 0 ]; then
+          escalation_state="$(printf '%s' "$escalation_json" | REVIEWED_SHA="$remote_sha" MINIMIZED_COMMENT_IDS="$escalation_minimized" python3 -c 'import json, os, re, subprocess, sys, time
+from html.parser import HTMLParser
+
+_HEADLINE = "USER DECISION REQUIRED:"
+
+
+def _decode_pages(raw):
+    """Every comment across every page, whichever way gh framed them.
+
+    Measured on gh 2.87.3, ``--paginate`` over an ARRAY endpoint merges the
+    pages into ONE array (6 pages of 2 -> a single 11-element array). But that
+    is gh behaviour, not a documented API contract, and the older/alternate
+    framing is one CONCATENATED array per page, which ``json.loads`` rejects
+    with "Extra data" - which would read as an unreadable probe and preserve
+    the very deadlock this change removes (hstack#1577 round-6 review HIGH).
+    So decode successive JSON documents until the input is consumed: one
+    document is the merged shape, several are the per-page shape, and the
+    hook no longer depends on which one this gh produces.
+    """
+    decoder = json.JSONDecoder()
+    items = []
+    documents = 0
+    index = 0
+    while True:
+        while index < len(raw) and raw[index].isspace():
+            index += 1
+        if index >= len(raw):
+            if not documents:
+                # rc=0 with an empty or whitespace-only body is a MALFORMED
+                # probe, not "this PR has no comments" - the endpoint always
+                # returns at least ``[]``. Returning an empty list here reported
+                # a clean ``escalation=absent`` with no cause, masking exactly
+                # the failure the caller promises to surface (hstack#1577
+                # round-8 review MEDIUM).
+                raise ValueError("no JSON document in the comments response")
+            return items
+        page, index = decoder.raw_decode(raw, index)
+        documents += 1
+        if not isinstance(page, list):
+            raise TypeError("expected a JSON array of comments, got %s" % type(page).__name__)
+        items.extend(page)
+
+
+# Same retry policy as the fleet other /markdown consumer, scripts/operator_signoff.py:
+# a transient blip is absorbed, a sustained outage still fails CLOSED inside a
+# bounded window (and a closed brake here is the pre-existing block, not a new one).
+_RENDER_ATTEMPTS = 3
+_RENDER_BACKOFF = (1.0, 2.0)
+
+
+def _render_once(payload):
+    """One POST /markdown attempt: (html, "") on success, else (None, cause)."""
+    try:
+        done = subprocess.run(
+            ["gh", "api", "/markdown", "--method", "POST", "--input", "-"],
+            input=payload, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, "could not reach GitHub Markdown renderer: %r" % (exc,)
+    if done.returncode != 0:
+        return None, "gh api /markdown rc=%d: %s" % (done.returncode, done.stderr.strip()[:200])
+    return done.stdout, ""
+
+
+def _render(body):
+    """BODY as GitHub ITSELF renders it - the authority, not an emulation.
+
+    This probe used to answer "what does the operator actually SEE" by
+    reimplementing the parts of GFM that hide text: fenced and indented code,
+    HTML comments, code spans, backslash escapes, table delimiter/header column
+    agreement. Every round of that emulation was found to be a subset of the
+    real grammar and every hole was a way to satisfy the brake with a comment
+    GitHub shows nobody - fences (round 9), HTML comments (round 10), escapes
+    (round 11), and finally raw HTML blocks, where cycle-shaped rows inside
+    ``pre`` render as preformatted text rather than as a table (round 12).
+    An emulation cannot be finished: it INFERS a rendering it never observes.
+    So the inference is deleted. GitHub renders the comment and the checks below
+    read the RESULT, which makes every one of those shapes - and the ones nobody
+    has thought of yet - answered by the renderer that produced the page.
+    """
+    payload = json.dumps({"text": body, "mode": "gfm"})
+    why = ""
+    for attempt in range(_RENDER_ATTEMPTS):
+        rendered, why = _render_once(payload)
+        if rendered is not None:
+            return rendered
+        if attempt + 1 < _RENDER_ATTEMPTS:
+            time.sleep(_RENDER_BACKOFF[min(attempt, len(_RENDER_BACKOFF) - 1)])
+    raise RuntimeError("GitHub Markdown render failed after %d attempts: %s" % (_RENDER_ATTEMPTS, why))
+
+
+class _Reading(HTMLParser):
+    """What a reader SEES in rendered GitHub HTML, and whether a TABLE renders.
+
+    Three properties come free from reading HTML instead of markdown, and each
+    one was a HIGH against the emulation this replaces:
+
+    * an HTML comment reaches ``handle_comment``, which is not implemented, so
+      hidden text contributes NOTHING - which is what GitHub does with it;
+    * ``pre`` text is preformatted SAMPLE text: it is skipped, so neither a
+      fenced block, an indented block nor a raw ``pre`` block can supply the
+      headline or the reviewed head, and none of them can supply a table
+      because a table is a ``table`` ELEMENT, which those blocks never emit;
+    * an INLINE ``code`` span is ordinary visible text and stays readable,
+      which is how the reviewed head is normally written.
+
+    Cells are counted PER TABLE, on a stack, so a header cell in one table and
+    a data cell in another cannot add up to a cycle table between them, and an
+    unclosed table counts for nothing - the fail-closed direction.
+    """
+
+    #: A cycle table is identified by a header column naming the rounds. The
+    #: hook PRINTS this requirement (see the deferral guidance below), so the
+    #: requirement it prints is the requirement it enforces. A CLASS attribute,
+    #: because the suite that exercises this reader slices the class out of this
+    #: file and a module-level name would not come with it.
+    #: Bounded as a WORD, against a header whose cells are separated (see
+    #: ``handle_endtag``). A bare substring match read "background",
+    #: "turnaround" and "Workaround" as a round column, so an escalation that
+    #: named the reviewed SHA and happened to carry ANY unrelated table -- one
+    #: headed "Background" is the ordinary case -- set ``has_table`` with no
+    #: round history at all and opened the repeat-defer exemption with its
+    #: safety brake absent (review of hstack#1577). The plural is accepted
+    #: because "Rounds" is the same column, and "Review round" because the
+    #: word is what matters, not where in the cell it sits.
+    _ROUND_HEADER = re.compile(r"\brounds?\b", re.IGNORECASE)
+
+    _BREAK = frozenset((
+        "p", "br", "div", "tr", "td", "th", "li", "pre", "hr", "blockquote",
+        "table", "thead", "tbody", "h1", "h2", "h3", "h4", "h5", "h6",
+    ))
+
+    def __init__(self):
+        super().__init__()
+        self.lines = [""]
+        self.has_table = False
+        self.pre_depth = 0
+        self.tables = []
+        # GitHub PRESERVES <details> and renders it COLLAPSED unless it carries
+        # ``open``. Its body is therefore in the DOM and was read as visible,
+        # so an escalation whose headline, reviewed SHA and cycle table all sit
+        # inside a collapsed block with an empty <summary> parsed as present
+        # while the default PR view shows the operator nothing -- opening the
+        # repeat-defer exemption with the brake it requires invisible
+        # (hstack#1577 round-7 review HIGH).
+        #
+        # The <summary> itself IS visible: it is the clickable label, and it is
+        # the one part of a collapsed block an operator reads without acting.
+        self.hidden = []
+        # Which <details> each currently-open <summary> belongs to, by its index
+        # in ``hidden``. A bare DEPTH could not say that, and a depth was what
+        # the round-7 fix used: any open summary anywhere disabled suppression
+        # for every collapsed ancestor at once, so an empty collapsed outer
+        # block could hide an inner summary carrying the headline and the pin
+        # while the parser reported both present (round-8 review HIGH).
+        self.summaries = []
+        self.in_header_cell = False
+
+    def _suppressed(self):
+        if self.pre_depth:
+            return True
+        first_hidden = next((i for i, hidden in enumerate(self.hidden) if hidden), None)
+        if first_hidden is None:
+            return False
+        # Only the summary of the OUTERMOST collapsed block is what a reader
+        # sees without acting. A summary nested inside that block sits behind
+        # the same unopened click as the rest of it, so it is not visible --
+        # and neither is anything under a collapsed block deeper still.
+        if first_hidden not in self.summaries:
+            return True
+        return any(self.hidden[first_hidden + 1:])
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "details":
+            self.hidden.append(not any(name == "open" for name, _ in attrs))
+        elif tag == "summary" and self.hidden:
+            self.summaries.append(len(self.hidden) - 1)
+        if tag == "pre":
+            self.pre_depth += 1
+        elif tag == "table" and not self._suppressed():
+            # Third slot: the text of the HEADER cells of this table. Counting
+            # accepted any visible table with a header and a datum, so a repeat
+            # -defer comment could name the reviewed SHA, paste an unrelated
+            # table, and open the exemption without the round history the brake
+            # is entirely about (round-9 review HIGH).
+            self.tables.append([0, 0, ""])
+        elif tag in ("th", "td") and self.tables and not self._suppressed():
+            self.tables[-1][0 if tag == "th" else 1] += 1
+            self.in_header_cell = tag == "th"
+        if tag in self._BREAK:
+            self.lines.append("")
+
+    def handle_endtag(self, tag):
+        if tag == "pre" and self.pre_depth:
+            self.pre_depth -= 1
+        elif tag == "details" and self.hidden:
+            self.hidden.pop()
+        elif tag == "summary" and self.summaries:
+            self.summaries.pop()
+        elif tag in ("th", "td"):
+            if tag == "th" and self.tables:
+                # A separator per CELL. The header slot accumulated raw
+                # ``handle_data`` text, so "round" and "finding" arrived as
+                # "roundfinding" and a cell could only ever be matched as a
+                # substring of its neighbours -- which is why the pattern was a
+                # substring match in the first place, and why bounding it as a
+                # word broke every real cycle table. Ending each cell here is
+                # what lets the pattern ask whether a CELL names the rounds
+                # (review of hstack#1577).
+                self.tables[-1][2] += "\n"
+            self.in_header_cell = False
+        elif tag == "table" and self.tables:
+            headers, data, header_text = self.tables.pop()
+            # A header naming the ROUNDS, which is the one thing the hook asks
+            # the operator to write down and the one thing an unrelated table
+            # will not have. Structural still -- it reads the header GitHub
+            # rendered, it does not interpret the rows -- but it is the
+            # difference between "a table is present" and "the round history is
+            # present", and the second is what the exemption is granted for.
+            self.has_table = self.has_table or bool(
+                headers and data and self._ROUND_HEADER.search(header_text)
+            )
+        if tag in self._BREAK:
+            self.lines.append("")
+
+    def handle_data(self, data):
+        if self._suppressed():
+            return
+        self.lines[-1] += data
+        if self.in_header_cell and self.tables:
+            self.tables[-1][2] += data
+
+
+def _visible(rendered):
+    """(visible non-empty text lines, whether a real cycle table renders).
+
+    ONE table must carry BOTH a header cell and a data cell, which is the same
+    "shows the operator something" rule as before (hstack#1577 round-6 review
+    MEDIUM) - now read off the elements GitHub emitted rather than guessed from
+    pipes: a header-only table has no ``td`` and the degenerate pipe line GFM
+    refuses to make a table of produces no ``table`` element at all.
+    """
+    reading = _Reading()
+    reading.feed(rendered)
+    reading.close()
+    lines = [" ".join(line.split()) for line in reading.lines]
+    return [line for line in lines if line], reading.has_table
+
+
+try:
+    comments = _decode_pages(sys.stdin.read())
+    head = (os.environ.get("REVIEWED_SHA") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{7,40}", head) is None:
+        # No usable reviewed head (e.g. a zero SHA on a first push): the pin
+        # cannot be checked, so REPORT it rather than silently unlocking.
+        raise ValueError("REVIEWED_SHA %r is not a 7-40 hex SHA" % (head,))
+    found = False
+    # Node ids GitHub reports as minimized. Whitespace-separated because that
+    # is what the --jq above emits; a blank value is the ordinary case.
+    minimized = frozenset((os.environ.get("MINIMIZED_COMMENT_IDS") or "").split())
+    for comment in comments:
+        if isinstance(comment, dict) and comment.get("node_id") in minimized:
+            # Minimized: present in the API, absent from what the operator sees.
+            continue
+        body = (comment or {}).get("body") if isinstance(comment, dict) else None
+        if not isinstance(body, str) or _HEADLINE not in body:
+            # Pre-filter, so a long thread costs ONE render rather than one per
+            # comment: the renderer copies text through, it never INVENTS the
+            # headline bytes. A body that spells the headline with character
+            # references is skipped unrendered and the brake stays ON, which is
+            # the conservative direction.
+            continue
+        lines, has_table = _visible(_render(body))
+        # The escalation must be the comment HEADLINE - its FIRST visible line -
+        # not a mention buried in prose, and not a stray line appended to an
+        # unrelated comment. Emphasis is markup, so a bold headline reads the
+        # same as a plain one, as it does for the fleet canonical detector
+        # (codex_own_pr/snapshots.py::_decision_headline_from_first_line).
+        if not lines or not lines[0].startswith(_HEADLINE):
+            continue
+        # The cycle table the classifier asks for, so the requirement the hook
+        # PRINTS is the requirement it ENFORCES. Structure, not semantics: the
+        # rounds themselves are for the operator to read.
+        if not has_table:
+            continue
+        # Pinned to THIS round: some 7-40 hex token in the VISIBLE text must
+        # prefix-match the reviewed head (same bounded-abbreviation rule the
+        # classifier uses for a deferral Source SHA), so neither an escalation
+        # from an earlier round nor a head shown only as sample text unlocks it.
+        for token in re.findall(r"[0-9a-f]{7,40}", "\n".join(lines).lower()):
+            if head.startswith(token) or token.startswith(head):
+                found = True
+                break
+        if found:
+            break
+    print("present" if found else "absent")
+except Exception as exc:
+    sys.stderr.write("escalation probe output was not usable: %r\n" % (exc,))
+    sys.exit(3)
+' 2>>"$escalation_err")" || escalation_parse_rc=$?
+          [ "$escalation_parse_rc" -eq 0 ] || escalation_state=""
+        fi
+        escalation_probe_error="$(tr '\n' ' ' <"$escalation_err" | sed 's/  */ /g; s/^ *//; s/ *$//')"
+        rm -f "$escalation_err"
+      fi
+      escalation_probe_facts="escalation=${escalation_state:-<unreadable>} pinned to reviewed head ${remote_sha} (gh rc=${escalation_rc}, parser rc=${escalation_parse_rc}); ${escalation_probe_error:-no stderr was captured}"
+      # A probe that SUCCEEDED can still have written a diagnostic: the
+      # classifier logs a degraded fail-closed policy read (an unreadable
+      # ``origin/<base>:.hstack.yaml``) on stderr and still exits 0. Reporting
+      # stderr only when the parsed state was unreadable discarded exactly that
+      # class of config/network warning (hstack#1577 round-2 review MEDIUM).
+      #
+      # Emitted HERE, before the allow/block decision, so it reaches the
+      # operator on EVERY path. Confined to the allow branch it still missed the
+      # commonest case: a first-round MERGEABLE parent takes the block path,
+      # neither exemption-facts condition fires, and the captured warning was
+      # deleted unread (hstack#1577 round-5 review MEDIUM).
+      if [ -n "$json_probe_error" ]; then
+        echo "hstack/pre-push: NOTE own_pr_review_state.py --json wrote a diagnostic while still succeeding (rc=${classifier_json_rc}): ${json_probe_error}" >&2
+      fi
+      if [ -n "$conflict_probe_error" ]; then
+        echo "hstack/pre-push: NOTE the mergeable probe wrote a diagnostic (gh rc=${conflict_rc}): ${conflict_probe_error}" >&2
+      fi
+      if [ -n "$escalation_probe_error" ]; then
+        echo "hstack/pre-push: NOTE the escalation probe wrote a diagnostic (gh rc=${escalation_rc}): ${escalation_probe_error}" >&2
+      fi
+      # Which exemption(s) fired. Kept as two explicit flags rather than one
+      # winner so a parent that is BOTH conflicting and repeat-defer says so and
+      # neither reason is hidden behind the other.
+      allow_conflict=0
+      allow_repeat=0
+      if [ "$conflict_state" = "CONFLICTING" ]; then
+        allow_conflict=1
+      fi
+      if [ "$defer_round_state" = "repeat" ] && [ "$escalation_state" = "present" ]; then
+        allow_repeat=1
+      fi
+      # hstack#6181: a pre-merge check named by the merge gate's latest refusal
+      # of THIS reviewed head is the same class as red ci: the head cannot merge
+      # until it passes. The record is written by the merge gate
+      # (pre_merge_refusal.py record); the push is allowed only when its diff
+      # touches nothing but the paths that check named. No record, a record on
+      # another head, an unreadable diff or a missing helper all stay refused.
+      allow_named=0
+      named_check_note=""
+      named_check_py="${repo_root}/scripts/pre_merge_refusal.py"
+      if [ "$push_is_deletion" = 0 ] && [ -f "$named_check_py" ]; then
+        named_check_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-named.XXXXXX")"
+        if named_check_note="$(python3 "$named_check_py" check --repo-root "$repo_root" --pr "$pr_number" --old "$remote_sha" --new "$local_sha" 2>"$named_check_err")"; then
+          allow_named=1
+        else
+          named_check_note="$(cat "$named_check_err")"
+        fi
+        rm -f "$named_check_err"
+      elif [ "$push_is_deletion" = 0 ]; then
+        named_check_note="cannot evaluate the named pre-merge check exemption because ${named_check_py} is missing; run hstack sync to restore it"
+      fi
+      # Neither exemption authorizes a branch DELETION, for the same reason the
+      # ci carve-out above refuses one: both exist to let a stalled PR move
+      # FORWARD - resolve the conflict, land the in-parent MEDIUM fix - and
+      # destroying the branch is not forward motion, it ends the PR and takes
+      # the review history the deferral is pinned to with it. That
+      # determination was made once, for the carve-out, and these two never
+      # consulted it, so ``git push origin :branch`` on a repeat-defer PR
+      # carrying a valid escalation reached ``continue`` and the red PR branch
+      # was destroyed (review of hstack#1577). One shared flag now, checked
+      # against BOTH exemptions, so a third one cannot be added blind to it.
+      if [ "$push_is_deletion" = 1 ] && { [ "$allow_conflict" = 1 ] || [ "$allow_repeat" = 1 ] || [ "$allow_named" = 1 ]; }; then
+        echo "hstack/pre-push: BLOCKED - this is a DELETION of '${branch}', and PR #${pr_number} is medium_only_defer. The conflict/repeat-defer exemptions permit a push that MOVES this PR forward; neither permits destroying its branch, which closes the PR and discards the review history the deferral is pinned to. Delete the branch after the PR is merged or closed on purpose, or bypass with ${ALLOW_MEDIUM_PUSH_VAR}=1 if that IS what you mean to do." >&2
+        exit 1
+      fi
+      if [ "$allow_named" = 1 ]; then
+        echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT the merge gate's latest attempt on the reviewed head ${remote_sha} was REFUSED by a named pre-merge check, and this push touches only what it named (hstack#6181): ${named_check_note}" >&2
+        echo "hstack/pre-push: push ONLY the fix for that check - do NOT amend-fix the deferred MEDIUM in this parent. The new head voids the verdict and the deferral Source SHA: re-stamp the deferral once it is reviewed." >&2
+        continue
+      fi
+      # hstack#6394: a repository's OWN merge-preflight gate is neither a check
+      # row the ci probe reads nor a refusal the canonical merge gate records,
+      # so its red was invisible here. ``pr_push.merge_gates`` in the BASE
+      # .hstack.yaml declares those gates; the helper runs them read-only on a
+      # throwaway checkout of the REVIEWED head. Only a gate that REFUSES that
+      # head opens this exemption; a gate that cannot run never does. No
+      # declared gate (exit 3) prints nothing, so the default output is
+      # unchanged. Asked only when no other exemption already admits the push.
+      allow_declared=0
+      declared_gate_note=""
+      declared_gate_py="${repo_root}/scripts/declared_merge_gates.py"
+      if [ "$push_is_deletion" = 0 ] && [ "$allow_conflict" = 0 ] && [ "$allow_repeat" = 0 ]; then
+        if [ -f "$declared_gate_py" ]; then
+          declared_gate_rc=0
+          # </dev/null: this loop reads the push records from stdin, and a gate
+          # that read them would swallow the next branch's record unchecked.
+          declared_gate_note="$(python3 "$declared_gate_py" check --repo-root "$repo_root" --pr "$pr_number" --reviewed "$remote_sha" --new "$local_sha" </dev/null)" || declared_gate_rc=$?
+          # Exit 0 alone is not an admission: an empty or truncated helper exits
+          # 0 too. The helper's first line must be its admission marker.
+          declared_gate_marked=0
+          case "$declared_gate_note" in
+            "hstack-declared-merge-gate: REFUSED "*) declared_gate_marked=1 ;;
+          esac
+          if [ "$declared_gate_rc" = 0 ] && [ "$declared_gate_marked" = 1 ]; then
+            allow_declared=1
+          elif [ "$declared_gate_rc" = 0 ]; then
+            declared_gate_note="declared_merge_gates.py exited 0 without its admission marker, so nothing was evaluated: ${declared_gate_note:-<no output>}"
+          elif [ "$declared_gate_rc" = 3 ]; then
+            declared_gate_note=""
+          elif [ "$declared_gate_rc" != 1 ] && [ "$declared_gate_rc" != 2 ]; then
+            declared_gate_note="declared_merge_gates.py exited ${declared_gate_rc}: ${declared_gate_note}"
+          fi
+        else
+          _hstack_declared_gate_missing_note
+        fi
+      fi
+      if [ "$allow_declared" = 1 ]; then
+        echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT a merge gate this repository declares (pr_push.merge_gates, read from the base) REFUSES the reviewed head ${remote_sha}, so the deferral cannot be consummated as it stands (hstack#6394):" >&2
+        printf '%s\n' "$declared_gate_note" | sed 's/^/hstack\/pre-push:   /' >&2
+        echo "hstack/pre-push: CONSTRAINT - push ONLY what clears the refusal the gate named above. Do NOT fold the deferred MEDIUM fix into this push: a MEDIUM fixed in the parent re-triggers review on the new head and returns NEW findings, which is the treadmill this gate exists to stop. The new head voids the verdict and the deferral Source SHA: REBUILD both deferral artifacts (the 'deferred-medium' issue and the PR cross-link comment) against the new head once it is reviewed." >&2
+        continue
+      fi
+      if [ "$allow_conflict" = 1 ] || [ "$allow_repeat" = 1 ]; then
+        if [ "$allow_conflict" = 1 ]; then
+          echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer but GitHub reports ${conflict_observed:-<state unavailable>}, and the deferral workflow ends in a merge GitHub will refuse until this conflict is resolved (hstack#1515, hstack#1622)." >&2
+        fi
+        if [ "$allow_repeat" = 1 ]; then
+          echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT own_pr_review_state.py itself forbids another deferral (prior_deferral_present=true, defer_round=${defer_round_count}): its rationale says a REPEAT defer on this parent is the whack-a-mole shape and to STOP and escalate 'rather than deferring again'. You HAVE escalated - a 'USER DECISION REQUIRED:' comment names this reviewed head (${remote_sha}) - so the deferral path is closed, the escalation is on the record, and the in-parent fix is what is left (hstack#1571)." >&2
+        fi
+        if [ "$allow_repeat" = 1 ]; then
+          echo "hstack/pre-push: push the MEDIUM fix (plus the conflict resolution, if any) HERE - the deferral this gate would send you to is self-forbidden on this parent." >&2
+        else
+          echo "hstack/pre-push: push ONLY the conflict resolution here - do NOT amend-fix the deferred MEDIUM in this parent." >&2
+        fi
+        echo "hstack/pre-push: the new head voids the current verdict AND the deferral Source SHA pin, so nothing merges on it until review settles: RE-STAMP the deferral against the new head if you defer again (the merge gate rejects a cross-link naming a stale SHA), else land a clean verdict. Whatever you push is scored by the fresh review exactly as if it had been pushed on its own." >&2
+        if [ "$allow_repeat" = 1 ]; then
+          echo "hstack/pre-push: NOTE PR #${pr_number} already carries a prior deferral (defer_round=${defer_round_count}) — repeated MEDIUM rounds on one parent are still the whack-a-mole smell: if the next review returns yet another MEDIUM, escalate via 'USER DECISION REQUIRED:' with a cycle table instead of grinding another round (hstack#1141)." >&2
+        fi
+        # One exemption authorizing the push must not silence the OTHER probe's
+        # FAILURE. Without this, an ``exit 0`` on the allow path discards an
+        # auth/network/parse failure that only the block path used to report,
+        # and the operator never learns their gh or classifier is broken
+        # (hstack#1577 review MEDIUM). Only an UNREADABLE state is reported: a
+        # clean ``MERGEABLE``/``UNKNOWN`` read or a clean ``first`` is an
+        # answer, not a failure, and stays silent.
+        if [ "$allow_repeat" = 1 ] && [ -z "$conflict_state" ]; then
+          echo "hstack/pre-push: NOTE the conflict probe returned NO usable answer - ${conflict_probe_facts}. It is not what authorized this push (the repeat-defer exemption is), so the push proceeds - but re-run 'gh pr view ${pr_number} --json mergeable,mergeStateStatus' and fix your gh/auth state rather than leaving a broken probe unreported." >&2
+        fi
+        if [ "$allow_conflict" = 1 ] && [ -z "$defer_round_state" ]; then
+          echo "hstack/pre-push: NOTE the repeat-defer probe returned NO usable answer - ${repeat_probe_facts}. It is not what authorized this push (the CONFLICTING exemption is) and an unreadable probe is never read as a repeat defer, so the guidance above assumes the deferral is still available - re-run 'python3 ${classifier} ${pr_number} --json' before deciding to defer again (hstack#1571)." >&2
+        fi
+        if [ "$allow_conflict" = 1 ] && [ "$allow_repeat" = 0 ] && [ "$defer_round_state" = "repeat" ]; then
+          echo "hstack/pre-push: NOTE this parent ALSO carries a prior deferral (defer_round=${defer_round_count}), so deferring again is self-forbidden - but the repeat-defer exemption is NOT open here: ${escalation_probe_facts}. Only the conflict resolution is covered by the exemption that fired; to fix the MEDIUM in this parent, post a 'USER DECISION REQUIRED:' headline comment with a cycle table naming this reviewed head first (hstack#1571)." >&2
+        fi
+        continue
+      fi
+      echo "hstack/pre-push: BLOCKED - PR #${pr_number} latest Agent Review has HIGH=0 + MEDIUM/LOW >= 1; Rule 2/3 deferral applies (do NOT amend-fix the parent)." >&2
+      if [ -n "$named_check_note" ]; then
+        echo "hstack/pre-push: the named-pre-merge-check exemption did NOT apply - ${named_check_note}" >&2
+      fi
+      if [ -n "$declared_gate_note" ]; then
+        echo "hstack/pre-push: the declared-merge-gate exemption did NOT apply (hstack#6394):" >&2
+        printf '%s\n' "$declared_gate_note" | sed 's/^/hstack\/pre-push:   /' >&2
+      fi
+      if [ -z "$conflict_state" ] || [ "$conflict_state" = "UNKNOWN" ]; then
+        echo "hstack/pre-push: the CONFLICTING exemption did NOT apply - conflict verdict=${conflict_state:-<unreadable>} (GitHub reported ${conflict_observed:-<state unavailable>}) (gh rc=${conflict_rc}, parser rc=${conflict_parse_rc}); ${conflict_probe_error:-no stderr was captured}. Failing closed. GitHub computes mergeable asynchronously, so re-run 'gh pr view ${pr_number} --json mergeable,mergeStateStatus' and push again once it reports mergeable=CONFLICTING or mergeStateStatus=DIRTY - either one now opens the exemption, because either one is enough for the merge gate to refuse the merge." >&2
+      fi
+      if [ -z "$defer_round_state" ]; then
+        echo "hstack/pre-push: the REPEAT-DEFER exemption did NOT apply - ${repeat_probe_facts}. Failing closed: an unreadable probe is never read as a repeat defer. Re-run 'python3 ${classifier} ${pr_number} --json' and push again if it reports prior_deferral_present=true (hstack#1571)." >&2
+      elif [ "$defer_round_state" = "repeat" ]; then
+        # The deadlock case, WITHOUT the brake in place. This is not a refusal
+        # to unblock: it names the one cheap action that opens the exemption,
+        # and it costs no CI round.
+        echo "hstack/pre-push: the REPEAT-DEFER exemption is AVAILABLE but not yet OPEN - ${escalation_probe_facts}. own_pr_review_state.py forbids another deferral on this parent (prior_deferral_present=true, defer_round=${defer_round_count}), and its instruction for that shape is to STOP and escalate. Post a top-level comment whose FIRST VISIBLE line is 'USER DECISION REQUIRED: ...', carrying a markdown cycle table whose header names the ROUNDS (a column whose header carries the word 'round') AND this reviewed head ${remote_sha}. All three are read off GitHub's OWN rendering of that comment (POST /markdown), so what the operator SEES is what is CHECKED: text inside a code block or an HTML comment shows nobody anything and counts for nothing. Then push the fix: the per-round escalation is what keeps a never-resetting prior_deferral_present from opening this parent's push gate forever (hstack#1571)." >&2
+        # ...and STOP there. The deferral guidance below is the procedure for
+        # opening a deferred-medium issue, which is exactly what the line above
+        # just said is self-forbidden on this parent; printing both told the
+        # operator to repeat the thing that is forbidden (hstack#1577 round-4
+        # review MEDIUM). Escalate-then-push is the whole route here, so the
+        # scope classification is moot and its git-diff probe is not even run.
+        echo "hstack/pre-push: do NOT open a deferred-medium issue for this round - that is the path the classifier just closed. Escalate as above, then push the fix." >&2
+        echo "hstack/pre-push: run 'python3 scripts/own_pr_review_state.py ${pr_number} --json' for the full classification." >&2
+        exit 1
+      fi
+      # Best-effort diagnosis (hstack#1141), FAIL-SOFT: classify the deferred
+      # findings as parent-own-code (cited file inside this PR's diff, not yet
+      # on main) vs main-resident. The findings were scored against the REVIEWED
+      # head (the current remote SHA, stdin's 4th field), NOT the local working
+      # HEAD being pushed — diffing local HEAD would misclassify a citation when
+      # the unpushed amend touches a main-resident line (hstack#1141 review
+      # MEDIUM). A probe FAILURE is surfaced (scope=probe_failed + the failing
+      # command/stderr) rather than silently downgraded to "main-resident"; only
+      # a clean run classifies. The ``--json`` payload it reads is the one
+      # already captured above for the repeat-defer decision (hstack#1571) — a
+      # single invocation, so the decision and the diagnosis can never disagree
+      # about the same PR, and the ROUND signal has exactly one reader (the
+      # decision) instead of being recomputed here for advisory text.
+      # The classification itself (git-diff probe + own-code/main-resident
+      # split) lives in ``_hstack_diagnose_medium_scope`` (defined near the top
+      # of this hook), shared with the UNCONSUMMATABLE-carve-out CI-red-cause
+      # exception below (hstack#1945) so the two can never disagree about what
+      # "own code" means.
+      _hstack_diagnose_medium_scope
+      case "$diag" in
+        *scope=own_code*)
+          echo "hstack/pre-push: the finding is in THIS PR's OWN code (not yet on main). Provision the label first (gh label create deferred-medium --repo <owner/repo> ...; tolerate only 'already exists'), then open a plain 'deferred-medium' tracking ISSUE (gh issue create --label deferred-medium, body carrying '**Source SHA:** <this-head>' + each finding's file:line record verbatim), post a 'MEDIUMs deferred to issue #<ISSUE>' cross-link on the PR whose body ALSO carries the same '**Source SHA:** <this-head>' line, and MERGE THE PARENT FIRST; resolve the tracked finding with a normal follow-up PR off post-merge main at your discretion. Eager exception: in an EXTERNAL worktree branch off THIS PR's head, merge the parent, then 'git rebase origin/main && git push --force-with-lease' (the new SHA re-triggers CI). See own-pr.md 'own-code vs main-resident'." >&2
+          ;;
+        *scope=probe_failed*)
+          echo "hstack/pre-push: could NOT classify the finding scope (own-code vs main-resident) — NOT assuming main-resident. Inspect the cited file:line manually against 'git diff origin/main...<reviewed-head>'. Probe failure:" >&2
+          printf '%s\n' "$diag" | grep '^probe_error:' >&2 || true
+          ;;
+        *)
+          echo "hstack/pre-push: defer via a deferred-medium ISSUE. Provision the label first (gh label create deferred-medium --repo <owner/repo> ...; tolerate ONLY the benign 'already exists' — surface any auth/permission/network failure), then gh issue create --label deferred-medium with a body carrying '**Source SHA:** <this-head>', every deferred MEDIUM's file:line record verbatim, and a link to the parent. THEN post a 'MEDIUMs deferred to issue #<ISSUE>' cross-link on PR #${pr_number} (use the new deferred-medium ISSUE number, NOT this PR number) whose body ALSO carries the same '**Source SHA:** <this-head>' line, and merge the parent. The gate rejects a tracker/comment missing the Source SHA or finding records. Bypass with ${ALLOW_MEDIUM_PUSH_VAR}=1 ONLY for a change OUTSIDE the diff the review scored (e.g. PR title/body the classifier itself reads, or a doc typo the reviewer didn't flag)." >&2
+          ;;
+      esac
+      # No repeat-defer NOTE here: a readable ``prior_deferral_present: true``
+      # now ALLOWS the push (hstack#1571), so this block is only reached on a
+      # first-round deferral or an unreadable probe. The whack-a-mole escalation
+      # advice moved onto the ALLOWED path, where it is the operator's actual
+      # decision point; an unreadable probe reports itself above instead of
+      # guessing a round.
+      echo "hstack/pre-push: run 'python3 scripts/own_pr_review_state.py ${pr_number} --json' for the full classification." >&2
+      exit 1
+    fi
+  done <"$tmp_input"
+fi
+
+_exit_allowing "$@"

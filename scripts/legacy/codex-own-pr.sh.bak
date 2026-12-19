@@ -1,0 +1,1086 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/codex-own-pr.sh <pr-number-or-url> [extra instructions]
+
+Runs Codex in a dedicated PR-ownership loop for the target pull request.
+Escalations must be posted as top-level PR comments so GitHub notifications
+alert the user.
+EOF
+}
+
+require_command() {
+  local cmd="$1"
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Missing required command: $cmd" >&2
+    exit 2
+  fi
+}
+
+repo_env_prefix() {
+  local repo_root="$1"
+  OWN_PR_REPO_ROOT="$repo_root" python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+
+def normalize(raw: str) -> str:
+    return re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9]+", "_", raw.strip())).strip("_").upper()
+
+
+override = normalize(os.environ.get("OWN_PR_REPO_ENV_PREFIX", ""))
+if override:
+    print(override)
+    raise SystemExit
+
+config_path = Path(os.environ["OWN_PR_REPO_ROOT"]) / ".hstack.yaml"
+if config_path.is_file():
+    in_repo = False
+    for raw_line in config_path.read_text(encoding="utf-8").splitlines():
+        if not in_repo:
+            if raw_line.strip() == "repo:":
+                in_repo = True
+            continue
+        if raw_line and not raw_line.startswith((" ", "\t")):
+            break
+        match = re.match(r"^\s+env_var_prefix:\s*(.+?)\s*$", raw_line)
+        if match is None:
+            continue
+        normalized = normalize(match.group(1).strip().strip("'\""))
+        if normalized:
+            print(normalized)
+            raise SystemExit
+
+print("HSTACK")
+PY
+}
+
+repo_env_var_name() {
+  local repo_root="$1"
+  local suffix="$2"
+  printf '%s_%s\n' "$(repo_env_prefix "$repo_root")" "$suffix"
+}
+
+if [[ "${1:-}" =~ ^(-h|--help)$ ]]; then
+  usage
+  exit 0
+fi
+
+if [[ $# -lt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+require_command git
+require_command gh
+# hstack-engine-dispatch-marker:v1
+# DO NOT MODIFY OR REMOVE the marker line above. The codex_own_pr
+# Python probe (``codex_own_pr.child._runner_supports_engine_env``,
+# invoked from the daemon's spawned shell via ``probe-engine``)
+# greps for that exact literal to verify this runner honors
+# ``OWN_PR_DAEMON_ENGINE``. The previous semantic-inference
+# approach (regex over ``case "${OWN_PR_DAEMON_ENGINE``) flip-
+# flopped across hstack#451 review rounds 5-6 because comments and
+# log strings can mimic dispatch syntax; the explicit marker is an
+# unambiguous ground-truth claim by the canonical author and stale
+# pre-#450 ``.bak`` files do not carry it. Bump the version suffix
+# (``:v2``, ``:v3``, …) and the probe's expected literal in lock-
+# step IF the engine-dispatch contract ever changes shape.
+# Engine-conditional preflight (hstack#450 review MEDIUM): require
+# only the binary the selected engine actually invokes, so a
+# Claude-only host can run with ``OWN_PR_DAEMON_ENGINE=claude``
+# without needing codex on PATH (and vice versa).
+case "${OWN_PR_DAEMON_ENGINE:-codex}" in
+  claude)
+    require_command claude
+    ;;
+  codex)
+    require_command codex
+    ;;
+  *)
+    echo "Unknown OWN_PR_DAEMON_ENGINE='${OWN_PR_DAEMON_ENGINE}'; expected 'codex' or 'claude'." >&2
+    exit 2
+    ;;
+esac
+require_command python3
+
+readonly BLOCKED_ON_USER_DECISION_EXIT=23
+readonly RESERVED_EXIT_COLLISION_EXIT=24
+
+pr_ref="$1"
+shift || true
+extra_instructions="${*:-}"
+
+repo_root="$(git rev-parse --show-toplevel)"
+own_pr_active_var="$(repo_env_var_name "$repo_root" "OWN_PR_ACTIVE")"
+own_pr_stage_file_var="$(repo_env_var_name "$repo_root" "OWN_PR_STAGE_FILE")"
+repo_root_var_name="$(repo_env_var_name "$repo_root" "REPO")"
+repo_root_display="\$${repo_root_var_name}"
+
+if [[ -n "${!own_pr_active_var:-}" ]]; then
+  echo "Already inside an own-pr session; continue the current ownership run instead of relaunching scripts/codex-own-pr.sh." >&2
+  exit 0
+fi
+
+log_progress() {
+  local message="$1"
+  local stage_file_path="${!own_pr_stage_file_var:-}"
+  local timestamp
+  timestamp="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  printf '[%s] %s\n' "$timestamp" "$message" >&2
+  if [[ -n "$stage_file_path" ]]; then
+    mkdir -p "$(dirname "$stage_file_path")"
+    printf '[%s] %s\n' "$timestamp" "$message" >>"$stage_file_path"
+  fi
+}
+
+reset_local_checkout_branch_if_allowed() {
+  # Salvage divergent local commits on the own-pr branch by fast-forward
+  # pushing them to the PR head BEFORE the caller resets. Returns 0 if
+  # the divergence is resolved (caller may proceed with reset), 1 if
+  # not (caller exits 2 with the existing diagnostic).
+  #
+  # Why this exists: a daemon cycle that died before its cleanup trap
+  # could complete salvage-push (SIGKILL, runtime cap, idle timeout,
+  # crash) leaves ``refs/heads/<local_pr_branch>`` ahead of remote
+  # forever. Without salvage-then-reset here, every subsequent cycle
+  # hits the previous hardcoded refusal, exits 2, and the daemon spins
+  # in backoff with no path to self-heal. The cleanup-trap salvage in
+  # ``child.py`` only inspects the worktree's CURRENT HEAD, which
+  # exited 2 BEFORE checking out the divergent branch — so the orphan
+  # commits are invisible to the trap. This function is the missing
+  # second salvage entry point.
+  #
+  # Diverged (local NOT a fast-forward of remote) is NEVER auto-fixed
+  # — that would require a force push to the PR head and could
+  # silently destroy upstream work. Return 1 in that case and let the
+  # operator reconcile.
+  #
+  # On salvage success this function ALSO updates the outer-scope
+  # ``remote_pr_head`` to match the newly-pushed tip, so the caller's
+  # subsequent ``git checkout -B "$local_pr_branch" "$remote_pr_head"``
+  # does not rewind local back to the pre-push remote (which would
+  # undo the salvage locally and leave local + remote in disagreement
+  # for the rest of the cycle).
+  #
+  # ``$pr_head`` (PR head BRANCH NAME) and ``$pr_ref`` (PR identifier
+  # for ``gh``) are read from outer scope; both are set before any
+  # call site reaches this function.
+  local local_pr_branch="$1"
+  local _remote_pr_head_snapshot="$2"
+  # ``git rev-parse --verify`` exits non-zero with stderr explaining why
+  # — most often "unknown revision" (the ref legitimately doesn't exist)
+  # but also "Needed a single revision" / generic fatals when the repo
+  # is corrupt or unreadable. The previous ``2>/dev/null`` collapsed all
+  # of those into a single "branch does not exist" diagnostic, hiding
+  # repo-corruption signals from the operator. Capture stderr and
+  # surface it on failure so the legitimate-missing case stays
+  # diagnosable AND the unhealthy-repo case is no longer mislabeled.
+  local local_head rev_parse_log
+  rev_parse_log="$(mktemp)"
+  if ! local_head="$(git rev-parse --verify "refs/heads/$local_pr_branch" 2>"$rev_parse_log")"; then
+    echo "Refusing to reset local checkout branch '$local_pr_branch': git rev-parse --verify failed for refs/heads/$local_pr_branch — most likely the ref does not exist (no salvage possible), but a non-zero exit can ALSO indicate an unhealthy repo (corrupt object, permission). Transcript follows so the operator can distinguish the two:" >&2
+    cat "$rev_parse_log" >&2
+    rm -f "$rev_parse_log"
+    return 1
+  fi
+  rm -f "$rev_parse_log"
+  # ``git merge-base --is-ancestor`` exits 0 if ancestor, 1 if not, and
+  # >1 on a real failure (missing object, corrupt index, permission).
+  # The previous ``2>/dev/null`` swallowed those real errors and routed
+  # every non-zero exit to the "diverged" diagnostic, leaving operators
+  # to chase a phantom history fork on what is actually an unhealthy
+  # repo. Capture stderr to a log, branch on rc.
+  local ancestry_log ancestry_rc=0
+  ancestry_log="$(mktemp)"
+  git merge-base --is-ancestor "$_remote_pr_head_snapshot" "$local_head" 2>"$ancestry_log" || ancestry_rc=$?
+  if [[ "$ancestry_rc" -gt 1 ]]; then
+    echo "Refusing to reset local checkout branch '$local_pr_branch': git merge-base --is-ancestor exited with rc=$ancestry_rc (not 0=ancestor or 1=not-ancestor) for remote=$_remote_pr_head_snapshot local=$local_head — repo may be unhealthy (missing object, corrupt index, permission). Ancestry-probe transcript:" >&2
+    cat "$ancestry_log" >&2
+    rm -f "$ancestry_log"
+    return 1
+  fi
+  rm -f "$ancestry_log"
+  if [[ "$ancestry_rc" -eq 1 ]]; then
+    # Diverged: local has commits remote doesn't AND remote has commits
+    # local doesn't. Previous behaviour was to refuse — daemon got
+    # stuck in backoff for every divergent PR (live QTP report
+    # 2026-04-27 on PR #1637). New behaviour, per user direction:
+    # try ``git rebase`` of local onto remote in an isolated temp
+    # worktree; on success, force-push with --force-with-lease (so
+    # a concurrent push between our snapshot and our push is
+    # detected and refused, not clobbered); on conflict, fall back
+    # to quarantine + hard-reset (snapshot the divergent state to
+    # a recoverable ref so the work is not destroyed, then reset
+    # local to remote so the next cycle proceeds cleanly).
+    # Quarantine ref name needs sub-second uniqueness so two
+    # auto-reconcile attempts for the same PR in the same wall-clock
+    # second don't collide and silently overwrite each other's
+    # snapshot. ``date +%N`` (nanoseconds) is GNU-only and silently
+    # prints the literal "%N" on macOS, so combine the second-precision
+    # timestamp with the shell PID and ``${RANDOM}`` (16-bit, 32k
+    # values per second cap is fine for daemon-cycle frequency).
+    local quarantine_ts quarantine_suffix
+    quarantine_ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    quarantine_suffix="$$-${RANDOM}-${RANDOM}"
+    local quarantine_ref="refs/own-pr-quarantined/${pr_number:-unknown}/${quarantine_ts}-${quarantine_suffix}"
+    local quarantine_log
+    quarantine_log="$(mktemp)"
+    if ! git update-ref "$quarantine_ref" "$local_head" 2>"$quarantine_log"; then
+      echo "Refusing to reset local checkout branch '$local_pr_branch': diverged from remote head $_remote_pr_head_snapshot AND could not snapshot the pre-rebase state to quarantine ref $quarantine_ref — refusing to mutate. Snapshot transcript:" >&2
+      cat "$quarantine_log" >&2
+      rm -f "$quarantine_log"
+      return 1
+    fi
+    rm -f "$quarantine_log"
+
+    # Run the rebase in a transient detached worktree so the runner's
+    # main worktree (which sits on worktree-home/<sname>) is never
+    # disturbed, and so a failed rebase cannot leave a half-rewritten
+    # branch behind.
+    local rebase_root rebase_dir rebase_log
+    rebase_root="$(mktemp -d)"
+    rebase_dir="${rebase_root}/own-pr-rebase"
+    rebase_log="$(mktemp)"
+    # Three failure modes need to be distinguished from "rebase
+    # conflict" (which is an EXPECTED outcome that triggers the
+    # quarantine fallback). Treating any of them as a conflict
+    # would silently hard-reset local to remote even though the
+    # rebase never actually attempted any merge work — masking the
+    # real failure as a successful auto-reconcile.
+    #
+    #   * worktree_add_failed: ``git worktree add`` returned non-zero
+    #     (stale .git/worktrees entry, permission, disk full, etc).
+    #     No rebase was attempted; reset would be premature.
+    #   * rebase_setup_failed: ``git rebase`` returned non-zero with
+    #     a rebase-state-marker absent or a non-conflict signature
+    #     (missing committer identity, hook failure, repo corruption,
+    #     OOM). Different from a true merge conflict which writes
+    #     CONFLICT markers and leaves rebase state ready for --abort.
+    #   * rebase_rev_parse_failed: rebase succeeded but post-rebase
+    #     ``git rev-parse HEAD`` failed (already handled below).
+    local rebased_oid="" rebase_ok=0
+    local rebase_rev_parse_failed=0 worktree_add_failed=0 rebase_setup_failed=0
+    if ! git worktree add --detach "$rebase_dir" "$local_head" >"$rebase_log" 2>&1; then
+      worktree_add_failed=1
+    else
+      local rebase_rc=0
+      (cd "$rebase_dir" && git -c rebase.autoStash=false rebase "$_remote_pr_head_snapshot") >>"$rebase_log" 2>&1 || rebase_rc=$?
+      if [[ "$rebase_rc" -eq 0 ]]; then
+        # Capture rev-parse stderr to the same log so a worktree-
+        # metadata or permission failure here surfaces with context
+        # rather than silently falling through to the conflict path.
+        if rebased_oid="$(cd "$rebase_dir" && git rev-parse HEAD 2>>"$rebase_log")"; then
+          if [[ -n "$rebased_oid" && "$rebased_oid" != "$_remote_pr_head_snapshot" ]]; then
+            rebase_ok=1
+          fi
+        else
+          rebase_rev_parse_failed=1
+        fi
+      else
+        # Distinguish a true merge conflict (rebase state directory
+        # present, with outstanding conflicts) from a setup-time
+        # failure (no rebase state present because rebase aborted
+        # before touching commits — e.g. missing committer identity,
+        # hook error, corruption). True conflicts get the quarantine
+        # fallback; setup failures get a loud refuse.
+        #
+        # The temp worktree is a LINKED worktree, so its ``.git`` is
+        # a file pointing at ``<main-repo>/.git/worktrees/<name>/``
+        # — the rebase state directory lives at THAT git-dir, not
+        # at ``<rebase_dir>/.git/...``. Use ``git rev-parse --git-dir``
+        # from inside the worktree to resolve the correct path.
+        local rebase_git_dir rebase_state_dir=""
+        rebase_git_dir="$(cd "$rebase_dir" && git rev-parse --git-dir 2>/dev/null)"
+        if [[ -n "$rebase_git_dir" ]]; then
+          # ``git rev-parse --git-dir`` returns a path RELATIVE to the
+          # worktree cwd; resolve it to absolute so the [[ -d ]] tests
+          # below work regardless of pwd.
+          if [[ "$rebase_git_dir" != /* ]]; then
+            rebase_git_dir="$rebase_dir/$rebase_git_dir"
+          fi
+          if [[ -d "$rebase_git_dir/rebase-merge" ]]; then
+            rebase_state_dir="$rebase_git_dir/rebase-merge"
+          elif [[ -d "$rebase_git_dir/rebase-apply" ]]; then
+            rebase_state_dir="$rebase_git_dir/rebase-apply"
+          fi
+        fi
+        if [[ -z "$rebase_state_dir" ]]; then
+          # No rebase state directory → setup failure, NOT a conflict.
+          rebase_setup_failed=1
+        else
+          # Genuine conflict — abort cleanly so the worktree can be
+          # removed, then fall through to the quarantine path.
+          (cd "$rebase_dir" && git rebase --abort) >>"$rebase_log" 2>&1 || true
+        fi
+      fi
+    fi
+    # Capture worktree-remove failures separately. A locked / stale
+    # ``.git/worktrees`` entry left behind by silently-ignored remove
+    # failures will block future ``git worktree add`` calls with no
+    # visible cause. Surface the failure on stderr but do NOT fail
+    # the function — the rebase outcome (success / conflict / push
+    # race / push fail) was already determined above; the cleanup
+    # is post-fact recovery hygiene that operators can address out
+    # of band via ``git worktree prune`` / ``git worktree list``.
+    local worktree_remove_log
+    worktree_remove_log="$(mktemp)"
+    if ! git worktree remove --force "$rebase_dir" >"$worktree_remove_log" 2>&1; then
+      echo "WARNING: own-pr auto-reconcile — could not remove temporary rebase worktree '${rebase_dir}'; stale .git/worktrees entry may block future rebase attempts. Run 'git worktree prune' if subsequent reconciles fail with 'already exists'. Cleanup transcript:" >&2
+      cat "$worktree_remove_log" >&2
+    fi
+    rm -f "$worktree_remove_log"
+    rm -rf "$rebase_root" 2>/dev/null || true
+
+    if [[ "$worktree_add_failed" -eq 1 ]]; then
+      # ``git worktree add`` itself failed — no rebase was attempted,
+      # so we have NO data about whether the divergence is conflict-
+      # free. Treating this as a "rebase conflict" and hard-resetting
+      # local to remote would mask the real failure (stale
+      # .git/worktrees entry, permission, disk full). Refuse + return
+      # 1 with transcript surfaced; quarantine ref preserves local
+      # work for operator recovery.
+      echo "Refusing to reset local checkout branch '$local_pr_branch': diverged from remote head, but the temporary rebase worktree could not be created (no rebase was attempted). Common cause: stale .git/worktrees entry — run 'git worktree prune' on the daemon checkout. Quarantine ref ${quarantine_ref} preserves the pre-rebase state. Transcript:" >&2
+      cat "$rebase_log" >&2
+      rm -f "$rebase_log"
+      return 1
+    fi
+    if [[ "$rebase_setup_failed" -eq 1 ]]; then
+      # Rebase exited non-zero but produced no rebase-state directory,
+      # meaning it aborted at setup time before touching commits
+      # (missing committer identity, hook failure, repo corruption,
+      # OOM). NOT a true merge conflict. Treating it as one and
+      # hard-resetting local to remote would silently lose the
+      # divergent work AND mask the real configuration / corruption
+      # error. Refuse + return 1 with transcript surfaced.
+      echo "Refusing to reset local checkout branch '$local_pr_branch': diverged from remote head, ``git rebase`` exited non-zero but left NO rebase-state directory (.git/rebase-merge or .git/rebase-apply absent), so this is a setup-time failure (missing committer identity, hook failure, repo corruption, OOM) NOT a merge conflict. Quarantine ref ${quarantine_ref} preserves the pre-rebase state. Fix the underlying error then retry. Transcript:" >&2
+      cat "$rebase_log" >&2
+      rm -f "$rebase_log"
+      return 1
+    fi
+    if [[ "$rebase_rev_parse_failed" -eq 1 ]]; then
+      # Rebase succeeded inside the temp worktree but post-rebase
+      # rev-parse HEAD failed for a non-rebase reason (worktree-meta
+      # corruption, permission, transient FS error). Refuse + return
+      # 1 with the transcript surfaced rather than treating this as
+      # a normal conflict.
+      echo "Refusing to reset local checkout branch '$local_pr_branch': diverged from remote head, rebase reported success in the temp worktree but post-rebase 'git rev-parse HEAD' failed (worktree metadata, permission, or transient filesystem). Quarantine ref ${quarantine_ref} preserves the pre-rebase state. Transcript:" >&2
+      cat "$rebase_log" >&2
+      rm -f "$rebase_log"
+      return 1
+    fi
+
+    if [[ "$rebase_ok" -eq 1 ]]; then
+      local push_log
+      push_log="$(mktemp)"
+      if git push origin "${rebased_oid}:refs/heads/${pr_head}" \
+          "--force-with-lease=${pr_head}:${_remote_pr_head_snapshot}" \
+          >"$push_log" 2>&1; then
+        if ! git update-ref "refs/heads/${local_pr_branch}" "$rebased_oid" "$local_head" 2>>"$push_log"; then
+          echo "WARNING: own-pr auto-reconcile (rebase) — force-push to origin/${pr_head} succeeded but local update-ref failed; the remote moved to ${rebased_oid} but the local branch still points at ${local_head}. Quarantine snapshot at ${quarantine_ref}. Transcript:" >&2
+          cat "$push_log" >&2
+          rm -f "$push_log" "$rebase_log"
+          # Remote is now correct; the next cycle will sync local. Continue.
+          remote_pr_head="$rebased_oid"
+          return 0
+        fi
+        rm -f "$push_log" "$rebase_log"
+        echo "NOTE: own-pr auto-reconcile (rebase) — divergent local branch '${local_pr_branch}' rebased onto origin/${pr_head} and force-pushed (--force-with-lease) as ${rebased_oid}. Pre-rebase state preserved at ${quarantine_ref} (recover via 'git show ${quarantine_ref}' or 'git cherry-pick ${quarantine_ref}~..${quarantine_ref}'). PR head moved from ${_remote_pr_head_snapshot} -> ${rebased_oid}." >&2
+        remote_pr_head="$rebased_oid"
+        if [[ -n "${pr_ref:-}" ]] && command -v gh >/dev/null 2>&1; then
+          local rebase_body
+          rebase_body=$'🤖 own-pr daemon: divergent local branch auto-rebased onto remote\n\n'
+          rebase_body+="The own-pr daemon found a divergent local branch \`${local_pr_branch}\` (local had commits the remote PR head did not, AND vice versa). Rather than refuse and stall the daemon in backoff, the divergent local commits were rebased onto \`origin/${pr_head}\` in an isolated temporary worktree and then force-pushed with \`--force-with-lease\`. The pre-rebase divergent state is preserved on the daemon's checkout at ref \`${quarantine_ref}\` (recover via \`git show ${quarantine_ref}\` or \`git cherry-pick ${quarantine_ref}~..${quarantine_ref}\`)."$'\n\n'
+          rebase_body+="**New PR head:** \`${rebased_oid}\` (rebased local commits replayed)"$'\n'
+          rebase_body+="**Pre-rebase remote tip:** \`${_remote_pr_head_snapshot}\`"$'\n'
+          rebase_body+="**Pre-rebase local tip:** \`${local_head}\`"$'\n'
+          rebase_body+="**Quarantine ref:** \`${quarantine_ref}\`"
+          local comment_log
+          comment_log="$(mktemp)"
+          if ! gh pr comment "$pr_ref" --body "$rebase_body" >"$comment_log" 2>&1; then
+            echo "WARNING: auto-rebase succeeded but PR comment post failed for PR $pr_ref. Comment transcript:" >&2
+            cat "$comment_log" >&2
+          fi
+          rm -f "$comment_log"
+        fi
+        return 0
+      fi
+      # force-with-lease push failed. Distinguish two cases:
+      #
+      # 1. LEASE RACE: stderr contains git's "stale info" wording
+      #    (the remote moved between our snapshot and our push).
+      #    The pre-fetched ``_remote_pr_head_snapshot`` is now stale,
+      #    so hard-resetting local to it would point at a dead commit
+      #    instead of the live remote tip. Refuse + return 1 so the
+      #    next cycle re-fetches fresh state and tries again. The
+      #    quarantine ref still preserves local work.
+      #
+      # 2. AUTH / NETWORK / OTHER: stderr does NOT contain "stale info"
+      #    — the remote rejected the push for a real reason that the
+      #    daemon cannot recover from (token expired, repo not
+      #    writable, network outage). Refuse + return 1 with the
+      #    transcript surfaced so the operator sees the cause. NEVER
+      #    silently mark this as a successful reconcile; the rebased
+      #    work is gone, the remote is unchanged, the daemon would
+      #    spin forever thinking everything is fine.
+      local push_stderr
+      push_stderr="$(cat "$push_log")"
+      rm -f "$push_log"
+      rm -f "$rebase_log"
+      # A shell builtin, not `printf | grep -q`: under `pipefail` that
+      # pipeline's status is non-zero for a no-match AND for a writer
+      # SIGPIPE'd by grep's early exit or a grep killed by a signal, so a
+      # stderr that DID say "(stale info)" was reported on the shared runner
+      # as a non-lease failure (hstack#1710). A substring test cannot fail.
+      case "$push_stderr" in
+        *"stale info"*|*"stale ref"*|*"stale lease"*)
+          echo "Refusing to reset local checkout branch '$local_pr_branch': force-with-lease push to origin/${pr_head} detected a concurrent remote update (lease race) — the pre-rebase remote head ${_remote_pr_head_snapshot} is stale. Pre-rebase local state preserved at ${quarantine_ref}. Next daemon cycle will re-fetch and retry. Push transcript:" >&2
+          printf '%s\n' "$push_stderr" >&2
+          return 1
+          ;;
+      esac
+      echo "Refusing to reset local checkout branch '$local_pr_branch': force-with-lease push to origin/${pr_head} failed for a non-lease reason (auth, network, permission, or other). The remote is unchanged; the rebased state was discarded; the pre-rebase local state is preserved at ${quarantine_ref}. Reconcile the underlying transport/permission failure before retrying. Push transcript:" >&2
+        printf '%s\n' "$push_stderr" >&2
+      return 1
+    fi
+    rm -f "$rebase_log"
+
+    # Rebase itself FAILED with conflicts (no push attempted, so no
+    # lease race in play YET). Before we hard-reset local to the
+    # snapshot, re-fetch origin/${pr_head} — the rebase phase was
+    # not atomic with the snapshot, so another agent COULD have
+    # pushed during the conflict window. Resetting to the stale
+    # snapshot would point local at a dead commit instead of the
+    # live remote tip. Refuse loud if the re-fetch fails — better
+    # to leave the daemon blocked one cycle than to point local at
+    # garbage.
+    local refetch_log
+    refetch_log="$(mktemp)"
+    local fresh_remote_head=""
+    if git fetch --no-tags origin "refs/heads/${pr_head}:refs/remotes/origin/${pr_head}" >"$refetch_log" 2>&1; then
+      if fresh_remote_head="$(git rev-parse "refs/remotes/origin/${pr_head}" 2>>"$refetch_log")"; then
+        :
+      else
+        fresh_remote_head=""
+      fi
+    fi
+    if [[ -z "$fresh_remote_head" ]]; then
+      echo "Refusing to reset local checkout branch '$local_pr_branch': rebase conflict-fallback could not re-fetch the live origin/${pr_head} to validate the snapshot is still authoritative — refusing to hard-reset to a possibly-stale snapshot. Quarantine ref ${quarantine_ref} preserves the pre-reset state. Re-fetch transcript:" >&2
+      cat "$refetch_log" >&2
+      rm -f "$refetch_log"
+      return 1
+    fi
+    rm -f "$refetch_log"
+
+    local reset_log
+    reset_log="$(mktemp)"
+    if ! git update-ref "refs/heads/${local_pr_branch}" "$fresh_remote_head" "$local_head" 2>"$reset_log"; then
+      echo "Refusing to reset local checkout branch '$local_pr_branch': diverged from remote head and the recovery hard-reset (update-ref to fresh remote ${fresh_remote_head}) failed. Quarantine ref ${quarantine_ref} preserves the pre-reset state. Reconcile manually. Transcript:" >&2
+      cat "$reset_log" >&2
+      rm -f "$reset_log"
+      return 1
+    fi
+    rm -f "$reset_log"
+    echo "NOTE: own-pr auto-reconcile (quarantine) — divergent local branch '${local_pr_branch}' could not be auto-rebased onto origin/${pr_head} (rebase conflict). Pre-reset state preserved at ${quarantine_ref}; local branch hard-reset to fresh ${fresh_remote_head} (snapshot ${_remote_pr_head_snapshot}; refetched live remote head before reset to detect any concurrent push during rebase). Recover via 'git show ${quarantine_ref}' or 'git cherry-pick ${quarantine_ref}~..${quarantine_ref}'. The next daemon cycle proceeds from origin/${pr_head}." >&2
+    remote_pr_head="$fresh_remote_head"
+    # Post a PR comment so reviewers see the audit trail for the
+    # quarantine fallback (parity with the rebase-success path; the
+    # operator otherwise has no in-PR signal that local was reset
+    # because of rebase conflicts).
+    if [[ -n "${pr_ref:-}" ]] && command -v gh >/dev/null 2>&1; then
+      local quarantine_body
+      quarantine_body=$'🤖 own-pr daemon: divergent local branch quarantined (rebase conflict)\n\n'
+      quarantine_body+="The own-pr daemon found a divergent local branch \`${local_pr_branch}\` and attempted to rebase it onto \`origin/${pr_head}\`. The rebase produced merge conflicts that the daemon cannot resolve automatically. Rather than refuse and stall the daemon in backoff, the divergent local commits were preserved at \`${quarantine_ref}\` and the local branch was hard-reset to the freshly-fetched \`origin/${pr_head}\` so the next cycle proceeds cleanly. The remote PR head is unchanged."$'\n\n'
+      quarantine_body+="**Local branch reset to:** \`${fresh_remote_head}\` (live remote head, re-fetched after rebase to detect any concurrent push during the conflict window)"$'\n'
+      quarantine_body+="**Pre-reset local tip:** \`${local_head}\`"$'\n'
+      quarantine_body+="**Quarantine ref:** \`${quarantine_ref}\` — recover via \`git show ${quarantine_ref}\` or \`git cherry-pick ${quarantine_ref}~..${quarantine_ref}\`"$'\n'
+      quarantine_body+="**To re-apply manually:** check out the PR branch, ``git cherry-pick`` the quarantined commits, resolve conflicts, push."
+      local quarantine_comment_log
+      quarantine_comment_log="$(mktemp)"
+      if ! gh pr comment "$pr_ref" --body "$quarantine_body" >"$quarantine_comment_log" 2>&1; then
+        echo "WARNING: auto-reconcile quarantine succeeded but PR comment post failed for PR $pr_ref. Comment transcript:" >&2
+        cat "$quarantine_comment_log" >&2
+      fi
+      rm -f "$quarantine_comment_log"
+    fi
+    return 0
+  fi
+  # ``git rev-list --count`` returns a count on stdout when the range
+  # is walkable, or non-zero with stderr when it isn't (missing object
+  # in the range, corruption, permission). The previous ``2>/dev/null``
+  # turned every walk failure into the "not ahead" no-op diagnostic,
+  # so unhealthy-repo conditions silently dropped through to the
+  # caller's exit-2. Branch on rc, surface stderr on real failures.
+  local ahead_count rev_list_log rev_list_rc=0
+  rev_list_log="$(mktemp)"
+  ahead_count="$(git rev-list --count "$_remote_pr_head_snapshot..$local_head" 2>"$rev_list_log")" || rev_list_rc=$?
+  if [[ "$rev_list_rc" -ne 0 ]]; then
+    echo "Refusing to reset local checkout branch '$local_pr_branch': git rev-list --count $_remote_pr_head_snapshot..$local_head failed with rc=$rev_list_rc — repo may be unhealthy (missing object in range, corruption, permission). Transcript:" >&2
+    cat "$rev_list_log" >&2
+    rm -f "$rev_list_log"
+    return 1
+  fi
+  rm -f "$rev_list_log"
+  if [[ "$ahead_count" -le 0 ]]; then
+    echo "Refusing to reset local checkout branch '$local_pr_branch': not ahead of remote head $_remote_pr_head_snapshot (ahead=$ahead_count) — nothing to salvage." >&2
+    return 1
+  fi
+  local push_log
+  push_log="$(mktemp)"
+  if ! git push origin "$local_head:refs/heads/$pr_head" >"$push_log" 2>&1; then
+    echo "Refusing to reset local checkout branch '$local_pr_branch': salvage-push of $ahead_count local commit(s) to origin/$pr_head failed (likely non-fast-forward, auth, or network). Push transcript:" >&2
+    cat "$push_log" >&2
+    rm -f "$push_log"
+    return 1
+  fi
+  rm -f "$push_log"
+  echo "NOTE: own-pr salvage — pushed $ahead_count orphan local commit(s) from worktree branch '$local_pr_branch' to origin/$pr_head ($local_head). These were created by an earlier daemon cycle that exited before its cleanup trap could push." >&2
+  remote_pr_head="$local_head"
+  if [[ -n "${pr_ref:-}" ]] && command -v gh >/dev/null 2>&1; then
+    local salvage_body
+    salvage_body=$'🤖 own-pr daemon: salvaged orphan local commits\n\n'
+    salvage_body+="The own-pr daemon found ${ahead_count} local commit(s) on worktree branch \`${local_pr_branch}\` that were never pushed by the cycle that created them — typically because the prior cycle exited before its cleanup trap could run salvage-push (SIGKILL, runtime cap, idle timeout, crash). "
+    salvage_body+="Rather than reset the branch and silently destroy the work, the daemon fast-forward-pushed those commits to this PR's head before retrying."$'\n\n'
+    salvage_body+="**Tip pushed:** \`${local_head}\`"$'\n'
+    salvage_body+="**Source branch:** \`${local_pr_branch}\` (worktree-local)"
+    local comment_log
+    comment_log="$(mktemp)"
+    if ! gh pr comment "$pr_ref" --body "$salvage_body" >"$comment_log" 2>&1; then
+      echo "WARNING: salvage-push succeeded but PR comment post failed for PR $pr_ref. Comment transcript:" >&2
+      cat "$comment_log" >&2
+    fi
+    rm -f "$comment_log"
+  fi
+  return 0
+}
+
+latest_escalation_comment_published_at() {
+  local pr_ref="$1"
+  gh pr view "$pr_ref" --json comments | python3 -c 'import json
+import sys
+
+payload = json.load(sys.stdin)
+timestamps = []
+for item in payload.get("comments") or []:
+    body = item.get("body") or ""
+    published_at = item.get("publishedAt") or ""
+    if body.startswith("USER DECISION REQUIRED:") and published_at:
+        timestamps.append(published_at)
+print(max(timestamps) if timestamps else "")'
+}
+
+shared_repo_real=""
+git_common_dir="$(git rev-parse --git-common-dir)"
+git_dir="$(git rev-parse --git-dir)"
+
+if [[ -n "${!repo_root_var_name:-}" ]]; then
+  shared_repo_real="$(python3 - "${!repo_root_var_name}" <<'PY'
+import os
+import sys
+
+print(os.path.realpath(sys.argv[1]))
+PY
+)"
+fi
+
+repo_root_real="$(python3 - "$repo_root" <<'PY'
+import os
+import sys
+print(os.path.realpath(sys.argv[1]))
+PY
+)"
+worktree_name="$(basename "$repo_root_real")"
+worktree_slug="$(python3 - "$worktree_name" <<'PY'
+import re
+import sys
+
+slug = re.sub(r"[^A-Za-z0-9._/-]+", "-", sys.argv[1]).strip("-")
+print(slug or "worktree")
+PY
+)"
+
+if [[ ! -f "$repo_root/.git" ]]; then
+  echo "Refusing to run outside a linked git worktree. Claim a dedicated worktree first." >&2
+  exit 2
+fi
+
+if [[ "$git_common_dir" == "$git_dir" ]]; then
+  echo "Refusing to run from a regular clone. Claim a dedicated linked worktree first." >&2
+  exit 2
+fi
+
+if [[ -n "$shared_repo_real" && "$repo_root_real" == "$shared_repo_real" ]]; then
+  echo "Refusing to run from $repo_root_display. Start from a dedicated worktree instead." >&2
+  exit 2
+fi
+
+if python3 - "$repo_root_real" <<'PY'
+import os
+import sys
+
+repo_root = os.path.realpath(sys.argv[1])
+dropbox_roots = [
+    os.path.realpath(os.path.expanduser("~/Dropbox")),
+    os.path.realpath(os.path.expanduser("~/Library/CloudStorage/Dropbox")),
+]
+
+for root in dropbox_roots:
+    try:
+        if os.path.commonpath([repo_root, root]) == root:
+            sys.exit(0)
+    except ValueError:
+        continue
+sys.exit(1)
+PY
+then
+  echo "Refusing to run from a Dropbox-managed path. Claim a dedicated worktree outside Dropbox first." >&2
+  exit 2
+fi
+
+log_progress "stage=own_pr.start pr_ref=$pr_ref repo_root=$repo_root"
+gh_user="${OWN_PR_GH_USER:-$(gh api user --jq .login)}"
+if [[ -n "${OWN_PR_GH_USER:-}" ]]; then
+  gh auth switch --user "$gh_user" >/dev/null
+fi
+git config user.name "$gh_user"
+git config user.email "${gh_user}@users.noreply.github.com"
+pre_run_escalation_comment="$(latest_escalation_comment_published_at "$pr_ref" 2>/dev/null || true)"
+log_progress "stage=own_pr.identity_ready pr_ref=$pr_ref"
+
+# The claim script (hstack ``worktree-claim.sh``) persists a session
+# token at ``.hstack-session-token`` in the worktree so subsequent
+# release/reclaim calls can verify ownership. A fresh claim therefore
+# always shows that single untracked file, which is not dirt the
+# operator cares about. Filter it out of the dirty-worktree guard.
+# The canonical claim script already applies the same ignore in its
+# own stale-reclaim safety check — see ``_worktree_has_local_dirt``
+# in ``scripts/worktree-claim.sh``. hstack#88.
+dirty_output="$(git status --porcelain | grep -vFx '?? .hstack-session-token' || true)"
+if [[ -n "$dirty_output" ]]; then
+  echo "Refusing to switch PRs with a dirty worktree. Commit, stash, or clean changes first." >&2
+  echo "Dirty entries (after ignoring the hstack claim token):" >&2
+  printf '%s\n' "$dirty_output" >&2
+  exit 2
+fi
+
+log_progress "stage=own_pr.fetch_pr_metadata pr_ref=$pr_ref"
+pr_json="$(gh pr view "$pr_ref" --json number,url,title,headRefName,headRefOid,baseRefName,state,isDraft,isCrossRepository,headRepositoryOwner,headRepository)"
+pr_number="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')"
+pr_url="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
+pr_title="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["title"])')"
+pr_head="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefName"])')"
+pr_head_oid="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefOid"])')"
+pr_base="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["baseRefName"])')"
+pr_state="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+pr_is_draft="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["isDraft"]).lower())')"
+pr_is_cross_repo="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["isCrossRepository"]).lower())')"
+pr_head_owner="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; owner=json.load(sys.stdin).get("headRepositoryOwner") or {}; print(owner.get("login",""))')"
+pr_head_repo="$(printf '%s' "$pr_json" | python3 -c 'import json,sys; repo=json.load(sys.stdin).get("headRepository") or {}; print(repo.get("nameWithOwner",""))')"
+
+if [[ "$pr_state" != "OPEN" ]]; then
+  echo "PR #$pr_number is not open (state=$pr_state)." >&2
+  exit 2
+fi
+
+if [[ "$pr_is_draft" == "true" ]]; then
+  echo "PR #$pr_number is still a draft. Mark it ready for review before using own-pr." >&2
+  exit 2
+fi
+
+if [[ "$pr_is_cross_repo" == "true" ]]; then
+  echo "PR #$pr_number comes from fork branch '${pr_head_repo}:${pr_head}' owned by '$pr_head_owner'." >&2
+  echo "codex-own-pr.sh only supports same-repository PR branches because follow-up pushes must update the contributor head safely." >&2
+  echo "Refusing ownership until the wrapper is extended to configure and push to the fork remote explicitly." >&2
+  exit 2
+fi
+log_progress "stage=own_pr.pr_metadata_ready pr_number=$pr_number head=$pr_head head_sha=$pr_head_oid"
+
+worktree_slug="$(python3 - "$repo_root" <<'PY'
+import os
+import re
+import sys
+
+name = os.path.basename(os.path.realpath(sys.argv[1])) or "worktree"
+slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")
+print(slug or "worktree")
+PY
+)"
+local_pr_branch="own-pr/$pr_number/$worktree_slug"
+
+log_progress "stage=own_pr.sync_remote_refs pr_number=$pr_number branch=$pr_head"
+git fetch --no-tags origin "pull/$pr_number/head" >/dev/null 2>&1
+remote_pr_head="$(git rev-parse FETCH_HEAD)"
+git fetch --no-tags origin "refs/heads/$pr_head:refs/remotes/origin/$pr_head" >/dev/null 2>&1
+origin_pr_head="$(git rev-parse "refs/remotes/origin/$pr_head")"
+current_branch="$(git branch --show-current)"
+
+if [[ "$origin_pr_head" != "$remote_pr_head" ]]; then
+  echo "PR #$pr_number head mismatch: origin/$pr_head=$origin_pr_head but pull/$pr_number/head=$remote_pr_head." >&2
+  echo "Refusing ownership until the branch refs are aligned." >&2
+  exit 2
+fi
+
+if git show-ref --verify --quiet "refs/heads/$local_pr_branch"; then
+  local_pr_branch_head="$(git rev-parse "refs/heads/$local_pr_branch")"
+  if [[ "$local_pr_branch_head" != "$remote_pr_head" ]]; then
+    local_branch_ancestry_log="$(mktemp)"
+    remote_contains_local_branch_rc=0
+    git merge-base --is-ancestor "$remote_pr_head" "$local_pr_branch_head" 2>"$local_branch_ancestry_log" || remote_contains_local_branch_rc=$?
+    if [[ "$remote_contains_local_branch_rc" -gt 1 ]]; then
+      echo "Local checkout branch '$local_pr_branch' for PR #$pr_number could not compare remote head $remote_pr_head to local branch head $local_pr_branch_head: git merge-base --is-ancestor exited with rc=$remote_contains_local_branch_rc — repo may be unhealthy (missing object, corrupt index, permission). Ancestry-probe transcript:" >&2
+      cat "$local_branch_ancestry_log" >&2
+      rm -f "$local_branch_ancestry_log"
+      exit 2
+    fi
+    if [[ "$remote_contains_local_branch_rc" -eq 0 ]]; then
+      rm -f "$local_branch_ancestry_log"
+      if reset_local_checkout_branch_if_allowed "$local_pr_branch" "$remote_pr_head"; then
+        current_branch="$(git branch --show-current)"
+      else
+        echo "Local checkout branch '$local_pr_branch' for PR #$pr_number is ahead of remote head $remote_pr_head. Push or reconcile local commits before running own-pr." >&2
+        exit 2
+      fi
+    else
+      local_branch_contains_remote_log="$(mktemp)"
+      local_branch_contains_remote_rc=0
+      git merge-base --is-ancestor "$local_pr_branch_head" "$remote_pr_head" 2>"$local_branch_contains_remote_log" || local_branch_contains_remote_rc=$?
+      if [[ "$local_branch_contains_remote_rc" -gt 1 ]]; then
+        echo "Local checkout branch '$local_pr_branch' for PR #$pr_number could not compare local branch head $local_pr_branch_head to remote head $remote_pr_head: git merge-base --is-ancestor exited with rc=$local_branch_contains_remote_rc — repo may be unhealthy (missing object, corrupt index, permission). Ancestry-probe transcript:" >&2
+        cat "$local_branch_contains_remote_log" >&2
+        rm -f "$local_branch_ancestry_log" "$local_branch_contains_remote_log"
+        exit 2
+      fi
+      rm -f "$local_branch_ancestry_log" "$local_branch_contains_remote_log"
+      if [[ "$local_branch_contains_remote_rc" -eq 1 ]]; then
+        if reset_local_checkout_branch_if_allowed "$local_pr_branch" "$remote_pr_head"; then
+          current_branch="$(git branch --show-current)"
+        else
+          echo "Local checkout branch '$local_pr_branch' for PR #$pr_number diverged from remote head $remote_pr_head. Reconcile the branch before running own-pr." >&2
+          exit 2
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ "$current_branch" != "$local_pr_branch" ]]; then
+  log_progress "stage=own_pr.checkout_local_branch pr_number=$pr_number local_branch=$local_pr_branch"
+  if git show-ref --verify --quiet "refs/heads/$local_pr_branch"; then
+    git checkout "$local_pr_branch" >/dev/null 2>&1
+  else
+    git checkout -b "$local_pr_branch" --track "origin/$pr_head" >/dev/null 2>&1
+  fi
+fi
+
+git branch --set-upstream-to="origin/$pr_head" "$local_pr_branch" >/dev/null 2>&1
+log_progress "stage=own_pr.local_branch_ready pr_number=$pr_number local_branch=$local_pr_branch"
+
+checkout_pr_json="$(gh pr view "$pr_ref" --json headRefName,headRefOid,state,isDraft)"
+pr_head="$(printf '%s' "$checkout_pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefName"])')"
+pr_head_oid="$(printf '%s' "$checkout_pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["headRefOid"])')"
+pr_state="$(printf '%s' "$checkout_pr_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+pr_is_draft="$(printf '%s' "$checkout_pr_json" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["isDraft"]).lower())')"
+
+if [[ "$pr_state" != "OPEN" ]]; then
+  echo "PR #$pr_number changed state during checkout (state=$pr_state)." >&2
+  exit 2
+fi
+
+if [[ "$pr_is_draft" == "true" ]]; then
+  echo "PR #$pr_number became a draft during checkout. Refusing ownership." >&2
+  exit 2
+fi
+
+git fetch --no-tags origin "pull/$pr_number/head" >/dev/null 2>&1
+remote_pr_head="$(git rev-parse FETCH_HEAD)"
+checked_out_head="$(git rev-parse HEAD)"
+
+if [[ "$checked_out_head" != "$remote_pr_head" ]]; then
+  checked_out_ancestry_log="$(mktemp)"
+  checked_out_contains_remote_rc=0
+  git merge-base --is-ancestor "$remote_pr_head" "$checked_out_head" 2>"$checked_out_ancestry_log" || checked_out_contains_remote_rc=$?
+  if [[ "$checked_out_contains_remote_rc" -gt 1 ]]; then
+    echo "Local checkout branch '$local_pr_branch' for PR #$pr_number could not compare remote head $remote_pr_head to checked-out head $checked_out_head: git merge-base --is-ancestor exited with rc=$checked_out_contains_remote_rc — repo may be unhealthy (missing object, corrupt index, permission). Ancestry-probe transcript:" >&2
+    cat "$checked_out_ancestry_log" >&2
+    rm -f "$checked_out_ancestry_log"
+    exit 2
+  fi
+  if [[ "$checked_out_contains_remote_rc" -eq 0 ]]; then
+    rm -f "$checked_out_ancestry_log"
+    if ! reset_local_checkout_branch_if_allowed "$local_pr_branch" "$remote_pr_head"; then
+      echo "Local checkout branch '$local_pr_branch' for PR #$pr_number is ahead of remote head $remote_pr_head. Push or reconcile local commits before running own-pr." >&2
+      exit 2
+    fi
+    git checkout -B "$local_pr_branch" "$remote_pr_head" >/dev/null 2>&1
+    checked_out_head="$(git rev-parse HEAD)"
+  else
+    checked_out_contains_remote_log="$(mktemp)"
+    remote_contains_checked_out_rc=0
+    git merge-base --is-ancestor "$checked_out_head" "$remote_pr_head" 2>"$checked_out_contains_remote_log" || remote_contains_checked_out_rc=$?
+    if [[ "$remote_contains_checked_out_rc" -gt 1 ]]; then
+      echo "Local checkout branch '$local_pr_branch' for PR #$pr_number could not compare checked-out head $checked_out_head to remote head $remote_pr_head: git merge-base --is-ancestor exited with rc=$remote_contains_checked_out_rc — repo may be unhealthy (missing object, corrupt index, permission). Ancestry-probe transcript:" >&2
+      cat "$checked_out_contains_remote_log" >&2
+      rm -f "$checked_out_ancestry_log" "$checked_out_contains_remote_log"
+      exit 2
+    fi
+    rm -f "$checked_out_ancestry_log" "$checked_out_contains_remote_log"
+    if [[ "$remote_contains_checked_out_rc" -eq 1 ]]; then
+      if ! reset_local_checkout_branch_if_allowed "$local_pr_branch" "$remote_pr_head"; then
+        echo "Local checkout branch '$local_pr_branch' for PR #$pr_number diverged from remote head $remote_pr_head. Reconcile the branch before running own-pr." >&2
+        exit 2
+      fi
+      git checkout -B "$local_pr_branch" "$remote_pr_head" >/dev/null 2>&1
+      checked_out_head="$(git rev-parse HEAD)"
+    else
+      git merge --ff-only FETCH_HEAD >/dev/null 2>&1
+      checked_out_head="$(git rev-parse HEAD)"
+    fi
+  fi
+fi
+
+pr_head_oid="$remote_pr_head"
+
+if [[ "$checked_out_head" != "$pr_head_oid" ]]; then
+  echo "Failed to align local checkout with PR #$pr_number head $pr_head_oid." >&2
+  exit 2
+fi
+log_progress "stage=own_pr.checkout_aligned pr_number=$pr_number head_sha=$pr_head_oid"
+
+prompt_file="$(mktemp)"
+trap 'rm -f "$prompt_file"' EXIT
+
+# Codex prompt opener — PR metadata. Codex-specific; lives in this
+# heredoc. The agnostic body that follows is loaded from the claude
+# canonical prompt at runtime (PR C: scripts/_own_pr_prompt_core.py
+# extract_claude_core + translate_claude_to_codex). Pre-PR-C this
+# heredoc embedded a duplicate of the agnostic body that drifted
+# across PRs (hstack#502 → QTP #1818). Drift is now structurally
+# impossible — the codex agent receives the same agnostic content
+# the claude agent reads, modulo placeholder substitution.
+cat >"$prompt_file" <<EOF
+Take ownership of PR #$pr_number through merge.
+
+PR:
+- number: $pr_number
+- title: $pr_title
+- url: $pr_url
+- base branch: $pr_base
+- head branch: $pr_head
+- head sha: $pr_head_oid
+- local checkout branch: $local_pr_branch
+
+EOF
+
+# Agnostic body — runtime-included from the claude own-pr prompt's
+# AGNOSTIC CORE region with claude-side placeholders (<pr>,
+# <owner/repo>) translated to codex concrete values
+# ($pr_number, $pr_repo_slug). The prompt path must support BOTH
+# synced consumer repos (.claude/commands/own-pr.md) and the hstack
+# source checkout (templates/claude/commands/own-pr.md); the helper's
+# resolve_claude_command_path handles that layout split.
+# Helper/prompt resources must follow the EXECUTING runner, not the
+# checked-out repo root: hstack#85 can fall back to the shared
+# checkout's ``.bak`` for an old claimed worktree whose branch
+# predates the new helper/prompt files.
+# The resolver must validate the AGNOSTIC CORE marker before returning:
+# older PR worktrees can contain a stale `.claude/commands/own-pr.md`
+# from before the marker split. If that stale copy is present, skip it
+# and fall back to the executing runner's current prompt.
+# Resolve owner/repo slug for placeholder substitution. ``pr_head_repo``
+# (parsed from ``pr_json["headRepository"]["nameWithOwner"]`` earlier
+# in this script) is the canonical source: codex own-pr refuses fork
+# PRs at the wrapper layer, so head_repo == base_repo in practice
+# and pr_head_repo carries the slug we want. Fall back to parsing
+# pr_url if pr_head_repo is empty (e.g. older stubbed PRs that didn't
+# populate headRepository) to preserve backward compatibility with
+# pre-existing wrapper-test fixtures.
+pr_repo_slug="${pr_head_repo:-}"
+if [[ -z "$pr_repo_slug" ]]; then
+  pr_repo_slug="$(printf '%s' "$pr_url" | sed -E 's|^https://github\.com/||; s|/pull/[0-9]+$||')"
+  if [[ -z "$pr_repo_slug" ]] || [[ "$pr_repo_slug" == "$pr_url" ]]; then
+    echo "fatal: codex own-pr could not resolve owner/repo slug — pr_head_repo='${pr_head_repo:-}', pr_url='$pr_url'" >&2
+    exit 2
+  fi
+fi
+own_pr_runtime_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if ! OWN_PR_REPO_ROOT="$repo_root" \
+  OWN_PR_RUNTIME_ROOT="$own_pr_runtime_root" \
+  OWN_PR_SCRIPTS_DIR="$own_pr_runtime_root/scripts" \
+  PR_NUMBER="$pr_number" \
+  PR_REPO_SLUG="$pr_repo_slug" \
+  python3 - <<'PY' >>"$prompt_file"
+import os
+import sys
+
+sys.path.insert(0, os.environ["OWN_PR_SCRIPTS_DIR"])
+from _own_pr_prompt_core import (  # noqa: E402
+    extract_claude_core,
+    resolve_claude_command_path,
+    translate_claude_to_codex,
+)
+
+body = extract_claude_core(
+    resolve_claude_command_path(
+        os.environ["OWN_PR_REPO_ROOT"],
+        command_name="own-pr.md",
+        fallback_roots=(os.environ["OWN_PR_RUNTIME_ROOT"],),
+        marker_tag="own-pr",
+        diagnostic_stream=sys.stderr,
+    )
+)
+sys.stdout.write(
+    translate_claude_to_codex(
+        body,
+        pr_number=os.environ["PR_NUMBER"],
+        repo=os.environ["PR_REPO_SLUG"],
+    )
+)
+PY
+then
+  echo "fatal: codex own-pr failed to render the agnostic body from the canonical claude own-pr prompt" >&2
+  exit 2
+fi
+
+# Codex executor-specific operating contract (was inlined in the
+# pre-PR-C agnostic body but is actually codex-implementation-
+# specific: refspec push for worktree-named branches, sidecar file
+# the codex daemon's salvage-trap reads, guarded-merge wrapper, the
+# repo_root_display constraint). Plus the user-supplied extras.
+if ! PR_HEAD="$pr_head" \
+  PR_NUMBER="$pr_number" \
+  REPO_ROOT_DISPLAY="$repo_root_display" \
+  EXTRA_INSTRUCTIONS="${extra_instructions:-None.}" \
+  python3 - <<'PY' >>"$prompt_file"
+import os
+import sys
+
+sys.stdout.write(
+    """
+Codex executor operating contract (codex-specific; not in the agnostic core above):
+- when pushing follow-up fixes from the local checkout branch, use an explicit refspec so the remote PR head updates even though the local branch name is worktree-specific: `git push origin HEAD:refs/heads/{pr_head}`
+- BEFORE that superseding push, run `bash scripts/ci-pacing-wait.sh {pr_number} || true`. With `cancel-in-progress: true` CI (this fork), a push landing while the prior commit's run is still finalizing (required lanes green, only the cosmetic `ci` aggregate pending — which can sit queued minutes behind the saturated heavy lanes) stamps that prior run `cancelled` despite passing. The helper is bounded + fail-open (waits only when the lanes are already terminal, caps the wait, exits 0 on any error/timeout) — it never blocks the push, it only avoids the noisy `cancelled-after-pass` badge by letting a seconds-from-done run finalize first. It changes no CI concurrency/runner/merge-gate behavior (root-caused on QTP #3890)
+- merge through `bash scripts/guarded-gh-pr-merge.sh {pr_number}`; do not call `gh pr merge` directly
+- AFTER a successful stale-base merge, write `.git/own-pr-merged-base` (deterministic path: `$(git rev-parse --git-dir)/own-pr-merged-base`) with TWO lines — `$pr_base\\n$(git rev-parse "origin/$pr_base")\\n` (using the FRESH $pr_base re-resolved from `gh pr view`, NOT the script-startup value). The own-pr daemon's salvage-push trap reads this sidecar to validate that any salvage-published merge was made against the right base AND a non-rewritten history (catches both retarget AND force-push of same base; hstack#297). The file lives inside .git/ so it is invisible to git status and never committed.
+- work only in this worktree, never in {repo_root_display}
+- never push to main; do not bypass failing review gates or required checks
+- NEVER revert, drop, or squash away existing commits on the PR branch — all prior commits are user-approved work. Fix issues by adding new commits on top only. Reverting someone else's work to "narrow scope" or "simplify" is forbidden — it silently deletes approved changes and causes production regressions
+- after merge, run the mandatory post-merge sequence from CLAUDE.md
+
+Additional user instructions:
+{extra_instructions}
+""".format(
+        pr_head=os.environ["PR_HEAD"],
+        pr_number=os.environ["PR_NUMBER"],
+        repo_root_display=os.environ["REPO_ROOT_DISPLAY"],
+        extra_instructions=os.environ["EXTRA_INSTRUCTIONS"],
+    )
+)
+PY
+then
+  echo "fatal: codex own-pr failed to render its codex-specific operating contract" >&2
+  exit 2
+fi
+
+# Emit ``codex_started`` BEFORE the long-running codex exec so the
+# daemon snapshot's ``last_stage`` field doesn\'t freeze at
+# ``checkout_aligned`` for the entire codex iteration loop. The
+# codex agent runs many internal tool calls (gh, git, file edits)
+# without writing to ``$stage_file``; without this marker, an
+# operator polling the daemon sees the stage stuck at
+# ``checkout_aligned`` and assumes the child is wedged when it is
+# actively working. ``last_output_at`` (driven by codex's stdout)
+# remains the live-activity indicator; ``last_stage`` now correctly
+# transitions through codex_started → codex_finished.
+# OWN_PR_DAEMON_ENGINE selects the AI runtime that drives the run.
+# Default ``codex`` invokes ``codex exec`` exactly as before. The
+# ``claude`` engine invokes ``claude --dangerously-skip-permissions
+# -p`` in headless print mode (hstack#450; trigger phrase 'Summon
+# Claude daemon on all PRs' resolves to ``daemon start --all-open
+# --engine claude``). Same prompt body, same merge contract — only
+# the executor changes. The stage markers stay named
+# ``codex_started``/``codex_finished`` for log-grep continuity.
+log_progress "stage=own_pr.codex_started pr_number=$pr_number head_sha=$pr_head_oid engine=${OWN_PR_DAEMON_ENGINE:-codex}"
+case "${OWN_PR_DAEMON_ENGINE:-codex}" in
+  claude)
+    # Anchor execution to ``$repo_root`` so the prompt's
+    # repo-root-relative commands (``bash scripts/guarded-gh-pr-merge.sh``,
+    # ``coordination/current_actions.d/...``, etc.) resolve correctly
+    # even when ``own-pr run --engine claude`` is invoked from a
+    # subdirectory. The codex branch achieves the same with codex's
+    # built-in ``-C`` flag; ``claude`` has no equivalent flag, so we
+    # use a subshell ``cd``. (#450 round-4 review HIGH.)
+    if (cd "$repo_root" && env "${own_pr_active_var}=1" claude \
+      --dangerously-skip-permissions \
+      -p "$(cat "$prompt_file")"); then
+      codex_status=0
+    else
+      codex_status=$?
+    fi
+    ;;
+  codex)
+    if env "${own_pr_active_var}=1" codex exec \
+      --dangerously-bypass-approvals-and-sandbox \
+      -C "$repo_root" \
+      -m "${CODEX_OWN_PR_MODEL:-gpt-5.5}" \
+      "$(cat "$prompt_file")"; then
+      codex_status=0
+    else
+      codex_status=$?
+    fi
+    ;;
+  *)
+    echo "Unknown OWN_PR_DAEMON_ENGINE='${OWN_PR_DAEMON_ENGINE}'; expected 'codex' or 'claude'." >&2
+    exit 2
+    ;;
+esac
+log_progress "stage=own_pr.codex_finished pr_number=$pr_number exit_code=$codex_status engine=${OWN_PR_DAEMON_ENGINE:-codex}"
+
+if [[ "$codex_status" -eq "$BLOCKED_ON_USER_DECISION_EXIT" ]]; then
+  codex_status="$RESERVED_EXIT_COLLISION_EXIT"
+fi
+
+post_run_escalation_comment="$(latest_escalation_comment_published_at "$pr_ref" 2>/dev/null || true)"
+if [[ -n "$post_run_escalation_comment" && ( -z "$pre_run_escalation_comment" || "$post_run_escalation_comment" > "$pre_run_escalation_comment" ) ]]; then
+  exit "$BLOCKED_ON_USER_DECISION_EXIT"
+fi
+
+if ! post_run_pr_json="$(gh pr view "$pr_ref" --json state,mergedAt,headRefOid 2>/dev/null)"; then
+  echo "Failed to verify post-run state for PR #$pr_number after codex finished." >&2
+  echo "Refusing to treat the run as successful without a fresh terminal GitHub state lookup." >&2
+  exit 4
+fi
+
+if ! read -r post_run_pr_state post_run_pr_merged_at < <(
+  printf '%s' "$post_run_pr_json" | python3 -c 'import json,sys
+payload = json.load(sys.stdin)
+state = payload.get("state") or ""
+merged_at = payload.get("mergedAt") or ""
+print(f"{state} {merged_at}")'
+); then
+  echo "Failed to parse post-run state for PR #$pr_number after codex finished." >&2
+  echo "Refusing to treat the run as successful without a readable terminal GitHub state lookup." >&2
+  exit 4
+fi
+
+if [[ -n "$post_run_pr_merged_at" ]]; then
+  exit 0
+fi
+
+if [[ "$post_run_pr_state" == "CLOSED" ]]; then
+  echo "codex-own-pr.sh finished but PR #$pr_number was closed without merge." >&2
+  echo "Refusing to treat a closed-but-unmerged PR as a successful terminal state." >&2
+  exit 4
+fi
+
+if [[ "$codex_status" -eq 0 && "$post_run_pr_state" == "OPEN" ]]; then
+  echo "codex-own-pr.sh finished with exit 0 but PR #$pr_number is still open." >&2
+  echo "Refusing to treat the run as successful until the PR reaches a terminal state." >&2
+  exit 4
+fi
+
+log_progress "stage=own_pr.exit pr_number=$pr_number exit_code=$codex_status post_state=$post_run_pr_state"
+exit "$codex_status"

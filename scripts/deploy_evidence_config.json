@@ -1,0 +1,34 @@
+{
+  "branch": "main",
+  "by_hand_statuses": [],
+  "etag_cache_dir": "",
+  "evidence_workflows": [
+    "main-ci.yml"
+  ],
+  "fast_platform": true,
+  "github_login": "",
+  "newest_green_scan_limit": 20,
+  "partition_fence": "assignment",
+  "partition_paths": [],
+  "phase0_budget_seconds": 600,
+  "producer_workflow": "deploy-candidate.yml",
+  "proof_ttl_hours": 192,
+  "quality_job": "Main CI quality",
+  "quality_run_events": [
+    "workflow_dispatch"
+  ],
+  "quality_run_title": "Main CI \u2014 quality on {sha}",
+  "quality_sha_input": "merge_sha",
+  "quality_tag_prefix": "loseit-quality-",
+  "quality_workflow": "main-ci.yml",
+  "rate_limit_max_wait_seconds": 120,
+  "repo": "hadrien-de-march/lose-it",
+  "required_jobs": [
+    "quality"
+  ],
+  "schema_version": 7,
+  "shard_callers": {},
+  "shard_lanes": [],
+  "state_dir": "~/.loseit",
+  "subtractive_paths": []
+}

@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# The shared-checkout BRANCH guard. scripts/activate-safety-hooks.sh installs it as ``post-checkout`` beside the
+# commit and push guards, into the directory ``core.hooksPath`` actually points at, so it runs for EVERY process
+# that switches a branch: an agent's tool shell, an IDE, a launchd job, not only a shell that sourced the
+# activation script (hstack#3870).
+#
+# A shared checkout (``<PREFIX>_REPO``) must stay on its protected branch: it is Dropbox-synced and every other
+# agent's worktree derives from it, so a switch there rewrites everybody's working tree. The ``git`` PATH wrapper
+# refuses branch-changing commands, but only where it is on PATH; a refused worktree claim once let
+# ``git switch -c`` run in a consumer's shared checkout from an agent shell without it (#3870).
+#
+# git has no pre-checkout hook, so this is the earliest PATH-independent point: once a branch checkout has
+# landed in a shared checkout off its protected branch, it switches straight back and fails the command. A
+# ``reference-transaction`` hook was tried first and rejected (measured on git 2.54): it can abort the HEAD
+# update, but git has already rewritten the working tree and index by then, which leaves a half-checkout.
+#
+# It fails OPEN, unlike the commit guard: switching a checkout back is itself the harmful act when the checkout
+# is not KNOWN to be a shared one, so a checkout it cannot attribute gets a warning and is left alone.
+#
+# Bypass: <PREFIX>_ALLOW_DANGEROUS=1 for the shared checkout's own prefix.
+
+set -eu
+
+# hstack-safety-hook-owner: this file is generated and REPLACED by hstack; do not edit
+_HOOK_NAME=post-checkout
+_HOOK_SUBJECT="the checkout that was just switched"
+_HOOK_ACTION="this branch switch"
+# The shared-checkout attribution every hstack git hook that must know WHICH shared checkout it runs in
+# carries (pre-push, post-checkout). The engine renders this partial INTO each hook, so every installed
+# hook stays one standalone file that the installer can bake and verify (hstack#3870).
+#
+# The including hook sets, before the include:
+#   _HOOK_NAME     its git hook name, the prefix of every message ("hstack/<name>:");
+#   _HOOK_SUBJECT  how a message names the checkout ("the checkout being pushed");
+#   _HOOK_ACTION   what an UNKNOWN attribution withholds the bypass from ("this push").
+
+# The shared-checkout paths BAKED IN at install time — the same records
+# pre-commit.j2 carries, substituted by the same installer. Without them this
+# hook could only ever know the prefix of whoever installed it LAST, and with
+# one absolute ``core.hooksPath`` serving several repos that meant repo B's
+# dangerous flag waived the guard while pushing repo A (review of hstack#1650).
+# There is deliberately no peer-prefix list: no peer's flag is ever honoured
+# here, so the hook has no use for one.
+BAKED_SHARED_ROOTS='@@HSTACK_SHARED_ROOTS@@'
+_UNBAKED_SENTINEL="@@HSTACK_SHARED""_ROOTS@@"
+
+# A directory by IDENTITY rather than by spelling, or non-zero if it cannot be
+# resolved. CDPATH is unset because a match there makes ``cd`` PRINT the
+# directory it chose, which would be captured as the answer.
+#
+# A failure is NAMED on stderr, with ``$2`` saying whose path it was and
+# ``cd``'s own diagnostic saying why. It used to be swallowed into a bare
+# return code, so a record that stopped resolving -- a moved worktree, a
+# removed symlink, a permission change -- silently degraded attribution to
+# UNKNOWN on every later push, with nothing telling the operator which record
+# or what to repair (round-5 review MEDIUM on hstack#1650). The caller runs
+# this in a command substitution, so stderr is the only channel that reaches
+# the operator.
+_canonical_dir() {
+  local resolved
+  if ! resolved="$(unset CDPATH; cd -P -- "$1" 2>&1 && pwd -P)"; then
+    echo "hstack/${_HOOK_NAME}: WARNING - ${2:-a path} names '$1', which cannot be resolved: ${resolved:-cd failed without a diagnostic}" >&2
+    return 1
+  fi
+  if [ -z "$resolved" ]; then
+    echo "hstack/${_HOOK_NAME}: WARNING - ${2:-a path} names '$1', which resolved to an empty path" >&2
+    return 1
+  fi
+  printf '%s' "$resolved"
+}
+
+# The prefix recorded for a checkout, or empty. Split so the lookup is one
+# named thing rather than a loop inline in the guard.
+_prefix_for_checkout() {
+  local want="$1" want_canonical baked_prefix baked_path baked_canonical
+  [ "$BAKED_SHARED_ROOTS" != "$_UNBAKED_SENTINEL" ] || return 1
+  [ -n "$BAKED_SHARED_ROOTS" ] || return 1
+  # Failure to resolve is not fatal: the raw comparison below still runs, so a
+  # checkout that cannot be reached behaves exactly as it did before.
+  want_canonical="$(_canonical_dir "$want" "$_HOOK_SUBJECT")" || want_canonical=""
+  local unresolved=0
+  while IFS=$'\t' read -r baked_prefix baked_path; do
+    [ -n "$baked_path" ] || continue
+    if [ "$baked_path" = "$want" ]; then
+      printf '%s' "$baked_prefix"
+      return 0
+    fi
+    # Spelling is not identity. The baked path is whatever the environment
+    # held at activation time -- it may carry ``..`` or a symlinked component
+    # -- while git reports a NORMALIZED root, so the two name one checkout in
+    # two ways and the string test misses. A miss is not neutral: it falls
+    # through to the broad peer-prefix bypass below, where ANY peer prefix's
+    # dangerous flag waives THIS repo's protected-branch block. A difference in
+    # spelling therefore silently widened the waiver across every repo sharing
+    # one ``core.hooksPath`` (hstack#1650 review HIGH).
+    if [ -z "$want_canonical" ]; then
+      unresolved=1
+      continue
+    fi
+    if ! baked_canonical="$(_canonical_dir "$baked_path" "the baked shared-checkout record for ${baked_prefix}")"; then
+      # A record naming a directory this host cannot resolve. It may BE this
+      # checkout under a spelling that no longer exists -- a removed symlink,
+      # a moved worktree -- and there is no way to tell from here. Attribution
+      # is therefore UNKNOWN rather than absent, which is a distinction the
+      # caller must make: "no records" widens the bypass to every peer prefix,
+      # and answering that for a checkout somebody DID bake a record for is
+      # how one repo's dangerous flag ends up waiving another repo's
+      # protected-branch block (hstack#1650 review HIGH). The record and the
+      # cause were just named above; this line says what follows from it.
+      echo "hstack/${_HOOK_NAME}: WARNING - attribution of this checkout is therefore UNKNOWN and no bypass flag is honoured for ${_HOOK_ACTION}; re-run scripts/activate-safety-hooks.sh from ${baked_prefix}'s checkout at its current location to repair the record." >&2
+      unresolved=1
+      continue
+    fi
+    if [ "$baked_canonical" = "$want_canonical" ]; then
+      printf '%s' "$baked_prefix"
+      return 0
+    fi
+  done < <(printf '%s\n' "$BAKED_SHARED_ROOTS")
+  [ "$unresolved" = "0" ] || return 2
+  return 1
+}
+
+_dangerous_for_prefix() {
+  case "$1" in
+    "" | *[!A-Za-z0-9_]* | [0-9]*) return 1 ;;
+  esac
+  local var="${1}_ALLOW_DANGEROUS"
+  [ "${!var:-0}" = "1" ]
+}
+
+# The helpers every hstack git hook that guards a shared checkout carries (pre-commit, post-checkout).
+# The engine renders this partial INTO each hook, so every installed hook stays one standalone file
+# (hstack#3870).
+
+# Every path that ALLOWS the git operation hands off to a hook the operator chained in
+# ``pre-hstack.d`` -- not just the final one: an early ``exit 0`` (feature
+# branch, detached HEAD, dangerous-mode bypass) would otherwise skip the
+# consumer check on exactly the most ordinary operations (hstack#1650 review
+# HIGH). Installing hstack must ADD a guard, never replace one.
+_exit_allowing() {
+  # A hook in ``pre-hstack.d/<same name>`` -- placed there BY HAND by an
+  # operator who decided it does not depend on its location; activation never
+  # relocates a foreign hook (hstack#1650) -- keeps its OWN basename. A
+  # dispatcher that selects which checks to run from ``basename "$0"`` — the
+  # ordinary shape for one hook shared across pre-commit/pre-push — matched
+  # nothing when it was renamed to ``<name>.pre-hstack`` and silently ran none
+  # of them (review of hstack#1650).
+  #
+  # ``exec -a`` does NOT fix that: for a ``#!`` script the kernel discards the
+  # caller's argv[0] and execs the interpreter with the script PATH, so ``$0``
+  # is the path whatever argv[0] was asked for. Only the FILENAME can carry it.
+  local dir="${0%/*}" name="${0##*/}"
+  local preserved="${dir}/pre-hstack.d/${name}"
+  # The pre-#1650 layout, so a consumer installed before this change still
+  # gets its hook chained rather than silently dropped.
+  local legacy="${0}.pre-hstack"
+  if [ -x "$preserved" ]; then
+    exec "$preserved" "$@"
+  fi
+  if [ -x "$legacy" ]; then
+    exec "$legacy" "$@"
+  fi
+  exit 0
+}
+
+# Skip every ``.safety-hooks/bin`` entry on PATH and use the first real ``git``.
+# Re-entering the wrapper from inside a hook would re-run its checks against a
+# half-done git operation for no benefit.
+_real_git() {
+  local IFS=:
+  local p
+  for p in $PATH; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      */.safety-hooks/bin) continue ;;
+    esac
+    if [ -x "$p/git" ]; then
+      "$p/git" "$@"
+      return $?
+    fi
+  done
+  # PATH carried no usable git. A git binary certainly EXISTS — git is what
+  # invoked this hook — it is simply absent from the PATH we inherited, which is
+  # the env-cleaned/absolute-invocation case this hook exists for. Git exports
+  # GIT_EXEC_PATH for hooks and ships a ``git`` inside it on every mainstream
+  # packaging, so try that before giving up; it turns the fail-closed below from
+  # routine into genuinely exceptional.
+  if [ -n "${GIT_EXEC_PATH:-}" ] && [ -x "${GIT_EXEC_PATH}/git" ]; then
+    "${GIT_EXEC_PATH}/git" "$@"
+    return $?
+  fi
+  # RETURN, never exit: the caller must be able to tell "git could not run" from
+  # "git ran and said no". Exiting here also skipped the caller entirely, and
+  # every caller had swallowed the failure into an empty result anyway.
+  return 127
+}
+
+# The branches a shared checkout must stay on.
+_branch_is_protected() {
+  case "$1" in
+    main|master) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+
+# The protected branch to switch back to: main, else master, whichever exists here.
+_restore_target() {
+  local name
+  for name in main master; do
+    if _real_git show-ref --verify --quiet "refs/heads/${name}"; then
+      printf '%s' "$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# A rebase, merge, am or bisect moves HEAD on purpose; switching back half-way would strand it.
+_operation_in_progress() {
+  local git_dir marker
+  git_dir="$(_real_git rev-parse --absolute-git-dir)" || return 1
+  for marker in rebase-merge rebase-apply MERGE_HEAD BISECT_LOG; do
+    if [ -e "${git_dir}/${marker}" ]; then
+      printf '%s' "$marker"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Switch the shared checkout back, or say exactly why not. Every path fails the command.
+_refuse() {
+  local now="$1" toplevel="$2" prefix="$3" target op
+  echo "hstack/post-checkout: BLOCKED - ${now} was checked out in the shared checkout ${toplevel} (${prefix}_REPO), which must stay on its protected branch. Caller: pid ${PPID}, cwd ${PWD}." >&2
+  if ! target="$(_restore_target)"; then
+    echo "hstack/post-checkout: NOT switching back: neither main nor master exists in ${toplevel}." >&2
+    exit 1
+  fi
+  if op="$(_operation_in_progress)"; then
+    echo "hstack/post-checkout: NOT switching back: a ${op} is in progress here. Finish or abort it, then run: git -C ${toplevel} checkout ${target}" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2030  # the flag is meant to reach only this one switch back, hence the subshell
+  if (export HSTACK_POST_CHECKOUT_SWITCHING_BACK=1; _real_git checkout --quiet "$target"); then
+    echo "hstack/post-checkout: switched ${toplevel} back to ${target}. Do branch work in a claimed worktree; bypass with ${prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+    exit 1
+  fi
+  echo "hstack/post-checkout: could NOT switch ${toplevel} back to ${target} (git's reason is above), so it is still on ${now}. Fix it now: git -C ${toplevel} checkout ${target}" >&2
+  exit 1
+}
+
+# The re-entry bound: the switch back fires this hook again, and that run allows at once instead of judging the
+# checkout a second time, so this hook nests at most once whatever the switch back lands on.
+# shellcheck disable=SC2031  # read from the ENVIRONMENT the switch back exported to git, not from a subshell here
+if [ "${HSTACK_POST_CHECKOUT_SWITCHING_BACK:-0}" = 1 ]; then
+  _exit_allowing "$@"
+fi
+# Flag 0 is a file checkout, which moves no branch.
+[ "${3:-0}" = 1 ] || _exit_allowing "$@"
+# The FULL ref, never --short: with a tag named main present, --short reads the branch back as heads/main.
+ref="$(_real_git symbolic-ref --quiet HEAD)" || ref=""
+# On the protected branch: nothing to do. This is also what the switch back itself sees when it re-enters.
+if _branch_is_protected "${ref#refs/heads/}"; then
+  _exit_allowing "$@"
+fi
+if ! toplevel="$(_real_git rev-parse --show-toplevel)"; then
+  echo "hstack/post-checkout: WARNING - could not resolve this checkout's toplevel, so it is not checked." >&2
+  _exit_allowing "$@"
+fi
+prefix_rc=0
+prefix="$(_prefix_for_checkout "$toplevel")" || prefix_rc=$?
+if [ "$prefix_rc" = 1 ] && [ "$BAKED_SHARED_ROOTS" = "$_UNBAKED_SENTINEL" ]; then
+  echo "hstack/post-checkout: WARNING - installed without its shared-checkout records, so it cannot recognise one; re-run scripts/activate-safety-hooks.sh." >&2
+fi
+if [ "$prefix_rc" = 2 ]; then
+  echo "hstack/post-checkout: WARNING - so ${toplevel} is NOT switched back; make sure it is not a shared checkout." >&2
+fi
+[ "$prefix_rc" = 0 ] || _exit_allowing "$@"
+if _dangerous_for_prefix "$prefix"; then
+  _exit_allowing "$@"
+fi
+now="detached HEAD $(_real_git rev-parse --short HEAD)"
+[ -z "$ref" ] || now="branch '${ref#refs/heads/}'"
+_refuse "$now" "$toplevel" "$prefix"

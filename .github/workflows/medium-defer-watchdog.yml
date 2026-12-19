@@ -1,0 +1,390 @@
+
+name: Medium Defer Watchdog
+
+# Recovers a Rule-3 MEDIUM deferral (or an ultramerge-gated HIGH/mixed
+# deferral) that was DROPPED because a PR merged via a path that bypasses the
+# script merge gate. ``guarded-gh-pr-merge.sh`` already refuses to merge a PR
+# whose current-head verdict has HIGH=0 + MEDIUM>=1 without a verified
+# deferral cross-link, but fleet repos have NO GitHub branch protection, so a
+# web-UI / ``--admin`` / REST / manual merge bypasses that gate entirely and
+# no pre-merge check can observe it (QuantTradingPoule#3844: FAIL with one
+# MEDIUM, a narrated-but-unexecuted deferral, merged via the UI, finding
+# lost). This watchdog is the post-merge tripwire — the same shape
+# ``draft-watchdog.yml`` uses for the analogous draft-bypass problem.
+#
+# On a merged PR it reuses the canonical codex-daemon deferral producer to
+# FILE the ``codex:fix`` tracking issue the merge should have produced (owner
+# stamped so ``codex-fix-issue.sh`` accepts it) and then dispatches
+# ``codex-fix.yml`` — a GITHUB_TOKEN-created issue does NOT fire that
+# workflow's ``issues`` trigger (GitHub suppresses GITHUB_TOKEN-originated
+# events), but its ``workflow_dispatch`` entrypoint IS honored. The real-fix
+# PR is produced off post-merge ``main`` (A1b parent-own-code flow).
+#
+# Idempotent: a PR already carrying a ``codex:fix`` tracking issue for the
+# deferral is a no-op, so the per-merge trigger and the daily sweep are safe
+# to run together.
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Merged PR number to reconcile (recovery / backfill)"
+        required: true
+        type: string
+  schedule:
+    # Daily safety sweep by default over the most-recently-merged PRs — catches
+    # merges that landed while this workflow was disabled or broken, so a bypass
+    # can never fester past a day. Idempotent (see header).
+    # `watchdog_schedules.medium_defer_watchdog` in .hstack.yaml sets a
+    # consumer's own (hstack#4343).
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  # ``workflow_dispatch`` of codex-fix.yml needs actions:write — the
+  # GITHUB_TOKEN-created tracking issue can't fire codex-fix's issue trigger.
+  actions: write
+  # The open-stale sweep reads each open PR's ``statusCheckRollup``, which needs
+  # both scopes; an explicit block zeroes every scope it omits, so without them
+  # every read fails with "Resource not accessible by integration" (hstack#2849,
+  # surfaced by KieuLLM #1290).
+  checks: read
+  statuses: read
+
+concurrency:
+  # One reconcile per PR (or per dispatch/schedule run). ``cancel-in-progress:
+  # false`` so a sweep tick never kills an in-flight per-merge reconcile that
+  # is mid issue-create.
+  group: medium-defer-watchdog-${{ github.event.pull_request.number || inputs.pr || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: recover dropped MEDIUM deferrals
+    # Skip plain (non-merge) closes; always run dispatch + schedule.
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.merged == true)
+      }}
+    # ``ci_control_workflow_runner_labels`` — the knob that EXISTS to express
+    # "pure gh/API orchestration, keep it off the heavy test-lane pool"
+    # (hstack#1328), which is exactly what this reconcile job is: a gh-API /
+    # small Python scan with no docker, postgres, pytest, or build.
+    #
+    # It was previously pinned to GitHub-hosted ``ubuntu-latest`` and
+    # deliberately NOT wired to that knob, on the reasoning that even the light
+    # self-hosted pool would queue AHEAD of PR Agent Review (QuantTradingPoule
+    # #4859). That reasoning is sound; its PREMISE — that GitHub-hosted runners
+    # are available — is what stopped holding. On this fleet's account the job
+    # never starts ("The job was not started because recent account payments
+    # have failed or your spending limit needs to be increased"), so the
+    # post-merge tripwire for a DROPPED MEDIUM deferral was not merely a no-op:
+    # it was a red check on every merged PR, which trains readers to ignore it.
+    # A watchdog that cannot run is strictly worse than one on a shared pool.
+    #
+    # The intent survives the move: a consumer with a split pool points
+    # ``ci_control_workflow_runner_labels`` at its ``light`` label and this job
+    # still cannot take a heavy slot; a consumer with GitHub-hosted runners
+    # available can point the knob back at them. What is gone is the third
+    # convention — a hardcoded literal that no config could reach
+    # (hstack#1581).
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    steps:
+
+
+      - name: cancel running CI runs on the PR head ref
+        id: cancel_closed_ci
+
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EVENT_HEAD_SHA" ]]; then
+            echo "::error::ci-cancel-on-close: close event for PR #$PR_NUMBER carried no head SHA; refusing to cancel branch-scoped runs blindly." >&2
+            exit 1
+          fi
+          live_err="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-live-runs.XXXXXX")"
+          if ! live_pr="$(gh pr view "$PR_NUMBER" --repo "$REPO" \
+              --json state,headRefName,headRefOid 2>"$live_err")"; then
+            echo "::error::ci-cancel-on-close: live PR probe failed for #$PR_NUMBER — $(cat "$live_err"). Refusing to cancel from an unverified close event." >&2
+            rm -f "$live_err"
+            exit 1
+          fi
+          rm -f "$live_err"
+          live_payload_preview="$(printf '%s' "$live_pr" | head -c 500)"
+          if ! live_state="$(printf '%s' "$live_pr" | jq -er '.state | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid state field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if ! live_head_ref="$(printf '%s' "$live_pr" | jq -er '.headRefName | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid headRefName field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if ! live_head_sha="$(printf '%s' "$live_pr" | jq -er '.headRefOid | strings | select(length > 0)')"; then
+            echo "::error::ci-cancel-on-close: live PR response for #$PR_NUMBER has an invalid headRefOid field; payload=${live_payload_preview}. Refusing to cancel from an unverified close event." >&2
+            exit 1
+          fi
+          if [[ "$live_state" == "OPEN" ]]; then
+            echo "ci-cancel-on-close: PR #$PR_NUMBER is OPEN again; stale close event ignored."
+            exit 0
+          fi
+          if [[ "$live_state" != "CLOSED" && "$live_state" != "MERGED" ]]; then
+            echo "::warning::ci-cancel-on-close: PR #$PR_NUMBER live state is '$live_state', neither CLOSED nor MERGED; refusing to cancel from a stale close event." >&2
+            exit 0
+          fi
+          if [[ "$live_head_ref" != "$HEAD_REF" || "$live_head_sha" != "$EVENT_HEAD_SHA" ]]; then
+            echo "::warning::ci-cancel-on-close: PR #$PR_NUMBER head changed since the close event (event $HEAD_REF@$EVENT_HEAD_SHA, live $live_head_ref@$live_head_sha); refusing to cancel." >&2
+            exit 0
+          fi
+          if [[ "$live_state" == "MERGED" ]]; then
+            close_reason="merged (redundant — Main CI re-tests the merge commit)"
+          else
+            close_reason="abandoned"
+          fi
+
+          # Close-triggered cleanup workflows that MUST keep running on a
+          # closed PR — never cancel these (the watchdog recovers dropped
+          # deferrals; this canceller is the sweep itself). ANSI-C quoting so
+          # the newline is literal and no YAML block indentation leaks in.
+          keep_workflows=$'CI Cancel On Close\nMedium Defer Watchdog'
+
+          cancelled=0
+          failures=0
+          for status in queued in_progress; do
+            # Page the runs for this PR's head ref in the given state. Capture
+            # stderr so an auth/API/network failure is reported LOUDLY rather
+            # than silently treated as an empty list (which would report
+            # "0 cancelled" with no cause while closed-PR jobs keep a slot).
+            err="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-run.XXXXXX")"
+            if ! runs="$(gh run list --repo "$REPO" --branch "$HEAD_REF" \
+                          --status "$status" --limit 100 \
+                          --json databaseId,workflowName,headSha,event,displayTitle 2>"$err")"; then
+              echo "::warning::ci-cancel-on-close: 'gh run list' failed for repo=$REPO ref='$HEAD_REF' status=$status — $(cat "$err"). Skipping this status; orphaned runs may persist." >&2
+              rm -f "$err"
+              failures=$((failures + 1))
+              continue
+            fi
+            rm -f "$err"
+            # Extract the (id, workflow-name) rows via jq into a variable and
+            # CHECK jq's exit code FIRST (separately from the read loop). If jq
+            # is left inside the loop's process substitution its failure does
+            # not propagate under set -e, so a parse error (unexpected JSON /
+            # API change) would silently yield zero rows and the job would
+            # report "cancelled 0" as if it succeeded. The loop below is fed by
+            # process substitution, NOT a here-string: a here-string operator
+            # would collide with this template group's Jinja variable delimiter
+            # and break the .j2 render.
+            jqerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-parse.XXXXXX")"
+            if ! tsv="$(printf '%s' "$runs" | jq -r '.[] | [(.databaseId|tostring), .workflowName, .headSha, (.event // "unknown"), (.displayTitle // "")] | @tsv' 2>"$jqerr")"; then
+              echo "::warning::ci-cancel-on-close: jq failed to parse the run list for status=$status — $(cat "$jqerr"). Orphaned runs may persist." >&2
+              rm -f "$jqerr"
+              failures=$((failures + 1))
+              continue
+            fi
+            rm -f "$jqerr"
+            while IFS=$'\t' read -r rid wfname run_head_sha run_event run_title; do
+              [ -n "$rid" ] || continue
+              if [ "$rid" = "$SELF_RUN" ]; then continue; fi
+              if [[ "$run_head_sha" != "$EVENT_HEAD_SHA" ]]; then
+                echo "keeping run $rid (workflow '$wfname' belongs to head $run_head_sha, not close-event head $EVENT_HEAD_SHA)"
+                continue
+              fi
+              if printf '%s\n' "$keep_workflows" | grep -qxF "$wfname"; then
+                echo "keeping run $rid (workflow '$wfname' is close-triggered cleanup)"
+                continue
+              fi
+              echo "cancelling run $rid (workflow '$wfname', branch '$HEAD_REF', head '$EVENT_HEAD_SHA', status $status) — PR #$PR_NUMBER $close_reason"
+              cerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-command.XXXXXX")"
+              if gh run cancel "$rid" --repo "$REPO" 2>"$cerr"; then
+                cancelled=$((cancelled + 1))
+              elif grep -qiE 'cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
+                echo "  (run $rid already terminal — nothing to cancel)"
+              else
+                failures=$((failures + 1))
+                echo "::warning::ci-cancel-on-close: 'gh run cancel' failed for run $rid (workflow '$wfname', status $status) — $(cat "$cerr"). It may keep occupying a runner slot." >&2
+              fi
+              rm -f "$cerr"
+            done < <(printf '%s\n' "$tsv")
+          done
+          echo "ci-cancel-on-close: cancelled $cancelled run(s) for $close_reason PR #$PR_NUMBER (head '$HEAD_REF' at $EVENT_HEAD_SHA); failures=$failures."
+          [[ "$failures" -eq 0 ]]
+
+
+      - name: checkout canonical watchdog code
+        uses: actions/checkout@v4
+        with:
+          # Always run the default-branch (canonical) watchdog + read the
+          # default-branch ``.hstack.yaml`` for owner resolution. The watchdog
+          # resolves MEDIUM policy separately from each PR's pre-merge base via
+          # the GitHub commit/contents APIs, so later policy changes cannot
+          # rewrite history during the 50-PR sweep.
+          ref: ${{ github.event.repository.default_branch }}
+      - name: prepare isolated policy parser environment
+        run: |
+          set -euo pipefail
+          # Control Python: the first of $HSTACK_CONTROL_PYTHON, python3.12, python3 at 3.12 or newer that can build a venv.
+          control_python=""
+          control_python_why=""
+          for control_candidate in "${HSTACK_CONTROL_PYTHON:-}" python3.12 python3; do
+            [[ -n "${control_candidate}" ]] || continue
+            if ! control_path="$(command -v -- "${control_candidate}")"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
+              continue
+            fi
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+              continue
+            fi
+            # The last line: an interpreter may warn on stderr first.
+            control_version="${control_version##*$'\n'}"
+            control_major="${control_version%% *}"
+            control_minor="${control_version#* }"
+            if ! [[ "${control_major}" =~ ^[0-9]+$ && "${control_minor}" =~ ^[0-9]+$ ]]; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): printed '${control_version}', not a version"
+              continue
+            fi
+            if (( control_major < 3 || (control_major == 3 && control_minor < 12) )); then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor}, older than 3.12"
+              continue
+            fi
+            if ! control_ensurepip="$("${control_path}" -I -c 'import ensurepip' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor} cannot import ensurepip, so it cannot build a venv: ${control_ensurepip:-no message}"
+              continue
+            fi
+            control_python="${control_path}"
+            break
+          done
+          if [[ -z "${control_python}" ]]; then
+            echo "::error title=No control Python::no Python 3.12 or newer able to build a venv on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            exit 1
+          fi
+          echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
+          "${control_python}" -m venv .medium-defer-watchdog-venv
+          watchdog_requirements="${RUNNER_TEMP:-.}/medium-defer-watchdog-requirements.txt"
+          # Exact PyYAML 6.0.3 wheels for CPython 3.12, 3.13 and 3.14 (the control
+          # Python above is the first of those the box carries; 6.0.2 has no 3.14
+          # wheel), each for the canonical Linux runner and the HStack
+          # repository's rendered macOS ARM64 control runner.
+          printf '%s\n' \
+            'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc --hash=sha256:fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0 --hash=sha256:0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6 --hash=sha256:2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1 --hash=sha256:c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5 --hash=sha256:34d5fcd24b8445fadc33f9cf348c1047101756fd760b4dacb5c3e99755703310' \
+            > "$watchdog_requirements"
+          .medium-defer-watchdog-venv/bin/python -c \
+            'import sys; assert sys.version_info[:2] >= (3, 12), sys.version'
+          .medium-defer-watchdog-venv/bin/python -m pip install \
+            --disable-pip-version-check --quiet --only-binary=:all: \
+            --no-deps --require-hashes -r "$watchdog_requirements"
+      - name: reconcile dropped deferrals
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          watchdog_python=".medium-defer-watchdog-venv/bin/python"
+          repo="${{ github.repository }}"
+          event="${{ github.event_name }}"
+          if [ "$event" = "schedule" ]; then
+            PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
+              --repo "$repo" --repo-root . --scan-recent-merged 50
+          elif [ "$event" = "workflow_dispatch" ]; then
+            PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
+              --repo "$repo" --repo-root . --pr "${{ inputs.pr }}"
+          else
+            PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
+              --repo "$repo" --repo-root . --pr "${{ github.event.pull_request.number }}"
+          fi
+      - name: tick the merged follow-up's theme sections done
+        # theme-medium-trackers PR 3: a merged follow-up whose body names `Sections: #<parent>, ...` gets
+        # those sections ticked on the theme trackers it references; one it closes (`Fixes #N`) closes once,
+        # whatever is left (hstack#5572). A no-op in per_parent mode and for a PR naming no sections. ``always()``: a
+        # failed reconcile above must not leave a merged follow-up's sections unticked.
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts .medium-defer-watchdog-venv/bin/python -m codex_own_pr.medium_defer_watchdog \
+            --repo "${{ github.repository }}" --repo-root . --tick-theme-sections \
+            --pr "${{ github.event.pull_request.number }}"
+      - name: report open PRs blocked by a stale deferral
+        # The reconcile step above looks only at MERGED PRs. An OPEN PR whose
+        # deferral cross-link was built for an earlier head (any push after the
+        # deferral -- a review fix, a ``main`` merge for a conflict) is refused
+        # by guarded-gh-pr-merge.sh correctly, but with nobody told: the PR
+        # just sits (hstack#1573; three of four open medium-only PRs in one
+        # consumer on 2026-07-30). This sweep names each one -- the stale
+        # Source SHA, the current head and the re-stamp remedy -- as an
+        # ``::error::`` and fails the run, so the block is loud until the owner
+        # re-stamps. Report-only: it never re-stamps a deferral itself, since
+        # re-pointing one at a new head is a claim about that head's findings.
+        #
+        # ``always()`` for the same reason as the audit below: a failed
+        # reconcile must not skip the one sweep that looks at open PRs.
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts .medium-defer-watchdog-venv/bin/python -m codex_own_pr.medium_defer_watchdog \
+            --repo "${{ github.repository }}" --repo-root . --scan-open-stale 50
+      - name: audit deferral trackers for dropped fixes
+        # The reconcile step above covers the FIRST half of the Rule-3 contract:
+        # a PR that merged without filing its tracker. This covers the second
+        # half, which had no check at all — a tracker can be CLOSED with no code
+        # change behind it (by hand, as a duplicate, by a bot) and the deferred
+        # findings are simply gone. Audited 2026-08-05 across 35 trackers: four
+        # were closed with no closing reference at all, and one still had its
+        # finding live in main five weeks later (hstack#1198).
+        #
+        # Schedule only: this is a repository-wide sweep, not a per-PR check, and
+        # running it on every merge would re-scan the same history each time.
+        #
+        # --acknowledged is passed unconditionally and the allowlist is a
+        # repository-local file that `hstack sync` does not emit, so most
+        # consumers have none. An absent file is NOT an error: the audit then
+        # suppresses nothing and says so on stderr. Only a present file can
+        # ever hide a tracker.
+        #
+        # Runs under the 3.12 virtualenv the job already prepared, NOT the bare
+        # `python3`: the audit evaluates `dt.UTC` (3.11+), and `python3` on the
+        # fleet's rendered macOS ARM64 control runners is Apple's 3.9.6, where
+        # every scheduled audit would crash before scanning a single tracker.
+        # ``always()`` because a bare ``if:`` carries an implicit
+        # ``success()``: a failure in the reconciliation step above SKIPPED
+        # the audit entirely, so the one scheduled run that exists to find
+        # dropped deferrals quietly examined nothing (review of
+        # hstack#1576). The schedule check is kept -- this is a
+        # repository-wide sweep, not a per-PR check.
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          .medium-defer-watchdog-venv/bin/python scripts/audit_deferral_trackers.py \
+            --repo "${{ github.repository }}" \
+            --acknowledged .deferral-audit-acknowledged.json
+
+      - name: retain a failed closed-PR cancellation verdict
+        if: ${{ always() && steps.cancel_closed_ci.outcome == 'failure' }}
+        run: |
+          echo "::error::Closed-PR cancellation failed; deferral recovery still ran independently."
+          exit 1
+

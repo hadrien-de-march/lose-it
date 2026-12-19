@@ -1,0 +1,1966 @@
+#!/usr/bin/env bash
+# Safety wrapper for git.
+#
+# Blocks:
+#   - `git reset --hard` (use `git restore -- <file>`, or save the staged and the unstaged changes as two patches with `git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>`, re-applied later from the repository root with `{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }`)
+#   - `--allow-empty` on `commit`, `cherry-pick` or `am` (never manufacture a
+#     new SHA to retry CI; rerun the existing Actions run/job with `gh run rerun`)
+#   - `git push --force` / `--force-with-lease` to main/master
+#   - Branch-changing ops (`checkout <branch>`, `switch`, `checkout -b`) inside
+#     ANY protected shared checkout this wrapper knows about, derived from
+#     each peer's ``<PREFIX>_REPO`` env var.
+#
+# Bypass: ``<PREFIX>_ALLOW_DANGEROUS=1`` for THIS wrapper's own prefix
+# only — peer prefixes' bypass vars do NOT disable this wrapper's
+# checks (round-5 HIGH on hstack#478).
+#
+# **Design (hstack#478 round-4 HIGH redesign — Option A, round-5
+# tightened).** Each rendered wrapper carries the FULL list of peer
+# prefixes the renderer knew about (``all_repo_exports``: current repo +
+# HSTACK + peers). The wrapper checks every protected root in a single
+# pass and then delegates to the real binary (skipping every
+# ``.safety-hooks/bin`` entry on PATH). NO cascade, NO inherited env-var
+# state, NO PATH-order-dependent enforcement gap. The PROTECTION scope
+# is multi-repo (every ``<PREFIX>_REPO`` is checked); the BYPASS scope
+# is per-prefix (only this wrapper's own ``<PREFIX>_ALLOW_DANGEROUS``
+# disables its checks). Each rendered wrapper is otherwise fully self-
+# sufficient: which wrapper actually runs (the leftmost on PATH) is
+# irrelevant to enforcement correctness because every wrapper applies
+# every check the renderer knew about.
+
+set -eu
+
+# ---------------------------------------------------------------------------
+# Re-entrancy guard. A PATH-delegating impostor placed AHEAD of the wrappers
+# turns the resolver below into a fork bomb.
+#
+# ``_real_git`` resolves the real binary by walking PATH and skipping every
+# ``*/.safety-hooks/bin`` entry. That skip cannot recognise a ``git`` which is
+# NOT in such a directory yet delegates back through PATH anyway -- a test
+# stub, a caching shim, another checkout's tooling. Wrapper and impostor then
+# resolve each other, forever, one forked process per hop.
+#
+# Measured twice on the shared CI host, both times as a host-wide outage
+# rather than as a failing command, because every process in the chain sleeps
+# and so costs no CPU and no load average:
+#
+#   * 2026-09-04 -- 5,583 processes holding 32.4 GB of RSS, 83% of the host
+#     process table (hstack#1787).
+#   * 2026-09-08 -- 10,827 processes, of which 9,457 were ONE wrapper running
+#     ``git rev-parse HEAD``. That hit the per-user process ceiling, so every
+#     unrelated session on the box began failing with
+#     ``fork: Resource temporarily unavailable``.
+#
+# hstack#1787 fixed the caller half of the 2026-09-04 cycle -- a pytest
+# fixture strips wrapper directories from the inherited PATH -- and recorded
+# that the wrapper skip rule cannot close the cycle by itself. The 2026-09-08
+# recurrence came from a DIFFERENT consumer's test suite, which answers
+# whether one caller's fixture is enough: this wrapper is on PATH for every
+# process on the machine and cannot depend on each present and future caller
+# resolving ``git`` correctly, so it bounds its OWN nesting here.
+#
+# A DEPTH bound, not a boolean "already active" flag, because nested wrapper
+# invocation is LEGITIMATE and does happen. Git prepends its own exec-path
+# (which contains a ``git``) to PATH for hooks and aliases, so a hook's bare
+# ``git`` normally bypasses these wrappers entirely -- but
+# ``hstack shell-install --zshrc ~/.zshenv`` re-prepends every wrapper
+# directory for EVERY zsh invocation, so a hook or script that shells out
+# through zsh re-enters this wrapper on purpose and must keep working.
+# Legitimate nesting is two or three deep; the bound is well clear of that,
+# and a real cycle still dies after a handful of processes instead of after a
+# few thousand.
+#
+# The counter is ``HSTACK_``-prefixed rather than
+# ``LOSEIT_``-prefixed ON PURPOSE, and that is NOT an
+# exception to the per-prefix bypass contract: that contract scopes who may
+# DISABLE a check, and this variable disables nothing -- it is loop
+# accounting. The loop crosses repos (the 2026-09-08 chain ran one consumer's
+# wrapper against another consumer's stub), so a per-prefix counter would let
+# a cycle alternating between two consumers' wrappers run unbounded. Same
+# reasoning as ``HSTACK_SUDO_WRAPPER_RESOLVING`` in the sudo wrapper
+# (hstack#1626), which guards the same resolver shape with a boolean because
+# sudo has no legitimate nesting.
+# ---------------------------------------------------------------------------
+# Defined ABOVE the guard because bash executes this file top to bottom and the
+# guard runs before any later definition exists. Both refusals below name the
+# same PATH fault and must not drift into two different remedies.
+_print_impostor_remedy() {
+  echo "hstack/git: fix:     have that entry exec the real git by ABSOLUTE path (never a PATH lookup)," >&2
+  echo "hstack/git:          or move that entry BEHIND the real git's own directory. Moving it just" >&2
+  echo "hstack/git:          after .safety-hooks/bin does NOT help: this wrapper SKIPS those" >&2
+  echo "hstack/git:          entries, so an impostor sitting immediately behind them is still the" >&2
+  echo "hstack/git:          first non-wrapper 'git' it finds. Order it wrappers, real git, impostor." >&2
+  echo "hstack/git: NOT a fix: putting a real git ahead of the wrapper directories silences this" >&2
+  echo "hstack/git:          message by DISABLING the wrapper - every protected-checkout and" >&2
+  echo "hstack/git:          destructive-command check it makes stops running, with no escape" >&2
+  echo "hstack/git:          hatch recorded. Keep .safety-hooks/bin ahead of the real binary." >&2
+  echo "hstack/git: PATH=$PATH" >&2
+}
+
+# A resolver PROBE must never reach a wrapper. ``_real_git`` skips every
+# ``*/.safety-hooks/bin`` entry, so being here at all means a PATH-delegating
+# impostor put this wrapper back in the loop.
+#
+# This check exists because rounds 2, 3 and 4 of review were the SAME defect
+# three times: the probe inspected the child's exit status and streams, and an
+# impostor between the probe and the real git chooses all three. It laundered
+# the refusal into git's "success", then into git's "no such key", then into a
+# multiline diagnostic on stdout that is non-empty and so passed for a branch
+# name. Each was closed by a narrower test on the same untrusted evidence.
+#
+# So the probe is told about the re-entry OUT OF BAND, through a file the
+# PROBE'S PARENT created and named in the environment. An impostor in the
+# middle can rewrite the status and both streams; it cannot un-write this.
+# (It could refuse to pass the variable on, which is why the SHAPE tests in the
+# probes are KEPT rather than replaced -- an impostor that strips the
+# environment still has to imitate git's output, and one that forwards the
+# environment is recorded no matter what it reports.)
+#
+# WHY STDERR IS A CHANNEL AND NOT EVIDENCE. Rounds 5 and 6 of review went the
+# other way and refused any probe whose stderr was non-empty, reasoning that a
+# lookup which really succeeded has nothing to say. Round 7 measured what that
+# costs: git's OWN tracing writes to stderr, so with ``GIT_TRACE=1`` a GENUINE
+# ``config --get alias.ci`` returns status 0, the correct value AND trace lines
+# -- and ``git -c alias.ci=status ci`` exited 127 with a false PATH-fault
+# diagnosis although nothing had re-entered anything. A detached HEAD lost its
+# force-push guard the same way. That stream is shared with every diagnostic
+# git, a hook, or the operator's own tooling chooses to write, so it belongs to
+# nobody and can neither prove nor disprove a re-entry. It is therefore
+# FORWARDED verbatim on an established answer (``_forward_probe_stderr``) so the
+# operator still reads it, and REPLAYED verbatim in a refusal -- but never
+# WEIGHED. A probe answer is refused iff the marker was touched, or the status
+# is not one git returns for that lookup, or stdout fails that probe's shape
+# test: facts that are out of band or positively established.
+#
+# WHY TRACING IS ISOLATED FROM A PROBE. A probe is this wrapper's own internal
+# lookup rather than the command the caller asked for, so its trace output is
+# noise nobody asked for. ``_real_git_capture`` unsets every ``GIT_TRACE*``
+# variable (``GIT_TRACE``, ``GIT_TRACE_SETUP``, ``GIT_TRACE_PERFORMANCE``,
+# ``GIT_TRACE_PACKET``, every ``GIT_TRACE2*``) plus ``GIT_CURL_VERBOSE`` for the
+# PROBE'S CHILD ONLY -- inside the command substitution, which is a subshell --
+# so the DELEGATED real command still runs with the caller's environment
+# untouched and still traces exactly as the caller asked.
+if [ -n "${HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GIT:-}" ]; then
+  if ! printf 'reentered: %s -- git %s\n' "$0" "$*" >> "$HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GIT"; then
+    echo "hstack/git: cannot record probe re-entry in $HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GIT" >&2
+  fi
+  echo "hstack/git: REFUSING to run: reached from INSIDE another safety wrapper's resolver probe." >&2
+  echo "hstack/git: wrapper: $0" >&2
+  echo "hstack/git: command: git $*" >&2
+  echo "hstack/git: cause:   a correct resolution never lands on a wrapper - this one skips every" >&2
+  echo "hstack/git:          .safety-hooks/bin entry - so a PATH entry ahead of the real git is" >&2
+  echo "hstack/git:          delegating back through PATH and put it back in the loop." >&2
+  _print_impostor_remedy
+  exit 127
+fi
+
+HSTACK_SAFETY_WRAPPER_MAX_DEPTH=8
+HSTACK_SAFETY_WRAPPER_DEPTH_GIT="${HSTACK_SAFETY_WRAPPER_DEPTH_GIT:-0}"
+case "$HSTACK_SAFETY_WRAPPER_DEPTH_GIT" in
+  ''|*[!0-9]*) HSTACK_SAFETY_WRAPPER_DEPTH_GIT=0 ;;
+esac
+if [ "$HSTACK_SAFETY_WRAPPER_DEPTH_GIT" -ge "$HSTACK_SAFETY_WRAPPER_MAX_DEPTH" ]; then
+  echo "hstack/git: REFUSING to run: this wrapper has been re-entered $HSTACK_SAFETY_WRAPPER_MAX_DEPTH times in one process chain." >&2
+  echo "hstack/git: wrapper: $0" >&2
+  echo "hstack/git: command: git $*" >&2
+  echo "hstack/git: cause:   a PATH entry AHEAD of every .safety-hooks/bin provides a 'git' that" >&2
+  echo "hstack/git:          re-resolves 'git' through PATH, so this wrapper finds it, it finds this" >&2
+  echo "hstack/git:          wrapper, and the pair forks until the process table is exhausted." >&2
+  _print_impostor_remedy
+  exit 127
+fi
+export HSTACK_SAFETY_WRAPPER_DEPTH_GIT=$((HSTACK_SAFETY_WRAPPER_DEPTH_GIT + 1))
+
+# Peer prefixes this wrapper knows about. Ordered: current repo (own)
+# first when distinct from HSTACK, then HSTACK, then peers — but the
+# wrapper iterates the whole list for every check, so order is purely
+# documentary. Templated from ``all_repo_exports`` so the rendering
+# repo's own prefix is always present even when this wrapper is
+# rendered for a non-HSTACK consumer.
+PEER_PREFIXES=(
+
+  "HSTACK"
+
+  "LOSEIT"
+
+  "KLLM"
+
+  "DS"
+
+  "QTP"
+
+  "TVM"
+
+  "FVM"
+
+  "LSPOT"
+
+  "TDVM"
+
+  "LMEM"
+
+  "SVM"
+
+  "DSC"
+
+  "WVM"
+
+  "LVM"
+
+  "LI"
+
+  "LTRACE"
+
+)
+
+# Bypass: ONLY honor THIS wrapper's own ``<PREFIX>_ALLOW_DANGEROUS``
+# env var, NOT every peer's. Iterating ``PEER_PREFIXES`` here would
+# widen the per-prefix escape hatch — e.g. ``HSTACK_ALLOW_DANGEROUS=1``
+# set anywhere in the parent shell would bypass a peer wrapper's
+# ``git -C "$<PEER>_REPO" checkout -b feature`` check even when the user
+# never opted into the dangerous op for that peer. The bypass contract is
+# per-prefix: each repo's bypass var disables ONLY that repo's
+# wrapper's checks (round-5 HIGH #2 on hstack#478).
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+
+_own_allow_dangerous_enabled() {
+  [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]
+}
+
+# True only when "$1" is genuinely absent: neither it nor a symlink by that
+# name exists, AND its nearest existing ancestor is a directory this process may
+# search. ``[ -e ]`` is also false when an ancestor denies traversal (EACCES);
+# that is a lookup error, not absence, and must still be reported (#3360). The
+# first existing ancestor the walk reaches is the one whose children could not
+# be looked up, so testing it alone tells the two cases apart.
+_is_genuinely_absent() {
+  local path="$1" dir
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    return 1
+  fi
+  case "$path" in
+    /*) ;;
+    *) path="${PWD%/}/${path}" ;;
+  esac
+  dir="${path%/*}"
+  while [ -n "$dir" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+    dir="${dir%/*}"
+  done
+  [ -n "$dir" ] || dir=/
+  [ -d "$dir" ] && [ -x "$dir" ]
+}
+
+# Resolve the canonical root for a given peer prefix. Returns non-zero if the
+# env var is unset; a path that does not resolve falls back to its raw
+# spelling, named on stderr by _physical_or_raw.
+#
+# A peer checkout that does not exist on this host at all is compared by its
+# raw spelling WITHOUT the warning. Every exported peer is checked on every git
+# call, so a host that has not cloned one of them printed the warning on every
+# call, into the stderr of whatever ran git: gc-merged-pr-worktrees.sh read that
+# as an unreadable `git status` and kept every worktree, and worktree-claim.sh
+# read it as the branch name and quarantined healthy slots (2026-10-23). The
+# comparison is unchanged -- the raw spelling is exactly what the fallback
+# already used -- and no existing directory can lie beneath a path that does
+# not exist, so the absent checkout cannot be the target either way. A path
+# that exists but cannot be entered still warns: that one is a real fault.
+_protected_repo_root_for() {
+  local prefix="$1"
+  local var="${prefix}_REPO"
+  local repo_root="${!var:-}"
+  [ -n "$repo_root" ] || return 1
+  if _is_genuinely_absent "$repo_root"; then
+    printf '%s' "$repo_root"
+    return 0
+  fi
+  _physical_or_raw "$repo_root"
+}
+
+# Physical (symlink-free) spelling of directory "$1", or non-zero when it
+# cannot be entered. CDPATH is cleared so a relative entry means ./entry and
+# ``cd`` prints nothing; the subshell keeps the caller's working directory.
+_physical_dir() {
+  (CDPATH='' cd -P -- "$1" && pwd -P)
+}
+
+# Physical spelling of "$1" -- taken relative to "$2" when it is relative and
+# a base is given -- or, when it cannot be entered, its RAW spelling, after the
+# failure and ``cd``'s own cause are named on stderr. Every site below used to
+# spell this ``cd ... 2>/dev/null && pwd -P || printf raw``, which compared the
+# raw path without ever saying the canonical one was unavailable (hstack#1650
+# review MEDIUM). The fallback itself is unchanged: the caller compares
+# whatever spelling it can get.
+_physical_or_raw() {
+  local path="$1" base="${2:-}" out
+  case "$path" in
+    /*) ;;
+    *) [ -z "$base" ] || path="${base%/}/${path}" ;;
+  esac
+  if out="$(_physical_dir "$path" 2>&1)"; then
+    printf '%s' "$out"
+    return 0
+  fi
+  echo "hstack/git: WARNING - could not resolve '${path}' to a physical directory (${out:-no diagnostic}); comparing its raw spelling instead." >&2
+  printf '%s' "$1"
+}
+
+# Physical directory holding THIS wrapper file. ``BASH_SOURCE[0]`` is the path
+# the kernel was handed, which is the spelling PATH produced -- so resolving it
+# is what makes "this wrapper's own directory" comparable to a PATH entry.
+_own_wrapper_dir() {
+  local self="${BASH_SOURCE[0]}"
+  case "$self" in
+    */*) self="${self%/*}" ;;
+    *) self=. ;;
+  esac
+  _physical_dir "${self:-/}"
+}
+
+# Skip every ``.safety-hooks/bin`` entry on PATH -- and this wrapper's own
+# directory, whatever it is named -- and exec the first real ``git`` we find.
+# Each wrapper is fully self-sufficient (see top comment), so there is no need
+# to cascade into a peer wrapper — peers would just re-run the same checks
+# against the same env vars.
+#
+# The skip compares RESOLVED directories, not spellings. PATH may name the
+# wrapper directory as ``.../.safety-hooks/bin/``, ``...//bin``,
+# ``.../bin/.``, through a symlinked alias, or from a directory not called
+# ``.safety-hooks/bin`` at all; the kernel runs this same file for every one of
+# them. A spelling-based skip missed each such entry, delegated to ITSELF, and
+# recursed until the depth bound refused the command with exit 127. The cheap
+# lexical test (trailing slashes stripped) only saves a fork for the common
+# spelling -- it never decides that an entry is NOT a wrapper.
+#
+# Sets ``_real_git_bin`` and runs nothing, so a caller can choose HOW to run
+# it: ``_real_git`` for the caller's own command, ``_real_git_bounded`` for
+# this wrapper's internal lookups.
+_resolve_real_git() {
+  local IFS=:
+  local p trimmed resolved own
+  if ! own="$(_own_wrapper_dir)"; then
+    echo "hstack/git: cannot resolve this wrapper's own directory from '${BASH_SOURCE[0]}';" >&2
+    echo "hstack/git:          refusing to delegate, since any PATH entry could be this wrapper." >&2
+    exit 127
+  fi
+  for p in $PATH; do
+    [ -n "$p" ] || continue
+    trimmed="$p"
+    while [ "${trimmed%/}" != "$trimmed" ]; do trimmed="${trimmed%/}"; done
+    case "$trimmed" in
+      .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
+    esac
+    [ -x "$p/git" ] || continue
+    if ! resolved="$(_physical_dir "$p")"; then
+      echo "hstack/git: cannot resolve PATH entry '$p', which holds an executable git;" >&2
+      echo "hstack/git:          refusing to delegate to a directory that may be this wrapper's own." >&2
+      exit 127
+    fi
+    case "$resolved" in
+      */.safety-hooks/bin) continue ;;
+    esac
+    [ "$resolved" != "$own" ] || continue
+    _real_git_bin="$p/git"
+    return 0
+  done
+  echo "hstack/git: could not find real git on PATH." >&2
+  exit 127
+}
+
+# The caller's OWN command. Deliberately unbounded: a clone, a push over a slow
+# link or a commit waiting on its editor may legitimately run for a long time,
+# and none of them is this wrapper's to cut short.
+_real_git() {
+  _resolve_real_git
+  "$_real_git_bin" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# Every INTERNAL lookup is bounded (hstack#1627).
+#
+# Before it lets a command through, this wrapper asks git a few questions of
+# its own: an alias expansion, the current branch, a branch's configured
+# upstream, the pull.rebase setting. Each is instantaneous on a healthy host.
+# On 2026-08-04 they were not: with the process table exhausted, 8,489 wrapper
+# processes sat inside ``config --get alias.*`` for 54 seconds to 38 minutes
+# EACH, every one holding its process slots, and every repo's CI on the host
+# starved. Which wrapper serves a ``git`` call is an accident of PATH order, so
+# one wedged wrapper is every repo's problem. A lookup therefore runs under a
+# watchdog, and one that outlives it is KILLED and the command REFUSED with
+# exit 124 -- loudly, never forwarded unclassified, never left waiting.
+#
+# Bash-native, because ``timeout(1)`` is not on stock macOS. The parent waits
+# on the SLEEPER, which the lookup kills the moment it finishes, so the fast
+# path costs two short-lived processes and the parent only ever signals PIDs it
+# holds itself. The lookup forwards a TERM to git, so no wedged helper outlives
+# the refusal.
+#
+# Only these lookups are bounded. The caller's own command goes through
+# ``_real_git`` unbounded (see there).
+#
+# The bound is ``HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT`` seconds, validated once
+# here so a bad value refuses EVERY command rather than only the ones that
+# happen to probe. It is ``HSTACK_``-prefixed for the depth counter's reason:
+# it disables nothing, and whichever wrapper wins PATH must read the same one.
+# ---------------------------------------------------------------------------
+HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT_DEFAULT=30
+_probe_limit="${HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT:-$HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT_DEFAULT}"
+case "$_probe_limit" in
+  ''|*[!0-9]*) _probe_limit_ok=0 ;;
+  *) _probe_limit_ok=1 ;;
+esac
+if [ "$_probe_limit_ok" = "0" ] || [ "$_probe_limit" -lt 1 ] || [ "$_probe_limit" -gt 86400 ]; then
+  echo "hstack/git: REFUSING to run: HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT='${_probe_limit}' is not a whole number of seconds between 1 and 86400." >&2
+  echo "hstack/git: unset it for the default (${HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT_DEFAULT}s), or set a value such as 60." >&2
+  exit 2
+fi
+
+# The lookup half: run git, then stop the sleeper so the parent wakes at once.
+# A TERM from the parent means the bound expired: pass it on to git and go.
+_run_lookup_then_stop_sleeper() {
+  local sleeper="$1" child="" rc=0
+  shift
+  trap '[ -z "$child" ] || kill -TERM "$child"; exit 143' TERM
+  "$_real_git_bin" "$@" &
+  child=$!
+  wait "$child" || rc=$?
+  if ! kill -TERM "$sleeper"; then
+    echo "hstack/git: the lookup finished just as its ${_probe_limit}s bound expired." >&2
+  fi
+  exit "$rc"
+}
+
+_report_probe_timeout() {
+  echo "hstack/git: REFUSING to run: an internal git lookup did not answer within ${_probe_limit}s, so it was killed." >&2
+  echo "hstack/git: lookup:  ${_real_git_bin} $*" >&2
+  echo "hstack/git: wrapper: $0" >&2
+  echo "hstack/git: cause:   that git -- or a 'git' on PATH standing in for it -- is wedged. On a host" >&2
+  echo "hstack/git:          that has run out of processes every fork stalls; look for a pile-up of" >&2
+  echo "hstack/git:          git processes (ps ax -o command=) before retrying. See hstack#1627." >&2
+  echo "hstack/git: bound:   HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT=${_probe_limit} seconds (default ${HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT_DEFAULT})." >&2
+}
+
+# Run one INTERNAL lookup under the watchdog. Returns git's status; exits 124
+# when the bound expires, and 2 when the watchdog itself could not run -- an
+# unbounded wait is exactly what this function exists to rule out, so it never
+# falls back to one.
+_real_git_bounded() {
+  local sleeper lookup rc=0 slept=0
+  _resolve_real_git
+  sleep "$_probe_limit" < /dev/null > /dev/null &
+  sleeper=$!
+  _run_lookup_then_stop_sleeper "$sleeper" "$@" < /dev/null &
+  lookup=$!
+  wait "$sleeper" || slept=$?
+  case "$slept" in
+    143)
+      wait "$lookup" || rc=$?
+      return "$rc"
+      ;;
+    0)
+      kill -TERM "$lookup" || echo "hstack/git: the timed-out lookup had already exited." >&2
+      wait "$lookup" || rc=$?
+      _report_probe_timeout "$@"
+      exit 124
+      ;;
+  esac
+  kill -TERM "$lookup" || echo "hstack/git: the unwatched lookup had already exited." >&2
+  wait "$lookup" || rc=$?
+  echo "hstack/git: REFUSING to run: the lookup watchdog (sleep ${_probe_limit}) exited ${slept} instead of sleeping, so the lookup could not be bounded." >&2
+  echo "hstack/git: lookup:  ${_real_git_bin} $*   PATH=$PATH" >&2
+  exit 2
+}
+
+# Run ``_real_git`` with stdout and stderr captured SEPARATELY, so a probe can
+# replay the resolver's own words instead of relabelling them.
+#
+# Sets ``_probe_stdout`` / ``_probe_stderr`` / ``_probe_rc``. The RETURN status
+# describes the CAPTURE, never git: 0 means "the three variables are
+# trustworthy, read ``_probe_rc`` for git's verdict", 2 means the temp-file
+# plumbing itself failed and nothing about git was established.
+#
+# A temp file rather than ``2> >(...)``: ``/bin/bash`` on macOS is 3.2 — which
+# this wrapper reaches whenever its ``#!/usr/bin/env bash`` resolves there (a
+# minimal PATH, a container) — and a process-substitution capture races the
+# parent's read on that shell. The alias probe below uses the same shape for
+# the same reason; this is the one helper both go through.
+# Git's tracing knobs, dropped for a PROBE ONLY -- see "WHY TRACING IS ISOLATED
+# FROM A PROBE" at the top of this file. Every one of them is a name prefix
+# match rather than a list, because ``GIT_TRACE2`` alone has a dozen suffixes
+# (``_EVENT``, ``_PERF``, ``_EVENT_BRIEF``, ``_CONFIG_PARAMS``, ...) and a list
+# would be one git release behind. ``${!GIT_TRACE*}`` expands to NOTHING when
+# none is set, on bash 3.2 under ``set -u`` as well as on bash 5 (both
+# verified), so the loop is a no-op in the ordinary case.
+_unset_git_tracing() {
+  local _traced
+  for _traced in ${!GIT_TRACE*}; do
+    unset "$_traced"
+  done
+  unset GIT_CURL_VERBOSE
+}
+
+# A probe's stderr is a CHANNEL, not EVIDENCE (see the top of this file). An
+# answer the probe ESTABLISHED can still have printed something -- a git
+# warning, an advice line, a hook's chatter -- and swallowing it would hide a
+# diagnostic the operator is entitled to. So it is forwarded verbatim, and
+# weighed nowhere.
+# weighed nowhere. The text is passed IN rather than read from
+# ``$_probe_stderr``: the alias probe keeps its own copy in ``$alias_stderr``
+# and reports from that copy two branches further down, so a helper that read
+# the global would be correct only for as long as no second probe ran in
+# between. An argument cannot drift from its call site.
+_forward_probe_stderr() {
+  [ -n "$1" ] || return 0
+  printf '%s\n' "$1" >&2
+}
+
+# Read a scratch file into ``_scratch_content`` and delete it. Split out so
+# ``_real_git_capture`` stays small now that it owns two scratch files.
+_read_and_remove_scratch() {
+  local path="$1" what="$2"
+  if ! _scratch_content="$(cat "$path")"; then
+    echo "hstack/git: cannot read ${what} while ${_capture_label}." >&2
+    if ! rm -f "$path"; then
+      echo "hstack/git: cannot remove unreadable ${what} while ${_capture_label}." >&2
+    fi
+    return 2
+  fi
+  if ! rm -f "$path"; then
+    echo "hstack/git: cannot remove ${what} after ${_capture_label}." >&2
+    return 2
+  fi
+  return 0
+}
+
+_real_git_capture() {
+  _capture_label="$1"
+  shift
+  local err_file marker_file
+  _probe_stdout=""
+  _probe_stderr=""
+  _probe_rc=0
+  _probe_reentered=0
+  err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-git-probe.XXXXXX")" || {
+    echo "hstack/git: cannot create stderr capture while ${_capture_label}." >&2
+    return 2
+  }
+  marker_file="$(mktemp "${TMPDIR:-/tmp}/hstack-git-mark.XXXXXX")" || {
+    echo "hstack/git: cannot create re-entry marker while ${_capture_label}." >&2
+    if ! rm -f "$err_file"; then
+      echo "hstack/git: cannot remove stderr capture while ${_capture_label}." >&2
+    fi
+    return 2
+  }
+  export HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GIT="$marker_file"
+  # The command substitution is a subshell, so the unset reaches this probe's
+  # child and NOTHING else: the delegated real command keeps the caller's
+  # environment, tracing included.
+  _probe_stdout="$(_unset_git_tracing; _real_git_bounded "$@" 2>"$err_file")" || _probe_rc=$?
+  unset HSTACK_SAFETY_WRAPPER_PROBE_MARKER_GIT
+  _read_and_remove_scratch "$err_file" "the stderr capture" || return 2
+  _probe_stderr="$_scratch_content"
+  _read_and_remove_scratch "$marker_file" "the re-entry marker" || return 2
+  [ -z "$_scratch_content" ] || _probe_reentered=1
+  return 0
+}
+
+_effective_git_dir() {
+  local dir="$PWD"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C)
+        if [ "$#" -lt 2 ]; then
+          break
+        fi
+        dir="$(_physical_or_raw "$2" "$dir")"
+        shift 2
+        ;;
+      -c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)
+        if [ "$#" -lt 2 ]; then
+          break
+        fi
+        shift 2
+        ;;
+      --exec-path|--bare|--no-pager|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs)
+        shift
+        ;;
+      --git-dir=*|--work-tree=*|--namespace=*|--super-prefix=*|--config-env=*|-c*)
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        shift
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s\n' "$dir"
+}
+
+_resolve_path_from_base() {
+  local base="$1"
+  local path="$2"
+  if [ -z "$path" ]; then
+    printf '%s\n' "$base"
+    return
+  fi
+  _physical_or_raw "$path" "$base"
+}
+
+_subcommand_index() {
+  local args=("$@")
+  local idx=0
+  local current
+  while [ "$idx" -lt "$#" ]; do
+    current="${args[$idx]}"
+    case "$current" in
+      -C|-c|--config-env|--git-dir|--work-tree|--namespace|--super-prefix)
+        idx=$((idx + 2))
+        ;;
+      --exec-path|--bare|--no-pager|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs)
+        idx=$((idx + 1))
+        ;;
+      --git-dir=*|--work-tree=*|--namespace=*|--super-prefix=*|--config-env=*|-c*)
+        idx=$((idx + 1))
+        ;;
+      --)
+        idx=$((idx + 1))
+        break
+        ;;
+      -*)
+        idx=$((idx + 1))
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s\n' "$idx"
+}
+
+_args_have_allow_empty() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --allow-empty|--allow-empty=*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Every built-in on which ``--allow-empty`` RECORDS AN EMPTY COMMIT, and so
+# manufactures a fresh head SHA exactly as ``commit --allow-empty`` does:
+# ``commit`` makes one outright, ``cherry-pick`` replays an originally-empty
+# commit, ``am`` turns a patch-less mail into one. The guard used to check
+# ``commit`` alone, so ``git cherry-pick --allow-empty <empty-sha>`` retriggered
+# CI past it, while a consumer's own fork of this wrapper, which refused the
+# flag on every subcommand, caught it (ported from that fork).
+# ``notes`` also takes the flag but writes an empty NOTE, never a branch commit.
+_is_empty_commit_capable() {
+  case "$1" in
+    commit|cherry-pick|am) return 0 ;;
+  esac
+  return 1
+}
+
+# Git's alias lexer removes quote and backslash syntax before dispatch. Bash
+# word-splitting a variable does not, so comparison against the raw config
+# value misses equivalent spellings such as ``c\ommit --allow-e\mpty`` and
+# ``commit --allow-""empty``. Build a comparison-only form without evaluating
+# the alias. False positives are safety-biased; the original expansion is
+# still what the real git receives if the guard allows it.
+_alias_comparison_form() {
+  local value="$1" sq="'" dq='"'
+  value="${value//\\/}"
+  value="${value//$sq/}"
+  value="${value//$dq/}"
+  printf '%s\n' "$value"
+}
+
+# Refuse a command whose alias probe exited 1 without being silent, so
+# "there is no such alias" was never established. Kept out of the resolver
+# above so that function does not grow, and exiting rather than returning
+# because every ``return`` path there is read as an ANSWER about the alias.
+#
+# Exit 127, matching the resolver-failure branch beside it, and explicitly NOT
+# the generic "cannot safely resolve configured git alias" refusal, whose
+# remedy is "fix git config or set <PREFIX>_ALLOW_DANGEROUS=1" -- the same
+# mislabelling of a PATH fault as a config fault that this wrapper already
+# fixed once for rc=127.
+_refuse_unestablished_alias_probe() {
+  local name="$1"
+  echo "hstack/git: BLOCKED - the probe for configured alias '${name}' did not ESTABLISH an" >&2
+  echo "hstack/git: answer, so this command cannot be classified and is refused rather than" >&2
+  echo "hstack/git: forwarded to the real git unclassified -- an alias expanding to" >&2
+  echo "hstack/git: 'commit --allow-empty' would otherwise walk past the empty-commit guard." >&2
+  echo "hstack/git: observed: rc=${_probe_rc} reentered=${_probe_reentered}" >&2
+  echo "hstack/git: wrapper: $0" >&2
+  if [ "$_probe_reentered" = "1" ]; then
+    echo "hstack/git: a safety wrapper was RE-ENTERED while answering this probe, recorded out of" >&2
+    echo "hstack/git:          band -- so neither the status nor either stream below can be trusted." >&2
+  fi
+  if [ -n "$_probe_stderr" ]; then
+    echo "hstack/git: the resolver said, verbatim:" >&2
+    printf '%s\n' "$_probe_stderr" >&2
+  fi
+  if [ -n "$_probe_stdout" ]; then
+    printf 'hstack/git: it also wrote this on stdout: %s\n' "$_probe_stdout" >&2
+  fi
+  echo "hstack/git: this is a PATH fault, NOT a git config fault -- leave git config alone and" >&2
+  echo "hstack/git: repair the 'git' on the PATH below." >&2
+  _print_impostor_remedy
+  exit 127
+}
+
+# Git expands configured aliases only after this wrapper delegates to the real
+# binary. Resolve regular aliases (including alias chains) through the same
+# global git options as the invocation, and classify the effective command.
+# Return 0 for an empty-commit alias, 1 for a proven-safe/non-alias command,
+# and 2 when alias lookup cannot be completed safely.
+_configured_alias_expands_to_empty_commit() {
+  local alias_name="$1"
+  local depth=0 alias_rc=0 expansion comparison first
+  local alias_stderr alias_subcommand_idx
+  local prefix=() appended=() words=()
+  local idx=0 inherited_allow_empty=0
+  local arg_count="${#args[@]}"
+
+  # A flags-only argv (``git --help``, ``git --version``, a bare ``git``) names
+  # NO subcommand: ``_subcommand_index`` walks past every flag and the caller
+  # hands us the empty string. Git prints its usage or version and runs no
+  # command, so there is no alias to resolve — and probing ``alias.`` (an empty
+  # key) makes ``git config`` exit 129, which the resolver read as "cannot
+  # resolve" and refused the whole call. Measured 2026-09-17: ``eas build``
+  # probes ``git --help`` before uploading a project and was blocked in every
+  # consumer (hstack#1930).
+  [ -n "$alias_name" ] || return 1
+
+  while [ "$idx" -lt "$subcommand_idx" ]; do
+    prefix+=("${args[$idx]}")
+    idx=$((idx + 1))
+  done
+  idx=$((subcommand_idx + 1))
+  while [ "$idx" -lt "$arg_count" ]; do
+    appended+=("${args[$idx]}")
+    idx=$((idx + 1))
+  done
+  if [ "${#appended[@]}" -gt 0 ] && _args_have_allow_empty "${appended[@]}"; then
+    inherited_allow_empty=1
+  fi
+
+  # Built-ins win over same-named aliases. Do not treat an ignored
+  # ``alias.commit``/``alias.push`` setting as the command git will execute.
+  #
+  # The list below covers PLUMBING as well as porcelain, and the plumbing half
+  # is the load-bearing part. It used to hold porcelain only, which meant every
+  # ``git rev-parse`` / ``git merge-base`` — the single most frequent git calls
+  # any script or agent makes — fell through to the resolution loop below and
+  # paid roughly FOUR forks (``mktemp``, the ``$(...)`` substitution running
+  # ``_real_git config``, ``cat``, ``rm``) for a lookup that CANNOT succeed:
+  # git ignores an alias that shadows a built-in, so the answer is always "no
+  # alias" no matter what ``alias.rev-parse`` is set to.
+  #
+  # That cost is invisible on a healthy machine and vicious on a loaded one.
+  # Because every consumer's wrapper sits on PATH at once, whichever one wins is
+  # servicing git calls for EVERY repo on the box, so the waste is multiplied by
+  # the whole fleet's git traffic. On 2026-08-04 it turned process-table
+  # pressure into a self-reinforcing wedge: 8,489 stuck wrapper processes, of
+  # which 4,403 were ``config --get alias.merge-base`` and 4,070 were
+  # ``config --get alias.rev-parse`` — i.e. 100% of the pile-up was these two
+  # commands, both absent from this list. See hstack#1627.
+  case "$alias_name" in
+    add|am|archive|bisect|branch|bundle|checkout|cherry-pick|clean|clone|commit|\
+    config|describe|diff|fetch|format-patch|gc|grep|init|log|maintenance|merge|\
+    mv|notes|pull|push|range-diff|rebase|reset|restore|revert|rm|shortlog|show|\
+    sparse-checkout|stash|status|submodule|switch|tag|worktree|\
+    cat-file|check-ignore|diff-index|diff-tree|for-each-ref|hash-object|\
+    ls-files|ls-remote|ls-tree|merge-base|name-rev|rev-list|rev-parse|\
+    show-ref|symbolic-ref|update-index|update-ref|var|verify-commit|\
+    verify-pack|write-tree)
+      return 1
+      ;;
+  esac
+
+  while [ "$depth" -lt 10 ]; do
+    _real_git_capture "resolving configured alias '${alias_name}'" \
+      ${prefix[@]+"${prefix[@]}"} config --get "alias.${alias_name}" || return 2
+    alias_rc="$_probe_rc"
+    expansion="$_probe_stdout"
+    alias_stderr="$_probe_stderr"
+    if [ "$_probe_reentered" = "1" ]; then
+      _refuse_unestablished_alias_probe "$alias_name"
+    fi
+    case "$alias_rc" in
+      0)
+        # ``config --get`` answered. What ESTABLISHES that is the untouched
+        # marker checked above plus git's own status -- NOT silence. Refusing a
+        # status-0 probe for carrying stderr is what round 6 did, and round 7
+        # measured the cost: with ``GIT_TRACE*`` enabled a genuine lookup
+        # returns 0, the right value AND trace lines, so ``git -c
+        # alias.ci=status ci`` exited 127 with a false PATH-fault diagnosis.
+        # Tracing is now dropped for the probe and anything else on this stream
+        # is forwarded, never weighed. An alias configured to the EMPTY STRING
+        # is a real exit 0 with empty stdout and stays legal: git rejects it
+        # itself.
+        _forward_probe_stderr "$alias_stderr"
+        ;;
+      1)
+        # ``config --get`` answers "no such key" with exit 1 and NOTHING on
+        # stdout. Exit 1 that PRINTED A VALUE is that status worn by something
+        # else: a shim that re-enters this wrapper for ``config --get`` and then
+        # exits 1 made the probe read as "no configured alias", so the ORIGINAL
+        # command was forwarded to the real git -- and an alias expanding to
+        # ``commit --allow-empty`` walked straight past the empty-commit guard
+        # (agent-review HIGH). The stdout SHAPE is the test here; stderr is a
+        # channel and is forwarded rather than read as evidence, because git's
+        # own tracing writes there (round-7 HIGH).
+        if [ -n "$expansion" ]; then
+          _refuse_unestablished_alias_probe "$alias_name"
+        fi
+        _forward_probe_stderr "$alias_stderr"
+        return 1
+        ;;
+      127)
+        # 127 is ``_real_git``'s OWN verdict, never git's: either no real git
+        # exists outside the wrapper directories, or the re-entrancy guard at
+        # the top of this wrapper refused because a PATH-delegating impostor is
+        # bouncing us. Both are PATH faults. Both used to surface through the
+        # generic branch below, whose caller then reports "cannot safely resolve
+        # configured git alias" and offers the remedy "fix git config or set
+        # <PREFIX>_ALLOW_DANGEROUS=1" -- wrong for either cause. The recursion
+        # refusal arrived here VERBATIM, was relabelled as a config problem, and
+        # pointed the reader at the one file that is not broken.
+        echo "hstack/git: the git resolver failed (rc=127) while probing configured alias '${alias_name}'." >&2
+        if [ -n "$alias_stderr" ]; then
+          printf 'hstack/git: resolver said: %s\n' "$alias_stderr" >&2
+        else
+          echo "hstack/git: the resolver printed nothing." >&2
+        fi
+        echo "hstack/git: this is a PATH fault, NOT a git config fault -- no usable real git could be" >&2
+        echo "hstack/git: reached from PATH. Fix the PATH entry named above; leave git config alone." >&2
+        exit 127
+        ;;
+      124)
+        # ``_real_git_bounded``'s own verdict: the lookup outlived its bound
+        # and was killed. Like 127 it is not a config fault, so it must not
+        # reach the generic branch and its "fix git config" remedy.
+        printf '%s\n' "$alias_stderr" >&2
+        exit 124
+        ;;
+      *)
+        echo "hstack/git: git config failed while resolving configured alias '${alias_name}' (rc=${alias_rc})." >&2
+        if [ -n "$alias_stderr" ]; then
+          printf 'hstack/git: git config stderr: %s\n' "$alias_stderr" >&2
+        else
+          echo "hstack/git: git config stderr was empty." >&2
+        fi
+        return 2
+        ;;
+    esac
+    [ -n "$expansion" ] || return 1
+    comparison="$(_alias_comparison_form "$expansion")"
+
+    # Conservatively recognize the flag in the raw configured value too.
+    # Git removes quoting/backslash syntax while expanding an alias, whereas
+    # bash word-splitting below intentionally does not eval untrusted config.
+    # A literal ``--allow-empty`` anywhere in a regular alias therefore taints
+    # the accumulated effective argv; safety-biased false positives are better
+    # than evaluating alias text or missing a quoted flag.
+    case "$comparison" in
+      *--allow-empty*) inherited_allow_empty=1 ;;
+    esac
+
+    case "$comparison" in
+      !*)
+        # Shell aliases are opaque programs, so which command they run cannot
+        # be classified. The flag reaching one -- written in its text (already
+        # folded into ``inherited_allow_empty`` above) or passed by the caller
+        # -- is enough to fail closed, whichever of the empty-commit-capable
+        # commands the program goes on to run. Dynamically manufactured argv
+        # remains the documented full-path/opaque-program limit.
+        [ "$inherited_allow_empty" = "1" ] && return 0
+        return 1
+        ;;
+    esac
+
+    set -f
+    # shellcheck disable=SC2206  # git parses regular aliases as command words
+    words=($comparison)
+    set +f
+    [ "${#words[@]}" -gt 0 ] || return 1
+    alias_subcommand_idx="$(_subcommand_index "${words[@]}")"
+    if [ "$alias_subcommand_idx" -ge "${#words[@]}" ]; then
+      echo "hstack/git: configured alias '${alias_name}' has global options but no subcommand." >&2
+      return 2
+    fi
+    first="${words[$alias_subcommand_idx]}"
+    if [ "${#words[@]}" -gt 1 ] && _args_have_allow_empty "${words[@]:1}"; then
+      inherited_allow_empty=1
+    fi
+    if _is_empty_commit_capable "$first"; then
+      [ "$inherited_allow_empty" = "1" ] && return 0
+      return 1
+    fi
+
+    # Git permits regular alias chains. Carry every accumulated argument and
+    # resolve the next command name, but stop on any real built-in.
+    case "$first" in
+      add|am|archive|bisect|branch|bundle|checkout|cherry-pick|clean|clone|\
+      config|describe|diff|fetch|format-patch|gc|grep|init|log|maintenance|\
+      merge|mv|notes|pull|push|range-diff|rebase|reset|restore|revert|rm|\
+      shortlog|show|sparse-checkout|stash|status|submodule|switch|tag|worktree)
+        return 1
+        ;;
+    esac
+    if [ "$alias_subcommand_idx" -gt 0 ]; then
+      prefix+=("${words[@]:0:$alias_subcommand_idx}")
+    fi
+    alias_name="$first"
+    depth=$((depth + 1))
+  done
+  return 2
+}
+
+_block_empty_commit() {
+  local source="$1"
+  echo "hstack/git: BLOCKED - ${source} reaches an empty commit, forbidden as a CI retrigger." >&2
+  echo "hstack/git: preserve the head SHA; use 'gh run rerun --job <job-database-id>'" >&2
+  echo "hstack/git: (or '--failed' / whole-run rerun when that is the actual failed unit)." >&2
+  if [ -n "${matched_prefix:-}" ]; then
+    echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really need an empty commit for a non-CI purpose." >&2
+  else
+    echo "hstack/git: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really need an empty commit for a non-CI purpose." >&2
+  fi
+  exit 1
+}
+
+_branch_is_protected() {
+  case "$1" in
+    main|master) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Read the current branch through the resolver, separating "git says there is
+# no branch" from "the resolution FAILED".
+#
+# The probe used to end in ``2>/dev/null || true``, which collapses every
+# failure into an empty branch name. That was harmless while the only failures
+# were git's own (a detached HEAD, a non-repo cwd — both genuinely "no branch"),
+# and it became a SAFETY HOLE the moment ``_real_git`` gained a verdict of its
+# own: a shim that forwards ``push`` to the real git but re-enters this wrapper
+# for ``symbolic-ref`` makes the re-entrancy guard fire INSIDE the probe,
+# ``current_branch`` comes back empty, ``_branch_is_protected ""`` is false, and
+# ``git push --force origin`` on ``main`` sails past the force-push guard with
+# no diagnostic at all.
+#
+# Keying the refusal on ``rc = 127`` did NOT close that hole, and agent-review
+# caught the residue as a HIGH. 127 is the guard's own exit status, but nothing
+# guarantees it reaches this probe: a delegating shim that runs the wrapper as a
+# CHILD and then exits with a status of its own — ``"$WRAPPER" "$@"; exit 1``, a
+# shell function that tests the child's output, any wrapper-of-a-wrapper —
+# converts the refusal into rc=1, which the 127-only test then read as a
+# SUCCESSFUL read of an empty branch name, and the force-push to ``main`` went
+# through exactly as before. Reproduced with an in-memory delegate.
+#
+# So the test is inverted: only two outcomes CONTINUE, and both are positively
+# established rather than assumed from a status that is not 127.
+#
+#   * ``rc = 0`` — a real branch name was read, SHAPED like one.
+#   * A VERIFIED detached HEAD. Git reports it distinctly, which is why it can
+#     be told apart from a failure at all: ``symbolic-ref --quiet`` exits 1
+#     having printed NOTHING ON STDOUT. A resolution failure is exit 1 that
+#     printed something there, or any other status entirely.
+#
+# Every other status, of any code — 1 from a status-flattening shim, 127 from
+# the guard or a missing real git, 128 from a cwd that is not a repository —
+# refuses the guarded command.
+#
+# STDERR IS NOT PART OF EITHER TEST, and round 7 is why: git's own tracing
+# writes there, so ``GIT_TRACE=1`` made a genuine detached HEAD look like a
+# failed resolution and refused every force-push on it. Tracing is dropped for
+# the probe and whatever else arrives is forwarded verbatim. See "WHY STDERR IS
+# A CHANNEL AND NOT EVIDENCE" at the top of this file.
+#
+# The refusal replays the child's stderr VERBATIM. The old ``2>/dev/null``
+# discarded it and substituted a guess at two possible causes, which threw away
+# the wrapper path, the offending command, the PATH actually walked and the
+# remedy the guard had already printed (agent-review MEDIUM).
+_current_branch_or_resolver_failure() {
+  if ! _real_git_capture "reading the current branch" "$@" symbolic-ref --quiet HEAD; then
+    echo "hstack/git: BLOCKED - could not read the current branch: the stderr capture failed," >&2
+    echo "hstack/git: so the resolver's verdict cannot be established either way." >&2
+    return 2
+  fi
+  # A SUCCESS must carry something SHAPED like a branch name. ``symbolic-ref
+  # HEAD`` that really succeeded printed one ref and nothing else, so
+  # neither an empty stdout (a shim that swallowed the refusal and exited 0)
+  # nor a multiline diagnostic merged onto stdout (``"$WRAPPER" "$@" 2>&1``) is
+  # git answering. The second one is why "non-empty" was not enough: it IS
+  # non-empty, so it passed for a branch name, and the protected-branch
+  # comparison against a paragraph of prose fails open (agent-review HIGH).
+  if [ "$_probe_reentered" = "0" ] && [ "$_probe_rc" = "0" ] \
+    && _is_single_ref_name "$_probe_stdout"; then
+    _forward_probe_stderr "$_probe_stderr"
+    # The FULL ref, stripped of exactly ``refs/heads/``. ``--short`` asks git
+    # to DISAMBIGUATE, so with a tag named ``main`` present the main branch
+    # comes back as ``heads/main``, which no protected-branch comparison
+    # matches -- a same-named tag switched the shared checkout's guard off
+    # (hstack#1650 review HIGH). HEAD only ever points under refs/heads/.
+    printf '%s' "${_probe_stdout#refs/heads/}"
+    return 0
+  fi
+  # Git's own "there is no branch here" answer, and the ONLY failure status that
+  # continues. STDOUT must be empty: exit 1 that printed something there is a
+  # resolver refusal wearing git's exit code. Stderr is not consulted -- under
+  # ``GIT_TRACE`` a real detached HEAD prints trace lines there (round-7 HIGH).
+  if [ "$_probe_reentered" = "0" ] && [ "$_probe_rc" = "1" ] \
+    && [ -z "$_probe_stdout" ]; then
+    _forward_probe_stderr "$_probe_stderr"
+    return 0
+  fi
+  _report_branch_probe_failure "$@"
+  # A masked refusal can arrive as rc=0, and returning it would report the
+  # refusal and then tell the caller everything was fine.
+  if [ "$_probe_rc" = "0" ]; then
+    return 2
+  fi
+  return "$_probe_rc"
+}
+
+_report_branch_probe_failure() {
+  echo "hstack/git: BLOCKED - could not read the current branch: the probe did not establish" >&2
+  echo "hstack/git: one (rc=${_probe_rc}). Only a NON-EMPTY branch name, or a detached HEAD reported" >&2
+  echo "hstack/git: the way git reports one (exit 1 with nothing on stdout), may continue." >&2
+  echo "hstack/git: wrapper: $0" >&2
+  echo "hstack/git: command: git $* symbolic-ref --quiet HEAD" >&2
+  echo "hstack/git: PATH=$PATH" >&2
+  if [ -n "$_probe_stderr" ]; then
+    echo "hstack/git: the resolver said, verbatim:" >&2
+    printf '%s\n' "$_probe_stderr" >&2
+  else
+    echo "hstack/git: the resolver printed nothing on stderr, so it recorded no cause of its own:" >&2
+    echo "hstack/git:          either no real git exists outside the .safety-hooks/bin directories," >&2
+    echo "hstack/git:          or a 'git' on the PATH above swallowed the diagnostic before exiting." >&2
+  fi
+  if [ -n "$_probe_stdout" ]; then
+    printf 'hstack/git: it also wrote this on stdout: %s\n' "$_probe_stdout" >&2
+  fi
+  if [ "$_probe_reentered" = "1" ]; then
+    echo "hstack/git: a safety wrapper was RE-ENTERED while answering this probe, recorded out of" >&2
+    echo "hstack/git:          band -- so neither the status nor either stream above can be trusted." >&2
+  fi
+  echo "hstack/git: why it matters: an unread branch name would be evaluated as EMPTY, or a" >&2
+  echo "hstack/git:          diagnostic would be compared as one, and neither is protected -- so the" >&2
+  echo "hstack/git:          force-push guard would pass a push to main." >&2
+}
+
+# A ref name is a SINGLE token: git forbids whitespace in one, and every shape
+# an impostor can smuggle onto stdout instead of a branch name (a refusal, a
+# usage message, a merged 2>&1 diagnostic) contains some. A leading dash would
+# be read as an option by whatever consumes the name.
+_is_single_ref_name() {
+  case "$1" in
+    ''|*[[:space:]]*|-*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+_current_branch_name() {
+  local cwd="$1"
+  _current_branch_or_resolver_failure -C "$cwd"
+}
+
+# How many leading arguments of an invocation are git's GLOBAL options
+# (``-C <dir>``, ``-c k=v``, ``--git-dir`` and the rest): the part that has to
+# be replayed in front of any probe so it answers about the repository the
+# invocation actually addresses. Printed as a COUNT rather than an array: a
+# bash function cannot return an array, and a count lets every caller slice
+# ``"${@:1:$n}"`` — which expands to nothing for ``n=0`` on bash 3.2 under
+# ``set -u`` (measured), where a bare empty ``"${prefix[@]}"`` used to die with
+# ``unbound variable`` and refuse every force-push on that shell.
+_invocation_prefix_count() {
+  # EXACTLY the arguments before the subcommand, as _subcommand_index finds
+  # it. This used to be a SECOND scanner that stopped at the first option it
+  # did not list, while _subcommand_index skips every ``-*`` global -- so in
+  # ``git -p -c branch.main.merge=refs/heads/topic pull`` the pull arm ran but
+  # its probes replayed nothing, read the on-disk upstream, and the pull
+  # fast-forwarded protected main onto topic (hstack#1650 review HIGH). One
+  # scanner cannot disagree with itself. An option the probes cannot replay
+  # makes git fail or print something that is not an answer, and every caller
+  # refuses on that.
+  local n
+  n="$(_subcommand_index "$@")"
+  printf '%s' "$n"
+}
+
+_current_branch_name_for_args() {
+  local n
+  n="$(_invocation_prefix_count "$@")"
+  local prefix=("${@:1:$n}")
+  # ``${prefix[@]+"${prefix[@]}"}`` and not a bare ``"${prefix[@]}"``: bash 3.2
+  # treats an EMPTY array expansion as an unbound variable under ``set -u``, and
+  # ``/bin/bash`` on macOS is 3.2 — which the wrapper reaches whenever its
+  # ``#!/usr/bin/env bash`` resolves there (a minimal PATH, a container).
+  #
+  # MEASURED against the pre-change wrapper on such a shell:
+  # ``git push --force origin`` on ``main`` died with
+  # ``line 312: prefix[@]: unbound variable`` and exit 1. So this was a
+  # FAIL-CLOSED usability defect, not a bypass — every force-push on that shell
+  # was refused with a cryptic message, including the legitimate ones to a
+  # feature branch. Worth stating plainly because the fail-closed caller added
+  # above would otherwise have inherited it and converted it into a polite
+  # refusal of the same legitimate pushes. The alias probe already uses this
+  # idiom for exactly this reason.
+  _current_branch_or_resolver_failure ${prefix[@]+"${prefix[@]}"}
+}
+
+# Resolve the current branch into ``resolved_branch`` or REFUSE the whole
+# invocation. Every protected-branch arm needs the same fail-closed shape: an
+# unread branch name is the empty string, ``_branch_is_protected ""`` is false,
+# and the arm would fall through to ``_real_git``. The ``commit`` and
+# ``cherry-pick``/``revert``/``rebase`` arms once assigned the probe's output
+# with no status check at all, so the refusal rested on ``set -e`` alone --
+# exiting with the probe's code and a message about force-pushes (agent-review
+# HIGH on hstack#1650). One helper so a new arm cannot omit it. Called
+# directly, never inside ``$(...)``, so its ``exit`` ends the wrapper.
+_resolve_branch_or_refuse() {
+  local what="$1"
+  shift
+  local rc=0
+  resolved_branch="$(_current_branch_name_for_args "$@")" || rc=$?
+  if [ "$rc" != "0" ]; then
+    echo "hstack/git: BLOCKED - refusing ${what}: the current branch could not be" >&2
+    echo "hstack/git: determined (rc=${rc}), so the protected-branch check could not run." >&2
+    echo "hstack/git: See the resolver diagnostic above; fix PATH and retry." >&2
+    exit "$rc"
+  fi
+}
+
+# The upstream a branch is CONFIGURED to pull from, read through the same
+# global options the invocation carries (so ``git -c branch.main.merge=... pull``
+# is judged on the config git will actually use). Prints ``<remote>\t<merge
+# ref>``; a key git does not have prints as empty, which every caller treats
+# as "no upstream". stderr is NOT discarded: ``config --get`` is silent for a
+# missing key, so anything it does say is a real diagnostic.
+_configured_upstream_for_args() {
+  local branch="$1"
+  shift
+  local n remote merge rc
+  n="$(_invocation_prefix_count "$@")"
+  rc=0
+  remote="$(_real_git_bounded "${@:1:$n}" config --get "branch.${branch}.remote")" || rc=$?
+  _config_read_ok "branch.${branch}.remote" "$rc" || return 2
+  # ``--get-all``: git MERGES every configured ``branch.<b>.merge`` value, so
+  # reading only the last one (``--get``) let ``refs/heads/topic`` sit ahead of
+  # a trailing ``refs/heads/main`` and fast-forward shared main to topic
+  # (hstack#1650 review HIGH). All values are printed, newline-separated; the
+  # caller allows only a single value naming the branch itself.
+  rc=0
+  merge="$(_real_git_bounded "${@:1:$n}" config --get-all "branch.${branch}.merge")" || rc=$?
+  _config_read_ok "branch.${branch}.merge" "$rc" || return 2
+  printf '%s\t%s' "$remote" "$merge"
+}
+# ``config --get`` exits 1 for an unset key -- "no upstream", which every
+# caller refuses on its own -- and anything else is a failed READ, which is
+# named here rather than folded into "no upstream".
+_config_read_ok() {
+  [ "$2" = "0" ] || [ "$2" = "1" ] && return 0
+  echo "hstack/git: BLOCKED - could not read git config '$1' (git config exited $2), so the branch's configured upstream is unknown." >&2
+  return 1
+}
+
+# Whether a ``pull``'s own arguments name NOTHING but the branch's configured
+# upstream. ``$1`` is the branch, ``$2`` the remote it is configured to track,
+# and the rest are the arguments after ``pull``.
+#
+# POSITION decides what a positional MEANS: ``git pull [<remote> [<refspec>...]]``.
+# The first positional is the remote and has to BE the configured one — a
+# second remote, or a URL, brings a different repository's ``main`` and the
+# name ``main`` says nothing about whose history that is. Every later
+# positional is a refspec whose SOURCE (``+`` stripped, ``:<dst>`` dropped,
+# ``refs/heads/`` accepted as the long spelling) must be this very branch.
+# ``feature/main`` is not it: an earlier round compared only the last path
+# component, so ``git pull origin feature/main`` on ``main`` fast-forwarded the
+# protected branch from another branch with no hook in the way (round-5 review
+# HIGH on hstack#1650). Nor is ``HEAD`` or a tag — the remote decides what
+# those name, and this guard cannot see that.
+#
+# An option that takes a SEPARATE value (``-s recursive``) is not modelled: its
+# value is counted as the remote, the real remote then fails the refspec test,
+# and the pull is refused. That errs toward refusal, never toward allowing.
+_pull_names_only_own_upstream() {
+  local branch="$1" remote="$2"
+  shift 2
+  local arg src positional=0 options_done=0
+  for arg in "$@"; do
+    if [ "$options_done" = "0" ]; then
+      case "$arg" in
+        --) options_done=1; continue ;;
+        -*) continue ;;
+      esac
+    fi
+    positional=$((positional + 1))
+    if [ "$positional" = "1" ]; then
+      [ "$arg" = "$remote" ] || return 1
+      continue
+    fi
+    src="${arg#+}"
+    src="${src%%:*}"
+    src="${src#refs/heads/}"
+    [ "$src" = "$branch" ] || return 1
+  done
+  return 0
+}
+
+# Whether an ALLOWED pull would REBASE. Bringing a branch its own upstream is
+# only a write-free catch-up when it merges or fast-forwards; in rebase mode
+# git REWRITES any local commits onto the upstream, which creates commits on
+# the protected branch with no commit hook in the way, so
+# ``git pull --rebase origin main`` defeated the very prohibition this arm
+# enforces (hstack#1650 review HIGH). The mode is what GIT will use, not a
+# spelling: the last of ``--rebase[=<v>]`` / ``-r`` (also inside a short-option
+# cluster) / ``--no-rebase`` on the command line wins; otherwise ``--ff-only``,
+# when it is the LAST fast-forward option, means no rebase (git lets it
+# override the configuration); otherwise
+# ``branch.<b>.rebase``, then ``pull.rebase``, read through the invocation's own
+# global options. Prints ``on`` or ``off``. An option the command-line reader
+# will not interpret, or a config read that fails for any reason other than
+# "key not set", returns 2 after naming the cause, and the caller refuses.
+_rebase_value_is_on() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    false|no|off|0) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+# A CLOSED rule, not an enumeration of rebase spellings. Git's option parser
+# accepts any unambiguous PREFIX of a long option, so ``--reb`` is
+# ``--rebase``; three rounds widened a list of rebase spellings and each left
+# the next one out (hstack#1650 review HIGHs, rounds 23-25). So an allowed
+# pull in the shared checkout may carry ONLY the options named below, spelled
+# in full, and anything else -- an abbreviation, an unknown option, a
+# short-option letter outside ``qvnpr`` -- is refused rather than guessed at.
+# The shared checkout's catch-up is ``git pull --ff-only``, which this keeps.
+# Prints the command line's decision (``on``, ``off`` or empty for "not
+# decided here"); returns 2 after naming the option it will not interpret.
+_pull_cli_rebase_mode() {
+  local arg mode="" ff_only=0 cluster_mode
+  for arg in "$@"; do
+    case "$arg" in
+      --) break ;;
+      --rebase|-r) mode=on ;;
+      --rebase=*) if _rebase_value_is_on "${arg#--rebase=}"; then mode=on; else mode=off; fi ;;
+      --no-rebase) mode=off ;;
+      # The LAST fast-forward option is the one git uses, so a later
+      # ``--ff`` / ``--no-ff`` cancels an earlier ``--ff-only``; keeping it
+      # let ``--ff-only --ff`` skip the configured rebase (hstack#1650 review HIGH).
+      --ff-only) ff_only=1 ;;
+      --ff|--no-ff) ff_only=0 ;;
+      --quiet|--verbose|--progress|--no-progress|--stat|--no-stat|--tags|--no-tags) ;;
+      --*|-)
+        _pull_option_refused "$arg"
+        return 2
+        ;;
+      -?*)
+        cluster_mode="$(_pull_short_cluster_rebase_mode "$arg")" || return 2
+        [ -z "$cluster_mode" ] || mode="$cluster_mode"
+        ;;
+    esac
+  done
+  if [ -z "$mode" ] && [ "$ff_only" = "1" ]; then
+    mode=off
+  fi
+  printf '%s' "$mode"
+}
+# One short-option cluster (``-vr``): prints ``on`` when it holds ``r`` and
+# nothing otherwise; returns 2 after naming a letter outside ``qvnpr``.
+_pull_short_cluster_rebase_mode() {
+  local rest="${1#-}" ch mode=""
+  while [ -n "$rest" ]; do
+    ch="${rest%"${rest#?}"}"
+    rest="${rest#?}"
+    case "$ch" in
+      r) mode=on ;;
+      q|v|n|p) ;;
+      *) _pull_option_refused "$1"; return 2 ;;
+    esac
+  done
+  printf '%s' "$mode"
+}
+_pull_option_refused() {
+  echo "hstack/git: BLOCKED - 'git pull' option '$1' is not one this guard interprets, so it cannot be shown that the pull will not REBASE onto a protected branch in the shared checkout." >&2
+  echo "hstack/git: git accepts abbreviations (--reb is --rebase), so only these full spellings are allowed here: --ff-only --ff --no-ff --rebase[=<v>] --no-rebase --quiet --verbose --progress --no-progress --stat --no-stat --tags --no-tags and -q -v -n -p -r. Use 'git pull --ff-only'." >&2
+}
+_pull_rebase_mode() {
+  local branch="$1" n="$2" sub="$3"
+  shift 3
+  local mode key value rc
+  mode="$(_pull_cli_rebase_mode "${@:$((sub + 2))}")" || return 2
+  if [ -n "$mode" ]; then
+    printf '%s' "$mode"
+    return 0
+  fi
+  for key in "branch.${branch}.rebase" "pull.rebase"; do
+    rc=0
+    value="$(_real_git_bounded "${@:1:$n}" config --get "$key")" || rc=$?
+    if [ "$rc" = "1" ] && [ -z "$value" ]; then
+      continue
+    fi
+    if [ "$rc" != "0" ]; then
+      echo "hstack/git: BLOCKED - could not read git config '${key}' (git config exited ${rc}), so it cannot be shown that this pull will not REBASE onto '${branch}'." >&2
+      return 2
+    fi
+    if _rebase_value_is_on "$value"; then printf 'on'; else printf 'off'; fi
+    return 0
+  done
+  printf 'off'
+}
+
+# Whether a ``merge`` onto protected ``$1`` is the RACE-FREE spelling of the
+# allowed catch-up: ``git merge --ff-only <remote>/<branch>`` (or
+# ``refs/remotes/<remote>/<branch>``), where ``<remote>`` is the branch's
+# configured upstream remote (``$2``) and the branch tracks ``refs/heads/<itself>``
+# there (``$3``). ``git pull`` merges FETCH_HEAD, which a concurrent ``git
+# fetch`` in the same shared checkout rewrites in between, failing with
+# "Cannot fast-forward to multiple branches" (hstack#6303); the remote-tracking
+# ref has no such window. ``--ff-only`` makes it a pure fast-forward of what
+# the pull would have brought, so nothing new reaches the protected branch.
+# The rest is the whole invocation, global options included. Prints the
+# verified commit the caller merges in place of the ref.
+_merge_is_ff_only_of_own_upstream() {
+  local branch="$1" remote="$2" upstream="$3"
+  shift 3
+  local n ref tracking
+  [ -n "$remote" ] && [ "$remote" != "." ] || return 1
+  [ "$upstream" = "refs/heads/${branch}" ] || return 1
+  n="$(_invocation_prefix_count "$@")"
+  _merge_upstream_config_is_safe "$branch" "${@:1:$n}" || return 1
+  ref="$(_merge_ff_only_sole_ref "${@:$((n + 2))}")" || return 1
+  tracking="refs/remotes/${remote}/${branch}"
+  [ "$ref" = "${remote}/${branch}" ] || [ "$ref" = "$tracking" ] || return 1
+  _ref_names_exactly "$tracking" "$ref" "${@:1:$n}" || return 1
+  _tracking_ref_matches_remote "$remote" "$branch" "$tracking" "${@:1:$n}"
+}
+# Whether the config the allowance rests on is the repository's OWN
+# (hstack#6716 review HIGHs). ``git merge <ref>`` never reads
+# ``branch.<b>.remote`` / ``.merge``, so a ``-c`` (or GIT_CONFIG_PARAMETERS)
+# override would only relabel which remote the guard trusts, and one of
+# ``remote.<r>.url`` would point the ls-remote check below at another
+# repository: ANY command-scope config refuses. And ``branch.<b>.mergeOptions``
+# is prepended to the merge's own options, where ``--squash`` survives
+# ``--ff-only`` and stages the upstream onto the protected branch, so any value
+# refuses. The rest are the invocation's global options.
+_merge_upstream_config_is_safe() {
+  local branch="$1"
+  shift
+  local scopes options rc=0
+  scopes="$(_real_git_bounded "$@" config --show-scope --list)" || rc=$?
+  if [ "$rc" != "0" ]; then
+    echo "hstack/git: could not list the config scopes (git config exited ${rc}), so the merge's upstream cannot be vouched for." >&2
+    return 1
+  fi
+  case $'\n'"$scopes" in
+    *$'\n'command$'\t'*)
+      echo "hstack/git: config is supplied on the command line (-c or GIT_CONFIG_PARAMETERS); the ff-only merge allowance trusts only the repository's own config." >&2
+      return 1
+      ;;
+  esac
+  rc=0
+  options="$(_real_git_bounded "$@" config --get-all "branch.${branch}.mergeOptions")" || rc=$?
+  [ "$rc" = "1" ] && [ -z "$options" ] && return 0
+  echo "hstack/git: 'branch.${branch}.mergeOptions' is set (or unreadable, rc=${rc}); it adds options this guard does not vet, such as --squash." >&2
+  return 1
+}
+# Whether the remote-tracking ref ``$3`` holds the commit the remote ``$1``'s
+# ``refs/heads/$2`` names NOW (hstack#6716 review round 2); prints that commit.
+# The tracking ref is only as trustworthy as whatever wrote it last: a custom
+# ``remote.<r>.fetch`` mapping, or an explicit
+# ``git fetch <r> topic:refs/remotes/<r>/<b>``, puts another branch there.
+# ``ls-remote`` reads what ``git pull`` would have fetched. A remote that moved
+# since the fetch refuses: fetch again and retry. The caller merges the PRINTED
+# commit, never the ref, so a concurrent rewrite of the ref after this check
+# cannot change what lands (round 3). The rest are the global options.
+_tracking_ref_matches_remote() {
+  local remote="$1" branch="$2" tracking="$3"
+  shift 3
+  local local_sha="" remote_sha="" advertised sha name rc=0
+  local_sha="$(_real_git_bounded "$@" rev-parse --verify --quiet "${tracking}^{commit}")" || local_sha=""
+  advertised="$(_real_git_bounded "$@" ls-remote --exit-code -- "$remote" "refs/heads/${branch}")" || rc=$?
+  if [ "$rc" != "0" ]; then
+    echo "hstack/git: 'git ls-remote ${remote} refs/heads/${branch}' exited ${rc}, so '${tracking}' cannot be checked against the remote." >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r sha name; do
+    if [ "$name" = "refs/heads/${branch}" ]; then remote_sha="$sha"; fi
+  done < <(printf '%s\n' "$advertised")
+  if [ -n "$local_sha" ] && [ "$remote_sha" = "$local_sha" ]; then
+    printf '%s' "$local_sha"
+    return 0
+  fi
+  echo "hstack/git: '${tracking}' is at '${local_sha:-<none>}' but remote '${remote}' has 'refs/heads/${branch}' at '${remote_sha:-<unreadable>}'; run 'git fetch ${remote} ${branch}' and retry." >&2
+  return 1
+}
+# The one ref a ``merge`` names, printed, when its arguments are ``--ff-only``
+# plus output-only options and exactly ONE positional. A CLOSED list, as for
+# pull: git accepts option abbreviations, ``--ff`` / ``--no-ff`` cancel
+# ``--ff-only``, and ``-m`` / ``-s`` take values, so anything not named here
+# (abbreviations included) returns 1 and the merge stays refused.
+_merge_ff_only_sole_ref() {
+  local arg ff_only=0 options_done=0 count=0 ref=""
+  for arg in "$@"; do
+    if [ "$options_done" = "0" ]; then
+      case "$arg" in
+        --) options_done=1; continue ;;
+        --ff-only) ff_only=1; continue ;;
+        --quiet|-q|--verbose|-v|--stat|--no-stat|-n|--progress|--no-progress) continue ;;
+        -*) return 1 ;;
+      esac
+    fi
+    count=$((count + 1))
+    ref="$arg"
+  done
+  [ "$ff_only" = "1" ] && [ "$count" = "1" ] || return 1
+  printf '%s' "$ref"
+}
+# Whether ``$2`` resolves to the full ref name ``$1`` as GIT reads it, through
+# the invocation's global options (the rest). ``origin/main`` is shadowed by a
+# local branch or tag of that name (refs/heads/ and refs/tags/ win over
+# refs/remotes/), which would bring another ref under the allowed spelling.
+_ref_names_exactly() {
+  local want="$1" ref="$2"
+  shift 2
+  local full rc=0
+  full="$(_real_git_bounded "$@" rev-parse --symbolic-full-name "$ref")" || rc=$?
+  [ "$rc" = "0" ] && [ "$full" = "$want" ]
+}
+
+# Whether the arguments after a merge / am / cherry-pick / revert / rebase
+# subcommand are EXACTLY one recovery flag: ``--abort`` or ``--quit`` and
+# nothing else. A token-presence scan read an option's VALUE as the flag, so
+# ``git merge -m --abort topic`` (``--abort`` is the merge MESSAGE) walked past
+# the guard and fast-forwarded shared main to topic (hstack#1650 review HIGH).
+# Git itself refuses these flags alongside anything else, so a genuine
+# recovery is always the sole argument; nothing legitimate is lost.
+_is_sole_recovery_flag() {
+  [ "$#" -eq 1 ] || return 1
+  case "$1" in
+    --abort|--quit) return 0 ;;
+  esac
+  return 1
+}
+
+_push_targets_protected_branch() {
+  local current_branch="${1:-}"
+  shift
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      main|master|refs/heads/main|refs/heads/master|\
+      *:main|*:master|*:refs/heads/main|*:refs/heads/master)
+        return 0
+        ;;
+      HEAD)
+        _branch_is_protected "$current_branch" && return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+_push_uses_force_refspec_to_protected_branch() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      +main|+master|+refs/heads/main|+refs/heads/master|\
+      +*:main|+*:master|+*:refs/heads/main|+*:refs/heads/master)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+_push_uses_default_destination() {
+  local args=("$@")
+  local subcommand_idx
+  subcommand_idx="$(_subcommand_index "$@")"
+  local idx=$((subcommand_idx + 1))
+  local current positional_count=0
+  while [ "$idx" -lt "$#" ]; do
+    current="${args[$idx]}"
+    case "$current" in
+      -o|--push-option|--repo|--receive-pack|--exec|--upload-pack|--force-with-lease)
+        idx=$((idx + 2))
+        ;;
+      -u|--set-upstream|--all|--mirror|--tags|--follow-tags|--prune|--porcelain|--dry-run|--atomic|--delete|--no-verify|--verbose|--quiet|--ipv4|--ipv6|--force-if-includes)
+        idx=$((idx + 1))
+        ;;
+      --repo=*|--receive-pack=*|--exec=*|--upload-pack=*|--force-with-lease=*|--push-option=*)
+        idx=$((idx + 1))
+        ;;
+      --)
+        idx=$((idx + 1))
+        break
+        ;;
+      -*)
+        idx=$((idx + 1))
+        ;;
+      *)
+        positional_count=$((positional_count + 1))
+        idx=$((idx + 1))
+        ;;
+    esac
+  done
+
+  positional_count=$((positional_count + $# - idx))
+  [ "$positional_count" -le 1 ]
+}
+
+cmd="$*"
+subcommand_idx="$(_subcommand_index "$@")"
+args=("$@")
+subcommand="${args[$subcommand_idx]:-}"
+invoked_subcommand="$subcommand"
+
+target_cwd="$(_effective_git_dir "$@")"
+work_tree_override=""
+git_dir_override=""
+idx=0
+while [ "$idx" -lt "$#" ]; do
+  current="${args[$idx]}"
+  case "$current" in
+    -C)
+      idx=$((idx + 1))
+      ;;
+    -c|--config-env)
+      idx=$((idx + 1))
+      ;;
+    --git-dir)
+      idx=$((idx + 1))
+      if [ "$idx" -lt "$#" ]; then
+        git_dir_override="${args[$idx]}"
+      fi
+      ;;
+    --git-dir=*)
+      git_dir_override="${current#--git-dir=}"
+      ;;
+    --work-tree)
+      idx=$((idx + 1))
+      if [ "$idx" -lt "$#" ]; then
+        work_tree_override="${args[$idx]}"
+      fi
+      ;;
+    --work-tree=*)
+      work_tree_override="${current#--work-tree=}"
+      ;;
+    -c*)
+      ;;
+    -*)
+      ;;
+    push|checkout|switch)
+      break
+      ;;
+    *)
+      idx=$((idx + 1))
+      continue
+      ;;
+  esac
+  idx=$((idx + 1))
+done
+# The target/path scan above must never reclassify a later option value or
+# commit-message word (for example ``-m push``) as the invoked subcommand.
+subcommand="$invoked_subcommand"
+
+# Iterate every peer prefix and check whether the operation targets
+# THAT peer's protected shared checkout. We block on the FIRST match —
+# all peers share the same protections (no per-prefix differentiation
+# in the rules), so reporting which one matched is enough for the
+# operator to disambiguate.
+matched_prefix=""
+for prefix in "${PEER_PREFIXES[@]}"; do
+  # ``|| true``: an UNSET variable is "no such peer here", not a failure; a
+  # path that does not resolve is named by _physical_or_raw itself.
+  repo_canon="$(_protected_repo_root_for "$prefix" || true)"
+  [ -n "$repo_canon" ] || continue
+  repo_git_dir="${repo_canon}/.git"
+  candidate_paths=("$target_cwd")
+  if [ -n "$work_tree_override" ]; then
+    candidate_paths+=("$work_tree_override")
+  fi
+  inside_shared_checkout=0
+  for candidate_path in "${candidate_paths[@]}"; do
+    candidate_canon="$(_physical_or_raw "$candidate_path")"
+    case "$candidate_canon/" in
+      "$repo_canon/"*)
+        inside_shared_checkout=1
+        break
+      ;;
+    esac
+  done
+
+  shared_checkout_git_dir=0
+  if [ "$inside_shared_checkout" = "0" ] && [ -n "$git_dir_override" ]; then
+    git_dir_canon="$(_physical_or_raw "$git_dir_override")"
+    case "$git_dir_canon" in
+      "$repo_git_dir")
+        shared_checkout_git_dir=1
+        ;;
+      "$repo_git_dir"/*)
+        case "$git_dir_canon/" in
+          "$repo_git_dir/worktrees/"*) ;;
+          *)
+            shared_checkout_git_dir=1
+            ;;
+        esac
+        ;;
+    esac
+  fi
+
+  if [ "$inside_shared_checkout" = "1" ] || [ "$shared_checkout_git_dir" = "1" ]; then
+    matched_prefix="$prefix"
+    break
+  fi
+done
+
+# Target-aware bypass (round-6 HIGH on hstack#478): the bypass is
+# scoped to the TARGET repo's prefix, NOT the wrapper's own prefix.
+# If the operation targets a known protected repo and THAT repo's
+# ``<PREFIX>_ALLOW_DANGEROUS=1`` is set, allow it. Otherwise the
+# wrapper's universal blocks (reset --hard, force-push) and per-repo
+# guards (checkout/switch in shared checkout) fire as normal — even
+# when the wrapper's OWN ``<PREFIX>_ALLOW_DANGEROUS`` is set, because
+# the operator's "I really mean it" must scope to the actual repo
+# being mutated, not to whatever consumer shell launched the wrapper.
+# Without this round-6 fix, ``<PEER>_ALLOW_DANGEROUS=1 git -C "$HSTACK_REPO"
+# checkout -b feature`` reached real git (wrapper's OWN bypass
+# disabled HSTACK protection).
+#
+# Fallback when matched_prefix is empty (target outside any known
+# protected repo): preserve the legacy "<OWN>_ALLOW_DANGEROUS=1
+# bypasses universal blocks" behavior so a degenerate test
+# environment (e.g. ``<PREFIX>_REPO=""``) where no prefix's repo path is
+# resolvable can still let the operator run a normally-blocked op
+# they explicitly opted into. The reviewer's specific HIGHs target
+# the matched_prefix path, so this fallback does not regress them.
+if [ -n "$matched_prefix" ]; then
+  target_allow_var="${matched_prefix}_ALLOW_DANGEROUS"
+  if [ "${!target_allow_var:-0}" = "1" ]; then
+    _real_git "$@"
+    exit $?
+  fi
+elif _own_allow_dangerous_enabled; then
+  _real_git "$@"
+  exit $?
+fi
+
+if _is_empty_commit_capable "$subcommand"; then
+  if _args_have_allow_empty "$@"; then
+    _block_empty_commit "git ${subcommand} --allow-empty"
+  fi
+else
+  alias_guard_rc=0
+  _configured_alias_expands_to_empty_commit "$subcommand" || alias_guard_rc=$?
+  case "$alias_guard_rc" in
+    0) _block_empty_commit "configured git alias '${subcommand}'" ;;
+    1) ;;
+    *)
+      echo "hstack/git: BLOCKED - cannot safely resolve configured git alias '${subcommand}'." >&2
+      echo "hstack/git: failing closed before a possible commit --allow-empty; fix git config or set ${ALLOW_DANGEROUS_VAR}=1." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+# Universal blocks: always apply. Bypass them by setting the TARGET
+# repo's ``<PREFIX>_ALLOW_DANGEROUS=1`` (or, when no protected target,
+# the wrapper's own — both handled by the bypass branch above).
+case " $cmd " in
+  *" reset "*" --hard"*|*" reset --hard "*)
+    echo "hstack/git: BLOCKED - 'git reset --hard' is forbidden. Use 'git restore -- <file>', or first save the staged and the unstaged changes as two patches with 'git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>', and re-apply them later from the repository root with '{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }'." >&2
+    if [ -n "$matched_prefix" ]; then
+      echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+    else
+      echo "hstack/git: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+    fi
+    exit 1
+    ;;
+esac
+
+if [ "$subcommand" = "push" ]; then
+  has_force=0
+  for a in "$@"; do
+    case "$a" in
+      -f|--force|--force-with-lease|--force-with-lease=*) has_force=1 ;;
+    esac
+  done
+  current_branch=""
+  branch_rc=0
+  if [ "$has_force" = "1" ]; then
+    # FAIL CLOSED. The guard below decides whether this force-push targets a
+    # protected branch, and it cannot decide anything from a branch name the
+    # probe could not read. Letting the empty string through would evaluate as
+    # "not protected" and allow the push (agent-review HIGH).
+    current_branch="$(_current_branch_name_for_args "$@")" || branch_rc=$?
+    if [ "$branch_rc" != "0" ]; then
+      echo "hstack/git: BLOCKED - refusing this force-push: the current branch could not be" >&2
+      echo "hstack/git: determined (rc=${branch_rc}), so the protected-branch check could not run." >&2
+      echo "hstack/git: See the resolver diagnostic above; fix PATH and retry." >&2
+      exit "$branch_rc"
+    fi
+  fi
+  if { [ "$has_force" = "1" ] && _push_targets_protected_branch "$current_branch" "$@"; } \
+    || _push_uses_force_refspec_to_protected_branch "$@" \
+    || { [ "$has_force" = "1" ] && _branch_is_protected "$current_branch" && _push_uses_default_destination "$@"; }; then
+    echo "hstack/git: BLOCKED - force-push to main/master is forbidden. Push to a feature branch instead." >&2
+    if [ -n "$matched_prefix" ]; then
+      echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+    else
+      echo "hstack/git: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
+    fi
+    exit 1
+  fi
+fi
+
+if [ -n "$matched_prefix" ]; then
+  case "$subcommand" in
+    checkout)
+      checkout_args=("${args[@]:$((idx + 1))}")
+      saw_separator=0
+      checkout_treeish=""
+      for a in "${checkout_args[@]}"; do
+        case "$a" in
+          --)
+            saw_separator=1
+            break
+            ;;
+          -b|-B)
+            echo "hstack/git: BLOCKED - cannot create/switch branches inside the shared checkout (${matched_prefix}_REPO). Use a worktree instead." >&2
+            exit 1
+            ;;
+          -*)
+            ;;
+          *)
+            if [ -z "$checkout_treeish" ]; then
+              checkout_treeish="$a"
+            fi
+            ;;
+        esac
+      done
+      if [ "$saw_separator" -eq 1 ] && [ -n "$checkout_treeish" ]; then
+        echo "hstack/git: BLOCKED - 'git checkout $checkout_treeish -- ...' inside the shared checkout (${matched_prefix}_REPO) would overwrite tracked files from another ref." >&2
+        echo "hstack/git: use a worktree for branch/ref comparisons instead." >&2
+        exit 1
+      fi
+      if [ "$saw_separator" -ne 1 ] && [ -n "$checkout_treeish" ]; then
+        echo "hstack/git: BLOCKED - 'git checkout ${checkout_treeish}' inside the shared checkout (${matched_prefix}_REPO) is ambiguous and may change its branch." >&2
+        echo "hstack/git: use 'git checkout -- <path>' for path-only restores, or claim a worktree instead." >&2
+        exit 1
+      fi
+      _real_git "$@"
+      exit $?
+      ;;
+    merge|pull)
+      # A FAST-FORWARD creates no commit, so ``pre-merge-commit`` never fires
+      # and the hook layer that backs up the ``commit`` arm cannot back this
+      # one up at all. ``git merge topic`` or ``git pull --ff-only origin
+      # topic`` on the shared checkout therefore advanced a protected branch
+      # with nothing in the way (round-3 review HIGH).
+      #
+      # What the shared checkout is FOR is staying current with its own
+      # upstream, so that -- and only that -- stays allowed. "Its own
+      # upstream" is a fact git RECORDS, not a spelling in argv: the branch
+      # must be configured to track ``refs/heads/<itself>`` on a remote, and a
+      # ``pull`` may name nothing but that remote and that ref. Two earlier
+      # rounds judged the argument list on its own -- an allowlist of remote
+      # NAMES (position-blind: ``git pull origin upstream`` passed), then the
+      # positions with a basename match (``git pull origin feature/main``
+      # passed, and a bare ``git pull`` was never checked against what the
+      # branch actually tracks, so ``main`` tracking ``origin/topic``
+      # fast-forwarded from topic) (round-4 and round-5 review HIGHs on
+      # hstack#1650). Anchoring on the tracking config is a second, independent
+      # signal that the argv spellings cannot forge: every allowed form
+      # reduces to "bring this branch its own upstream", and everything else
+      # brings another ref's history onto the protected branch, which is the
+      # write this guard exists to refuse. ``merge`` takes a ref, never a
+      # remote, so its only "own upstream" form is ``--ff-only`` of the
+      # upstream's remote-tracking ref, the FETCH_HEAD-free spelling of the
+      # pull (hstack#6303, ``_merge_is_ff_only_of_own_upstream``); every other
+      # merge onto a protected branch is refused.
+      #
+      # EXCEPT ``git merge --abort`` / ``--quit``: they unwind a half-applied
+      # merge and create nothing. The allowed ``git pull --no-rebase origin
+      # main`` can stop on a conflict, and refusing the only command that
+      # backs it out would TRAP the shared checkout mid-merge -- the same
+      # reason the am/cherry-pick/revert/rebase arm below exempts them
+      # (hstack#1650 round-19 review HIGH). ``--continue`` is deliberately NOT
+      # exempt: it goes on to create the merge commit.
+      merge_is_recovery=0
+      if [ "$subcommand" = "merge" ] \
+        && _is_sole_recovery_flag ${args[@]+"${args[@]:$((subcommand_idx + 1))}"}; then
+        merge_is_recovery=1
+      fi
+      if [ "$merge_is_recovery" = "1" ]; then
+        _real_git "$@"
+        exit $?
+      fi
+      _resolve_branch_or_refuse "'git ${subcommand}'" "$@"
+      merge_branch="$resolved_branch"
+      if _branch_is_protected "$merge_branch"; then
+        merge_upstream="$(_configured_upstream_for_args "$merge_branch" "$@")" || {
+          echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+          exit 1
+        }
+        merge_upstream_remote="${merge_upstream%%$'\t'*}"
+        merge_upstream_ref="${merge_upstream#*$'\t'}"
+        merge_brings_another_ref=1
+        # ``.`` is git's spelling for "this repository": a branch tracking a
+        # LOCAL branch pulls from it, which is a merge of another ref however
+        # it is configured.
+        if [ "$subcommand" = "pull" ] \
+          && [ -n "$merge_upstream_remote" ] && [ "$merge_upstream_remote" != "." ] \
+          && [ "$merge_upstream_ref" = "refs/heads/${merge_branch}" ] \
+          && _pull_names_only_own_upstream "$merge_branch" "$merge_upstream_remote" "${args[@]:$((subcommand_idx + 1))}"; then
+          merge_brings_another_ref=0
+          merge_rebase_rc=0
+          merge_rebase="$(_pull_rebase_mode "$merge_branch" "$(_invocation_prefix_count "$@")" "$subcommand_idx" "$@")" || merge_rebase_rc=$?
+          if [ "$merge_rebase_rc" != "0" ]; then
+            echo "hstack/git: the pull onto protected branch '${merge_branch}' inside the shared checkout (${matched_prefix}_REPO) is refused (see above)." >&2
+            echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+            exit 1
+          fi
+          if [ "$merge_rebase" != "off" ]; then
+            echo "hstack/git: BLOCKED - 'git pull' would REBASE onto protected branch '${merge_branch}' inside the shared checkout (${matched_prefix}_REPO): rebasing rewrites local commits onto it with no commit hook in the way." >&2
+            echo "hstack/git: the rebase mode comes from --rebase/-r on the command line or from branch.${merge_branch}.rebase / pull.rebase. Use 'git pull --ff-only' (or --no-rebase) to catch up with the upstream." >&2
+            echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+            exit 1
+          fi
+        fi
+        if [ "$subcommand" = "merge" ] \
+          && merge_ff_commit="$(_merge_is_ff_only_of_own_upstream "$merge_branch" "$merge_upstream_remote" "$merge_upstream_ref" "$@")"; then
+          merge_brings_another_ref=0
+          # Merge the VERIFIED commit, not the mutable ref (hstack#6716 review
+          # round 3): the sole positional is the ref, every option starts with
+          # a dash, and ``_real_git "$@"`` below runs what is left here.
+          merge_ff_args=("${@:1:$((subcommand_idx + 1))}")
+          for merge_ff_arg in "${@:$((subcommand_idx + 2))}"; do
+            case "$merge_ff_arg" in
+              -*) merge_ff_args+=("$merge_ff_arg") ;;
+              *) merge_ff_args+=("$merge_ff_commit") ;;
+            esac
+          done
+          set -- "${merge_ff_args[@]}"
+        fi
+        if [ "$merge_brings_another_ref" = "1" ]; then
+          echo "hstack/git: BLOCKED - 'git ${subcommand}' would advance protected branch '${merge_branch}' inside the shared checkout (${matched_prefix}_REPO) with another ref's history." >&2
+          echo "hstack/git: a FAST-FORWARD creates no commit, so no pre-commit hook fires and nothing else would stop it. The shared checkout must stay ON ${merge_branch} and CLEAN." >&2
+          echo "hstack/git: '${merge_branch}' tracks remote '${merge_upstream_remote:-<none>}' ref '${merge_upstream_ref:-<none>}'; the only pull allowed here brings exactly that: 'git pull', 'git pull ${merge_upstream_remote:-<remote>}' or 'git pull ${merge_upstream_remote:-<remote>} ${merge_branch}'; the only merge is the race-free 'git fetch ${merge_upstream_remote:-<remote>} ${merge_branch} && git merge --ff-only ${merge_upstream_remote:-<remote>}/${merge_branch}' (hstack#6303). To combine branches, claim a worktree." >&2
+          echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+          exit 1
+        fi
+      fi
+      ;;
+    switch)
+      echo "hstack/git: BLOCKED - 'git switch' inside the shared checkout (${matched_prefix}_REPO) is forbidden. Claim a worktree instead." >&2
+      exit 1
+      ;;
+    commit)
+      # LAYERING - read this before "hardening" the match below.
+      #
+      # This arm is the fast, friendly message for the ordinary spelling. It is
+      # NOT the enforcement. A PATH wrapper sees argv BEFORE git parses it, so
+      # recognising every invocation that commits would mean re-implementing
+      # git's alias and global-option grammar. An earlier revision of this PR
+      # tried exactly that, and hstack#1650 review found three independent
+      # spellings that beat it:
+      #
+      #   * `git -c alias.ci=commit ci`      - config supplied ON the
+      #     invocation, which the wrapper would have to parse and replay before
+      #     it could resolve the alias at all;
+      #   * `alias.commit=status`            - git IGNORES aliases that shadow
+      #     built-ins, so resolving the literal name through the alias table
+      #     was WRONG in the one case that matters most (it resolved `commit`
+      #     to `status` and allowed it);
+      #   * `alias.ci=-c user.name=t commit` - an alias may BEGIN with global
+      #     options, so its first word is not its effective command.
+      #
+      # That list is open-ended by construction. The invariant is enforced by
+      # the pre-commit HOOK instead, which runs after git has resolved the
+      # alias, consumed the global options and decided to create a commit — and
+      # which also covers commits that never reach this wrapper at all (an IDE,
+      # a script calling git by absolute path, a language binding).
+      #
+      # So keying this arm on the literal subcommand is correct rather than lax,
+      # and for `alias.commit=...` it is the ONLY correct reading.
+      #
+      # The branch guards above stop you LEAVING the protected branch; nothing
+      # stopped you WRITING to it. That is not a symmetric pair, and the gap is
+      # reachable by the most ordinary sequence there is: `git checkout -b` is
+      # refused (correctly), the shell keeps going, and the very next `git
+      # commit` lands on the shared checkout's `main`.
+      #
+      # Observed 2026-08-07 on HSTACK_REPO. The commit is silent, it is based on
+      # whatever stale `main` the shared checkout happens to sit at, and every
+      # recovery from it is itself dangerous — the obvious `git reset --hard` is
+      # forbidden, and `--soft` stages the entire main-advance as deletions.
+      # Blocking the write is far cheaper than any of that.
+      #
+      # Scoped to a PROTECTED branch only: a shared checkout parked on a feature
+      # branch is a different (already-flagged) problem, and refusing every
+      # commit there would break legitimate recovery flows.
+      _resolve_branch_or_refuse "'git commit'" "$@"
+      commit_branch="$resolved_branch"
+      if _branch_is_protected "$commit_branch"; then
+        echo "hstack/git: BLOCKED - 'git commit' onto protected branch '${commit_branch}' inside the shared checkout (${matched_prefix}_REPO) is forbidden." >&2
+        echo "hstack/git: the shared checkout must stay ON ${commit_branch} and CLEAN - a commit here is based on whatever stale ${commit_branch} it sits at, and every recovery from it is dangerous (reset --hard is forbidden; --soft stages the whole main-advance as deletions)." >&2
+        echo "hstack/git: claim a worktree and commit there instead. If the change is already staged here, create a branch at HEAD, then move it: 'git branch <name> && git worktree add <path> <name>'." >&2
+        echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+        exit 1
+      fi
+      ;;
+    am|cherry-pick|revert|rebase)
+      # These CREATE COMMITS on the current branch, and git offers NO pre-hook
+      # that fires for cherry-pick, revert or rebase — so unlike `commit` and
+      # `merge`, the hook layer cannot back this arm up. `am` alone has one
+      # (`pre-applypatch`, which activate-safety-hooks.sh installs); it is
+      # listed here too so the operator gets the same message from either layer.
+      #
+      # Being argv-keyed, this shares the alias weakness documented on the
+      # `commit` arm above: `git -c alias.rb=rebase rb` walks around it. That is
+      # a real, KNOWN limit rather than an oversight — for these three verbs it
+      # is the only layer git makes available, and a wrapper that stops the
+      # ordinary spelling is worth more than no layer at all. If git ever grows
+      # a pre-hook for them, move the enforcement there as `commit` did.
+      # ``--abort`` / ``--quit`` are how an operator gets OUT of a half-applied
+      # sequence. Refusing those would TRAP the shared checkout in exactly the
+      # broken state this arm exists to prevent, so they are always allowed.
+      # ``--continue`` is deliberately NOT among them: it goes on to create the
+      # commits.
+      # ``subcommand_idx``, NOT ``idx``: the scan loop above only stops at
+      # push/checkout/switch, so for these verbs ``idx`` has already run past
+      # the end of the argument list and the slice would always be EMPTY —
+      # silently making every invocation look like a non-recovery one.
+      rewrite_args=("${args[@]:$((subcommand_idx + 1))}")
+      rewrite_is_recovery=0
+      if _is_sole_recovery_flag ${rewrite_args[@]+"${rewrite_args[@]}"}; then
+        rewrite_is_recovery=1
+      fi
+      if [ "$rewrite_is_recovery" = "0" ]; then
+        _resolve_branch_or_refuse "'git ${subcommand}'" "$@"
+        rewrite_branch="$resolved_branch"
+        if _branch_is_protected "$rewrite_branch"; then
+          echo "hstack/git: BLOCKED - 'git ${subcommand}' onto protected branch '${rewrite_branch}' inside the shared checkout (${matched_prefix}_REPO) is forbidden - it creates commits there just as 'git commit' does." >&2
+          echo "hstack/git: the shared checkout must stay ON ${rewrite_branch} and CLEAN; only 'git pull --ff-only origin ${rewrite_branch}' may advance it." >&2
+          echo "hstack/git: claim a worktree and replay the change there instead ('--abort' and '--quit' are still allowed here so a half-applied sequence can always be unwound)." >&2
+          echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
+          exit 1
+        fi
+      fi
+      ;;
+  esac
+fi
+
+_real_git "$@"

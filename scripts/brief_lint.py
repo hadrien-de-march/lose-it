@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Lint a subagent brief for the launch-sizing lines it must carry (loseit-reference-2026-12, row a1).
+
+The grammar is EXACT LINES: a required line is ``<Key>: <value>`` alone on its line, its value matched in full by a
+bounded pattern. Nothing is inferred from words elsewhere in the brief, and a key given twice is refused as ambiguous.
+
+Every class: ``Task class: critical|investigation|mechanical``; ``Handoff: <N> tool calls, PROGRESS.md in <folder>``
+with N <= 150; ``Waits: foreground chunks of at most <N<=150> s on <exit condition>; never end the turn while it runs``
+(``Monitor`` is refused with the line to paste, ``brief_lint_waits.py``). Critical adds ``Owns PR: #<N>`` or
+``Owns PR: new: <scope>``, ``Changes: code`` and ``Failure modes: <modes and tests>``; investigation adds
+``Scope: <the one question>``; mechanical adds ``Runbook: <commands>``. ``Programme: <id>[/<row>]``, when present, must
+be well formed, and ``Shape: <shape id>`` must match the plan's ``plan_shape`` when the plan declares one
+(``brief_lint_shape.py``, row a2). A weekday-date pair wrong in Europe/Paris is refused (``brief_lint_weekday.py``).
+
+Rollout mode, ``agent_rules.brief_lint_mode`` in ``.hstack.yaml`` (or ``$HSTACK_BRIEF_LINT_MODE``): ``warn`` (the
+default) lets the launch through and shows every defect as a warning; ``refuse`` refuses it with exit 2 and FAILS CLOSED
+on an unreadable payload or any error; ``off`` skips the lint. ``Brief lint override: <reason>`` passes a refusal,
+logged to ``$HSTACK_AGENT_AUDIT_DIR/brief-lint-overrides.jsonl`` (default ``~/.hstack/agent-audit``). A fork is exempt.
+The hook runs beside ``agent_effort_gate.py`` on the Agent tool and never replaces it.
+
+CLI: ``python3 scripts/brief_lint.py [--model <model>] <brief file | ->`` exits 0 clean, 1 with every defect named.
+Hook: ``python3 scripts/brief_lint.py --hook`` (Agent PreToolUse payload on stdin).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+MAX_TURNS = 150
+MODES = ("off", "warn", "refuse")
+DEFAULT_MODE = "warn"
+MODE_ENV = "HSTACK_BRIEF_LINT_MODE"
+_TEXT = r"\S(?:.{0,400}\S)?"  # a bounded, non-blank, single-line value
+#: The value grammar of every key the lint reads; each pattern must match the WHOLE value.
+GRAMMAR: dict[str, re.Pattern[str]] = {
+    "Task class": re.compile(r"critical|investigation|mechanical"),
+    "Handoff": re.compile(rf"(?P<turns>[0-9]{{1,3}}) tool calls, PROGRESS\.md in {_TEXT}"),
+    "Waits": re.compile(  # N <= 150 s: the harness moves a foreground call to the background after ~180 s
+        rf"foreground chunks of at most (?:[1-9][0-9]?|1[0-4][0-9]|150) s on {_TEXT}; "
+        rf"never end the turn while it runs(?:: {_TEXT})?"
+    ),
+    "Owns PR": re.compile(rf"#[0-9]{{1,7}}|new: {_TEXT}"),
+    "Changes": re.compile(rf"(?:code|docs|none)(?:: {_TEXT})?"),
+    "Failure modes": re.compile(_TEXT),
+    "Scope": re.compile(_TEXT),
+    "Runbook": re.compile(_TEXT),
+    "Tier override": re.compile(_TEXT),
+    "Programme": re.compile(r"[a-z0-9][a-z0-9-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?"),
+    "Shape": re.compile(r"[a-z0-9][a-z0-9-]{0,63}"),
+    "Brief lint override": re.compile(_TEXT),
+}
+LINE = re.compile(r"(?P<key>[A-Z][A-Za-z ]{1,30}):(?: (?P<value>.*))?")
+REQUIRED = {
+    "Task class": "the launch gate's class",
+    "Handoff": "a resumable agent states its tool-call cap and its PROGRESS.md folder",
+    "Waits": "a subagent waits in foreground chunks, never under Monitor",
+}
+BY_CLASS = {
+    "critical": {
+        "Owns PR": "one PR per critical agent",
+        "Changes": "a critical brief declares code",
+        "Failure modes": "the modes the work must survive and their guard tests",
+    },
+    "investigation": {"Scope": "the one question or PR"},
+    "mechanical": {"Runbook": "the commands to run"},
+}
+#: An ``Owns PR:`` that owns no PR: its scope OPENS by saying so, or says "no repo PR" anywhere.
+NO_PR = re.compile(
+    r"new: (?:no (?:repo |code |new )?(?:PR|pull request)|none|nothing|n/a|read[- ]only)\b.*|.*\bno repo PR\b.*",
+    re.IGNORECASE,
+)
+READ_ONLY = re.compile(r".*\bread[- ]only\b.*", re.IGNORECASE)
+NOT_CRITICAL_CHANGES = {
+    "docs": "a docs or ledger PR: class it `Task class: investigation` with `Scope: <the PR>`",
+    "none": "no diff (merge, rebase, re-stamp, census): class it `Task class: mechanical` or `investigation`",
+}
+AUDIT_DIR_ENV = "HSTACK_AGENT_AUDIT_DIR"
+OVERRIDE_LOG = "brief-lint-overrides.jsonl"
+FIX = (
+    "Required lines, each alone on its line: `Task class: <critical|investigation|mechanical>`, "
+    "`Handoff: 150 tool calls, PROGRESS.md in <folder>`, `Waits: foreground chunks of at most 150 s on <exit "
+    "condition>; never end the turn while it runs`; critical adds `Owns PR: #<N>` (or `new: <scope>`), "
+    "`Changes: code`, `Failure modes: <modes and tests>`; investigation adds `Scope: <question>`; mechanical adds "
+    "`Runbook: <commands>`."
+)
+
+
+def parse(text: str) -> tuple[dict[str, str], list[str]]:
+    """The values of the grammar's keys, one per key, and the defects of the lines that name one."""
+    values: dict[str, str] = {}
+    defects: list[str] = []
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = LINE.fullmatch(raw.rstrip())
+        if line is None:
+            key, separator, _ = raw.partition(":")
+            if separator and key in GRAMMAR:
+                defects.append(f"`{key}:` requires a space before its value")
+            continue
+        if line.group("key") not in GRAMMAR:
+            continue
+        key, value = line.group("key"), line.group("value") or ""
+        if key in values:
+            defects.append(f"`{key}:` is given twice; a brief states each key once")
+        elif key == "Waits" and (waits := load_sibling("brief_lint_waits").waits_defect(value, GRAMMAR[key])):
+            defects.append(waits)
+        elif GRAMMAR[key].fullmatch(value) is None:
+            defects.append(f"`{key}: {value[:80]}` does not match its grammar")
+        else:
+            values[key] = value
+    return values, defects
+
+
+def missing(values: dict[str, str], wanted: dict[str, str], what: str) -> list[str]:
+    """One defect per wanted key absent from ``values``."""
+    return [f"{what} has no valid `{key}:` line ({why})" for key, why in wanted.items() if key not in values]
+
+
+def turn_cap_defects(values: dict[str, str]) -> list[str]:
+    """The Handoff cap over MAX_TURNS (at most 3 digits by the grammar, so ``int`` is bounded)."""
+    handoff = values.get("Handoff")
+    turns = int(handoff.split(" ", 1)[0]) if handoff is not None else 0
+    return [f"`Handoff: {turns} tool calls` is over the {MAX_TURNS}-call cap"] if turns > MAX_TURNS else []
+
+
+def class_defects(values: dict[str, str]) -> list[str]:
+    """A critical brief owns a reviewed code PR: no-PR, read-only and docs-only briefs are other classes."""
+    if values.get("Task class") != "critical":
+        return []
+    reclass = "with `Tier override: <reason>` if it needs a stronger model"
+    owns, scope = values.get("Owns PR", ""), values.get("Scope", "")
+    if NO_PR.fullmatch(owns) or READ_ONLY.fullmatch(scope):
+        return [f"a critical brief that owns no reviewed code PR is `Task class: investigation` or "
+                f"`mechanical`, {reclass}"]
+    kind = values.get("Changes", "code").split(":", 1)[0]
+    if kind in NOT_CRITICAL_CHANGES:
+        return [f"a critical brief with `Changes: {kind}` is {NOT_CRITICAL_CHANGES[kind]}, {reclass}"]
+    return []
+
+
+def load_sibling(name: str) -> ModuleType:
+    """``<name>.py`` beside this script, by path: the hook runs ``python3 -I``, which puts no script directory on
+    ``sys.path``."""
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"brief_lint: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def lint(text: str, model: str | None = None, root: Path | None = None) -> list[str]:
+    """Every defect of ``text`` as a brief; empty when it passes. ``root`` is the repo whose plans a ``Programme:``
+    line is checked against (default: the repo this script sits in)."""
+    values, defects = parse(text)
+    defects += missing(values, REQUIRED, "the brief") + turn_cap_defects(values)
+    klass = values.get("Task class")
+    if klass is not None:
+        defects += missing(values, BY_CLASS[klass], f"a {klass} brief")
+    defects += class_defects(values)
+    defects += load_sibling("brief_lint_weekday").weekday_defects(text)
+    defects += load_sibling("brief_lint_shape").shape_defects(values, root or Path(__file__).resolve().parents[1])
+    if model is not None and "fable" in model.lower() and klass == "mechanical" and "Tier override" not in values:
+        defects.append("a mechanical (runbook) brief on Fable: run it on Opus high or Haiku, or add `Tier override:`")
+    return defects
+
+
+FLOW_RULES = re.compile(r"(?ms)^agent_rules:[ \t]*\{(?:(?!^\S).)*?brief_lint_mode")  # stops at the next top-level row
+MODE_ROW = re.compile(r"\s+brief_lint_mode:\s*(?P<quote>[\"']?)(?P<value>[A-Za-z]+)(?P=quote)\s*(?:#.*)?")
+YAML_FALSE = {"no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"}  # YAML 1.1 reads these as False
+
+
+def file_mode(root: Path) -> str:
+    """``agent_rules.brief_lint_mode`` read BY LINE from ``root/.hstack.yaml`` (no YAML import); warn when absent."""
+    path = root / ".hstack.yaml"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return DEFAULT_MODE
+    if FLOW_RULES.search(text):
+        raise ValueError(f"brief_lint: {path}: agent_rules is a flow mapping; use block syntax for brief_lint_mode")
+    mode, inside = DEFAULT_MODE, False
+    for row in text.splitlines():
+        if re.match(r"\S", row) and not row.startswith("#"):
+            inside = re.fullmatch(r"agent_rules:\s*(?:#.*)?", row) is not None
+        found = MODE_ROW.fullmatch(row)
+        if inside and found:
+            mode = found.group("value")
+            if not found.group("quote") and mode in YAML_FALSE:
+                mode = "off"
+    return mode
+
+
+def configured_mode(root: Path) -> str:
+    """The rollout mode: ``$HSTACK_BRIEF_LINT_MODE``, else ``file_mode``. An unknown value raises."""
+    mode = os.environ.get(MODE_ENV) or file_mode(root)
+    if mode not in MODES:
+        raise ValueError(f"brief_lint: mode {mode!r} is not one of {', '.join(MODES)} (agent_rules.brief_lint_mode)")
+    return mode
+
+
+def audit_log() -> Path:
+    """Where a ``Brief lint override:`` is logged."""
+    return Path(os.environ.get(AUDIT_DIR_ENV) or str(Path.home() / ".hstack" / "agent-audit")) / OVERRIDE_LOG
+
+
+def log_override(reason: str, defects: list[str], log: Path) -> None:
+    """Append one override record; a write failure propagates and refuses the launch."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "reason": reason, "defects": defects}
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def hook_launch(raw: str) -> tuple[str, str] | None:
+    """(prompt, model) of an Agent launch; None for any other tool or a fork."""
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(tool := payload.get("tool_name"), str):
+        raise ValueError("the payload is not an object with a string tool_name")
+    if tool != "Agent":
+        return None
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        raise ValueError("Agent payload has no tool_input object")
+    if tool_input.get("subagent_type") == "fork":
+        return None
+    prompt, model = tool_input.get("prompt"), tool_input.get("model")
+    if not isinstance(prompt, str) or not isinstance(model, str):
+        raise ValueError("Agent requires string tool_input.prompt and tool_input.model")
+    return prompt, model
+
+
+def refusal(defects: list[str], *, warn: bool) -> str:
+    """The message naming every defect, as a refusal or as a warning."""
+    lines = "\n".join(f"- {defect}" for defect in defects)
+    head = "Agent brief lint WARNING (the launch goes on; `agent_rules.brief_lint_mode: refuse` would refuse it)"
+    head = head if warn else "Agent launch refused by scripts/brief_lint.py"
+    return f"{head}:\n{lines}\n{FIX} Or 'Brief lint override: <reason>' (logged)."
+
+
+def hook_verdict(raw: str, mode: str, log: Path, root: Path | None = None) -> tuple[int, str]:
+    """The hook's exit code and message for one payload under ``mode``; an error raises."""
+    launch = None if mode == "off" else hook_launch(raw)
+    defects = lint(*launch, root) if launch else []
+    if not defects:
+        return 0, ""
+    override = honoured_override(launch[0]) if launch else None
+    if mode == "warn":
+        return 0, refusal(defects, warn=True)
+    if override is None:
+        return 2, refusal(defects, warn=False)
+    log_override(override, defects, log)
+    return 0, ""
+
+
+def honoured_override(text: str) -> str | None:
+    """The brief's ``Brief lint override:`` reason, None when absent or ambiguous (two lines authorise nothing)."""
+    values, defects = parse(text)
+    if any(defect.startswith("`Brief lint override:") for defect in defects):
+        return None
+    return values.get("Brief lint override")
+
+
+def run_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str]:
+    """``hook_verdict``. In ``refuse`` mode any error refuses (exit 2, named); in ``warn`` it only warns."""
+    try:
+        mode = configured_mode(root)
+    except ValueError as error:
+        return 2, f"brief_lint hook: launch refused, {error}"
+    except OSError as error:
+        return 2, (
+            f"brief_lint hook: launch refused, configuration {root / '.hstack.yaml'}: "
+            f"{type(error).__name__}: {error}"
+        )
+    try:
+        return hook_verdict(raw, mode, audit_log() if log is None else log, root)
+    except Exception as error:  # noqa: BLE001 - not swallowed: reported, and refused in refuse mode
+        return (2 if mode == "refuse" else 0), f"brief_lint hook: {type(error).__name__}: {error}"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI: a brief to lint, or --hook for the Agent PreToolUse payload on stdin."""
+    parser = argparse.ArgumentParser(description="Lint a subagent brief (exact Key: value lines)")
+    parser.add_argument("brief", nargs="?", help="the brief file, or - for stdin")
+    parser.add_argument("--model", help="the model the launch sets (fable, opus, sonnet, haiku)")
+    parser.add_argument("--hook", action="store_true", help="run as the Agent PreToolUse hook (payload on stdin)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.hook:
+        code, message = run_hook(sys.stdin.read(), Path(__file__).resolve().parents[1])
+        if message and code == 0:  # a warning: shown to the user and given to the model, the launch goes on
+            print(json.dumps({"systemMessage": message, "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": message}}))
+        elif message:
+            print(message, file=sys.stderr)
+        return code
+    if args.brief is None:
+        parser.error("a brief file (or -) is required without --hook")
+    path = Path(args.brief)
+    if args.brief != "-" and not path.is_file():
+        print(f"brief_lint: brief file {path} does not exist", file=sys.stderr)
+        return 2
+    text = sys.stdin.read() if args.brief == "-" else path.read_text(encoding="utf-8")
+    defects = lint(text, args.model)
+    for defect in defects:
+        print(f"brief_lint: {args.brief}: {defect}", file=sys.stderr)
+    return 1 if defects else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

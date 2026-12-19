@@ -1,0 +1,1047 @@
+name: Runner Health Watchdog
+
+# Surfaces self-hosted runner-pool degradation that is otherwise INVISIBLE until
+# a human notices CI runs hanging for hours (hstack edge case D; the QTP #3978
+# symptom — runs stuck ``pending`` behind 2 OFFLINE runners while the rest were
+# busy, plus an 18-day un-cancellable zombie queued run). Nothing alerts when:
+#   1. a self-hosted runner goes OFFLINE (silent capacity loss);
+#   2. the CI queue backs up (runs ``queued`` for >10 min — the user-visible
+#      "CI never runs" symptom);
+#   3. a ``queued`` run becomes a ZOMBIE (GitHub returns HTTP 409 "cannot cancel
+#      a workflow re-run that has not yet queued", so it pads the queue forever).
+#
+# This watchdog always probes host capacity, queue depth, and zombie-run symptoms
+# every 30 min and FAILS LOUD (exit 1) on any of them, so GitHub marks the
+# scheduled run red and notifies the operator instead of the pool quietly
+# degrading. Offline-runner detection is opt-in because listing runners requires
+# a token with repository Administration:read; set the
+# ``RUNNER_HEALTH_WATCHDOG_ADMIN_TOKEN`` secret to enable that extra probe.
+#
+# Ideally this runs on a github-hosted runner so it can REPORT even when the
+# self-hosted pool is fully down. But github-hosted runners are not available on
+# this account (github-hosted jobs startup-fail; no paid minutes), so per
+# operator decision it runs on the self-hosted pool
+# (``ci_self_hosted_runner_labels``). Accepted degradation: a FULLY-down pool
+# cannot run the watchdog to report itself (the watchdog queues behind the same
+# saturation), so this catches deep queues and zombie runs — plus PARTIAL
+# degradation (some runners offline/some online) when the optional admin-token
+# probe is enabled — when a slot is free to run it. It does NO checkout and only
+# calls ``gh api``, so each healthy tick is a ~15s job; ``cancel-in-progress``
+# keeps at most one queued.
+#
+# NO hardcoded host names in the PROBE: when offline-runner detection is enabled,
+# runners are discovered via ``GET /repos/{repo}/actions/runners`` and reported
+# by their API ``.name``, so the same canonical workflow monitors any consumer's
+# pool unchanged (the probe never references mac-*; only ``runs-on`` uses the
+# parameterized label set).
+
+on:
+  schedule:
+    # Every 30 min by default. Frequent enough to catch a persistent saturation
+    # within one window; sparse enough (with cancel-in-progress) to add negligible
+    # load to the self-hosted pool — a ~15s tick that exits fast when the pool is
+    # healthy. `watchdog_schedules.runner_health_watchdog` in .hstack.yaml sets a
+    # consumer's own (hstack#4343).
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  # Read the Actions run queue. No write scope — this watchdog only OBSERVES and
+  # reports; it never cancels or mutates. A WEDGED job (hstack#1793) is reported
+  # with its exact run id and the force-cancel command, not cancelled here. Optional offline-runner detection uses
+  # a separate admin-token secret because GITHUB_TOKEN cannot list runners.
+  actions: read
+  contents: read
+
+concurrency:
+  # One probe at a time. ``cancel-in-progress: true`` — a tick that arrives
+  # while another is still running adds no information; the next tick re-probes.
+  group: runner-health-watchdog
+  cancel-in-progress: true
+
+jobs:
+  health:
+    name: surface self-hosted pool degradation
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    steps:
+      # The duty schedule is COMMITTED config, and this job had no checkout at
+      # all -- it only ever talked to the API. It needs one now for the same
+      # reason the rule is schedule-based: this job runs on whichever host is on
+      # duty and cannot read the other host's local state, so the only
+      # description of the pool both hosts share is the one in the repository.
+      #
+      # Sparse and shallow: four paths and no history, so a 15-second tick stays
+      # a 15-second tick.
+      #
+      # NOT blobless. `actions/checkout@v4` documents `filter` as "Overrides
+      # sparse-checkout if set", so adding `filter: blob:none` did not make the
+      # sparse checkout cheaper -- it silently DISABLED it, and the watchdog
+      # materialised the whole worktree on every tick. On a large consuming repo
+      # that is the tick itself timing out, from the line added to keep it fast
+      # (agent-review MEDIUM on hstack#1771). `fetch-depth: 1` still holds it to
+      # one commit, which is where the saving actually was. A consumer with no ``host_ci.duty`` block still checks
+      # out -- the classifier then reports every offline runner as UNKNOWN, which
+      # the step below treats exactly as the old code treated every offline
+      # runner, so their alerting is unchanged.
+      #
+      # INTO ITS OWN SUBDIRECTORY, never the shared workspace root. A
+      # self-hosted runner's workspace (``_work/<repo>/<repo>``) PERSISTS
+      # between jobs and ``actions/checkout`` does not restore what a sparse
+      # checkout changed: it leaves ``core.sparseCheckout=true``,
+      # ``.git/info/sparse-checkout``, and a skip-worktree bit on every path the
+      # list EXCLUDES. The next ORDINARY job to land on that runner therefore
+      # finds most of the tree ABSENT while ``git status`` reads CLEAN, and dies
+      # on a file it never touched. Measured 2026-09-08 on the hstack pool: a
+      # 15:30:58Z tick re-sparsified a runner repaired ~2h earlier (672 of 1379
+      # tracked paths gone, these four patterns verbatim in
+      # ``.git/info/sparse-checkout``); it killed hstack#1738's quality lane in
+      # 18s on ``shasum: pyproject.toml: No such file or directory`` and
+      # fail-fast then cancelled hstack#1802's lane, so the blame landed on two
+      # innocent PRs. This job is SCHEDULED, so without ``path:`` every tick
+      # re-poisons whichever runner it lands on.
+      #
+      # ``path:`` gives this job its own git directory under the workspace, so
+      # no sparse state it creates is visible to any other job -- the isolation
+      # is structural, not a promise to clean up afterwards (the restore step at
+      # the end of the job is a second layer, not the fix). Every later step in
+      # this job runs with ``working-directory: runner-health-watchdog`` because
+      # the probe reaches its helper by RELATIVE path
+      # (``scripts/duty-expectation.py``), which would otherwise resolve against
+      # the now-empty workspace root and take the missing-helper fallback.
+      - name: Check out the committed duty schedule
+        uses: actions/checkout@v4
+        with:
+          path: runner-health-watchdog
+          fetch-depth: 1
+          sparse-checkout: |
+            .hstack.yaml
+            scripts
+            templates/scripts
+            src/hstack
+          sparse-checkout-cone-mode: false
+
+      - name: Probe runner pool, host capacity, queue depth, and zombie runs
+        # The checkout above lands in ``runner-health-watchdog/``, so the probe
+        # must run there to reach ``scripts/duty-expectation.py``. The workspace
+        # root belongs to whichever OTHER job checked out there last and may not
+        # even be this repository.
+        working-directory: runner-health-watchdog
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_HEALTH_WATCHDOG_ADMIN_TOKEN }}
+          RUNNER_HEALTH_ZOMBIE_ALLOWLIST: ${{ vars.RUNNER_HEALTH_ZOMBIE_ALLOWLIST }}
+          REPO: ${{ github.repository }}
+          # Space-separated run ids the zombie probe must tolerate: phantom
+          # runs GitHub itself cannot mutate (delete → 403, force-cancel →
+          # 409 "re-run that has not yet queued", cancel → "already
+          # completed", rerun → "already running", zero jobs). Only GitHub
+          # support can remove those; without an allowlist one such run keeps
+          # this probe red forever and trains operators to ignore it.
+          ZOMBIE_ALLOWLIST: ${{ vars.RUNNER_HEALTH_ZOMBIE_ALLOWLIST }}
+          # Minutes the longest job in this repository may legitimately run
+          # (hstack#1793). Unset = the ceiling rendered from committed config
+          # (``host_ci.duty.max_job_timeout_minutes``, else GitHub's 360-minute
+          # default job timeout). Set it when a job declares a larger
+          # ``timeout-minutes`` and no duty block says so.
+          RUNNER_HEALTH_JOB_CEILING_MINUTES: ${{ vars.RUNNER_HEALTH_JOB_CEILING_MINUTES }}
+        run: |
+          set -euo pipefail
+          problems=()
+          # A queue/zombie probe error must NOT look healthy: any gh API / auth /
+          # rate-limit / schema error on the actions:read endpoints exits 1 (red
+          # scheduled run → operator notified) naming the repo + cause, instead
+          # of swallowing it and emitting a green "healthy" tick it never verified.
+          probe_err="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-probe.XXXXXX")"
+
+
+
+          # Accepts ONLY the decimal spelling, so every value that passes is safe
+          # to feed to Bash arithmetic. A leading zero is rejected because
+          # ``[[ ... -gt ... ]]`` and ``$(( ... ))`` read such a token as OCTAL,
+          # and both readings are wrong in a way that is invisible:
+          #   * ``RUNNER_HEALTH_MAX_WORKERS=08`` is not valid octal, so
+          #     ``[[ 9 -gt 08 ]]`` aborts with "value too great for base" and
+          #     evaluates FALSE — the watchdog reports the host HEALTHY while it
+          #     runs 9 workers under a cap of 8, the exact silent-healthy
+          #     direction this whole check exists to prevent;
+          #   * ``010`` IS valid octal, so it silently becomes 8 rather than the
+          #     ten the operator wrote, and ``$(( cores / 08 ))`` aborts the step
+          #     outright under ``set -e``.
+          # Rejecting here rather than sprinkling ``10#`` at each comparison keeps
+          # the guarantee in ONE place: no caller can reach arithmetic with a
+          # token this predicate approved. The callers already turn a rejection
+          # into a NAMED problem plus a documented fallback, so a zero-padded knob
+          # makes the run red and still evaluates the overcommit check.
+          _is_positive_int() {
+            case "${1:-}" in
+              ''|*[!0-9]*) return 1 ;;
+              0*) return 1 ;;
+              *) [ "$1" -gt 0 ] ;;
+            esac
+          }
+
+          _is_number() {
+            awk -v value="${1:-}" 'BEGIN { exit (value ~ /^[0-9]+([.][0-9]+)?$/) ? 0 : 1 }'
+          }
+
+          # Count runner EXECUTABLES on stdin, not argv substrings. The snapshot
+          # this reads is ``ps -o comm=`` — one executable path per line — and a
+          # process counts only when the LAST path component EQUALS the runner
+          # binary name.
+          #
+          # The previous form scanned ``ps -o args=`` (the full command line) for
+          # the substring, so ANY process merely MENTIONING the name inflated the
+          # count: a ``tail -F Runner.Worker.log``, a grep, or a shell whose own
+          # argv quotes the path. Measured on the fleet host: 4 executing workers
+          # plus one such tail and one such shell counted as 6, which trips a
+          # default limit of 5 and makes the watchdog falsely RED — the mirror
+          # image of the silent-healthy direction, and the same root cause. The
+          # decoy has a different EXECUTABLE (``tail``), so matching the
+          # executable rather than the command line settles it by construction
+          # instead of by ever-more-specific patterns.
+          #
+          # ``-F/`` makes ``$NF`` the trailing path component, which also keeps a
+          # runner directory containing spaces intact: ``comm=`` emits no
+          # arguments, so the whole line is one path however it is spelled.
+          _count_runner_binary() {
+            awk -F/ -v want="${1:-}" '$NF == want { count++ } END { print count + 0 }'
+          }
+
+          # Classify a HOST SATURATED run (hstack#1739). The load average cannot
+          # tell its two causes apart, and they need OPPOSITE remedies:
+          #   * a PROCESS EXPLOSION (fork bomb, self-recursing wrapper chain):
+          #     thousands of processes, CPU mostly IDLE. Measured 2026-08-24: load
+          #     197 on 16 cores, 55% idle, ~5900 processes against a per-user limit
+          #     (kern.maxprocperuid) of 10666 -- minutes from fork() failing for
+          #     every session on the host. Cutting CI concurrency does nothing.
+          #   * CPU OVERCOMMIT: a normal process table (~1100 on the same host)
+          #     with the CPU busy. Cutting concurrency is exactly the fix.
+          # The real-uid process table measured against its per-user limit
+          # separates them, and the limit makes the threshold a FRACTION of the
+          # host's own ceiling rather than a count tuned on one machine. The load
+          # average stays the trigger: this only labels an alarm that already
+          # fired. Idle % is deliberately NOT the discriminator -- it read 55%
+          # throughout that fork bomb. A probe that fails is named in the message
+          # rather than silently defaulting to either cause.
+          _proc_table_counts() {
+            local uid counts err failure=""
+            err="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-procs.XXXXXX")"
+            if ! uid="$(id -ru 2>"$err")" || [[ ! "${uid}" =~ ^[0-9]+$ ]]; then
+              failure="id -ru -> '${uid:-<empty>}'"
+            elif ! counts="$(ps -axo ruid= 2>"$err" | awk -v uid="${uid}" '$1 == uid { mine++ } END { print mine + 0, NR }')"; then
+              failure="ps -axo ruid= failed"
+            elif [[ "${counts#* }" = "0" ]]; then
+              failure="ps -axo ruid= listed no processes at all"
+            fi
+            if [[ -n "${failure}" ]]; then
+              printf 'UNKNOWN %s, stderr %s\n' "${failure}" "'$(tr '\n' ' ' <"$err" | cut -c1-120)'"
+            else
+              printf '%s %s\n' "${uid}" "${counts}"
+            fi
+            rm -f "$err"
+          }
+
+          # Returns 0 only when it labels the cause CPU OVERCOMMIT, the one cause a
+          # measured CPU share can clear (hstack#3910); 1 for a process explosion
+          # or a table it could not read. Callers test it in an ``if`` so the
+          # step's ``set -e`` never fires on the label.
+          _proc_pressure_note() {
+            local threshold="${1:-25}" counts uid user_procs host_procs limit pct
+            counts="$(_proc_table_counts)"
+            if [[ "${counts}" = UNKNOWN* ]]; then
+              printf 'process table UNKNOWN (%s), so this run cannot tell a process explosion from CPU overcommit.' "${counts#UNKNOWN }"
+              return 1
+            fi
+            uid="${counts%% *}"; counts="${counts#* }"
+            user_procs="${counts%% *}"; host_procs="${counts#* }"
+            limit="$(ulimit -u)" || limit=""
+            if ! _is_positive_int "${limit}"; then
+              printf 'process table: %s processes for uid %s, %s host-wide; the per-user process limit is %s (not a finite count), so this run cannot tell a process explosion from CPU overcommit.' "${user_procs}" "${uid}" "${host_procs}" "'${limit:-<empty>}'"
+              return 1
+            fi
+            pct=$(( user_procs * 100 / limit ))
+            printf 'process table: %s processes for uid %s = %s%% of its per-user process limit %s (%s host-wide). ' "${user_procs}" "${uid}" "${pct}" "${limit}" "${host_procs}"
+            if [[ "${pct}" -ge "${threshold}" ]]; then
+              printf 'Likely cause: PROCESS EXPLOSION (fork bomb or runaway recursion), not too many jobs -- the table is at or above %s%% of the limit. Reducing CI concurrency will NOT help: find the seed (entry 1 of a sample process PATH names the relay wrapper, not the source), kill the ROOT process, and delete its basetemp.' "${threshold}"
+              return 1
+            fi
+            printf 'Likely cause: CPU OVERCOMMIT, not a process explosion -- the table is below %s%% of the limit. Reduce concurrency or funnel heavy lanes through the host semaphore.' "${threshold}"
+          }
+
+          # The share of one core a CPU-bound loop in THIS job gets right now,
+          # as (user + sys) / real, or ``UNKNOWN <why>`` (hstack#3910). The load
+          # average counts a run queue, and a host can be full by design: an
+          # oversubscribing tenant held the M4 at load ~210 on 16 cores
+          # (2026-11-12). What a CI job needs is CPU, and this measures exactly
+          # that. At that load a normal-priority loop got 0.24-0.27 of a core
+          # and a utility-class one 0.02. The timing runs in a FRESH bash started
+          # with ``LC_ALL=C``: ``time`` prints in the locale its shell started
+          # with (a comma on the French M4), and assigning LC_ALL inside an
+          # already-running bash did not change that. awk reads and prints
+          # decimals in its locale too ("0.45" read as 0), so every awk that
+          # touches a share runs under ``LC_ALL=C``.
+          _cpu_share() {
+            local timing
+            if ! timing="$(LC_ALL=C TIMEFORMAT='%R %U %S' bash -c 'time bash -c "i=0; while (( i < 400000 )); do (( i++ )); done"' 2>&1)"; then
+              printf 'UNKNOWN (the probe loop failed: %s)\n' "$(printf '%s' "${timing}" | tr '\n' ' ' | cut -c1-120)"
+              return 0
+            fi
+            printf '%s\n' "${timing}" | LC_ALL=C awk 'NF == 3 && $1 + 0 > 0 { printf "%.2f\n", ($2 + $3) / $1; found = 1 } END { if (!found) print "UNKNOWN (unreadable timing)" }'
+          }
+
+          # Whether a measured share is at least the minimum; an UNKNOWN share never is.
+          _share_at_least() {
+            _is_number "${1:-}" && LC_ALL=C awk -v share="$1" -v minimum="${2:-}" 'BEGIN { exit (share + 0 >= minimum + 0) ? 0 : 1 }'
+          }
+
+          _is_allowlisted_zombie() {
+            case " ${RUNNER_HEALTH_ZOMBIE_ALLOWLIST:-} " in
+              *" $1 "*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          capacity_status="host capacity check disabled by RUNNER_HEALTH_CAPACITY_CHECK_DISABLED"
+          if [[ "${RUNNER_HEALTH_CAPACITY_CHECK_DISABLED:-0}" != "1" ]]; then
+            # Each CPU-count probe's stderr is captured DURING the original
+            # attempt (never a rerun) so a total failure below can name the
+            # per-probe CAUSE — missing binary vs permission vs malformed
+            # output — instead of an undiagnosable blanket line (hstack#1431;
+            # same fail-loud shape as the ps-probe capture further down).
+            cores_err1="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-1.XXXXXX")"
+            cores_err2="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-2.XXXXXX")"
+            cores_err3="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-3.XXXXXX")"
+            # Each probe's OUTPUT is trusted only on a ZERO exit (round-5
+            # MEDIUM): a probe that prints garbage, writes an error, and exits
+            # non-zero must fall through to the next probe, never feed the
+            # thresholds.
+            cores=""
+            cores_probe1="sysctl unavailable (exit 127; no sysctl binary on PATH)"
+            if command -v sysctl >/dev/null 2>&1; then
+              if probe_out="$(sysctl -n hw.ncpu 2>"$cores_err1")"; then
+                cores_rc1=0
+                cores="$probe_out"
+              else
+                cores_rc1=$?
+              fi
+              cores_probe1="sysctl hw.ncpu -> exit ${cores_rc1} output '${probe_out:-}' stderr '$(tr '\n' ' ' <"$cores_err1" | cut -c1-120)'"
+            fi
+            cores_probe2="nproc not attempted (earlier probe succeeded)"
+            if ! _is_positive_int "${cores}"; then
+              if command -v nproc >/dev/null 2>&1; then
+                if probe_out="$(nproc 2>"$cores_err2")"; then
+                  cores_rc2=0
+                  cores="$probe_out"
+                else
+                  cores_rc2=$?
+                fi
+                cores_probe2="nproc -> exit ${cores_rc2} output '${probe_out:-}' stderr '$(tr '\n' ' ' <"$cores_err2" | cut -c1-120)'"
+              else
+                cores_probe2="nproc unavailable (exit 127; no nproc binary on PATH)"
+              fi
+            fi
+            cores_probe3="getconf not attempted (earlier probe succeeded)"
+            if ! _is_positive_int "${cores}"; then
+              if command -v getconf >/dev/null 2>&1; then
+                if probe_out="$(getconf _NPROCESSORS_ONLN 2>"$cores_err3")"; then
+                  cores_rc3=0
+                  cores="$probe_out"
+                else
+                  cores_rc3=$?
+                fi
+                cores_probe3="getconf _NPROCESSORS_ONLN -> exit ${cores_rc3} output '${probe_out:-}' stderr '$(tr '\n' ' ' <"$cores_err3" | cut -c1-120)'"
+              else
+                cores_probe3="getconf unavailable (exit 127; no getconf binary on PATH)"
+              fi
+            fi
+            rm -f "$cores_err1" "$cores_err2" "$cores_err3"
+
+            # Capture the process table. If BOTH ps forms fail, do NOT collapse
+            # the failure into an empty snapshot (which would read as 0 listeners
+            # / 0 workers and let the watchdog finish GREEN while the host is
+            # actually overcommitted — a hidden failure). Surface a loud named
+            # problem naming the CAUSE (unsupported flag / missing binary /
+            # permission) so host-overcommit detection being DISABLED is visible
+            # (hstack#1416). Each probe's stderr is captured to a temp file DURING
+            # the original attempt — not a rerun that could succeed and lose the
+            # cause — while ``2>"$file"`` keeps stdout in the command substitution.
+            ps_err1="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-ps-1.XXXXXX")"
+            ps_err2="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-ps-2.XXXXXX")"
+            # ``comm=`` (the EXECUTABLE path), not ``args=`` (the command line):
+            # see ``_count_runner_binary`` for why the command line cannot answer
+            # "is this process a runner".
+            if ps_snapshot="$(ps -axwwo comm= 2>"$ps_err1")"; then
+              :
+            elif ps_snapshot="$(ps -eo comm= 2>"$ps_err2")"; then
+              :
+            else
+              ps_snapshot=""
+              ps_err="$(printf 'axwwo: %s | eo: %s' "$(cat "$ps_err1")" "$(cat "$ps_err2")" | tr '\n' ' ' | cut -c1-300)"
+              problems+=("PS PROBE FAILED: both 'ps -axwwo comm=' and 'ps -eo comm=' failed on this runner host (${ps_err}); Runner.Listener/Worker counts are UNKNOWN, so host-overcommit detection is DISABLED this run. Investigate the host's ps/PATH before trusting a green result.")
+            fi
+            rm -f "$ps_err1" "$ps_err2"
+            listener_count="$(printf '%s\n' "${ps_snapshot}" | _count_runner_binary Runner.Listener)"
+            worker_count="$(printf '%s\n' "${ps_snapshot}" | _count_runner_binary Runner.Worker)"
+
+            # Probe the 1-minute load average. An empty load1 makes the
+            # `_is_number` gate below skip the HOST SATURATED check entirely, and
+            # a silently-skipped alarm is indistinguishable from a healthy host —
+            # the same hidden-failure shape as the ps probe above. So each probe
+            # is judged on BOTH its exit status and its value, and its stderr is
+            # kept (a `2>/dev/null` discarded the cause):
+            #  * a NON-ZERO status DISCARDS the value even when it parses. A probe
+            #    that prints a plausible number and then fails (partial output, a
+            #    permission error mid-read) must never be trusted as the host load;
+            #  * an exhausted probe raises a loud named problem instead of leaving
+            #    the check quietly disabled (hstack#1504);
+            #  * both probes print the load in the runner's LC_NUMERIC, so a
+            #    comma-decimal host reports `158,85`. The sed captures the WHOLE
+            #    token in either form and only accepts it when a field delimiter
+            #    follows, so a separator it does not know leaves the full line
+            #    (not a truncated `158`) for `_is_number` to reject loudly; one
+            #    comma is then rewritten to a dot so `158,85` reads as 158.85.
+            load1=""
+            load_err="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-load.XXXXXX")"
+            load_probe=""
+            if command -v sysctl >/dev/null 2>&1; then
+              sysctl_rc=0
+              load1="$(sysctl -n vm.loadavg 2>"$load_err" | awk '{ print $2 }')" || sysctl_rc=$?
+              load1="${load1/,/.}"
+              if [[ "${sysctl_rc}" -ne 0 ]] || ! _is_number "${load1}"; then
+                load_probe="sysctl -n vm.loadavg -> exit ${sysctl_rc}, value '${load1:-<empty>}', stderr '$(tr '\n' ' ' <"$load_err" | cut -c1-160)'"
+                load1=""
+              fi
+            else
+              load_probe="sysctl unavailable (no sysctl binary on PATH)"
+            fi
+            if ! _is_number "${load1}"; then
+              uptime_rc=0
+              load1="$(uptime 2>"$load_err" | sed -E -e 's/.*load averages?: ([0-9]+([.,][0-9]+)?)( .*)?$/\1/' -e 't' -e 's/.*load average: ([0-9]+([.,][0-9]+)?), .*/\1/')" || uptime_rc=$?
+              load1="${load1/,/.}"
+              if [[ "${uptime_rc}" -ne 0 ]] || ! _is_number "${load1}"; then
+                problems+=("LOAD PROBE FAILED: ${load_probe:-sysctl probe yielded no number}; uptime fallback -> exit ${uptime_rc}, value '${load1:-<empty>}', stderr '$(tr '\n' ' ' <"$load_err" | cut -c1-160)'. The 1-minute load average is UNKNOWN, so the HOST SATURATED check is DISABLED this run — a green result does NOT prove the host is unsaturated.")
+                load1=""
+              fi
+            fi
+            rm -f "$load_err"
+
+            # TUNING-KNOB VALIDATION IS NOT GATED ON THE CPU PROBE. Every
+            # refusal below is a statement about the ENVIRONMENT, and the
+            # environment is readable whether or not this host could count its
+            # own cores. Nesting these under ``_is_positive_int "${cores}"``
+            # made a failed CPU probe SWALLOW them: a host still pinning
+            # ``RUNNER_HEALTH_MAX_LISTENERS`` would be told only that the core
+            # count was unknown, learn nothing about the knob that is silently
+            # not in force, and keep that stale pin until some later tick
+            # happened to probe successfully. That is precisely the deferred,
+            # one-problem-at-a-time reporting this migration is supposed to
+            # replace: the operator must be able to fix BOTH in one pass.
+            #
+            # Count WORKERS, not listeners. A ``Runner.Listener`` is an idle
+            # long-poll process waiting for an assignment: registering 16 of
+            # them costs essentially no CPU, and how many are registered is the
+            # operator's deliberate configuration rather than a health
+            # condition. A ``Runner.Worker`` is a job actually executing, so
+            # the worker count is the concurrency this check exists to bound.
+            #
+            # Gating on listeners made this alarm unclearable: it fired on
+            # every 30-minute tick for as long as the pool stayed configured,
+            # and because all of this watchdog's checks are OR-ed into one
+            # ``exit 1``, a permanently red run reported nothing at all -- the
+            # offline-runner, deep-queue and zombie-run checks were invisible
+            # behind it. Measured on the fleet host while it was red all day:
+            # 16 listeners, 3 workers, 1m load 14.07 on 16 cores, 32% idle,
+            # and HOST SATURATED (the real saturation check) green throughout.
+            #
+            # This is a LOUD MIGRATION, not silent compatibility. The
+            # listener-named knobs ``RUNNER_HEALTH_MIN_CORES_PER_LISTENER`` and
+            # ``RUNNER_HEALTH_MAX_LISTENERS`` are REFUSED rather than reused as
+            # the worker-named ones: keeping the NUMBER while changing what it
+            # COUNTS re-imports, one layer down, the very listener/worker
+            # conflation this check just removed. A 16-listener host that had
+            # pinned the legacy cap to 16 would let NINE workers pass a
+            # computed limit of five on 16 cores -- a correct configuration
+            # silently converted into a permissive one, reporting an
+            # overcommitted host as healthy. The two quantities are related by
+            # no factor this script can know, so no value is guessed: the run
+            # goes red naming the legacy knob, its value, the new knob and what
+            # to set, and the operator re-tunes once. If both spellings are
+            # set the worker-named one is used and the stale legacy pin is
+            # still reported, so it cannot be silently shadowed.
+            #
+            # Silently swapping a bad value for the built-in default hides
+            # the operator's typo and can report a host HEALTHY under a limit
+            # nobody configured: ``RUNNER_HEALTH_MAX_WORKERS=2x`` with 3
+            # workers on 16 cores fell through to the computed limit of 5 and
+            # said nothing. So every rejection raises a NAMED problem quoting
+            # the knob, the rejected value and what was expected -- which
+            # makes the run exit non-zero -- and the check is still evaluated
+            # against the documented fallback so a genuine overcommit is
+            # reported in the same run rather than deferred to the next one.
+            legacy_min_cores="${RUNNER_HEALTH_MIN_CORES_PER_LISTENER:-}"
+            if [[ -n "${legacy_min_cores}" ]]; then
+              problems+=("LEGACY TUNING KNOB REFUSED: RUNNER_HEALTH_MIN_CORES_PER_LISTENER='${legacy_min_cores}' is no longer honoured, and its value is NOT converted. This check now sizes concurrently EXECUTING Runner.Worker processes, not registered Runner.Listener processes, and the two counts are unrelated — reusing a per-listener figure as a per-worker figure would silently change the limit in force. Set RUNNER_HEALTH_MIN_CORES_PER_WORKER to the cores each RUNNING job should get (default 3), then unset RUNNER_HEALTH_MIN_CORES_PER_LISTENER.")
+            fi
+            legacy_max_listeners="${RUNNER_HEALTH_MAX_LISTENERS:-}"
+            if [[ -n "${legacy_max_listeners}" ]]; then
+              problems+=("LEGACY TUNING KNOB REFUSED: RUNNER_HEALTH_MAX_LISTENERS='${legacy_max_listeners}' is no longer honoured, and its value is NOT converted. This check now caps concurrently EXECUTING Runner.Worker processes, not registered Runner.Listener processes: a listener cap reused as a worker cap would silently PERMIT an overcommitted host (a 16-listener host pinned to 16 would let 9 workers pass a computed limit of 5 on 16 cores). Set RUNNER_HEALTH_MAX_WORKERS to the number of jobs this host may run at once, then unset RUNNER_HEALTH_MAX_LISTENERS.")
+            fi
+
+            min_cores_per_worker="${RUNNER_HEALTH_MIN_CORES_PER_WORKER:-3}"
+            if ! _is_positive_int "${min_cores_per_worker}"; then
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_MIN_CORES_PER_WORKER='${min_cores_per_worker}' is not a positive integer — expected a plain decimal count of cores per concurrently executing worker with NO leading zero (3, not 03: Bash reads a leading zero as octal). REJECTED: this run falls back to 3 cores/worker so the overcommit check still runs, but the configured value is NOT in effect. Fix the repo/runner environment.")
+              min_cores_per_worker=3
+            fi
+
+            max_workers_override="${RUNNER_HEALTH_MAX_WORKERS:-}"
+            if [[ -n "${max_workers_override}" ]] && ! _is_positive_int "${max_workers_override}"; then
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_MAX_WORKERS='${max_workers_override}' is not a positive integer — expected a plain decimal cap on concurrently executing Runner.Worker processes with NO leading zero (8, not 08: Bash reads a leading zero as octal). REJECTED: this run derives the limit from cores/worker instead, so the configured cap is NOT in effect. Fix the repo/runner environment.")
+              max_workers_override=""
+            fi
+
+            max_load_per_core="${RUNNER_HEALTH_MAX_LOAD_PER_CORE:-3}"
+            if ! _is_number "${max_load_per_core}"; then
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_MAX_LOAD_PER_CORE='${max_load_per_core}' is not a non-negative number — expected a decimal multiplier of the core count (e.g. 3 or 2.5). REJECTED: this run falls back to 3x cores so the saturation check still runs, but the configured value is NOT in effect. Fix the repo/runner environment.")
+              max_load_per_core=3
+            fi
+
+            min_cpu_share="${RUNNER_HEALTH_MIN_CPU_SHARE:-0.5}"
+            if ! _is_number "${min_cpu_share}" || ! LC_ALL=C awk -v share="${min_cpu_share}" 'BEGIN { exit (share + 0 > 0 && share + 0 <= 1) ? 0 : 1 }'; then
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_MIN_CPU_SHARE='${min_cpu_share}' is not a decimal above 0 and at most 1 — expected the share of one core a CPU-bound probe in this job must get for a high load to read as busy by design rather than HOST SATURATED (default 0.5). REJECTED: this run falls back to 0.5, but the configured value is NOT in effect. Fix the repo/runner environment.")
+              min_cpu_share=0.5
+            fi
+
+            proc_explosion_pct="${RUNNER_HEALTH_PROC_EXPLOSION_PERCENT:-25}"
+            if ! _is_positive_int "${proc_explosion_pct}" || [[ "${proc_explosion_pct}" -gt 100 ]]; then
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_PROC_EXPLOSION_PERCENT='${proc_explosion_pct}' is not an integer from 1 to 100 — expected the share of the per-user process limit at or above which a HOST SATURATED run is attributed to a PROCESS EXPLOSION rather than CPU overcommit (default 25; no leading zero). REJECTED: this run falls back to 25 so the saturation message still names its cause, but the configured value is NOT in effect. Fix the repo/runner environment.")
+              proc_explosion_pct=25
+            fi
+
+            # Only what genuinely needs the core count sits behind the probe
+            # gate: the DERIVED limit and the load comparison. Validation
+            # above has already run and already raised its own problems.
+            # The DERIVED limit needs the core count. An EXPLICIT
+            # RUNNER_HEALTH_MAX_WORKERS does not -- it is compared against
+            # worker_count alone -- so nesting it under the probe gate meant a
+            # failed CPU probe suppressed a problem the run already knew
+            # about: cores=0, 9 workers, cap 4 reported only the probe failure
+            # and stayed silent on the overcommit, defeating the one-pass
+            # diagnostic this check exists to give (review of hstack#1567).
+            max_workers=""
+            worker_basis=""
+            if _is_positive_int "${max_workers_override}"; then
+              max_workers="${max_workers_override}"
+              worker_basis="explicit RUNNER_HEALTH_MAX_WORKERS=${max_workers}"
+            elif _is_positive_int "${cores}"; then
+              max_workers=$(( cores / min_cores_per_worker ))
+              if [[ "${max_workers}" -lt 1 ]]; then
+                max_workers=1
+              fi
+              worker_basis="${min_cores_per_worker} cores/worker"
+            fi
+
+            if _is_positive_int "${cores}"; then
+              capacity_status="host capacity check enabled — ${worker_count} workers / ${listener_count} listeners on ${cores} cores"
+            fi
+
+            if _is_positive_int "${max_workers}" && [[ "${worker_count}" -gt "${max_workers}" ]]; then
+              # The core count is reported when known and named as unknown
+              # when it is not, rather than printing a bare 0 that reads as a
+              # measurement.
+              if _is_positive_int "${cores}"; then
+                cores_note="${cores} cores"
+              else
+                cores_note="an unknown number of cores (CPU probe failed; see above)"
+              fi
+              problems+=("HOST OVERCOMMITTED: ${worker_count} Runner.Worker processes executing on ${cores_note} (limit ${max_workers}, ${worker_basis}); ${listener_count} listeners registered. Too many jobs are running at once — reduce concurrency or funnel heavy lanes through the host semaphore.")
+            fi
+
+            if _is_positive_int "${cores}"; then
+              if _is_number "${load1}"; then
+                load_too_high="$(awk -v load_avg="${load1}" -v cores="${cores}" -v max="${max_load_per_core}" 'BEGIN { print (load_avg > cores * max) ? "1" : "0" }')"
+                if [[ "${load_too_high}" = "1" ]]; then
+                  # The load only raises the question; the CPU a job gets answers
+                  # it (hstack#3910). A host full by design, whose CI jobs still
+                  # get their share of a core, reads green with a note. A process
+                  # explosion, an unreadable table or an unmeasured share stays red.
+                  if pressure="$(_proc_pressure_note "${proc_explosion_pct}")"; then
+                    cpu_cause=1
+                  else
+                    cpu_cause=0
+                  fi
+                  share="$(_cpu_share)"
+                  if [[ "${cpu_cause}" = "1" ]] && _share_at_least "${share}" "${min_cpu_share}"; then
+                    capacity_status="${capacity_status}; busy by design: 1m load average ${load1} on ${cores} cores (> ${max_load_per_core}x cores), but a CPU-bound probe in this job still got ${share} of a core (minimum ${min_cpu_share})"
+                  else
+                    problems+=("HOST SATURATED: 1m load average ${load1} on ${cores} cores (> ${max_load_per_core}x cores), and a CPU-bound probe in this job got ${share} of a core (minimum ${min_cpu_share}); active processes: ${worker_count} Runner.Worker, ${listener_count} Runner.Listener; ${pressure}")
+                  fi
+                fi
+              fi
+            else
+              # Same fail-loud contract as the ps-probe failure above
+              # (hstack#1416): a triple probe failure must surface as a named
+              # PROBLEM, never collapse into an info string on a green run —
+              # with cores unknown, host-overcommit AND load-saturation
+              # detection are silently disabled otherwise (hstack#1431).
+              capacity_status="host capacity check partial — could not resolve CPU core count; only an explicit RUNNER_HEALTH_MAX_WORKERS cap is enforced"
+              problems+=("CPU-COUNT PROBE FAILED: all probes failed or returned a non-positive value on this runner host [${cores_probe1} | ${cores_probe2} | ${cores_probe3}]; load-saturation detection is DISABLED this run, and so is overcommit detection UNLESS RUNNER_HEALTH_MAX_WORKERS is set explicitly (an explicit cap needs no core count, so it is still enforced). An empty stderr with empty output means the binary is missing or produced nothing. Investigate the host's PATH/toolset before trusting a green result.")
+            fi
+          fi
+
+          offline_status="offline-runner detection disabled (no RUNNER_HEALTH_WATCHDOG_ADMIN_TOKEN admin-token secret)"
+          # 1. OFFLINE self-hosted runners — OPT-IN. Listing runners hits the
+          #    ``actions/runners`` endpoint, which needs repo Administration:read;
+          #    the default GITHUB_TOKEN does NOT have that scope. The queue +
+          #    zombie checks below (actions:read) are the always-on core. When the
+          #    admin-token secret is present, any inventory/API/auth/schema error
+          #    is a real probe failure and exits red rather than silently implying
+          #    all runners are online. jq emits each offline runner as a
+          #    ``NAME<TAB>BUSY`` row; the bare NAMES, one per line, are the shape
+          #    the duty classifier reads on stdin (fed via printf; a bash
+          #    here-string would collide with the ci-group Jinja two-angle
+          #    variable delimiter).
+          #
+          #    BUSY is kept because an offline runner that is still busy is not
+          #    lost capacity but a WEDGED JOB (hstack#1793): the agent that would
+          #    enforce the job's timeout and deliver a cancel is gone, so the job
+          #    reads in_progress forever, refuses a rerun, and blocks the PR's
+          #    required check. Those names feed the wedged-job probe below, which
+          #    reports them WHATEVER the duty schedule says -- a parked host
+          #    excuses the missing capacity, never the job it is still holding.
+          offline_busy=""
+          if [[ -n "${RUNNER_ADMIN_TOKEN:-}" ]]; then
+            if runner_rows="$(GH_TOKEN="${RUNNER_ADMIN_TOKEN}" gh api "repos/${REPO}/actions/runners" --paginate \
+                --jq '.runners[] | select(.status != "online") | [.name, (.busy | tostring)] | @tsv' 2>"${probe_err}")"; then
+              offline="$(printf '%s\n' "${runner_rows}" | awk -F'\t' 'NF { print $1 }')"
+              offline_busy="$(printf '%s\n' "${runner_rows}" | awk -F'\t' '$2 == "true" { print $1 }')"
+              offline_status="offline-runner detection enabled — all self-hosted runners online"
+              if [[ -n "${offline}" ]]; then
+                # DUTY-AWARE. A pool that spans a laptop parks that laptop's
+                # listeners every evening, and reporting those as capacity loss
+                # every night is how a watchdog stops being read on the night the
+                # laptop is genuinely dead. The classifier answers from the
+                # COMMITTED schedule and the clock; it never probes a host.
+                #
+                # A classification that could not be COMPUTED is a probe failure,
+                # not an empty result: silently treating it as "nothing was
+                # expected to be offline" is the reading under which a real
+                # outage disappears.
+                #
+                # The helper ships in the ``scripts`` template group and this
+                # workflow in ``ci``, and a consumer may adopt one without the
+                # other. When it is absent every offline runner is marked
+                # ``unknown``, which is precisely the pre-duty behaviour -- a
+                # watchdog that goes red over its own missing helper is worse
+                # than one that is merely not duty-aware.
+                if [[ -f scripts/duty-expectation.py ]]; then
+                  # RESOLVED, not assumed. The helper imports the hstack package
+                  # (requires-python >=3.12) and uses ``datetime.UTC`` (3.11+),
+                  # while a bare ``python3`` on a self-hosted Mac is Apple's 3.9.
+                  # That crash lands in the "classification FAILED" branch below,
+                  # so the FIRST parked runner turned the watchdog red every
+                  # night -- recreating exactly the false alarm this workflow
+                  # exists to remove (agent-review HIGH on hstack#1771).
+                  #
+                  # Degrading to ``unknown`` is NOT available as a fallback here,
+                  # which is why this resolves instead: ``unknown`` counts as a
+                  # FAULT by the rule further down, so a degraded classification
+                  # is the same nightly red under a politer name.
+                  #
+                  # The probe is the identity check -- an interpreter is accepted
+                  # only if it can actually import hstack at 3.12 or newer, so a
+                  # 3.9, a missing install, and a shim that execs git all fail it
+                  # alike. (A shim that misdispatches INTERMITTENTLY can still
+                  # pass this probe and fail the next call; that is hstack#1600
+                  # and is not solved here.)
+                  duty_python=""
+                  # Each candidate's failure CAUSE is kept, not discarded. The
+                  # probe silenced stderr, so "no interpreter worked" could not
+                  # be told apart from "python3.12 is not installed", "the
+                  # interpreter is 3.9" and "hstack is not installed for it" --
+                  # three different operator actions behind one message
+                  # (agent-review MEDIUM on hstack#1771). The refusal below
+                  # quotes them, so the log says which fix applies.
+                  duty_why=""
+                  for candidate in "${HSTACK_DUTY_PYTHON:-}" python3.12 python3; do
+                    [[ -n "${candidate}" ]] || continue
+                    # TWO probes, because they fail for different reasons with
+                    # different operator fixes -- and because the ONE probe this
+                    # replaces asked the wrong question. It made a bare
+                    # interpreter import the hstack PACKAGE directly (the token
+                    # is spelled out in the test that forbids it, not here, so
+                    # this comment cannot re-trip that guard), but the helper
+                    # puts the CHECKOUT on sys.path itself: duty-expectation.py
+                    # inserts
+                    # REPO_ROOT/"src" whenever src/hstack exists. So on a host
+                    # carrying 3.12 and the dependencies but no INSTALLED hstack
+                    # distribution -- which is what a sparse checkout on a runner
+                    # looks like -- the helper runs perfectly while the probe
+                    # rejects every candidate. The watchdog then exits red the
+                    # first time a runner is legitimately parked, recreating the
+                    # exact false alarm this workflow exists to remove
+                    # (agent-review HIGH on hstack#1771).
+                    #
+                    # The version check keeps its own branch so its cause stays
+                    # distinguishable: SystemExit(1) prints nothing, so an empty
+                    # reason here means the version, not a silent failure.
+                    if ! probe_out="$("${candidate}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' 2>&1)"; then
+                      duty_why="${duty_why}${duty_why:+; }${candidate}: ${probe_out:-reported a Python older than 3.12}"
+                      continue
+                    fi
+                    # ASK THE HELPER, NOT A PROXY FOR IT. This runs the real
+                    # script in the real mode with no names, which exercises its
+                    # own import bootstrap and its config load and prints
+                    # nothing. A probe that can succeed where the helper fails,
+                    # or fail where the helper succeeds, is not a probe of the
+                    # helper.
+                    #
+                    # stdin is closed deliberately: with no names in argv the
+                    # helper READS STDIN for them, so inheriting the workflow's
+                    # stdin would hang the probe instead of answering it.
+                    if probe_out="$("${candidate}" scripts/duty-expectation.py classify-offline < /dev/null 2>&1)"; then
+                      duty_python="${candidate}"
+                      break
+                    fi
+                    duty_why="${duty_why}${duty_why:+; }${candidate}: ${probe_out:-could not run scripts/duty-expectation.py at all}"
+                  done
+                  if [[ -z "${duty_python}" ]]; then
+                    echo "runner-health-watchdog: no interpreter on this host can run scripts/duty-expectation.py for ${REPO} — tried \${HSTACK_DUTY_PYTHON:-<unset>}, python3.12 and python3, and none could both reach Python 3.12 or newer AND run scripts/duty-expectation.py. Each said: ${duty_why:-nothing at all}. Install hstack under a 3.12+ interpreter on this host, or set HSTACK_DUTY_PYTHON to one. Refusing to classify rather than reporting every parked runner as a fault." >&2
+                    rm -f "${probe_err}"
+                    exit 1
+                  fi
+                  if ! classified="$(printf '%s\n' "${offline}" \
+                      | "${duty_python}" scripts/duty-expectation.py classify-offline 2>"${probe_err}")"; then
+                    echo "runner-health-watchdog: duty classification FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}")" >&2
+                    rm -f "${probe_err}"
+                    exit 1
+                  fi
+                else
+                  echo "runner-health-watchdog: scripts/duty-expectation.py is absent (the scripts template group is not adopted here) — classifying every offline runner as 'unknown', the pre-duty behaviour" >&2
+                  classified="$(printf '%s\n' "${offline}" | sed 's/^/unknown /')"
+                fi
+                # ``unknown`` counts as a FAULT, deliberately. A runner no host
+                # declares cannot be excused by a schedule, and the alternative --
+                # treating it as parked -- would let anyone silence a real outage
+                # by omitting a line of config.
+                # `|| true` mapped EVERY grep failure to "nothing matched".
+                # grep exits 1 for no match, but 2 for a bad pattern or an
+                # unreadable input and 127 when it is not on PATH -- and under
+                # any of those BOTH selections came back empty, so the watchdog
+                # reported every offline runner as parked and said nothing. That
+                # is the one outcome that silences the alarm this job exists to
+                # raise (agent-review MEDIUM on hstack#1771).
+                #
+                # Status 1 stays "no match"; anything above it is refused. Not
+                # written as a helper returning the value: `exit` inside a `$( )`
+                # leaves only the SUBSHELL, so the caller would carry on with an
+                # empty string -- the very failure being fixed, one level in.
+                faults=""; parked=""; grep_rc=0
+                faults="$(printf '%s\n' "${classified}" | grep -E '^(fault|unknown) ')" || grep_rc=$?
+                if [[ "${grep_rc}" -gt 1 ]]; then
+                  echo "runner-health-watchdog: selecting FAULTS out of the duty classification failed (grep exit ${grep_rc}); refusing to report every offline runner as parked" >&2
+                  exit 1
+                fi
+                grep_rc=0
+                parked="$(printf '%s\n' "${classified}" | grep -E '^expected ')" || grep_rc=$?
+                if [[ "${grep_rc}" -gt 1 ]]; then
+                  echo "runner-health-watchdog: selecting PARKED runners out of the duty classification failed (grep exit ${grep_rc})" >&2
+                  exit 1
+                fi
+                if [[ -n "${parked}" ]]; then
+                  echo "runner-health-watchdog: off duty, not lost — these are parked by the committed schedule:"
+                  printf '%s\n' "${parked}"
+                fi
+                if [[ -n "${faults}" ]]; then
+                  offline_status="offline-runner detection enabled — offline runners found"
+                  problems+=("OFFLINE self-hosted runners (capacity loss):")
+                  problems+=("${faults}")
+                else
+                  offline_status="offline-runner detection enabled — every offline runner is off duty"
+                fi
+              fi
+            else
+              echo "runner-health-watchdog: offline-runner probe FAILED for ${REPO} (check RUNNER_HEALTH_WATCHDOG_ADMIN_TOKEN has Administration:read): $(tr '\n' ' ' < "${probe_err}")" >&2
+              rm -f "${probe_err}"
+              exit 1
+            fi
+          fi
+
+          # 2. DEEP QUEUE: CI runs queued for >10 min. ``--paginate`` so a deep
+          #    backlog (>100 queued) is fully counted; ``now``/``fromdateiso8601``
+          #    are gojq builtins, so the age filter needs no shell-side date math.
+          #    Emit the qualifying run ids and count lines with awk (a per-page
+          #    ``| length`` would not sum across pages). >5 means the pool cannot
+          #    keep up — the user-visible "CI never runs" symptom.
+          if ! old_queued="$(gh api "repos/${REPO}/actions/runs?status=queued&per_page=100" --paginate \
+              --jq '.workflow_runs[] | select((now - (.created_at | fromdateiso8601)) > 600) | .id' 2>"${probe_err}" | awk 'END { print NR }')"; then
+            echo "runner-health-watchdog: queue-depth probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}")" >&2
+            rm -f "${probe_err}"
+            exit 1
+          fi
+          if [[ "${old_queued}" -gt 5 ]]; then
+            # A deep queue is always STARVATION here, never a duty window. B1's
+            # coverage invariant refuses any schedule in which a class is not
+            # accepting somewhere across all 24 hours, so at every instant at
+            # least one host serving each class is on duty and no queued work can
+            # be merely waiting for a window to open. A duty-aware branch was
+            # written for this probe and REMOVED once that was shown -- a branch
+            # that cannot be taken is worse than no branch. The impossibility is
+            # proved in `tests/test_duty_expectation.py`, not asserted here.
+            problems+=("DEEP QUEUE: ${old_queued} CI runs queued >10 min — runner pool saturated")
+          fi
+
+          # 3. ZOMBIE queued runs: queued for >6h. Even a saturated pool drains
+          #    within hours; a run still queued after 6h is almost certainly a
+          #    zombie GitHub will not let an operator cancel (HTTP 409 — the
+          #    18-day June run). Paginate so an old zombie behind a page of newer
+          #    queued runs is still found; surface ids for a manual ``gh run delete``.
+          #    GitHub-side phantom re-runs can refuse every mutation API, so the
+          #    repo Actions variable RUNNER_HEALTH_ZOMBIE_ALLOWLIST can tolerate
+          #    specific space-separated run ids without hiding newly found ones.
+          if ! zombies="$(gh api "repos/${REPO}/actions/runs?status=queued&per_page=100" --paginate \
+              --jq '.workflow_runs[] | select((now - (.created_at | fromdateiso8601)) > 21600) | .id' 2>"${probe_err}" | tr '\n' ' ')"; then
+            echo "runner-health-watchdog: zombie probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}")" >&2
+            rm -f "${probe_err}"
+            exit 1
+          fi
+          # Filter out the explicitly allowlisted un-deletable phantoms (see
+          # the ZOMBIE_ALLOWLIST env comment). Each skipped id is still echoed
+          # on every tick — tolerated loudly, never hidden — and any id NOT on
+          # the allowlist still turns the run red, so the probe stays armed
+          # for every new zombie.
+          zombie_allowlist="${ZOMBIE_ALLOWLIST:-${RUNNER_HEALTH_ZOMBIE_ALLOWLIST:-}}"
+          live_zombies=""
+          for zombie_id in ${zombies}; do
+            if [[ " ${zombie_allowlist} " == *" ${zombie_id} "* ]]; then
+              echo "runner-health-watchdog: tolerating allowlisted un-deletable zombie run ${zombie_id} (RUNNER_HEALTH_ZOMBIE_ALLOWLIST — GitHub-support-only removal)" >&2
+            else
+              live_zombies+="${zombie_id} "
+            fi
+          done
+          if [[ -n "${live_zombies// /}" ]]; then
+            problems+=("ZOMBIE queued runs (>6h, likely un-cancellable — gh run delete <id>): ${live_zombies}")
+          fi
+
+          # 4. WEDGED JOBS (hstack#1793). A job's ``timeout-minutes`` and every
+          #    cancel are ENFORCED BY THE RUNNER AGENT, so a job whose runner
+          #    went away mid-run never times out, never honours ``gh run
+          #    cancel`` (accepted, run stays in_progress), and cannot be rerun
+          #    ("cannot be rerun" while it reads in_progress): it holds its
+          #    PR's required check forever while idle capacity sits beside it.
+          #    Measured four times in ~31 hours on the hstack pool (a 45-minute
+          #    lane still in_progress hours later).
+          #
+          #    Two signals, and the first needs NO admin token:
+          #    * AGE -- a job still in_progress past the longest timeout this
+          #      repository declares (plus a grace for the agent's own
+          #      finalisation) is wedged BY DEFINITION, whatever the runner's
+          #      status reads, because nothing legitimate can still be running
+          #      it. actions:read is enough, so this is always on.
+          #    * OFFLINE WHILE BUSY -- with the admin token, a runner reported
+          #      offline AND busy is named at once, with the exact job it holds.
+          #
+          #    Rows are ``RUN_ID<TAB>JOB_ID<TAB>RUNNER<TAB>AGE_MIN<TAB>JOB_NAME``,
+          #    this repository only (``${REPO}``), latest attempt only. The
+          #    watchdog stays READ-ONLY: it names the exact run and prints the
+          #    exact remedy rather than cancelling anything itself.
+          _in_progress_jobs() {
+            local run_ids run_id
+            run_ids="$(gh api "repos/${REPO}/actions/runs?status=in_progress&per_page=100" --paginate \
+              --jq '.workflow_runs[].id')" || return 1
+            for run_id in ${run_ids}; do
+              gh api "repos/${REPO}/actions/runs/${run_id}/jobs?filter=latest&per_page=100" --paginate \
+                --jq '.jobs[] | select(.status == "in_progress" and .started_at != null) | [.run_id, .id, (if (.runner_name // "") == "" then "-" else .runner_name end), (((now - (.started_at | fromdateiso8601)) / 60) | floor), .name] | @tsv' || return 1
+            done
+          }
+
+          # One line per held job, each carrying its exact identities and the
+          # remedy. ``force-cancel`` is GitHub's endpoint for a run that does not
+          # respond to a plain cancel -- which is precisely this case.
+          _describe_held_jobs() {
+            awk -F'\t' -v repo="${REPO}" 'NF >= 5 {
+              printf "  run %s job %s (%s) on runner %s, in progress %s min -- remedy: gh api -X POST repos/%s/actions/runs/%s/force-cancel ; if the run still reads in_progress, restart that runner service on its host or remove its registration\n", $1, $2, $5, $3, $4, repo, $1
+            }'
+          }
+
+          job_ceiling_minutes=360
+          ceiling_override="${RUNNER_HEALTH_JOB_CEILING_MINUTES:-}"
+          if [[ -n "${ceiling_override}" ]]; then
+            if _is_positive_int "${ceiling_override}"; then
+              job_ceiling_minutes="${ceiling_override}"
+            else
+              problems+=("INVALID TUNING VALUE: RUNNER_HEALTH_JOB_CEILING_MINUTES='${ceiling_override}' is not a positive integer — expected the longest job timeout-minutes in this repository as a plain decimal with NO leading zero. REJECTED: this run falls back to the committed ceiling of ${job_ceiling_minutes} minutes, so the configured value is NOT in effect. Fix the repository variable.")
+            fi
+          fi
+          wedged_bound_minutes=$(( job_ceiling_minutes + 15 ))
+          if ! in_progress_jobs="$(_in_progress_jobs 2>"${probe_err}")"; then
+            echo "runner-health-watchdog: in-progress job probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}")" >&2
+            rm -f "${probe_err}"
+            exit 1
+          fi
+          wedged_jobs="$(printf '%s\n' "${in_progress_jobs}" | awk -F'\t' -v bound="${wedged_bound_minutes}" 'NF >= 5 && $4 + 0 > bound + 0')"
+          if [[ -n "${wedged_jobs}" ]]; then
+            problems+=("WEDGED JOBS: in progress for more than ${wedged_bound_minutes} min, past the ${job_ceiling_minutes}-minute longest job timeout this repository declares plus 15 min grace. No runner agent is enforcing their timeout, so they will never finish, honour a plain cancel, or accept a rerun on their own:")
+            problems+=("$(printf '%s\n' "${wedged_jobs}" | _describe_held_jobs)")
+          fi
+          if [[ -n "${offline_busy}" ]]; then
+            problems+=("OFFLINE WHILE BUSY: these runners are offline and still hold a job, which no API call can finish or cancel until the runner returns (reported even when the duty schedule parks the host):")
+            old_ifs="${IFS}"; IFS=$'\n'
+            for busy_runner in ${offline_busy}; do
+              held="$(printf '%s\n' "${in_progress_jobs}" | awk -F'\t' -v runner="${busy_runner}" '$3 == runner' | _describe_held_jobs)"
+              if [[ -n "${held}" ]]; then
+                problems+=("runner ${busy_runner} holds:")
+                problems+=("${held}")
+              else
+                problems+=("runner ${busy_runner}: no in-progress job in ${REPO} names it -- it may have finalised since the runner listing; the next tick re-checks")
+              fi
+            done
+            IFS="${old_ifs}"
+          fi
+
+
+          rm -f "${probe_err}"
+
+          if [[ "${#problems[@]}" -gt 0 ]]; then
+            echo "runner-health-watchdog: self-hosted pool DEGRADED" >&2
+            printf '%s\n' "${problems[@]}" >&2
+            exit 1
+          fi
+          echo "runner-health-watchdog: pool healthy — ${offline_status}; ${capacity_status}; queue shallow; no unallowlisted zombies; no job in progress past ${wedged_bound_minutes} min; janitor probe not configured"
+
+      # SECOND LAYER, deliberately -- ``path:`` above is what makes the fix
+      # correct; this is what makes a REGRESSION of it survivable. It hands the
+      # runner back a FULL worktree instead of a silently truncated one, so a
+      # sparse tree can never outlive the job that made it.
+      #
+      # Scoped to this job's OWN checkout BY CONSTRUCTION: it resolves the
+      # directory from ``$GITHUB_WORKSPACE``, makes git confirm that directory
+      # IS the worktree top level, and REFUSES otherwise -- so no
+      # misconfiguration can turn this step into the thing it exists to prevent,
+      # a watchdog reaching into a neighbouring job's git state.
+      #
+      # ``if: always()`` because a RED probe is how this watchdog reports a
+      # degraded pool -- the normal outcome must still restore the tree.
+      #
+      # It DOES materialise the worktree, which is the point: a full tree is the
+      # only state a shared runner may be handed back in. That cost is not on
+      # the probe path the sparse list exists to keep fast -- this step runs
+      # LAST, after the verdict is already decided.
+      - name: Restore this job's own checkout to a FULL worktree
+        if: always()
+        env:
+          WATCHDOG_CHECKOUT_DIR: runner-health-watchdog
+        run: |
+          set -euo pipefail
+          checkout="${GITHUB_WORKSPACE}/${WATCHDOG_CHECKOUT_DIR}"
+          if [[ ! -e "${checkout}" ]]; then
+            echo "runner-health-watchdog: ${checkout} does not exist — the checkout step never ran, so it left no sparse state behind"
+            exit 0
+          fi
+          # PHYSICAL path on both sides of the comparison below.
+          # ``git rev-parse --show-toplevel`` resolves symlinks and
+          # ``$GITHUB_WORKSPACE`` does not, so comparing the two as written
+          # would refuse on any runner whose ``_work`` root reaches the disk
+          # through a symlink -- a false refusal in the one step that must not
+          # be skippable.
+          checkout="$(cd "${checkout}" && pwd -P)"
+          # Not a bare ``cd``: proving the top level IS this directory is what
+          # keeps "never touch the shared workspace" a property of the step
+          # rather than a claim in a comment.
+          toplevel="$(git -C "${checkout}" rev-parse --show-toplevel)"
+          if [[ "${toplevel}" != "${checkout}" ]]; then
+            echo "runner-health-watchdog: REFUSING to clear sparse state — git reports the worktree top level as '${toplevel}', not '${checkout}', so this is not the checkout this job owns" >&2
+            exit 1
+          fi
+          git -C "${checkout}" sparse-checkout disable
+          # The END STATE is asserted, not assumed -- but ``disable`` does not
+          # LEAVE a state that can simply be re-read, so it is NORMALISED first.
+          #
+          # Two writers disagree about WHERE the flag lives, and neither clears
+          # the other's scope. ``actions/checkout@v4`` turns sparsity ON in
+          # REPOSITORY-LOCAL config -- ``git config --local core.sparseCheckout
+          # true`` in ``sparseCheckoutNonConeMode`` (git-command-manager.ts).
+          # Git 2.50.1 records the OFF flag PER WORKTREE: ``sparse-checkout
+          # disable`` enables ``extensions.worktreeConfig`` and writes
+          # ``core.sparseCheckout=false`` into ``.git/config.worktree``. It also
+          # leaves ``info/sparse-checkout`` on disk.
+          #
+          # So after a PERFECTLY HEALTHY restore -- full tree, zero skip-worktree
+          # bits, effective flag ``false`` -- the LOCAL flag still reads ``true``.
+          # Re-reading that one scope was this step's own verdict, so it failed
+          # on every tick (agent-review HIGH, hstack#1825 round 1).
+          #
+          # The operator-facing half of the same trap: a BY-HAND repair that runs
+          # ``sparse-checkout disable`` ALONE leaves ``core.sparseCheckout=true``
+          # in the LOCAL scope with the pattern file gone, so it can report a
+          # runner repaired while the next ``actions/checkout`` still reads the
+          # flag as on. Clearing the per-worktree override without ALSO writing
+          # the local scope is worse than doing nothing: the EFFECTIVE value then
+          # falls straight back to that ``true`` (measured on git 2.50.1).
+          git_dir="$(git -C "${checkout}" rev-parse --absolute-git-dir)"
+          rm -f "${git_dir}/info/sparse-checkout"
+          # ORDER MATTERS. Drop the per-worktree override FIRST: where
+          # ``extensions.worktreeConfig`` is off, ``--worktree`` aliases
+          # ``--local``, so doing it second would delete the ``false`` written
+          # below and leave the flag merely absent instead of explicitly off.
+          unset_rc=0
+          git -C "${checkout}" config --worktree --unset-all core.sparseCheckout || unset_rc=$?
+          # 5 is git's "you try to unset an option which does not exist" -- the
+          # state being asked for. Every other non-zero is a real write failure
+          # and must not be read as success.
+          if [[ "${unset_rc}" -ne 0 && "${unset_rc}" -ne 5 ]]; then
+            echo "runner-health-watchdog: could not drop the per-worktree core.sparseCheckout override in ${checkout} (git config exit ${unset_rc}); refusing to report the worktree restored" >&2
+            exit 1
+          fi
+          git -C "${checkout}" config --local core.sparseCheckout false
+          # One reader for every scope. ``git config --get`` exits 1 for "not
+          # set" -- an answer, and an acceptable one -- but 3 for an unreadable
+          # config file, 128 for a value that is not a boolean at all, and 127
+          # when git is missing. Mapping every non-zero to "not set" would report
+          # the worktree restored without having verified it, so only 1 is an
+          # answer. ``--type=bool`` canonicalises ``True``/``no``/``0``/``off``,
+          # so the comparison below is exact instead of a guessed word list.
+          read_sparse_flag() {
+            local value="" rc=0
+            value="$(git -C "${checkout}" config "$@" --get --type=bool core.sparseCheckout)" || rc=$?
+            if [[ "${rc}" -gt 1 ]]; then
+              echo "runner-health-watchdog: could not read core.sparseCheckout in the ${*:-effective} config scope of ${checkout} (git config exit ${rc}); refusing to report the worktree restored without verifying it" >&2
+              return 1
+            fi
+            printf '%s' "${value}"
+          }
+          # All THREE scopes, because WHICH SCOPE is precisely what this got
+          # wrong. ``--local`` is what ``actions/checkout`` writes, ``--worktree``
+          # is what git's own ``disable`` writes, and the unscoped read is the
+          # EFFECTIVE value -- the only one git and ``actions/checkout`` obey.
+          # Checking the scoped reads alone can pass while the value git honours
+          # is still ``true``.
+          effective_flag="$(read_sparse_flag)"
+          local_flag="$(read_sparse_flag --local)"
+          worktree_flag="$(read_sparse_flag --worktree)"
+          for labelled_flag in "effective=${effective_flag}" "repository-local=${local_flag}" "per-worktree=${worktree_flag}"; do
+            case "${labelled_flag#*=}" in
+              ''|false) ;;
+              *)
+                echo "runner-health-watchdog: the ${labelled_flag%%=*} core.sparseCheckout is still '${labelled_flag#*=}' in ${checkout} after 'git sparse-checkout disable' and normalisation — the tree may still be truncated" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [[ -e "${git_dir}/info/sparse-checkout" ]]; then
+            echo "runner-health-watchdog: ${git_dir}/info/sparse-checkout is still on disk in ${checkout} after removal — the next checkout in this directory would re-apply the pattern list" >&2
+            exit 1
+          fi
+          # The one assertion that is NOT a re-read of a value this step just
+          # wrote: count the index entries still marked skip-worktree. That bit
+          # IS the poison -- 672 of 1379 paths on the runner this fix came from
+          # -- so a normalised config can never report a truncated tree as
+          # restored. ``awk`` and not ``grep -c``, which exits 1 on the zero
+          # count this expects and would trip ``set -e``.
+          skipped="$(git -C "${checkout}" ls-files -v | awk '$1 == "S" { count++ } END { print count + 0 }')"
+          if [[ "${skipped}" -ne 0 ]]; then
+            echo "runner-health-watchdog: ${skipped} path(s) in ${checkout} are STILL marked skip-worktree after 'git sparse-checkout disable' — the tree is truncated whatever the config says" >&2
+            exit 1
+          fi
+          echo "runner-health-watchdog: ${checkout} restored to a full worktree — no skip-worktree paths, no pattern list, core.sparseCheckout disabled in the effective, repository-local and per-worktree scopes; the shared workspace root was never touched"

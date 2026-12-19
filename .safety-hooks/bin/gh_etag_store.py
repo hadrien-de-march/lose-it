@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Private, bounded response storage for gh_etag_cache.py; keys never contain request text."""
+
+from __future__ import annotations
+
+import base64
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from gh_quota_ledger import CACHE_CAUSES, TOKEN_SHAPES
+
+MAX_ENTRIES = 512
+MAX_BYTES = 32 * 1024 * 1024
+MAX_ENTRY_BYTES = 2 * 1024 * 1024
+MAX_AGE_SECONDS = 24 * 3600
+_ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{1,1024}"')
+MAX_DIAGNOSTIC_LINES = 1000
+_DIAGNOSTIC_FILES = {"diagnostics.log", ".diagnostics.lock"}
+
+
+@dataclass(frozen=True)
+class StoredEntry:
+    """A verified entry and ``confirmed_at``, the mtime of the very file its bytes were read from (hstack#4989).
+
+    Every save is an atomic replace made when GitHub answered (a 200 or a 304), so that mtime is when GitHub last
+    confirmed THESE bytes. A later stat of the path can name a newer entry a concurrent poller saved since.
+    """
+
+    etag: str
+    body: bytes
+    confirmed_at: float
+
+
+class DamagedEntry(ValueError):
+    """An allowlisted validation failure, never the offending data."""
+
+
+def failure_cause(exc: Exception) -> str:
+    """Classify without reading exception messages, filenames, commands or subprocess output."""
+    if isinstance(exc, DamagedEntry):
+        return str(exc) if str(exc) in CACHE_CAUSES else "schema"
+    if isinstance(exc, PermissionError):
+        return "permission"
+    if isinstance(exc, OSError):
+        return "oserror"
+    return "corrupt-json" if isinstance(exc, (ValueError, TypeError)) else "execution"
+
+
+class CacheEvents:
+    """Keep private diagnostics and warn once per failed operation, preserving gh stdout and exit code."""
+
+    def __init__(self, root: Path, filesystem: FileOperations | None = None) -> None:
+        self.root = root
+        self.filesystem = filesystem or FileOperations()
+        self.outcome, self.cause, self.log_error = "bypass", "", ""
+        self.remaining: int | None = None  # the response's X-RateLimit-Remaining, for the call ledger
+        self.revalidated_304 = False  # GitHub accepted the saved ETag (a 304 it does not count), for the ledger
+        self.bypass = ""  # why gh_etag_cache.prepare let an ineligible call by (a BYPASS_CAUSES word), for the ledger
+        self.failures: dict[str, str] = {}
+        self.warned: set[str] = set()
+        self.stderr_unterminated = False
+
+    def fail(self, outcome: str, operation: str, key: str, cause: str,
+             exc: Exception | None = None, host: str = "") -> None:
+        if not self.cause:
+            self.outcome, self.cause = outcome, cause
+        if operation in {"load", "save", "evict", "resolve-credential"}:
+            self.failures.setdefault(operation, cause if cause in CACHE_CAUSES else "execution")
+        event: dict[str, object] = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "operation": operation,
+            "key": key, "cause": cause, "exception": type(exc).__name__ if exc else "",
+            "errno": exc.errno if isinstance(exc, OSError) else None}
+        if not key:
+            event["cache_path"] = TOKEN_SHAPES.sub("[redacted]", str(self.root).partition("?")[0])
+        if host:
+            event["hostname"] = (TOKEN_SHAPES.sub("[redacted]", host)
+                                 if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else "[invalid-host]")
+        try:
+            self.filesystem.diagnostic(self.root, event)
+        except OSError as log_exc:
+            # A full/unwritable directory cannot hold its own diagnostic. Preserve this in the ledger;
+            # gh stdout and exit code stay unchanged; one hstack/gh-cache: stderr warning per failed operation.
+            self.log_error = failure_cause(log_exc)
+
+    def stream_stderr(self, stderr: bytes) -> None:
+        """Forward native progress immediately, remembering whether diagnostics need a separator."""
+        if stderr:
+            sys.stderr.buffer.write(stderr)
+            sys.stderr.buffer.flush()
+            self.stderr_unterminated = not stderr.endswith(b"\n")
+
+    def write_stderr(self, stderr: bytes) -> None:
+        """Emit gh's stderr first, then one sanitized hstack/gh-cache: line per failed operation."""
+        path = TOKEN_SHAPES.sub("[redacted]", str(self.root).partition("?")[0]) + "/diagnostics.log"
+        path = json.dumps(path, ensure_ascii=True)[1:-1]
+        pending = {operation: cause for operation, cause in self.failures.items() if operation not in self.warned}
+        self.stream_stderr(stderr)
+        if pending and self.stderr_unterminated:
+            self.stream_stderr(b"\n")
+        for operation, cause in pending.items():
+            message = (f"hstack/gh-cache: {operation} failed ({cause}); request served without the cache; "
+                       f"details in {path}\n")
+            self.stream_stderr(message.encode())
+            self.warned.add(operation)
+
+
+def _private_directory(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError(errno.EACCES, "cache directory is not private")
+
+
+def _diagnostic(root: Path, event: dict[str, object]) -> None:
+    _private_directory(root)
+    fd = os.open(root / ".diagnostics.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _append_diagnostic(root / "diagnostics.log", event)
+    finally:
+        os.close(fd)
+
+
+def _append_diagnostic(path: Path, event: dict[str, object]) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise PermissionError(errno.EACCES, "diagnostic log is not a private file")
+        os.fchmod(handle.fileno(), 0o600)
+        # Bound the read as well as the resulting file, even if an old log was oversized.
+        handle.seek(max(0, info.st_size - MAX_DIAGNOSTIC_LINES * 1024))
+        lines = handle.readlines()[-(MAX_DIAGNOSTIC_LINES - 1):]
+        lines.append((json.dumps(event) + "\n").encode())
+        handle.seek(0)
+        handle.write(b"".join(lines))
+        handle.truncate()
+
+
+@contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    _private_directory(root)
+    fd = os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _sweep(root: Path, now: float, events: CacheEvents) -> None:
+    entries: list[tuple[float, Path, int]] = []
+    for path in root.iterdir():
+        if path.name in {".lock", *_DIAGNOSTIC_FILES}:
+            continue
+        info = path.lstat()
+        cause = _eviction_cause(info, now) if path.suffix == ".json" else ""
+        if cause:
+            events.fail("damaged", "evict", _entry_key(path), cause, DamagedEntry(cause))
+        if (path.suffix != ".json" or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                or now - info.st_mtime >= MAX_AGE_SECONDS or info.st_mtime > now
+                or info.st_size > MAX_ENTRY_BYTES):
+            path.unlink(missing_ok=True)
+        else:
+            entries.append((info.st_mtime, path, info.st_size))
+    total = sum(size for _, _, size in entries)
+    for index, (_, path, size) in enumerate(sorted(entries)):
+        if len(entries) - index <= MAX_ENTRIES and total <= MAX_BYTES:
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+
+
+def _entry_key(path: Path) -> str:
+    return path.stem if re.fullmatch(r"[0-9a-f]{64}", path.stem) else hashlib.sha256(path.name.encode()).hexdigest()
+
+
+def _eviction_cause(info: os.stat_result, now: float) -> str:
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        return "permission"
+    if info.st_size > MAX_ENTRY_BYTES:
+        return "oversize"
+    return "future-mtime" if info.st_mtime > now else ""
+
+
+def _checksum(etag: str, body: bytes) -> str:
+    return hashlib.sha256(etag.encode() + b"\0" + body).hexdigest()
+
+
+def _read(path: Path) -> StoredEntry:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError(errno.EACCES, "cache entry is not private")
+        data = json.loads(handle.read(MAX_ENTRY_BYTES + 1))
+    if not isinstance(data, dict) or not isinstance(data.get("etag"), str):
+        raise DamagedEntry("schema")
+    etag = data["etag"]
+    if not _ETAG.fullmatch(etag) or not isinstance(data.get("body"), str):
+        raise DamagedEntry("schema")
+    try:
+        body = base64.b64decode(data["body"], validate=True)
+    except ValueError as exc:
+        raise DamagedEntry("base64") from exc
+    if data.get("sha256") != _checksum(etag, body):
+        raise DamagedEntry("checksum")
+    return StoredEntry(etag, body, info.st_mtime)
+
+
+def load(root: Path, key: str, events: CacheEvents | None = None) -> StoredEntry | None:
+    """A verified entry with its confirmation time, or a miss on missing, old, corrupt or inaccessible storage."""
+    events = events or CacheEvents(root)
+    operation = "load"
+    try:
+        with _locked(root):
+            operation = "evict"
+            events.filesystem.sweep(root, time.time(), events)
+            operation = "load"
+            try:
+                return events.filesystem.read(root / f"{key}.json")
+            except FileNotFoundError:
+                return None  # Only an absent entry is an ordinary miss.
+    except (OSError, ValueError, TypeError) as exc:
+        outcome = "damaged" if isinstance(exc, (ValueError, TypeError)) else "store-error"
+        events.fail(outcome, operation, "" if operation == "evict" else key, failure_cause(exc), exc)
+        return None
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def save(root: Path, key: str, etag: str, body: bytes, events: CacheEvents | None = None) -> None:
+    """Atomically save a bounded entry, then evict oldest entries under the same host-local lock."""
+    if not _ETAG.fullmatch(etag) or len(body) > MAX_ENTRY_BYTES:
+        return
+    payload = json.dumps({"etag": etag, "body": base64.b64encode(body).decode(),
+                          "sha256": _checksum(etag, body)}).encode()
+    if len(payload) > min(MAX_ENTRY_BYTES, MAX_BYTES):
+        return
+    events = events or CacheEvents(root)
+    operation = "save"
+    try:
+        with _locked(root):
+            operation = "evict"
+            events.filesystem.sweep(root, time.time(), events)
+            operation = "save"
+            events.filesystem.write(root / f"{key}.json", payload)
+            operation = "evict"
+            events.filesystem.sweep(root, time.time(), events)
+    except OSError as exc:
+        events.fail("store-error", operation, "" if operation == "evict" else key, failure_cause(exc), exc)
+
+
+@dataclass(frozen=True)
+class FileOperations:
+    """Filesystem boundaries injectable per call; failure tests need no private-function replacement."""
+
+    read: Callable[[Path], StoredEntry] = _read
+    write: Callable[[Path, bytes], None] = _atomic_write
+    sweep: Callable[[Path, float, CacheEvents], None] = _sweep
+    diagnostic: Callable[[Path, dict[str, object]], None] = _diagnostic
