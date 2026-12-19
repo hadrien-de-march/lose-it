@@ -1,0 +1,106 @@
+{
+ "version": 1,
+ "note": "The GENERIC default catalogue of scripts/disk_sources.py (managed by hstack: never edit it here). A host supplies its own by copying it to <state>/catalog.json (default ~/.hstack/disk-sources/catalog.json) or by passing --catalog FILE. A host's `splits` partition its volume: every child directory of a split is ONE source unless it is itself a split; files directly in a split are its `(top files)` source; the ancestors of a split are splits too, and a split absent on this host yields nothing. `rules` class a source by its display path (first match wins, fnmatch; `*` crosses `/`); a source no rule matches is UNCLASSED. Every [J] figure names its basis; replace it by a measure as soon as one exists.",
+ "hosts": {
+  "this-host": {
+   "kind": "local",
+   "label": "host",
+   "data_root": "auto",
+   "splits": [
+    "/",
+    "/private/var",
+    "/private/tmp",
+    "~",
+    "~/Library",
+    "~/Library/Application Support",
+    "~/Library/Caches",
+    "~/Library/Containers",
+    "~/Library/Logs",
+    "~/.cache",
+    "~/.local/share",
+    "/var",
+    "/var/lib",
+    "/Library"
+   ]
+  }
+ },
+ "rules": [
+  {"glob": "~/*Worktrees", "class": "WORKTREE", "owner": "agent worktree pools"},
+  {"glob": "~/.worktrees", "class": "WORKTREE", "owner": "agent worktree pools"},
+  {"glob": "~/actions-runner*", "class": "CACHE", "owner": "ci runners"},
+  {"glob": "~/.colima", "class": "CONTAINER", "owner": "docker (colima)"},
+  {"glob": "~/.docker", "class": "CONTAINER", "owner": "docker"},
+  {"glob": "~/Library/Containers/com.docker.docker", "class": "CONTAINER", "owner": "docker"},
+  {"glob": "/var/lib/docker", "class": "CONTAINER", "owner": "docker"},
+  {"glob": "~/.cache/huggingface", "class": "SOURCE", "owner": "model weights (never a cache to delete)"},
+  {"glob": "~/.cache/*", "class": "CACHE", "owner": "application caches"},
+  {"glob": "~/Library/Caches/*", "class": "CACHE", "owner": "application caches"},
+  {"glob": "~/Library/Logs/*", "class": "LOG", "owner": "applications"},
+  {"glob": "/private/var/log", "class": "LOG", "owner": "system"},
+  {"glob": "/var/log", "class": "LOG", "owner": "system"},
+  {"glob": "/Library/Logs", "class": "LOG", "owner": "system"},
+  {"glob": "~/.claude*", "class": "TRANSCRIPT", "owner": "claude sessions"},
+  {"glob": "~/.codex*", "class": "TRANSCRIPT", "owner": "codex sessions"},
+  {"glob": "~/.grok", "class": "TRANSCRIPT", "owner": "grok sessions"},
+  {"glob": "~/.hstack", "class": "LOG", "owner": "hstack tooling"},
+  {"glob": "~/Dropbox*", "class": "USER", "owner": "the user (synced)"},
+  {"glob": "~/Documents", "class": "USER", "owner": "the user"},
+  {"glob": "~/Desktop", "class": "USER", "owner": "the user"},
+  {"glob": "~/Downloads", "class": "USER", "owner": "the user"},
+  {"glob": "~/Pictures", "class": "USER", "owner": "the user"},
+  {"glob": "~/Movies", "class": "USER", "owner": "the user"},
+  {"glob": "~/Music", "class": "USER", "owner": "the user"},
+  {"glob": "/Applications", "class": "SYSTEM", "owner": "installed applications"},
+  {"glob": "/System", "class": "SYSTEM", "owner": "operating system"},
+  {"glob": "/Library", "class": "SYSTEM", "owner": "operating system"},
+  {"glob": "/usr", "class": "SYSTEM", "owner": "operating system"},
+  {"glob": "/opt", "class": "SYSTEM", "owner": "package managers"},
+  {"glob": "/private/var/vm", "class": "SYSTEM", "owner": "swap and sleep image"},
+  {"glob": "/private/var/folders", "class": "CACHE", "owner": "per-user temporary files"},
+  {"glob": "/private/tmp/claude-*", "class": "CACHE", "owner": "claude session scratch (agents' repo copies)"},
+  {"glob": "/private/tmp*", "class": "CACHE", "owner": "temporary files"},
+  {"glob": "/tmp", "class": "CACHE", "owner": "temporary files"}
+ ],
+ "optimizations": [
+  {
+   "id": "reap_merged_worktrees",
+   "title": "Reap the worktrees whose PR is merged or closed (dry run first)",
+   "effect": {"kind": "share_of_sources", "classes": ["WORKTREE"], "share": 0.5, "basis": "[J] half of a pool is merged-PR slots; replace by the collector's dry run"},
+   "ai_pct": 0.02,
+   "ai_basis": "[J] one mechanical agent reading the dry run and applying it",
+   "executor": "scripts/gc-merged-pr-worktrees.sh (clean-disk Tier 2)"
+  },
+  {
+   "id": "clear_app_caches",
+   "title": "Clear rebuildable application caches, never while their tool runs",
+   "effect": {"kind": "share_of_sources", "classes": ["CACHE"], "globs": ["~/Library/Caches/*", "~/.cache/*"], "share": 0.5, "basis": "[J] half rebuildable; the rest is in use"},
+   "ai_pct": 0.02,
+   "ai_basis": "[J] one mechanical agent following clean-disk Tier 0",
+   "executor": "clean-disk Tier 0"
+  },
+  {
+   "id": "prune_containers",
+   "title": "Remove stopped CI container stacks and dangling images",
+   "effect": {"kind": "share_of_sources", "classes": ["CONTAINER"], "share": 0.3, "basis": "[J] a third of an agent host image store is dangling"},
+   "ai_pct": 0.02,
+   "ai_basis": "[J] one mechanical agent running the shipped collectors",
+   "executor": "scripts/gc-stale-docker-stacks.sh (clean-disk Tier 1)"
+  },
+  {
+   "id": "cap_logs",
+   "title": "Rotate and cap the logs that grow without bound",
+   "effect": {"kind": "rate_cut", "classes": ["LOG"], "share": 0.8, "basis": "[J] a size cap stops most of a log rise"},
+   "ai_pct": 0.4,
+   "ai_basis": "[J] one reviewed builder PR adding rotation to the writers",
+   "executor": "to build: a size cap in each growing writer"
+  },
+  {
+   "id": "archive_old_transcripts",
+   "title": "Archive session transcripts older than a week off the volume",
+   "effect": {"kind": "share_of_sources", "classes": ["TRANSCRIPT"], "share": 0.5, "basis": "[J] half of the transcripts are older than a week"},
+   "ai_pct": 0.4,
+   "ai_basis": "[J] one reviewed builder PR: a copy, verify, then remove mover",
+   "executor": "to build: a manifest-and-verify mover (never an open session file)"
+  }
+ ]
+}

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Ratchet: a change may not ADD ``mypy --strict`` errors to the Python scripts hstack renders into consumers.
+
+hstack's ``quality`` job type-checks ``src/`` only, but a consumer runs ``mypy --strict`` over the
+``scripts/`` it receives, so a typing defect in ``templates/scripts/`` reaches a consumer's sync instead of
+failing here. The defect that motivated this gate: ``**dict[str, object]`` passed to keyword-only ``str`` /
+``int`` parameters in ``_tracker_commit_close.py`` (fixed by hstack#6376).
+
+WHY A RATCHET, not a full gate: measured 2026-12-13, strict mypy over four entry points already reaches 15
+files and reports 63 errors. A full-tree gate would fail every PR; the existing errors shrink through
+dedicated sweeps, like the size-cap backlog.
+
+THE RULE. Head: run mypy over the ``templates/scripts/*.py`` files the change adds or modifies (mypy follows
+their imports). Base: run it over the same files that exist there, plus every file that reported an error
+at the head, so a newly followed import is not blamed on the change for debt it already carried. An error
+is NEW when its (file, message) key occurs more often at the head than at the base. Line numbers are never
+part of the key, so a shifted pre-existing error stays quiet.
+
+STRICTNESS is the consumers': strict, ``disallow_any_explicit``, ``warn_unused_ignores``, Python 3.12, no
+config file; sibling imports resolve through ``MYPYPATH=templates/scripts`` (the scripts bootstrap
+``sys.path`` the same way).
+
+Usage:
+    python3 scripts/check_scripts_mypy_ratchet.py --base origin/main      # merge base against HEAD
+    python3 scripts/check_scripts_mypy_ratchet.py --merge-commit HEAD     # CI: first parent against HEAD
+
+Exit codes: 0 no new error (or no touched script), 1 new errors, 2 usage / git / mypy failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+SCRIPTS_DIR = "templates/scripts"
+MYPY_FLAGS = [
+    "--strict",
+    "--disallow-any-explicit",
+    "--warn-unused-ignores",
+    "--python-version",
+    "3.12",
+    "--no-error-summary",
+    "--no-pretty",
+    "--show-error-codes",
+    "--no-incremental",
+    "--config-file",
+    "",
+]
+ERROR_LINE = re.compile(r"^(?P<file>[^:\n]+\.py):\d+: error: (?P<message>.*)$")
+#: One error key: the file and the message, never the line.
+Key = tuple[str, str]
+
+
+class RatchetError(Exception):
+    """A git or mypy failure that stops the gate from proving anything (exit 2)."""
+
+
+def _git(repo: Path, *args: str) -> bytes:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False)
+    if done.returncode != 0:
+        raise RatchetError(f"git {' '.join(args)} failed in {repo}: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout
+
+
+def touched_scripts(repo: Path, base: str, head: str) -> list[str]:
+    """Python files directly under ``templates/scripts`` that ``head`` adds or modifies relative to ``base``."""
+    raw = _git(repo, "diff", "--name-only", "--diff-filter=AMR", "-z", base, head, "--", SCRIPTS_DIR)
+    names = [n for n in raw.decode().split("\0") if n.endswith(".py")]
+    return sorted(n for n in names if n.count("/") == SCRIPTS_DIR.count("/") + 1)
+
+
+def export_revision(repo: Path, rev: str, dest: Path) -> None:
+    """Extract ``templates/scripts`` of ``rev`` into ``dest``."""
+    archive = _git(repo, "archive", "--format=tar", rev, "--", SCRIPTS_DIR)
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(dest, filter="data")
+
+
+def mypy_errors(root: Path, files: list[str], python: str) -> Counter[Key]:
+    """Run strict mypy in ``root`` over ``files`` and count its errors by (file, message)."""
+    existing = [f for f in files if (root / f).is_file()]
+    if not existing:
+        return Counter()
+    env = {**os.environ, "MYPYPATH": SCRIPTS_DIR, "MYPY_CACHE_DIR": str(root / ".mypy_cache")}
+    command = [python, "-m", "mypy", *MYPY_FLAGS, *existing]
+    try:
+        done = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise RatchetError(f"cannot run {python} -m mypy in {root}: {exc}") from exc
+    if done.returncode not in (0, 1) or (done.returncode == 1 and done.stderr.strip()):
+        raise RatchetError(f"mypy exited {done.returncode} in {root}: {(done.stderr or done.stdout).strip()[:2000]}")
+    found: Counter[Key] = Counter()
+    for line in done.stdout.splitlines():
+        match = ERROR_LINE.match(line)
+        if match:
+            found[(match["file"], match["message"])] += 1
+    return found
+
+
+def new_errors(repo: Path, base: str, head: str, python: str) -> list[str]:
+    """Rendered new errors of ``head`` over ``base``; empty when nothing touched or nothing added."""
+    files = touched_scripts(repo, base, head)
+    if not files:
+        return []
+    with tempfile.TemporaryDirectory(prefix="mypy-ratchet-") as tmp:
+        head_dir, base_dir = Path(tmp, "head"), Path(tmp, "base")
+        export_revision(repo, head, head_dir)
+        at_head = mypy_errors(head_dir, files, python)
+        if not at_head:
+            return []
+        export_revision(repo, base, base_dir)
+        at_base = mypy_errors(base_dir, sorted({*files, *(f for f, _ in at_head)}), python)
+    return [
+        f"  {file}: {message}"
+        for (file, message), count in sorted(at_head.items())
+        for _ in range(count - at_base[(file, message)])
+    ]
+
+
+def _resolve(repo: Path, args: argparse.Namespace) -> tuple[str, str]:
+    if args.merge_commit:
+        return _git(repo, "rev-parse", f"{args.merge_commit}^1").decode().strip(), args.merge_commit
+    return _git(repo, "merge-base", args.base, args.head).decode().strip(), args.head
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    parser.add_argument("--base", default="origin/main", help="revision whose merge base with --head is compared")
+    parser.add_argument("--head", default="HEAD")
+    parser.add_argument("--merge-commit", help="CI: compare this merge commit with its first parent")
+    parser.add_argument("--python", default=sys.executable, help="interpreter that has mypy installed")
+    args = parser.parse_args(argv)
+    try:
+        base, head = _resolve(args.repo_root, args)
+        errors = new_errors(args.repo_root, base, head, args.python)
+    except RatchetError as exc:
+        print(f"scripts mypy ratchet: {exc}", file=sys.stderr)
+        return 2
+    if errors:
+        print(
+            f"scripts mypy ratchet: {len(errors)} new strict-mypy error(s) in {SCRIPTS_DIR}/ (consumers run this):",
+            file=sys.stderr,
+        )
+        print("\n".join(errors), file=sys.stderr)
+        print("Fix them in this change; pre-existing errors are not reported.", file=sys.stderr)
+        return 1
+    print("scripts mypy ratchet: no new strict-mypy error in the touched scripts.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

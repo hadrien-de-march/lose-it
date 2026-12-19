@@ -1,0 +1,292 @@
+"""``reviews`` section: the operator's review targets, graded daily over the PRs merged in the last 7 days.
+
+OPERATOR goal (2026-11-25, the platform goals of ShapeVibeManager and TravelVibeManager), verbatim: "median rounds to
+merge ≤ 2; reviewer wait p90 ≤ 5 min; every reviewer rung at 0.15-0.25 HIGH/review and ≤ 1 MEDIUM/review (measured
+daily)". Until hstack#4862 every consumer measured them by hand, and #4864 recorded the row design this follows.
+The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DECIDED on hstack#4862, comment
+7455783566); the HIGH band is unchanged.
+
+* ``review_rounds_median``: per merged PR, the distinct heads carrying a verdict (a reused verdict re-affirms its
+  head, so it is no extra round). FAIL over :data:`ROUNDS_MAX`.
+* ``review_wait_p90``: per FRESH verdict, its time minus its start (:data:`DEFINITION`, since 2026-11-27): a head's
+  FIRST verdict from the creation of the head's pull_request-event CI run, the run that dispatches Agent Review; a
+  LATER verdict of the same head (a re-review after a FAIL, a body edit or a rerun) from its own Agent Review attempt.
+  Until then every verdict counted from the head's earliest check suite of any event, so a re-review carried the
+  author's fix time and a push-event suite could start before the PR existed. FAIL over
+  :data:`WAIT_P90_MAX_SECONDS`. A start that cannot be read (a head a force-push dropped, no pull_request run, no
+  attempt since the previous verdict) measures nothing, and the value counts those by reason.
+* ``review_rung_high/<engine:model>`` and ``review_rung_medium/<engine:model>``: HIGH and MEDIUM per FRESH verdict of
+  that rung. WARN outside the band. NA under :data:`MIN_REVIEWS`, with n shown: at p = 0.2 the standard error is
+  0.18 at n = 5 and still 0.09 at n = 20, against a band half-width of 0.05, so a smaller sample is one review's
+  noise. Each value names the PR that contributes most and the rate without it, because one treadmill PR can be a
+  whole week's rate (#4864: one PR made 76 of 113 reviews). The grade reads the full rate.
+* ``review_healthy_rungs`` (programme loseit-reference-2026-12 row a25): the NAMED rungs that answered a fresh verdict
+  in the window; PASS at 2 or more, WARN with 1 (a single point of failure). Built from the verdicts already read, so
+  it costs no call; the dead-login case is ``reviewer_credentials``.
+* ``review_rung_agreement``: per pair of rungs, HIGH per review on the PRs BOTH reviewed (each PR weighing the same),
+  WARN when a graded pair differs by more than :data:`AGREEMENT_TOLERANCE`; a pair is graded from :data:`MIN_REVIEWS`
+  reviews of each rung on those PRs, else NA with the counts shown (never PASS on a thin sample). Both rows read the
+  verdict history of ``review_rung_high``/``review_rung_medium``: those two already carry the 0.15-0.25 HIGH band and
+  the MEDIUM target, so they are not duplicated.
+* The HIGH row's two sides grade different samples (DECIDED on hstack#4783, audit in its comment 7272288203): OVER
+  the band reads every fresh verdict; UNDER it WARNs only when BOTH the all-PR rate and the rate on PRs of at least
+  ``review_high_under_min_pr_lines`` changed lines (additions plus deletions, from :data:`MIN_REVIEWS` of them) are
+  below the band (rule A, DECIDED on hstack#5472), so no rung that passed before turns WARN. The audit measured sol
+  at 0.03 HIGH per review under 400 lines and 0.12 over, grok at 0.07-0.10 and 0.22, with 5 true HIGHs missed by
+  sol and 6 by grok over 14 days, nearly all caught on the next head: a clean, small diff has few HIGHs to find.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from itertools import combinations
+
+from check_platform import reviews_listing, reviews_read
+from check_platform.context import Context
+from check_platform.reviews_read import Review
+from check_platform.rows import Row, Status, unknown_row
+
+SECTION = "reviews"
+ROW_ROUNDS = "review_rounds_median"
+ROW_WAIT = "review_wait_p90"
+ROW_HIGH = "review_rung_high"
+ROW_MEDIUM = "review_rung_medium"
+ROW_RUNGS = "review_rungs"
+ROW_HEALTHY = "review_healthy_rungs"
+ROW_AGREEMENT = "review_rung_agreement"
+ROUNDS_MAX = 2
+WAIT_P90_MAX_SECONDS = 300
+HIGH_BAND = (0.15, 0.25)
+#: OPERATOR decision 2026-12-15: at most 1 MEDIUM per review (was 3.0 from 2026-12-06), recorded on
+#: hstack#4862, comment 7748667806.
+MEDIUM_MAX = 1.0
+MIN_REVIEWS = 20
+#: Rungs that answered a review in the window: one is a single point of failure (row a25).
+MIN_HEALTHY_RUNGS = 2
+#: OPERATOR ruling 2026-11-23, "so callibrate so that on a similar PR, all models give the same ratios": two rungs
+#: match when their HIGH per review on the PRs BOTH reviewed differs by at most this (the band's own half-width).
+AGREEMENT_TOLERANCE = 0.05
+UNNAMED = "unnamed"
+WINDOW = f"merged in the last {reviews_listing.WINDOW_DAYS} days"
+#: Named in the wait row's value, so a drop after 2026-11-27 reads as a metric change, not a speed gain.
+DEFINITION = ("definition of 2026-11-27: a first verdict waits from its head's pull_request CI run, a re-review from "
+              "its own Agent Review attempt")
+TARGET_ROUNDS = f"median rounds to merge <= {ROUNDS_MAX}"
+TARGET_WAIT = f"reviewer wait p90 <= {WAIT_P90_MAX_SECONDS // 60} min"
+TARGET_HEALTHY = (f"at least {MIN_HEALTHY_RUNGS} rungs answered a review {WINDOW} "
+                  "(a lone rung is a single point of failure)")
+TARGET_AGREEMENT = (f"rungs within {AGREEMENT_TOLERANCE:.2f} HIGH per review of each other on the PRs both reviewed "
+                    f"(graded from n >= {MIN_REVIEWS} reviews of each rung on those PRs)")
+TARGET_MEDIUM = f"<= {MEDIUM_MAX:g} MEDIUM per review (graded from n >= {MIN_REVIEWS})"
+RUBRIC = ("scripts/agent-review-prompt.md's severity rubric (OPERATOR RULINGS 2026-11-23: about 0.2 HIGH per review, "
+          "the same for every model)")
+
+
+def target_high(large_lines: int) -> str:
+    """The HIGH row's target, naming the PR size its low side is graded from (hstack#4783)."""
+    return (f"{HIGH_BAND[0]:.2f}-{HIGH_BAND[1]:.2f} HIGH per review (graded from n >= {MIN_REVIEWS}; the low side "
+            f"on PRs of >= {large_lines} lines)")
+
+
+def _rounds_row(reviews: Sequence[Review]) -> Row:
+    heads: dict[int, set[str]] = defaultdict(set)
+    for review in reviews:
+        heads[review.pr].add(review.head)
+    if not heads:
+        return Row(ROW_ROUNDS, SECTION, Status.NA, f"no PR {WINDOW} carries an Agent Review verdict", TARGET_ROUNDS)
+    rounds = {pr: len(shas) for pr, shas in heads.items()}
+    median = statistics.median(rounds.values())
+    worst = max(rounds, key=lambda pr: (rounds[pr], pr))
+    value = f"median {median:g} over {len(rounds)} PRs {WINDOW} (max {rounds[worst]} on #{worst})"
+    if median <= ROUNDS_MAX:
+        return Row(ROW_ROUNDS, SECTION, Status.PASS, value, TARGET_ROUNDS)
+    return Row(ROW_ROUNDS, SECTION, Status.FAIL, value, TARGET_ROUNDS, (f"#{worst}",),
+               f"read what each round of #{worst} found: one push per round batching every fix, merge at the first "
+               "full green, and a MEDIUM-only round is deferred, not fixed in the parent (own-pr.md)")
+
+
+def _p90(values: Sequence[float]) -> float:
+    """Nearest rank, so the value is one a verdict really waited."""
+    ordered = sorted(values)
+    return ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.1f} min"
+
+
+def _wait_row(reviews: Sequence[Review]) -> Row:
+    fresh = [r for r in reviews if r.fresh]
+    waits = [r.wait_seconds for r in fresh if r.wait_seconds is not None]
+    gaps = Counter(r.unmeasured for r in fresh if r.wait_seconds is None)
+    named = ", ".join(f"{gaps[key]} {text}" for key, text in reviews_read.UNMEASURED.items() if gaps[key])
+    note = f"; {sum(gaps.values())} not measured: {named}" if gaps else ""
+    if not waits:
+        return Row(ROW_WAIT, SECTION, Status.NA, f"no fresh verdict {WINDOW} has a measurable wait{note}; {DEFINITION}",
+                   TARGET_WAIT)
+    p90 = _p90(waits)
+    rules = Counter(r.rule for r in fresh if r.wait_seconds is not None)
+    value = (f"p90 {_minutes(p90)} (median {_minutes(statistics.median(waits))}, n={len(waits)}: "
+             f"{rules['first']} first, {rules['rereview']} re-review){note}; {DEFINITION}")
+    if p90 <= WAIT_P90_MAX_SECONDS:
+        return Row(ROW_WAIT, SECTION, Status.PASS, value, TARGET_WAIT)
+    return Row(ROW_WAIT, SECTION, Status.FAIL, value, TARGET_WAIT, (), "the tail is the head waiting for a review "
+               "runner: read `ci_agent_review_latency` and `pool_queue_wait` for where it queued")
+
+
+def _count(review: Review, severity: str) -> int:
+    return review.high if severity == "high" else review.medium
+
+
+def _rate_value(rows: Sequence[Review], severity: str) -> tuple[float, str]:
+    """The rate per review and its value text, naming the PR that contributes most and the rate without it."""
+    total, n = sum(_count(r, severity) for r in rows), len(rows)
+    by_pr: dict[int, list[int]] = defaultdict(list)
+    for review in rows:
+        by_pr[review.pr].append(_count(review, severity))
+    top = max(by_pr, key=lambda pr: (sum(by_pr[pr]), len(by_pr[pr]), pr))
+    top_sum, top_n = sum(by_pr[top]), len(by_pr[top])
+    rest = "nothing else" if top_n == n else f"{(total - top_sum) / (n - top_n):.2f} without it"
+    value = (f"{total / n:.2f} {severity.upper()} per review (n={n}); most from #{top} "
+             f"({top_sum} over {top_n} reviews), {rest}")
+    return total / n, value
+
+
+def _large(rows: Sequence[Review], large_lines: int) -> list[int]:
+    """The HIGH count of each verdict on a PR of at least ``large_lines`` changed lines."""
+    return [review.high for review in rows if review.size >= large_lines]
+
+
+def _high_row(row_id: str, rows: Sequence[Review], large_lines: int) -> Row:
+    """WARN over the band on every fresh verdict; under it only when the verdicts of PRs of at least ``large_lines``
+    changed lines (from :data:`MIN_REVIEWS` of them) AND all verdicts are under it (#4783, rule A of #5472)."""
+    high, value = _rate_value(rows, "high")
+    large = _large(rows, large_lines)
+    target, under = target_high(large_lines), False
+    if len(large) >= MIN_REVIEWS:  # rule A (DECIDED on #5472): BOTH rates under the band, so no PASS turns WARN
+        under = high < HIGH_BAND[0] and sum(large) / len(large) < HIGH_BAND[0]
+        value += f"; {sum(large) / len(large):.2f} on PRs of >= {large_lines} lines (n={len(large)})"
+    else:
+        value += f"; {len(large)} on PRs of >= {large_lines} lines, under {MIN_REVIEWS}: low side not graded"
+    if high > HIGH_BAND[1]:
+        return Row(row_id, SECTION, Status.WARN, value, target, (), f"re-read this rung's HIGHs against {RUBRIC}, "
+                   "and record each mislabelled one on hstack#4783 with the PR and the finding")
+    if under:
+        return Row(row_id, SECTION, Status.WARN, value, target, (), "compare this rung's HIGHs on its large PRs with "
+                   f"another rung's on the same PRs against {RUBRIC}, and record each missed HIGH on hstack#4783 "
+                   "with the PR and the finding")
+    return Row(row_id, SECTION, Status.PASS, value, target)
+
+
+def _rung_rows(rung: str, rows: Sequence[Review], large_lines: int) -> list[Row]:
+    medium, medium_value = _rate_value(rows, "medium")
+    ids = (f"{ROW_HIGH}/{rung}", f"{ROW_MEDIUM}/{rung}")
+    if len(rows) < MIN_REVIEWS:
+        small = f"; n under {MIN_REVIEWS}, not graded"
+        count = f"; {len(_large(rows, large_lines))} on PRs of >= {large_lines} lines"
+        return [Row(ids[0], SECTION, Status.NA, _rate_value(rows, "high")[1] + count + small,
+                    target_high(large_lines)),
+                Row(ids[1], SECTION, Status.NA, medium_value + small, TARGET_MEDIUM)]
+    return [
+        _high_row(ids[0], rows, large_lines),
+        Row(ids[1], SECTION, Status.PASS if medium <= MEDIUM_MAX else Status.WARN, medium_value, TARGET_MEDIUM, (),
+            "" if medium <= MEDIUM_MAX else f"re-read this rung's MEDIUMs against {RUBRIC}, and record each "
+            "mislabelled one on hstack#4783 with the PR and the finding"),
+    ]
+
+
+def _fresh_by_rung(reviews: Sequence[Review]) -> dict[str, list[Review]]:
+    """Fresh verdicts per NAMED rung: an ``unnamed`` verdict names no reviewer, so it proves and compares nothing."""
+    out: dict[str, list[Review]] = defaultdict(list)
+    for review in reviews:
+        if review.fresh and review.rung != UNNAMED:
+            out[review.rung].append(review)
+    return dict(out)
+
+
+def _healthy_row(by_rung: dict[str, list[Review]]) -> Row:
+    """The rungs that answered a review in the window, built from the verdicts already read (no extra call): a rung
+    the cascade never reached is absent from the list, which the WARN names as unproven, not as dead."""
+    seen = ", ".join(f"{rung} n={len(items)} last {max(r.at for r in items) or 'at an unknown time'}"
+                     for rung, items in sorted(by_rung.items()))
+    value = f"{len(by_rung)} rung(s) answered a review {WINDOW}: {seen or 'none'}"
+    if len(by_rung) >= MIN_HEALTHY_RUNGS:
+        return Row(ROW_HEALTHY, SECTION, Status.PASS, value, TARGET_HEALTHY)
+    return Row(ROW_HEALTHY, SECTION, Status.WARN, value, TARGET_HEALTHY, (), "restore a second answering rung: read "
+               "`reviewer_credentials` for a dead login and the cascade order in AGENT_REVIEW_REVIEWERS; a rung "
+               "absent here is unproven, not dead, and the cascade is never narrowed for an exhausted rung")
+
+
+def _per_pr_mean(items: Sequence[Review], severity: str) -> float:
+    """The mean over PRs of each PR's mean per review, so a treadmill PR weighs the same as any other."""
+    by_pr: dict[int, list[int]] = defaultdict(list)
+    for review in items:
+        by_pr[review.pr].append(_count(review, severity))
+    return sum(sum(c) / len(c) for c in by_pr.values()) / len(by_pr)
+
+
+def _pair_row(a: str, b: str, by_rung: dict[str, list[Review]]) -> tuple[str, int, float] | None:
+    """``(evidence text, smaller n, |HIGH gap|)`` over the PRs both rungs reviewed; None when they share no PR."""
+    shared = {r.pr for r in by_rung[a]} & {r.pr for r in by_rung[b]}
+    if not shared:
+        return None
+    mine = {x: [r for r in by_rung[x] if r.pr in shared] for x in (a, b)}
+    high, medium = (_per_pr_mean(mine[a], s) - _per_pr_mean(mine[b], s) for s in ("high", "medium"))
+    n_a, n_b = len(mine[a]), len(mine[b])
+    high_text = f"{high:+.2f}"
+    if round(abs(high), 6) > AGREEMENT_TOLERANCE >= abs(float(high_text)):
+        high_text = f"{high:+.6f}"  # a failing pair never reads as the passing boundary
+    text = (f"{a} vs {b} on {len(shared)} shared PR(s): {n_a}+{n_b} reviews, HIGH gap {high_text}, "
+            f"MEDIUM gap {medium:+.2f}")
+    return text, min(n_a, n_b), abs(high)
+
+
+def _agreement_row(by_rung: dict[str, list[Review]]) -> Row:
+    pairs = [p for a, b in combinations(sorted(by_rung), 2) if (p := _pair_row(a, b, by_rung)) is not None]
+    graded = [(text, gap) for text, n, gap in pairs if n >= MIN_REVIEWS]
+    evidence = tuple(text for text, _, _ in pairs)
+    if not graded:
+        return Row(ROW_AGREEMENT, SECTION, Status.NA, f"{len(pairs)} rung pair(s) share a PR, none with n >= "
+                   f"{MIN_REVIEWS} reviews of each rung on those PRs; not graded", TARGET_AGREEMENT, evidence)
+    off = [text for text, gap in graded if round(gap, 6) > AGREEMENT_TOLERANCE]
+    value = (f"{len(graded) - len(off)} of {len(graded)} graded pair(s) within {AGREEMENT_TOLERANCE:.2f}: "
+             + "; ".join(text for text, _ in graded))
+    if not off:
+        return Row(ROW_AGREEMENT, SECTION, Status.PASS, value, TARGET_AGREEMENT, evidence)
+    return Row(ROW_AGREEMENT, SECTION, Status.WARN, value, TARGET_AGREEMENT, evidence,
+               f"read the same PRs for the pair(s) over the gap ({'; '.join(off)}): the harsher rung's HIGH that is "
+               "not demonstrated or can be fixed afterwards becomes MEDIUM, and a demonstrated HIGH the other rung "
+               f"missed tightens it, against {RUBRIC}; record each on hstack#4783")
+
+
+def _comparison_rows(reviews: Sequence[Review]) -> list[Row]:
+    by_rung = _fresh_by_rung(reviews)
+    return [_healthy_row(by_rung), _agreement_row(by_rung)]
+
+
+def rows(reviews: Sequence[Review], large_lines: int) -> list[Row]:
+    """Every row; ``large_lines`` is ``review_high_under_min_pr_lines``, the PR size the HIGH low side grades."""
+    by_rung: dict[str, list[Review]] = defaultdict(list)
+    for review in reviews:
+        if review.fresh:
+            by_rung[review.rung].append(review)
+    rung_rows = [row for rung in sorted(by_rung) for row in _rung_rows(rung, by_rung[rung], large_lines)]
+    if not rung_rows:
+        rung_rows = [Row(ROW_RUNGS, SECTION, Status.NA, f"no fresh verdict on a PR {WINDOW}",
+                         target_high(large_lines))]
+    compared = [] if not any(r.fresh for r in reviews) else _comparison_rows(reviews)
+    return [_rounds_row(reviews), _wait_row(reviews), *rung_rows, *compared]
+
+
+def collect(ctx: Context) -> list[Row]:
+    """One read. A failed read is UNKNOWN, one row per fixed id (exit 2, a stderr line), like ``guarded``."""
+    large_lines = ctx.board.review_high_under_min_pr_lines
+    try:
+        reviews = reviews_read.read(ctx)
+    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
+        targets = ((ROW_ROUNDS, TARGET_ROUNDS), (ROW_WAIT, TARGET_WAIT), (ROW_RUNGS, target_high(large_lines)),
+                   (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT))
+        return [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
+    return rows(reviews, large_lines)

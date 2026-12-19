@@ -1,0 +1,1 @@
+- Adopt hstack 0.15.87: CI (quality, managed drift guard, Main CI), Agent Review (codex, then grok) and the guarded merge.

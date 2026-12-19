@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Push a PR branch AND record that THIS session moved it.
+#
+# Drop-in prefix for `git push`:  scripts/pr-push.sh origin HEAD
+# Every argument is forwarded verbatim to `git push`.
+#
+# WHY this exists rather than a reader-side inference: the takeover clock in
+# CLAUDE.md reads the branch's last-commit date, and that reading cannot say
+# WHOSE commit it was — every agent in this fleet commits as the same user, so
+# author/committer identity distinguishes nothing. Measured on PR #8704
+# (2026-09-09): a session's own subagent pushed, the clock read `8m`, and the
+# session reported its own work as "owned by a live session" and stood down.
+#
+# The record must therefore be written by whatever path actually pushes. A
+# record written by the READER is worthless — it would go stale silently and
+# could never distinguish anybody from anybody.
+#
+# THIS SCRIPT DECIDES NOTHING, AND PARSES NOTHING. It does exactly two things
+# the recorder cannot do for itself: it snapshots the local refs BEFORE the
+# push (the only immutable reading of what each source pointed at — a push can
+# move its own source, e.g. `refs/remotes/origin/main` beside `main:main`), and
+# it captures git's own `--porcelain` report. Everything else is measured in
+# tested Python: the destination from git's `To <url>` lines, and whether the
+# push landed from `git ls-remote` against that URL. Ahead of both, it enforces
+# the verdict of `pr_push_static_preflight.py` (see the block below): it reads
+# that script's answer and its exit status, never git's arguments.
+#
+# Every earlier version re-derived git's behaviour HERE and was wrong in the
+# false-OWN direction three review rounds running (#8768): exit zero read as "I
+# pushed it"; the destination resolved by asking `git remote get-url` about the
+# first non-option argument; and a dry-run test that missed `-vn`, then
+# `--dry`, then `--push-option -- -n`. Enumerating git's argument spellings
+# could not converge, so nothing here reads the arguments at all — a dry run
+# leaves the remote where it was, which no spelling can change.
+#
+# A push that FAILS still fails non-zero, unchanged. A push that SUCCEEDS is
+# never turned into a script failure by anything downstream of it: a
+# consumer that never configured `pr_push.record_dir`, a session with no
+# identity to credit the push to (`HSTACK_SESSION_ID` unset, no
+# `CLAUDE_CODE_MESSAGING_SOCKET`), and a config that could not be read at
+# all (a stale `hstack` install, a malformed `.hstack.yaml`) all print a
+# WARNING naming the cause and exit 0 -- the git push already landed by the
+# time any of these fire, and an unrecorded push must read as UNKNOWN later,
+# never as a failed push right now.
+
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "pr-push: usage: scripts/pr-push.sh <git push args...>" >&2
+  exit 2
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+
+# The recorder sits BESIDE this wrapper's REAL file, not beside a symlink to
+# it. hstack's own dogfood copy is `scripts/pr-push.sh -> ../templates/scripts/
+# pr-push.sh` (only the entry point is symlinked; its sibling `pr_push_*.py`
+# modules are not), so `dirname "${BASH_SOURCE[0]}"` on the symlink path
+# yields `scripts` — a real directory with none of the Python siblings in it.
+# `pwd -P` only resolves symlinks IN THAT DIRNAME's own path, never the
+# trailing symlink FILE itself, so it lands on the wrong directory too.
+# Resolve the symlink chain by hand instead (agent-review HIGH: a push made
+# the way `own-pr.md`/`.hstack.yaml` recommend, through `scripts/pr-push.sh`,
+# was refused as "the push recorder is missing").
+source_path="${BASH_SOURCE[0]}"
+while [ -h "$source_path" ]; do
+  link_dir="$(cd -P "$(dirname "$source_path")" && pwd)"
+  target="$(readlink "$source_path")"
+  case "$target" in
+    /*) source_path="$target" ;;
+    *) source_path="${link_dir}/${target}" ;;
+  esac
+done
+script_dir="$(cd -P "$(dirname "$source_path")" && pwd)"
+recorder="${script_dir}/pr_push_record.py"
+if [ ! -f "$recorder" ]; then
+  echo "pr-push: BLOCKED - the push recorder is missing at $recorder. Refusing to push unrecordably: an unrecorded push reads as a PEER's forever." >&2
+  exit 2
+fi
+
+# The cheap static gates CI's `quality` job runs (size caps, fragment shapes,
+# registries, generated maps), BEFORE the push: a head that fails one reaches
+# CI, fails there, and the repair push voids the review verdicts (#4302; a
+# consumer measured 9 of 15 agent PRs in one night). Python decides whether this push
+# moves a branch (a dry run, a deletion or a tags-only push skips) and judges
+# HEAD, per `pr_push.static_preflight` in `.hstack.yaml`; this wrapper only
+# enforces the answer. `PR_PUSH_STATIC_PREFLIGHT=off` skips it for one push,
+# loudly; any other non-empty value is refused rather than guessed at.
+preflight="${script_dir}/pr_push_static_preflight.py"
+
+# The host-wide push lane (scripts/push_lane.py, `pr_push.lane_max` in .hstack.yaml): the static preflight and the
+# final `git push` (its pre-push hook included) each run in one of at most N slots on this host, first come first
+# served, across every worktree and repo. Over the lane a push queues up to `pr_push.lane_max_wait_seconds`, then
+# exits 75 naming the holders; nothing running is stopped. Donor: lose-it push_lane.py (b2).
+lane="${script_dir}/push_lane.py"
+if [ ! -f "$lane" ]; then
+  echo "pr-push: REFUSED - the push lane is missing at $lane; nothing was pushed. Sync it." >&2
+  exit 2
+fi
+if [ ! -f "${script_dir}/push_lane_settings.py" ]; then
+  echo "pr-push: REFUSED - the push lane settings reader is missing at ${script_dir}/push_lane_settings.py; nothing was pushed. Sync it." >&2
+  exit 2
+fi
+# The marker name and the mode come from the repository config (<repo.env_var_prefix>_PUSH_LANE_MEMBER,
+# `pr_push.lane`); an unreadable config refuses here (exit 2) unless PR_PUSH_STATIC_PREFLIGHT=off.
+lane_settings="$(python3 "$lane" settings --repo-root "$repo_root")" || {
+  echo "pr-push: REFUSED - invalid preflight, lane or pre-push guard configuration (cause above); nothing was pushed." >&2
+  exit 2
+}
+read -r lane_member_var lane_mode guards_mode <<<"$lane_settings"
+# This push's whole subtree carries its PID: a NESTED pr-push.sh whose marker names a live ancestor takes no second slot.
+export "${lane_member_var}=${!lane_member_var:-$$}"
+# Only a push that moves a branch queues; the classifier's `skip` (tags only, a deletion, a dry run) holds no slot.
+# An unclassifiable push (the preflight missing, or switched off) reads as a branch push: it queues.
+lane_kind=run
+if [ -f "$preflight" ] && [ -z "${PR_PUSH_STATIC_PREFLIGHT:-}" ]; then
+  lane_kind="$(python3 "$preflight" classify --repo-root "$repo_root" -- "$@")"
+fi
+in_lane() {  # <phase> <command...>: the command inside a lane slot, unless the push moves no branch
+  local phase="$1"
+  shift
+  case "$lane_kind" in
+    skip\ *) "$@" ;;
+    *) if [ "$lane_mode" = off ]; then "$@"; return; fi  # `pr_push.lane: off`: this repository runs its own lane
+       python3 "$lane" run --owner "$$" --phase "$phase" --repo-root "$repo_root" -- "$@" ;;
+  esac
+}
+lane_retry_exit() {  # exit 75 naming the lane: no slot came free within its deadline
+  echo "pr-push: NOT PUSHED - no push-lane slot came free within its deadline (exit 75; the holders are named above); retry: bash scripts/pr-push.sh$(printf ' %q' "$@")" >&2
+  exit 75
+}
+case "${PR_PUSH_STATIC_PREFLIGHT:-}" in
+  off)
+    echo "pr-push: WARNING: static preflight skipped by PR_PUSH_STATIC_PREFLIGHT=off; a head that fails a cheap CI check will cost a review round" >&2
+    ;;
+  "")
+    if [ ! -f "$preflight" ]; then
+      echo "pr-push: REFUSED - the static preflight is missing at $preflight; it cannot be read, so it does not pass. Sync it, or push with PR_PUSH_STATIC_PREFLIGHT=off." >&2
+      exit 2
+    fi
+    push_kind="$(python3 "$preflight" classify --repo-root "$repo_root" -- "$@")"
+    case "$push_kind" in
+      run)
+        preflight_status=0
+        in_lane preflight python3 "$preflight" run --repo-root "$repo_root" >&2 || preflight_status=$?
+        if [ "$preflight_status" -eq 75 ]; then
+          lane_retry_exit "$@"
+        fi
+        if [ "$preflight_status" -eq 2 ]; then
+          echo "pr-push: REFUSED - invalid preflight, lane or pre-push guard configuration (cause above); nothing was pushed." >&2
+          exit 2
+        fi
+        if [ "$preflight_status" -ne 0 ]; then
+          echo "pr-push: REFUSED by the static preflight; fix the check(s) above, commit, and push again (or PR_PUSH_STATIC_PREFLIGHT=off for this one push)" >&2
+          exit 3
+        fi
+        ;;
+      skip\ *)
+        echo "pr-push: static preflight not run: ${push_kind#skip }" >&2
+        ;;
+      *)
+        echo "pr-push: REFUSED - the static preflight classifier answered '$push_kind' (expected 'run' or 'skip <reason>')." >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "pr-push: REFUSED - PR_PUSH_STATIC_PREFLIGHT='${PR_PUSH_STATIC_PREFLIGHT}' is not understood; the only value is 'off' (unset it to run the preflight)." >&2
+    exit 2
+    ;;
+esac
+
+# The pre-push guard set (scripts/prepush_guards.py, `pr_push.prepush_guards` in .hstack.yaml): the pytest guards the
+# repository declares run on a CI RUNNER through the exact-commit route (gated-pytest.sh --remote), never on this
+# host, against the HEAD this push sends. A red guard refuses the push (exit 4) unless the base is red the same way
+# (a WARN naming the base run); no runner result exits 75 and pushes nothing. No declared guard runs nothing.
+# `<PREFIX>_PREPUSH_GUARDS=skip:<reason>` (`HSTACK_` here; `pr_push.prepush_guards_mode: off` hands the set to a consumer's own) skips only an approved waiver (scripts/prepush_route.py). Donor: the
+# reference consumer's prepush_guards.py, prepush_route.py, prepush_inherited_red.py (loseit-reference-2026-12/b1).
+guards="${script_dir}/prepush_guards.py"
+# `pr_push.prepush_guards_mode: off`: this repository runs its own guard set, so the canonical script is never loaded.
+case "$guards_mode:$lane_kind" in
+  off:*|canonical:skip\ *) ;;
+  *)
+    if [ ! -f "$guards" ]; then
+      echo "pr-push: REFUSED - the pre-push guard set is missing at $guards; nothing was pushed. Sync it." >&2
+      exit 2
+    fi
+    guards_status=0
+    python3 "$guards" --repo-root "$repo_root" -- "$@" >&2 || guards_status=$?
+    case "$guards_status" in
+      0) ;;
+      4)
+        echo "pr-push: REFUSED by the pre-push guard set; a guard is red (named above). Fix it, commit, and push again (or <PREFIX>_PREPUSH_GUARDS=skip:<an approved waiver>)" >&2
+        exit 4
+        ;;
+      75)
+        echo "pr-push: NOT PUSHED - a CI runner gave the pre-push guard set no result (exit 75); retry: bash scripts/pr-push.sh$(printf ' %q' "$@")" >&2
+        exit 75
+        ;;
+      *)
+        echo "pr-push: REFUSED - the pre-push guard set exited $guards_status (a usage or config error, named above); nothing was pushed." >&2
+        exit 2
+        ;;
+    esac
+    ;;
+esac
+
+porcelain_out="$(mktemp "${TMPDIR:-/tmp}/pr-push-porcelain.XXXXXX")"
+refs_before="$(mktemp "${TMPDIR:-/tmp}/pr-push-refs.XXXXXX")"
+trap 'rm -f "$porcelain_out" "$refs_before"' EXIT
+
+# BEFORE the push, and only here: once git has run, a source ref this push
+# moved no longer points at what it sent.
+git -C "$repo_root" for-each-ref --format='%(objectname) %(refname)' > "$refs_before"
+# `HEAD` is a legal push source and is not a ref `for-each-ref` lists. An
+# unborn HEAD has no object and is simply absent — an explicit case, not a
+# swallowed failure: `--verify --quiet` exits 1 with no output for it.
+if head_oid="$(git -C "$repo_root" rev-parse --verify --quiet HEAD)"; then
+  printf '%s HEAD\n' "$head_oid" >> "$refs_before"
+fi
+
+# `--porcelain` changes only the machine-readable stdout; every argument the
+# caller passed still applies.
+#
+# The pipeline's status is read from PIPESTATUS rather than left to
+# `pipefail` + `set -e`, because git CAN die of SIGPIPE on its own (exit
+# 141, no output at all): on a dry run with `--push-option`, git sends an
+# empty command list, receive-pack exits on that flush, and git then writes
+# the push options into the closed pipe. Measured on Main CI (9e173b752) and
+# locally under load. That exit is git's, so it is forwarded unchanged — but
+# never silently: a bare 141 with an empty stderr names nothing.
+set +e
+in_lane push git push --porcelain "$@" | tee "$porcelain_out"
+pipe_status=("${PIPESTATUS[@]}")
+set -e
+push_rc="${pipe_status[0]}"
+if [ "$push_rc" -eq 75 ] && [ ! -s "$porcelain_out" ]; then
+  lane_retry_exit "$@"
+fi
+tee_rc="${pipe_status[1]}"
+if [ "$push_rc" -ne 0 ]; then
+  if [ "$push_rc" -eq 141 ]; then
+    echo "pr-push: git push was killed by SIGPIPE (exit 141): the remote end closed the connection while git was still writing (a known git race on a dry run with --push-option). Nothing is recorded; re-run the push if it was meant to land." >&2
+  else
+    echo "pr-push: git push failed with exit $push_rc. Nothing is recorded." >&2
+  fi
+  exit "$push_rc"
+fi
+if [ "$tee_rc" -ne 0 ]; then
+  # The push already landed; per the contract above it is never turned into
+  # a failure here, only left unrecorded (UNKNOWN), loudly.
+  echo "pr-push: WARNING - the push succeeded but its porcelain report could not be captured to $porcelain_out (tee exit $tee_rc); the push is NOT recorded and will read as UNKNOWN." >&2
+  exit 0
+fi
+
+python3 "$recorder" record-push-result \
+  --repo-root "$repo_root" \
+  --porcelain-file "$porcelain_out" \
+  --refs-before-file "$refs_before"

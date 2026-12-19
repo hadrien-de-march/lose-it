@@ -1,0 +1,144 @@
+"""Full-rerun guard (loseit-reference-2026-12 a9): refuse a WHOLE suite or shard rerun when only failures need proving.
+
+Re-proving a fix reruns only what failed: ``scripts/remote-tests.sh <the failing test files>``, never the whole suite
+(a ``remote-tests.sh`` call with no file list) and never a whole ``deploy-candidate.yml`` dispatch. The rule table is
+``DEFAULT_RULES`` plus the ``full_rerun_rules`` list of ``agent_bash_guards.json`` (``agent_hooks.full_rerun_rules``
+in ``.hstack.yaml``, ``{"pattern": <regex>, "what": <text>}`` each), so a consumer adds its own whole-run commands.
+
+Each rule is a regex matched from the START of every shell segment (split on ``;``, ``&&``, ``||``, ``|``, a
+standalone ``&`` and newlines outside quotes) AFTER the segment's leading ``VAR=value`` words and its redirections
+are removed and its quotes are resolved, so a ``-m`` commit message that names a script never matches and
+``bash "scripts/remote-tests.sh"`` does. A command holding ``<<`` anywhere is in doubt and fails closed: every line is
+ALSO checked with its quotes dropped, so a heredoc body line that reads as a whole run is refused like a command
+(write such text to a file and pass ``-F <file>``, or set the override). A segment whose LEADING assignment words
+carry ``<PREFIX>_FULL_RUN_REASON="<why>"`` (any prefix, e.g. ``HSTACK_FULL_RUN_REASON`` or ``MY_APP_FULL_RUN_REASON``,
+a non-empty reason) passes and the override is logged once; the same text in a comment or an argument authorizes
+nothing. Targeted runs (a file list, ``--fails``, ``--row``) match no rule. The guard never raises: a bad rule is
+skipped with a note.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+
+OVERRIDE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*_FULL_RUN_REASON=(.+)", re.S)
+# A quoted string or an escaped character is skipped whole, so a separator inside it never splits a segment.
+_SHELL_PARTS = re.compile(r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*')|(?P<sep>\|\||&&|;|\||\n|(?<![<>|])&(?!>))""", re.S)
+# In a command in doubt (see _segments) quotes and escapes are dropped, and a substitution or group bracket breaks
+# the line, so `$(bash scripts/remote-tests.sh)` in an unquoted heredoc body is checked as its own segment.
+_QUOTING = re.compile(r"""['"\\]""")
+_DOUBT_BREAKS = re.compile(r"[`(){}]")
+_ASSIGNMENTS = re.compile(r"""^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*""")
+# The target is one whole shell word: quoted and escaped parts included, so `&>'test log'` leaves nothing behind.
+_REDIRECTIONS = re.compile(
+    r"""\s*(?:&>>?|\d*[<>]+&?)\s*(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s'"\\<>])+"""
+)
+_SPACE_MARK = "\u2423"  # stands in for a space INSIDE one argument of `gh workflow run`, so a rule reads it as one word
+_SHELL_WORDS = r"(?:(?:time|exec|env|command|bash|sh|zsh)\s+)*"
+DEFAULT_RULES: tuple[tuple[str, str], ...] = (
+    # No file list after the script: remote_tests.py then runs every shard of the suite.
+    # Options that take a value are skipped with it; `--fails` and `--row` select failures, so they never read as a
+    # whole run.
+    (rf"^{_SHELL_WORDS}(?:\S*/)?remote-tests\.sh"
+     r"(?:\s+(?:--(?:poll-seconds|timeout-minutes)(?:=|\s+)\S+|-(?!-(?:fails|row)(?:=|\s|$))\S*))*\s*$",
+     "runs the whole suite on every shard (no test file named)"),
+    # Leading options (`--ref X`, `-R owner/repo`, `-f k=v`) may stand before the workflow name.
+    (rf"^{_SHELL_WORDS}gh\s+workflow\s+run\s+"
+     r"(?:(?:--(?:ref|repo|field|raw-field)(?:=|\s+)|-[RrfF]\s*)\S+\s+|--json\s+)*"
+     r"(?!-)\S*deploy-candidate\.yml\b",
+     "dispatches every shard of deploy-candidate"),
+)
+INSTEAD = ("Rerun ONLY the failures: `bash scripts/remote-tests.sh <the failing test files>` (or the consumer's "
+           "`--fails` / `--row <id>` form). A full run truly needed passes with `<PREFIX>_FULL_RUN_REASON=\"<why>\"` "
+           "in front of that command (logged).")
+
+
+def compile_rules(extra: object) -> tuple[list[tuple[re.Pattern[str], str]], list[str]]:
+    """``(compiled rules, notes)``: the defaults, then each well-formed rule of ``extra``; a bad one is a note."""
+    rules = [(re.compile(pattern), what) for pattern, what in DEFAULT_RULES]
+    notes: list[str] = []
+    for index, item in enumerate(extra if isinstance(extra, list) else []):
+        try:
+            rules.append((re.compile(item["pattern"]), str(item["what"])))
+        except (re.error, KeyError, TypeError) as exc:
+            notes.append(f"full_rerun_rules[{index}] skipped ({type(exc).__name__}: {exc})")
+    return rules, notes
+
+
+def _split(command: str) -> list[str]:
+    """``command`` split at the shell separators that stand outside quotes."""
+    parts: list[str] = []
+    start = 0
+    for token in _SHELL_PARTS.finditer(command):
+        if token.group("sep"):
+            parts.append(command[start:token.start()])
+            start = token.end()
+    parts.append(command[start:])
+    return parts
+
+
+def _segments(command: str) -> list[str]:
+    """The segments to check, each once: the quote-aware split, plus the doubt split when a ``<<`` appears.
+
+    A heredoc body is literal text in which quotes and comments mean nothing, so the quote-aware split can misread
+    which lines run (an apostrophe in a body opens a "quote" that swallows a later real command). Telling a body from
+    a command means parsing openers and delimiters, which three review rounds showed is a bypass each time. So any
+    ``<<`` (quoted or not, here-strings too) is doubt: every line, with its quotes and escapes dropped and broken at
+    each substitution or group bracket, is checked as well. Doubt only ever adds segments, so it refuses more and never
+    less (a false refusal is the safe side); the leading ``<PREFIX>_FULL_RUN_REASON`` override still passes.
+    """
+    found = _split(command)
+    if "<<" in command:
+        found += _split(_DOUBT_BREAKS.sub("\n", _QUOTING.sub("", command)))
+    return list(dict.fromkeys(part.strip() for part in found))
+
+
+def _keep_arguments_whole(words: list[str]) -> list[str]:
+    """``words``, with the spaces inside each argument after ``gh workflow run`` marked, so ``-f 'note=a b'`` is one."""
+    for index in range(len(words) - 2):
+        if words[index:index + 3] == ["gh", "workflow", "run"]:
+            return words[:index + 3] + [re.sub(r"\s", _SPACE_MARK, word) for word in words[index + 3:]]
+    return words
+
+
+def _core(segment: str) -> str:
+    """The segment without its leading ``VAR=value`` words and its redirections, quotes resolved."""
+    core = _REDIRECTIONS.sub("", _ASSIGNMENTS.sub("", segment, count=1)).strip()
+    try:
+        return " ".join(_keep_arguments_whole(shlex.split(core, comments=True)))
+    except ValueError:
+        return core  # an unterminated quote: match the raw text rather than skip the segment
+
+
+def _leading_reason(segment: str) -> str | None:
+    """The non-empty ``<PREFIX>_FULL_RUN_REASON`` value among the segment's LEADING assignment words, else None."""
+    leading = _ASSIGNMENTS.match(segment)
+    try:
+        words = shlex.split(leading.group()) if leading else []
+    except ValueError:
+        return None  # an unterminated quote: no reason is read from it, so the run stays refused
+    for word in words:
+        found = OVERRIDE.fullmatch(word)
+        if found is not None and found.group(1).strip():
+            return found.group(1)
+    return None
+
+
+def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[str], list[tuple[str, str]]]:
+    """``(refusals, overrides)``: why each unexcused segment is refused, and ``(segment, reason)`` of each override."""
+    refused: list[str] = []
+    overrides: list[tuple[str, str]] = []
+    excused: set[tuple[str, str]] = set()  # (core, reason): a doubt copy of an overridden segment logs it once
+    for segment in _segments(command):
+        core = _core(segment)
+        what = next((w for pattern, w in rules if pattern.match(core)), None)
+        if what is None:
+            continue
+        given = _leading_reason(segment)
+        if given is None:
+            refused.append(f"`{core[:120]}` {what}. {INSTEAD}")
+        elif (core, given) not in excused:
+            excused.add((core, given))
+            overrides.append((segment, given))
+    return refused, overrides

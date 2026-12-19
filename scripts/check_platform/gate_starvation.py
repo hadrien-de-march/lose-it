@@ -1,0 +1,310 @@
+"""Live CI starvation (section ``ci``): PR gate jobs no box serves, and paid boxes idle beside a queue.
+
+Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row a31), where a half-day of PR
+``quality`` jobs waited beside idle paid boxes and nobody noticed until asked. ``ci_pool_tier_wait_<tier>`` and
+``ci_pool_queue_wait`` grade p90 over 7 days from the served ledger and GitHub's job timings, so they cannot see a
+live episode. These two rows grade the scaler's NEWEST ticks and read the scaler's tick log only: this module makes
+NO GitHub call, and it measures nothing the tier rows already measure (it reads no served ledger and no job timing).
+``gate_starvation_watch`` sends one notification per episode from the same grading.
+
+* ``ci_pr_gate_wait``: FAIL when a gate kind (``check_platform.gate_starvation.gate_kinds``) has had a create
+  deficit above 0 at EVERY tick for more than :data:`GATE_WAIT_LIMIT`, up to the newest tick. The scaler's per-kind
+  line ``kind <k>: demand D, ...; deficit F`` counts the queued jobs no idle runner, booting box or awaiting box
+  takes, so a deficit that stays is a kind the scaler cannot buy a box for (count cap, spend ceiling, provider).
+  The lines carry no job identity: the duration is the KIND's, never one job's wait.
+* ``ci_box_busy_ratio``: FAIL when ONE box has sat awaiting its next config, at every tick for at least
+  :data:`BUSY_SUSTAIN` up to the newest one, while its kind had queued jobs the scaler neither held nor found
+  unservable, and fewer than :data:`BUSY_RATIO_FLOOR` of the probed boxes were busy. Busy = phase ``running`` and
+  named neither idle, booting nor awaiting by the tick's own lines. The SAME box must wait through the streak (the
+  scaler logs no job identity, a box's name is the identity it does log): a queue that turns over each tick, every
+  job fed within one, leaves no box awaiting across ticks and is not waste.
+
+A tick is the lines logged up to its ``tick done`` line; a tick without it (a fatal one) is dropped, never graded.
+A streak breaks at a tick that does not meet the condition, or at a gap over :data:`MAX_GAP` between ticks (a stopped
+scaler is not starvation). UNMEASURED when the newest tick is older than that gap; UNKNOWN when the log cannot be
+read, a known line does not parse, or a configured gate kind is not in the newest tick (a renamed kind is not a
+healthy lane); NA without ``check_platform.gate_starvation``. The log is read from its end over the last
+:data:`TAIL_BYTES`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Final
+from zoneinfo import ZoneInfo
+
+from check_platform.context import Context, expand, guarded, parse_instant
+from check_platform.gate_starvation_config import GateStarvation
+from check_platform.rows import MeasureError, Row, Status
+
+SECTION = "ci"
+GATE_ROW = "ci_pr_gate_wait"
+BUSY_ROW = "ci_box_busy_ratio"
+ROW_IDS: Final = (GATE_ROW, BUSY_ROW)
+# UNVALIDATED: operator order 2026-11-30 ("waited more than 10 min for a runner"); a box boots in about 3 min.
+GATE_WAIT_LIMIT: Final = timedelta(minutes=10)
+# UNVALIDATED: operator order 2026-11-30 ("below 70 % busy while jobs queue").
+BUSY_RATIO_FLOOR: Final = 0.70
+# UNVALIDATED: the same span as the gate limit, so both rows open an episode on the same clock.
+BUSY_SUSTAIN: Final = timedelta(minutes=10)
+# UNVALIDATED: ticks come about every 90 s; a 10 min silence is a stopped scaler (the CPU adapter's bound).
+MAX_GAP: Final = timedelta(seconds=600)
+# UNVALIDATED: about 8 h of ticks at the 2026-12-17 log rate, far past both spans.
+TAIL_BYTES: Final = 2 * 1024 * 1024
+SOURCE = "read the CI scaler's tick log"
+
+_STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) hcloud-ci-scaler: (.*)$")
+_PHASE = re.compile(r"^box (\S+): phase=([a-z-]+) ")
+_KIND = re.compile(r"^kind (\S+): demand (\d+), booting \[(.*?)\], awaiting a config \[(.*?)\] \(reusable \d+\), "
+                   r"unservable \[(.*?)\], held for a busy fixed runner \[(.*?)\], held for a pool guest slot "
+                   r"\[(.*?)\]; deficit (\d+)\s*$")
+_SUPPLY = re.compile(r"^supply: \d+ idle runner\(s\) \[(.*?)\]")
+TARGET_GATE = (f"no gate kind with a create deficit (queued jobs no runner or box serves) for more than "
+               f"{GATE_WAIT_LIMIT.total_seconds() / 60:.0f} min (OPERATOR 2026-11-30)")
+TARGET_BUSY = (f"live CI boxes at least {BUSY_RATIO_FLOOR:.0%} busy whenever jobs they could take queue: no box "
+               f"awaits its config beside such a queue for {BUSY_SUSTAIN.total_seconds() / 60:.0f} min "
+               "(OPERATOR 2026-11-30)")
+ACTION = ("read the scaler's tick log for the starved kind's binding limit ('count cap', 'spend ceiling refuses', a "
+          "refused create); raise it under a DECIDED in `linux_runners`, then `hstack sync`")
+
+
+@dataclass(frozen=True)
+class KindLine:
+    """One ``kind <k>: ...`` line of a tick: its queue and what serves it."""
+
+    demand: int
+    booting: frozenset[str]
+    awaiting: frozenset[str]
+    held: int  #: unservable, grace-held and guest-held jobs: waiting by design, never starvation
+    deficit: int
+
+    def waiting(self) -> int:
+        """Queued jobs neither held nor unservable."""
+        return max(0, self.demand - self.held)
+
+
+@dataclass
+class Tick:
+    """One scaler tick: the boxes it probed and its per-kind lines."""
+
+    at: datetime | None = None
+    phases: dict[str, str] = field(default_factory=dict)
+    idle: set[str] = field(default_factory=set)
+    kinds: dict[str, KindLine] = field(default_factory=dict)
+
+    def not_busy(self) -> set[str]:
+        named = {name for line in self.kinds.values() for name in (*line.booting, *line.awaiting)}
+        return named | self.idle
+
+    def busy(self) -> int:
+        free = self.not_busy()
+        return sum(phase == "running" and name not in free for name, phase in self.phases.items())
+
+    def under_floor(self) -> bool:
+        return bool(self.phases) and self.busy() < BUSY_RATIO_FLOOR * len(self.phases)
+
+    def stuck_candidates(self) -> dict[str, str]:
+        """Box name to kind: awaiting boxes of a kind that has jobs queued and unheld, while under the busy floor."""
+        if not self.under_floor():
+            return {}
+        return {box: kind for kind, line in self.kinds.items() if line.waiting() > 0 for box in line.awaiting}
+
+
+@dataclass(frozen=True)
+class Streak:
+    start: datetime
+    end: datetime
+
+    @property
+    def length(self) -> timedelta:
+        return self.end - self.start
+
+
+def _names(listed: str) -> frozenset[str]:
+    return frozenset(name.strip().strip("'\"") for name in listed.split(",") if name.strip())
+
+
+def _kind_line(tick: Tick, body: str, line: str) -> None:
+    found = _KIND.match(body)
+    if found is None:
+        raise MeasureError(SOURCE, f"a 'kind <k>: demand ...' line does not parse: {line[:300]}")
+    held = sum(len(_names(found.group(i))) for i in (5, 6, 7))
+    tick.kinds[found.group(1)] = KindLine(int(found.group(2)), _names(found.group(3)), _names(found.group(4)), held,
+                                          int(found.group(8)))
+
+
+def _fold(tick: Tick, body: str, line: str) -> None:
+    if (phase := _PHASE.match(body)) is not None:
+        tick.phases[phase.group(1)] = phase.group(2)
+    elif body.startswith("kind ") and ": demand " in body:
+        _kind_line(tick, body, line)
+    elif (supply := _SUPPLY.match(body)) is not None:
+        tick.idle |= _names(supply.group(1))
+
+
+def parse_ticks(lines: list[str], *, cut: bool = False) -> list[Tick]:
+    """The complete ticks, oldest first. A box line after a kind line opens a new tick (the one before it died before
+    its ``tick done`` and is dropped); with ``cut`` the first complete tick may have lost its box lines: dropped."""
+    done: list[Tick] = []
+    building = Tick()
+    for line in lines:
+        stamped = _STAMP.match(line)
+        if stamped is None:
+            continue
+        body = stamped.group(2)
+        if body.startswith("tick done"):
+            building.at = parse_instant(stamped.group(1))
+            done.append(building)
+            building = Tick()
+            continue
+        if _PHASE.match(body) and building.kinds:
+            building = Tick()
+        _fold(building, body, line)
+    return done[1:] if cut and done else done
+
+
+def newest_streak(ticks: list[Tick], holds: Callable[[Tick], bool]) -> Streak | None:
+    """The unbroken run of ticks meeting ``holds`` that ends at the newest tick, or None."""
+    if not ticks or not holds(ticks[-1]):
+        return None
+    start = len(ticks) - 1
+    while start > 0 and holds(ticks[start - 1]) and _at(ticks[start]) - _at(ticks[start - 1]) <= MAX_GAP:
+        start -= 1
+    return Streak(_at(ticks[start]), _at(ticks[-1]))
+
+
+def _at(tick: Tick) -> datetime:
+    if tick.at is None:
+        raise MeasureError(SOURCE, "a complete tick without its instant")
+    return tick.at
+
+
+def longest_wait(ticks: list[Tick]) -> tuple[str, str, Streak] | None:
+    """The box (name, kind, streak) awaiting a config longest, unbroken up to the newest tick, beside queued jobs."""
+    since: dict[str, datetime] = {}
+    previous: Tick | None = None
+    for tick in ticks:
+        joined = previous is not None and _at(tick) - _at(previous) <= MAX_GAP
+        stuck = tick.stuck_candidates()
+        since = {box: since[box] if joined and box in since else _at(tick) for box in stuck}
+        previous = tick
+    if not since:
+        return None
+    box, start = min(since.items(), key=lambda item: (item[1], item[0]))
+    return box, ticks[-1].stuck_candidates()[box], Streak(start, _at(ticks[-1]))
+
+
+def _tail(path: Path) -> tuple[list[str], bool]:
+    """The log's last :data:`TAIL_BYTES` as lines, and whether the read began mid-file (its first line is cut)."""
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - TAIL_BYTES))
+            raw = handle.read()
+    except OSError as exc:
+        raise MeasureError(f"read {path}", f"{type(exc).__name__}: {exc}") from exc
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    cut = size > TAIL_BYTES
+    return (lines[1:] if cut else lines), cut
+
+
+def read(cfg: GateStarvation, now: datetime, home: Path) -> tuple[Path, list[Tick]]:
+    """The scaler log's complete ticks up to ``now``, oldest first; an unreadable file raises naming it."""
+    path = expand(cfg.scaler_log, home)
+    lines, cut = _tail(path)
+    return path, [tick for tick in parse_ticks(lines, cut=cut) if _at(tick) <= now]
+
+
+def _minutes(span: timedelta) -> str:
+    return f"{span.total_seconds() / 60:.0f} min"
+
+
+def _stale(now: datetime, when: Callable[[datetime], str], path: Path, ticks: list[Tick], row_id: str,
+           target: str) -> Row | None:
+    if ticks and now - _at(ticks[-1]) <= MAX_GAP:
+        return None
+    newest = when(_at(ticks[-1])) if ticks else "none in the log tail"
+    return Row(row_id, SECTION, Status.UNMEASURED, f"no complete scaler tick in the last {_minutes(MAX_GAP)} "
+               f"(newest: {newest})", target, (str(path),),
+               "the CI box scaler is not ticking: read the scaler's launchd unit and its log, and bring it back")
+
+
+def _starved(kind: str) -> Callable[[Tick], bool]:
+    return lambda tick: kind in tick.kinds and tick.kinds[kind].deficit > 0
+
+
+def gate_row(cfg: GateStarvation, now: datetime, when: Callable[[datetime], str], path: Path,
+             ticks: list[Tick]) -> Row:
+    if (stale := _stale(now, when, path, ticks, GATE_ROW, TARGET_GATE)) is not None:
+        return stale
+    newest = ticks[-1]
+    absent = [kind for kind in cfg.gate_kinds if kind not in newest.kinds]
+    if absent:
+        raise MeasureError(SOURCE, f"gate kind(s) {absent} not in the newest tick's kind lines "
+                                   f"{sorted(newest.kinds)}: fix check_platform.gate_starvation.gate_kinds")
+    held = {kind: s for kind in cfg.gate_kinds if (s := newest_streak(ticks, _starved(kind))) is not None}
+    if not held:
+        return Row(GATE_ROW, SECTION, Status.PASS, f"no gate kind starved at {when(_at(newest))}", TARGET_GATE,
+                   (str(path),))
+    value = "; ".join(f"{kind}: deficit {newest.kinds[kind].deficit} now, at least "
+                      f"{min(t.kinds[kind].deficit for t in ticks if _at(t) >= s.start)} at every tick; unserved for "
+                      f"{_minutes(s.length)} (since {when(s.start)})" for kind, s in held.items())
+    breach = any(streak.length > GATE_WAIT_LIMIT for streak in held.values())
+    return Row(GATE_ROW, SECTION, Status.FAIL if breach else Status.PASS, value, TARGET_GATE, (str(path),),
+               ACTION if breach else "")
+
+
+def busy_row(now: datetime, when: Callable[[datetime], str], path: Path, ticks: list[Tick]) -> Row:
+    if (stale := _stale(now, when, path, ticks, BUSY_ROW, TARGET_BUSY)) is not None:
+        return stale
+    newest = ticks[-1]
+    value = (f"{newest.busy()} of {len(newest.phases)} probed boxes busy "
+             f"({newest.busy() / len(newest.phases):.0%})" if newest.phases else "no probed box")
+    value += f" at {when(_at(newest))}, {sum(k.waiting() for k in newest.kinds.values())} job(s) queued and not held"
+    wait = longest_wait(ticks)
+    if wait is None:
+        return Row(BUSY_ROW, SECTION, Status.PASS, value + "; no box awaiting beside such a queue under the floor",
+                   TARGET_BUSY, (str(path),))
+    box, kind, streak = wait
+    value += (f"; under {BUSY_RATIO_FLOOR:.0%} with box {box} ({kind}) awaiting its config beside queued jobs for "
+              f"{_minutes(streak.length)} (since {when(streak.start)})")
+    breach = streak.length >= BUSY_SUSTAIN
+    return Row(BUSY_ROW, SECTION, Status.FAIL if breach else Status.PASS, value, TARGET_BUSY, (str(path),),
+               ACTION if breach else "")
+
+
+def grade(cfg: GateStarvation, now: datetime, home: Path, when: Callable[[datetime], str]) -> list[Row]:
+    """Both rows from ONE read of the log; each failure is its own row's UNKNOWN."""
+    cache: list[tuple[Path, list[Tick]]] = []
+
+    def source() -> tuple[Path, list[Tick]]:
+        if not cache:
+            cache.append(read(cfg, now, home))
+        return cache[0]
+
+    return [*guarded(GATE_ROW, SECTION, TARGET_GATE, lambda: gate_row(cfg, now, when, *source())),
+            *guarded(BUSY_ROW, SECTION, TARGET_BUSY, lambda: busy_row(now, when, *source()))]
+
+
+def when_in(zone: str) -> Callable[[datetime], str]:
+    """``18:18 Paris 2026-10-13`` in ``zone``, the format of ``Context.when``, for a caller with no context."""
+    place = zone.rsplit("/", 1)[-1].replace("_", " ")
+
+    def when(instant: datetime) -> str:
+        local = instant.astimezone(ZoneInfo(zone))
+        return f"{local:%H:%M} {place} {local:%Y-%m-%d}"
+
+    return when
+
+
+def collect(ctx: Context) -> list[Row]:
+    cfg = ctx.board.gate_starvation
+    if cfg is None:
+        return [Row(row_id, SECTION, Status.NA, "no scaler log declared: check_platform.gate_starvation is unset",
+                    "no target") for row_id in ROW_IDS]
+    return grade(cfg, ctx.now, ctx.home, ctx.when)

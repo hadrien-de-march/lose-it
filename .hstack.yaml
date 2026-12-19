@@ -1,0 +1,106 @@
+# Pin the hstack version this repo consumes. Bump + `hstack sync` to adopt.
+#
+# 0.15.87 is the latest tag at adoption time; hstack#6769 registered lose-it (LOSEIT) as a fleet
+# repository (peer registry, GitHub fence, safety wrappers). `hstack sync` refuses unless the CLI
+# running it is exactly this version.
+hstack_version: "0.15.87"
+
+repo:
+  slug: "loseit"
+  github: "hadrien-de-march/lose-it"
+  env_var_prefix: "LOSEIT"
+  zip_name_prefix: "loseit"
+
+# role -> agent-name, named for the people who made food and energy measurable: the calorie
+# tables (Atwater), the measured combustion of food (Lavoisier), and the long diet studies (Keys).
+agents:
+  cto: "atwater"
+  researcher: "lavoisier"
+  solution_engineer: "keys"
+
+# The own-PR daemons are RENDERED but never started here; `allowed_hosts` makes a launchd
+# service fail closed anywhere except the operator's own machine.
+daemon:
+  allowed_hosts:
+    - macbook-pro-m4-hadrien
+
+# The default suite takes about 2 s, so the rendered quality lane declares one CPU.
+ci_quality_gate_cpu: 1
+
+# Which template groups to apply on `hstack sync`. Same set as the other fleet repos, with:
+#   * `backend_config` / `frontend_config` off: lose-it is a Python SDK and CLI, no server, no UI;
+#   * `claude_overlay_qtp` off: the trading-flavoured command overlay;
+#   * `ao` off: a single-operator SDK needs no multi-session orchestration;
+#   * `suite_shards` off: the whole default suite runs in about 2 s on one runner, so the weekly
+#     CX23 shard-wall check has nothing to measure.
+templates:
+  agent_rules: true
+  scripts: true
+  safety_hooks: true
+  agent_safety: true
+  claude: true
+  codex: true
+  claude_overlay_qtp: false
+  roles: true
+  ci: true
+  backend_config: false
+  frontend_config: false
+  coordination: true
+  changelog_d: true
+  docs: true
+  shell: true
+  ao: false
+  deploy_evidence: true
+  suite_shards: false
+
+# Daily Main CI, so a `main-ci/full` verdict is stamped on main without a dispatch per merge.
+focus_review:
+  dispatch_main_ci_after_merge: false
+  full_main_ci:
+    workflow: main-ci.yml
+    ref: main
+    sha_input: merge_sha
+    inputs:
+      full: "true"
+
+# CI placement. lose-it is a PUBLIC repository. Every build, test and control job runs on
+# GitHub-hosted `ubuntu-latest`: free for public repositories (GitHub-hosted rounding on public
+# repositories grades PASS, founders' decision 2026-11-03), and no self-hosted box ever runs code
+# from a pull request of a public repository. Only Agent Review needs a self-hosted runner,
+# because the reviewer logins live on the universal pool's review box (`pool-review`); fork pull
+# requests stay behind the repository's `all_external_contributors` approval policy.
+ci_runner: github-hosted
+ci_self_hosted_runner_labels: ["ubuntu-latest"]
+ci_gate_runner_labels: ["ubuntu-latest"]
+ci_control_workflow_runner_labels: ["ubuntu-latest"]
+ci_review_runner_labels: ["self-hosted", "pool-review"]
+
+main_ci:
+  full_schedule_cron: "41 5 * * *"
+  # Main CI quality defaults to the review pool; it runs this repository code, so it stays
+  # on GitHub-hosted like every other build and test job.
+  quality_runner_labels: ["ubuntu-latest"]
+  # The repository's own checks: uv, ruff, ruff format, and the default pytest suite. The
+  # pyproject `addopts` exclude the `requires_auth` marker, so no test calls the real Lose It API.
+  quality_steps:
+    - name: Install uv
+      run: python3 -m venv .venv-uv && .venv-uv/bin/python -m pip install --quiet uv
+    - name: uv sync
+      run: .venv-uv/bin/uv sync --frozen --python 3.12
+    - name: Ruff
+      run: .venv-uv/bin/uv run ruff check src tests
+    - name: Ruff format
+      run: .venv-uv/bin/uv run ruff format --check src tests
+    - name: Pytest (default suite, requires_auth excluded)
+      run: .venv-uv/bin/uv run pytest
+    - name: Validate changelog fragments
+      run: python3 scripts/changelog_fragments.py --check
+
+# lose-it has no pytest freshness watchdog, and the fleet cost snapshot is owned elsewhere.
+check_platform:
+  freshness_workflow: null
+  cost_scope: none
+
+# The deploy-evidence gate finds the quality verdict by job name.
+deploy_evidence:
+  quality_job: "Main CI quality"

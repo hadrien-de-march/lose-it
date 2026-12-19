@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "directives": [
+    {
+      "id": "subagent-model-and-effort-explicit",
+      "ref": "hstack#4275",
+      "date": "2026-11-14",
+      "scope": "every agent session in every repository that syncs agent_safety: every subagent launch sets its model and its reasoning effort, chosen for the task, and is announced; the budget is a long-term average",
+      "words": [
+        "do you launch agents at lower effort to match the budget?",
+        "do not silently do that",
+        "make sure it does not happen again in the future",
+        "you should optimize the model/effort of subagents for each tasks",
+        "you and all sessions",
+        "add all this to Claude.md at least",
+        "set it in hstack as well and propagate",
+        "even Fable can be used if you believe this is optimal, the goal is to maximise value/time with the budget given",
+        "the 1% is long term"
+      ],
+      "enforcement": [
+        {"kind": "hook", "id": "agent_effort_gate"},
+        {
+          "kind": "test",
+          "node": "tests/test_agent_effort_gate.py::test_the_registered_command_refuses_and_allows_through_the_rendered_script",
+          "source_only": true
+        },
+        {
+          "kind": "test",
+          "node": "tests/test_agent_effort_gate.py::test_a_launch_without_a_model_is_refused_naming_the_model",
+          "source_only": true
+        }
+      ]
+    },
+    {
+      "id": "subagent-tier-by-task-class",
+      "ref": "hstack#4314",
+      "date": "2026-11-14",
+      "scope": "every agent session in every repository that syncs agent_safety: every subagent launch states a task class (mechanical, investigation, critical) and stays within that class's model and effort ceiling unless a logged override gives a reason; a mechanical chore goes to one cheap runbook agent",
+      "words": [
+        "audit the results in order to improve all this",
+        "then pass to hstack for propagation",
+        "Gate enforces tier"
+      ],
+      "enforcement": [
+        {"kind": "hook", "id": "agent_effort_gate"},
+        {
+          "kind": "test",
+          "node": "tests/test_agent_effort_gate.py::test_a_launch_above_its_class_ceiling_is_refused_naming_class_ceiling_and_ask",
+          "source_only": true
+        },
+        {
+          "kind": "test",
+          "node": "tests/test_agent_effort_gate.py::test_the_rendered_script_logs_an_override_through_the_registered_command",
+          "source_only": true
+        }
+      ]
+    },
+    {
+      "id": "directives-name-a-verified-enforcement",
+      "ref": "hstack#4276",
+      "date": "2026-11-14",
+      "scope": "every operator directive recorded in scripts/directives.json or scripts/directives.local.json names an enforcement, and that enforcement exists",
+      "words": [
+        "Ask Platform to build something more robust so that my directive are applied"
+      ],
+      "enforcement": [
+        {"kind": "refusal", "script": "scripts/check_directives.py", "exit": 1},
+        {
+          "kind": "test",
+          "node": "tests/test_check_directives.py::test_an_entry_without_enforcement_fails",
+          "source_only": true
+        }
+      ]
+    },
+    {
+      "id": "ruled-programmes-never-stall",
+      "date": "2026-11-14",
+      "scope": "every agent session in every repository that syncs agent_safety: a question or a launch on an operator-ruled programme is answered from its ruling and plan, every open programme has a PR or an agent in flight until its plan is done, and a merged PR launches the next one in the same turn",
+      "words": [
+        "I TOLD YOU TO FUCKING MAKE STUFF DEPLOYABLE ANYTIME",
+        "DEPLOY SHOULD NOT BREAK PROD",
+        "update all the stuff so that this shit does not happen again",
+        "Rule + check"
+      ],
+      "enforcement": [
+        {"kind": "refusal", "script": "scripts/check_standing_programmes.py", "exit": 1},
+        {"kind": "board_row", "id": "programmes_in_flight"},
+        {
+          "kind": "test",
+          "node": "tests/test_check_standing_programmes.py::test_an_open_programme_with_unbuilt_prs_and_nothing_in_flight_fails",
+          "source_only": true
+        }
+      ]
+    },
+    {
+      "id": "subagent-waits-without-waking-parent",
+      "ref": "hstack#5779",
+      "date": "2026-12-03",
+      "scope": "every agent session in every repository that syncs agent_safety: a subagent that ends its turn while its own background work runs waits for that work inside its stop (a bounded SubagentStop hook), so the harness does not wake its parent with an interim 'waiting on its own background work' notice; a main session's own stop is untouched",
+      "words": [
+        "Fix it properly"
+      ],
+      "enforcement": [
+        {"kind": "hook", "id": "subagent_stop_wait"},
+        {
+          "kind": "test",
+          "node": "tests/test_subagent_stop_wait.py::test_the_registered_command_blocks_on_an_own_task_exit_through_the_rendered_script",
+          "source_only": true
+        },
+        {
+          "kind": "test",
+          "node": "tests/test_subagent_stop_wait.py::test_a_missing_script_allows_the_stop_and_never_exits_2",
+          "source_only": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+name: Main CI Tip Quality
+
+# Give EVERY commit pushed to main an exact-SHA
+# `Main CI quality` run (hstack#4854).
+#
+# THE GAP THIS CLOSES. Main CI is dispatch-only: only a focus-aware (waived)
+# merge dispatches a run for its merge SHA. An ordinary merge relied on the PR
+# head's quality, but the squash commit is a different tree once main has
+# moved, and nothing tested it until the daily schedule, which GitHub delivers
+# 6-12 h late. check-platform's `main_quality_on_tip` row read WARN for 10.8 h
+# on TravelVibeManager (24-25 Nov 2026); a red reaching main that way was seen
+# just as late.
+#
+# WHAT IT DOES. scripts/ensure_exact_quality.py --dispatch-only on the pushed
+# SHA: no quality-only run yet -> dispatch ONE and return once it is visible;
+# a live or green run -> nothing; a RED run -> exit non-zero WITHOUT a dispatch
+# (a red is never re-dispatched to launder a green), so the red shows on the
+# push. It never waits for the verdict; the board and the deploy read it.
+#
+# WHY IT CANNOT EVICT A FULL RUN. A quality-only dispatch keys its own
+# `<sha>-quality` concurrency group in main-ci.yml, never the full run's, and
+# its run name carries no verified SHA, so the supersede canceller neither
+# retires it nor lets it retire a full verification
+# (scripts/main_ci_dispatch_supersede.py `verified_sha`).
+#
+# WHY A WORKFLOW OF ITS OWN, not a job of main-ci-supersede-cancel.yml: that
+# canceller also fires on `workflow_run: requested` of Main CI with
+# cancel-in-progress, so the very run this job dispatches would cancel it; it
+# is best-effort (exits 0) where this must go red on a red; and a consumer can
+# turn it off (`main_ci.supersede_cancel: false`).
+#
+# Rendered by `hstack sync` with the canonical main-ci.yml when
+# `main_ci.quality_steps` gives it a quality-only mode and the deploy-evidence
+# group ships the script (hstack.engine_config_gates).
+
+on:
+  push:
+    branches: ['main']
+
+# `actions: write` lists runs and dispatches Main CI; `contents: read` for the
+# checkout. A dispatch made with GITHUB_TOKEN does start a run (GitHub's
+# documented exception for workflow_dispatch).
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  # One group PER PUSHED SHA (hstack#5178): every push gets its own
+  # exact-SHA quality run, so a newer push must never cancel or replace an
+  # older push's dispatcher. A shared group did: a second push cancelled the
+  # first push's dispatcher while it was still checking out, before it called
+  # ensure_exact_quality.py, and the second dispatcher only knows its own SHA.
+  # Only a duplicate dispatcher for the SAME SHA (a re-run) supersedes the
+  # earlier one; it reads that SHA's runs again before it dispatches, and a
+  # quality run already dispatched keeps its own `<sha>-quality` group.
+  group: main-ci-tip-quality-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: exact-SHA quality on the pushed tip
+    # Control pool: a gh + stdlib-python job that waits seconds, never a heavy slot.
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    steps:
+      - name: Check out the dispatcher
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          # Its own directory: a control job must not `git clean` the shared
+          # workspace a heavy lane keeps warm on the same listener.
+          path: .ci-main-ci-tip-quality
+          clean: false
+
+      - name: Dispatch quality-only Main CI unless the SHA already has a run
+        working-directory: .ci-main-ci-tip-quality
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          # Data, never source: read as $SHA so the value can never execute.
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Control Python: the first of $HSTACK_CONTROL_PYTHON, python3.12, python3 at 3.12 or newer.
+          control_python=""
+          control_python_why=""
+          for control_candidate in "${HSTACK_CONTROL_PYTHON:-}" python3.12 python3; do
+            [[ -n "${control_candidate}" ]] || continue
+            if ! control_path="$(command -v -- "${control_candidate}")"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
+              continue
+            fi
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+              continue
+            fi
+            # The last line: an interpreter may warn on stderr first.
+            control_version="${control_version##*$'\n'}"
+            control_major="${control_version%% *}"
+            control_minor="${control_version#* }"
+            if ! [[ "${control_major}" =~ ^[0-9]+$ && "${control_minor}" =~ ^[0-9]+$ ]]; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): printed '${control_version}', not a version"
+              continue
+            fi
+            if (( control_major < 3 || (control_major == 3 && control_minor < 12) )); then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor}, older than 3.12"
+              continue
+            fi
+            control_python="${control_path}"
+            break
+          done
+          if [[ -z "${control_python}" ]]; then
+            echo "::error title=No control Python::no Python 3.12 or newer on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            exit 1
+          fi
+          echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
+          "${control_python}" scripts/ensure_exact_quality.py --sha "${SHA}" --dispatch-only --wait-seconds 180

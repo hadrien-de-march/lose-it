@@ -1,0 +1,15 @@
+# Sidecars `ci_audit_fragments.py --collect` writes BESIDE the audit.
+#
+# Both have to live here rather than in `ci_optimization_audit.d/`: the lock is
+# held on an inode and must survive the audit's atomic rename, and the journal
+# has to be writable in exactly the case an operator has made the fragments
+# directory read-only. That puts two runtime files in a tracked directory, and
+# without these rules every successful collection left an untracked change that
+# could be committed alongside the audit it collected into (review of
+# hstack#1604).
+#
+# The lock is created once and never removed — it IS the lock. The journal is
+# removed on a clean run and survives only a crash, which is precisely when
+# someone reaches for `git add -A`.
+/ci_optimization_audit.md.collect-lock
+/ci_optimization_audit.md.collect-journal.json

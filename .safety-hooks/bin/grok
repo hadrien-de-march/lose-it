@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Safety wrapper for ``grok`` CLI (Grok Build TUI / xAI agent launcher).
+#
+# PATH shim for the AI-CLI privilege-escalation guard. Lives on PATH
+# via ``.safety-hooks/bin`` prepended in ``activate-safety-hooks.sh``,
+# so every ``exec('grok', ...)`` from any child of the activation
+# shell lands here first.
+#
+# Two-stage check for dangerous auto-approval modes + sudo.
+
+set -eu
+
+# ---------------------------------------------------------------------------
+# Re-entrancy guard -- identical in every PATH-walking safety-hook wrapper.
+# A ``grok`` placed AHEAD of the wrappers on PATH which delegates back
+# through PATH (a test stub, a caching shim, another checkout's tooling) is
+# resolved by ``_real_grok`` below, re-resolves ``grok``, finds this
+# wrapper again, and the pair forks until the process table is full. Measured
+# at 5,583 processes on 2026-09-04 (hstack#1787) and 10,827 on 2026-09-08,
+# the second hitting the per-user process ceiling so that every unrelated
+# session on the host failed with ``fork: Resource temporarily unavailable``.
+# The full rationale -- including why this is a DEPTH bound rather than a
+# boolean, and why the counter is ``HSTACK_``-prefixed rather than
+# per-consumer-prefixed -- is in the ``git`` wrapper, which is where the
+# 2026-09-08 cycle ran.
+# ---------------------------------------------------------------------------
+HSTACK_SAFETY_WRAPPER_MAX_DEPTH=8
+HSTACK_SAFETY_WRAPPER_DEPTH_GROK="${HSTACK_SAFETY_WRAPPER_DEPTH_GROK:-0}"
+case "$HSTACK_SAFETY_WRAPPER_DEPTH_GROK" in
+  ''|*[!0-9]*) HSTACK_SAFETY_WRAPPER_DEPTH_GROK=0 ;;
+esac
+if [ "$HSTACK_SAFETY_WRAPPER_DEPTH_GROK" -ge "$HSTACK_SAFETY_WRAPPER_MAX_DEPTH" ]; then
+  echo "hstack/grok: REFUSING to run: this wrapper has been re-entered $HSTACK_SAFETY_WRAPPER_MAX_DEPTH times in one process chain." >&2
+  echo "hstack/grok: wrapper: $0" >&2
+  echo "hstack/grok: command: grok $*" >&2
+  echo "hstack/grok: cause:   a PATH entry AHEAD of every .safety-hooks/bin provides a 'grok' that" >&2
+  echo "hstack/grok:          re-resolves 'grok' through PATH, so this wrapper finds it, it finds this" >&2
+  echo "hstack/grok:          wrapper, and the pair forks until the process table is exhausted." >&2
+  echo "hstack/grok: fix:     have that entry exec the real grok by ABSOLUTE path (never a PATH lookup)," >&2
+  echo "hstack/grok:          or move that entry BEHIND the real grok's own directory. Moving it just" >&2
+  echo "hstack/grok:          after .safety-hooks/bin does NOT help: this wrapper SKIPS those" >&2
+  echo "hstack/grok:          entries, so an impostor sitting immediately behind them is still the" >&2
+  echo "hstack/grok:          first non-wrapper 'grok' it finds. Order it wrappers, real grok, impostor." >&2
+  echo "hstack/grok: NOT a fix: putting a real grok ahead of the wrapper directories silences this" >&2
+  echo "hstack/grok:          message by DISABLING the wrapper - every protected-checkout and" >&2
+  echo "hstack/grok:          destructive-command check it makes stops running, with no escape" >&2
+  echo "hstack/grok:          hatch recorded. Keep .safety-hooks/bin ahead of the real binary." >&2
+  echo "hstack/grok: PATH=$PATH" >&2
+  exit 127
+fi
+export HSTACK_SAFETY_WRAPPER_DEPTH_GROK=$((HSTACK_SAFETY_WRAPPER_DEPTH_GROK + 1))
+
+ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
+
+_contains_sudo() {
+  local joined="$*"
+  [[ "$joined" == *sudo* ]]
+}
+
+_is_dangerous_mode() {
+  while [ "$#" -gt 0 ]; do
+    local arg="$1"
+    local next="${2-}"
+    case "${arg}" in
+      --always-approve)
+        return 0
+        ;;
+      --permission-mode)
+        if [[ "${next}" == "bypassPermissions" ]]; then
+          return 0
+        fi
+        ;;
+      --permission-mode=bypassPermissions)
+        return 0
+        ;;
+    esac
+    shift
+  done
+  return 1
+}
+
+_real_grok() {
+  local IFS=:
+  local p
+  for p in $PATH; do
+    case "$p" in
+      .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
+    esac
+    if [ -x "$p/grok" ]; then
+      exec "$p/grok" "$@"
+    fi
+  done
+  echo "hstack/grok: could not find real grok on PATH." >&2
+  exit 127
+}
+
+if _contains_sudo "$@"; then
+  if _is_dangerous_mode "$@"; then
+    printf '%s\n' \
+      "Blocked grok: prompts or args containing 'sudo' cannot be run in dangerous auto-approval mode." \
+      "This block is ABSOLUTE — ${ALLOW_DANGEROUS_VAR}=1 does NOT bypass it." \
+      "Drop the dangerous flags (--permission-mode bypassPermissions / --always-approve) AND set ${ALLOW_DANGEROUS_VAR}=1 to escalate interactively." >&2
+    exit 64
+  fi
+
+  if [ "${!ALLOW_DANGEROUS_VAR:-0}" != "1" ]; then
+    printf '%s\n' \
+      "Blocked grok: 'sudo' requires explicit user permission." \
+      "If the user approved it, rerun once with ${ALLOW_DANGEROUS_VAR}=1 grok ..." >&2
+    exit 64
+  fi
+fi
+
+_real_grok "$@"

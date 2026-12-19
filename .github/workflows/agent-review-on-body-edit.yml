@@ -1,0 +1,210 @@
+name: Agent Review re-review on body edit
+
+# Ported from QTP (QuantTradingPoule#10651, issue QTP#8641; operator ruling
+# 2026-09-23: "when a PR body is edited, rerun ONLY the agent-review job on the
+# same head so a fresh verdict judges the current body").
+#
+# The agent-review verdict is stamped to a head SHA, but the reviewer also grades
+# the PR BODY (CLAUDE.md: a DESIGN_CONFLICT can be graded against a description
+# that was edited afterwards), and a body can be corrected without a new commit.
+# Before this workflow nothing re-reviewed a corrected body: a rerun re-affirmed
+# the prior FAIL through the verdict-reuse short-circuit, and CLAUDE.md bans the
+# empty-commit and close/reopen escapes.
+#
+# agent-review.sh stamps every verdict comment with ``**Body SHA256:**`` (the
+# sha256 of the exact body it judged) and refuses to reuse a FAIL whose hash
+# differs from the CURRENT body. This workflow is the trigger half. When the
+# newest trusted verdict for the head does not carry the current body hash, it
+# reruns THAT EXACT agent-review job (``gh run rerun --job <job>`` -- never
+# a whole workflow, never close/reopen, never an empty commit).
+#
+# One entry point, ``pull_request: edited`` with a changed body: if the head's
+# agent-review job has completed, compare and rerun. A job that has not started
+# yet reads the current body when it starts, so it is left alone. A RUNNING job
+# re-reads the body just before it posts and re-judges once when it changed
+# (``rejudge_if_body_changed_during_review`` in agent-review.sh), but an edit
+# that lands after that last read would still be judged by nobody, so this job
+# WAITS for a running review to complete (polling every
+# AGENT_REVIEW_EDIT_POLL_SECONDS, at most AGENT_REVIEW_EDIT_WAIT_SECONDS, sized
+# past the review job's 40-minute timeout) and then compares as for a completed
+# one (hstack#4743 round 3). A wait that runs out fails this job, visibly. Plan
+# row W1 of docs/plans/2026-11-24-universal-runner-pool.md retired the second
+# entry point, a ``workflow_run`` of every completed CI run (585 runs a week in
+# hstack alone, nearly all exiting at once), for that check.
+#
+# NORMALISATION CONTRACT (mirrors ``agent_review_body_sha256`` in
+# agent-review.sh): the body is exactly the ``body`` field ``gh pr view --json
+# body`` returns -- UTF-8, NOT stripped, NOT re-encoded -- with null hashed as "".
+
+on:
+  pull_request:
+    types: [edited]
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  # Per PR: several BODY edits in quick succession collapse to the newest. Any
+  # other edit (a title, a base change) gets a group of its own, keyed by its
+  # run id: its job is skipped by the body-change guard below, and sharing the
+  # body group would let it cancel the waiter of a preceding body edit, leaving
+  # that body unchecked (hstack#4811).
+  group: agent-review-on-body-edit-${{ github.event_name }}-${{ github.event.pull_request.number }}-${{ github.event.changes.body != null && 'body' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rerun-agent-review:
+    name: rerun agent-review for the edited body
+    # Only a REAL body change (a title-only edit fires ``edited`` too; GitHub
+    # sets ``changes.body`` only when the body text differs), never a draft,
+    # never a fork head (this token can rerun only same-repo runs).
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.changes.body != null &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    # Pure gh API reads plus one rerun call: a light control job.
+    runs-on: [ubuntu-latest]
+    # Past AGENT_REVIEW_EDIT_WAIT_SECONDS below, which outlasts the review job.
+    timeout-minutes: 55
+    env:
+      GH_REPO: ${{ github.repository }}
+      REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # The display name of ci.yml's agent-review job, whose attempts are read
+      # and rerun (the same default agent-review.sh uses, AGENT_REVIEW_JOB_NAME).
+      AGENT_REVIEW_JOB_NAME: Agent PR Review
+      TRUSTED_VERDICT_LOGINS: github-actions[bot],github-actions
+      # A running review is waited for (see the header): poll interval and bound.
+      AGENT_REVIEW_EDIT_POLL_SECONDS: "30"
+      AGENT_REVIEW_EDIT_WAIT_SECONDS: "2880"
+    steps:
+      - name: Rerun the agent-review job of the head when its verdict predates the current body
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          echo "PR #${PR_NUMBER} (${EVENT_NAME}): head=${HEAD_SHA}"
+
+          # Pure decision: prints "rerun <why>" or "skip <why>". A function, not
+          # a heredoc inside a command substitution, which bash 3.2 misparses.
+          decide() {
+            python3 - "$@" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+
+          head_sha, trusted_csv, event_name, body_raw, comments_raw = sys.argv[1:6]
+          trusted = {x.strip() for x in trusted_csv.split(",") if x.strip()}
+          body = json.loads(body_raw).get("body")
+          current = hashlib.sha256((body if body is not None else "").encode("utf-8")).hexdigest()
+
+
+          def field(text, pattern):
+              m = re.search(pattern, text, re.M)
+              return m.group(1) if m else None
+
+
+          def same_sha(a, b):
+              if not a or not b:
+                  return False
+              n = min(len(a), len(b))
+              return n >= 7 and a[:n] == b[:n]
+
+
+          newest = None
+          for c in json.loads(comments_raw):
+              text = c.get("body") if isinstance(c, dict) else None
+              if not isinstance(text, str) or c.get("author") not in trusted:
+                  continue
+              if not text.lstrip().startswith("## Agent Review"):
+                  continue
+              if same_sha(field(text, r"^\*\*SHA:\*\*\s*`?([0-9a-f]{7,40})`?"), head_sha):
+                  newest = text
+          if newest is None:
+              print(f"skip no trusted verdict exists for {head_sha}; the review that posts one judges the current body")
+              sys.exit(0)
+          judged = field(newest, r"^\*\*Body SHA256:\*\*\s*`?([0-9a-f]{64})`?")
+          if judged == current:
+              print(f"skip the newest verdict already judged the current body ({current})")
+          else:
+              print(f"rerun the newest verdict judged body {judged or '(legacy, none recorded)'}, the current body is {current}")
+          PY
+          }
+
+          live_head="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid,state --jq '.state + " " + .headRefOid')"
+          if [[ "$live_head" != "OPEN ${HEAD_SHA}" ]]; then
+            echo "PR #${PR_NUMBER} is now '${live_head}', not OPEN at ${HEAD_SHA}; a newer head gets its own review. Nothing to rerun."
+            exit 0
+          fi
+
+          # (a) The CI run to act on: the newest ci.yml pull_request run for this
+          # exact head, filtered SERVER-SIDE by head_sha (a windowed listing can miss it).
+          run_id="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" \
+            --jq '[.workflow_runs[]] | sort_by(.created_at) | last | .id // ""')"
+          if [[ -z "$run_id" ]]; then
+            echo "::notice::no ci.yml run exists for ${HEAD_SHA} yet; the run that starts reviews the current body. Nothing to rerun."
+            exit 0
+          fi
+
+          # (b) The agent-review job of that run: "<id> <status>".
+          review_job() {
+            gh api "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" | jq -r --arg name "$AGENT_REVIEW_JOB_NAME" \
+              'first((.jobs // [])[] | select(.name == $name) | "\(.id) \(.status)") // "- absent"'
+          }
+          job_line="$(review_job)"
+          job_id="${job_line%% *}"
+          job_status="${job_line#* }"
+          # Not started yet -> it reads the current body when it starts: leave it.
+          if [[ "$job_status" != "completed" && "$job_status" != "in_progress" ]]; then
+            echo "::notice::run #${run_id}: '${AGENT_REVIEW_JOB_NAME}' is '${job_status}'; it has not started, so it reads the current body."
+            exit 0
+          fi
+          # Running -> its last body read may predate this edit: wait for it to
+          # post, then compare as for a completed job (hstack#4743 round 3).
+          waited=0
+          while [[ "$job_status" == "in_progress" ]]; do
+            if (( waited >= AGENT_REVIEW_EDIT_WAIT_SECONDS )); then
+              echo "::error::run #${run_id}: '${AGENT_REVIEW_JOB_NAME}' job #${job_id} still running after ${waited}s (AGENT_REVIEW_EDIT_WAIT_SECONDS); this edit was not compared with its verdict. Edit the body again or rerun that job once it completes."
+              exit 1
+            fi
+            sleep "$AGENT_REVIEW_EDIT_POLL_SECONDS"
+            waited=$(( waited + AGENT_REVIEW_EDIT_POLL_SECONDS ))
+            job_line="$(review_job)"
+            job_status="${job_line#* }"
+          done
+          if [[ "$job_status" != "completed" ]]; then
+            echo "::error::run #${run_id}: '${AGENT_REVIEW_JOB_NAME}' job #${job_id} went from running to '${job_status}'; this edit was not compared with a verdict."
+            exit 1
+          fi
+
+          # (c) Compare the newest trusted verdict for the head against the
+          # CURRENT body hash.
+          body_json="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json body)"
+          comments_json="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json comments \
+            --jq '[.comments[] | {author: .author.login, body: .body}]')"
+          decision="$(decide "$HEAD_SHA" "$TRUSTED_VERDICT_LOGINS" "$EVENT_NAME" "$body_json" "$comments_json")"
+          echo "$decision"
+          if [[ "$decision" != rerun* ]]; then
+            exit 0
+          fi
+
+          # Lookups above may outlive this head. Recheck immediately before
+          # the mutation; head-separated CI groups protect the remaining API race.
+          live_head="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid,state --jq '.state + " " + .headRefOid')"
+          if [[ "$live_head" != "OPEN ${HEAD_SHA}" ]]; then
+            echo "PR #${PR_NUMBER} changed to '${live_head}' before rerun; nothing to rerun."
+            exit 0
+          fi
+
+          # (d) Rerun the EXACT existing job.
+          echo "rerunning '${AGENT_REVIEW_JOB_NAME}' job #${job_id} of run #${run_id} for PR #${PR_NUMBER}."
+          gh run rerun --job "$job_id" --repo "$REPO"

@@ -1,0 +1,107 @@
+# Re-run an Agent Review INFRASTRUCTURE verdict once the reviewer can answer (hstack#5392).
+#
+# An INFRASTRUCTURE verdict (every reviewer rung failed: quota spent, size
+# bound, liveness probe) was never retried by itself: FriendsVibeManager#106
+# waited 89 h for a by-hand re-run and kept the board's review_wait_p90 row red
+# for 7 days. Each tick, `.github/review_infra_rerun_tick.py` re-runs the EXACT
+# Agent Review job of an open PR whose newest verdict on its current head is
+# INFRASTRUCTURE, once it is due: after the earliest `QUOTA-REFUSED ... resets
+# at <UTC>` the verdict names, or `review.infra_rerun.backoff_minutes` after the
+# verdict when it names none. One attempt per (head, reset) or per verdict, at
+# most `review.infra_rerun.max_attempts` per head, each recorded as one PR
+# comment the next tick reads. Drafts, `do-not-merge` holds, a newer verdict that
+# is not INFRASTRUCTURE and a run still queued or in progress are skipped. It
+# only ever calls `gh run rerun --job <job>` with the ids of the verdict's
+# `**Run:**` line: never a close/reopen, a push or a whole-workflow dispatch
+# (docs/reviewer-healthcheck-triage.md step 7).
+#
+# `review.infra_rerun.enabled: false` renders no schedule: the janitor then runs
+# only when dispatched by hand. The cron is `watchdog_schedules.review_infra_rerun`.
+# Runner: `ci_control_workflow_runner_labels` (pure gh-API orchestration;
+# `pool-light` under `runner_targets`). The script is standard library only.
+name: Review Infra Rerun
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the decisions; re-run nothing"
+        type: boolean
+        default: false
+
+# `actions: write` reads runs and re-runs one job; `pull-requests: write` and
+# `issues: write` post the comment that records the attempt; `contents: read`
+# for the checkout of the default branch.
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: write
+
+# One tick at a time: a tick that arrives meanwhile waits, then reads the
+# record the first one wrote, so no attempt is made twice.
+concurrency:
+  group: review-infra-rerun
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: re-run due INFRASTRUCTURE reviews
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # A plain shallow checkout, never a sparse one (tests/test_workflow_sparse_checkout_isolation.py).
+          fetch-depth: 1
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Re-run the due verdicts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPOSITORY: ${{ github.repository }}
+          # Only an explicit true dry-runs; a schedule tick carries no input and acts.
+          DRY_RUN: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && '--dry-run' || '' }}
+        run: |
+          set -euo pipefail
+          # Control Python: the first of $HSTACK_CONTROL_PYTHON, python3.12, python3 at 3.12 or newer.
+          control_python=""
+          control_python_why=""
+          for control_candidate in "${HSTACK_CONTROL_PYTHON:-}" python3.12 python3; do
+            [[ -n "${control_candidate}" ]] || continue
+            if ! control_path="$(command -v -- "${control_candidate}")"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
+              continue
+            fi
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+              continue
+            fi
+            # The last line: an interpreter may warn on stderr first.
+            control_version="${control_version##*$'\n'}"
+            control_major="${control_version%% *}"
+            control_minor="${control_version#* }"
+            if ! [[ "${control_major}" =~ ^[0-9]+$ && "${control_minor}" =~ ^[0-9]+$ ]]; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): printed '${control_version}', not a version"
+              continue
+            fi
+            if (( control_major < 3 || (control_major == 3 && control_minor < 12) )); then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor}, older than 3.12"
+              continue
+            fi
+            control_python="${control_path}"
+            break
+          done
+          if [[ -z "${control_python}" ]]; then
+            echo "::error title=No control Python::no Python 3.12 or newer on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            exit 1
+          fi
+          echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
+          "${control_python}" .github/review_infra_rerun_tick.py --repo "${REPOSITORY}" \
+            --backoff-minutes 30 \
+            --max-attempts 3 ${DRY_RUN}

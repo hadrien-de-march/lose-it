@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Drop-in cached wrapper for the ``gh`` CLI.
+#
+# Sends the argv to the local gh-cache-proxy daemon over a Unix socket
+# and reproduces the underlying ``gh`` exit code + stdout/stderr.
+#
+# When the cache is unavailable this wrapper still runs the call, by
+# executing ``gh "$@"`` directly. What it does NOT do any more is do
+# that quietly. A wrapper that silently stops caching is a hidden
+# failure: callers keep getting correct answers while the shared API
+# budget drains at full rate, and nothing anywhere reports it.
+# Measured 2026-07-29 in lose-it — the daemon was running
+# for hstack but had NEVER been started for that repo, so every agent
+# session, own-PR daemon and agent-review invocation there had been
+# calling the GitHub API uncached, invisibly, for an unknown period.
+#
+# SCOPE: this file makes the degraded state VISIBLE. It does not
+# manage the daemon lifecycle — starting a missing daemon, and
+# reclaiming a socket a crashed one left behind, are a separate
+# problem with their own concurrency design, tracked in the follow-up
+# PR named in this one description. Nothing here starts, claims,
+# publishes or reclaims anything.
+#
+# ── WHERE THE WORK LIVES, AND WHY IT IS NOT HERE ────────────────────────────
+# Everything below the interpreter preflight runs in PYTHON, not in bash.
+# Earlier heads of this branch resolved the socket path, computed a repo
+# digest with two external tools plus a shell FNV-1a fallback, validated
+# numeric knobs with hand-rolled decimal and range checks, and drove a
+# stamp-directory dedup window — all in shell. Every failure class this file
+# has burned a review round on came out of exactly that machinery, and each
+# one was a property of the SHELL rather than of the task:
+#
+#   * a zero-padded knob read as OCTAL, aborting the arithmetic;
+#   * a window of zero used as a divisor, aborting the same arithmetic;
+#   * a 20-digit value silently WRAPPING in the 64-bit signed range;
+#   * an empty digest collapsing every checkout onto one socket name;
+#   * a digest tool that printed hex and exited non-zero being believed;
+#   * suppressed tool stderr turning two different hosts into one notice;
+#   * and a resolver that called python3 BEFORE anything had established
+#     that python3 runs, so a broken interpreter ended the wrapper at the
+#     socket assignment and ``gh`` was never executed at all.
+#
+# None of those can exist in the client, where a knob is an ``int``, a digest
+# is ``hashlib``, and a failure is an exception with a traceback. So the shell
+# now decides only what it can decide ALONE and without an interpreter:
+#
+#   1. the explicit disable switch;
+#   2. argv that consumes stdin, or that mutates;
+#   3. that python3 exists AND actually runs this wrapper own code.
+#
+# Then it execs the client. Nothing here computes a path, a digest, a window
+# or a bucket, so nothing here can compute one before the interpreter that
+# would have to compute it is known good.
+#
+# THE VISIBILITY CONTRACT — loud on stderr, honest in status:
+#
+#   * DIAGNOSTICS: ALWAYS. There is no cache failure this wrapper may
+#     detect and not report. Every degraded fallback writes to stderr
+#     naming what failed, which socket or path it was, and that the
+#     call proceeded UNCACHED. Silence is what turned a dead daemon
+#     into an invisible condition for weeks, and a self-healing
+#     wrapper that heals invisibly is one nobody can tell is
+#     unhealthy.
+#
+#   * EXIT STATUS: NEVER ALTERED BY THIS WRAPPER. Whatever status
+#     reaches the caller, this file did not invent it. Two sources are
+#     possible and the distinction is deliberate:
+#
+#       1. ``gh`` ran, here or in the daemon, and the caller gets the
+#          status ``gh`` produced. Every condition this wrapper cannot
+#          serve ends in an ``exec gh``, so this is the case for the
+#          whole degraded family.
+#       2. ``gh`` did NOT run because the DAEMON declined to run it —
+#          a budget refusal (rc 2, documented under
+#          HSTACK_GH_CACHE_BYPASS below) or a daemon-side internal
+#          error. That status is the daemon own answer to the request,
+#          carried through unmodified, because a refusal to spend
+#          shared quota is a real outcome the caller must be able to
+#          see and act on. Silently re-running the call would defeat
+#          the guard that produced it.
+#
+#     What is excluded is the third thing, and it is what this contract
+#     exists to forbid: a status invented HERE because the CACHE
+#     failed, on a request ``gh`` itself completed. That would be a
+#     false failure in every merge gate, preflight and daemon that
+#     reads it — a correctness regression wearing a visibility costume.
+#     Cache failure is deliberately NOT reported through the exit
+#     status; stderr is that channel.
+#
+# Fallbacks that are not FAILURES — the bypass switches, stdin-
+# consuming argv, mutating argv — are uncached BY DESIGN and nothing
+# broke, so they stay quiet. Every ``exec gh "$@"`` site is therefore
+# tagged ``# uncached-by-design:`` or ``# uncached-degraded:``, and
+# ``test_every_gh_cached_fallback_declares_whether_it_is_a_failure``
+# asserts that every degraded site carries a diagnostic. That test is
+# the guard against the next silent branch being added here.
+#
+# Usage: identical to ``gh``. Wire-in sites under
+# ``templates/scripts/`` invoke ``gh-cached "$@"`` instead of
+# ``gh "$@"``.
+#
+# Bypass switches:
+#   HSTACK_GH_CACHE_DISABLE=1   exec gh directly without consulting
+#                               the daemon — used by callers that need
+#                               read-after-write consistency or that
+#                               want to bypass the budget guard.
+#   HSTACK_GH_CACHE_BYPASS=1    contact the daemon but pass
+#                               ``"bypass": true`` so the call is
+#                               forwarded uncached. Bypass STILL
+#                               enforces the budget guard, so a
+#                               throttled daemon refuses the miss
+#                               with rc=2 rather than burning quota.
+#   HSTACK_GH_CACHE_DEDUP_WINDOW_SECONDS
+#                               how long a repeat of the SAME
+#                               degradation stays quiet before it
+#                               re-announces (default 900). Bounded
+#                               by construction: there is no value
+#                               that silences a condition forever.
+#   HSTACK_GH_CACHE_CLOCK_EPOCH overrides the wall clock the dedup
+#                               window bucket is computed from, so the
+#                               re-announce can be observed by moving
+#                               the clock instead of waiting. It cannot
+#                               buy silence: suppression also requires
+#                               the announcement to be within the window
+#                               in REAL time.
+#
+# Socket selection mirrors the daemon ``default_socket_path()``:
+#   1. $HSTACK_GH_CACHE_SOCK (explicit override)
+#   2. $TMPDIR/hstack-gh-cache-<repo-key>.sock where repo-key is the
+#      first 12 hex chars of sha1() over the repo path: the longest
+#      exported <PREFIX>_REPO containing PWD (every such variable, not
+#      a fixed list: hstack#1675), else the .hstack.yaml walk-up, else
+#      the first <PREFIX>_REPO (HSTACK_REPO first), else PWD.
+#
+# Exit codes:
+#   0..255   the status of whoever answered the request: ``gh`` when it
+#            ran, the daemon when the daemon DECLINED to run it (budget
+#            refusal, daemon-side internal error). The wrapper reserves
+#            no status of its own on this path and invents none: on every
+#            condition it cannot serve from cache, the process that
+#            detected it REPLACES ITSELF with ``gh``, so a CACHE failure
+#            never contributes a status.
+#   126      the one wrapper-owned status, and only when ``gh`` itself
+#            could not be executed at all.
+
+set -uo pipefail
+
+# 126 is the ONE status this wrapper owns, and it has to be the answer on every
+# path, not only inside the client. Each ``exec gh "$@"`` below hands a missing
+# gh to bash, which answers 127 -- a status the exit-code contract above says
+# this wrapper never produces, and one a caller cannot tell from a 127 gh
+# itself returned for a missing subcommand binary. The client normalizes this
+# in exec_gh; the shell paths did not, so a host with no gh (and, before the
+# python3 checks below, no python3 either) returned an off-contract status
+# (round-5 review MEDIUM). Checked ONCE here, ahead of every exec site, rather
+# than wrapped around each of them: there is nothing between here and them that
+# can put gh on PATH.
+if ! command -v gh >/dev/null 2>&1; then
+  echo "gh-cached: gh is not on PATH, so this wrapper cannot run the call at all. The 126 below is this wrapper saying gh never ran; it is NOT a status gh produced (gh produces its own only when it runs). Install gh, or fix PATH." >&2
+  exit 126
+fi
+
+if [[ "${HSTACK_GH_CACHE_DISABLE:-}" == "1" ]]; then
+  # uncached-by-design: the caller explicitly asked to skip the cache, for
+  # read-after-write consistency or to bypass the budget guard. Nothing
+  # failed, so there is nothing to report.
+  exec gh "$@"
+fi
+
+# Forward directly to ``gh`` when the underlying call would consume
+# stdin or perform a write. The daemon spawns ``gh`` with its own
+# stdin/cwd/env, so a piped invocation like
+# ``printf hi | gh-cached pr comment 1 --body-file -`` would hang
+# forever (the daemon gh subprocess reads stdin but the wrapper
+# never forwards the caller stdin onto the socket). Mutations also
+# bypass — they would be forwarded uncached by the daemon anyway,
+# and skipping the round-trip avoids the cwd/env-mismatch class of
+# bug. Detection rules:
+#   * argv contains a bare ``-`` value for a body-reading flag,
+#     i.e. ``--body-file -``, ``--input -``, ``--body -``,
+#     ``--patch -``, ``-f key=-`` → direct exec
+#   * argv head matches a known mutation verb → direct exec
+# (We do NOT check stdin TTY — many cache-friendly callers run with
+# non-TTY stdin inherited from a parent script, and the daemon-side
+# stdin is irrelevant for read-only verbs that ignore stdin.)
+#
+# These two decisions stay in bash on purpose: they are decidable from argv
+# alone, they need no interpreter, and taking them here means a mutation
+# never pays a python start-up it would only use to decide the same thing.
+_needs_stdin=0
+_prev=""
+for tok in "$@"; do
+  if [[ "$tok" == "-" ]]; then
+    case "$_prev" in
+      --body-file|--input|--body|--patch|--file|-F|-f|--field|--raw-field)
+        _needs_stdin=1; break ;;
+    esac
+  fi
+  _prev="$tok"
+done
+if (( _needs_stdin == 1 )); then
+  # uncached-by-design: the daemon spawns gh with its own stdin, so a
+  # stdin-consuming invocation is not routable through it at all.
+  exec gh "$@"
+fi
+
+# The client program lives next to this file, in gh_cached_client.py and the slices it runs (size cap,
+# #1489; it used to be inline here). Resolve this file through any symlink chain WITHOUT an interpreter,
+# so a PATH symlink to gh-cached still finds it. A missing client is reported and the call becomes gh.
+_ghc_self="${BASH_SOURCE[0]}"
+while [[ -L "$_ghc_self" ]]; do
+  _ghc_link="$(readlink "$_ghc_self")"
+  case "$_ghc_link" in
+    /*) _ghc_self="$_ghc_link" ;;
+    *)
+      # A slashless name has no directory part: it lives in the current directory.
+      if [[ "$_ghc_self" == */* ]]; then _ghc_self="${_ghc_self%/*}/$_ghc_link"; else _ghc_self="$_ghc_link"; fi
+      ;;
+  esac
+done
+_ghc_dir="${_ghc_self%/*}"
+[[ "$_ghc_dir" != "$_ghc_self" ]] || _ghc_dir=.
+if [[ ! -f "$_ghc_dir/gh-cached-run.sh" || ! -r "$_ghc_dir/gh-cached-run.sh" ]]; then
+  # uncached-degraded: the part holding the cache logic is missing or unreadable, so the call cannot be cached.
+  echo "gh-cached: required part $_ghc_dir/gh-cached-run.sh is missing or unreadable, so this call runs UNCACHED against the shared GitHub API budget. The exit status below is the exit status of gh itself: a cache failure never becomes a non-zero status." >&2
+  exec gh "$@"
+fi
+# shellcheck source=gh-cached-run.sh
+source "$_ghc_dir/gh-cached-run.sh"
