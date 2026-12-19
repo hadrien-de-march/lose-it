@@ -40,9 +40,12 @@ tracker is), ``deferral_tracker_listing.py`` (``gh`` reads, fail-closed),
 
 Usage::
 
-    # FILING: may I open a tracker for this deferral?
+    # FILING: may I open a tracker for this deferral? The claim's owner token
+    # defaults to the agent session id; keep it alive with --heartbeat
+    # (hstack#6745). A plain long-lived shell may pass --owner-pid "$$".
+    python3 scripts/check_deferral_duplicate.py --pr 6005 --head <full-sha>
     python3 scripts/check_deferral_duplicate.py --pr 6005 --head <full-sha> \
-        --owner-pid "$$"
+        --heartbeat --claim-token <token>
 
     # PICKUP: may I work the tracker I was assigned?
     python3 scripts/check_deferral_duplicate.py --pr 7046 --head <full-sha> \
@@ -100,6 +103,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import deferral_claim  # noqa: E402 — sibling module, resolved via the line above
+import deferral_claim_owner_cli as owner_cli  # noqa: E402 — the owner flags (hstack#6745)
 import deferral_duplicate_report as report  # noqa: E402,F401 — re-exported for callers and tests
 import deferral_tracker_listing as listing  # noqa: E402 — the ONE gh boundary; tests patch it here
 from deferral_duplicate_report import (  # noqa: E402
@@ -198,11 +202,7 @@ _OPTIONS: tuple[tuple[str, dict[str, object]], ...] = (
                    "tracker (`**Sealed by:** #<it>`) only when its Sections: names every open section"}),
     ("--head", {"required": True, "help": "the parent head SHA the deferral stamps"}),
     ("--repo", {"default": "", "help": "owner/name (default: current)"}),
-    ("--owner-pid", {
-        "type": int, "default": None,
-        "help": "PID of the long-lived caller that owns a newly acquired filing claim; "
-        "shell callers should pass $$ so dead sessions can be reclaimed immediately",
-    }),
+    *owner_cli.OWNER_OPTIONS,
     ("--release", {
         "action": "store_true",
         "help": "drop this pickup's claim (after the tracker exists, or on abort)",
@@ -268,7 +268,9 @@ def _conclude(repo: str, parent_pr: int, head: str, token: str, found: Lookup) -
     return report_ok(repo, parent_pr, head, token)
 
 
-def _check(repo: str, parent_pr: int, head: str, owner_pid: int | None = None) -> int:
+def _check(
+    repo: str, parent_pr: int, head: str, owner_pid: int | None = None, owner: dict[str, object] | None = None
+) -> int:
     """The decision itself, once arguments are known good.
 
     ORDER IS THE POINT: claim FIRST, then look up. Querying GitHub before
@@ -278,11 +280,8 @@ def _check(repo: str, parent_pr: int, head: str, owner_pid: int | None = None) -
     round 5). Holding the claim across the lookup means B cannot acquire while A
     is filing, and once A releases, B's lookup is FRESH and sees A's tracker.
     """
-    claimed, detail = (
-        deferral_claim.acquire(repo, parent_pr, head, owner_pid=owner_pid)
-        if owner_pid is not None
-        else deferral_claim.acquire(repo, parent_pr, head)
-    )
+    owner = dict(owner or {}, **({"owner_pid": owner_pid} if owner_pid is not None else {}))
+    claimed, detail = owner_cli.acquire_filing_claim(deferral_claim, repo, parent_pr, head, owner)
     if not claimed:
         return report_claimed(parent_pr, head, detail)
     try:
@@ -332,13 +331,7 @@ def validate_arguments(args: argparse.Namespace) -> str:
         )
     if args.seal_pr and (args.seal_pr < 0 or not args.resolving):
         raise DuplicateCheckError("--seal-pr takes a positive follow-up PR number, and only with --resolving")
-    if args.owner_pid is not None and args.owner_pid <= 0:
-        raise DuplicateCheckError(f"--owner-pid expects a positive integer; got {args.owner_pid}")
-    if args.owner_pid is not None and (args.resolving or args.release):
-        raise DuplicateCheckError(
-            "--owner-pid applies only when taking a new FILING claim; pickup and "
-            "release modes do not acquire one"
-        )
+    owner_cli.validate_owner_arguments(args, deferral_claim)
     return head
 
 
@@ -380,11 +373,13 @@ def main(argv: list[str] | None = None) -> int:
         # parent may since have left; `_release` refuses a key holding no claim.
         if args.release:
             return _release(repo, args.pr, head, args.claim_token)
+        if args.heartbeat:
+            return owner_cli.run_heartbeat(deferral_claim, repo, args, head)
         # Filing and pickup key on the CURRENT head: probe it before either.
         require_head_is_the_pr_head(repo, args.pr, head)
         if args.resolving:
             return _check_pickup(repo, args.pr, head, args.resolving, *((args.seal_pr,) if args.seal_pr else ()))
-        return _check(repo, args.pr, head, args.owner_pid)
+        return _check(repo, args.pr, head, owner=owner_cli.filing_owner(args, deferral_claim))
     except (DuplicateCheckError, deferral_claim.ClaimStoreError) as exc:
         print(f"check_deferral_duplicate: FAILED — {exc}", file=sys.stderr)
         return 1

@@ -15,7 +15,7 @@ jobs running there. Refused here:
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from agent_bash_guards_shell import Simple, resolve_dir
 
@@ -213,3 +213,94 @@ def refusal(cmd: Simple, home: str, heavy: Sequence[str]) -> str | None:
                     f"starved the jobs sharing the host. Instead, {ALTERNATIVE}. A deliberate exception: a line "
                     f"`{OVERRIDE_KEY} <reason>` in the Bash call's description (logged).")
     return None
+
+
+# How a grep reads its words, for the env-file read guard (agent_bash_guards_secrets_forms; hstack#6139 #6211).
+# The one thing this reader allows that a strict reading refuses: a -e / --regexp value that spells an env file is
+# the pattern, never a file (`grep -rn -e '.env' scripts/` reads scripts/). Every other option value is checked as
+# a possible file (-f .env, --exclude-from=.env, a --label value). Greps disagree on options: GNU, BSD and ugrep
+# give -J, -M, -O, -X and some long options different arities, BSD takes -C and --context values only attached,
+# GNU stops reading options at the first operand under POSIXLY_CORRECT, and `--binary` is a flag that prefixes
+# `--binary-files`. So the reader trusts only what every grep agrees on, and once it is unsure, it exempts nothing:
+# - only an EXACT long name it lists is known; a prefix or an unlisted word is unknown (it may take a value, so its
+#   attached value, or else the next word, is checked as a file: `grep --exclude-fr=.env TOKEN scripts/`);
+# - an unknown option, or a value taken from the NEXT word (it may have taken the pattern or the `--`), makes the
+#   reader unsure: no later -e value is exempt and no operand is skipped as the pattern;
+# - after the first operand no -e value is exempt either (it may be a file: `POSIXLY_CORRECT=1 grep TOKEN -e .env`).
+# A wrong reading therefore only refuses more (`grep --context TOKEN .env`, `grep -e T --binary -- -e .env`).
+
+GREP_FAMILY = frozenset({"grep", "egrep", "fgrep", "zgrep"})
+# Short options taking a value in GNU, BSD and ugrep: the rest of the word, or the next word.
+_VALUE_SHORT = frozenset("ABCDdefm")
+# Short options taking none in GNU, BSD and ugrep, and a context count such as ``-5``.
+_FLAG_SHORT = frozenset("EFGHILPRSTUVZabchilnopqrsuvwxyz0123456789")
+# Long options taking a value, by their exact names.
+_VALUE_LONG = frozenset({"--after-context", "--before-context", "--binary-files", "--context", "--devices",
+                         "--directories", "--exclude", "--exclude-dir", "--exclude-from", "--file",
+                         "--group-separator", "--include", "--include-dir", "--label", "--max-count", "--regexp"})
+# Long options taking none (``--color`` takes its value only after ``=``), by their exact names.
+_FLAG_LONG = frozenset({"--basic-regexp", "--binary", "--byte-offset", "--color", "--colour", "--count",
+                        "--dereference-recursive", "--extended-regexp", "--files-with-matches",
+                        "--files-without-match", "--fixed-strings", "--ignore-case", "--invert-match",
+                        "--line-buffered", "--line-number", "--line-regexp", "--no-filename", "--no-messages",
+                        "--null", "--only-matching", "--quiet", "--recursive", "--silent", "--text",
+                        "--with-filename", "--word-regexp"})
+_KINDS = {"e": "pattern", "f": "patterns", "--regexp": "pattern", "--file": "patterns"}
+
+
+def _long(word: str, following: str) -> tuple[str, str, int]:
+    """``(kind, value, words used)`` of a long option: a listed value option, a listed flag, or unknown."""
+    name, equals, value = word.partition("=")
+    if name in _FLAG_LONG:
+        return "flag", "", 1
+    if name not in _VALUE_LONG:
+        return "unknown", value if equals else following, 1  # its value, attached or next, may be a file
+    kind = _KINDS.get(name, "value")
+    return (kind, value, 1) if equals else (kind, following, 2)
+
+
+def _short(word: str, following: str) -> tuple[str, str, int]:
+    """``(kind, value, words used)`` of a cluster of short options; unknown at a letter not every grep agrees on."""
+    letters = word[1:]
+    for index, letter in enumerate(letters):
+        if letter in _VALUE_SHORT:
+            rest = letters[index + 1:]
+            kind = _KINDS.get(letter, "value")
+            return (kind, rest, 1) if rest else (kind, following, 2)
+        if letter not in _FLAG_SHORT:
+            return "unknown", letters[index + 1:] or following, 1  # its value, attached or next, may be a file
+    return "flag", "", 1
+
+
+def _word(word: str, following: str) -> tuple[str, str, int]:
+    if not word.startswith("-") or word == "-":
+        return "operand", word, 1
+    return _long(word, following) if word.startswith("--") else _short(word, following)
+
+
+def grep_reads_env_file(args: Sequence[str], env_file: Callable[[str], bool]) -> bool:
+    """Whether a grep may read an env file: a file operand or an option value that names one. A -e value is exempt
+    only while the reader is sure it is a pattern (see above), and only when the grep names an operand to read: with
+    none, ``grep -r -e .env`` searches the working directory, its env files included."""
+    operands: list[str] = []
+    checked: list[str] = []
+    exempted: list[str] = []
+    given, unsure, index = False, False, 0
+    while index < len(args):
+        if args[index] == "--":
+            operands.extend(args[index + 1:])
+            break
+        kind, value, used = _word(args[index], args[index + 1] if index + 1 < len(args) else "")
+        if kind == "operand":
+            operands.append(value)
+        elif kind == "unknown":
+            unsure = True
+            checked.append(value)
+        elif kind != "flag":
+            exempt = kind == "pattern" and not operands and not unsure
+            (exempted if exempt else checked).append(value)
+            given = given or kind in ("pattern", "patterns")
+            unsure = unsure or (kind == "value" and used == 2)
+        index += used
+    read = checked + (operands if given or unsure else operands[1:]) + ([] if operands else exempted)
+    return any(env_file(word) for word in read)

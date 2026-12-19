@@ -75,6 +75,12 @@ _expiry = _load_sibling("deferral_claim_expiry")
 # give the two files different ClaimStoreError classes.
 _expiry.ClaimStoreError = ClaimStoreError
 _expiry.process_start = _file_layer.process_start
+# hstack#6745: who owns a claim (ancestor-only owner pids, owner token + heartbeat).
+_owner = _load_sibling("deferral_claim_owner")
+_owner.ClaimStoreError = ClaimStoreError
+_owner.process_start = _file_layer.process_start
+_owner.usable_timestamp = _expiry._usable_timestamp
+_expiry.heartbeat_expired = _owner.heartbeat_expired
 CLAIM_TTL_S = _expiry.CLAIM_TTL_S
 _is_expired = _expiry._is_expired
 _usable_timestamp = _expiry._usable_timestamp
@@ -149,7 +155,9 @@ def _describe(holder: dict[str, object]) -> str:
     # short-lived CLI invocation that published it -- report that identity
     # when it is present, since it is the one an operator can actually check.
     pid = holder.get("owner_pid", holder.get("pid"))
-    return f"pid {pid} on {holder.get('host')} claimed this pickup at {stamp}"
+    # Never the owner token: it is the credential a heartbeat is proven by (hstack#6745 review).
+    who = f"a token owner (pid {pid})" if _owner.OWNER_DIGEST_FIELD in holder else f"pid {pid}"
+    return f"{who} on {holder.get('host')} claimed this pickup at {stamp}"
 
 
 def _validate_owner_pid(owner_pid: int) -> None:
@@ -173,6 +181,14 @@ def _validate_owner_pid(owner_pid: int) -> None:
             'probe reads init as alive. Pass the LIVE session\'s PID '
             '("$$" from the long-lived shell), not a literal.'
         )
+    _probe_owner_alive(owner_pid)
+    # Alive is not enough: an unrelated live process would hold the claim for
+    # its whole lifetime (hstack#6745).
+    _owner.require_owner_is_ancestor(owner_pid)
+
+
+def _probe_owner_alive(owner_pid: int) -> None:
+    """Refuse an ``owner_pid`` that is not provably alive."""
     try:
         os.kill(owner_pid, 0)
     except ProcessLookupError as exc:
@@ -189,6 +205,8 @@ def acquire(
     head_sha: str,
     *,
     owner_pid: int | None = None,
+    owner_token: str | None = None,
+    heartbeat_ttl_s: int | None = None,
 ) -> tuple[bool, str]:
     """Take the pickup claim, returning (won, token-or-detail).
 
@@ -208,9 +226,15 @@ def acquire(
     early reclaim (:func:`deferral_claim_expiry._owner_is_confirmed_dead`)
     is gated on THAT process's liveness instead, independent of the claim's
     age.
+
+    ``owner_token`` (hstack#6745) keys liveness on a HEARTBEAT instead: the
+    claim stays live while its owner refreshes ``<claim>.heartbeat`` within
+    ``heartbeat_ttl_s`` (default 30 min), and is free once it stops; any
+    ``owner_pid`` is then recorded for diagnostics only.
     """
     if owner_pid is not None:
         _validate_owner_pid(owner_pid)
+    owner_fields = _owner_fields(owner_token, heartbeat_ttl_s)
 
     path = claim_path(repo, parent_pr, head_sha)
     canonical = canonical_repo(repo)
@@ -220,18 +244,32 @@ def acquire(
         raise ClaimStoreError(f"could not create claim directory {path.parent}: {exc}") from exc
 
     token = secrets.token_hex(16)
-    if _publish(path, canonical, parent_pr, head_sha, token, owner_pid):
+    if _publish(path, canonical, parent_pr, head_sha, token, owner_pid, owner_fields):
         return True, token
 
     holder = read_claim(path)
     if holder is not None and not _is_expired(path, holder):
         return False, _describe(holder)
 
-    return _take_over_expired(path, canonical, parent_pr, head_sha, token, owner_pid)
+    return _take_over_expired(path, canonical, parent_pr, head_sha, token, owner_pid, owner_fields)
+
+
+def _owner_fields(owner_token: str | None, heartbeat_ttl_s: int | None) -> dict[str, object] | None:
+    """The claim fields a token owner adds, validated; None for a pid-only or anonymous claim."""
+    if owner_token is None:
+        if heartbeat_ttl_s is not None:
+            raise ClaimStoreError("heartbeat_ttl_s applies only to a claim taken with an owner_token")
+        return None
+    ttl = _owner.DEFAULT_HEARTBEAT_TTL_S if heartbeat_ttl_s is None else heartbeat_ttl_s
+    return {
+        _owner.OWNER_DIGEST_FIELD: _owner.owner_digest(_owner.validate_owner_token(owner_token)),
+        "owner_heartbeat_ttl_s": _owner.validate_heartbeat_ttl(ttl, "acquire"),
+    }
 
 
 def _take_over_expired(
-    path: Path, canonical: str, parent_pr: int, head_sha: str, token: str, owner_pid: int | None
+    path: Path, canonical: str, parent_pr: int, head_sha: str, token: str, owner_pid: int | None,
+    owner_fields: dict[str, object] | None = None,
 ) -> tuple[bool, str]:
     """Replace an EXPIRED claim under the claim flock; ``(won, token-or-detail)`` as :func:`acquire`."""
     # EXPIRED. Takeover is serialised by a flock, because the obvious
@@ -273,7 +311,7 @@ def _take_over_expired(
             # permanent (found by the module's own suite, not by review).
             if holder is not None:
                 _unlink_if_same_file(path, identity)
-            if _publish(path, canonical, parent_pr, head_sha, token, owner_pid):
+            if _publish(path, canonical, parent_pr, head_sha, token, owner_pid, owner_fields):
                 return True, token
             holder = read_claim(path)
             return False, _describe(holder) if holder else "claim contended"
@@ -354,6 +392,7 @@ def release(repo: str, parent_pr: int, head_sha: str, token: str) -> bool:
             if holder.get("token") != token:
                 return False
             _unlink_if_ours(path, token)
+            _owner.heartbeat_path(path).unlink(missing_ok=True)
             return True
     except OSError as exc:
         raise ClaimStoreError(f"could not release claim {path}: {exc}") from exc

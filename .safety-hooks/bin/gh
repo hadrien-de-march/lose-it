@@ -1483,6 +1483,38 @@ except Exception as exc:
 
 _guard_alias_expansion "$@"
 
+# gh answers some GraphQL reads (the feature detection behind `gh issue list --label`) from its own HTTP cache, and an
+# answer cached while the GraphQL bucket was empty is a rate-limit error gh keeps serving after the bucket refilled
+# (2026-12-19: five hours of failed labelled listings). When gh's stderr is not a terminal it is copied through a
+# watcher; when gh wrote anything there, gh_cache_heal.py judges it and, on a rate-limit report, deletes only the cache
+# entries that hold a cached rate-limit error. A terminal keeps gh's own stderr: the cache is shared, so the next
+# automated failure heals it for everyone. HSTACK_GH_CACHE_HEAL=0 turns the watcher off.
+_gh_cache_heal="$(dirname "${BASH_SOURCE[0]}")/gh_cache_heal.py"
+_gh_stderr_watch() {
+  trap '' INT TERM HUP
+  exec 1>&2
+  local _tee_rc=0
+  tee "$1" || _tee_rc=$?
+  if [ -s "$1" ]; then
+    python3 "$_gh_cache_heal" after-stderr "$1" || echo "hstack/gh: gh cache self-heal failed (rc=$?)" >&2
+  fi
+  rm -f "$1"
+  return "$_tee_rc"
+}
+# Exec the command, its stderr watched when it is an open non-terminal and the helper is installed.
+_exec_gh() {
+  local _err=""
+  if [ ! -t 2 ] && : >&2 2>/dev/null && [ "${HSTACK_GH_CACHE_HEAL:-1}" != "0" ] && [ -f "$_gh_cache_heal" ] \
+    && command -v python3 >/dev/null 2>&1; then
+    _err="$(mktemp "${TMPDIR:-/tmp}/hstack-gh-stderr.XXXXXX")" \
+      || echo "hstack/gh: no temp file for the gh cache watcher; gh runs unwatched" >&2
+  fi
+  if [ -z "$_err" ]; then
+    exec "$@"
+  fi
+  exec "$@" 2> >(_gh_stderr_watch "$_err")
+}
+
 # The REST bucket is shared by every session and daemon of the account, and one
 # bulk reader can drain it for all of them (hstack#3982). The floor refuses a
 # REST read below its caller's class (HSTACK_GH_CLASS: bulk | default |
@@ -1508,7 +1540,7 @@ case "${1:-}" in
 esac
 if [ "$_quota_candidate" = "1" ] \
   && [ -f "$_quota_floor" ] && command -v python3 >/dev/null 2>&1; then
-  exec python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
+  _exec_gh python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
 fi
 
-exec "$REAL_GH" "$@"
+_exec_gh "$REAL_GH" "$@"

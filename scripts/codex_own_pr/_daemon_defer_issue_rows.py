@@ -64,14 +64,8 @@ _TRACKER_PASS_FIELDS = ("number", "state", "title", "labels", "body")
 # so a label scan really does walk past the first API page. A FULL page is a
 # REFUSAL, not a warning: at that point a tracker beyond the window cannot be
 # ruled out, and proceeding files the duplicate this path exists to prevent.
-# Same values, same reasoning, as the watchdog's ``_TRACKER_LABEL_SCAN_LIMIT``
-# and ``_TRACKER_SEARCH_LIMIT``.
+# Same value, same reasoning, as the watchdog's ``_TRACKER_LABEL_SCAN_LIMIT``.
 _TRACKER_LABEL_SCAN_LIMIT = 1000
-_TRACKER_SEARCH_LIMIT = 20
-# A saturated exact-title page is re-asked ONCE this many times wider before
-# the pass refuses: twenty same-title issues is a race's worth, two hundred is
-# not a state this producer should read as exhaustive either way.
-_TRACKER_SEARCH_WIDEN_FACTOR = 10
 
 
 # Every field this path reads out of a ``gh issue list`` row BESIDES ``number``,
@@ -332,7 +326,7 @@ def _refuse_saturated_page(
         f"{limit}-issue window, so a tracker beyond it cannot be ruled out. "
         "Refusing to read a truncated page as the whole set, which would file a "
         "duplicate tracker beside an existing one. Raise "
-        "_TRACKER_LABEL_SCAN_LIMIT / _TRACKER_SEARCH_LIMIT so the window covers "
+        "_TRACKER_LABEL_SCAN_LIMIT so the window covers "
         "this repo's tracker history; do NOT strip the tracker label from "
         "resolved trackers to shrink the scan, because the label is part of "
         "tracker identity"

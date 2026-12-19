@@ -14,9 +14,10 @@ never in a worktree. The names and the directory come from the consuming reposit
   ticket file `queue/<ticket>.<pid>` from BEFORE the file is visible until it leaves.
 * Liveness is the lock: the kernel drops a process's `flock` when it dies (SIGKILL included), so a ticket file whose
   lock another process CAN take belongs to a dead member and the next scan reclaims it. No PID is probed.
-* A member is admitted when fewer than N live tickets precede its own: FIFO, no starvation, at most N at once.
-* `pr-push.sh` exports `<PREFIX>_PUSH_LANE_MEMBER=<its own PID>` to its subtree; a NESTED `pr-push.sh` whose marker
-  names a live ANCESTOR takes no second slot.
+* A member is admitted when fewer than N live tickets precede its own and every one of them is admitted already:
+  FIFO even with several slots free, no starvation, at most N at once. Past its deadline it is never admitted.
+* The admitted command inherits the ticket's lock (a killed supervisor leaves the slot taken until it exits) and
+  `<PREFIX>_PUSH_LANE_MEMBER=<its own PID>`: a NESTED `pr-push.sh` under it, even orphaned, takes no second slot.
 
 Config, from `.hstack.yaml` `pr_push` (`lane` = `canonical` (default) or `off`, which makes the lane a no-op for a
 consumer that runs its own; `lane_max`, `lane_max_wait_seconds`, `lane_stale_admitted_seconds`; a bad value is refused
@@ -61,6 +62,7 @@ OFF_ENV = "PR_PUSH_STATIC_PREFLIGHT"
 #: The fleet's "no result, retry the same command" status.
 EXIT_RETRY = 75
 EXIT_CONFIG = 2
+_EXEC_MARKED = 'export "$0=$$" && exec "$@"'  # sh, not Python: a Python exec would leave SIGPIPE ignored
 
 
 class LaneError(Exception):
@@ -172,10 +174,15 @@ def scan(root: Path) -> list[Ticket]:
     return sorted(live, key=lambda ticket: ticket.number)
 
 
+def stale_ahead(tickets: list[Ticket], mine: int, now: float, stale_after: float) -> list[Ticket]:
+    """The admitted tickets before `mine` older than `stale_after`: still running, no longer counted against N."""
+    return [t for t in tickets if t.number < mine and t.admitted_at is not None and now - t.admitted_at > stale_after]
+
+
 def counted_ahead(tickets: list[Ticket], mine: int, now: float, stale_after: float) -> list[Ticket]:
     """The live tickets before `mine` that still count against N: an admitted one past `stale_after` does not."""
-    return [t for t in tickets if t.number < mine
-            and not (t.admitted_at is not None and now - t.admitted_at > stale_after)]
+    stale = {t.number for t in stale_ahead(tickets, mine, now, stale_after)}  # once per scan: linear, not quadratic
+    return [t for t in tickets if t.number < mine and t.number not in stale]
 
 
 @dataclass
@@ -198,9 +205,11 @@ class Membership:
         self.handle.flush()
 
     def leave(self) -> None:
-        """Leave under lane.lock, like every other change of the queue: a scanning waiter never sees a ticket going."""
-        with _locked(self.lock):
-            self.path.unlink(missing_ok=True)
+        """Leave under lane.lock (a scanning waiter never sees a ticket going); close even when lane.lock fails."""
+        try:
+            with _locked(self.lock):
+                self.path.unlink(missing_ok=True)
+        finally:
             self.handle.close()  # closing drops the lock
 
 
@@ -213,15 +222,31 @@ def join(root: Path, phase: str) -> Membership:
         if not text.isdigit():
             raise LaneError(f"push-lane: {counter} holds {text!r}, not a ticket number")
         number = int(text)
-        counter.write_text(f"{number + 1}\n", encoding="utf-8")
-        temp = root / "queue" / f".tmp-{os.getpid()}-{number}"
-        handle = temp.open("w", encoding="utf-8")
+        _write_counter(counter, number + 1)
+        return _publish(root, number, phase)
+
+
+def _write_counter(counter: Path, value: int) -> None:
+    """Replace the counter atomically (under lane.lock): a member killed mid-write leaves the old number readable."""
+    temp = counter.with_name(f".{counter.name}.tmp")  # one stable name: a retry overwrites an interrupted write
+    temp.write_text(f"{value}\n", encoding="utf-8")
+    os.replace(temp, counter)
+
+
+def _publish(root: Path, number: int, phase: str) -> Membership:
+    """Lock and fill the ticket under a temporary name, then rename it visible; a failure closes and removes it."""
+    temp = root / "queue" / f".tmp-{os.getpid()}-{number}"
+    handle = temp.open("w", encoding="utf-8")
+    try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         member = Membership(number=number, path=root / "queue" / f"{number:012d}.{os.getpid()}",
-                            handle=handle, phase=phase, queued_at=time.time(),
-                            lock=root / "lane.lock")
+                            handle=handle, phase=phase, queued_at=time.time(), lock=root / "lane.lock")
         member.write(admitted_at=None)
         temp.rename(member.path)
+    except BaseException:
+        handle.close()
+        temp.unlink(missing_ok=True)
+        raise
     return member
 
 
@@ -230,26 +255,36 @@ def _describe(ahead: list[Ticket], now: float) -> str:
                                                      else "queued)") for t in ahead) or "none"
 
 
+def _name_stale(tickets: list[Ticket], member: Membership, now: float, config: Config) -> None:
+    """Name each stale holder an admission passes: it still runs, so the lane may now exceed its slots."""
+    for t in stale_ahead(tickets, member.number, now, config.stale_admitted_seconds):
+        print(f"push-lane: {member.phase} admitted past a stale holder: pid {t.pid} ({t.phase}, admitted "
+              f"{now - (t.admitted_at or now):.0f}s ago, over the stale bound of {config.stale_admitted_seconds:g}s); "
+              f"it is never stopped, so the lane may run more than {config.slots} push(es) at once", file=sys.stderr)
+
+
 def wait_for_slot(root: Path, member: Membership, config: Config) -> bool:
     """Block until admitted (True) or past the deadline (False); print the position whenever it changes."""
-    started, shown = time.monotonic(), -1
+    deadline, shown = time.monotonic() + config.max_wait_seconds, -1
     while True:
         with _locked(root / "lane.lock"):
-            now = time.time()
-            ahead = counted_ahead(scan(root), member.number, now, config.stale_admitted_seconds)
-            if len(ahead) < config.slots:
+            now, tickets = time.time(), scan(root)
+            ahead = counted_ahead(tickets, member.number, now, config.stale_admitted_seconds)
+            expired = time.monotonic() >= deadline  # before admitting: a slot freed after the deadline runs nothing
+            if not expired and len(ahead) < config.slots and all(t.admitted_at is not None for t in ahead):
                 member.write(admitted_at=now)
+                _name_stale(tickets, member, now, config)
                 return True
-        position = len(ahead) - config.slots + 1
+        if expired:
+            print(f"push-lane: NOT RUN - {member.phase} waited {config.max_wait_seconds:g}s for a push slot "
+                  f"(slots {config.slots}); ahead: {_describe(ahead, now)}", file=sys.stderr)
+            return False
+        position = max(1, len(ahead) - config.slots + 1)  # a queued earlier ticket holds us at 1 with slots free
         if position != shown:
             print(f"push-lane: {member.phase} waiting, position {position} in the queue (slots {config.slots}; "
                   f"ahead: {_describe(ahead, now)})", file=sys.stderr)
             shown = position
-        if time.monotonic() - started >= config.max_wait_seconds:
-            print(f"push-lane: NOT RUN - {member.phase} waited {config.max_wait_seconds:g}s for a push slot "
-                  f"(slots {config.slots}); ahead: {_describe(ahead, now)}", file=sys.stderr)
-            return False
-        time.sleep(config.poll_seconds)
+        time.sleep(max(0.0, min(config.poll_seconds, deadline - time.monotonic())))
 
 
 def ancestors(pid: int) -> set[int]:
@@ -299,9 +334,15 @@ def run(command: list[str], phase: str, owner: int, env: dict[str, str], config:
     try:
         if not wait_for_slot(root, member, config):
             return EXIT_RETRY
-        return _exit_status(subprocess.run(command, check=False).returncode)
+        return _run_admitted(command, member, config.names)
     finally:
         member.leave()
+
+
+def _run_admitted(command: list[str], member: Membership, names: Names) -> int:
+    """Run the command holding the ticket lock too; `_EXEC_MARKED` sets the marker to the PID the command keeps."""
+    argv = ["/bin/sh", "-c", _EXEC_MARKED, names.member_env, *command]
+    return _exit_status(subprocess.run(argv, check=False, pass_fds=(member.handle.fileno(),)).returncode)
 
 
 def status(env: dict[str, str], repo: Path | None = None) -> int:
@@ -318,7 +359,7 @@ def status(env: dict[str, str], repo: Path | None = None) -> int:
 
 
 def settings(env: dict[str, str], repo: Path | None = None) -> int:
-    """Print `<member env name> <lane mode> <guards mode>` for `pr-push.sh` (it exports the marker under that name)."""
+    """Print `<member env name> <lane mode> <guards mode>` for `pr-push.sh` (`run` sets the marker under that name)."""
     config = load_config(env, repo)
     try:
         guards_mode = read_guards_settings(repo or find_root())[1]

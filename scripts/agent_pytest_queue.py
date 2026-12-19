@@ -160,6 +160,14 @@ def occupant(lane: Lane, ref: str, holding: set[str] | None = None, listed: set[
     return None if freed else "another request (it changed during this pass)"
 
 
+def still_ahead(lane: Lane, queue: frozenset[str], mine: str, holding: frozenset[str]) -> int:
+    """The waiters ahead among the entries of ``queue`` still listed now. A holder's ``give_back`` may delete its
+    entry and its slot between this pass's listing and its slot read: the slot then reads free while the deleted entry
+    still counts, and the waiter would sleep a whole poll behind it (hstack#5796, #6338). The re-count sends no
+    DELETE: the stale entries were already handled by the first count."""
+    return waiters_ahead(lane, queue & listed_refs(lane), mine, holding, lambda: 0.0)
+
+
 @dataclass
 class Pass:
     """One look at the slots: the reservation taken, or the holders of the slots and the waiters ahead."""
@@ -188,6 +196,8 @@ def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] 
         else:
             holders.append(f"slot {n}: {holder}")
     ahead = waiters_ahead(lane, frozenset(queue), mine, frozenset(holding), remaining)
+    if ahead and free and remaining() > 0:
+        ahead = still_ahead(lane, frozenset(queue), mine, frozenset(holding))
     if ahead:
         return Pass(None, holders, ahead)
     for ref in free:

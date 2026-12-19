@@ -57,31 +57,19 @@ from _own_pr_review_state_fingerprint import _is_record_shaped
 from _own_pr_review_state_manifest import ManifestError, add_round, parse_manifest
 from _own_pr_review_state_policy import ReviewKnobError, read_review_grades_originals
 
+from codex_own_pr import _tracker_listing as tracker_listing
 from codex_own_pr._daemon_orchestrate_defer import (
-    _TITLE_PASS_FIELDS,
     DEFERRED_MEDIUM_LABEL,
     OrchestrateDeferError,
-    _exact_title_matches,
-    _refuse_saturated_page,
     _row_tracker_label_names,
     _validate_issue_row,
     _validated_issue_number,
-    _validated_issue_rows,
     _validated_issue_state,
 )
 from codex_own_pr._gh_backoff_sibling import failure_text, run_gh
 from codex_own_pr._gh_cli import gh_executable
 
 GhRunner = Callable[[Sequence[str]], str]
-
-#: A page this full cannot rule out a match beyond it, so it is refused rather
-#: than read as the whole set. Under the 16 KB theme cap and the split (OPERATOR RULINGS 2026-12-13,
-#: DECIDED c7666382663 and c7666578944) one theme title is carried by MANY trackers, open and closed:
-#: a consumer theme held 111 open trackers after one split, and the old 100-row window refused every
-#: deferral of that theme. 1000 is the most results GitHub's issue search returns, so a page that fills
-#: it still cannot be read whole and is still refused.
-TITLE_SEARCH_LIMIT = 1000
-
 
 @dataclass(frozen=True)
 class TrackerResolution:
@@ -91,11 +79,6 @@ class TrackerResolution:
     created: bool
     #: The reused tracker's LIVE body, or ``""`` for one this call filed.
     body: str = ""
-
-
-def exact_title_query(title: str) -> list[str]:
-    """Rule 3.1's query: the exact title, in every issue state."""
-    return ["--state", "all", "--search", f'"{title}" in:title']
 
 
 def _parsed_json(run_gh: GhRunner, args: Sequence[str]) -> object:
@@ -114,28 +97,13 @@ def _parsed_json(run_gh: GhRunner, args: Sequence[str]) -> object:
         ) from exc
 
 
-def _exact_title_candidates(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:
-    """Every OPEN exact-title issue on the search page, oldest first."""
-    open_matches, _closed = exact_title_numbers(run_gh, repo=repo, title=title)
-    return open_matches
-
-
-def exact_title_numbers(run_gh: GhRunner, *, repo: str, title: str) -> tuple[list[int], list[int]]:
-    """Every exact-title issue on the search page as (OPEN, CLOSED) numbers, oldest first; a full page refuses."""
-    query = exact_title_query(title)
-    rows = _parsed_json(run_gh, [
-        "issue", "list", "--repo", repo, *query,
-        "--json", ",".join(_TITLE_PASS_FIELDS), "--limit", str(TITLE_SEARCH_LIMIT),
-    ])
-    validated = _validated_issue_rows(
-        rows, repo=repo, query=query, required_fields=(("state", str), ("title", str))
-    )
-    if len(validated) >= TITLE_SEARCH_LIMIT:
-        _refuse_saturated_page(
-            repo=repo, query=query, limit=TITLE_SEARCH_LIMIT, what=f"the exact title {title!r}"
-        )
-    context = f"gh issue list for {repo} with {query!r} returned"
-    return _exact_title_matches(validated, title=title, context=context)
+def open_title_numbers(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:
+    """Every OPEN issue titled exactly ``title``, oldest first (Rule 3.1's key). Read LIVE from the REST listing, never
+    the cache and never a search: this is the filing path, so a tracker filed seconds ago must be seen (hstack#5721);
+    the live listing also refreshes the cache for the readers. A per-parent title also reads its parent's timeline,
+    so an exact-title tracker without the label is still reused (``filing_title_numbers``)."""
+    with tracker_listing.refusals_as(OrchestrateDeferError):
+        return tracker_listing.filing_title_numbers(run_gh, repo=repo, title=title)
 
 
 def _live_open_title_row(
@@ -175,7 +143,7 @@ def _ensure_reused_tracker_labelled(run_gh: GhRunner, *, repo: str, row: dict[st
 
 def open_exact_title_tracker(run_gh: GhRunner, *, repo: str, title: str) -> TrackerResolution | None:
     """The oldest issue still OPEN under exactly ``title`` (labelled, with its live body), or ``None``."""
-    for number in _exact_title_candidates(run_gh, repo=repo, title=title):
+    for number in open_title_numbers(run_gh, repo=repo, title=title):
         row = _live_open_title_row(run_gh, repo=repo, number=number, title=title)
         if row is not None:
             _ensure_reused_tracker_labelled(run_gh, repo=repo, row=row)
@@ -218,6 +186,7 @@ def create_tracker_issue(run_gh: GhRunner, *, repo: str, title: str, body: str) 
         "issue", "create", "--repo", repo,
         "--title", title, "--body", body, "--label", DEFERRED_MEDIUM_LABEL,
     ])
+    tracker_listing.invalidate(repo)
     match = re.search(r"/issues/(\d+)\b", out.strip())
     if not match:
         raise OrchestrateDeferError(f"could not parse tracking-issue number from gh output: {out!r}")

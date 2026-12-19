@@ -25,6 +25,7 @@ The FIFO order among waiters is ``agent_pytest_queue``'s. Guard tests: tests/tes
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -62,8 +63,9 @@ CLAIM_READ_PAUSE_SECONDS = 2.0
 def _call(run: Runner, argv: list[str], cwd: Path, what: str) -> subprocess.CompletedProcess[str]:
     try:
         return run(argv, cwd)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RemoteRefusal(f"{what}: `{' '.join(argv[:4])} ...` could not run: {exc}") from exc
+    except (OSError, subprocess.TimeoutExpired) as exc:  # argv may hold a credential-bearing push URL (#6729)
+        raise RemoteRefusal(f"{what}: `{scrubbed(' '.join(argv[:4]))} ...` could not run: {scrubbed(str(exc))}"
+                            ) from None
 
 
 def iso(epoch: float) -> str:
@@ -172,13 +174,41 @@ def ref_target(lane: Lane, ref: str) -> dict[str, str] | None:
         raise RemoteRefusal(f"reading {ref}: unreadable answer ({exc}): {proc.stdout.strip()[:300]}") from exc
 
 
+#: The userinfo of a URL (``https://user:token@host``): a push URL may carry a credential, never put in a message.
+_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
+
+
+def scrubbed(text: str) -> str:
+    """``text`` with every URL's userinfo replaced by ``[redacted]``."""
+    return _URL_USERINFO.sub(r"\1[redacted]@", text)
+
+
+def redacted(text: str) -> str:
+    """:func:`scrubbed` ``text``, stripped, its last 300 characters."""
+    return scrubbed(text).strip()[-300:]
+
+
+def push_destination(lane: Lane, ref: str) -> str:
+    """origin's ONE push URL: a checkout that fetches from a mirror pushes elsewhere, and a rejected push is judged
+    where it was sent (hstack#5796, #6329). Several push URLs, or none, refuse: no single answer exists."""
+    proc = _call(lane.run, ["git", "remote", "get-url", "--push", "--all", "origin"], lane.root,
+                 f"resolving origin's push destination for {ref}")
+    urls = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if proc.returncode != 0 or len(urls) != 1:
+        raise RemoteRefusal(f"resolving origin's push destination for {ref}: exit {proc.returncode}, {len(urls)} "
+                            f"URL(s), expected one: {redacted(proc.stderr)}")  # the URLs themselves are not shown
+    return urls[0]
+
+
 def git_ref_oid(lane: Lane, ref: str) -> str | None:
-    """What ``ref`` points at on origin now, read with ``git ls-remote`` (the push's own transport and remote), None
-    when gone. REST lags the git ref, so a decision about a rejected push never reads it (hstack#6320)."""
-    proc = _call(lane.run, ["git", "ls-remote", "origin", ref], lane.root, f"re-reading {ref}")
+    """What ``ref`` points at now at origin's push destination, read with ``git ls-remote`` (the push's own
+    transport), None when gone. REST lags the git ref, so a decision about a rejected push never reads it
+    (hstack#6320); origin's fetch URL may be a mirror, so it is not read either."""
+    destination = push_destination(lane, ref)
+    proc = _call(lane.run, ["git", "ls-remote", "--", destination, ref], lane.root, f"re-reading {ref}")
     if proc.returncode != 0:
-        raise RemoteRefusal(f"git ls-remote origin {ref} exited {proc.returncode}: "
-                            f"{(proc.stderr or proc.stdout).strip()[-300:]}")
+        raise RemoteRefusal(f"git ls-remote at origin's push destination for {ref} exited {proc.returncode}: "
+                            f"{redacted(proc.stderr or proc.stdout)}")
     for line in proc.stdout.splitlines():
         oid, _, name = line.partition("\t")
         if name.strip() == ref and oid.strip():
@@ -257,9 +287,10 @@ def release_proof(lane: Lane, owner: Owner) -> str | None:
 
 
 def push_detail(proc: subprocess.CompletedProcess[str]) -> str:
-    """git's own words on a failed push: the porcelain ``!`` lines (stdout) beside its stderr."""
+    """git's own words on a failed push: the porcelain ``!`` lines (stdout) beside its stderr, URL userinfo
+    scrubbed (an origin push URL may carry a token, #6729)."""
     rejected = [line.strip() for line in proc.stdout.splitlines() if line.startswith("!")]
-    return " | ".join([*rejected, proc.stderr.strip()]).strip(" |")[-600:] or "(no output)"
+    return scrubbed(" | ".join([*rejected, proc.stderr.strip()])).strip(" |")[-600:] or "(no output)"
 
 
 def release(lane: Lane, ref: str, owner: Owner) -> bool:
@@ -280,9 +311,9 @@ def release(lane: Lane, ref: str, owner: Owner) -> bool:
             now = git_ref_oid(lane, ref)
         except RemoteRefusal as exc:
             raise RemoteRefusal(f"{what}; whose the slot is now could not be read ({exc})") from exc
-        if now != owner.oid:
-            say(f"{ref} was rejected for release but is {'gone' if now is None else 'another request'} on re-read: "
+        if now != owner.oid:  # git's diagnostic (``what``) is kept in the log even when the release recovers (#6294)
+            say(f"{what}; {ref} is {'gone' if now is None else 'another request'} on re-read: "
                 f"counted as released for request {owner.request_id}")
             return False
-        say(f"{ref} still names request {owner.request_id} after a rejected release (attempt {attempt} of 2)")
+        say(f"{what}; {ref} still names request {owner.request_id} on re-read (attempt {attempt} of 2)")
     raise RemoteRefusal(f"{what}; it still points at that owner ({owner.oid}) after a retry")

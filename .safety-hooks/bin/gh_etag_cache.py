@@ -19,7 +19,8 @@ The poll floor (hstack#4872): an entry GitHub confirmed (a 200 or a 304) under H
 (default POLL_FLOOR_SECONDS, rendered from `.hstack.yaml` `gh_quota.poll_floor_seconds`; 0 turns it off) is served
 without a request, so twin pollers of one GET cost one call per window. Only GETs reach the cache, so a write never
 does; class `critical` (merge gate, CI capacity) always asks GitHub. The key carries the credential's digest, so two
-accounts never share an entry. The response's X-RateLimit-Remaining is kept for the call ledger.
+accounts never share an entry. The response's X-RateLimit-Remaining is kept for the call ledger, and with its
+reset for the quota floor (gh_quota_seen.py), which trusts it over a rate_limit reading that under-reports.
 Child stdout uses a private, automatically removed temporary file; gh_etag_response.py
 reads only a bounded prefix for caching and copies the remaining body in chunks.
 Cache failures preserve gh stdout and exit code, adding one hstack/gh-cache:
@@ -46,6 +47,7 @@ from gh_etag_response import copy_remaining, read_response
 from gh_etag_store import MAX_ENTRY_BYTES, CacheEvents, failure_cause, load, save
 from gh_quota_argv import BYPASS_FLAGS, _normal_host, call_shape, destination_hosts
 from gh_quota_ledger import TOKEN_SHAPES
+from gh_quota_seen import reading_digest, record, seen_path, token_identity
 
 #: A GET's query fields: gh adds them to the URL (a field without ``-X GET`` makes gh send a POST, never cached).
 _FIELD_FLAGS = {"-f": "-f", "--raw-field": "-f", "-F": "-F", "--field": "-F"}
@@ -237,8 +239,9 @@ def _credential(real_gh: str, env: Mapping[str, str], host: str, events: CacheEv
     return ""  # No identity proof means bypass; never fall back to a shared config-directory key.
 
 
-def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, Eligible] | str:
-    """``(host, url, what the key adds)`` of a cacheable GET, else the ``BYPASS_CAUSES`` word that keeps it out."""
+def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, str, Eligible] | str:
+    """``(floor host, host, url, what the key adds)`` of a cacheable GET, else the ``BYPASS_CAUSES`` word that keeps
+    it out; the floor host is the host as the quota floor names it (``""`` for the default)."""
     if not argv or argv[0] != "api":
         return "not-api"
     if env.get("HSTACK_GH_ETAG_CACHE", "").strip() == "0":
@@ -263,7 +266,7 @@ def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, Eli
         return "url"
     if parts.path.rstrip("/") in ("/graphql", "/rate_limit", "/api/v3/graphql", "/api/v3/rate_limit"):
         return "free-endpoint"
-    return host, url, eligible
+    return hosts[0], host, url, eligible
 
 
 def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Path,
@@ -276,7 +279,7 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     if isinstance(request, str):
         events.bypass = request
         return None
-    host, url, eligible = request
+    floor_host, host, url, eligible = request
     token = _credential(real_gh, env, host, events)
     if not token:
         return None
@@ -287,15 +290,17 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     key = hashlib.sha256(json.dumps(shape).encode()).hexdigest()
     pinned = dict(env)
     pinned["GH_TOKEN" if host == "github.com" or host.endswith(".ghe.com") else "GH_ENTERPRISE_TOKEN"] = token
-    return CachedRequest(argv, pinned, root / "etag-cache", key, token, events, filtered=bool(eligible.jq))
+    # The response's real quota lands beside the floor's reading of this credential and host (2026-12-19).
+    seen = seen_path(root / f"{reading_digest(token_identity(token), floor_host)}.json")
+    return CachedRequest(argv, pinned, root / "etag-cache", key, token, events, filtered=bool(eligible.jq), seen=seen)
 
 
 class CachedRequest:
     """A pinned request and its response; the floor still supervises the actual gh child."""
 
     def __init__(self, argv: Sequence[str], env: dict[str, str], root: Path, key: str, token: str,
-                 events: CacheEvents, *, filtered: bool = False) -> None:
-        self.env, self.root, self.key, self.token = env, root, key, token
+                 events: CacheEvents, *, filtered: bool = False, seen: Path | None = None) -> None:
+        self.env, self.root, self.key, self.token, self.seen = env, root, key, token, seen
         #: What gh writes to stderr on the 304 this request may get; a matched 304 strips it.
         self.trailer = JQ_304_TRAILER if filtered else PLAIN_304_TRAILER
         self.events = events
@@ -331,6 +336,8 @@ class CachedRequest:
             return code
         status, headers, body = read_response(stdout)
         self.events.remaining = ratelimit_remaining(headers)
+        if self.seen is not None:
+            record(self.seen, headers, time.time())
         if status == 304 and code in (0, 1) and self.cached is not None:
             etag, body = self.cached.etag, self.cached.body
             self.events.revalidated_304 = True

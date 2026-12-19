@@ -30,8 +30,12 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: "Merged PR number to reconcile (recovery / backfill)"
-        required: true
+        # Optional (2026-12-18): schedule-catchup dispatches this workflow with no inputs when GitHub drops
+        # its cron, and a required input answered that dispatch HTTP 422, so the daily sweep went stale for
+        # days. Empty runs the sweep exactly as the schedule does; a number reconciles that PR only.
+        description: "Merged PR number to reconcile (recovery / backfill); empty runs the scheduled sweep"
+        required: false
+        default: ""
         type: string
   schedule:
     # Daily safety sweep by default over the most-recently-merged PRs — catches
@@ -65,6 +69,11 @@ concurrency:
 jobs:
   reconcile:
     name: recover dropped MEDIUM deferrals
+    # The one statement of when the repository-wide sweep runs: the schedule, or a dispatch without a
+    # `pr` (the schedule-catchup refresh, 2026-12-18). Every sweep-only step reads `env.SWEEP`; a
+    # dispatch WITH a `pr` keeps the per-PR reconcile only.
+    env:
+      SWEEP: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr == '') }}
     # Skip plain (non-merge) closes; always run dispatch + schedule.
     if: >-
       ${{
@@ -95,7 +104,13 @@ jobs:
     # convention — a hardcoded literal that no config could reach
     # (hstack#1581).
     runs-on: [ubuntu-latest]
-    timeout-minutes: 10
+    # 30, not 10 (2026-12-19): the repository-wide sweep outgrew 10 minutes as trackers accumulated. A scheduled
+    # sweep took 4-5 min in October and 6-8 min on 2026-12-10/12, and every one since 2026-12-13 hit the 10-minute
+    # cap and was CANCELLED. A cancelled run measures nothing, so check-platform's cadence row read the watchdog
+    # 147 h stale, and the schedule catch-up re-dispatched a sweep that could never finish. A per-PR reconcile
+    # still takes about 30 s; this cap only bounds a hang. One cap for every event keeps the sweep condition in
+    # the job's ``SWEEP`` env alone.
+    timeout-minutes: 30
     steps:
 
 
@@ -298,7 +313,7 @@ jobs:
           watchdog_python=".medium-defer-watchdog-venv/bin/python"
           repo="${{ github.repository }}"
           event="${{ github.event_name }}"
-          if [ "$event" = "schedule" ]; then
+          if [ "$SWEEP" = "true" ]; then
             PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
               --repo "$repo" --repo-root . --scan-recent-merged 50
           elif [ "$event" = "workflow_dispatch" ]; then
@@ -336,7 +351,7 @@ jobs:
         #
         # ``always()`` for the same reason as the audit below: a failed
         # reconcile must not skip the one sweep that looks at open PRs.
-        if: always() && github.event_name == 'schedule'
+        if: always() && env.SWEEP == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
@@ -372,7 +387,7 @@ jobs:
         # dropped deferrals quietly examined nothing (review of
         # hstack#1576). The schedule check is kept -- this is a
         # repository-wide sweep, not a per-PR check.
-        if: always() && github.event_name == 'schedule'
+        if: always() && env.SWEEP == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)

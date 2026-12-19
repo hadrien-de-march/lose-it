@@ -78,6 +78,8 @@ jobs:
           AGENT_PYTEST_OVERLAP: "one runner could take both the tested and the recorder job of agent-pytest.yml: the recorder labels ['ubuntu-latest'] share ['ubuntu-latest'] with the tested labels ['ubuntu-latest']. The pool reuses a runner job after job, so the recorder could run what tested code left on it (hstack#6156). Set `agent_pytest.recorder_runner_labels` (or `ci_control_workflow_runner_labels`, or `runner_targets: {profile: universal-pool}`, whose light tier is `pool-light`) to a runner class the tested job never uses."
         run: |
           echo "agent-pytest: REFUSED, no result: ${AGENT_PYTEST_OVERLAP}" >&2
+          # The caller reads this annotation's title (agent_pytest_remote.OVERLAP_TITLE) to name the setting.
+          echo "::error title=agent-pytest recorder overlap::set agent_pytest.recorder_runner_labels: ${AGENT_PYTEST_OVERLAP}"
           exit 1
 
 

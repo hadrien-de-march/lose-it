@@ -24,7 +24,6 @@ if TYPE_CHECKING:
         _ISSUE_REFERENCE_RE,
         _TRACKER_LABEL_SCAN_LIMIT,
         _TRACKER_PASS_FIELDS,
-        _TRACKER_SEARCH_LIMIT,
         _bounded_sha_matches,
         _validate_issue_row,
         _validated_issue_number,
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_md_fences import _TRACKING_ISSUE_FINDINGS_HEADING_RE, _TRACKING_ISSUE_SOURCE_SHA_RE
     from codex_own_pr._daemon_defer_md_visible import _visible_identity_text
     from codex_own_pr._daemon_defer_review import _ISSUE_VIEW_ABSENT, _run_gh
-    from codex_own_pr._daemon_orchestrate_defer import logger
+    from codex_own_pr._daemon_orchestrate_defer import logger, tracker_listing
 
 if "_exec_source_part" not in globals():
     raise ImportError(
@@ -198,24 +197,33 @@ class _TrackerQuery:
     decides_predicate: bool
 
 
+#: The Source-SHA pass's source: the shared open-tracker listing (``_tracker_listing``), never the issue search.
+_LISTING_QUERY = "listing:open-deferred-medium"
+
+
+def _listed_rows_quoting(*, repo: str, current_head: str) -> list[dict[str, object]]:
+    """The listed OPEN trackers whose body quotes ``current_head``, through the TTL cache: the title pass just listed
+    live under the claim, and this pass only corroborates (the label pages decide; a candidate is re-read live)."""
+    with tracker_listing.refusals_as(OrchestrateDeferError):
+        rows = tracker_listing.open_trackers(lambda args: _run_gh(list(args)), repo=repo)
+    return [row for row in rows if current_head in str(row.get("body", ""))]
+
+
 def _tracker_queries() -> list[_TrackerQuery]:
     """The query forms that can surface a tracker, each with its window.
 
-    Three shapes, because no single one covers the field. The full-SHA body
-    search is title-independent and finds a tracker filed under a different
-    wording. It does NOT cover an ABBREVIATED Source SHA -- GitHub tokenizes
-    ``2db99b9b`` and ``2db99b9b68ff...`` differently and there is no prefix
-    search -- so the LABEL enumerations close that gap, depending on no text
+    Three shapes, because no single one covers the field. The listed trackers
+    whose body quotes the full head are title-independent and find a tracker
+    filed under a different wording; that match is local, on the shared
+    listing, never GitHub's issue search. It does NOT cover an ABBREVIATED
+    Source SHA, so the LABEL enumerations close that gap, depending on no text
     matching at all. The same three shapes the watchdog settled on in
     hstack#1517.
-
-    ``SHA_IN_BODY`` is substituted by the caller, which is the only part of a
-    query that varies per head.
     """
     return [
         _TrackerQuery(
-            parts=("--state", "open", "--search", "SHA_IN_BODY"),
-            limit=_TRACKER_SEARCH_LIMIT,
+            parts=(_LISTING_QUERY,),
+            limit=tracker_listing.MAX_LISTED,
             decides_predicate=False,
         ),
         *(
@@ -246,8 +254,10 @@ def _tracker_in_one_page(
     duplicate filing once a tracker is in hand.
     """
     context = f"gh issue list for {repo} with {list(query)!r} returned"
-    rows = _validated_page_rows(
-        repo=repo, query=query, fields=_TRACKER_PASS_FIELDS, limit=limit
+    rows = (
+        _listed_rows_quoting(repo=repo, current_head=current_head)
+        if list(query) == [_LISTING_QUERY]
+        else _validated_page_rows(repo=repo, query=query, fields=_TRACKER_PASS_FIELDS, limit=limit)
     )
     matches = [
         _validated_issue_number(row, context=context, position="")

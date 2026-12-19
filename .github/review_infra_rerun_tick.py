@@ -154,7 +154,7 @@ def act(gh: Gh, repo: str, pr: rules.PullRequest, decision: rules.Decision, poli
                 f"{decision.reason}")
     attempt = len(rules.recorded_keys(pr)) + 1
     gh(["pr", "comment", str(pr.number), "--repo", repo, "--body-file", "-"],
-       rules.record_body(pr.head, decision, attempt, policy))
+       rules.record_body(pr.head, decision, attempt, policy, rerun))
     gh(rerun, None)
     return f"{_LOG} #{pr.number} re-ran job {decision.job_id} of run {decision.run_id}: {decision.reason}"
 

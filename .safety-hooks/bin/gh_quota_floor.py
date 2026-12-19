@@ -41,7 +41,6 @@ report`` can say who spends the bucket."""
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import os
 import signal
@@ -64,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
     from gh_quota_argv import credential_identity, destination_hosts, is_core_read, load_reading, refusal  # noqa: E402
+    from gh_quota_seen import lowest, reading_digest  # noqa: E402 - the real response headers (2026-12-19)
 except ImportError as _missing:
     ARGV_HELPER_ERROR: ImportError | None = _missing
 else:
@@ -97,8 +97,7 @@ def caller_class(env: Mapping[str, str]) -> str:
 
 def reading_path(env: Mapping[str, str], host: str, identity: str) -> Path:
     """The shared reading for one credential (``credential_identity``) on one host, named by a digest."""
-    digest = hashlib.sha256(f"{identity}|host:{host}".encode()).hexdigest()[:16]
-    return quota_root(env) / f"{digest}.json"
+    return quota_root(env) / f"{reading_digest(identity, host)}.json"
 
 
 def quota_root(env: Mapping[str, str]) -> Path:
@@ -159,9 +158,10 @@ def _judge(real_gh: str, env: Mapping[str, str], klass: str, now: float, *,
                 return unknown_quota(klass, host, mid_run=mid_run)
             data = {**core, "read_at": now}
         floor = int(data["limit"] * FLOOR_FRACTIONS[klass])
-        if data["remaining"] <= floor:
+        judged, real = lowest(data, path, now)  # rate_limit can under-report a spent bucket (2026-12-19)
+        if judged["remaining"] <= floor:
             _store(handle, data)
-            return False, refusal(klass, floor, data, now, mid_run=mid_run, host=host)
+            return False, refusal(klass, floor, judged, now, mid_run=mid_run, host=host) + real
         _store(handle, {**data, "remaining": data["remaining"] - spend})
     return True, ""
 

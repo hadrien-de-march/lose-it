@@ -3,11 +3,11 @@
 ``_deferral_theme_carry`` holds the rule; this is the writer's half, run by every section writer (the CLI
 ``deferral_theme_tracker.run``, the daemon's ``_daemon_defer_bodies`` and the watchdog's ``_mdw_theme``) under the
 theme lock, right after ``append_section``. It reads the parent's sections on every open tracker of the theme that
-ONE comment search names as holding them (``holder_numbers``) plus the destination, through the writer check, and
-posts one ``**Sections superseded by:**`` tick per tracker holding a superseded section. It is idempotent: a section
-already ticked is no longer open, so a retry of the same round posts nothing. A section it cannot read is never
-superseded (it stays open), and an earlier section the search has not indexed yet stays open too: both are the
-"both stay open" side of the rule, never a lost original.
+ONE read of the parent's timeline names as holding them (``holder_numbers``) plus the destination, through the
+writer check, and posts one ``**Sections superseded by:**`` tick per tracker holding a superseded section. It is
+idempotent: a section already ticked is no longer open, so a retry of the same round posts nothing. A section it
+cannot read is never superseded (it stays open), and an earlier section whose reference GitHub has not recorded yet
+stays open too: both are the "both stay open" side of the rule, never a lost original.
 """
 
 from __future__ import annotations

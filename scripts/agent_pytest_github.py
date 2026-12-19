@@ -29,7 +29,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -182,14 +182,12 @@ def _acquire(fd: int, path: Path, what: str, clock: LockClock) -> float:
                                 f"record: {_holder(path)}), reached the {clock.wait_limit:.0f} s bound")
 
 
-def _open_lock(lock: Path) -> int | None:
+def _open_lock(lock: Path, what: str) -> int:
     try:
         lock.parent.mkdir(parents=True, exist_ok=True)
         return os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as exc:
-        print(f"agent-pytest: note - cannot open the scratch-push lock {lock} ({exc}); this push goes unqueued",
-              file=sys.stderr, flush=True)
-        return None
+    except OSError as exc:  # an unqueued push is the contention the lock exists to prevent (hstack#5796, #6098)
+        raise RemoteRefusal(f"{what}: cannot open the host's scratch-push lock {lock}: {exc}") from exc
 
 
 @contextmanager
@@ -197,12 +195,9 @@ def push_slot(what: str, path: Path | None = None, clock: LockClock | None = Non
     """Hold the host-wide scratch-push lock around one ``git push``; yields the seconds spent queueing.
 
     The queue time is outside the push's own timeout, which starts only when ``git push`` does. A lock file that
-    cannot be opened is SAID and the push goes ahead unqueued: the lock spreads load, it guards nothing."""
+    cannot be opened refuses (RemoteRefusal naming the lock and the OS error): no push starts unqueued."""
     lock = path or push_lock_path()
-    fd = _open_lock(lock)
-    if fd is None:
-        yield 0.0
-        return
+    fd = _open_lock(lock, what)
     try:
         waited = _acquire(fd, lock, what, clock or LockClock())
         os.ftruncate(fd, 0)
@@ -225,7 +220,8 @@ def push_tag(run: Runner, root: Path, sha: str, tag: str) -> None:
 
 
 def delete_tag(run: Runner, root: Path, tag: str) -> list[str]:
-    """Remove the scratch tag on GitHub (when it is there) and locally; returns what could NOT be removed."""
+    """Remove the scratch tag on GitHub (when it is there) and locally; returns what could NOT be removed. The remote
+    removal is a push, queued on the creation's host lock; the probes and the local delete are not."""
     failures: list[str] = []
     steps = (
         (["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], ["git", "push", "origin", f":refs/tags/{tag}"]),
@@ -234,7 +230,8 @@ def delete_tag(run: Runner, root: Path, tag: str) -> list[str]:
     for probe, remove in steps:
         try:
             if checked(run, probe, root, f"looking for the scratch tag {tag}").strip():
-                checked(run, remove, root, f"deleting the scratch tag {tag}")
+                with push_slot(f"deleting the scratch tag {tag}") if remove[1] == "push" else nullcontext(0.0):
+                    checked(run, remove, root, f"deleting the scratch tag {tag}")
         except RemoteRefusal as exc:
             failures.append(f"{exc} (retry: {' '.join(remove)})")
     return failures

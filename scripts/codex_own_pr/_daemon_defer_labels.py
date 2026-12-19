@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from codex_own_pr._daemon_defer_bodies import _LEGACY_TRACKER_LABEL_FOLDED, OrchestrateDeferError
     from codex_own_pr._daemon_defer_review import _run_gh
-    from codex_own_pr._daemon_orchestrate_defer import DEFERRED_MEDIUM_LABEL
+    from codex_own_pr._daemon_orchestrate_defer import DEFERRED_MEDIUM_LABEL, tracker_listing
 
 if "_exec_source_part" not in globals():
     raise ImportError(
@@ -151,6 +151,7 @@ def _create_tracking_issue(
         "--title", title, "--body", body,
         "--label", DEFERRED_MEDIUM_LABEL,
     ])
+    tracker_listing.invalidate(repo)
     # ``gh issue create`` prints the issue URL (…/issues/N) on stdout.
     m = re.search(r"/issues/(\d+)\b", output.strip())
     if not m:

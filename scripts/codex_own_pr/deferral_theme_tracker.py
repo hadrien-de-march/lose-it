@@ -21,7 +21,7 @@ order allows it (``_deferral_theme_sections.link_seals``, hstack#5572). Open tra
 (:func:`open_numbers`), never the lagging search index (hstack#5721).
 
 Bounded reads (hstack#6659): the pick reads the newest ``PICK_READS`` open trackers and finds a posted round with ONE
-comment search; :func:`plan_append` reads BEFORE the theme lock, the locked pass re-reads only the chosen tracker.
+read of the parent's timeline; :func:`plan_append` reads before the lock, the locked pass re-reads only its choice.
 After the post, :func:`run` ticks the earlier sections it supersedes (``_theme_supersede``, medium-followups row 2).
 
 Every post is read back: the section must be COUNTED (before any seal, with this Source SHA) on the tracker the
@@ -131,7 +131,7 @@ def _destination(
 ) -> tuple[int, bool] | None:
     """The OPEN tracker (labelled) holding this round already (``True``), else the NEWEST open, unsealed one with room
     for it under the cap (``_has_room``) among the newest ``PICK_READS`` (hstack#6659); ``None`` files one. A round
-    held on an older open tracker is found by ONE search (*held_search*; the append path has searched already); the
+    held on an older open tracker is found by ONE timeline read (*held_search*; made already by the append path); the
     chosen one must read as one manifest (#5519 round 1). *numbers* is a listing made already, *reads* rows read."""
     listed = sorted(open_numbers(run_gh, repo=repo, title=title) if numbers is None else numbers, reverse=True)
     held = [n for n in holder_numbers(run_gh, repo=repo, title=title, parent=parent) if n in listed] \
@@ -224,9 +224,9 @@ def recorded_tracker(
     since: skipping a sealed tracker before this check filed the round twice (QTP #23018 MEDIUM 2, hstack#5481).
     ``open_only`` reuses an OPEN tracker only: a recovery that proved the closed section undischarged lands the round
     on an open tracker, never the closed one again (hstack#5712, from QTP #23225 and hstack#5572). Only the trackers
-    ONE comment search names as holding a section of this parent are read (``holder_numbers``), never every tracker
-    of the title (hstack#6659); the newest-first pick re-reads its choice, which covers a round the search index
-    has not caught up with on that tracker."""
+    ONE read of the parent's timeline names as holding a section of this parent are read (``holder_numbers``), never
+    every tracker of the title (hstack#6659); the newest-first pick re-reads its choice, which covers a round whose
+    reference GitHub has not recorded yet on that tracker."""
     for number in holder_numbers(run_gh, repo=repo, title=title, parent=parent):
         row = _view(run_gh, repo=repo, number=number)
         if row.get("title") != title or (open_only and row.get("state") != "OPEN"):
@@ -257,7 +257,7 @@ def plan_append(
     permission_for: PermissionFor | None = None, open_only: bool = False,
 ) -> AppendPlan:
     """Every read of an append but the re-read of its chosen tracker, made BEFORE the theme lock (hstack#6659): the
-    round already counted under the title (:func:`recorded_tracker`, one search), else the newest-first pick
+    round already counted under the title (:func:`recorded_tracker`, one timeline read), else the newest-first pick
     (:func:`_destination`) and the newest open tracker listed, which :func:`append_section` re-checks under the lock."""
     title = theme_title(theme)
     permission_for = permission_for or repo_permission(repo)
