@@ -1221,6 +1221,16 @@ delete_food_entry(http, written.entry_id)
 
 The message layout, how it was proven, the checks and the risks: [docs/gateway-food-log.md](docs/gateway-food-log.md).
 
+A food that has no weight (a custom "1 calorie" food, say) is logged in plain servings through a separate call, so a gram caller never falls into servings by accident:
+
+```python
+from lose_it.core.food_log_servings import add_food_servings_entry
+
+written = add_food_servings_entry(http, food_id=food_id_hex, servings=85, day=when, meal=3,
+                                  entry_order=9, db_bytes=db_bytes)
+delete_food_entry(http, written.entry_id)   # deleting works for any measure
+```
+
 Exercise entries go through the same channel, with the calories burnt and the minutes given by the caller, for an exercise the account already has:
 
 ```python
