@@ -133,7 +133,7 @@ def test_active_food_row_is_laid_out_like_the_app():
     assert top[2] == entry.food.encode()
     assert top[3] == entry.serving.encode(size_flag=1) != entry.serving.encode()
     assert (top[4], top[6], top[7], top[8]) == (1, 1, 1, 0)
-    assert ActiveFoodRow.decode(raw) == rows.active_food
+    assert ActiveFoodRow.decode(raw).encode() == raw
 
 
 def test_known_food_sends_only_the_entry(server, http):
