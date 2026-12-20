@@ -382,7 +382,7 @@ def _theme_tracker_holds_section(
     run_gh = _theme_gh(dtt)
     try:
         row = dtt._view(run_gh, repo=repo, number=issue_number)
-        bodies = dtt._comment_bodies(row, repo=repo, number=issue_number)
+        bodies = dtt._comment_bodies(row, repo=repo, number=issue_number, run_gh=run_gh)
         dtt.parent_section(bodies, parent=parent_pr, source_sha=current_head, tracker=issue_number)
     except (dtt.OrchestrateDeferError, dtt.ThemeSectionError) as exc:
         raise OrchestrateDeferError(

@@ -337,7 +337,7 @@ def _theme_restamp(
 
     try:
         prior_row = dtt._view(gh, repo=repo, number=issue.number)
-        prior = dtt._comment_bodies(prior_row, repo=repo, number=issue.number)
+        prior = dtt._comment_bodies(prior_row, repo=repo, number=issue.number, run_gh=gh)
         owners = [m.group(1).strip() for sec in counted_sections(prior)[0] if sec.parent == parent_pr
                   for m in [re.search(r"(?m)^owner: (.+)$", sec.body)] if m]
         if not owners:

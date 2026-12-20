@@ -12,7 +12,8 @@
 # the one directory a detached reaper (worktree_release_reap.py, its own session, no mutex descriptor) deletes from
 # and sweeps by age. A registration git will not prune (a locked worktree) puts the checkout back and fails the
 # removal as ``git worktree remove`` did; a kill in between leaves the checkout in ``-pending``: a retry puts it back
-# before it prunes anything (hstack#6255), and the reaper deletes one left past a day once git no longer lists it.
+# before it prunes anything while git still lists the slot (hstack#6255), hands it to the reaper when the kill came
+# after the prune (hstack#6786), and the reaper deletes one left past a day once git no longer lists it.
 # HSTACK_WORKTREE_DETACH_REMOVAL=0 restores the old removal under the mutex.
 
 WC_DETACHED_TOMB=""
@@ -54,12 +55,36 @@ _wc_remove_checkout() {
   }
 }
 
-# 0 when git still lists <wt_path> (as written, or through its resolved parent) as a registered worktree.
-_wc_still_registered() {
+# Whether git lists <wt_path> (as written, or through its resolved parent) as a registered worktree: 0 listed,
+# 1 not listed by a listing that succeeded, 2 git could not list its worktrees (unknown, never read as absence).
+_wc_registration_state() {
   local path="$1" listed parent
-  listed="$(git -C "$REPO" worktree list --porcelain)" || return 0
+  listed="$(git -C "$REPO" worktree list --porcelain)" || return 2
   parent="$(cd -P -- "${path%/*}" 2>/dev/null && pwd -P)" || parent="${path%/*}"
-  [[ $'\n'"$listed"$'\n' == *$'\nworktree '"$path"$'\n'* || $'\n'"$listed"$'\n' == *$'\nworktree '"$parent/${path##*/}"$'\n'* ]]
+  [[ $'\n'"$listed"$'\n' == *$'\nworktree '"$path"$'\n'* || $'\n'"$listed"$'\n' == *$'\nworktree '"$parent/${path##*/}"$'\n'* ]] && return 0
+  return 1
+}
+
+# 0 when git still lists <wt_path>, or cannot say: a failed listing counts as listed, so the caller keeps the checkout.
+_wc_still_registered() {
+  local state=0
+  _wc_registration_state "$1" || state=$?
+  [[ "$state" -ne 1 ]]
+}
+
+# Hand the staged checkout <tomb> of <wt_path>, which git no longer lists, to the detached reaper: promote it to
+# ``.claim-release-reaping`` and start the reaper on it. Returns 1, the checkout left staged, when it cannot move.
+_wc_hand_to_reaper() {
+  local context="$1" wt_path="$2" tomb="$3" ready_dir ready
+  ready_dir="${wt_path%/*}/.claim-release-reaping"
+  ready="$ready_dir/${tomb##*/}"
+  if ! mkdir -p -- "$ready_dir" || ! mv -- "$tomb" "$ready"; then
+    echo "ERROR: $context: git unregistered '$wt_path', but its checkout stays staged at '$tomb' (not deleted)." >&2
+    return 1
+  fi
+  python3 "$_WC_DETACH_DIR/worktree_release_reap.py" start "$ready" ||
+    echo "WARNING: worktree-claim: the reaper did not start; '$ready' stays until the next removal sweeps it." >&2
+  return 0
 }
 
 # The prune failed: put a moved-aside checkout back, so the slot keeps its tree as it did when the removal failed.
@@ -86,10 +111,14 @@ _wc_newest_pending() {
 }
 
 # A retry of a removal that was interrupted after the rename: the slot path is missing and the checkout waits in
-# ``-pending`` (git may still list the worktree, or an earlier prune already dropped it). Put the newest one back and
-# fail, so the caller retries the release from a whole slot. The reaper sweeps a ``-pending`` entry nobody retried.
-# The removal runs this BEFORE any prune (hstack#6255): a prune first deletes the admin directory the staged
-# checkout's ``.git`` file points to, and the checkout put back afterwards is unusable.
+# ``-pending``. The removal runs this BEFORE any prune (hstack#6255): a prune deletes the admin directory the staged
+# checkout's ``.git`` file points to. So it asks git first (hstack#6786):
+# * git still lists the slot (killed before the prune): put the newest one back and fail, so the caller retries the
+#   release from a whole slot;
+# * a listing that succeeded no longer names it (killed after the prune): that ``.git`` already dangles, so the
+#   checkout goes to the reaper and 0 lets the release complete;
+# * git cannot list its worktrees: the checkout stays staged and the release fails, nothing pruned.
+# The reaper sweeps a ``-pending`` entry nobody retried.
 _wc_restore_interrupted() {
   local context="$1" wt_path="$2" newest
   [[ ! -e "$wt_path" ]] || return 0
@@ -98,9 +127,24 @@ _wc_restore_interrupted() {
     return 1
   }
   [[ -n "$newest" ]] || return 0
-  mv -- "$newest" "$wt_path" || { echo "ERROR: $context: could not move '$newest' back to '$wt_path'; nothing was pruned." >&2; return 1; }
-  echo "ERROR: $context: an earlier interrupted removal had staged this checkout; '$newest' was put back at '$wt_path'. Retry the release." >&2
-  return 1
+  _wc_settle_staged "$context" "$wt_path" "$newest"
+}
+
+# Put back, hand to the reaper, or keep the staged checkout <newest> of <wt_path>, as git's listing of the slot
+# says (see _wc_restore_interrupted). Returns 0 only when the release may go on to its prune.
+_wc_settle_staged() {
+  local context="$1" wt_path="$2" newest="$3" state=0
+  _wc_registration_state "$wt_path" || state=$?
+  case "$state" in
+    0) mv -- "$newest" "$wt_path" || { echo "ERROR: $context: could not move '$newest' back to '$wt_path'; nothing was pruned." >&2; return 1; }
+       echo "ERROR: $context: an earlier interrupted removal had staged this checkout; '$newest' was put back at '$wt_path'. Retry the release." >&2
+       return 1 ;;
+    1) _wc_hand_to_reaper "$context" "$wt_path" "$newest" || { echo "ERROR: $context: nothing was pruned." >&2; return 1; }
+       echo "NOTE: $context: an earlier removal of '$wt_path' was interrupted after its prune (git no longer lists it); its staged checkout '$newest' went to the reaper, and this release completes." >&2
+       return 0 ;;
+    *) echo "ERROR: $context: git could not list the worktrees of '$REPO', so whether '$wt_path' is still registered is unknown; its staged checkout '$newest' stays where it is and nothing was pruned." >&2
+       return 1 ;;
+  esac
 }
 
 # ``git worktree prune`` drops EVERY registration whose path is missing, not only the caller's. Before it runs, put
@@ -137,7 +181,7 @@ _wc_restore_before_prune() {
 
 # After the caller pruned: hand a moved-aside checkout to the detached reaper, or put it back when git still lists it.
 _wc_finish_detached() {
-  local context="$1" wt_path="$2" ready_dir ready
+  local context="$1" wt_path="$2"
   [[ -n "$WC_DETACHED_TOMB" ]] || return 0  # an interrupted earlier removal is restored BEFORE the prune, never after (hstack#6255)
   if _wc_still_registered "$wt_path"; then
     mv -- "$WC_DETACHED_TOMB" "$wt_path" || echo "ERROR: $context could not move '$WC_DETACHED_TOMB' back to '$wt_path'." >&2
@@ -145,16 +189,7 @@ _wc_finish_detached() {
     WC_DETACHED_TOMB=""
     return 1
   fi
-  ready_dir="${wt_path%/*}/.claim-release-reaping"
-  ready="$ready_dir/${WC_DETACHED_TOMB##*/}"
-  if ! mkdir -p -- "$ready_dir" || ! mv -- "$WC_DETACHED_TOMB" "$ready"; then
-    echo "ERROR: $context: git unregistered '$wt_path', but its checkout stays staged at '$WC_DETACHED_TOMB' (not deleted)." >&2
-    WC_DETACHED_TOMB=""
-    return 1
-  fi
-  WC_DETACHED_TOMB="$ready"
-  python3 "$_WC_DETACH_DIR/worktree_release_reap.py" start "$WC_DETACHED_TOMB" ||
-    echo "WARNING: worktree-claim: the reaper did not start; '$WC_DETACHED_TOMB' stays until the next removal sweeps it." >&2
+  local tomb="$WC_DETACHED_TOMB"
   WC_DETACHED_TOMB=""
-  return 0
+  _wc_hand_to_reaper "$context" "$wt_path" "$tomb"
 }

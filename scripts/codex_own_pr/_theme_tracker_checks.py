@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from _deferral_theme_cap import rows_take_sections
-from _deferral_theme_sections import ThemeSectionError, parent_section
+from _deferral_theme_sections import ThemeSectionError, counted_sections, parent_section
 from _own_pr_review_state_manifest import ManifestError, theme_tracker_body
 from _theme_inventory_scope import theme_scope
 
@@ -111,3 +111,11 @@ def counted_round(bodies: Sequence[str], *, parent: int, source_sha: str, tracke
             "the new findings need a new head or the operator"
         )
     return True
+
+
+def is_sealed(row: Mapping[str, object], bodies: Sequence[str]) -> bool:
+    """Sealed: closed, a ``**Sealed by:**`` comment that is not void (the bodies come from
+    ``deferral_theme_tracker._comment_bodies``, which blanks a partial's void seal), or any PR GitHub links as
+    closing it."""
+    _sections, sealed_by = counted_sections(bodies)
+    return row.get("state") != "OPEN" or sealed_by is not None or bool(row.get("closedByPullRequestsReferences"))
