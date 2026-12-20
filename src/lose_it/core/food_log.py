@@ -212,12 +212,13 @@ class Serving:
     nutrients: dict[str, float] = field(default_factory=dict)
     display: str = ""
 
-    def encode(self) -> bytes:
+    def encode(self, *, size_flag: int = 0) -> bytes:
+        """``size_flag`` is servingSize field 5: 0 in an entry, 1 in an ``ActiveFoods`` row."""
         measure_id, name, plural = self.measure
         measure = _int_field(1, measure_id) + _text_field(2, name) + _text_field(3, plural)
         size = _text_field(1, self.display or display_quantity(self.quantity, self.measure))
         size += _double_field(2, self.base_units) + _double_field(3, self.quantity)
-        size += _bytes_field(4, measure) + _int_field(5, 0)
+        size += _bytes_field(4, measure) + _int_field(5, size_flag)
         return _bytes_field(1, size) + _bytes_field(2, self._encode_nutrients())
 
     def _encode_nutrients(self) -> bytes:

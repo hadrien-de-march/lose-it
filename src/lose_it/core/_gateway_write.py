@@ -46,10 +46,14 @@ def send_once(
     error: type[GatewayError],
     food_log_entries: tuple[bytes, ...] = (),
     exercise_log_entries: tuple[bytes, ...] = (),
+    active_foods: tuple[bytes, ...] = (),
+    food_servings: tuple[bytes, ...] = (),
 ) -> tuple[int, int]:
     """Send one transaction; return its id and when it left. Raises ``error`` if not acknowledged.
 
-    ``ids`` names the entries in every error message.
+    ``ids`` names the entries in every error message. ``active_foods`` and
+    ``food_servings`` are the rows of a food new to the account, sent in the
+    same transaction as its entry.
     """
     token = current_sync_token(http)
     transaction_id = next_transaction_id()
@@ -58,6 +62,8 @@ def send_once(
         rows,
         food_log_entries=food_log_entries,
         exercise_log_entries=exercise_log_entries,
+        active_foods=active_foods,
+        food_servings=food_servings,
     )
     body = encode_bundle([transaction], sync_token=token, database_user_id=_user_id(http))
     started = now_ms()
@@ -69,8 +75,9 @@ def send_once(
             "still have landed: read the day before writing again (never resend blindly)"
         ) from exc
     logger.info(
-        "gateway write: tx={tx} food={food} exercise={exercise}",
+        "gateway write: tx={tx} food={food} exercise={exercise} new_foods={new}",
         tx=transaction_id,
+        new=len(active_foods),
         food=len(food_log_entries),
         exercise=len(exercise_log_entries),
     )

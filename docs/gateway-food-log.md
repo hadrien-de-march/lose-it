@@ -29,6 +29,7 @@ were not in the SDK notes; the names here are the database columns.
 | Field | Carries |
 |---|---|
 | 1 | transactionId (int32) |
+| 2 | ActiveFood (`ActiveFoods`), see [A food new to the account](#a-food-new-to-the-account) |
 | 3 | ActiveExercises usage row (see [gateway-exercise-log.md](gateway-exercise-log.md)) |
 | 7 | **FoodLogEntry** (repeated) |
 | 8 | **ExerciseLogEntry** (repeated), mapped in [gateway-exercise-log.md](gateway-exercise-log.md). Not a companion of field 7 |
@@ -36,7 +37,7 @@ were not in the SDK notes; the names here are the database columns.
 | 16 | version = 2 |
 | 18 | CustomGoal values |
 | 23 | EntityValue (snack sections and other per-entity rows) |
-| 29 | ActiveFood usage (`ActiveFoods`: uniqueId 1, measure 2, quantity 3, ...) |
+| 29 | ActiveFoodServing (`ActiveFoodServings`), see [A food new to the account](#a-food-new-to-the-account) |
 
 `FoodLogEntry`:
 
@@ -201,11 +202,51 @@ written = add_food_servings_entry(
   `FoodLogWriteError` otherwise; nothing is ever resent.
 - **Deleting** a plain-serving entry is `delete_food_entry`, as for any entry.
 
+## A food new to the account
+
+The gateway acknowledges, then drops, an entry whose food the account has never
+logged, and the app does not show an entry whose food has no `ActiveFoods` row
+it received. When the app logs a search result for the first time, the same
+transaction carries the food rows too:
+
+| Field | Message | Leaves |
+|---|---|---|
+| 2 | `ActiveFood` (`ActiveFoods`) | id 1 (-1), foodIdentifier 2 (the entry's), lastServing 3 (the entry's foodServing with servingSize field 5 = 1), Visible 4 (1), LastUsed 5 (whole hours since 2001-01-01, local time), TotalUsages 6, VisibleInMyFoods 7 (1), 8 (0), LastUpdated 9 (the entry's) |
+| 29 | `ActiveFoodServing` (`ActiveFoodServings`) | FoodUniqueId 1, MeasureId 2, Quantity 3 (double), BaseMultiplier 4 (double), Created 5 (the entry's), LastUpdated 6, Deleted 7 |
+
+There is one field-29 row for the measure logged (the entry's quantity and base
+units), plus one for the food's default serving when its measure differs, per
+one base unit. Read without sending anything from a 120-day change feed and the
+account database on 2026-12-20: 75 of 75 first logs by the app carry exactly
+these rows, and their lastServing re-encodes byte for byte from the entry.
+
+```python
+from lose_it.core.food_log_write import add_food_entries, new_search_food_entry
+from lose_it.core.food_search import search_foods
+
+food = search_foods(http, "invented query")[0]
+entry = new_search_food_entry(food=food, day=date(2026, 12, 20), meal=2, amount=60, unit="g", entry_order=5)
+written = add_food_entries(http, [entry], new_foods=[food])
+```
+
+- `new_foods` takes the search results of foods the account has never logged
+  (not in its `ActiveFoods`). Their rows go in the entry's transaction, sent
+  once; the read-back checks the entry, then that the change feed carries each
+  food's `ActiveFoods` row (at least as recent as sent) and every serving row,
+  and raises `FoodLogWriteError` otherwise. Nothing is resent.
+- A food already in `ActiveFoods` is never passed: its entry goes alone, as before.
+- A new food that no entry logs, or one given twice, is refused before sending.
+- `new_search_food_entry` sizes the entry from the search result's own gram or
+  millilitre serving and maps its nutrients to entry names (unknown values and
+  `weight` left out).
+
 ## Risks
 
-- The app also sends an `ActiveFoods` usage row (field 29) when it logs a food;
-  this SDK does not. The entry carries the food's name and id, so the diary shows
-  it; the food's "recently used" state may not move.
+- For a food already in the account, the app also re-sends its `ActiveFoods` row
+  (field 2) with the usage moved; this SDK sends the entry alone, so the food's
+  "recently used" state may not move.
+- The new-food rows were proven against the feed, not by a live write from this
+  SDK; the first live write should be read back in the app as well.
 - The label (4.1.1) is rebuilt by rule; a label that differs from the app's is
   cosmetic (the numbers decide totals), but it is what the app shows.
 - `context.id` is `-1` for SDK writes, as for every non-app writer in the feed.
