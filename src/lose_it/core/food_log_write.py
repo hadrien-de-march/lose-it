@@ -18,7 +18,7 @@ have landed, so the caller reads the day before deciding anything.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -39,6 +39,15 @@ from .food_log import (
     food_log_entries,
 )
 from .food_log_db import entry_from_account_db
+from .food_rows import (
+    NewFoodRows,
+    base_units_for,
+    entry_nutrients,
+    food_identifier,
+    missing_food_rows,
+    new_food_rows,
+)
+from .food_search import AppFood
 from .gateway import EntityValue, fetch_changes
 from .sections import ENTITY_TYPE_FOOD_LOG_ENTRY, FOOD_LOG_TYPE_EXTRA, section_value
 
@@ -137,7 +146,10 @@ def _updated(entry: FoodLogEntry) -> int:
 
 
 def _send(
-    http: HttpClient, entries: list[FoodLogEntry], rows: list[EntityValue]
+    http: HttpClient,
+    entries: list[FoodLogEntry],
+    rows: list[EntityValue],
+    new_foods: Sequence[NewFoodRows] = (),
 ) -> tuple[int, int]:
     """Send one transaction; return its id and when it left. Raises if not acknowledged."""
     return send_once(
@@ -146,7 +158,34 @@ def _send(
         rows=rows,
         error=FoodLogWriteError,
         food_log_entries=tuple(entry.encode() for entry in entries),
+        active_foods=tuple(food.active_food.encode() for food in new_foods),
+        food_servings=tuple(row.encode() for food in new_foods for row in food.servings),
     )
+
+
+def _new_food_rows(
+    http: HttpClient, entries: list[FoodLogEntry], new_foods: Sequence[AppFood]
+) -> list[NewFoodRows]:
+    """The food rows of every new food, each logged by at least one of ``entries``."""
+    ids = [food.unique_id for food in new_foods]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"a new food is given twice: {sorted(i.hex() for i in ids)}")
+    hours = http.config.hours_from_gmt
+    if new_foods and hours is None:
+        raise ValueError("config hours_from_gmt is unset; a new food's LastUsed hour needs it")
+    return [new_food_rows(entries, food, hours_from_gmt=float(hours or 0)) for food in new_foods]
+
+
+def _check_new_foods(http: HttpClient, sent: list[NewFoodRows], since_ms: int) -> None:
+    """Every new food's ``ActiveFoods`` and serving rows must be in the change feed."""
+    if not sent:
+        return
+    missing = missing_food_rows(http, sent, since_ms - FEED_MARGIN_MS)
+    if missing:
+        raise FoodLogWriteError(
+            f"the entries were stored, but the change feed lacks the food rows of new foods {missing}; "
+            "the app may not show them: read the day before writing again (never resend blindly)"
+        )
 
 
 def _feed_entries(http: HttpClient, since_ms: int) -> dict[bytes, FoodLogEntry]:
@@ -220,13 +259,23 @@ def _check_rows(http: HttpClient, rows: list[EntityValue], since_ms: int) -> Non
 
 
 def add_food_entries(
-    http: HttpClient, entries: list[FoodLogEntry], *, sections: Mapping[bytes, int] | None = None
+    http: HttpClient,
+    entries: list[FoodLogEntry],
+    *,
+    sections: Mapping[bytes, int] | None = None,
+    new_foods: Sequence[AppFood] = (),
 ) -> list[FoodEntryWrite]:
     """Write new entries in ONE transaction and read every one back from the feed.
 
     ``sections`` maps an entry's unique id to a snack section (1 morning,
     2 afternoon, 3 plain) for entries in meal 3; the row rides in the same
     transaction, as :mod:`lose_it.core.sections` describes it.
+
+    ``new_foods`` are the search results (:func:`lose_it.core.food_search.search_foods`)
+    of foods the account has never logged: their ``ActiveFoods`` and
+    ``ActiveFoodServings`` rows ride in the same transaction, as the app sends
+    them (:mod:`lose_it.core.food_rows`), and are read back too. A food already
+    in the account's ``ActiveFoods`` is never passed here: its entry goes alone.
     """
     if not entries:
         raise ValueError("nothing to write")
@@ -236,10 +285,33 @@ def add_food_entries(
     rows = [
         row for e in entries for row in _section_row(e, (sections or {}).get(e.context.unique_id))
     ]
-    transaction_id, started = _send(http, entries, rows)
+    foods = _new_food_rows(http, entries, new_foods)
+    transaction_id, started = _send(http, entries, rows, foods)
     stored = _read_back(http, entries, started)
     _check_rows(http, rows, started)
+    _check_new_foods(http, foods, started)
     return [FoodEntryWrite(e.context.unique_id.hex(), transaction_id, e) for e in stored]
+
+
+def new_search_food_entry(
+    *, food: AppFood, day: date, meal: int, amount: float, unit: str, entry_order: int
+) -> FoodLogEntry:
+    """A new entry of a search result, sized in ``unit`` ("g" or "ml") from the search's own servings.
+
+    Pass the same ``food`` to :func:`add_food_entries` as ``new_foods`` when the
+    account has never logged it.
+    """
+    base_units = base_units_for(food, amount, unit)
+    return new_food_entry(
+        food=food_identifier(food),
+        day=day,
+        meal=meal,
+        amount=amount,
+        unit=unit,
+        base_units=base_units,
+        nutrients=entry_nutrients(food, base_units),
+        entry_order=entry_order,
+    )
 
 
 def add_food_entry(
