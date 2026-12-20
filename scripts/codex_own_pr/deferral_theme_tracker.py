@@ -48,15 +48,17 @@ from _deferral_theme_sections import (
     closing_prs,
     counted_sections,
     open_titled_numbers,
-    parent_section as parent_section,  # re-export: the daemon (_daemon_defer_bodies) and tests read it here
     render_header,
     render_section,
     theme_title,
-    writer_checked_bodies,
+)
+from _deferral_theme_sections import (
+    parent_section as parent_section,  # re-export: the daemon (_daemon_defer_bodies) and tests read it here
 )
 from _own_pr_review_state_chain import repo_permission
 from _own_pr_review_state_manifest import BODY_BYTE_LIMIT, ManifestError
 from _theme_inventory_scope import void_reader
+from _theme_void_bodies import void_checked_bodies
 
 from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._closing_refs_row import view_issue_with_closing_refs
@@ -66,6 +68,7 @@ from codex_own_pr._theme_supersede import supersede_after_append
 from codex_own_pr._theme_tracker_checks import LOCK_ROOT, ThemeResolution, changed_files, theme_lock
 from codex_own_pr._theme_tracker_checks import counted_round as _counted
 from codex_own_pr._theme_tracker_checks import has_room as _has_room
+from codex_own_pr._theme_tracker_checks import is_sealed as is_sealed  # re-export: the split and fold tools
 from codex_own_pr._theme_tracker_checks import prove_parent_scope as _prove_parent_scope
 from codex_own_pr._theme_tracker_checks import prove_readable as _prove_readable
 from codex_own_pr._theme_tracker_pick import PICK_READS, REPICK, AppendPlan, any_older_sealed, holder_numbers
@@ -83,23 +86,18 @@ def _view(run_gh: GhRunner, *, repo: str, number: int) -> Mapping[str, object]:
 
 
 def _comment_bodies(
-    row: Mapping[str, object], *, repo: str, number: int, permission_for: PermissionFor | None = None
+    row: Mapping[str, object], *, repo: str, number: int, run_gh: GhRunner, permission_for: PermissionFor | None = None
 ) -> list[str]:
-    """The tracker's comment bodies in posting order, read through the one writer check: every section and seal
-    up to the first seal by a writer on *repo* (*permission_for*, else ``repo_permission(repo)``)."""
+    """The comment bodies in posting order, writer-checked (*permission_for*, else ``repo_permission(repo)``) up to
+    the first seal NOT void: a partial's void seal (*run_gh* reads it) is blanked (``_theme_void_bodies``, #25379)."""
     comments = row.get("comments")
     if not isinstance(comments, list) or not all(isinstance(c, dict) for c in comments):
         raise OrchestrateDeferError(f"gh issue view {repo}#{number} returned no comment list: {comments!r:.160}")
     try:
-        return writer_checked_bodies(comments, permission_for or repo_permission(repo))
+        return void_checked_bodies(comments, permission_for or repo_permission(repo), run_gh=run_gh, repo=repo,
+                                   tracker=number)
     except (ThemeSectionError, ManifestError) as exc:
         raise OrchestrateDeferError(f"theme tracker {repo}#{number}: {exc}") from exc
-
-
-def is_sealed(row: Mapping[str, object], bodies: Sequence[str]) -> bool:
-    """Sealed: closed, a ``**Sealed by:**`` comment, or any PR GitHub links as closing it."""
-    _sections, sealed_by = counted_sections(bodies)
-    return row.get("state") != "OPEN" or sealed_by is not None or bool(row.get("closedByPullRequestsReferences"))
 
 
 def _closed_to_sections(
@@ -162,7 +160,8 @@ class _Pick:
         closing link), ``held`` (it counts the round), ``sealed``, ``room`` or ``full`` (``_has_room``)."""
         if row.get("title") != self.title:
             return "skip", []
-        bodies = _comment_bodies(row, repo=self.repo, number=number, permission_for=self.permission_for)
+        bodies = _comment_bodies(row, repo=self.repo, number=number, run_gh=self.run_gh,
+                                 permission_for=self.permission_for)
         if _closed_to_sections(self.run_gh, repo=self.repo, title=self.title, number=number, row=row,
                                permission_for=self.permission_for):
             return "skip", bodies
@@ -231,7 +230,7 @@ def recorded_tracker(
         row = _view(run_gh, repo=repo, number=number)
         if row.get("title") != title or (open_only and row.get("state") != "OPEN"):
             continue
-        bodies = _comment_bodies(row, repo=repo, number=number, permission_for=permission_for)
+        bodies = _comment_bodies(row, repo=repo, number=number, run_gh=run_gh, permission_for=permission_for)
         if reuse_counted_round(run_gh, repo=repo, number=number, row=row, bodies=bodies, parent=parent,
                                source_sha=source_sha, section=section):
             return number
@@ -329,7 +328,7 @@ def _counted_after_post(
     """The read-back of a post: ``False`` (retry on another tracker) when the tracker was closed or a closing PR was
     linked meanwhile (QTP #23009 MEDIUM 2) or a seal landed before the section; a section that counts must read."""
     row = _view(run_gh, repo=repo, number=number)
-    after = _comment_bodies(row, repo=repo, number=number, permission_for=permission_for)
+    after = _comment_bodies(row, repo=repo, number=number, run_gh=run_gh, permission_for=permission_for)
     if _closed_to_sections(run_gh, repo=repo, title=title, number=number, row=row, permission_for=permission_for):
         return False
     if not _counted(after, parent=parent, source_sha=source_sha, tracker=number, expected=section):

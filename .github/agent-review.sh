@@ -10546,6 +10546,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_runner_self_heal_scan.sh",
   "scripts/_setup_daemon_gh_config_self_heal.sh",
   "scripts/_theme_inventory_scope.py",
+  "scripts/_theme_void_bodies.py",
   "scripts/_tracker_commit_close.py",
   "scripts/activate-safety-hooks.sh",
   "scripts/actor_budgets.py",

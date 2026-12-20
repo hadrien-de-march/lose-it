@@ -38,7 +38,7 @@ def post(run_gh: GhRunner, *, repo: str, destination: int, section: Section, tex
     """Post *text* unless the destination already counts it; ``True`` when this call posted. The fresh read re-proves
     what :func:`place` proved, since a writer on another host may have posted, sealed or linked a closing PR since."""
     row = dtt._view(run_gh, repo=repo, number=destination)
-    bodies = dtt._comment_bodies(row, repo=repo, number=destination, permission_for=permission_for)
+    bodies = dtt._comment_bodies(row, repo=repo, number=destination, run_gh=run_gh, permission_for=permission_for)
     if dtt.is_sealed(row, bodies):
         raise FoldError(f"destination #{destination} was closed, sealed or linked to a closing PR since the choice: "
                         f"nothing was posted for the section of #{section.parent}, rerun the fold")
@@ -66,7 +66,7 @@ def precheck(run_gh: GhRunner, *, repo: str, placed: Sequence[tuple[Section, str
             by_target.setdefault(target, []).append((section, text))
     for target, items in by_target.items():
         row = dtt._view(run_gh, repo=repo, number=target)
-        bodies = dtt._comment_bodies(row, repo=repo, number=target, permission_for=permission_for)
+        bodies = dtt._comment_bodies(row, repo=repo, number=target, run_gh=run_gh, permission_for=permission_for)
         if dtt.is_sealed(row, bodies):
             raise FoldError(f"destination #{target} was closed, sealed or linked to a closing PR since the choice: "
                             "nothing was posted, rerun the fold")
@@ -84,7 +84,7 @@ def read_back(run_gh: GhRunner, *, repo: str, destination: int, moved: Sequence[
               permission_for: PermissionFor) -> None:
     """Every moved section counts on the still-open destination, which still reads as one manifest."""
     row = dtt._view(run_gh, repo=repo, number=destination)
-    bodies = dtt._comment_bodies(row, repo=repo, number=destination, permission_for=permission_for)
+    bodies = dtt._comment_bodies(row, repo=repo, number=destination, run_gh=run_gh, permission_for=permission_for)
     if dtt.is_sealed(row, bodies):
         raise FoldError(f"destination #{destination} was sealed or closed during the fold; rerun against the theme's "
                         "open tracker (the sections already posted there are counted, or are not, as read)")
@@ -133,7 +133,7 @@ def place(
         row = dtt._view(run_gh, repo=repo, number=number)
         if row.get("title") != title:
             continue
-        bodies = dtt._comment_bodies(row, repo=repo, number=number, permission_for=permission_for)
+        bodies = dtt._comment_bodies(row, repo=repo, number=number, run_gh=run_gh, permission_for=permission_for)
         if dtt._counted(bodies, parent=section.parent, source_sha=section.source_sha, tracker=number, expected=text):
             return _reuse_counted(row, bodies, number=number, section=section, where=repo, pending=pending)
         if room is None and not dtt.is_sealed(row, bodies) and has_room(

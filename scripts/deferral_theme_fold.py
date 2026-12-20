@@ -121,11 +121,11 @@ def resend(section: Section) -> str:
 
 
 def _check_destination(
-    *, repo: str, destination: int, row: Mapping[str, object], permission_for: PermissionFor,
+    run_gh: GhRunner, *, repo: str, destination: int, row: Mapping[str, object], permission_for: PermissionFor,
 ) -> None:
     """The destination must be an OPEN, unsealed, unlinked tracker of the theme (any of its N open trackers since the
     16 KB cap); room is not checked here: :func:`_place` sends a section that does not fit elsewhere."""
-    bodies = dtt._comment_bodies(row, repo=repo, number=destination, permission_for=permission_for)
+    bodies = dtt._comment_bodies(row, repo=repo, number=destination, run_gh=run_gh, permission_for=permission_for)
     if dtt.is_sealed(row, bodies):
         raise FoldError(f"destination #{destination} is closed, sealed or linked to a closing PR: it takes no section")
 
@@ -228,7 +228,7 @@ def plan(
     if state.sealed_by is not None:
         void = void_seals(run_gh, repo=repo, tracker=source, comments=rows)
         state = checked_section_state(rows, permission_for, tracker=source, void=void)
-    _check_destination(repo=repo, destination=destination, row=dst, permission_for=permission_for)
+    _check_destination(run_gh, repo=repo, destination=destination, row=dst, permission_for=permission_for)
     return theme, list(state.open_sections)
 
 

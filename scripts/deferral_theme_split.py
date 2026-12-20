@@ -91,7 +91,8 @@ class Split:
     def bodies(self, number: int) -> tuple[Mapping[str, object], list[str]]:
         """Tracker *number*'s row and its writer-checked comment bodies."""
         row = dtt._view(self.run_gh, repo=self.repo, number=number)
-        return row, dtt._comment_bodies(row, repo=self.repo, number=number, permission_for=self.permission_for)
+        return row, dtt._comment_bodies(row, repo=self.repo, number=number, run_gh=self.run_gh,
+                                        permission_for=self.permission_for)
 
     def trusted(self, number: int) -> list[str]:
         """Tracker *number*'s bodies through the writer check, every done tick not by the watchdog blanked: the old
