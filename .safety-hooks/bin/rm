@@ -104,6 +104,8 @@ PEER_PREFIXES=(
 
   "LTRACE"
 
+  "HTT"
+
 )
 
 # Bypass: ONLY honor THIS wrapper's own ``<PREFIX>_ALLOW_DANGEROUS``

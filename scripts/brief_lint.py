@@ -82,10 +82,6 @@ NO_PR = re.compile(
     re.IGNORECASE,
 )
 READ_ONLY = re.compile(r".*\bread[- ]only\b.*", re.IGNORECASE)
-NOT_CRITICAL_CHANGES = {
-    "docs": "a docs or ledger PR: class it `Task class: investigation` with `Scope: <the PR>`",
-    "none": "no diff (merge, rebase, re-stamp, census): class it `Task class: mechanical` or `investigation`",
-}
 #: A filled example of every line a brief must carry, printed with the defect that names it.
 EXAMPLES = {
     "Task class": "Task class: investigation",
@@ -139,6 +135,8 @@ def grammar_defect(key: str, value: str) -> str:
     limit = LIST_LIMIT if key == "Failure modes" else TEXT_LIMIT
     if len(value) > limit:
         return f"`{key}:` is too long: {len(value)} > {limit} characters; shorten it to one line of at most {limit}"
+    if key == "Changes":
+        return f"`{key}: {value[:80]}` does not match its grammar; {load_sibling('brief_lint_reclass').CHANGES_VALUES}"
     return f"`{key}: {value[:80]}` does not match its grammar; write it like `{EXAMPLES.get(key, key + ': <value>')}`"
 
 
@@ -156,18 +154,18 @@ def turn_cap_defects(values: dict[str, str]) -> list[str]:
 
 
 def class_defects(values: dict[str, str]) -> list[str]:
-    """A critical brief owns a reviewed code PR: no-PR, read-only and docs-only briefs are other classes."""
+    """A critical brief owns a reviewed code PR: no-PR, read-only and docs-only briefs are other classes, and the
+    refusal names every line of the class to take (``brief_lint_reclass.py``)."""
     if values.get("Task class") != "critical":
         return []
-    reclass = "with `Tier override: <reason>` if it needs a stronger model"
+    advice = load_sibling("brief_lint_reclass")
     owns, scope = values.get("Owns PR", ""), values.get("Scope", "")
-    if NO_PR.fullmatch(owns) or READ_ONLY.fullmatch(scope):
-        return [f"a critical brief that owns no reviewed code PR is `Task class: investigation` or "
-                f"`mechanical`, {reclass}"]
+    if NO_PR.fullmatch(owns):
+        return [advice.no_pr_defect(f"`Owns PR: {owns[:60]}`")]
+    if READ_ONLY.fullmatch(scope):
+        return [advice.no_pr_defect(f"`Scope: {scope[:60]}`")]
     kind = values.get("Changes", "code").split(":", 1)[0]
-    if kind in NOT_CRITICAL_CHANGES:
-        return [f"a critical brief with `Changes: {kind}` is {NOT_CRITICAL_CHANGES[kind]}, {reclass}"]
-    return []
+    return [advice.changes_defect(kind)] if kind in advice.NOT_CRITICAL_CHANGES else []
 
 
 def load_sibling(name: str) -> ModuleType:
@@ -325,7 +323,7 @@ def repaired_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, s
     repaired_raw, tool_input, keys = fixed
     code, message = run_hook(repaired_raw, root, log)
     if code:
-        return code, f"{message}\n(The hook repairs {', '.join(keys)} by itself; fix only the lines listed.)", None
+        return code, f"{message}\n{load_sibling('brief_lint_reclass').retry_hint(keys)}", None
     return 0, load_sibling("brief_lint_repair").note(keys), tool_input
 
 

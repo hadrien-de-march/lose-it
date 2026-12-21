@@ -10918,7 +10918,7 @@ def _without_redirections(tokens: list) -> list:
 # The threat is a confused agent hunting for a repository, not a hostile one:
 # GitHub reached from inside a script, a program or a variable that this walk
 # cannot read is out of reach of a command-line guard.
-_FENCE_REPOS = frozenset(item for item in "datasight-platform/datasight,datasight-platform/kieullm,datasight-platform/luminaspot,datasight-platform/luminatrace,hadrien-de-march/datasightcatalog,hadrien-de-march/friendsvibemanager,hadrien-de-march/hstack,hadrien-de-march/legalvibemanager,hadrien-de-march/live-interpreter,hadrien-de-march/lose-it,hadrien-de-march/quanttradingpoule,hadrien-de-march/shapevibemanager,hadrien-de-march/todovibemanager,hadrien-de-march/travelvibemanager,hadrien-de-march/wealthvibemanager".split(",") if item)
+_FENCE_REPOS = frozenset(item for item in "datasight-platform/datasight,datasight-platform/kieullm,datasight-platform/luminaspot,datasight-platform/luminatrace,hadrien-de-march/datasightcatalog,hadrien-de-march/friendsvibemanager,hadrien-de-march/holdtotalk,hadrien-de-march/hstack,hadrien-de-march/legalvibemanager,hadrien-de-march/live-interpreter,hadrien-de-march/lose-it,hadrien-de-march/quanttradingpoule,hadrien-de-march/shapevibemanager,hadrien-de-march/todovibemanager,hadrien-de-march/travelvibemanager,hadrien-de-march/wealthvibemanager".split(",") if item)
 _FENCE_OWNERS = frozenset(item for item in "".split(",") if item)
 # This repository, which gh substitutes for its {owner} and {repo} placeholders.
 _FENCE_SELF_OWNER, _FENCE_SELF_SEP, _FENCE_SELF_NAME = "hadrien-de-march/lose-it".partition("/")

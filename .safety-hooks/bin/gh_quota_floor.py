@@ -33,10 +33,8 @@ A refusal exits 75 and names the class, the floor, the remaining calls and the r
 ``gh``'s own. The helper never stands between a caller and GitHub on its own failure: an unreadable quota or an
 internal error admits the call and says so on stderr.
 
-Eligible plain GETs also use gh_etag_cache.py to revalidate shared response bodies, and inside its poll floor
-(hstack#4872) are answered from it with no request. Every call it sees, judged or not and of every class, is also
-appended to the per-call ledger beside the readings (``gh_quota_ledger.py``, hstack#4183), so ``gh_quota_ledger.py
-report`` can say who spends the bucket."""
+Eligible plain GETs also go through gh_etag_cache.py (revalidated, or inside its poll floor answered with no request,
+hstack#4872); every call it sees, of every class, is appended to the call ledger (gh_quota_ledger.py, hstack#4183)."""
 
 from __future__ import annotations
 
@@ -278,7 +276,8 @@ def _wait_child(child: subprocess.Popen[bytes], output: StreamingOutput | subpro
 
 def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool, cache: str = "bypass",
               cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
-              revalidated_304: bool = False, real_gh: str = "", env: Mapping[str, str] | None = None) -> None:
+              revalidated_304: bool = False, real_gh: str = "", env: Mapping[str, str] | None = None,
+              http_status: int | None = None) -> None:
     """Append the call to the ledger (hstack#4183), its credential read from ``env``, the environment the call was
     sent with (#5791 review); a failed record is said on stderr and never blocks the call."""
     if LEDGER_ERROR is not None:
@@ -288,7 +287,7 @@ def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool
         record_call(gh_args, klass=klass, rest_read=rest_read, refused=refused, root=quota_root(os.environ),
                     env=os.environ if env is None else env, cache=cache, cache_cause=cache_cause,
                     cache_log_error=cache_log_error, remaining=remaining, revalidated_304=revalidated_304,
-                    real_gh=real_gh, bypass_cause=bypass_cause)
+                    real_gh=real_gh, bypass_cause=bypass_cause, http_status=http_status)
     except Exception as exc:  # noqa: BLE001 - the ledger must never stand between a caller and GitHub
         print(f"hstack/gh: call ledger write failed ({type(exc).__name__}: {exc}); this call is not recorded",
               file=sys.stderr)
@@ -375,7 +374,8 @@ def _note_cache_call(real_gh: str, gh_args: Sequence[str], klass: str, rest_read
     outcome, cause = _uncached(gh_args, rest_read) if events is None else (events.outcome, events.cause)
     note_call(gh_args, klass, rest_read, refused=False, cache=outcome, cache_cause=cause, real_gh=real_gh, env=env,
               cache_log_error=events.log_error if events else "", remaining=events.remaining if events else None,
-              revalidated_304=events.revalidated_304 if events else False, bypass_cause=events.bypass if events else "")
+              revalidated_304=events.revalidated_304 if events else False, bypass_cause=events.bypass if events else "",
+              http_status=events.http_status if events else None)
 
 
 def main(argv: Sequence[str]) -> int:

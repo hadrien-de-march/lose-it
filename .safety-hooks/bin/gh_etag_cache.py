@@ -48,6 +48,7 @@ from gh_etag_store import MAX_ENTRY_BYTES, CacheEvents, failure_cause, load, sav
 from gh_quota_argv import BYPASS_FLAGS, _normal_host, call_shape, destination_hosts
 from gh_quota_ledger import TOKEN_SHAPES
 from gh_quota_seen import reading_digest, record, seen_path, token_identity
+from gh_quota_status import StatusRead, wants_status
 
 #: A GET's query fields: gh adds them to the URL (a field without ``-X GET`` makes gh send a POST, never cached).
 _FIELD_FLAGS = {"-f": "-f", "--raw-field": "-f", "-F": "-F", "--field": "-F"}
@@ -270,15 +271,16 @@ def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, str
 
 
 def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Path,
-            events: CacheEvents | None = None) -> CachedRequest | None:
+            events: CacheEvents | None = None) -> CachedRequest | StatusRead | None:
     """Prepare an eligible GET; unknown identities preserve stdout/exit code and queue a cache warning.
 
-    An ineligible call returns ``None`` with ``events.bypass`` naming why, for the call ledger."""
+    An ineligible call returns ``None`` with ``events.bypass`` naming why, for the call ledger, or, for a
+    ``--include`` read, a ``StatusRead`` that relays its stdout unchanged and keeps its HTTP status (hstack#6796)."""
     events = events or CacheEvents(root / "etag-cache")
     request = _request(argv, env)
     if isinstance(request, str):
         events.bypass = request
-        return None
+        return StatusRead(argv, env, events) if wants_status(argv, request) else None
     floor_host, host, url, eligible = request
     token = _credential(real_gh, env, host, events)
     if not token:
