@@ -67,6 +67,7 @@ class CacheEvents:
         self.outcome, self.cause, self.log_error = "bypass", "", ""
         self.remaining: int | None = None  # the response's X-RateLimit-Remaining, for the call ledger
         self.revalidated_304 = False  # GitHub accepted the saved ETag (a 304 it does not count), for the ledger
+        self.http_status: int | None = None  # a relayed --include read's status (gh_quota_status), for the ledger
         self.bypass = ""  # why gh_etag_cache.prepare let an ineligible call by (a BYPASS_CAUSES word), for the ledger
         self.failures: dict[str, str] = {}
         self.warned: set[str] = set()

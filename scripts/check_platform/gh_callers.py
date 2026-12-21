@@ -7,7 +7,8 @@ to an hourly ledger (``.safety-hooks/bin/gh_quota_ledger.py``) in ``HSTACK_GH_QU
 (``HSTACK_GH_CALLER``, else the launchd job, else the parent script) and names the top ``TOP_CALLERS`` with their
 share of the calls that reached GitHub. A call answered from the wrapper's cache (``hit-floor``: no request;
 ``hit-304``: a conditional request GitHub does not count), a call whose conditional request GitHub answered 304
-(``revalidated_304``, kept apart from ``cache`` so a ``damaged`` outcome keeps its diagnosis and is still free),
+(``revalidated_304``, kept apart from ``cache`` so a ``damaged`` outcome keeps its diagnosis and is still free), a
+``gh api --include`` read whose own conditional request GitHub answered 304 (``http_status``, hstack#6796),
 a refused call, a GraphQL call (its own bucket, the ``pr`` and ``issue`` reads of ``GRAPHQL_READS`` included, under
 their ``ls`` aliases too), a ``rate_limit`` read (free) and a local ``gh auth token`` read (``LOCAL_COMMANDS``, no
 request) are not spent. A paginated read is one ledger line
@@ -67,8 +68,12 @@ LOCAL_COMMANDS = frozenset({"auth token"})
 #: The fields ``spent`` and ``top_callers`` read: every ledger line has carried them since hstack#4183.
 RECORD_FIELDS = (("caller", str), ("refused", bool), ("endpoint", str), ("command", str))
 #: Read when present: lines written before the ETag cache (hstack#4211) have no ``cache``, and lines written before
-#: hstack#5153 have no ``revalidated_304``. A line without ``paginated`` is one call.
-OPTIONAL_FIELDS = (("cache", str), ("revalidated_304", bool), ("paginated", bool), ("credential", str))
+#: hstack#5153 have no ``revalidated_304``, and only a ``--include`` read has ``http_status`` (hstack#6796). A line
+#: without ``paginated`` is one call.
+OPTIONAL_FIELDS = (("cache", str), ("revalidated_304", bool), ("paginated", bool), ("credential", str),
+                   ("http_status", int))
+#: The status GitHub answers a conditional request with when nothing changed; it does not count it (hstack#6796).
+NOT_MODIFIED = 304
 #: The token classes a ledger line names (``gh_quota_argv.CREDENTIAL_CLASSES``); only ``USER`` spends the user bucket.
 CREDENTIALS = ("user", "app_installation", "unknown")
 USER = "user"
@@ -118,8 +123,10 @@ def outside_rest(command: str, endpoint: str) -> bool:
 
 
 def served_free(row: Mapping[str, object]) -> bool:
-    """Whether the wrapper answered the call from its cache or GitHub answered its conditional request with a 304."""
-    return row.get("revalidated_304") is True or str(row.get("cache", "bypass")) in FREE_OUTCOMES
+    """Whether the wrapper answered the call from its cache, or GitHub answered a conditional request with a 304: the
+    wrapper's own (``revalidated_304``) or the caller's, seen on a ``--include`` read (``http_status``)."""
+    return (row.get("revalidated_304") is True or str(row.get("cache", "bypass")) in FREE_OUTCOMES
+            or row.get("http_status") == NOT_MODIFIED)
 
 
 def spent(row: Mapping[str, object]) -> bool:
@@ -150,7 +157,7 @@ def _checked(row: dict[str, object], where: str, path: Path) -> dict[str, object
     """``row``, once it has every field that attributes and classifies it; a truncated record raises (#4879)."""
     present = [(field, expected) for field, expected in OPTIONAL_FIELDS if field in row]
     for field, expected in (*RECORD_FIELDS, *present):
-        if not isinstance(row.get(field), expected):
+        if not isinstance(row.get(field), expected) or (expected is int and isinstance(row.get(field), bool)):
             raise MeasureError(f"read {path}", f"{where} is not a call record ({field!r} is not a {expected.__name__})")
     if credential(row) not in CREDENTIALS:
         raise MeasureError(f"read {path}", f"{where} names a credential outside {CREDENTIALS}")

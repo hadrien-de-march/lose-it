@@ -27,10 +27,14 @@ What a line holds is an ALLOWLIST, so no caller-supplied text can reach it (oper
 - ``revalidated_304``, written only when true: GitHub answered the call's conditional request with a 304, which it
   does not count against the bucket (hstack#5153). It is kept apart from ``cache`` so a call that also found cache
   damage keeps that diagnosis;
+- ``http_status``, the status a ``gh api --include`` read printed first (``gh_quota_status``, hstack#6796), so a 304
+  to the caller's own conditional request reads free; such a line is written once the call ends;
 - ``credential``: ``user``, ``app_installation`` or ``unknown`` (a call that can reach a host other than github.com),
   from the token's documented prefix only (``gh_quota_credential``, hstack#5526); a line without it reads ``unknown``;
-- of the parent process, the executable itself, or for an interpreter only the exact forms
-  ``<interpreter> <existing file>`` and ``python -m <module>`` (``script_of``), never a scan of its arguments.
+- of the calling process, the executable itself, or for an interpreter only the exact forms
+  ``<interpreter> <existing file>`` and ``python -m <module>`` (``script_of``), never a scan of its arguments. The
+  calling process is the parent, or past a gh shim the first process that is no shim; ``via`` names the nearest
+  shim passed (``gh_quota_caller``, hstack#6796).
 Anything else reads ``(unrecognised)``, ``{}`` or ``(no script file)``. A header, a field, a body, any flag value,
 any owner, repo, id or ref, any part of a query and any other argument are never written.
 ``HSTACK_GH_LEDGER=0`` turns the record off; files older than ``KEEP_HOURS`` go when a new hour's file starts.
@@ -51,6 +55,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_quota_argv import BYPASS_CAUSES, CREDENTIAL_CLASSES, call_shape  # noqa: E402 - the sibling file
+from gh_quota_caller import is_gh_layer, parent_words, past_gh_layers  # noqa: E402 - ditto
 from gh_quota_credential import credential_class  # noqa: E402 - ditto
 
 KEEP_HOURS = 48
@@ -163,19 +168,6 @@ def query_present(endpoint: str) -> bool:
     return bool(endpoint.partition("?")[2])
 
 
-def parent_words(pid: int) -> list[str]:
-    """Process ``pid``'s command line as words (``/proc`` on Linux, ``ps`` elsewhere); OSError names a failed read."""
-    proc = Path(f"/proc/{pid}/cmdline")
-    if proc.exists():
-        return [word.decode("utf-8", "replace") for word in proc.read_bytes().split(b"\0") if word]
-    done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
-                          check=False)
-    if done.returncode != 0 or not done.stdout.strip():
-        raise OSError(f"ps -ww -o command= -p {pid} exited {done.returncode}: "
-                      f"{done.stderr.strip()[:120] or 'no output (the process is gone)'}")
-    return done.stdout.split()
-
-
 def _interpreter(word: str) -> bool:
     """``bash``, ``python3.14``, the macOS framework's ``Python``: a program that runs the NEXT word."""
     return Path(word).name.lower().rstrip("0123456789.") in INTERPRETERS
@@ -211,14 +203,17 @@ def script_of(words: Sequence[str]) -> str:
     return f"{name} (no script file)"
 
 
-def parent_script(pid: int) -> str:
-    """``script_of`` the parent; a failed read is said on stderr and recorded as ``unattributed (<why>)``."""
+def parent_script(pid: int) -> tuple[str, str]:
+    """``(script_of`` the caller, the label of the nearest gh shim passed or ``"")``: the caller is ``pid``, or past a
+    gh shim the first process that is none; a failed read is said on stderr and recorded as ``unattributed (<why>)``."""
     try:
-        return script_of(parent_words(pid))
+        words, layer = past_gh_layers(pid, parent_words, lambda seen: is_gh_layer(seen, GH_GROUPS, GH_VERBS,
+                                                                                    _interpreter))
+        return script_of(words), caller_label({}, script_of(layer)) if layer else ""
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"hstack/gh: call ledger could not read parent process {pid} ({type(exc).__name__}: {exc}); "
               "recording the call as unattributed", file=sys.stderr)
-        return f"unattributed ({type(exc).__name__}: {str(exc)[:120]})"
+        return f"unattributed ({type(exc).__name__}: {str(exc)[:120]})", ""
 
 
 def caller_label(env: Mapping[str, str], script: str) -> str:
@@ -242,7 +237,7 @@ def ledger_path(root: Path, now: float) -> Path:
 def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, env: Mapping[str, str],
                now: float, parent: str, cache: str = "bypass", cache_cause: str = "", bypass_cause: str = "",
                cache_log_error: str = "", remaining: int | None = None, revalidated_304: bool = False,
-               credential: str = "unknown") -> bytes:
+               credential: str = "unknown", via: str = "", http_status: int | None = None) -> bytes:
     """One call as one JSON line of allowlisted fields; each free field is capped, so the line stays atomic."""
     shape = call_shape(argv)
     entry: dict[str, object] = {
@@ -258,6 +253,10 @@ def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: boo
         entry["remaining"] = remaining
     if revalidated_304:
         entry["revalidated_304"] = True
+    if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
+        entry["http_status"] = http_status
+    if via:
+        entry["via"] = via[:MAX_FIELD_CHARS]
     allowlisted = (("cache_cause", cache_cause, CACHE_CAUSES), ("cache_log_error", cache_log_error, CACHE_CAUSES),
                    ("bypass_cause", bypass_cause if cache == "bypass" else "", BYPASS_CAUSES))
     entry.update({name: value for name, value, allowed in allowlisted if value in allowed})
@@ -270,16 +269,16 @@ def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: boo
 def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, root: Path,
            env: Mapping[str, str], now: float | None = None, parent_pid: int | None = None, cache: str = "bypass",
            cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
-           revalidated_304: bool = False, real_gh: str = "") -> None:
+           revalidated_304: bool = False, real_gh: str = "", http_status: int | None = None) -> None:
     """Append one call to its hourly file in one O_APPEND write; ``real_gh`` answers ``credential_class``."""
     if env.get("HSTACK_GH_LEDGER", "").strip() == "0":
         return
     now = time.time() if now is None else now
-    parent = parent_script(os.getppid() if parent_pid is None else parent_pid)
+    parent, via = parent_script(os.getppid() if parent_pid is None else parent_pid)
     line = entry_line(argv, klass=klass, rest_read=rest_read, refused=refused, env=env, now=now, parent=parent,
                       cache=cache, cache_cause=cache_cause, cache_log_error=cache_log_error, remaining=remaining,
                       revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv),
-                      bypass_cause=bypass_cause)
+                      bypass_cause=bypass_cause, via=via, http_status=http_status)
     path = ledger_path(root, now)
     fresh = not path.exists()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)

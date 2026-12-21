@@ -211,6 +211,8 @@ PEER_PREFIXES=(
 
   "LTRACE"
 
+  "HTT"
+
 )
 
 # The shared-checkout paths, BAKED IN at install time by

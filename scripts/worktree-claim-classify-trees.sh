@@ -1,50 +1,64 @@
 # shellcheck shell=bash
 # shellcheck source=worktree-claim-session.sh
 source "${BASH_SOURCE[0]%/*}/worktree-claim-session.sh"
+# shellcheck source=worktree-claim-classify-probe.sh
+source "${BASH_SOURCE[0]%/*}/worktree-claim-classify-probe.sh"
 # worktree-claim-classify.sh, part 5 of 8: git status for cleanable paths, the tree snapshots that prove own paths are
 # published, and the shared open-file snapshot an unlocked survey reads (hstack#5680, at the end).
 # Sourced by worktree-claim-classify.sh in file order (split for the size cap, #1489); not executable on its
 # own.
 
-# Git status with ignored and untracked files; any failure or warning fails closed
+# Git status with ignored and untracked files; any failure, timeout or warning fails closed
 # Split out of _worktree_cleanable_paths for the size cap (#1489) and called in place, so it runs in
-# _worktree_cleanable_paths's scope.
+# _worktree_cleanable_paths's scope. The release holds the GLOBAL mutation lock here, so the git run is bounded
+# and its stderr is only ever excerpted (hstack#6780, worktree-claim-classify-probe.sh).
 _cleanable_git_status() {
-  status_err="${TMPDIR:-/tmp}/hstack-wt-cleanable-$$.err"
-  : > "$status_err"
-  if status_output="$(git -C "$wt_path" status --porcelain --ignored --untracked-files=all 2>"$status_err")"; then
-    status_rc=0
+  local probe_secs status_out=''
+  status_err=''
+  probe_secs="$(_cleanable_probe_timeout)" \
+    || { _cleanable_probe_refuse PROBE_FAILURE_GIT_STATUS "the probe's time bound is unreadable (above)"; return 0; }
+  _cleanable_probe_tempfiles || return 0
+  status_rc=0
+  _bounded_probe_exec "$probe_secs" "$status_out" "$status_err" \
+    git -C "$wt_path" status --porcelain --ignored --untracked-files=all || status_rc=$?
+  status_output="$(cat "$status_out")" || { [[ "$status_rc" != 0 ]] || status_rc="cat-failed"; }
+  rm -f "$status_out"
+  if [[ "$status_rc" == "$CLEANABLE_PROBE_TIMEOUT_RC" ]]; then
+    _cleanable_probe_refuse PROBE_TIMEOUT_GIT_STATUS "git status --porcelain --ignored --untracked-files=all ran past its ${probe_secs}s bound (worktrees.cleanable_probe_timeout_seconds) and was killed; the slot is kept."
+  elif [[ "$status_rc" != 0 ]]; then
+    _cleanable_probe_refuse PROBE_FAILURE_GIT_STATUS "git status --porcelain --ignored --untracked-files=all failed (exit=$status_rc)."
+  elif [[ -s "$status_err" ]]; then
+    # ANY git-status warning means the enumeration may be incomplete and the subsequent ``git clean -fdx``
+    # could destroy real content the scan missed (hstack#335; the hstack#323 "benign unless unreadable
+    # directories" relaxation was reviewed-out on QTP #1693: lock contention, vanished-mid-scan files and
+    # locale notices on partial enumeration can ALSO hide content). Pay the false-refusal cost in slot
+    # leakage rather than risk destroying user work.
+    _cleanable_probe_refuse PROBE_FAILURE_GIT_STATUS_WARNING "git status emitted warnings (enumeration may be incomplete — failing closed per the safety contract):"
   else
-    status_rc=$?
-  fi
-  if [[ "$status_rc" -ne 0 ]]; then
-    echo "worktree-claim: REFUSAL_REASON=PROBE_FAILURE_GIT_STATUS refusing to auto-reclaim '$wt_path': git status --porcelain --ignored --untracked-files=all failed (exit=$status_rc). git stderr:" >&2
-    cat "$status_err" >&2 || true
     rm -f "$status_err"
-    { __r__cleanable_git_status=2; return 0; }
   fi
-  if [[ -s "$status_err" ]]; then
-    # ANY git-status warning means the enumeration may be incomplete
-    # and the subsequent ``git clean -fdx`` could destroy real
-    # content the scan missed. The earlier "treat warnings as benign
-    # unless we find unreadable directories" relaxation (hstack#323)
-    # was reviewed-out as a blocking regression on QTP #1693: the
-    # unreadable-path probe only catches the directory-access
-    # subclass, but other incomplete-scan signals (transient lock
-    # contention, vanished-mid-scan files, locale notices on partial
-    # enumeration) can ALSO hide content from ``git clean -fdx``.
-    # Fail closed on any warning to preserve the safety contract;
-    # pay the false-refusal cost in slot leakage rather than risk
-    # destroying user work. The structured ``REFUSAL_REASON=`` tag
-    # is preserved so operators can grep for the failure category
-    # in logs. hstack#335.
-    echo "worktree-claim: REFUSAL_REASON=PROBE_FAILURE_GIT_STATUS_WARNING refusing to auto-reclaim '$wt_path': git status emitted warnings (enumeration may be incomplete — failing closed per the safety contract):" >&2
-    cat "$status_err" >&2 || true
-    rm -f "$status_err"
-    { __r__cleanable_git_status=2; return 0; }
-  fi
-  rm -f "$status_err"
   return 0
+}
+
+# Create the probe's stdout and stderr files into the caller's ``status_out`` and ``status_err``; on a mktemp
+# failure remove whichever was made, refuse the reclaim and return 1.
+_cleanable_probe_tempfiles() {
+  if status_err="$(mktemp "${TMPDIR:-/tmp}/hstack-wt-cleanable.XXXXXX")" \
+      && status_out="$(mktemp "${TMPDIR:-/tmp}/hstack-wt-cleanable-out.XXXXXX")"; then
+    return 0
+  fi
+  [[ -z "$status_err" ]] || rm -f "$status_err"
+  status_err=''
+  _cleanable_probe_refuse PROBE_FAILURE_GIT_STATUS "mktemp failed in ${TMPDIR:-/tmp} (above)"
+  return 1
+}
+
+# Refuse the reclaim with a structured ``REFUSAL_REASON=<reason>`` line, then the bounded excerpt of git's
+# stderr log, which is kept for triage (hstack#6780).
+_cleanable_probe_refuse() {
+  echo "worktree-claim: REFUSAL_REASON=$1 refusing to auto-reclaim '$wt_path': $2" >&2
+  [[ -z "${status_err:-}" || ! -e "$status_err" ]] || _cleanable_probe_stderr_excerpt "$status_err"
+  __r__cleanable_git_status=2
 }
 
 

@@ -121,7 +121,7 @@ PEER_VISIBILITY="fleet"
 # The rendered peer universe: HSTACK, this repo, and — on a fleet render — every
 # registered sibling. An isolated render collapses it to HSTACK + self, which is
 # what makes one scan strict on a standalone box and permissive on a fleet one.
-ALLOWED_PREFIXES=( "HSTACK" "LOSEIT" "KLLM" "DS" "QTP" "TVM" "FVM" "LSPOT" "TDVM" "LMEM" "SVM" "DSC" "WVM" "LVM" "LI" "LTRACE" )
+ALLOWED_PREFIXES=( "HSTACK" "LOSEIT" "KLLM" "DS" "QTP" "TVM" "FVM" "LSPOT" "TDVM" "LMEM" "SVM" "DSC" "WVM" "LVM" "LI" "LTRACE" "HTT" )
 
 # THERE IS NO PLACEHOLDER EXEMPTION: an allowlisted generic spelling would exempt
 # executable content too, not just prose. Canonical writes `<PEER>_REPO`, where
