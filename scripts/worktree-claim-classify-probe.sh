@@ -18,11 +18,17 @@ CLEANABLE_PROBE_STDERR_EXCERPT_BYTES=2048
 CLEANABLE_PROBE_TIMEOUT_RC=124
 
 # The scalar `worktrees.cleanable_probe_timeout_seconds` as `=<value>` (comments and quotes stripped), or NOTHING
-# when the file or the key is absent; the `=` keeps "absent" apart from "present and empty".
+# when the file or the key is absent; the `=` keeps "absent" apart from "present and empty". An inline mapping
+# (`worktrees: {...}`) that names the key, or goes on past its line, is refused: this reader cannot parse it, and
+# reading it as absent would silently take the default.
 _cleanable_probe_yaml_value() {
   [[ -n "${REPO:-}" && -f "${REPO}/.hstack.yaml" ]] || return 0
   awk '
     /^worktrees:[[:space:]]*(#.*)?$/ { in_block = 1; next }
+    /^worktrees:[[:space:]]*\{/ && (/cleanable_probe_timeout_seconds/ || !/\}/) {
+      print FILENAME ": unsupported inline worktrees mapping, write it as a block: " $0 > "/dev/stderr"
+      exit 1
+    }
     in_block && /^[^[:space:]#]/ { exit }
     in_block && /^[[:space:]]+cleanable_probe_timeout_seconds:/ {
       line = $0

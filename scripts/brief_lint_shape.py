@@ -28,8 +28,10 @@ from pathlib import Path
 PLAN_GLOB = "docs/plans/*.md"
 SHAPE_KEY = "plan_shape"
 DECLARES = re.compile(rf"""^(?:{SHAPE_KEY}|"{SHAPE_KEY}"|'{SHAPE_KEY}')[ \t]*:""", re.MULTILINE)
-PROGRAMME_HEAD = re.compile(r"(?m)^programme:[^\n]*$")
+PROGRAMME_HEAD = re.compile(r"""(?m)^(?:programme|"programme"|'programme')[ \t]*:(?P<rest>[^\n]*)$""")
+FLOW_OWNER = re.compile(r"""\s*\{\s*id:\s+["']?([a-z0-9-]+)["']?\s*\}\s*(?:#.*)?""")
 OWNER_ID = re.compile(r"""id:[ \t]+["']?([a-z0-9-]+)["']?[ \t]*(?:#.*)?""")
+OPENS = re.compile(r"""[\[{|>"'&*!]""")
 SHAPE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 ROW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 PROGRAMME = re.compile(rf"(?P<id>{SHAPE_ID.pattern})(?:/(?P<row>{ROW_ID.pattern}))?")
@@ -77,30 +79,34 @@ def load_header(path: Path) -> dict[object, object] | None:
 
 
 def owner_id(head: str) -> str | None:
-    """The ``programme.id`` of a block-style ``programme:`` mapping, wherever it sits among its fields; else None."""
-    start = PROGRAMME_HEAD.search(head)
-    if start is None:
+    """The ``programme.id`` read from text YAML may not parse, else None (doubt: the plan is then parsed in full). Read
+    only from a single ``programme`` key that is an inline ``{id: ...}`` holding nothing else, or a block mapping whose
+    direct ``id:`` row comes before any flow mapping, quote or block scalar that could hold a row looking like one."""
+    starts = list(PROGRAMME_HEAD.finditer(head))
+    if len(starts) != 1:
         return None
-    rows = [r for r in head[start.end():].split("\n")[1:] if r.strip() and not r.lstrip().startswith("#")]
-    block: list[str] = []
-    for row in rows:
-        if not row[0].isspace():
-            break
-        block.append(row)
-    if not block:
+    if inline := FLOW_OWNER.fullmatch(starts[0]["rest"]):
+        return inline.group(1)
+    if re.fullmatch(r"\s*(?:#.*)?", starts[0]["rest"]) is None:
         return None
-    indent = len(block[0]) - len(block[0].lstrip())
-    for row in block:
-        found = OWNER_ID.fullmatch(row[indent:]) if len(row) - len(row.lstrip()) == indent else None
-        if found:
+    indent = 0
+    for row in head[starts[0].end():].split("\n")[1:]:
+        if not row.strip() or row.lstrip().startswith("#"):
+            continue
+        width = len(row) - len(row.lstrip())
+        indent = indent or width
+        found = OWNER_ID.fullmatch(row[indent:]) if width == indent else None
+        if found and width:
             return found.group(1)
+        if not width or OPENS.search(row):
+            return None
     return None
 
 
 def other_programme(path: Path, programme: str) -> bool:
     """True when the plan declares no programme, or unambiguously another one: it cannot match, so is not parsed."""
     head = front_matter_text(path.read_text(encoding="utf-8"), path)
-    if head is None or "programme" not in head:
+    if head is None or PROGRAMME_HEAD.search(head) is None:
         return True
     owner = owner_id(head)
     return owner is not None and owner != programme

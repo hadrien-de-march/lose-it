@@ -8,8 +8,9 @@ TOTAL against ``merge_flow.dispatch_target_per_day`` (default 3) and the split, 
 (the deploy branch always first, everything else "other refs"), says which half to work on. A retro metric, not a
 merge or deploy gate: over target is a WARN.
 
-Reads: one REST listing of the producer's dispatches created in the last 24 h (cached :data:`TTL_LIVE_SECONDS`).
-More than one page is refused (UNKNOWN), never split partially.
+Reads: the REST listing of the producer's dispatches created in the last 24 h (cached :data:`TTL_LIVE_SECONDS`), one
+call per :data:`PAGE` runs. A listing past :data:`MAX_PAGES` pages, or one whose pages do not add up to GitHub's count,
+is refused (UNKNOWN), never split partially.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ ROW: Final = "main_deploy_candidate_dispatches"
 SECTION: Final = "merge_flow"
 WINDOW: Final = timedelta(hours=24)
 PAGE: Final = 100
+#: GitHub lists at most 1,000 results of a filtered run listing.
+MAX_PAGES: Final = 10
 RUNS_JQ: Final = "{total: .total_count, runs: [.workflow_runs[]|{id,head_branch,status,conclusion}]}"
 OTHER: Final = "other refs"
 
@@ -41,19 +44,32 @@ def ref_class(branch: str, classes: tuple[tuple[str, str], ...]) -> str:
     return OTHER
 
 
-def _runs(ctx: Context, workflow: str) -> list[dict[str, object]]:
-    since = (ctx.now - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ").replace(":", "%3A")
-    path = (f"repos/{ctx.repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch"
-            f"&created=%3E%3D{since}&per_page={PAGE}")
+def _page(ctx: Context, path: str) -> tuple[list[dict[str, object]], int]:
+    """One page of the listing and GitHub's count of the whole of it."""
     payload = ctx.gh.json(path, jq=RUNS_JQ, ttl=TTL_LIVE_SECONDS)
     runs = payload.get("runs") if isinstance(payload, dict) else None
     total = payload.get("total") if isinstance(payload, dict) else None
     if not isinstance(runs, list) or not isinstance(total, int) or isinstance(total, bool):
         raise MeasureError(f"gh api {path}", f"no `runs` list / `total` count in {payload!r:.200}")
-    if total != len(runs):
-        raise MeasureError(f"gh api {path}", f"{total} dispatches in 24 h but one page holds {len(runs)}: "
-                           "the split would be partial")
-    return [run for run in runs if isinstance(run, dict)]
+    return [run for run in runs if isinstance(run, dict)], total
+
+
+def _runs(ctx: Context, workflow: str) -> list[dict[str, object]]:
+    """Every dispatch of the window. The window is closed at the board's instant: a dispatch made between two page
+    reads would otherwise raise GitHub's count and shift one run onto the next page."""
+    since, until = (at.strftime("%Y-%m-%dT%H:%M:%SZ").replace(":", "%3A") for at in (ctx.now - WINDOW, ctx.now))
+    seen: dict[object, dict[str, object]] = {}
+    for page in range(1, MAX_PAGES + 1):
+        path = (f"repos/{ctx.repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch"
+                f"&created={since}..{until}&per_page={PAGE}&page={page}")
+        runs, total = _page(ctx, path)
+        seen.update((run.get("id"), run) for run in runs)
+        if len(seen) >= total:
+            return list(seen.values())
+        if len(runs) < PAGE:
+            break
+    raise MeasureError(f"gh api {path}", f"{total} dispatches in 24 h but {page} page(s) hold {len(seen)}: "
+                       "the split would be partial")
 
 
 def build(ctx: Context, per_day: int, extra: tuple[tuple[str, str], ...]) -> Row:

@@ -3,7 +3,7 @@
 # 0.15.87 is the latest tag at adoption time; hstack#6769 registered lose-it (LOSEIT) as a fleet
 # repository (peer registry, GitHub fence, safety wrappers). `hstack sync` refuses unless the CLI
 # running it is exactly this version.
-hstack_version: "0.15.93"
+hstack_version: "0.15.94"
 
 repo:
   slug: "loseit"

@@ -54,6 +54,20 @@ def read_json(raw: str, what: str) -> object:
         raise WatchdogInputError(f"{what} returned non-JSON: {exc}") from exc
 
 
+def each_read_once(gh: GhRunner) -> GhRunner:
+    """``gh`` for one verdict: the walk, the refusal check and the supersede rule read the same run's jobs, and a
+    repeated read is answered from the first. Reads only: publishing the verdict keeps the plain runner."""
+    answers: dict[tuple[str, ...], str] = {}
+
+    def read(args: Sequence[str]) -> str:
+        key = tuple(args)
+        if key not in answers:
+            answers[key] = gh(args)
+        return answers[key]
+
+    return read
+
+
 def all_jobs(repo: str, run_id: int, gh: GhRunner) -> list[object]:
     """Every job of run ``run_id``, across every page: absence is only knowable after the last one."""
     jobs: list[object] = []
