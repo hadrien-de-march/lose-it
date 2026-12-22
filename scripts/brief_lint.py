@@ -201,30 +201,28 @@ def lint(text: str, model: str | None = None, root: Path | None = None) -> list[
     return defects
 
 
-FLOW_RULES = re.compile(r"(?ms)^agent_rules:[ \t]*\{(?:(?!^\S).)*?brief_lint_mode")  # stops at the next top-level row
-MODE_ROW = re.compile(r"\s+brief_lint_mode:\s*(?P<quote>[\"']?)(?P<value>[A-Za-z]+)(?P=quote)\s*(?:#.*)?")
-YAML_FALSE = {"no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"}  # YAML 1.1 reads these as False
-
-
 def file_mode(root: Path) -> str:
-    """``agent_rules.brief_lint_mode`` read BY LINE from ``root/.hstack.yaml`` (no YAML import); warn when absent."""
+    """``agent_rules.brief_lint_mode`` of ``root/.hstack.yaml`` as PyYAML reads it (an unquoted ``off`` is False there);
+    warn when absent. PyYAML is imported only for a config that names the key: none is guessed without it."""
     path = root / ".hstack.yaml"
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return DEFAULT_MODE
-    if FLOW_RULES.search(text):
-        raise ValueError(f"brief_lint: {path}: agent_rules is a flow mapping; use block syntax for brief_lint_mode")
-    mode, inside = DEFAULT_MODE, False
-    for row in text.splitlines():
-        if re.match(r"\S", row) and not row.startswith("#"):
-            inside = re.fullmatch(r"agent_rules:\s*(?:#.*)?", row) is not None
-        found = MODE_ROW.fullmatch(row)
-        if inside and found:
-            mode = found.group("value")
-            if not found.group("quote") and mode in YAML_FALSE:
-                mode = "off"
-    return mode
+    if "brief_lint_mode" not in text:
+        return DEFAULT_MODE
+    try:
+        import yaml
+
+        config = yaml.safe_load(text)
+    except ImportError as error:
+        raise ValueError(f"brief_lint: {path} names brief_lint_mode but PyYAML is not importable here to read it "
+                         f"({error}): install it, or set ${MODE_ENV}") from error
+    except yaml.YAMLError as error:
+        raise ValueError(f"brief_lint: {path} is not valid YAML: {error}") from error
+    rules = config.get("agent_rules") if isinstance(config, dict) else None
+    mode = rules.get("brief_lint_mode", DEFAULT_MODE) if isinstance(rules, dict) else DEFAULT_MODE
+    return "off" if mode is False else str(mode)
 
 
 def configured_mode(root: Path) -> str:

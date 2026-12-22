@@ -37,11 +37,13 @@ import ci_alert_labels  # noqa: E402
 import pytest_freshness_supersede as supersede  # noqa: E402
 from pytest_freshness_gh import JOBS_PAGE_SIZE as JOBS_PAGE_SIZE  # noqa: E402
 from pytest_freshness_gh import (  # noqa: E402
+    VERDICT_JOB_NAME,
     GhRunner,
     WatchdogInputError,
     admission_refused,
     all_jobs,
     default_gh,
+    each_read_once,
     job_conclusion,
 )
 from pytest_freshness_gh import read_json as _json  # noqa: E402
@@ -57,6 +59,9 @@ REFILL_HINT = "gh workflow run pytest-cadence.yml --ref main"
 
 #: GitHub's largest page, for the runs listing. A page shorter than this is the end of the listing.
 PAGE_SIZE = 100
+#: ``main-ci.yml``'s run-name of a quality-only run: one per merge, so a week of them buried the last full run under
+#: hundreds of jobs reads and the job hit its wall with the alert still open (2026-12-22).
+QUALITY_ONLY_RE = re.compile(r"Main CI — quality on [0-9a-f]{40}")
 #: ``main-ci.yml``'s run-name ends ``on <sha>``, the TESTED commit (a dispatch's head_sha is the tip).
 TESTED_SHA_RE = re.compile(r"\bon ([0-9a-f]{40})\s*$")
 
@@ -98,6 +103,7 @@ class Run:
     head_sha: str
     url: str
     tested_sha: str = ""  # the SHA in its run-name, else ``head_sha``
+    quality_only: bool = False  # its run-name says it runs no test, so no jobs read is spent on it
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,7 @@ def parse_runs(payload: object, workflow: str = WORKFLOW_FILE) -> list[Run]:
                 head_sha=str(row.get("head_sha") or ""),
                 url=str(row.get("html_url") or ""),
                 tested_sha=_tested_sha(row),
+                quality_only=QUALITY_ONLY_RE.fullmatch(str(row.get("display_title") or "")) is not None,
             )
         )
     return runs
@@ -222,6 +229,8 @@ class _Walk:
 
 def resolve_verdict(run: Run, repo: str, gh: GhRunner, settings: Settings) -> Run:
     """``run`` with its verdict read from ``settings.verdict_job`` when one is named."""
+    if settings.verdict_job and run.quality_only:
+        return dataclasses.replace(run, conclusion="skipped")
     if settings.verdict_job and run.status == "completed":
         conclusion = job_conclusion(repo, run.run_id, settings.verdict_job, gh)
         if conclusion == "failure" and admission_refused(repo, run.run_id, gh):
@@ -313,7 +322,7 @@ def _supersession(runs: Sequence[Run], red: Run, repo: str, gh: GhRunner, now: d
                   settings: Settings) -> supersede.Supersession:
     """Judge the red run with this module's own readers (no second GitHub reader)."""
     since = now - timedelta(hours=settings.window_hours)
-    rule = supersede.Rule(settings.supersede_prefixes, settings.verdict_job, since)
+    rule = supersede.Rule(settings.supersede_prefixes, settings.verdict_job, since, VERDICT_JOB_NAME)
 
     def page(workflow: str, number: int) -> list[Run]:
         return fetch_runs(repo, gh, dataclasses.replace(settings, workflow=workflow), number)
@@ -322,10 +331,12 @@ def _supersession(runs: Sequence[Run], red: Run, repo: str, gh: GhRunner, now: d
         return _json(gh(["api", f"repos/{repo}/compare/{base}...{head}?per_page=1"]), "compare")
 
     reads = supersede.Reads(lambda run_id: all_jobs(repo, run_id, gh), compare)
-    return supersede.assess(red, supersede.later_runs(runs, settings.supersede_workflows, page, rule), rule, reads)
+    known = [run for run in runs if not (settings.verdict_job and run.quality_only)]  # no shard in it to re-prove one
+    return supersede.assess(red, supersede.later_runs(known, settings.supersede_workflows, page, rule), rule, reads)
 
 
 def _verdict(repo: str, gh: GhRunner, now: datetime, settings: Settings) -> Verdict:
+    gh = each_read_once(gh)
     runs = walk_runs(repo, gh, now, settings)
     verdict = classify(runs, now, settings.window_hours)
     red = verdict.newest_decided

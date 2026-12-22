@@ -8,8 +8,9 @@ claim comment per review, one ``crg-<approval>-<k>`` label per slot) and request
 
 The ledger repository is ``review.claude_grants.ledger_repo`` of the repository's ``.hstack.yaml`` (absent: this
 repository), read the way ``reviewer_auth`` reads ``linux_runners``. The ledger token is the helper's own
-(``ledger_token``), so a ledger in another repository needs its token file, and one that cannot be read is
-``MeasureError``: every row built from it is UNKNOWN, never green. REST only, no GraphQL.
+(``ledger_token``) for a ledger in another repository, so that one needs its token file, and one that cannot be read is
+``MeasureError``: every row built from it is UNKNOWN, never green. This repository's own ledger is read as the account
+of the board's other reads, whatever a token file holds. REST only, no GraphQL.
 
 Which grants are read in full (claims, approval): every open grant and every grant touched in the last
 :data:`READ_DAYS` days, so a closed, fully spent grant older than that costs no call. Its slot labels are read
@@ -28,6 +29,7 @@ import claude_review_grants_flows as flows
 import claude_review_grants_ops as ops
 import claude_review_grants_rules as rules
 from claude_review_grants_ledger import Api, GhApi, Unprovable, ledger_token, valid_repo
+from deploy_evidence_gh import GhCredentialError, gh_env
 
 from check_platform.context import Context
 from check_platform.reviews_listing import WINDOW_DAYS
@@ -87,8 +89,20 @@ class Ledger:
 
 
 def _default_api(ctx: Context, ledger: str) -> Api:
-    """The helper's transport, holding the ledger token in the child's environment only."""
-    return GhApi(ledger_token(ledger, ctx.repo, os.environ, ctx.home), API_TIMEOUT_SECONDS)
+    """The helper's transport, holding the token in the child's environment only.
+
+    A ledger in another repository is read with its token file. This repository's own is read as the board's other
+    reads are: with the rendered ``github_login`` when there is one, else as ``gh`` finds its account (an exported
+    token, or the isolated ``GH_CONFIG_DIR`` of the scheduled board). :func:`read` has already refused an account that
+    did not resolve.
+    """
+    if ledger.lower() != ctx.repo.lower():
+        return GhApi(ledger_token(ledger, ctx.repo, os.environ, ctx.home), API_TIMEOUT_SECONDS)
+    try:
+        pinned = gh_env(ctx.evidence.github_login)
+    except (OSError, GhCredentialError) as exc:
+        raise Unprovable("no_job_token", str(exc)) from None
+    return GhApi(pinned["GH_TOKEN"] if pinned else None, API_TIMEOUT_SECONDS)
 
 
 #: Replaced by the tests: the board's one door to GitHub for the ledger.

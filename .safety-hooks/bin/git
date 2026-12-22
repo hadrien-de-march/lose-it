@@ -252,6 +252,97 @@ _is_genuinely_absent() {
   [ -d "$dir" ] && [ -x "$dir" ]
 }
 
+# ---------------------------------------------------------------------------
+# Fast path for reads: no subshell, no child process, then ``exec``.
+#
+# Measured 2026-12-22 on the shared dev host (0 % idle, about 1,000 new
+# processes a second): wrapper processes were 45 % of the new ones, and one
+# ``git rev-parse HEAD`` cost 69 ms of CPU through this file against 32 ms
+# without it. Five verbs (cat-file, rev-parse, config, remote, ls-tree) made up
+# 80 % of the calls, and no rule below refuses any of them.
+#
+# It may only ever SKIP work whose outcome is already known. It decides with
+# bash built-ins that the full path would hand this call to the same binary
+# without a word, and returns non-zero for everything else, which then takes
+# the full path unchanged:
+#   - the verb is a built-in this wrapper has no rule for and whose alias the
+#     full path does not look up either (git ignores an alias that shadows a
+#     built-in; ``remote`` is the one verb it still looks up), after nothing
+#     but ``-C <existing dir>``, ``-c <value>`` and ``--no-pager``;
+#   - no argument is the word ``reset``: the text rule on ``reset --hard``
+#     reads the whole command line, whatever the verb;
+#   - the probe bound is unset, because a bad one refuses every command;
+#   - every peer checkout can be entered or is absent, because one that exists
+#     and cannot be entered is reported on every call.
+# ---------------------------------------------------------------------------
+_read_needs_no_check() {
+  [ -z "${HSTACK_SAFETY_WRAPPER_PROBE_TIMEOUT:-}" ] || return 1
+  [ -d "$PWD" ] && [ -x "$PWD" ] || return 1
+  case " $* " in *" reset "*) return 1 ;; esac
+  if [ "${1:-}" = "-C" ]; then
+    [ "$#" -ge 2 ] && [ -d "$2" ] && [ -x "$2" ] || return 1
+    shift 2
+  fi
+  while :; do
+    case "${1:-}" in
+      -c)
+        [ "$#" -ge 2 ] || return 1
+        shift 2
+        ;;
+      --no-pager) shift ;;
+      archive|cat-file|check-ignore|config|describe|diff|diff-index|\
+      diff-tree|for-each-ref|grep|hash-object|log|ls-files|ls-remote|ls-tree|\
+      merge-base|name-rev|remote|rev-list|rev-parse|shortlog|show|show-ref|status)
+        break
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  _peers_need_no_report
+}
+
+# The last condition above.
+_peers_need_no_report() {
+  local prefix var root
+  for prefix in "${PEER_PREFIXES[@]}"; do
+    var="${prefix}_REPO"
+    root="${!var:-}"
+    [ -n "$root" ] || continue
+    if [ -d "$root" ] && [ -x "$root" ]; then continue; fi
+    _is_genuinely_absent "$root" || return 1
+  done
+}
+
+# Sets ``_native_git`` to the first ``git`` on PATH outside a
+# ``.safety-hooks/bin``, when its first two bytes prove it a native executable
+# (Mach-O, thin or universal, or ELF). A wrapper is a script, whatever PATH
+# calls its directory, so a native file is never one: that replaces the
+# resolver's physical-directory comparison without a fork. Anything else (a
+# script, a directory, an entry that is only slashes) is left to the resolver.
+_find_native_git() {
+  local IFS=: LC_ALL=C p magic
+  for p in $PATH; do
+    [ -n "$p" ] || continue
+    while [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+    case "$p" in
+      '') return 1 ;;
+      .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
+    esac
+    [ -x "$p/git" ] || continue
+    [ -f "$p/git" ] && [ -r "$p/git" ] || return 1
+    magic=""
+    IFS= read -r -n 2 magic < "$p/git" || return 1
+    [ "$magic" = $'\xcf\xfa' ] || [ "$magic" = $'\xca\xfe' ] || [ "$magic" = $'\x7fE' ] || return 1
+    _native_git="$p/git"
+    return 0
+  done
+  return 1
+}
+
+if _read_needs_no_check "$@" && _find_native_git; then
+  exec "$_native_git" "$@"
+fi
+
 # Resolve the canonical root for a given peer prefix. Returns non-zero if the
 # env var is unset; a path that does not resolve falls back to its raw
 # spelling, named on stderr by _physical_or_raw.

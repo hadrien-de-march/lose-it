@@ -7,10 +7,9 @@ run-name: Main CI — ${{ inputs.quality_only == 'true' && 'quality' || github.e
 # CANONICAL MAIN CI (hstack porting program, Prompt 16). Rendered only for a
 # consumer whose `.hstack.yaml` names this file in `focus_review.full_main_ci`.
 #
-# Every tested byte and final `main-ci/full` status belongs to the dispatched
-# `merge_sha` or pushed/scheduled `github.sha`. Validate it before checkout:
-# an empty ref selects the tip. `scripts/main-ci-verify-head.sh` proves HEAD and
-# default-branch ancestry; the verdict requires the lane to export that same SHA.
+# Every tested byte and final `main-ci/full` status belongs to the dispatched `merge_sha` or pushed/scheduled
+# `github.sha`. Validate it before checkout: an empty ref selects the tip. `scripts/main-ci-verify-head.sh` proves
+# HEAD and default-branch ancestry; the verdict requires the lane to export that same SHA.
 #
 # MODES come from `scripts/main_ci_mode_select.py` (`main_ci.mode_select`):
 #   workflow_dispatch -> full (the focus-waiver post-merge verification)
@@ -19,10 +18,9 @@ run-name: Main CI — ${{ inputs.quality_only == 'true' && 'quality' || github.e
 #                        a push runs NO heavy lane — its PR CI and the next
 #                        full run are its gates — and stamps NO verdict, so a
 #                        skipped push can never read as a verified `main`.
-# `delta` needs the coverage selector (Prompt 7) and a host last-tested stamp,
-# neither of which this template carries; the selector is asked with an
-# unprovable docs reason, so it can never answer delta here, and the select job
-# refuses any mode it does not implement rather than verify less.
+# `delta` needs the coverage selector (Prompt 7) and a host last-tested stamp, neither of which this template carries;
+# the selector is asked with an unprovable docs reason, so it can never answer delta here, and the select job refuses
+# any mode it does not implement rather than verify less.
 #
 # Why a SEPARATE workflow and not a `push` trigger on `ci.yml`: a push run on
 # ci.yml publishes check rows under the PR run's names and can mask it
@@ -127,11 +125,9 @@ jobs:
         run: |
           set -euo pipefail
           [ "${QUALITY_ONLY}" = "false" ] || { echo "::error title=Main CI refused::Main CI mode requires quality_only=false; quality-only requests use their direct gate (got '${QUALITY_ONLY}')."; exit 1; }
-          # A dispatch can verify a SHA that PREDATES the selector (hstack
-          # re-verifying #1871's merge exited 127). Only a definite "not
-          # tracked" answer reads as pre-selector, and then only a non-push run
-          # (a dispatch or schedule, which always verifies the complete gate) is
-          # run full; a probe git cannot answer is a failure, never a guess.
+          # A dispatch can verify a SHA that PREDATES the selector (re-verifying #1871's merge exited 127). Only a
+          # definite "not tracked" answer reads as pre-selector, and then only a non-push run (a dispatch or schedule,
+          # which always verifies the complete gate) is run full; a probe git cannot answer is a failure, never a guess.
           probe_rc=0
           why="$(git ls-files --error-unmatch -- scripts/main_ci_mode_select.py 2>&1 >/dev/null)" || probe_rc=$?
           if (( probe_rc == 1 )) && [ "${EVENT_NAME}" != "push" ]; then
@@ -167,10 +163,9 @@ jobs:
     # 45 is a CEILING: the CI janitor's dead-runner bound derives from the
     # largest `timeout-minutes` in this file (`max * 60 + 900 <= 3600`).
     timeout-minutes: 45
-    # The lane clock (hstack#1749): the compute pool's admission wait is charged
-    # to THIS job's budget (`scripts/ci_pool_client.py` `wait_budget`), so an
-    # unadmittable lane exits 75 with a named refusal instead of being cut at
-    # the wall. CI_LANE_TIMEOUT_MINUTES MUST equal `timeout-minutes` above.
+    # The lane clock (hstack#1749): the compute pool's admission wait is charged to THIS job's budget
+    # (`scripts/ci_pool_client.py` `wait_budget`), so an unadmittable lane exits 75 with a named refusal instead of
+    # being cut at the wall. CI_LANE_TIMEOUT_MINUTES MUST equal `timeout-minutes` above.
     env:
       CI_LANE_TIMEOUT_MINUTES: "45"
       CI_LANE_START_EPOCH_FILE: /tmp/hstack-ci-lane-start-${{ github.run_id }}-${{ github.run_attempt }}-full-main-ci.epoch
@@ -327,9 +322,8 @@ jobs:
   main-ci-verdict:
     name: Main CI verdict
     needs: [select-main-mode, full-main-ci]
-    # `always()` so a cancelled or timed-out verification still leaves a loud
-    # FAILURE stamp. A push run that selected `skip` stamps nothing: it ran no
-    # test, so it has no verdict to give.
+    # `always()` so a cancelled or timed-out verification still leaves a loud FAILURE stamp. A push run that selected
+    # `skip` stamps nothing: it ran no test, so it has no verdict to give.
     # A quality-only dispatch never stamps main-ci/full, even when its selector died before naming a mode.
     if: ${{ always() && inputs.quality_only != 'true' && needs.select-main-mode.outputs.mode != 'skip' && needs.select-main-mode.outputs.mode != 'quality' }}
     runs-on: [ubuntu-latest]
@@ -346,10 +340,9 @@ jobs:
     steps:
       - name: Stamp the verdict on the SHA under verification
         id: stamp
-        # Green needs TWO facts: the gate passed (job success, or cancelled with
-        # `gate_passed_sha` set by its last step) AND `verified_sha` equals the
-        # SHA. A selector that failed exported no SHA: the stamp then goes on
-        # the dispatched/pushed SHA, re-validated below.
+        # Green needs TWO facts: the gate passed (job success, or cancelled with `gate_passed_sha` set by its last
+        # step) AND `verified_sha` equals the SHA. A selector that failed exported no SHA: the stamp then goes on the
+        # dispatched/pushed SHA, re-validated below.
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

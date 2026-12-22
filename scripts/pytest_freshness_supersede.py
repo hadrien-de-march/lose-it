@@ -13,8 +13,9 @@ operator ruling 2026-11-14, the reference consumer being the model). The rule:
   window (``main_ci.verdict_window_hours``);
 * a shard job is a job whose name, after an optional ``<caller job> / ``
   prefix, starts with one of the declared shard prefixes (the deploy-evidence
-  ``shard_lanes``). The verdict job (``Main CI full verification``) is the
-  CONSEQUENCE of a red shard, so it is not asked to be re-proven;
+  ``shard_lanes``). The verdict job (``Main CI full verification``) and the job
+  that stamps it on the commit (``Main CI verdict``) are the CONSEQUENCE of a
+  red shard, so neither is asked to be re-proven;
 * a NON-shard job the run's own condition SKIPPED ran nothing and failed
   nothing (the reference consumer's #19562), so it never holds the run red; a skipped SHARD still
   owes its re-proof;
@@ -92,11 +93,12 @@ class JobRow:
 
 @dataclass(frozen=True)
 class Rule:
-    """What counts: the shard job-name prefixes, the verdict job, and the window's start."""
+    """What counts: the shard job-name prefixes, the verdict job, the window's start, and the verdict's stamp job."""
 
     shard_prefixes: tuple[str, ...]
     verdict_job: str | None
     window_start: datetime
+    stamp_job: str | None = None
 
 
 @dataclass(frozen=True)
@@ -157,7 +159,7 @@ def _failed_shards(red: RunLike, jobs: Sequence[JobRow], rule: Rule) -> list[str
     shards: set[str] = set()
     foreign: set[str] = set()
     for job in jobs:
-        if job.conclusion == "success" or job.name == rule.verdict_job:
+        if job.conclusion == "success" or job.name in (rule.verdict_job, rule.stamp_job):
             continue
         key = shard_key(job.name, rule.shard_prefixes)
         if key is not None:

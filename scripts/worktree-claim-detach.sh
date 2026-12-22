@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # worktree-claim helper: take a worktree's checkout off its slot path in one rename, and delete it AFTER the mutex.
-# Sourced by worktree-claim-classify-release.sh.
+# Sourced by worktree-claim-classify-release.sh, after worktree-claim-events.sh, whose ``_wc_helper_py`` it uses.
 #
 # ``git worktree remove --force`` deletes a checkout file by file. Under the host mutation mutex that walk starves
 # every other claim: on 2026-12-10 a ``release`` of a large worktree held the mutex for about 20 minutes (events at
@@ -17,14 +17,11 @@
 # HSTACK_WORKTREE_DETACH_REMOVAL=0 restores the old removal under the mutex.
 
 WC_DETACHED_TOMB=""
-_WC_DETACH_DIR="${BASH_SOURCE[0]%/*}"
-[[ "$_WC_DETACH_DIR" != "${BASH_SOURCE[0]}" ]] || _WC_DETACH_DIR=.
-[[ "$_WC_DETACH_DIR" == /* ]] || _WC_DETACH_DIR="$PWD/$_WC_DETACH_DIR"
 
 # Name the step the mutex holder is in, so a waiter's log says what it waits for. Advice only: a failure warns.
 _wc_mutex_note() {
   [[ -n "${HSTACK_WORKTREE_MUTATION_PID:-}" ]] || return 0
-  python3 "$_WC_DETACH_DIR/worktree_mutation_lock.py" --note "$1" ||
+  python3 "$(_wc_helper_py worktree_mutation_lock.py)" --note "$1" ||
     echo "WARNING: worktree-claim: the mutex step note '$1' was not recorded; the step itself goes on." >&2
   return 0
 }
@@ -73,7 +70,10 @@ _wc_still_registered() {
 }
 
 # Hand the staged checkout <tomb> of <wt_path>, which git no longer lists, to the detached reaper: promote it to
-# ``.claim-release-reaping`` and start the reaper on it. Returns 1, the checkout left staged, when it cannot move.
+# ``.claim-release-reaping`` and start the reaper on it. Returns 1, the checkout left staged, when it cannot move, and
+# 1 with the checkout left in ``-reaping`` when the reaper does not start: its disk is not freed, so the release must
+# not read as done (2026-12-22: 26 such checkouts stayed behind a mere warning). The next release of the slot
+# completes, and a later removal in the pool sweeps the checkout.
 _wc_hand_to_reaper() {
   local context="$1" wt_path="$2" tomb="$3" ready_dir ready
   ready_dir="${wt_path%/*}/.claim-release-reaping"
@@ -82,9 +82,10 @@ _wc_hand_to_reaper() {
     echo "ERROR: $context: git unregistered '$wt_path', but its checkout stays staged at '$tomb' (not deleted)." >&2
     return 1
   fi
-  python3 "$_WC_DETACH_DIR/worktree_release_reap.py" start "$ready" ||
-    echo "WARNING: worktree-claim: the reaper did not start; '$ready' stays until the next removal sweeps it." >&2
-  return 0
+  if ! python3 "$(_wc_helper_py worktree_release_reap.py)" start "$ready"; then
+    echo "ERROR: $context: the reaper did not start for '$wt_path'; its checkout stays at '$ready' until a later removal sweeps it." >&2
+    return 1
+  fi
 }
 
 # The prune failed: put a moved-aside checkout back, so the slot keeps its tree as it did when the removal failed.
