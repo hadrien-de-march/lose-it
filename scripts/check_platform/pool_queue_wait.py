@@ -14,6 +14,10 @@ first job waits for a box is a member the pool is not serving, so that is what W
 Unset ``check_platform.pool_served_ledger`` reads NA, as does a week in which the pool served nothing. A missing
 ledger or a stale heartbeat is UNMEASURED: the scaler is not recording, so a quiet week cannot be told from a stopped
 scaler.
+
+A consumer declares ``check_platform.pool_member_ledger`` instead (hstack#6302): the same file, but this row grades
+only the board's own repository, and the fleet rows (tier waits over the pool host's runs, spend by member) stay NA,
+so the consumer's board makes none of their GitHub calls and needs none of the pool's prices.
 """
 
 from __future__ import annotations
@@ -84,7 +88,17 @@ def _waits(jobs: list[Served], since: datetime) -> dict[str, list[float]]:
     return waits
 
 
-def _row(ctx: Context, path: Path, warn: int, target: str) -> Row:
+def pool_ledger(ctx: Context) -> tuple[str | None, str | None]:
+    """The ledger the member-scoped rows read, and the repository they are limited to (``None``: every member).
+
+    ``pool_served_ledger`` is the pool host's (every member); ``pool_member_ledger`` a consumer's (its own repository
+    only). The policy refuses both set, so neither silently wins."""
+    if ctx.board.pool_served_ledger is not None:
+        return ctx.board.pool_served_ledger, None
+    return ctx.board.pool_member_ledger, None if ctx.board.pool_member_ledger is None else ctx.repo.lower()
+
+
+def _row(ctx: Context, path: Path, warn: int, target: str, member: str | None = None) -> Row:
     evidence = (str(path),)
     if not path.exists():
         return Row(ROW, SECTION, Status.UNMEASURED, f"no ledger at {path}", target, evidence,
@@ -97,9 +111,10 @@ def _row(ctx: Context, path: Path, warn: int, target: str) -> Row:
         return Row(ROW, SECTION, Status.UNMEASURED, f"heartbeat {ctx.when(heartbeat)}, {_duration(age)} old", target,
                    evidence, action="the pool's scaler stopped recording: read its launchd log for FATAL and bring "
                                     "it back; its next tick moves the heartbeat")
-    waits = _waits(jobs, ctx.now - timedelta(days=WINDOW_DAYS))
+    waits = _waits([job for job in jobs if member in (None, job[0])], ctx.now - timedelta(days=WINDOW_DAYS))
     if not waits:
-        return Row(ROW, SECTION, Status.NA, f"no pool-served job in the last {WINDOW_DAYS} d (heartbeat "
+        return Row(ROW, SECTION, Status.NA, f"no pool-served job{'' if member is None else ' of ' + member} in the "
+                                            f"last {WINDOW_DAYS} d (heartbeat "
                                             f"{ctx.when(heartbeat)})", target, evidence)
     p90s = {repo: p90(values) for repo, values in sorted(waits.items())}
     value = "; ".join(f"{repo} p90 {_duration(wait)} (n={len(waits[repo])} runs)" for repo, wait in p90s.items())
@@ -113,11 +128,12 @@ def _row(ctx: Context, path: Path, warn: int, target: str) -> Row:
 
 
 def collect(ctx: Context) -> list[Row]:
-    ledger = ctx.board.pool_served_ledger
+    ledger, member = pool_ledger(ctx)
     if ledger is None:
-        return [Row(ROW, SECTION, Status.NA, "no pool ledger declared: check_platform.pool_served_ledger is unset",
-                    "no target")]
+        return [Row(ROW, SECTION, Status.NA, "no pool ledger declared: check_platform.pool_served_ledger is unset, "
+                                             "as is pool_member_ledger", "no target")]
     warn = ctx.board.pool_queue_wait_warn_seconds
-    target = (f"each pool member's p90 wait from a run's queueing to its first pool box at most {_duration(warn)}, "
+    whose = "each pool member's" if member is None else f"{member}'s"
+    target = (f"{whose} p90 wait from a run's queueing to its first pool box at most {_duration(warn)}, "
               f"over {WINDOW_DAYS} d")
-    return guarded(ROW, SECTION, target, lambda: _row(ctx, expand(ledger, ctx.home), warn, target))
+    return guarded(ROW, SECTION, target, lambda: _row(ctx, expand(ledger, ctx.home), warn, target, member))

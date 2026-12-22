@@ -40,6 +40,7 @@ from check_platform import (
     room_delivery,
     room_flood,
     room_inbound,
+    room_lifts,
     room_listeners,
     room_telegram,
     schedule_cadence,
@@ -63,7 +64,8 @@ def _host(ctx: Context) -> list[Row]:
     rooms' messages provably reached Telegram (the mirror's send log, 2026-12-07), then whether the
     operator's Telegram messages still reach them (the mirror's inbound health file), then whether each room is
     connected to Telegram at all (its mirror state, chat and process) and whether the agents' questions were
-    reported in Telegram (the ask audit and hooks; operator order 2026-12-09), then whether the voice call
+    reported in Telegram (the ask audit and hooks; operator order 2026-12-09), then each gated room member's heavy
+    lifts and how often the real-risk verdict was right (room-handler-tiers/4), then whether the voice call
     bridge's service is up (voice-call PR 6). The room answer latency rows (a13) follow the listener rows and reuse
     their hub reads."""
     rooms: dict[tuple[str, str], RoomState] = {}
@@ -74,6 +76,7 @@ def _host(ctx: Context) -> list[Row]:
             + room_delivery.collect(ctx) + room_inbound.collect(ctx) + room_telegram.collect(ctx)
             + room_flood.collect(ctx)
             + room_ask.collect(ctx)
+            + room_lifts.collect(ctx)
             + voice_call_service.collect(ctx))
 
 def _ci(ctx: Context) -> list[Row]:

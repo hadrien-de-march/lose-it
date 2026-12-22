@@ -13,7 +13,9 @@ never read half a file. The directory is ``$HSTACK_GH_ETAG_CACHE_DIR``, else ``~
 
 Every way REST cannot answer (``gh`` missing or timing out, an HTTP status other than 200/304, an answer that is not
 ``gh api --include`` output, a body that is not the JSON shape asked for) raises :class:`RestUnavailable`; the caller
-decides what to do with it (``own_pr_review_state`` falls back, loudly, to its GraphQL read).
+decides what to do with it (``own_pr_review_state`` falls back, loudly, to its GraphQL read). A PRIMARY rate-limit
+refusal whose own ``x-ratelimit-reset`` is at most 15 min ahead is waited out and read once more before it becomes
+:class:`RestRateLimited` (:func:`primary_reset_wait`, hstack#6943).
 
 Kept Python 3.8 compatible like the rest of the review-state reader (the review runner may run 3.8).
 """
@@ -23,9 +25,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Dict, List  # noqa: UP035 -- the runtime aliases below must load on Python 3.8
 
@@ -45,6 +49,15 @@ MAX_PAGES = 100
 
 #: Rows per page asked of every list endpoint; a page this full may have a successor even without a ``next`` link.
 PER_PAGE = 100
+
+#: A primary rate-limit refusal whose own ``x-ratelimit-reset`` is at most this many seconds ahead is waited out and
+#: read once more (hstack#6943); ``$RESET_WAIT_ENV`` overrides it and 0 turns the wait off. A reset more than
+#: :data:`RESET_STALE_SECONDS` in the past is no clock to wait on: that refusal stands.
+RESET_WAIT_MAX_SECONDS = 900.0
+RESET_WAIT_ENV = "HSTACK_GH_RESET_WAIT_MAX_SECONDS"
+RESET_MARGIN_SECONDS = 5.0
+RESET_STALE_SECONDS = 60.0
+_RESET_RE = re.compile(r"^x-ratelimit-reset:\s*(\d+)", re.I | re.M)
 
 Runner = Callable[[List[str]], "subprocess.CompletedProcess[str]"]  # noqa: UP006 -- runtime alias, Python 3.8
 Record = Dict[str, object]  # noqa: UP006 -- runtime alias, Python 3.8
@@ -86,23 +99,29 @@ def _warn(message: str) -> None:
     print(f"gh-etag-cache: {message}", file=sys.stderr)
 
 
-def read_record(key: str) -> Record | None:
-    """The stored record of *key*, or ``None``. A corrupt or foreign file is named on stderr and ignored."""
+def _silent(_message: str) -> None:
+    return None
+
+
+def read_record(key: str, *, quiet: bool = False) -> Record | None:
+    """The stored record of *key*, or ``None``. A corrupt or foreign file is named on stderr and ignored; *quiet*
+    skips that line, for a caller whose next :func:`get_page` of the same key names it (one line per read)."""
     path = entry_path(key)
+    warn = _silent if quiet else _warn
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except OSError as exc:
-        _warn(f"ignoring unreadable cache entry {path} for {key!r}: {exc}")
+        warn(f"ignoring unreadable cache entry {path} for {key!r}: {exc}")
         return None
     try:
         record = json.loads(text)
     except ValueError as exc:
-        _warn(f"ignoring corrupt cache entry {path} for {key!r} (not JSON: {exc}); refetching")
+        warn(f"ignoring corrupt cache entry {path} for {key!r} (not JSON: {exc}); refetching")
         return None
     if not isinstance(record, dict) or record.get("version") != ENTRY_VERSION or record.get("key") != key:
-        _warn(f"ignoring corrupt cache entry {path} for {key!r} (wrong version or key); refetching")
+        warn(f"ignoring corrupt cache entry {path} for {key!r} (wrong version or key); refetching")
         return None
     return record
 
@@ -162,18 +181,80 @@ def parse_answer(done: subprocess.CompletedProcess[str], endpoint: str) -> tuple
     return answer
 
 
-def get_page(endpoint: str, run: Runner = run_gh) -> tuple[str, str]:
+def cache_key(endpoint: str) -> str:
+    """The record key of *endpoint*'s cached body, for a caller that reads the record beside :func:`get_page`."""
+    return _cache_key(endpoint)
+
+
+def _conditional_argv(cached: Record | None, since: str | None) -> list[str]:
+    """``gh api --include`` plus the one validator offered: *since* as ``If-Modified-Since`` when a body is cached,
+    else the cached ETag as ``If-None-Match``, else none."""
+    argv = ["gh", "api", "--include"]
+    etag = cached.get("etag") if cached is not None else None
+    if since and cached is not None:
+        argv += ["-H", f"If-Modified-Since: {since}"]
+    elif isinstance(etag, str) and etag:
+        argv += ["-H", f"If-None-Match: {etag}"]
+    return argv
+
+
+def primary_reset_wait(done: subprocess.CompletedProcess[str]) -> float | None:
+    """Seconds to wait before reading a PRIMARY rate-limit refusal once more: until the answer's OWN
+    ``x-ratelimit-reset`` plus :data:`RESET_MARGIN_SECONDS`, when that reset is at most ``$RESET_WAIT_ENV`` (default
+    :data:`RESET_WAIT_MAX_SECONDS`) ahead and not stale; else ``None``, the refusal as before.
+
+    ``gh api rate_limit`` is never read to decide there is room: on 2026-12-21 it showed core 4,479 left while every
+    REST read got a 403 from another bucket with another reset (hstack#6943)."""
+    line = refusal_line(done) or ""
+    reset = _RESET_RE.search((done.stdout or "").replace("\r\n", "\n").partition("\n\n")[0])
+    raw = os.environ.get(RESET_WAIT_ENV) or str(RESET_WAIT_MAX_SECONDS)
+    try:
+        limit = float(raw)
+    except ValueError as exc:
+        raise SystemExit(f"gh-etag-cache: {RESET_WAIT_ENV}={raw!r} is not a number of seconds") from exc
+    until = int(reset.group(1)) - time.time() if reset is not None else None
+    if "primary rate limit" not in line or until is None or limit <= 0 or not -RESET_STALE_SECONDS <= until <= limit:
+        return None
+    return max(until + RESET_MARGIN_SECONDS, 0.0)
+
+
+def _read_through_reset(read: Callable[[bool], subprocess.CompletedProcess[str]],
+                        endpoint: str) -> subprocess.CompletedProcess[str]:
+    """``read(False)``, and ``read(True)`` once after waiting out a near primary reset (:func:`primary_reset_wait`,
+    hstack#6943): the pre-push classifier exited 2 on three such refusals on 2026-12-21, each minutes before its
+    bucket reset. ``True`` tells the read it is a retry: whatever a caller vouched for before the wait (a date
+    validator, hstack#6897) may no longer hold after it."""
+    done = read(False)
+    wait = primary_reset_wait(done)
+    if wait is None:
+        return done
+    _warn(f"gh api {endpoint}: GitHub primary rate limit exhausted; waiting {wait:.0f}s for the bucket's own reset "
+          f"(x-ratelimit-reset), then reading it once more")
+    time.sleep(wait)
+    return read(True)
+
+
+def get_page(endpoint: str, run: Runner = run_gh, *, since: str | None = None,
+             extra: Record | None = None) -> tuple[str, str]:
     """``(body, Link header)`` of one GET of *endpoint*, conditional on the cached ETag.
 
     On a 304 the body is the cached one, but the Link header is the answer's own when it carries one: an unchanged
-    page says nothing about how many pages follow it (hstack#6499)."""
+    page says nothing about how many pages follow it (hstack#6499).
+
+    *since* (an HTTP date, the cached answer's ``Last-Modified``) is offered as ``If-Modified-Since`` INSTEAD of the
+    ETag: only for a resource whose ETag also moves on fields the caller does not read, and whose every field it does
+    read moves ``Last-Modified`` (the caller vouches for it; hstack#6943). A fresh body is stored with its
+    ``Last-Modified``, ``Date`` and local fetch time, plus *extra*."""
     key = _cache_key(endpoint)
     cached = read_record(key)
-    etag = cached.get("etag") if cached is not None else None
-    argv = ["gh", "api", "--include"]
-    if isinstance(etag, str) and etag:
-        argv += ["-H", f"If-None-Match: {etag}"]
-    done = run_with_backoff(lambda: run([*argv, endpoint]), f"gh api {endpoint}")
+
+    def read(retrying: bool) -> subprocess.CompletedProcess[str]:
+        # After a rate-limit wait the date validator is dropped: the base the caller checked may have moved meanwhile
+        # (hstack#6897), so the retry is the plain ETag read.
+        argv = _conditional_argv(cached, None if retrying else since)
+        return run_with_backoff(lambda: run([*argv, endpoint]), f"gh api {endpoint}")
+
+    done = _read_through_reset(read, endpoint)
     limited = refusal_line(done)
     if limited is not None:
         raise RestRateLimited(f"gh api {endpoint}: {limited}")
@@ -188,13 +269,16 @@ def get_page(endpoint: str, run: Runner = run_gh) -> tuple[str, str]:
                               f"stderr: {(done.stderr or '').strip()[:200]}")
     link = headers.get("link", "")
     if headers.get("etag"):
-        write_record(key, {"etag": headers["etag"], "link": link, "body": body})
+        write_record(key, {**(extra or {}), "etag": headers["etag"], "link": link, "body": body,
+                           "last_modified": headers.get("last-modified", ""), "date": headers.get("date", ""),
+                           "fetched_at": time.time()})
     return body, link
 
 
-def get_json(endpoint: str, run: Runner = run_gh) -> Record:
-    """One GET of *endpoint* whose body must be a JSON object."""
-    body, _link = get_page(endpoint, run)
+def get_json(endpoint: str, run: Runner = run_gh, *, since: str | None = None,
+             extra: Record | None = None) -> Record:
+    """One GET of *endpoint* whose body must be a JSON object (*since*, *extra*: as :func:`get_page`)."""
+    body, _link = get_page(endpoint, run, since=since, extra=extra)
     decoded = _decode(body, endpoint, dict)
     return decoded if isinstance(decoded, dict) else {}
 

@@ -196,7 +196,8 @@ Programme: zero-disruption-deploys/3
 ```
 
 The first form names the plan header's `programme.id`; the second also names the planned row
-(`prs[].id`), for readers only (the check counts the programme either way).
+(`prs[].id`): while the PR is open the check counts the programme either way, and once it MERGES the row
+form marks that row built (below).
 
 * The line is matched whole, alone on its line, with a capital-P `Programme:` key. Prose that merely
   mentions a programme ("part of the Programme: see the plan"), an indented line or a lower-case
@@ -209,6 +210,31 @@ The first form names the plan header's `programme.id`; the second also names the
   fails the check; the PR simply does not count.
 * The `open` and `merged` row states keep working as before, so a plan that edits its header per PR
   needs no marker; the marker is what spares a plan edit per state change.
+
+### A merged PR with `Programme: <id>/<row>` built that row
+
+A builder often merges row k without editing the plan, which then still reads `building` or `todo` and the
+programme reads STALLED although the row landed (a consumer counted three such false stalls on one day). So the
+check also reads the MERGED PRs whose body carries `Programme: <id>/<row>`:
+
+* A `todo` or `building` row that a merged PR names is built: it no longer counts as unbuilt, and the check prints
+  one `WARN ... plan row stale: <id>/<row> merged as #<N>: record the row merged (pr: <N>) in the plan` instead
+  of STALLED. The rows after it are graded as before, so the programme still stalls when its NEXT row has nothing
+  in flight. `standing_programmes_kpi.py` prints the same WARN line.
+* Only an exact match counts: the same `programme.id`, the same row id, the line alone and whole. A PR closed
+  unmerged or still open never marks a row; a `Programme: <id>` line without a row marks none.
+* Rows in other states keep their own grading (`open`, `deferred` and `operational` rows are not marked).
+* The merged PRs come from ONE search per repository, newest first, at most 500 PRs (so at most 5 GraphQL
+  pages), made only when the check reads the open PRs from `gh` too:
+
+  ```
+  gh pr list --state merged --search 'Programme in:body sort:created-desc' --limit 500 --json number,body,state
+  ```
+
+  `--merged-prs-file` takes a listing saved with exactly that command and replaces the search in every mode,
+  alone or beside a saved open-PR listing, in the check and in the KPI script (a listing saved without
+  `--state merged` holds open PRs, which never mark a row). A failed search is UNREADABLE (exit 2), never a
+  green verdict.
 
 ## Keeping a header true
 

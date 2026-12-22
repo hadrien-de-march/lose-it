@@ -306,6 +306,7 @@ jobs:
             --no-deps --require-hashes -r "$watchdog_requirements"
       - name: reconcile dropped deferrals
         env:
+          WATCHDOG_PR: ${{ github.event.pull_request.number || inputs.pr }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
         run: |
@@ -317,26 +318,36 @@ jobs:
             PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
               --repo "$repo" --repo-root . --scan-recent-merged 50
           elif [ "$event" = "workflow_dispatch" ]; then
+            if [[ ! "$WATCHDOG_PR" =~ ^[1-9][0-9]*$ ]]; then  # dispatch input is data, never shell text (hstack#6951)
+              printf 'medium-defer-watchdog: the PR must be a positive number; got %q\n' "$WATCHDOG_PR" >&2
+              exit 1
+            fi
             PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
-              --repo "$repo" --repo-root . --pr "${{ inputs.pr }}"
+              --repo "$repo" --repo-root . --pr "$WATCHDOG_PR"
           else
             PYTHONPATH=scripts "$watchdog_python" -m codex_own_pr.medium_defer_watchdog \
-              --repo "$repo" --repo-root . --pr "${{ github.event.pull_request.number }}"
+              --repo "$repo" --repo-root . --pr "$WATCHDOG_PR"
           fi
       - name: tick the merged follow-up's theme sections done
         # theme-medium-trackers PR 3: a merged follow-up whose body names `Sections: #<parent>, ...` gets
         # those sections ticked on the theme trackers it references; one it closes (`Fixes #N`) closes once,
         # whatever is left (hstack#5572). A no-op in per_parent mode and for a PR naming no sections. ``always()``: a
-        # failed reconcile above must not leave a merged follow-up's sections unticked.
-        if: always() && github.event_name == 'pull_request'
+        # failed reconcile above must not leave a merged follow-up's sections unticked. A dispatch naming one PR
+        # ticks it too, so a merge whose tick never ran is backfilled (founders' decision 2026-12-21).
+        if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != ''))
         env:
+          WATCHDOG_PR: ${{ github.event.pull_request.number || inputs.pr }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
         run: |
           set -euo pipefail
+          if [[ ! "$WATCHDOG_PR" =~ ^[1-9][0-9]*$ ]]; then  # dispatch input is data, never shell text (hstack#6951)
+            printf 'medium-defer-watchdog: the PR must be a positive number; got %q\n' "$WATCHDOG_PR" >&2
+            exit 1
+          fi
           PYTHONPATH=scripts .medium-defer-watchdog-venv/bin/python -m codex_own_pr.medium_defer_watchdog \
             --repo "${{ github.repository }}" --repo-root . --tick-theme-sections \
-            --pr "${{ github.event.pull_request.number }}"
+            --pr "$WATCHDOG_PR"
       - name: report open PRs blocked by a stale deferral
         # The reconcile step above looks only at MERGED PRs. An OPEN PR whose
         # deferral cross-link was built for an earlier head (any push after the

@@ -4914,6 +4914,14 @@ sys.stdout.write(value or "")')"; then
   # the theme append path. Refused by name when missing.
   local deferral_theme_sections_py
   deferral_theme_sections_py="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/_deferral_theme_sections.py"
+  # hstack#6591: the ONE MEDIUM-deferral anchor rule, shared with the merge janitor.
+  local deferral_anchor_py
+  deferral_anchor_py="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/_deferral_anchor.py"
+  if [[ ! -f "$deferral_anchor_py" ]]; then
+    printf 'REFUSED: the deferral anchor rule %s is missing, so this gate cannot tell a current MEDIUM deferral from a superseded one. Re-run hstack sync to restore it. (hstack#6591)\n' \
+      "$deferral_anchor_py" >&2
+    exit 1
+  fi
   if [[ ! -f "$deferral_theme_sections_py" ]]; then
     printf 'REFUSED: the theme tracker section reader %s is missing, so this gate cannot find a parent section in a theme deferral tracker. Re-run hstack sync to restore it. (theme-medium-trackers)\n' \
       "$deferral_theme_sections_py" >&2
@@ -4944,7 +4952,7 @@ sys.stdout.write(value or "")')"; then
       "$base_ref_name" >&2
   fi
   local validation
-  validation="$(FAST_PLATFORM_RULE="$fast_platform_rule" MERGE_GATE_MODE="$merge_gate_mode" GH_BACKOFF_PY="$gh_backoff_py" REDIRECT_ENTRY_INGEST_PY="$redirect_entry_ingest_py" VERDICT_FINDING_RECORDS_PY="$verdict_finding_records_py" DEFERRAL_THEME_SECTIONS_PY="$deferral_theme_sections_py" TESTS_GREEN_PREDICATE_PY="$tests_green_predicate_py" MERGE_GATE_NEVER_WAIVED="$merge_gate_never_waived" MERGE_GATE_ADVISORY="$merge_gate_advisory" MERGE_GATE_FOCUS_SHED="$merge_gate_focus_shed" VERDICT_HELPERS_PY="$VERDICT_HELPERS_PY" MEDIUM_BLOCKS_MERGE="$medium_blocks_merge_raw" OPERATOR_SIGNOFF_VERIFIED="$OPERATOR_SIGNOFF_VERIFIED" URGENT_LANE_ACCEPTED="$urgent_lane_accepted" python3 - "$required_checks_file" "$pr_json_file" "$review_threads_file" "$issue_comments_file" "$repo_full_name" "$pr_reviews_file" "$tests_green_presence_raw" "$env_var_prefix" "$tests_green_exempt_raw" "$tests_green_waive_failed_raw" <<'PY'
+  validation="$(FAST_PLATFORM_RULE="$fast_platform_rule" MERGE_GATE_MODE="$merge_gate_mode" GH_BACKOFF_PY="$gh_backoff_py" REDIRECT_ENTRY_INGEST_PY="$redirect_entry_ingest_py" VERDICT_FINDING_RECORDS_PY="$verdict_finding_records_py" DEFERRAL_THEME_SECTIONS_PY="$deferral_theme_sections_py" DEFERRAL_ANCHOR_PY="$deferral_anchor_py" TESTS_GREEN_PREDICATE_PY="$tests_green_predicate_py" MERGE_GATE_NEVER_WAIVED="$merge_gate_never_waived" MERGE_GATE_ADVISORY="$merge_gate_advisory" MERGE_GATE_FOCUS_SHED="$merge_gate_focus_shed" VERDICT_HELPERS_PY="$VERDICT_HELPERS_PY" MEDIUM_BLOCKS_MERGE="$medium_blocks_merge_raw" OPERATOR_SIGNOFF_VERIFIED="$OPERATOR_SIGNOFF_VERIFIED" URGENT_LANE_ACCEPTED="$urgent_lane_accepted" python3 - "$required_checks_file" "$pr_json_file" "$review_threads_file" "$issue_comments_file" "$repo_full_name" "$pr_reviews_file" "$tests_green_presence_raw" "$env_var_prefix" "$tests_green_exempt_raw" "$tests_green_waive_failed_raw" <<'PY'
 import base64
 import binascii
 import hashlib
@@ -5004,6 +5012,12 @@ _dts_spec = importlib.util.spec_from_file_location(
 _dts = importlib.util.module_from_spec(_dts_spec)
 sys.modules["_deferral_theme_sections"] = _dts
 _dts_spec.loader.exec_module(_dts)
+# hstack#6591: the ONE MEDIUM-deferral anchor rule; the merge janitor reads the same module, so it never
+# calls a deferral current while this gate refuses it.
+_dan_spec = importlib.util.spec_from_file_location("_deferral_anchor", os.environ["DEFERRAL_ANCHOR_PY"])
+_dan = importlib.util.module_from_spec(_dan_spec)
+sys.modules["_deferral_anchor"] = _dan
+_dan_spec.loader.exec_module(_dan)
 
 with open(sys.argv[1], encoding="utf-8") as fh:
     required_check_items = json.load(fh)
@@ -5912,7 +5926,9 @@ def _theme_parent_section(deferred, *, parent_pr: str, source_sha: str, tracker:
     (_deferral_theme_sections.writer_checked_bodies with _own_pr_review_state_chain.repo_permission): a
     section or seal up to the first seal by an author without write, maintain or admin permission on
     *repo_full*, or a permission lookup that fails, is a ValueError naming the author and the repository.
-    Only the theme branch calls it, so a per-parent tracker never asks for a permission."""
+    Only the theme branch calls it, so a per-parent tracker never asks for a permission. A partial follow-up's
+    VOID seal is read past exactly as the deferral poster reads it (_theme_void_bodies.counted_parent_section,
+    QTP #26756): a section posted after it counts; a genuine seal still ends the counted sections."""
     if not str(parent_pr).isdigit():
         raise ValueError(f"the parent PR number is unknown ({parent_pr!r})")
     scripts_dir = os.path.dirname(os.environ["DEFERRAL_THEME_SECTIONS_PY"])
@@ -5920,11 +5936,16 @@ def _theme_parent_section(deferred, *, parent_pr: str, source_sha: str, tracker:
         sys.path.insert(0, scripts_dir)
     try:
         from _own_pr_review_state_chain import repo_permission
+        from _theme_void_bodies import counted_parent_section
     except ImportError as exc:
-        raise ValueError(f"the permission reader _own_pr_review_state_chain beside this gate cannot load ({exc}); "
-                         "re-run hstack sync") from exc
-    bodies = _dts.writer_checked_bodies(list(deferred.get("comments") or []), repo_permission(repo_full))
-    return _dts.parent_section(bodies, parent=int(parent_pr), source_sha=source_sha, tracker=tracker)
+        raise ValueError(f"a theme tracker reader beside this gate cannot load ({exc}); re-run hstack sync") from exc
+    try:
+        return counted_parent_section(
+            list(deferred.get("comments") or []), repo_permission(repo_full), run_gh=_gh_stdout, repo=repo_full,
+            tracker=tracker, parent=int(parent_pr), source_sha=source_sha,
+        )
+    except RuntimeError as exc:  # _gh_stdout: a sealer PR that cannot be read never reads as void or as a seal
+        raise ValueError(f"a sealer of theme tracker #{tracker} cannot be read ({exc})") from exc
 
 def _verify_deferral_target(
     *,
@@ -6526,7 +6547,7 @@ def _extract_medium_section(body: str) -> str:
             for match in LOSEIT_INLINE_FINDING_RE.finditer(body)
             if match.group(1).upper().replace(" ", "_") == "MEDIUM"
         )
-    return _extract_section(body, MEDIUM_HEADER_RE)
+    return _dan.canonical_medium_section(body)
 
 # The finding-record extraction (citation regex, severity denylist, record
 # boundaries) lives in _own_pr_review_state_records.py, loaded above from
@@ -7111,12 +7132,7 @@ if matching_review_body is not None:
         # though no findings changed. The hstack#461 contract was
         # ``min(created_at)`` for exactly this case; restore it when
         # nothing has been edited.
-        any_edited = any(_e > _c for _c, _e in matching_records)
-        if any_edited:
-            deferral_anchor_effective_at = max(_e for _c, _e in matching_records)
-            deferral_anchor_requires_strict = True
-        else:
-            deferral_anchor_effective_at = min(_c for _c, _e in matching_records)
+        deferral_anchor_effective_at, deferral_anchor_requires_strict = _dan.medium_anchor(matching_records)
 
 ultramerge_deferral_anchor_effective_at = matching_review_effective_at
 # Same strict-on-edit rule as the MEDIUM anchor (hstack#1428 round-5 HIGH-1),
@@ -7747,10 +7763,8 @@ if matching_review_body is not None and not INFRASTRUCTURE_TITLE_RE.match(
                 if (
                     m
                     and deferral_anchor_effective_at is not None
-                    and (
-                        created_at > deferral_anchor_effective_at
-                        if deferral_anchor_requires_strict
-                        else created_at >= deferral_anchor_effective_at
+                    and _dan.posted_at_or_after(
+                        created_at, deferral_anchor_effective_at, deferral_anchor_requires_strict
                     )
                     and (
                         medium_deferral_created_at is None

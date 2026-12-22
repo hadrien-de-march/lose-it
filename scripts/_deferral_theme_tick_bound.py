@@ -35,7 +35,7 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
-from _deferral_theme_close import SectionState, unfenced_lines
+from _deferral_theme_close import SectionState, checked_section_state, unfenced_lines
 from _deferral_theme_sections import (
     ACTIONS_BOT_LOGINS,
     Section,
@@ -251,3 +251,90 @@ def sections_to_tick(state: SectionState, declared: Iterable[int], reviewed: fro
 def tick_read_back(after: SectionState, ticked: Sequence[Section]) -> bool:
     """Whether every ticked section reads back as covered (a tick by another token is ignored by every reader)."""
     return all((s.parent, s.index) in after.covered for s in ticked)
+
+
+#: The fixed-on-main ledger section of a verdict (``_deferral_original_main_fix``, founders' decision 2026-12-21).
+_LEDGER_HEADING_RE = re.compile(r"^### Fixed-on-main ledger \(proven \d+ of \d+\)\s*$")
+_LEDGER_ROW_RE = re.compile(r"^- (PROVEN|UNPROVEN) \[([^\]\s]+)\] (?:section-sha256=([0-9a-f]{64}) )?")
+
+
+def ledger_proven(verdict: str) -> dict[str, str]:
+    """``{original: its section's digest}`` of every original a PASS verdict's ``### Fixed-on-main ledger`` proves
+    fixed on main (its ``PROVEN`` rows; a row without ``section-sha256=`` reads ``""``, which matches no section); a
+    FAIL verdict, or one with no such section or two, proves none."""
+    lines = unfenced_lines(verdict)
+    heads = [line for line in lines if VERDICT_RE.match(line) is not None]
+    if not heads or not heads[0].startswith("## Agent Review — PASS"):
+        return {}
+    if sum(_LEDGER_HEADING_RE.match(line) is not None for line in lines) != 1:
+        return {}
+    proven: dict[str, str] = {}
+    inside = False
+    for line in lines:
+        inside = _LEDGER_HEADING_RE.match(line) is not None or (inside and not line.startswith("#"))
+        row = _LEDGER_ROW_RE.match(line) if inside else None
+        if row is not None and row.group(1) == "PROVEN":
+            proven[row.group(2)] = row.group(3) or ""
+    return proven
+
+
+def require_ledger_digests(proven: Mapping[str, str], read: Callable[[str], Mapping[str, object]],
+                           permissions: Callable[[str], Callable[[str], str]], *, pr_number: int) -> None:
+    """Refuse, naming the original, a ledger tick whose tracker section no longer hashes to the digest its PROVEN
+    row carries (``_deferral_original_main_fix.section_digest``): a finding edited after the review keeps its
+    ordinal, never its digest. ``read`` answers ``gh issue view`` of a tracker identity, ``permissions(repo)`` the
+    writer check of that repository; the sections are numbered by the runner's own reader."""
+    from _deferral_original_main_fix import section_digest  # noqa: PLC0415 -- the runner's digest, one definition
+
+    for ident, digest in sorted(proven.items()):
+        tracker, ordinal = ident.rsplit(".", 2)[:2]
+        comments = read(tracker).get("comments")
+        if not isinstance(comments, list):
+            raise ThemeSectionError(f"PR #{pr_number}: tracker {tracker}: `gh issue view` returned no comment list")
+        counted = checked_section_state(comments, permissions(tracker.split("#")[0]),
+                                        tracker=int(tracker.rsplit("#", 1)[1])).counted
+        index = int(ordinal)
+        if not 1 <= index <= len(counted) or section_digest(counted[index - 1].body) != digest:
+            raise ThemeSectionError(
+                f"PR #{pr_number}: the fixed-on-main ledger proved {ident} against section {ordinal} of {tracker} "
+                f"as it hashed at the review ({digest[:12] or 'no digest'}), and that section is now missing or "
+                "changed; nothing ticked (re-review the ledger PR)")
+
+
+def grades_originals(verdict: str) -> bool:
+    """Whether *verdict* carries a ``### Deferred originals`` heading (a reviewer that grades no original, as
+    hstack's own, writes none: its ticks come from the fixed-on-main ledger alone)."""
+    return any(_HEADING_RE.match(line) is not None for line in unfenced_lines(verdict))
+
+
+def issue_open(row: Mapping[str, object], tracker: int) -> bool:
+    """Whether ``gh issue view`` *row* of tracker ``tracker`` reads OPEN (CLOSED: False); any other state is
+    unreadable and raises, naming it (hstack#6951: a closed tracker is never ticked nor closed again)."""
+    state = row.get("state")
+    if state not in ("OPEN", "CLOSED"):
+        raise ThemeSectionError(f"theme tracker #{tracker}: `gh issue view` answered state {state!r}, neither OPEN "
+                                "nor CLOSED; nothing ticked or closed")
+    return state == "OPEN"
+
+
+def close_when_done(run_gh: Callable[[list[str]], str], repo: str, tracker: int, after: SectionState, pr_number: int,
+                    view: Callable[..., Mapping[str, object]], permission_for: Callable[[str], str]) -> str:
+    """Close theme tracker ``tracker`` once EVERY counted section reads ticked (founders' decision 2026-12-21), on
+    *after* AND on the final read right before the close (hstack#6951: a section another deferral appended between
+    the tick and the close keeps it open); an open section, or a tracker already closed, leaves it. What was done,
+    as a suffix of the watchdog's tick report. *view* is ``gh issue view`` of ``(run_gh, repo=, number=)``."""
+    if not after.counted or after.open_parents or after.open_sections:
+        return ""
+    latest = view(run_gh, repo=repo, number=tracker)
+    if not issue_open(latest, tracker):
+        return ""
+    comments = latest.get("comments")
+    if not isinstance(comments, list):
+        raise ThemeSectionError(f"theme tracker #{tracker}: `gh issue view` returned no comment list; not closed")
+    now = checked_section_state(comments, permission_for, tracker=tracker)
+    if not now.counted or now.open_parents or now.open_sections:
+        return "; tracker left open (a section was added before the close)"
+    run_gh(["issue", "close", str(tracker), "--repo", repo, "--reason", "completed", "--comment",
+            f"Every counted section of this tracker is ticked done (the last by #{pr_number}); closed by the Medium "
+            "Defer Watchdog. A new deferral of this theme files a new tracker."])
+    return "; tracker closed (every counted section done)"

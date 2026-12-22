@@ -33,6 +33,7 @@
     ".claude/commands/*"
   ],
   "kept_retired": [],
+  "pool_member_ledger": null,
   "pool_prices_eur_per_hour": {},
   "pool_queue_wait_warn_seconds": 600,
   "pool_served_ledger": null,

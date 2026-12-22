@@ -19,9 +19,12 @@ as a section comment on ``Deferred MEDIUM findings, theme <theme>``, never as a 
   marker. It ticks a tracker sealed or not: a tick covers only the sections it names, posted before it
   (``_deferral_theme_close.covered_sections``), so a partial follow-up needs no seal and the tracker stays open
   (hstack#5594, which retires hstack#5496's seal-before-tick rule). A verdict it cannot map to sections
-  fails the step naming the PR, nothing ticked. It never closes or reopens the issue:
-  a follow-up that names it with ``Fixes #N`` closes it at merge, once, whatever sections are left unticked
-  (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/lose-it#18222, hstack#5572).
+  fails the step naming the PR, nothing ticked. It never reopens the issue: a follow-up that names it with
+  ``Fixes #N`` closes it at merge, once, whatever sections are left unticked (OPERATOR RULING 2026-12-01, DECIDED on
+  hadrien-de-march/lose-it#18222, hstack#5572), and the watchdog itself closes an open tracker once every
+  counted section reads ticked (founders' decision 2026-12-21). A PASS verdict's ``### Fixed-on-main ledger``
+  ``PROVEN`` rows count as RESOLVED grades (``_deferral_original_main_fix``); a verdict of a reviewer grading no
+  original (hstack's own) ticks by those rows alone.
 
 In ``per_parent`` mode neither path runs: recovery is unchanged and the tick step reports a no-op.
 """
@@ -286,16 +289,20 @@ def _tick_one(run_gh: GhRunner, *, repo: str, tracker: int, state: SectionState,
     except ThemeSectionError as exc:
         raise OrchestrateDeferError(f"PR #{pr_number}: {exc}; nothing ticked") from exc
     to_tick = bound.sections_to_tick(state, declared, reviewed)
-    if not to_tick:
-        return f"#{tracker}: nothing graded RESOLVED and open to tick for {sorted(declared)}"
+    if to_tick and not bound.issue_open(dtt._view(run_gh, repo=repo, number=tracker), tracker):  # hstack#6951
+        return f"#{tracker}: closed already; nothing ticked (a closed tracker is never touched)"
+    if not to_tick:  # a retry after a failed close still closes a tracker whose every section reads ticked
+        closed = bound.close_when_done(run_gh, repo, tracker, state, pr_number, dtt._view, permission_for)
+        return f"#{tracker}: nothing graded RESOLVED and open to tick for {sorted(declared)}{closed}"
     run_gh(["issue", "comment", str(tracker), "--repo", repo, "--body", render_done(pr_number, to_tick, dismissed)])
     after = _state(dtt._view(run_gh, repo=repo, number=tracker), tracker, permission_for)
     named = ", ".join(f"#{s.parent} at {s.source_sha[:12]}" for s in to_tick)
     if not bound.tick_read_back(after, to_tick):
         raise OrchestrateDeferError(f"posted the done comment of #{pr_number} on #{tracker}, but it does not read "
                                     f"back as ticking {named} (was it posted by a token other than the watchdog's?)")
-    left = ", ".join(f"#{p}" for p in after.open_parents) or "none (every section done)"
-    return f"#{tracker}: ticked {named}; still open: {left}"
+    left = ", ".join(f"#{p}" for p in after.open_parents) or "none"  # the close re-reads (hstack#6951)
+    closed = bound.close_when_done(run_gh, repo, tracker, after, pr_number, dtt._view, permission_for)
+    return f"#{tracker}: ticked {named}; still open: {left}{closed}"
 
 
 class _Grades(NamedTuple):
@@ -318,12 +325,17 @@ def _verdict_grades(pr: Mapping[str, object], *, repo: str, pr_number: int, run_
         raise OrchestrateDeferError(f"PR #{pr_number}: `gh pr view` returned no comment list ({comments!r:.120})")
     try:
         verdict = bound.last_verdict(comments, str(pr.get("headRefOid") or ""), pr_number=pr_number)
-        grades = bound.original_grades(verdict, pr_number=pr_number)
         readers: dict[str, PermissionFor] = {}
 
         def permissions(owner_repo: str) -> PermissionFor:
             return readers.setdefault(owner_repo, permission_for if owner_repo == repo.lower()
                                       else repo_permission(owner_repo))
+        proven = bound.ledger_proven(verdict)  # fixed on main, proven by the ledger (founders' decision 2026-12-21)
+        bound.require_ledger_digests(proven, view, permissions, pr_number=pr_number)  # the sections it reviewed
+        if proven and not bound.grades_originals(verdict):  # a reviewer grading no original: the ledger alone
+            return _Grades(dict.fromkeys(proven, True), frozenset(), {})
+        grades = bound.original_grades(verdict, pr_number=pr_number)
+        grades.update({ident: True for ident in proven if ident not in grades})
         body = str(pr.get("body") or "")
         bound.require_graded_inventory(verdict, grades, body, view, pr_number=pr_number, permissions=permissions)
         dismissed, refusals = bound.checked_dismissals(

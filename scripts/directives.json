@@ -113,6 +113,23 @@
           "source_only": true
         }
       ]
+    },
+    {
+      "id": "dead-room-reader-restarted-by-its-session",
+      "ref": "hstack#6809",
+      "date": "2026-12-21",
+      "scope": "every Claude Code session in every repository that syncs agent_safety and is a member of a local agent room: at each end of its turn, a member the hub would judge unable to read (dead listener, or an inbox line unread past reader_stale_after) is told once, through a Stop hook, to restart its room inbox reader, so a dead reader lasts minutes and never waits for the operator to flag it",
+      "words": [
+        "Why do I need to flag you stuff, this should be automated"
+      ],
+      "enforcement": [
+        {"kind": "hook", "id": "room_reader_stop_hook"},
+        {
+          "kind": "test",
+          "node": "tests/test_room_reader_stop_hook.py::test_the_registered_command_blocks_a_dead_reader_through_the_rendered_script",
+          "source_only": true
+        }
+      ]
     }
   ]
 }

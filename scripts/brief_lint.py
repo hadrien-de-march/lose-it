@@ -134,7 +134,9 @@ def grammar_defect(key: str, value: str) -> str:
     """The exact defect of a value its grammar refuses: too long (with both lengths), else the line to write."""
     limit = LIST_LIMIT if key == "Failure modes" else TEXT_LIMIT
     if len(value) > limit:
-        return f"`{key}:` is too long: {len(value)} > {limit} characters; shorten it to one line of at most {limit}"
+        detail = f"`{key}:` is too long: {len(value)} > {limit} characters; shorten it to one line of at most {limit}"
+        # A shortened Changes value outside the grammar is refused again: name the allowed values now too.
+        return f"{detail}; {load_sibling('brief_lint_reclass').CHANGES_VALUES}" if key == "Changes" else detail
     if key == "Changes":
         return f"`{key}: {value[:80]}` does not match its grammar; {load_sibling('brief_lint_reclass').CHANGES_VALUES}"
     return f"`{key}: {value[:80]}` does not match its grammar; write it like `{EXAMPLES.get(key, key + ': <value>')}`"
@@ -160,11 +162,13 @@ def class_defects(values: dict[str, str]) -> list[str]:
         return []
     advice = load_sibling("brief_lint_reclass")
     owns, scope = values.get("Owns PR", ""), values.get("Scope", "")
+    kind = values.get("Changes", "code").split(":", 1)[0]
+    if NO_PR.fullmatch(owns) and kind == "docs":  # an explicit docs PR keeps its `Changes: docs` advice
+        return [f"`Owns PR: {owns[:60]}` owns no code PR; {advice.changes_defect(kind)}"]
     if NO_PR.fullmatch(owns):
         return [advice.no_pr_defect(f"`Owns PR: {owns[:60]}`")]
     if READ_ONLY.fullmatch(scope):
         return [advice.no_pr_defect(f"`Scope: {scope[:60]}`")]
-    kind = values.get("Changes", "code").split(":", 1)[0]
     return [advice.changes_defect(kind)] if kind in advice.NOT_CRITICAL_CHANGES else []
 
 

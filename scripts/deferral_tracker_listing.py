@@ -21,6 +21,8 @@ import dataclasses
 import json
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _deferral_theme_close import SectionState, checked_section_state  # noqa: E402
 from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
 from _theme_inventory_scope import void_seals  # noqa: E402 -- a partial's seal is void (hstack#5756)
+from _tracker_comment_rows import comment_rows, read_workers  # noqa: E402 -- REST behind the ETag cache (hstack#6943)
 from deferral_tracker_match import (  # noqa: E402 — sys.path bootstrap must precede the import
     _CANDIDATE_LABELS,
     DuplicateCheckError,
@@ -127,8 +130,9 @@ def open_trackers(repo: str) -> list[TrackerIssue]:
     counted once.
     """
     merged: dict[int, TrackerIssue] = {}
+    permission_for = repo_permission(repo)  # one reader per listing: each author asked once, not once per tracker
     for label in _CANDIDATE_LABELS:
-        for issue in _issues_with_label(repo, label, state="open"):
+        for issue in _issues_with_label(repo, label, state="open", permission_for=permission_for):
             merged[issue.number] = issue
     return [merged[number] for number in sorted(merged)]
 
@@ -156,15 +160,19 @@ def closed_trackers(repo: str, *, parent_pr: int) -> list[TrackerIssue]:
     stamped with an abbreviation is invisible to a search for the full head.
     """
     merged: dict[int, TrackerIssue] = {}
+    permission_for = repo_permission(repo)
     for label in _CANDIDATE_LABELS:
         # ``in:title,body,comments``: a closed THEME tracker names the parent only in its section COMMENT
         # (hstack#5496), so the search says outright that comments are in scope.
-        for issue in _issues_with_label(repo, label, state="closed", search=f"{parent_pr} in:title,body,comments"):
+        for issue in _issues_with_label(repo, label, state="closed", search=f"{parent_pr} in:title,body,comments",
+                                        permission_for=permission_for):
             merged[issue.number] = issue
     return [merged[number] for number in sorted(merged)]
 
 
-def _issues_with_label(repo: str, label: str, *, state: str, search: str = "") -> list[TrackerIssue]:
+def _issues_with_label(
+    repo: str, label: str, *, state: str, search: str = "", permission_for: Callable[[str], str] | None = None
+) -> list[TrackerIssue]:
     """Every issue in ``repo`` carrying exactly ``label``, in ``state``.
 
     ONE reader for both states, because the FAIL-CLOSED contract is the whole
@@ -183,38 +191,68 @@ def _issues_with_label(repo: str, label: str, *, state: str, search: str = "") -
     if len(rows) >= _LIST_LIMIT:
         raise DuplicateCheckError(_ceiling_refusal(scope, search))
     issues = [_tracker_from_row(row, f"{scope} in {repo} row {index}") for index, row in enumerate(rows)]
-    return [with_theme_state(repo, issue) for issue in issues]
+    return _with_theme_states(repo, issues, permission_for)
 
 
-def with_theme_state(repo: str, issue: TrackerIssue) -> TrackerIssue:
+def _with_theme_states(
+    repo: str, issues: list[TrackerIssue], permission_for: Callable[[str], str] | None
+) -> list[TrackerIssue]:
+    """:func:`with_theme_state` of every issue, in order, ``read_workers()`` at a time (hstack#6943).
+
+    ``pool.map`` re-raises the first failed read in listing order, so one unreadable tracker still refuses the whole
+    listing, as the one-at-a-time read did.
+    """
+    try:
+        workers = read_workers()
+    except ThemeSectionError as exc:
+        raise DuplicateCheckError(f"cannot read the trackers of {repo}: {exc}") from exc
+    if workers <= 1 or len(issues) <= 1:
+        return [with_theme_state(repo, issue, permission_for) for issue in issues]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda issue: with_theme_state(repo, issue, permission_for), issues))
+
+
+def with_theme_state(
+    repo: str, issue: TrackerIssue, permission_for: Callable[[str], str] | None = None
+) -> TrackerIssue:
     """A THEME tracker with its sections read from its comments; a per-parent tracker unchanged (no ``gh`` call)."""
     if not is_theme_tracker(issue.title, issue.body):
         return issue
-    return dataclasses.replace(issue, theme=theme_state(repo, issue.number))
+    return dataclasses.replace(issue, theme=theme_state(repo, issue.number, permission_for))
 
 
-def theme_state(repo: str, number: int) -> SectionState:
-    """Theme tracker ``number``'s counted sections, seal and ticks, from ``gh issue view --json comments``.
+def theme_state(repo: str, number: int, permission_for: Callable[[str], str] | None = None) -> SectionState:
+    """Theme tracker ``number``'s counted sections, seal and ticks, from its comments.
 
     Its sections are comments, so this is the ONLY place a theme tracker's deferrals can be seen; an unread or
-    malformed comment list refuses rather than reads as "no section". A seal by a partial follow-up is void and
-    read past (``_theme_inventory_scope.void_seals``; OPERATOR RULING 2026-12-01, hstack#5756), so ``--seal-pr``
-    seals such a tracker for a real closer and the one-successor rule never waits on it.
+    malformed comment list refuses rather than reads as "no section". The comments come over conditional REST
+    (``_tracker_comment_rows``, hstack#6943: an unchanged tracker costs a free 304, a changed one is re-read whole),
+    else from ``gh issue view --json comments``. *permission_for* is the caller's writer lookup, shared across one
+    listing so each author is asked once per run. A seal by a partial follow-up is void and read past
+    (``_theme_inventory_scope.void_seals``; OPERATOR RULING 2026-12-01, hstack#5756), so ``--seal-pr`` seals such a
+    tracker for a real closer and the one-successor rule never waits on it.
     """
     where = f"comments of theme tracker {repo}#{number}"
-    raw = run_gh(["issue", "view", str(number), "--repo", repo, "--json", "comments"])
     try:
-        payload = json.loads(raw)
-        comments = payload["comments"] if isinstance(payload, dict) else None
-        if not isinstance(comments, list):
-            raise DuplicateCheckError(f"the {where} are not a JSON array: {raw[:200]!r}")
-        state = checked_section_state(comments, repo_permission(repo), tracker=number)
+        comments = comment_rows(repo, number, lambda: _graphql_comments(repo, number, where))
+        permission = permission_for or repo_permission(repo)
+        state = checked_section_state(comments, permission, tracker=number)
         if state.sealed_by is None:
             return state
         void = void_seals(run_gh, repo=repo, tracker=number, comments=comments)
-        return checked_section_state(comments, repo_permission(repo), tracker=number, void=void)
+        return checked_section_state(comments, permission, tracker=number, void=void)
     except (json.JSONDecodeError, KeyError, ThemeSectionError) as exc:
         raise DuplicateCheckError(f"could not read the {where}: {exc}") from exc
+
+
+def _graphql_comments(repo: str, number: int, where: str) -> list[Mapping[str, object]]:
+    """The legacy read, ``gh issue view --json comments`` (GraphQL); a payload without a comment array refuses."""
+    raw = run_gh(["issue", "view", str(number), "--repo", repo, "--json", "comments"])
+    payload = json.loads(raw)
+    comments = payload["comments"] if isinstance(payload, dict) else None
+    if not isinstance(comments, list):
+        raise DuplicateCheckError(f"the {where} are not a JSON array: {raw[:200]!r}")
+    return comments
 
 
 def _decode_rows(raw: str, scope: str) -> list[object]:

@@ -9,13 +9,17 @@ seal, so the append path skipped that open tracker and filed another while the f
 NOW that reader goes through :func:`void_checked_bodies`: a void seal is BLANKED in place, never removed, so every
 section keeps its ordinal; a genuine seal (a sealer GitHub links as closing the tracker, or one declaring no
 partial) is untouched and still seals.
+
+The merge gate reads a parent's section through :func:`counted_parent_section`, the same reading. BEFORE it read
+the comments through ``writer_checked_bodies`` alone (QTP #26756, 2026-12-21: the poster counted its section after
+the partial #26708's void seal on tracker #26625, the gate read that seal as real and refused the merge).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 
-from _deferral_theme_sections import counted_sections, writer_checked_bodies
+from _deferral_theme_sections import Section, counted_sections, parent_section, writer_checked_bodies
 from _theme_inventory_scope import void_seals
 
 
@@ -44,3 +48,15 @@ def void_checked_bodies(
     seal blanked in place (:func:`blank_void_seals`): a section posted after it is checked and counted."""
     void = tracker_void(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     return blank_void_seals(writer_checked_bodies(comments, permission_for, void), void)
+
+
+def counted_parent_section(
+    comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
+    run_gh: Callable[[Sequence[str]], str], repo: str, tracker: int, parent: int, source_sha: str,
+) -> Section:
+    """THIS parent's counted section at *source_sha* (``parent_section``) of theme tracker ``repo#tracker``, read
+    through :func:`void_checked_bodies`: the ONE reading the merge gate and the deferral poster share, so a section
+    the poster placed after a partial's void seal is the section the gate counts, and one after a genuine seal
+    counts in neither. Refuses (``ThemeSectionError``) naming what the tracker holds."""
+    bodies = void_checked_bodies(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
+    return parent_section(bodies, parent=parent, source_sha=source_sha, tracker=tracker)
