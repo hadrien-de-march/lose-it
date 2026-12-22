@@ -264,8 +264,18 @@ def _tail(path: Path) -> str:
         return handle.read().decode("utf-8", "replace")
 
 
+def _run_floor(real_gh: str, gh_args: Sequence[str]) -> int:
+    """The wrapper's metered call: this process watches its own stderr, then runs the quota floor on ``gh_args``."""
+    watch_stderr(os.environ)
+    from gh_quota_floor import main as run_floor
+
+    return run_floor(["run", "--gh", real_gh, "--", *gh_args])
+
+
 def main(argv: Sequence[str]) -> int:
-    """``after-stderr FILE`` (the wrapper's watcher) or ``purge [CACHE_DIR]`` (by hand)."""
+    """``run-floor REAL_GH GH_ARGS...`` and ``after-stderr FILE`` (the wrapper), or ``purge [CACHE_DIR]`` (by hand)."""
+    if len(argv) >= 2 and argv[0] == "run-floor":
+        return _run_floor(argv[1], argv[2:])
     if len(argv) == 2 and argv[0] == "after-stderr":
         heal_after_stderr(_tail(Path(argv[1])), os.environ)
         return 0
@@ -276,7 +286,7 @@ def main(argv: Sequence[str]) -> int:
             return 2
         print(f"removed {purge_rate_limited_entries(cache_dir)}")
         return 0
-    _say("usage: gh_cache_heal.py after-stderr FILE | purge [CACHE_DIR]")
+    _say("usage: gh_cache_heal.py run-floor REAL_GH GH_ARGS... | after-stderr FILE | purge [CACHE_DIR]")
     return 2
 
 

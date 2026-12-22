@@ -6,9 +6,13 @@ re-writes its whole context: on 2026-12-07 five builders of the reference consum
 least ``min_errors`` API 529 errors in the last ``window_minutes`` (2 in 10 minutes by default). The knobs are
 ``agent_hooks.launch_overload`` in ``.hstack.yaml``, rendered into ``agent_bash_guards.json`` beside this file.
 
-* What counts: a user record that carries the error as text (the task notification of a subagent that died) or as a
-  FAILED tool result, and the session's own API error record (``isApiErrorMessage``). Tool output that only quotes
-  the text (a grep, a log read) and the session's own prose never count.
+* What counts: only records Claude Code writes itself. The session's own API error record (``isApiErrorMessage``
+  with the 529 text, or with ``error: overloaded``, the API's name for a 529, whatever its text) and the task
+  notification of a subagent that died on one (a user record whose ``origin.kind`` is ``task-notification``, status
+  ``failed``, with the 529 text as the failure its summary names). A subagent whose report or name only mentions the
+  error never counts. A tool result NEVER counts, failed or not: this hold's own refusal names the error and is
+  recorded as a failed tool result, so counting it kept a retrying session held for good. Tool output that only
+  quotes the text (a grep, a log read), a typed prompt and the session's own prose never count.
 * A line ``Overload override: <reason>`` in the prompt or description passes, logged to ``overload-overrides.jsonl``
   in the gate's audit directory; an empty reason does not pass.
 * A resume (SendMessage) is never checked: the gate calls this for a NEW launch only, and running work is never stopped.
@@ -21,6 +25,7 @@ least ``min_errors`` API 529 errors in the last ``window_minutes`` (2 in 10 minu
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -34,6 +39,10 @@ from agent_effort_gate import append_override, tagged_value
 PREFIX = "hstack/agent-effort-gate"
 OVERRIDE_KEY, OVERRIDE_LOG_NAME = "Overload override:", "overload-overrides.jsonl"
 MARK = "API Error: 529"
+# Claude Code's own records: an API error's ``error`` field, and the ``origin.kind`` of a subagent's task notification.
+OVERLOADED, NOTIFICATION_KIND = "overloaded", "task-notification"
+# A dead subagent's notification: the error follows `" failed: ` in its summary, never in its name or its report.
+DEATH = re.compile(rf'<status>failed</status>\s*<summary>[^<]*" failed: [^<]*{re.escape(MARK)}')
 CONFIG_NAME, CONFIG_KEY = "agent_bash_guards.json", "launch_overload"
 CHUNK = 1 << 16
 #: Ten minutes of a transcript is far less; a tail this long ends the read, counting what it saw.
@@ -97,18 +106,15 @@ def record_time(record: dict[str, object]) -> float | None:
 
 
 def is_overload(record: dict[str, object]) -> bool:
-    """Whether ``record`` reports an API 529 (see the module docstring), never a quote of one."""
+    """Whether ``record`` is Claude Code's own report of an API 529 (see the module docstring), never a quote of one."""
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if record.get("type") == "assistant":
-        return record.get("isApiErrorMessage") is True and MARK in json.dumps(content)
-    if record.get("type") != "user":
-        return False
-    if isinstance(content, str):
-        return MARK in content
-    return any(isinstance(block, dict) and MARK in json.dumps(block) and (
-        block.get("type") == "text" or (block.get("type") == "tool_result" and block.get("is_error") is True))
-        for block in (content if isinstance(content, list) else ()))
+        return record.get("isApiErrorMessage") is True and (
+            record.get("error") == OVERLOADED or MARK in json.dumps(content))
+    origin = record.get("origin")
+    notified = isinstance(origin, dict) and origin.get("kind") == NOTIFICATION_KIND
+    return record.get("type") == "user" and notified and isinstance(content, str) and bool(DEATH.search(content))
 
 
 def overload_times(path: Path, cut: float) -> list[float]:

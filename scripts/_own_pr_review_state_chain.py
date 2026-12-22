@@ -28,7 +28,7 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from _deferral_theme_sections import THEME_TITLE_RE, ThemeSectionError
 from _deferral_theme_sections import repo_permission as theme_repo_permission
@@ -49,7 +49,7 @@ from _own_pr_review_state_followup import (
     reviewer_grades_none,
 )
 from _own_pr_review_state_locate import _latest_review_at_head, trusted_publications
-from _own_pr_review_state_manifest import ManifestError, theme_body_parents, theme_comments_body
+from _own_pr_review_state_manifest import ManifestError, theme_body_parents
 from _own_pr_review_state_parse import JsonObject, _review_counts
 from _own_pr_review_state_rest import rest_issue_view, rest_or_legacy
 from _theme_inventory_scope import (
@@ -59,6 +59,7 @@ from _theme_inventory_scope import (
     tracker_material,
     verdict_sealed_counts,
 )
+from _theme_void_bodies import gh_cli, void_checked_theme_body
 from gh_backoff import run_with_backoff
 
 #: The ``issues.agent_close: ledger_pr`` real-fix branch (``fix-issue-<n>-<slug>``,
@@ -239,18 +240,17 @@ def fetch_theme_tracker_body(
     ref: TrackerRef,
     view: Callable[[TrackerRef, str], JsonObject] = _issue_view,
     permissions: Callable[[str], Callable[[str], str]] = repo_permission,
+    run_gh: Callable[[Sequence[str]], str] = gh_cli,
 ) -> str:
-    """A THEME tracker read as :func:`theme_comments_body` of its comment stream (theme-medium-trackers PR 2).
-
-    Its originals are its sections counted before the first seal; a comment list that is not one, a
-    section that cannot be read, or a section or seal whose author cannot write to the tracker's repository
-    (*permissions* of ``ref.repo``) is a :class:`ManifestError` naming the tracker.
-    """
+    """A THEME tracker's body as the reviewer reads it (``void_checked_theme_body``: past a partial's void seal,
+    whose PR *run_gh* reads). A comment list that is not one, a section or sealer PR that cannot be read, or an
+    author who cannot write to ``ref.repo`` (*permissions*) is a :class:`ManifestError` naming the tracker."""
     comments = view(ref, "number,url,body,comments").get("comments")
     if not isinstance(comments, list):
         raise ManifestError(f"theme tracker {ref}: gh returned {type(comments).__name__} for comments, not a list")
     try:
-        return theme_comments_body(comments, permissions(ref.repo))
+        return void_checked_theme_body(comments, permissions(ref.repo), run_gh=run_gh, repo=ref.repo,
+                                       tracker=ref.number)
     except (ThemeSectionError, ManifestError) as exc:
         raise ManifestError(f"theme tracker {ref}: {exc}") from exc
 

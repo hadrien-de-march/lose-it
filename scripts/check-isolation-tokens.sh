@@ -81,3 +81,35 @@ file_env_token_content() {  # <path> -> that file's whole content
     cat -- "$1"
   fi | tr '\0' '\n'
 }
+
+# Every LINE in scope carrying the token shape, no paths. ``LC_ALL=C``: in a
+# UTF-8 locale the match can fail on a line holding an invalid byte, and a line
+# not printed here is a token not seen.
+env_token_lines() {
+  LC_ALL=C gg -haE "$ENV_TOKEN_RE" ${REV:+"$REV"} -- "${SCAN_PATHS[@]}" | tr '\0' '\n'
+}
+
+# ONE pass over those lines, asked before the per-file loop. The loop starts
+# about ten processes per listed file, and pre-push runs the guard once per
+# pushed commit: 47 files cost a consumer 16 s of CPU per commit (2026-12-22),
+# 0.6 s of it the search. Status 0 means only "every token in scope is
+# allowed". Anything else (a foreign token, a name git quotes, a failed or
+# empty scan) returns 1 and the loop decides, names the file and refuses what
+# it cannot read, exactly as without this pass. A pass that FAILED says so and
+# why: the answer stays right without it, but ten times slower, and nobody
+# would look for the cause.
+every_token_is_allowed() {  # <listed files> <allow-alternation>
+  local tokens="" rc=0
+  case "$1" in *'"'*) return 1 ;; esac
+  capture env_token_lines
+  if [ "$CAPTURE_RC" -ne 0 ] || [ -z "$CAPTURE_OUT" ]; then
+    emit "NOTE — the one-pass search gave no answer (exit ${CAPTURE_RC}: ${CAPTURE_ERR:-no output}); reading file by file."
+    return 1
+  fi
+  tokens="$(foreign_env_tokens "$CAPTURE_OUT" "$2")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    emit "NOTE — the tokens of the one-pass search could not be extracted (exit ${rc}); reading file by file."
+    return 1
+  fi
+  [ -z "$tokens" ]
+}

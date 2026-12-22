@@ -6,9 +6,9 @@ OPERATOR RULING 2026-12-13 06:15 Paris (DECIDED on lose-it#18222, c7666578944, "
 shapes and the seal-by-split proof live in ``_deferral_theme_split``; this is the command.
 
 * Reads the tracker's OPEN sections (counted, no trusted done tick covering them) through the one writer check
-  (``_deferral_theme_close.checked_section_state``): an unreadable section, or one by an author who is not a writer,
-  REFUSES the whole split, naming it. A sealed tracker is refused (its closing follow-up is in flight), as is one
-  whose open sections fit the cap (nothing to split).
+  (``_theme_void_bodies.void_checked_section_state``, past a partial's void seal): an unreadable section, or one
+  by an author who is not a writer, REFUSES the whole split, naming it. A tracker with a genuine seal is refused
+  (its closing follow-up is in flight), as is one whose open sections fit the cap (nothing to split).
 * Re-posts them IN ORDER, each as its moved text (``render_moved``: verbatim plus one ``Moved from`` line), filling
   a new tracker of the theme while its open sections stay within ``BODY_BYTE_LIMIT`` (``rows_take_sections``, the
   append path's own measure), then filing the next; a section over the limit alone gets a tracker of its own. Every
@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from _deferral_theme_cap import open_bytes, section_bytes, tick_trusted
-from _deferral_theme_close import checked_section_state, section_state, trusted_comment_bodies
+from _deferral_theme_close import section_state
 from _deferral_theme_sections import (
     BODY_BYTE_LIMIT,
     THEME_TITLE_RE,
@@ -57,6 +57,7 @@ from _deferral_theme_split import (
     split_targets,
 )
 from _own_pr_review_state_chain import repo_permission
+from _theme_void_bodies import void_checked_section_state, void_trusted_bodies
 from _tracker_commit_close import CommitCloseError, commit_closing_prs
 from codex_own_pr import deferral_theme_tracker as dtt
 from codex_own_pr import deferral_tracker_key as dtk
@@ -98,7 +99,8 @@ class Split:
         """Tracker *number*'s bodies through the writer check, every done tick not by the watchdog blanked: the old
         tracker's open sections, which the seal-by-split proof requires on the named trackers."""
         row = dtt._view(self.run_gh, repo=self.repo, number=number)
-        return trusted_comment_bodies(_comment_rows(row, number), self.permission_for)
+        return void_trusted_bodies(_comment_rows(row, number), self.permission_for, run_gh=self.run_gh,
+                                   repo=self.repo, tracker=number)
 
     def view(self, number: int) -> tuple[str, Sequence[str]]:
         """``(title, writer-checked bodies)`` of tracker *number*, as ``split_problems`` reads a named tracker."""
@@ -124,7 +126,8 @@ def load(split: Split) -> Mapping[str, object]:
     split.title = str(row.get("title") or "")
     if THEME_TITLE_RE.match(split.title) is None:
         raise SplitError(f"#{split.old} is titled {split.title!r}: only a theme tracker is split")
-    state = checked_section_state(_comment_rows(row, split.old), split.permission_for, tracker=split.old)
+    state = void_checked_section_state(_comment_rows(row, split.old), split.permission_for, run_gh=split.run_gh,
+                                       repo=split.repo, tracker=split.old)  # a partial's seal is void
     if row.get("state") == "OPEN" and state.sealed_by is not None:
         raise SplitError(f"#{split.old} is sealed by #{state.sealed_by}: that follow-up closes it; nothing to split")
     links = row.get("closedByPullRequestsReferences")
@@ -333,7 +336,8 @@ def split_discharges(run_gh: GhRunner, *, repo: str, number: int, row: Mapping[s
         return False
     split = Split(run_gh, repo, number, permission_for, lambda: None, title=str(row.get("title") or ""))
     try:
-        bodies = trusted_comment_bodies(_comment_rows(row, number), permission_for)
+        bodies = void_trusted_bodies(_comment_rows(row, number), permission_for, run_gh=run_gh, repo=repo,
+                                     tracker=number)
         targets = split_targets(bodies)
         if targets is None or split_problems(number, split.title, bodies, split.view):
             return False

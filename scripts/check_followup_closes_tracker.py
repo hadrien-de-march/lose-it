@@ -64,12 +64,12 @@ from _deferral_theme_close import (  # noqa: E402 — same bootstrap
     follow_up_refusal,
     has_sections_line,
     titled_partial_declared,
-    trusted_comment_bodies,
 )
 from _deferral_theme_fold_lines import per_parent_number  # noqa: E402 — same bootstrap
 from _deferral_theme_map import ThemeMapError, read_policy  # noqa: E402 — same bootstrap
 from _deferral_theme_sections import is_theme_tracker, repo_permission  # noqa: E402
 from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # noqa: E402 — the classifier's grammar
+from _theme_void_bodies import gh_cli, void_trusted_bodies  # noqa: E402 — a partial's seal is void
 from deferral_pickup_payload import PickupCheckError  # noqa: E402 — the successor rule's refusal
 from function_size_cap_config import (  # noqa: E402 — sys.path bootstrap must precede the import
     CONFIG_PATH,
@@ -131,8 +131,8 @@ def gh_pull_request(owner: str, name: str, number: int) -> PullRequest:
 def gh_issue_comments(owner: str, name: str, number: int) -> list[str]:
     """Issue ``number``'s comment bodies in posting order, writer-checked on ``owner/name`` (the one lookup);
     more than one page of comments is refused."""
-    text = _graphql(_COMMENTS_QUERY, owner, name, number)
-    return parse_issue_comments(text, number, repo_permission(f"{owner}/{name}"))
+    text, repo = _graphql(_COMMENTS_QUERY, owner, name, number), f"{owner}/{name}"
+    return parse_issue_comments(text, number, repo_permission(repo), repo)
 
 
 def gh_is_theme_tracker(owner: str, name: str, number: int) -> bool:
@@ -155,13 +155,13 @@ def parse_issue_kind(text: str, number: int) -> bool:
     return theme
 
 
-def parse_issue_comments(text: str, number: int, permission_for: PermissionFor) -> list[str]:
-    """The trusted comment bodies of one ``_COMMENTS_QUERY`` answer (``trusted_comment_bodies``); a truncated
-    stream, or a section or seal whose author cannot write to the repository, is an ``ApiError``, never a pass."""
+def parse_issue_comments(text: str, number: int, permission_for: PermissionFor, repo: str) -> list[str]:
+    """One ``_COMMENTS_QUERY`` answer's bodies past void seals (``void_trusted_bodies``); a truncated stream, an
+    unreadable sealer PR, or a section or seal by an author who cannot write to ``repo`` is an ``ApiError``."""
     try:
         comments = json.loads(text)["data"]["repository"]["issue"]["comments"]
         nodes, total = comments["nodes"], int(comments["totalCount"])
-        bodies = trusted_comment_bodies(nodes, permission_for)
+        bodies = void_trusted_bodies(nodes, permission_for, run_gh=gh_cli, repo=repo, tracker=number)
     except (ValueError, KeyError, TypeError) as error:
         raise ApiError(f"unreadable comments of issue #{number} ({error!r}): {text[:300]!r}") from error
     if total != len(bodies):

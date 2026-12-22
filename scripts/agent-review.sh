@@ -117,7 +117,7 @@
 #                 the round-2 tier rather than descending further.
 #   CLAUDE_REVIEW_MODEL — model passed as ``--model`` to every claude
 #                 invocation, INCLUDING the ``claude-fallback`` stage (same CLI,
-#                 same pin) and the healthcheck probes. Default: claude-opus-5-5.
+#                 same pin) and the healthcheck probes. Default: claude-opus-5-6.
 #   GROK_REVIEW_MODEL — model passed as ``-m`` to every grok invocation (the
 #                 review and the healthcheck probes). Default: grok-4.7
 #                 (operator directive 2026-09-22); the env var overrides it.
@@ -3609,8 +3609,8 @@ PY
 #
 # theme-medium-trackers PR 2 (QTP DECIDED #18222 c7273961784 + c7273970531): a THEME tracker
 # (``Deferred MEDIUM findings, theme <theme>``) holds one section COMMENT per parent; its originals are
-# its sections counted before the first seal, written by repository writers only. Its body is read as
-# THE one function ``_own_pr_review_state_manifest.theme_comments_body`` (imported from this
+# its sections counted before the first seal that is not void, by repository writers only. Its body is read as
+# THE one function ``_theme_void_bodies.void_checked_theme_body`` (hstack#6785; imported from this
 # script's own trusted directory, AGENT_REVIEW_SCRIPT_DIR), so the classifier and this step hash the
 # same text; a per-parent tracker is read exactly as before.
 render_followup_originals() {
@@ -3719,8 +3719,8 @@ def refuse(tid, why):
 
 
 def theme_body(tid, payload):
-    # A theme tracker's body as _own_pr_review_state_manifest.theme_comments_body reads its comments; None (an
-    # INCOMPLETE row) when they or a counted section cannot be read, or a section or seal up to the first seal
+    # A theme tracker's body as _theme_void_bodies.void_checked_theme_body reads its comments; None (an
+    # INCOMPLETE row) when they, a counted section or a sealer PR cannot be read, or a counted section or seal
     # is by an author who cannot write to the tracker's repository.
     comments = payload.get("comments")
     try:
@@ -3731,9 +3731,10 @@ def theme_body(tid, payload):
             raise ValueError(f"AGENT_REVIEW_SCRIPT_DIR {script_dir!r} is not an absolute path to the trusted scripts")
         sys.path.insert(0, script_dir)
         from _deferral_theme_sections import repo_permission  # the one lookup (the Actions bot is a writer)
-        from _own_pr_review_state_manifest import theme_comments_body
-        repo = tid.rsplit("#", 1)[0]
-        return theme_comments_body(comments, permission_readers.setdefault(repo, repo_permission(repo)))
+        from _theme_void_bodies import gh_cli, void_checked_theme_body
+        repo, issue = tid.rsplit("#", 1)
+        return void_checked_theme_body(comments, permission_readers.setdefault(repo, repo_permission(repo)),
+                                       run_gh=gh_cli, repo=repo, tracker=int(issue))
     except (ImportError, ValueError) as exc:
         trackers.append(tid)
         digest_rows.append([tid, None])
@@ -6977,10 +6978,10 @@ reviewer_probe_timeout_seconds() {
 # claude CLI on this runner happens to default to" is a gate whose depth moves
 # when a CLI updates, with nothing in the verdict to show that it moved.
 #
-# OPERATOR DIRECTIVE 2026-09-22: pin bumped claude-opus-5 -> claude-opus-5-5
-# (verified that day: ``claude --model claude-opus-5-5 --setting-sources ''
-# -p 'reply pong only'`` answers ``pong`` rc=0 on Claude Code 2.1.280).
-CLAUDE_REVIEW_MODEL="${CLAUDE_REVIEW_MODEL:-claude-opus-5-5}"
+# OPERATOR DIRECTIVE 2026-12-22: pin bumped claude-opus-5-5 -> claude-opus-5-6
+# (verified that day: ``claude --model claude-opus-5-6 -p`` answers ``pong`` rc=0;
+# the review host needs Claude Code 2.1.354 or later, an older CLI refuses the id).
+CLAUDE_REVIEW_MODEL="${CLAUDE_REVIEW_MODEL:-claude-opus-5-6}"
 if ! CLAUDE_REVIEW_SCRATCH_DIR="$(agent_review_mktemp directory claude-scratch)"; then
   exit 1
 fi
@@ -15540,7 +15541,7 @@ _packed_review_stage_files() {
 
 # The context window the packed review declares for <engine>: the configured
 # AGENT_REVIEW_PACKED_<ENGINE>_CONTEXT_TOKENS, else the PINNED model's known window
-# (claude-opus-5-5: 1M tokens), else the engine default (200000 claude, 256000 grok),
+# (claude-opus-5-6: 1M tokens), else the engine default (200000 claude, 256000 grok),
 # capped so every packed request (stdin, prompt and schema) stays under the
 # single-call bound. hstack.review_packing.cli_plan context-tokens decides it,
 # from the same trusted runtime as the adapter (QTP #24609, #24437: unset, the
@@ -20934,7 +20935,9 @@ if followup_trackers and not infra_result:
     if promoted_originals:
         overall_fail = True
 
-if main_fix_highs and not infra_result:  # an unproven fixed-on-main ledger line blocks like a HIGH
+if infra_result:  # neither the ledger section nor its HIGHs are rendered, so they are not counted either
+    main_fix_highs = []
+if main_fix_highs:  # an unproven fixed-on-main ledger line blocks like a HIGH and counts in findings=
     by_severity["HIGH"].extend(main_fix_highs)
     overall_fail = True
 design_conflicts = by_severity["DESIGN_CONFLICT"]
@@ -21146,9 +21149,9 @@ lines.append("")
 lines.append(
     f"**Verdict:** "
     # An UNRESOLVED original promoted to a HIGH makes the verdict FAIL whatever
-    # word the reviewer chose (hstack#4702): the line agrees with the sections.
-    f"{'FAIL' if promoted_originals else _structural(verdict_raw, 'the reviewer verdict word', 'UNKNOWN').upper()} "
-    f"— findings={len(findings) + len(promoted_originals)}"
+    # word the reviewer chose (hstack#4702), and so does an UNPROVEN ledger line: the line agrees with the sections.
+    f"{'FAIL' if promoted_originals or main_fix_highs else _structural(verdict_raw, 'the reviewer verdict word', 'UNKNOWN').upper()} "
+    f"— findings={len(findings) + len(promoted_originals) + len(main_fix_highs)}"
 )
 _payload_fields = tuple(
     dict.fromkeys(_field_path(path) for path in _normalized_paths if not _is_finding_path(path))

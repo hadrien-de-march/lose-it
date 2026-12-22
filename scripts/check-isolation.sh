@@ -157,8 +157,10 @@ MANAGED_SURFACE=(
 status=0
 emit() { echo "isolation-guard: $*" >&2; }
 
-gg() {  # git grep over the selected scope; callers append ${REV:+"$REV"} themselves
-  if [ "$SCOPE" = "--cached" ]; then git grep --cached "$@"; else git grep "$@"; fi
+# git grep over the selected scope; callers append ${REV:+"$REV"} themselves. `--no-color`: under `color.ui=always`
+# a listed path carries escape codes, `git show` read it as a pathspec (exit 0, no output) and the file passed clean.
+gg() {
+  if [ "$SCOPE" = "--cached" ]; then git grep --no-color --cached "$@"; else git grep --no-color "$@"; fi
 }
 
 join_alternation() {  # join_alternation <token>... -> "A|B|C"
@@ -231,8 +233,8 @@ _require_regular_guard_half check-isolation-tokens.sh "WHICH tokens are foreign"
 # a pooled stream would report one blob and lose which file failed. (The
 # per-file shape once also scoped a derivation exemption; that exemption is
 # gone -- see check-isolation-tokens.sh -- and the boundary stays for the
-# refusal alone.) Only files ALREADY matching the regex are visited, so this is
-# not the hot path it resembles. The scan's refusal, said once. Both callers
+# refusal alone.) Reached only when `every_token_is_allowed` could not answer
+# for the whole scope. The scan's refusal, said once. Both callers
 # report the same fact about a different subject, and two spellings of it drift.
 scan_refusal() {  # <subject>
   emit "BLOCKED — the env-token scan could not read ${1} (git grep exited ${CAPTURE_RC}):"
@@ -281,7 +283,7 @@ _env_tokens_in_file() {  # <git-reported path> <allow-alternation>
 }
 
 check_env_tokens() {
-  local allow foreign rc files file path per_file
+  local allow foreign="" rc=0 files file per_file
   allow="$(join_alternation "${ALLOWED_PREFIXES[@]}")"
   # TWO passes: extraction reads CONTENT ONLY; locations are asked per token
   # afterwards and only when there is something to report, because carrying the
@@ -292,7 +294,7 @@ check_env_tokens() {
   [ "$CAPTURE_RC" -gt 1 ] && { scan_refusal "the repository"; return 2; }
   [ "$CAPTURE_RC" -eq 1 ] && return 0
   files="$CAPTURE_OUT"
-  foreign=""
+  every_token_is_allowed "$files" "$allow" && return 0
   # Process substitution: a pipe would run this in a SUBSHELL and discard
   # every token found, and a here-doc operator opens a Jinja expression in
   # this template's delimiters (named, not shown, for that same reason).
@@ -302,7 +304,6 @@ check_env_tokens() {
     [ -n "$per_file" ] && foreign="${foreign}${per_file}
 "
   done < <(printf '%s\n' "$files")
-  rc=0
   foreign="$(printf '%s\n' "$foreign" | awk 'NF' | sort -u)" || rc=$?
   [ "$rc" -ne 0 ] && { emit "BLOCKED — the env-token results could not be collated (exit ${rc}); refusing to report clean."; return 2; }
   [ -z "$foreign" ] && return 0

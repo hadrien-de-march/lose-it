@@ -35,15 +35,15 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
-from _deferral_theme_close import SectionState, checked_section_state, unfenced_lines
+from _deferral_theme_close import SectionState, unfenced_lines
 from _deferral_theme_sections import (
     ACTIONS_BOT_LOGINS,
     Section,
     ThemeSectionError,
     counted_sections,
     is_theme_tracker,
-    writer_checked_bodies,
 )
+from _theme_void_bodies import void_checked_bodies, void_checked_section_state
 
 #: The first line of an Agent Review VERDICT (a healthcheck or INFRASTRUCTURE comment grades nothing).
 VERDICT_RE = re.compile(r"^## Agent Review — (?:PASS|FAIL)\b")
@@ -160,11 +160,14 @@ def graded_heading(verdict: str) -> tuple[str, tuple[str, ...]]:
 
 
 def graded_material(issue: Mapping[str, object], permission_for: Callable[[str], str], *, tracker: str,
-                    parents: frozenset[int], upto: int, folded: frozenset[tuple[int, str]]) -> str:
+                    parents: frozenset[int], upto: int, folded: frozenset[tuple[int, str]],
+                    run_gh: Callable[[Sequence[str]], str]) -> str:
     """Tracker ``tracker``'s digest material as the review hashed it, rebuilt from ``issue`` (``gh issue view``) now:
     a per-parent tracker's body whole; a theme tracker's ``tracker_material`` of its first ``upto`` counted sections
-    (the highest ordinal the verdict graded on it), read through the one writer check. Sections are append-only, so
-    one appended after the review is past ``upto``; an edit inside it changes the material."""
+    (the highest ordinal the verdict graded on it), read as the reviewer read them (``void_checked_bodies``: writer
+    checked, past a partial's void seal, whose PR ``run_gh`` reads). Sections are append-only, so one appended after
+    the review is past ``upto``; an edit inside it changes the material. A verdict digested before the reviewer read
+    past a void seal graded only sections before it, whose ordinals are unchanged, so it still matches."""
     from _own_pr_review_state_manifest import ManifestError, theme_tracker_body  # noqa: PLC0415 -- the writer
     from _theme_inventory_scope import tracker_material  # noqa: PLC0415 -- the reviewer's own material
 
@@ -175,7 +178,8 @@ def graded_material(issue: Mapping[str, object], permission_for: Callable[[str],
         return body
     if not isinstance(comments, list):
         raise ThemeSectionError(f"theme tracker {tracker}: `gh issue view` returned no comment list")
-    counted, _sealed_by = counted_sections(writer_checked_bodies(comments, permission_for))
+    counted, _sealed_by = counted_sections(void_checked_bodies(
+        comments, permission_for, run_gh=run_gh, repo=tracker.rsplit("#", 1)[0], tracker=_number(tracker)))
     try:
         prefix = theme_tracker_body([section.body for section in counted[:upto]], limit=None, lenient=True)
         return tracker_material(prefix, theme=True, parents=parents, folded=folded)
@@ -185,11 +189,12 @@ def graded_material(issue: Mapping[str, object], permission_for: Callable[[str],
 
 def require_graded_inventory(verdict: str, grades: Mapping[str, bool], pr_body: str,
                              read: Callable[[str], Mapping[str, object]],
-                             permissions: Callable[[str], Callable[[str], str]], *, pr_number: int) -> None:
+                             permissions: Callable[[str], Callable[[str], str]], *, pr_number: int,
+                             run_gh: Callable[[Sequence[str]], str]) -> None:
     """Refuse, naming the PR's sections and both digests, a tick whose trackers no longer hash to the inventory the
     verdict graded (hstack#5712). ``read`` answers ``gh issue view`` of a tracker identity, ``permissions(repo)`` the
-    reader of a login's permission on that repository; ``pr_body`` carries the ``Sections:`` and fold lines the
-    scope reads."""
+    reader of a login's permission on that repository, ``run_gh`` a sealer PR; ``pr_body`` carries the ``Sections:``
+    and fold lines the scope reads."""
     from _own_pr_review_state_followup import inventory_digest  # noqa: PLC0415 -- the classifier's digest
     from _theme_inventory_scope import pr_body_folded, pr_body_sections, sealed_section_counts  # noqa: PLC0415
 
@@ -198,7 +203,8 @@ def require_graded_inventory(verdict: str, grades: Mapping[str, bool], pr_body: 
     if parents is None:
         raise ThemeSectionError(f"PR #{pr_number}: its body names no `Sections:`; nothing ticked")
     rows = [(name, graded_material(read(name), permissions(name.rsplit("#", 1)[0]), tracker=name, parents=parents,
-                                   upto=upto.get(name, 0), folded=pr_body_folded(pr_body, _number(name))))
+                                   upto=upto.get(name, 0), folded=pr_body_folded(pr_body, _number(name)),
+                                   run_gh=run_gh))
             for name in trackers]
     now = inventory_digest(rows)
     if now != graded:
@@ -279,11 +285,13 @@ def ledger_proven(verdict: str) -> dict[str, str]:
 
 
 def require_ledger_digests(proven: Mapping[str, str], read: Callable[[str], Mapping[str, object]],
-                           permissions: Callable[[str], Callable[[str], str]], *, pr_number: int) -> None:
+                           permissions: Callable[[str], Callable[[str], str]], *, pr_number: int,
+                           run_gh: Callable[[Sequence[str]], str]) -> None:
     """Refuse, naming the original, a ledger tick whose tracker section no longer hashes to the digest its PROVEN
     row carries (``_deferral_original_main_fix.section_digest``): a finding edited after the review keeps its
     ordinal, never its digest. ``read`` answers ``gh issue view`` of a tracker identity, ``permissions(repo)`` the
-    writer check of that repository; the sections are numbered by the runner's own reader."""
+    writer check of that repository; the sections are numbered by the runner's own reader, past a partial's void
+    seal (``_theme_void_bodies.void_checked_section_state``, whose sealer reads go through *run_gh*)."""
     from _deferral_original_main_fix import section_digest  # noqa: PLC0415 -- the runner's digest, one definition
 
     for ident, digest in sorted(proven.items()):
@@ -291,8 +299,9 @@ def require_ledger_digests(proven: Mapping[str, str], read: Callable[[str], Mapp
         comments = read(tracker).get("comments")
         if not isinstance(comments, list):
             raise ThemeSectionError(f"PR #{pr_number}: tracker {tracker}: `gh issue view` returned no comment list")
-        counted = checked_section_state(comments, permissions(tracker.split("#")[0]),
-                                        tracker=int(tracker.rsplit("#", 1)[1])).counted
+        owner_repo, number = tracker.rsplit("#", 1)
+        counted = void_checked_section_state(comments, permissions(owner_repo), run_gh=run_gh, repo=owner_repo,
+                                             tracker=int(number)).counted
         index = int(ordinal)
         if not 1 <= index <= len(counted) or section_digest(counted[index - 1].body) != digest:
             raise ThemeSectionError(
@@ -331,7 +340,9 @@ def close_when_done(run_gh: Callable[[list[str]], str], repo: str, tracker: int,
     comments = latest.get("comments")
     if not isinstance(comments, list):
         raise ThemeSectionError(f"theme tracker #{tracker}: `gh issue view` returned no comment list; not closed")
-    now = checked_section_state(comments, permission_for, tracker=tracker)
+    # Past a partial's void seal, as the append path counts (lose-it#26798): a section posted after it
+    # keeps the tracker open; an unreadable sealer refuses the close.
+    now = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     if not now.counted or now.open_parents or now.open_sections:
         return "; tracker left open (a section was added before the close)"
     run_gh(["issue", "close", str(tracker), "--repo", repo, "--reason", "completed", "--comment",
