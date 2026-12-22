@@ -16,7 +16,8 @@ programme keeps the check's other findings on the lines under its stall line.
 Exit 0 when no programme is STALLED or FAIL, 1 when one is, 2 when an input cannot be read: a failed read is
 never a clean block, it prints one ``UNREADABLE`` line naming the cause. Every nonzero exit also prints the block's
 lines on stderr, so a caller that saves the ``--json`` stdout as a report still logs which programme stalled or
-failed; stdout stays the report alone, and exit 0 prints nothing on stderr.
+failed; stdout stays the report alone, and exit 0 prints nothing on stderr. A ``plan row stale`` WARN (a merged PR
+built a row the plan still reads unbuilt) is printed too, under the stalls.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from check_standing_programmes import (
     EXIT_UNREADABLE,
     UNBUILT,
     HeaderError,
+    PlannedPr,
     Programme,
     front_matter,
     grade,
@@ -57,7 +59,15 @@ from standing_programmes_prs import (
     load_listing,
     yaml_load,
 )
-from standing_programmes_reader import evidence_commands, evidence_reader
+from standing_programmes_reader import (
+    MERGED_HELP,
+    STALE_ROW,
+    evidence_commands,
+    evidence_reader,
+    fetch_merged_prs,
+    load_merged,
+    merged_rows,
+)
 
 TIME_ZONE = ZoneInfo("Europe/Paris")
 STALLED = "STALLED"
@@ -129,8 +139,10 @@ def _recording_reader(rel: str, read: EvidenceReader, failures: list[str]) -> Ev
 
 def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
                touched: Callable[[], datetime | None], read: EvidenceReader | None = None,
-               owners: OwnerPolicy = OwnerPolicy(), hstack: HstackListing | None = None) -> ProgrammeVerdict | None:
-    """One plan file's verdict, graded by the check's own ``grade``; ``None`` for a file with no programme header."""
+               owners: OwnerPolicy = OwnerPolicy(), hstack: HstackListing | None = None,
+               merged: Mapping[int, str] | None = None) -> ProgrammeVerdict | None:
+    """One plan file's verdict, graded by the check's own ``grade``; ``None`` for a file with no programme header.
+    ``merged`` is the merged PRs' bodies (``None``: not read): a row one of them names is built, never next."""
     yaml_text = front_matter(text, rel)
     header = yaml_load(yaml_text, f"{rel} header") if yaml_text is not None else None
     try:
@@ -141,7 +153,7 @@ def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
         return None
     failures: list[str] = []
     reader = _recording_reader(rel, read, failures) if read is not None else None
-    graded = grade(programme, open_prs, now, timedelta(hours=DEFAULT_TTL_HOURS), reader)
+    graded = grade(programme, open_prs, now, timedelta(hours=DEFAULT_TTL_HOURS), reader, merged)
     if failures:
         raise Unreadable("; ".join(failures))
     lines = owner_review(header, programme, rel, graded, owners, hstack)
@@ -152,10 +164,17 @@ def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
     shape = _shape(programme)
     if not any(reason.startswith(STALLED) for reason in reasons):
         return ProgrammeVerdict(rel, programme.ident, level, reasons, owner=owner, **shape)
-    unbuilt = next(pr for pr in programme.prs if pr.state in UNBUILT | {"operational"})
+    unbuilt = _next_unbuilt(programme, merged)
     others = tuple((found, reason) for found, reason in lines if not reason.startswith(STALLED))
     return ProgrammeVerdict(rel, programme.ident, STALLED, reasons, unbuilt.key, _quiet_since(programme, touched()),
                             others, owner, **shape)
+
+
+def _next_unbuilt(programme: Programme, merged: Mapping[int, str] | None) -> PlannedPr:
+    """The first row the stall waits on: unbuilt or operational, and not a todo/building row a merged PR built."""
+    built = merged_rows(merged, programme.ident) if merged is not None else {}
+    return next(pr for pr in programme.prs if pr.state in UNBUILT | {"operational"}
+                and not (pr.state in UNBUILT and pr.key in built))
 
 
 def _shape(programme: Programme) -> dict[str, object]:
@@ -167,15 +186,18 @@ def _shape(programme: Programme) -> dict[str, object]:
 
 def read_verdicts(repo_root: Path, now: datetime, *, ref: str = BASE_REF, open_prs: Mapping[int, str] | None = None,
                   last_touch: LastTouch = git_last_touch,
-                  hstack_prs: Mapping[int, str] | None = None) -> list[ProgrammeVerdict]:
-    """Every programme's verdict at ``ref``; raises ``Unreadable`` naming what could not be read."""
+                  hstack_prs: Mapping[int, str] | None = None,
+                  merged_prs: Mapping[int, str] | None = None) -> list[ProgrammeVerdict]:
+    """Every programme's verdict at ``ref``; raises ``Unreadable`` naming what could not be read. The merged PRs
+    are ``merged_prs`` when given (never searched then), else read from ``gh`` when the open PRs are."""
     config = base_config_text(repo_root, ref)
     globs, owners = plan_globs(config, f"{ref}:{CONFIG}"), owner_policy(config, f"{ref}:{CONFIG}")
     listing = fetch_open_prs(repo_root) if open_prs is None else open_prs
+    merged = merged_prs if merged_prs is not None or open_prs is not None else fetch_merged_prs(repo_root)
     hstack = lister(repo_root, owners, hstack_prs)
     commands = evidence_commands(config, f'{ref}:{CONFIG}')
     verdicts = (verdict_of(rel, text, listing, now, partial(last_touch, repo_root, ref, rel),
-                           evidence_reader(repo_root, ref, commands, now), owners, hstack)
+                           evidence_reader(repo_root, ref, commands, now), owners, hstack, merged)
                 for rel, text in plan_texts(repo_root, globs, ref))
     return [verdict for verdict in verdicts if verdict is not None]
 
@@ -223,7 +245,10 @@ def programme_lines(verdicts: Sequence[ProgrammeVerdict], now: datetime, ref: st
     for verdict in _ordered_stalls(verdicts, now):
         lines.append(_stall_line(verdict, now))
         lines += [f"    {found} {verdict.ident}: {reason}" for found, reason in verdict.others]
-    lines += [f"  FAIL {v.ident}: {'; '.join(v.reasons)}" for v in verdicts if v.level == "FAIL"]
+    lines += [f"  FAIL {v.ident}: {'; '.join(r for r in v.reasons if not r.startswith(STALE_ROW))}"
+              for v in verdicts if v.level == "FAIL"]  # a stale row is a WARN: printed once, on its own line below
+    lines += [f"  WARN {v.ident}: {reason}" for v in verdicts if v.level != STALLED
+              for reason in v.reasons if reason.startswith(STALE_ROW)]
     return lines
 
 
@@ -273,6 +298,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="repository to read (default: cwd)")
     parser.add_argument("--base-ref", default=BASE_REF, help="git ref whose plan files and .hstack.yaml are graded")
     parser.add_argument("--open-prs-file", type=Path, help="a saved 'gh pr list --json number,body' instead of gh")
+    parser.add_argument("--merged-prs-file", type=Path, help=MERGED_HELP)
     parser.add_argument("--now", type=datetime.fromisoformat, help="the instant to grade at (ISO, with offset)")
     parser.add_argument("--json", action="store_true", help="print the block as JSON")
     return parser
@@ -284,9 +310,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if now.tzinfo is None:
         print("standing programmes: UNREADABLE --now needs a UTC offset", file=sys.stderr)
         return EXIT_UNREADABLE
-    listing = args.open_prs_file
-    read = None if listing is None else (
-        lambda repo, at, ref: read_verdicts(repo, at, ref=ref, open_prs=load_listing(listing)))
+    listing, merged = args.open_prs_file, args.merged_prs_file
+    read = None if listing is None and merged is None else (  # either saved file alone replaces its own gh read
+        lambda repo, at, ref: read_verdicts(repo, at, ref=ref, open_prs=None if listing is None else
+                                            load_listing(listing),
+                                            merged_prs=None if merged is None else load_merged(merged)))
     block = programme_block(root, now, args.base_ref, read)
     code = exit_code(block)
     lines = block["lines"]

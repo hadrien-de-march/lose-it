@@ -47,6 +47,8 @@ row   condition                                              prepare      action
 12    medium_only_defer, deferral fact not gathered yet      none         lookup_deferral
 13    medium_only_defer, deferral lookup failed              none         error
 14    medium_only_defer, another session is filing it        none         wait
+23    medium_only_defer, a newer verdict on this head        none         blocked
+      changed the findings after the cross-link (#6591)
 15    required check unreadable                              (deferral)   error
 16    required check failed                                  (deferral)   blocked
 17    required check pending                                 (deferral)   wait
@@ -60,12 +62,10 @@ Row 21 is not in this table: it is the driver's board prefilter
 ``conflicted`` of a DIRTY head and the ``wait`` of a head the fast-platform
 gate would refuse, before any fact is gathered, and never a ``merge``.
 
-Row 8 is what keeps the table total over ``mergeStateStatus``. Rows 6-7
-name the two values that hold a PR; the remaining GitHub values
-(:data:`MERGEABLE_MERGE_STATES`) let it through to the review and check
-rows. Anything else is not "not conflicted": it is a mergeability the janitor
-never read, so it is an ``error`` naming the value rather than a merge whose
-reason claims a conflict status nobody observed.
+Row 8 is what keeps the table total over ``mergeStateStatus``. Rows 6-7 name the two values that hold a PR; the
+remaining GitHub values (:data:`MERGEABLE_MERGE_STATES`) let it through to the review and check rows. Anything
+else is not "not conflicted": it is a mergeability the janitor never read, so it is an ``error`` naming the
+value rather than a merge whose reason claims a conflict status nobody observed.
 
 Row 22 (danger plan row H2) sits before row 10: a PR whose body carries a
 ``Danger:`` line, on a base whose ``merge.urgent_lane.enabled`` is true, is
@@ -74,43 +74,31 @@ review. The guarded gate alone decides whether the lane takes it; a refusal is
 reported and the PR is tried again next tick. It never fires on a head that
 already carries a verdict (row 9 and the rows after row 11 judge those).
 
-Row 20 exists because a consumer may decide its required check gates
-something other than merges. lose-it's OPERATOR RULINGS of
-2026-09-26 (*"not for merge"*, then *"YOU DO NOT NEED QUALITY"*) say
-``quality`` gates DEPLOYS only. Such a consumer sets
-``CheckFact.gates_merge=False``. Rows 15-18 then do not fire: the PR merges
-whether the check is queued, running, missing, unreadable or red, and the
-reason still names the check's status, so a non-green check merged this way
-is reported, never hidden. Row 20 sits AFTER rows 1-14, so it never lifts a
-real blocker: a DIRTY head, a HIGH / DESIGN_CONFLICT verdict, a missing
-review on this head and the MEDIUM deferral steps all still hold the PR.
+Row 20 exists because a consumer may decide its required check gates something other than merges.
+lose-it's OPERATOR RULINGS of 2026-09-26 (*"not for merge"*, then *"YOU DO NOT NEED QUALITY"*) say
+``quality`` gates DEPLOYS only. Such a consumer sets ``CheckFact.gates_merge=False``. Rows 15-18 then do not
+fire: the PR merges whether the check is queued, running, missing, unreadable or red, and the reason still names
+the check's status, so a non-green check merged this way is reported, never hidden. Row 20 sits AFTER rows 1-14,
+so it never lifts a real blocker: a DIRTY head, a HIGH / DESIGN_CONFLICT verdict, a missing review on this head
+and the MEDIUM deferral steps all still hold the PR.
 
-"(deferral)" means rows 15-20 carry the deferral preparation that the
-``medium_only_defer`` facts call for: ``restamp`` when the tracker cites an
-older head, ``file_deferral`` when there is no tracker, ``none`` when the
-artifacts already match this head or the review is ``clean_pass``. The
-deferral is PREPARED even while the required check is pending or red. The
-artifacts cost nothing to keep current, and preparing early means a PR merges
-on the first tick its check turns green, or through an operator's UI merge,
-instead of one tick later.
+"(deferral)" means rows 15-20 carry the deferral preparation that the ``medium_only_defer`` facts call for:
+``restamp`` when the tracker cites an older head, ``file_deferral`` when there is no tracker, ``none`` when the
+artifacts already match this head or the review is ``clean_pass``. The deferral is PREPARED even while the
+required check is pending or red. The artifacts cost nothing to keep current, and preparing early means a PR
+merges on the first tick its check turns green, or through an operator's UI merge, instead of one tick later.
 
-A LOW-only verdict (``medium_only_defer`` with MEDIUM=0) needs no deferral to
-merge: its tracker is bookkeeping. Row 12 still fires for it, but only as a
-GATHER step: the driver looks the deferral up and decides again in the same
-tick, so it never waits a tick on it. What the lookup answers never holds it
-back: a claimed tracker, a failed dedup check, or a stale tracker whose issue
-number is unknown (rows 13-14 for a MEDIUM verdict) all fall through to the
-check rows with no deferral prepared.
+A LOW-only verdict (``medium_only_defer`` with MEDIUM=0) needs no deferral to merge: its tracker is bookkeeping.
+Row 12 still fires for it, but only as a GATHER step: the driver looks the deferral up and decides again in the
+same tick, so it never waits a tick on it. What the lookup answers never holds it back: a claimed tracker, a
+failed dedup check, or a stale tracker whose issue number is unknown (rows 13-14 for a MEDIUM verdict) all fall
+through to the check rows with no deferral prepared.
 
-Ownership is not an input of THIS table, but the janitor still honours it. A
-merge is gated by the review, the required check and mergeability, all of
-which are facts here; then by the PR's writer lease, which
-``merge_sweep_wrapper.merge`` reads before it hands the PR on: a live lease
-means another handler is still writing or testing that head (CLAUDE.md, "Agent
-PR Review": merge only with no live writer lease held by another handler), so
-the merge is refused for that tick; and last by the consumer's merge wrapper,
-which re-validates the review, the checks and mergeability against the exact
-head before merging. The idle-takeover rule governs pushes, never this merge.
+Ownership is not an input of THIS table, but the janitor still honours it: after the review, the required
+check and mergeability, ``merge_sweep_wrapper.merge`` refuses the tick while another handler holds a live
+writer lease on the PR (CLAUDE.md, "Agent PR Review"), and the consumer's merge wrapper re-validates the
+review, the checks and mergeability on the exact head before merging. The idle-takeover rule governs pushes,
+never this merge.
 """
 
 from __future__ import annotations
@@ -169,6 +157,8 @@ class DeferralStatus(StrEnum):
     CLAIMED = "claimed"
     #: The dedup check itself failed.
     UNREADABLE = "unreadable"
+    #: The cross-link predates a newer verdict on THIS head with other MEDIUMs: the guard refuses it (#6591).
+    SUPERSEDED = "superseded"
 
 
 #: Review states that can never merge without a human or a push.
@@ -315,6 +305,15 @@ def _review_gate(facts: PrFacts) -> Decision | None:
     return None
 
 
+_STUCK = "stuck: re-review changed the findings on a deferred head; push a new head (fix in place)"
+#: Rows 13, 14 and 23: a MEDIUM deferral that holds the PR, by the lookup's answer.
+_DEFERRAL_TROUBLE: dict[DeferralStatus, tuple[Action, str, int]] = {
+    DeferralStatus.SUPERSEDED: (Action.BLOCKED, _STUCK, 23),
+    DeferralStatus.CLAIMED: (Action.WAIT, "another session is filing the deferral", 14),
+    DeferralStatus.UNREADABLE: (Action.ERROR, "deferral dedup check failed", 13),
+}
+
+
 def _deferral_prepare(facts: PrFacts) -> tuple[Prepare, str] | Decision:
     """Rows 12-14, plus the ``prepare`` step that rows 15-20 carry."""
     if facts.review_state != MEDIUM_ONLY_DEFER:
@@ -342,11 +341,10 @@ def _deferral_prepare(facts: PrFacts) -> tuple[Prepare, str] | Decision:
     if low_only:
         # A LOW-only tracker is bookkeeping; it never gates the merge.
         return Prepare.NONE, f"LOW-only verdict — deferral bookkeeping {status} ({deferral.detail}) does not gate"
-    if status is DeferralStatus.CLAIMED:
-        return d(Action.WAIT, f"another session is filing the deferral: {deferral.detail}", 14)
-    if status is DeferralStatus.UNREADABLE:
-        return d(Action.ERROR, f"deferral dedup check failed: {deferral.detail}", 13)
-    return d(Action.ERROR, f"unrecognised deferral status {status!r}", 13)
+    if status not in _DEFERRAL_TROUBLE:
+        return d(Action.ERROR, f"unrecognised deferral status {status!r}", 13)
+    action, why, row = _DEFERRAL_TROUBLE[status]
+    return d(action, f"{why}: {deferral.detail}", row)
 
 
 def _check_gate(facts: PrFacts, prepare: Prepare, prep_note: str) -> Decision:

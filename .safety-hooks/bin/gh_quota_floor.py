@@ -2,36 +2,30 @@
 """The shared GitHub REST quota floor every ``gh`` read passes through (hstack#3982).
 
 One account's REST core bucket (5000/h for a user token) is shared by every session, daemon and launchd job that runs
-``gh`` as that account. On 2026-11-06 it ran dry three times in one morning: background pollers alone spent about
-2,400 calls an hour, and one bulk reader (a deploy-evidence check reading 72 h of runs, a 432-job shard-wall read)
-spent the rest. While it is empty, everyone fails together: the scalers create no capacity and the merge gate cannot
-read.
+``gh`` as that account. On 2026-11-06 pollers (about 2,400 calls an hour) and one bulk reader emptied it three times in
+one morning; while it is empty, the scalers create no capacity and the merge gate cannot read.
 
 The ``gh`` safety wrapper hands every candidate call to ``run``. A REST read is refused, loudly and before it is sent,
 once the bucket's remaining calls fall under its caller's class floor, a fraction of the token's own limit so a CI job
 token (1000/h) gets proportionate floors:
 
-* ``bulk`` (one-shot readers: deploy evidence, shard walls, check-platform,
-  platform-cost, the dashboard) stops at 30 % remaining;
+* ``bulk`` (one-shot readers: deploy evidence, shard walls, check-platform, platform-cost, the dashboard) at 30 %;
 * ``default`` (pollers, sessions, anything that declares nothing) at 10 %;
 * ``critical`` (the merge gate, the merge janitor, the CI scalers, and PRODUCTION DEPLOY calls: a deploy
   preflight, a production roll or rollback) is never refused.
 
 A caller declares its class in ``HSTACK_GH_CLASS``. Writes always pass, as do GraphQL (its own bucket) and
-``rate_limit`` (free). The reading comes from the free ``rate_limit`` endpoint and is shared for 20 s, per credential
-gh selects for the host (asked of ``gh auth token``, a local read), through a locked file, each admitted read counting
-one call against it, so a fast bulk reader meets its floor between two readings instead of overshooting by a burst.
-Each host has its own bucket, and a read is judged on every host it can reach.
+``rate_limit`` (free). The reading (the free ``rate_limit``) is shared for 20 s per credential and host through a locked
+file, each admitted read counting one call, so a bulk reader meets its floor instead of overshooting by a burst. A read
+is judged on every host it can reach; a caller the host's GitHub App names reads as the App (gh_app_token.py, #6943).
 
-One invocation is not one request: ``gh api --paginate`` sends one per page and ``gh run watch`` polls until the run
-ends. So an admitted read runs as this helper's child, and the reading is taken again every ``POLL_SECONDS`` while it
-runs; once it is at the floor the child is stopped and the command exits 75. The overshoot is bounded by what ``gh``
-sends in one poll interval. Completion invalidates every affected reading under its lock: a fast paginated read can
-spend many requests before the first poll, so admission must refresh it.
+One invocation is not one request (``--paginate`` sends one per page, ``gh run watch`` polls), so an admitted read
+runs as this helper's child and the reading is taken again every ``POLL_SECONDS``; at the floor the child is stopped
+and the command exits 75, overshooting by at most one poll interval. Completion invalidates every affected reading
+under its lock: a fast paginated read can spend many requests before the first poll, so admission must refresh it.
 
-A refusal exits 75 and names the class, the floor, the remaining calls and the reset; otherwise the exit code is
-``gh``'s own. The helper never stands between a caller and GitHub on its own failure: an unreadable quota or an
-internal error admits the call and says so on stderr.
+A refusal exits 75 and names the class, floor, remaining calls and reset; otherwise the exit code is ``gh``'s own. On
+its own failure (an unreadable quota, an internal error) the helper admits the call and says so on stderr.
 
 Eligible plain GETs also go through gh_etag_cache.py (revalidated, or inside its poll floor answered with no request,
 hstack#4872); every call it sees, of every class, is appended to the call ledger (gh_quota_ledger.py, hstack#4183)."""
@@ -81,6 +75,10 @@ try:
     from gh_etag_store import CacheEvents, failure_cause  # noqa: E402
 except ImportError as _no_cache:
     ETAG_ERROR = _no_cache
+try:  # The App identity (hstack#6943); a partial sync without it keeps every call on the user's token.
+    from gh_app_token import adopt as adopt_app  # noqa: E402
+except ImportError:
+    adopt_app = None
 
 
 def caller_class(env: Mapping[str, str]) -> str:
@@ -392,6 +390,8 @@ def main(argv: Sequence[str]) -> int:
         print(f"hstack/gh: quota floor failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         unknown_quota("default", "", mid_run=False)  # unclassified, so never refused: said on stderr
         return _run_admitted(real_gh, gh_args, klass, rest_read, False, settled=True)
+    if rest_read and adopt_app is not None:
+        adopt_app(os.environ, gh_args, quota_root(os.environ))
     return _run_admitted(real_gh, gh_args, klass, rest_read, rest_read and klass != "critical")
 
 

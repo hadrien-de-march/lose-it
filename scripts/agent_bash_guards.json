@@ -1,4 +1,5 @@
 {
   "search_heavy_roots": [],
-  "full_rerun_rules": []
+  "full_rerun_rules": [],
+  "launch_overload": {"enabled": true, "min_errors": 2, "window_minutes": 10}
 }

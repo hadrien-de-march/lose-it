@@ -9,8 +9,8 @@ served ledger, and this row grades that file:
   carried in the file as ``fail_after_minutes``);
 * WARN: blind now but not yet past the threshold, or a blind tick in the last hour;
 * PASS: not blind and no blind tick in the last hour (the value still counts the last 24 hours);
-* NA: no ``check_platform.pool_served_ledger`` is declared, or no state file sits beside it (no pool scaler
-  on this host has written one);
+* NA: neither ``check_platform.pool_served_ledger`` nor a consumer's ``pool_member_ledger`` (hstack#6302) is
+  declared, or no state file sits beside it (no pool scaler on this host has written one);
 * UNKNOWN: the file cannot be read (the row names it);
 * UNMEASURED: the file says not blind but was last written over ``STALE_SECONDS`` ago, so the scaler is not
   ticking and "not blind" is no longer a measurement.
@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from check_platform.context import Context, expand, guarded, parse_instant
+from check_platform.pool_queue_wait import pool_ledger
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "ci"
@@ -125,9 +126,9 @@ def _row(ctx: Context, path: Path) -> Row:
 
 
 def collect(ctx: Context) -> list[Row]:
-    ledger = ctx.board.pool_served_ledger
+    ledger, _member = pool_ledger(ctx)  # the scaler's blindness starves every member alike: not filtered
     if ledger is None:
-        return [Row(ROW, SECTION, Status.NA, "no pool scaler declared: check_platform.pool_served_ledger is unset",
-                    "no target")]
+        return [Row(ROW, SECTION, Status.NA, "no pool scaler declared: check_platform.pool_served_ledger is unset, "
+                                             "as is pool_member_ledger", "no target")]
     path = expand(ledger, ctx.home).with_name(STATE_NAME)
     return guarded(ROW, SECTION, TARGET, lambda: _row(ctx, path))

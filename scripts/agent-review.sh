@@ -4306,6 +4306,55 @@ print(record_context(*sys.argv[1:4]))
 PY
 }
 
+# Fixed-on-main ledger (founders' decision 2026-12-21, ported from QTP's tracker re-grade, DECIDED on
+# hadrien-de-march/lose-it#18222, comment 7462241331): a `- FIXED ON MAIN <id> ...` line this diff adds
+# under review.tracker_regrade_ledger_dir claims a deferred original was fixed on main by a named commit. The runner
+# checks each line once (_deferral_original_main_fix, from trusted main), tells the reviewer, and the render step
+# writes `### Fixed-on-main ledger` with one PROVEN or UNPROVEN row each: an UNPROVEN row is a HIGH. A diff adding no
+# such line makes no gh call. argv: <dir>; sets AGENT_REVIEW_MAIN_FIX_LEDGER and AGENT_REVIEW_MAIN_FIX_CONTEXT.
+# The check imports ONLY from AGENT_REVIEW_LEDGER_MODULES when the workflow set it (a fresh directory of trusted main's
+# modules, outside the PR checkout, so no PR-head file or package of the same name shadows them), else $SCRIPT_DIR.
+AGENT_REVIEW_MAIN_FIX_LEDGER=""
+AGENT_REVIEW_MAIN_FIX_CONTEXT=""
+export AGENT_REVIEW_MAIN_FIX_LEDGER
+main_fix_ledger_context() {
+  AGENT_REVIEW_SCRIPT_DIR="${AGENT_REVIEW_LEDGER_MODULES:-${SCRIPT_DIR:-}}" "$AGENT_REVIEW_PYTHON" -I - \
+    "$META_FILE" "$DIFF_FILE" "$PR_NUMBER" \
+    "$REVIEW_SHA" "$1/main-fix.json" <<'PY'
+import json
+import os
+import sys
+
+script_dir = os.environ.get("AGENT_REVIEW_SCRIPT_DIR") or ""
+if not os.path.isabs(script_dir):
+    raise SystemExit(f"AGENT_REVIEW_SCRIPT_DIR {script_dir!r} is not an absolute path to the trusted scripts")
+sys.path.insert(0, script_dir)
+try:
+    from _deferral_original_main_fix import record_context
+except ImportError as exc:  # a trusted main without the module: every ledger line is UNPROVEN (fails closed, loud)
+    with open(sys.argv[2], encoding="utf-8", errors="replace") as handle:
+        marked = any(line.startswith("+- FIXED ON MAIN ") for line in handle.read().split("\n"))
+    why = f"the runner cannot load _deferral_original_main_fix from trusted main ({exc}); run hstack sync"
+    rows = [{"status": "UNPROVEN", "id": "ledger", "at": "(the diff)", "text": why}] if marked else []
+    with open(sys.argv[5], "w", encoding="utf-8") as out:
+        json.dump({"rows": rows, "proven": 0, "total": len(rows)}, out)
+    print(why, file=sys.stderr)
+    raise SystemExit(0) from None
+print(record_context(*sys.argv[1:6]))
+PY
+}
+
+prepare_main_fix_ledger() {
+  local dir="$1" block
+  mkdir -p "$dir"
+  if ! block="$(main_fix_ledger_context "$dir" 2> "$dir/main-fix.err")"; then
+    die "fixed-on-main ledger: could not check the ledger lines of PR #$PR_NUMBER: $(tr '\n' ' ' < "$dir/main-fix.err")"
+  fi
+  [[ ! -s "$dir/main-fix.err" ]] || log_stderr "WARNING: fixed-on-main ledger: $(tr '\n' ' ' < "$dir/main-fix.err")"
+  AGENT_REVIEW_MAIN_FIX_LEDGER="$dir/main-fix.json"
+  AGENT_REVIEW_MAIN_FIX_CONTEXT="$block"
+}
+
 prepare_followup_dismissals() {
   local meta="$1" dir="$2" block
   if ! block="$(followup_dismissal_context "$meta" "$dir" 2> "$dir/dismissal.err")"; then
@@ -4975,10 +5024,11 @@ prepare_prior_round_context() {
 # argv: <context-json> <verdict-json> <pr-diff> <body-sha256>
 # <out-verdict-json> <out-section-json>. Applies the delta contract (see the
 # Delta review note above) to the reviewer's JSON: grades every previous item
-# (a ``resolved`` proven by a head-side line of the PR diff, by a previous-head
-# line this round's delta deleted, or -- for a finding about the description
-# only -- by a changed PR body), re-posts each unresolved one at its ORIGINAL
-# severity where its line is at THIS head, carries the previous verdict's
+# (a ``resolved`` proven only when EVERY cited token is: a head-side line of the
+# PR diff, a previous-head line this round's delta deleted, or -- for a finding
+# about the description only -- a changed PR body; QTP reference row a23b),
+# re-posts each unresolved one at its ORIGINAL severity where its line is at
+# THIS head, carries the previous verdict's
 # REDIRECT_TO_HSTACK entries whose code is unchanged, lowers a new MEDIUM on
 # code unchanged since the previous head to LOW (unless its description opens
 # ``Caused by [deleted ]<path>:<line>`` naming a delta line), and writes the
@@ -4996,15 +5046,25 @@ from pathlib import Path
 ctx_path, verdict_path, diff_path, body_sha, out_verdict, out_section = sys.argv[1:]
 ctx = json.loads(Path(ctx_path).read_text(encoding="utf-8"))
 verdict = json.loads(Path(verdict_path).read_text(encoding="utf-8"))
-# A citation is ``[deleted ]<path>:<lines>`` or ``[deleted ]<path>#L<lines>`` (GitHub's anchor style), where
-# <lines> is a comma list of lines and ranges: ``13``, ``13,66``, ``484-502`` (an en dash too), ``#L484-L502``,
-# ``3,8-11,40``; a short reason may follow after a space (hstack#6445, hstack#6454). The path is the raw text
-# before the ``:<lines>`` / ``#L<lines>`` group (brackets included, hstack#4782); only the parsed spans decide whether
-# it names a real line, so a loose path proves nothing by itself.
+# A citation is one or more ``[deleted ]<path>:<lines>`` or ``[deleted ]<path>#L<lines>`` (GitHub's anchor style)
+# tokens, separated by commas, semicolons, spaces or a standalone "and" / "&", where <lines> is a comma list of lines
+# and ranges: ``13``, ``13,66``, ``484-502`` (an en dash too), ``#L484-L502``, ``3,8-11,40``; a short reason may follow
+# after a space (hstack#6445, hstack#6454). A ``resolved`` is proven only when EVERY cited token is (QTP reference
+# row a23b, QTP ``agent_review_prior_round_grade.citation_problem``): each listed line is a token of its own
+# (``path:13,66`` reads as ``path:13, path:66``), and a range is one token, proven when it overlaps the evidence. A
+# token's path is: for the FIRST token, the whole text before its group (after a leading ``deleted``), since a citation
+# starts with its location; for a later one, the longest path the diffs name (or its ``./`` spelling) that ends at its
+# ``:<lines>`` group after a separator (so a path holding a comma, a space or "and" stays whole), else the raw run of
+# text before the group (brackets included, hstack#4782). Only the parsed spans decide whether it names a real line,
+# so a loose path proves nothing by itself.
 span_re = r"L?\d+(?:[-\u2013]L?\d+)?"
 lines_re = re.compile(r"(?::|#(?=L))(" + span_re + r"(?:\s*,\s*" + span_re + r")*)(?=[\s.;:,)]|\Z)")
 # A citation naming more lines than this (its ranges summed) proves nothing: a wild range would cover any delta.
 CITED_LINES_CAP = 2000
+# What may stand before a cited path (QTP ``CITATION_SEP_RE``: commas, semicolons, whitespace; "and" / "&" are words
+# between them), and the ``deleted`` mark right before one.
+token_sep_re = re.compile(r"[\s,;]")
+deleted_mark_re = re.compile(r"(?:\A|[\s,;])deleted\s+\Z")
 # A sentence-ending period may follow the line number (round 3); the parsed spans still decide.
 caused_re = re.compile(r"\A\s*Caused by (deleted )?([^\r\n]+?):(\d+)(?=\.?(?:\s|\Z))")
 # A previous finding about the PR description: no file, and its text names the description (hstack#4817).
@@ -5044,37 +5104,74 @@ def inside(spans, path, line):
     return any(lo <= line <= hi for lo, hi in (spans or {}).get(norm(path), []))
 
 
-def cited_lines(group):
-    """``(lines, reason)``: every line a ``<lines>`` group names, ranges expanded; or no line and the reason it proves
-    nothing, a reversed range or more than CITED_LINES_CAP lines in all (hstack#6454)."""
-    spans = [(int(lo), int(hi or lo)) for lo, hi in re.findall(r"L?(\d+)(?:[-\u2013]L?(\d+))?", group)]
+def overlaps(spans, path, lo, hi):
+    return any(a <= hi and lo <= b for a, b in (spans or {}).get(norm(path), []))
+
+
+def spans_problem(spans):
+    """Why a citation's spans prove nothing, a reversed range or more than CITED_LINES_CAP lines in all, else empty
+    (hstack#6454)."""
     backwards = [f"{lo}-{hi}" for lo, hi in spans if hi < lo]
     if backwards:
-        return [], f"the range {backwards[0]} runs backwards"
+        return f"the range {backwards[0]} runs backwards"
     width = sum(hi - lo + 1 for lo, hi in spans)
     if width > CITED_LINES_CAP:
-        return [], f"it names {width} lines, over the {CITED_LINES_CAP}-line cap, so it would cover any delta"
-    return [line for lo, hi in spans for line in range(lo, hi + 1)], ""
+        return f"it names {width} lines, over the {CITED_LINES_CAP}-line cap, so it would cover any delta"
+    return ""
 
 
-def cited(citation, known):
-    """``(deleted, path, lines, reason)`` read from a citation's head, or None (hstack#6445); ``reason`` is why its
-    lines prove nothing, else empty (``cited_lines``). Several ``:<lines>`` groups (a reason after the lines, a path
-    holding a colon or a space) are told apart by the paths the diffs name (``known``), else the first path with no
-    whitespace, else the whole text as the path (as before hstack#6445)."""
-    deleted = citation.startswith("deleted ")
-    text = citation[len("deleted "):] if deleted else citation
-    options = [(norm(text[:m.start()]), *cited_lines(m.group(1)), m.end() == len(text))
-               for m in lines_re.finditer(text) if m.start() > 0]
-    picks = ([o for o in options if o[0] in known] + [o for o in options if not re.search(r"\s", o[0])]
-             + [o for o in options if o[3]])
-    return (deleted, picks[0][0], picks[0][1], picks[0][2]) if picks else None
+def known_start(text, end, known):
+    """Where the longest ``known`` path, or its ``./`` spelling, ending at ``end`` starts, at the text's start or after
+    a separator; None (#6808 follow-up: ``./src/my file.py`` is never read as a shorter known ``file.py``)."""
+    starts = [end - len(k) for path in known if path for k in (path, "./" + path) if text.endswith(k, 0, end)
+              and (end == len(k) or token_sep_re.match(text[end - len(k) - 1]))]
+    return min(starts, default=None)
 
 
-def proven(cite, head_spans, deleted):
-    """ANY cited line inside ``head_spans``, or for a ``deleted`` citation inside ``deleted``: the previous-head lines
-    this round's delta removed (a deleted file, a reverted hunk: hstack#4805). No readable delta proves no deletion."""
-    return any(inside(deleted if cite[0] else head_spans, cite[1], line) for line in cite[2])
+def citation_groups(text, known):
+    """``(path start or None, match)`` for each ``:<lines>`` / ``#L<lines>`` group: a group inside a longer known path
+    (``docs/at 10:30.md:5``) is part of that path, never a token of its own, and a line list stops where a known path
+    starts (``src/x.py:11, 2026.py:5`` never reads ``2026`` as a line of ``src/x.py``; #6808 follow-up)."""
+    found = [(known_start(text, m.start(), known), m) for m in lines_re.finditer(text)]
+    covered = [(start, m.start()) for start, m in found if start is not None]
+    groups = []
+    for start, m in found:
+        if any(lo <= m.start() < hi for lo, hi in covered):
+            continue
+        cut = min((lo for lo, _ in covered if m.start() < lo < m.end()), default=None)
+        groups.append((start, m if cut is None else lines_re.match(text, m.start(), cut) or m))
+    return groups
+
+
+def token_start(citation, prev, start, match):
+    """Where a token's path starts. The FIRST path starts the citation (after a leading ``deleted``, unless the whole
+    text before its group is a known path), as the prompt
+    asks, so leading prose (``see src/x.py:11``, ``deleted old src/x.py:11``) names an unknown path, never a shorter
+    known one; a later one starts at its known path, else at the run of text before its group; and a stray
+    ``deleted`` word before it, after the last comma or semicolon, claims what follows it, so the mark is never lost
+    while a reason before a separator (``fixes deleted entries, src/y.py:5``) stays prose (#6808 follow-up)."""
+    if prev == 0:
+        lead = re.match(r"deleted\s+", citation) if start != 0 else None  # a known path may begin "deleted "
+        return lead.end() if lead else 0
+    if start is None:
+        start = match.start() - len(re.search(r"[^\s,;]*\Z", citation[prev:match.start()]).group(0))
+    segment = max(prev, citation.rfind(",", prev, start) + 1, citation.rfind(";", prev, start) + 1)
+    stray = list(re.finditer(r"(?:\A|(?<=\s))deleted\s+", citation[segment:start]))
+    return segment + stray[-1].end() if stray else start
+
+
+def citations(citation, known):
+    """``(tokens, reason)``: each ``(deleted, path, spans, text)`` token the citation names, in order (QTP reference
+    row a23b), and why its spans prove nothing (``spans_problem``), else empty. A token is ``deleted`` when the word
+    ``deleted`` stands right before its path."""
+    tokens, prev = [], 0
+    for start, m in citation_groups(citation, known):
+        start = token_start(citation, prev, start, m)
+        deleted = deleted_mark_re.search(citation[prev:start]) is not None
+        spans = [(int(lo), int(hi or lo)) for lo, hi in re.findall(r"L?(\d+)(?:[-\u2013]L?(\d+))?", m.group(1))]
+        tokens.append((deleted, norm(citation[start:m.start()]), spans, citation[start:m.end()]))
+        prev = m.end()
+    return tokens, spans_problem([span for token in tokens for span in token[2]])
 
 
 def on_delta(finding, delta):
@@ -5088,8 +5185,10 @@ def on_delta(finding, delta):
 
 def caused_by_delta(finding, delta):
     match = caused_re.match(str(finding.get("description") or ""))
-    return match is not None and proven((bool(match.group(1)), match.group(2), [int(match.group(3))], ""), delta,
-                                        ctx.get("delta_removed"))
+    if match is None:
+        return False
+    line = int(match.group(3))
+    return overlaps(ctx.get("delta_removed") if match.group(1) else delta, match.group(2), line, line)
 
 
 def downgrade(findings, delta, prev_sha):
@@ -5114,15 +5213,12 @@ def body_graded(item, body_changed):
     return "resolved", "PR body"
 
 
-def names_the_finding(item, cite):
-    """The ``deleted <path>:<line>[,<line>...]`` citation narrowed to the previous finding's OWN previous-head
-    location, or None: the same path, and its line among the cited ones when it has one (hstack#4863); a deletion
-    elsewhere in the delta proves nothing about it, so only that own line is then checked (hstack#6445)."""
-    if item["file"] is None or cite[1] != norm(item["file"]):
-        return None
-    if item["line"] is None:
-        return cite
-    return (True, cite[1], [item["line"]], "") if item["line"] in cite[2] else None
+def names_the_finding(at, token):
+    """Whether a ``deleted`` token names the previous finding's OWN previous-head location: the same path, and its line
+    inside a cited span when it has one (hstack#4863); a deletion elsewhere in the delta proves nothing about it."""
+    if at["file"] is None or token[1] != norm(at["file"]):
+        return False
+    return at["line"] is None or any(lo <= at["line"] <= hi for lo, hi in token[2])
 
 
 def unavailable():
@@ -5153,45 +5249,64 @@ def own_seams(at, seams):
     return [[norm(path), seam] for lo, hi, path, seam in runs if lo <= at["line"] <= hi]
 
 
-def seam_grade(citation, cite, locations, seams):
-    """hstack#6464: a head-side citation naming no added line still proves a DELETION fix when this round's delta
-    removed the finding's own previous-head line and a cited line touches that removal's head-side seam, one line
-    either side, in the file that line belongs to at this head (a rename followed): as strict as ``deleted
-    <path>:<line>``. None when the delta removed no line of the finding's own location (the generic reason then)."""
-    own = [seam for at in locations for seam in own_seams(at, seams)]
+def generic_miss():
+    return ("not a head-side line of this diff that this round's delta added (the whole PR diff only when that delta "
+            "is unreadable) nor a `deleted <path>:<line>` this round's delta removed" + unavailable())
+
+
+def span_text(token, lo, hi):
+    return ("deleted " if token[0] else "") + f"{token[1]}:{lo}" + (f"-{hi}" if hi != lo else "")
+
+
+def deleted_miss(token, locations, removed):
+    """``(cited span, why)`` for a ``deleted`` token that is unproven, or None: it names the previous finding's own
+    location, whose line this round's delta removed, and EVERY cited span is a removed line (hstack#4863, a23b)."""
+    own = [at for at in locations if names_the_finding(at, token)]
     if not own:
+        at = locations[0]
+        where = f"{at['file']}:{at['line'] or '(file)'}"
+        why = f"a deletion that is not the previous finding's own location {where} (hstack#4863)"
+        return "deleted " + token[3], why + unavailable()
+    if not any(at["line"] is None or overlaps(removed, token[1], at["line"], at["line"]) for at in own):
+        return "deleted " + token[3], generic_miss()
+    misses = [(lo, hi) for lo, hi in token[2] if not overlaps(removed, token[1], lo, hi)]
+    return (span_text(token, *misses[0]), generic_miss()) if misses else None
+
+
+def head_miss(token, locations, proof):
+    """``(cited span, why)`` for a head-side token that is unproven, or None: EVERY cited span is a line this round's
+    delta added, or touches (one line either side) the head-side seam where it removed the previous finding's own
+    line, in the file that line belongs to at this head (a deletion fix, hstack#6464)."""
+    own = [seam for at in locations for seam in own_seams(at, proof.get("seams"))]
+    misses = [(lo, hi) for lo, hi in token[2] if not overlaps(proof["spans"], token[1], lo, hi)
+              and not any(path == token[1] and lo - 1 <= seam <= hi + 1 for path, seam in own)]
+    if not misses:
         return None
-    if any(path == cite[1] and abs(line - seam) <= 1 for path, seam in own for line in cite[2]):
-        return "resolved", citation
+    if not own:
+        return span_text(token, *misses[0]), generic_miss()
     where = ", ".join(f"{path}:{seam}" for path, seam in own)
-    return "unresolved", (f"graded resolved citing {citation}, a head-side line this round's delta did not add and "
-                          f"not at the seam where it removed the previous finding's own line ({where}, one line either "
-                          "side): cite that removal as `deleted <path>:<line>` (hstack#6464)")
+    return span_text(token, *misses[0]), (
+        f"a head-side line this round's delta did not add and not at the seam where it removed the previous "
+        f"finding's own line ({where}, one line either side): cite that removal as `deleted <path>:<line>` "
+        "(hstack#6464)")
 
 
 def resolved_grade(item, citation, proof):
-    """A ``resolved`` code citation: proven by ANY cited line this round's delta added, or a ``deleted`` one naming
-    the finding's own previous-head location (hstack#4863, hstack#6445)."""
+    """A ``resolved`` code citation: proven only when EVERY cited token is (QTP reference row a23b): a head-side line
+    this round's delta added (``head_miss``), or a ``deleted`` one naming the finding's own previous-head location
+    (``deleted_miss``; hstack#4863, hstack#6445). The first unproven token is named."""
     proof, locations = same_head_proof(item, proof)
-    cite = cited(citation, proof["known"] | {norm(at["file"] or "") for at in locations})
-    if cite is not None and cite[3]:
-        return "unresolved", f"graded resolved citing {citation}, which proves nothing: {cite[3]} (hstack#6454)"
-    cites = [cite] if cite is not None else []
-    if cite is not None and cite[0]:
-        cites = [c for c in (names_the_finding(at, cite) for at in locations) if c is not None]
-        if not cites:
-            at = locations[0]
-            return "unresolved", (f"graded resolved citing {citation}, a deletion that is not the previous "
-                                  f"finding's own location {at['file']}:{at['line'] or '(file)'} (hstack#4863)"
-                                  + unavailable())
-    if any(proven(c, proof["spans"], proof["removed"]) for c in cites):
+    tokens, reason = citations(citation, proof["known"] | {norm(at["file"] or "") for at in locations})
+    if tokens and reason:
+        return "unresolved", f"graded resolved citing {citation}, which proves nothing: {reason} (hstack#6454)"
+    misses = [deleted_miss(t, locations, proof["removed"]) if t[0] else head_miss(t, locations, proof) for t in tokens]
+    misses = [miss for miss in misses if miss is not None] if tokens else [("", generic_miss())]
+    if not misses:
         return "resolved", citation
-    seam = seam_grade(citation, cite, locations, proof.get("seams")) if cite is not None and not cite[0] else None
-    if seam is not None:
-        return seam
-    return "unresolved", (f"graded resolved citing {citation or 'nothing'}, not a head-side line of this diff "
-                          "that this round's delta added (the whole PR diff only when that delta is unreadable) "
-                          "nor a `deleted <path>:<line>` this round's delta removed" + unavailable())
+    span, why = misses[0]
+    if len(tokens) == 1 and len(tokens[0][2]) == 1 or not tokens:
+        return "unresolved", f"graded resolved citing {citation or 'nothing'}, {why}"
+    return "unresolved", f"graded resolved citing {citation}, but every cited token must be proven and {span} is {why}"
 
 
 def grade(item, entries, proof):
@@ -5227,14 +5342,15 @@ def located(item, evidence, spans, prev_sha):
     reviewer's citation when it is a head-side line of this diff, else its previous location; with the note naming
     the original location and SHA whenever it moved or could not be re-located."""
     was, now = f"{item['file']}:{item['line']}" if item["line"] else str(item["file"]), item.get("now")
-    cite = cited(evidence, set(spans))
+    tokens, reason = citations(evidence, set(spans))
     if item["file"] is None or now == [item["file"], item["line"]]:
         return item["file"], item["line"], ""
     if now is not None:
         return now[0], now[1], f"; reported at {was} on {prev_sha[:12]}"
-    found = [line for line in cite[2] if inside(spans, cite[1], line)] if cite is not None and not cite[0] else []
+    found = [(t[1], line) for t in tokens if not t[0] and not reason for lo, hi in t[2] for line in range(lo, hi + 1)
+             if inside(spans, t[1], line)]
     if found:
-        return cite[1], found[0], f"; reported at {was} on {prev_sha[:12]}, found here by the reviewer"
+        return found[0][0], found[0][1], f"; reported at {was} on {prev_sha[:12]}, found here by the reviewer"
     return item["file"], item["line"], f"; location as of {prev_sha[:12]}, not re-located at this head"
 
 
@@ -5249,7 +5365,9 @@ def reposted(item, evidence, spans, prev_sha):
     prefix = (f"Previous-round {item['severity']} {item['item']} (verdict on {prev_sha[:12]}{note}) is "
               f"unresolved on this head ({evidence})")
     prefix = repost_mark_re.sub(lambda mark: mark[0].replace(":", "\\:"), prefix)
-    return {"severity": item["severity"], "file": path, "line": line,
+    # C1 is the default list's "carried" class (founders' decision 2026-12-21); a consumer list without it
+    # reads as a gap in the final-verdict class audit, which WARNs and never drops the item.
+    return {"severity": item["severity"], "class": "C1", "file": path, "line": line,
             "description": f"{prefix}{REPOST_MARK}{item['text']}",
             "fix_proposal": carried if isinstance(carried, dict) else uncarried(item, prev_sha)}
 
@@ -5274,8 +5392,10 @@ def retirement(number, grades):
         return None
     raw = entries[0].get("citation") if len(entries) == 1 and entries[0].get("status") == "resolved" else None
     citation = raw.strip() if isinstance(raw, str) else ""
-    cite = cited(citation, set(ctx.get("delta_ranges") or {}))
-    if cite is not None and not cite[0] and proven(cite, ctx.get("delta_ranges"), None):
+    added = ctx.get("delta_ranges")
+    tokens, reason = citations(citation, set(added or {}))
+    if tokens and not reason and all(not t[0] and all(overlaps(added, t[1], lo, hi) for lo, hi in t[2])
+                                     for t in tokens):
         return citation
     print(f"delta review: redirect R{number} kept: graded {len(entries)} time(s), "
           f"{entries[0].get('status')!r} citing {citation or 'nothing'}, not one resolved grade citing a line this "
@@ -10378,6 +10498,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/hstack-execution/ci_shard_durations.py",
   ".github/hstack-execution/ci_unit_shard_files.py",
   ".github/review-generated-paths.txt",
+  ".github/review-medium-classes.json",
   ".github/review_infra_rerun.py",
   ".github/review_infra_rerun_tick.py",
   ".github/workflows/agent-pr-review.yml",
@@ -10408,6 +10529,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/claude",
   ".safety-hooks/bin/codex",
   ".safety-hooks/bin/gh",
+  ".safety-hooks/bin/gh_app_token.py",
   ".safety-hooks/bin/gh_cache_heal.py",
   ".safety-hooks/bin/gh_etag_cache.py",
   ".safety-hooks/bin/gh_etag_response.py",
@@ -10499,7 +10621,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_coordination_remote.py",
   "scripts/_daemon_gh_user_map.README.md",
   "scripts/_daemon_gh_user_map.json",
+  "scripts/_deferral_anchor.py",
   "scripts/_deferral_original_dismissal.py",
+  "scripts/_deferral_original_main_fix.py",
   "scripts/_deferral_pickup_partial.py",
   "scripts/_deferral_theme_cap.py",
   "scripts/_deferral_theme_carry.py",
@@ -10549,6 +10673,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_setup_daemon_gh_config_self_heal.sh",
   "scripts/_theme_inventory_scope.py",
   "scripts/_theme_void_bodies.py",
+  "scripts/_tracker_comment_rows.py",
   "scripts/_tracker_commit_close.py",
   "scripts/activate-safety-hooks.sh",
   "scripts/actor_budgets.py",
@@ -10599,6 +10724,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_effort_gate_codex.py",
   "scripts/agent_effort_gate_fable.py",
   "scripts/agent_effort_gate_grok.py",
+  "scripts/agent_effort_gate_overload.py",
   "scripts/agent_effort_gate_records.py",
   "scripts/agent_effort_gate_runway.py",
   "scripts/agent_effort_gate_snapshot.py",
@@ -10735,6 +10861,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/room_delivery.py",
   "scripts/check_platform/room_flood.py",
   "scripts/check_platform/room_inbound.py",
+  "scripts/check_platform/room_lifts.py",
   "scripts/check_platform/room_listener_config.py",
   "scripts/check_platform/room_listener_reads.py",
   "scripts/check_platform/room_listener_watchdog.py",
@@ -11775,6 +11902,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/review_rung_auth_model.py",
   "scripts/review_rung_auth_step.py",
   "scripts/reviewer_key_accounts.py",
+  "scripts/room_reader_stop_hook.py",
   "scripts/ruling_search_comments.py",
   "scripts/ruling_search_core.py",
   "scripts/ruling_search_gh_payload.py",
@@ -13760,7 +13888,242 @@ fi
 prepare_disposition_issue_context \
   "$AGENT_REVIEW_DIFF_BODY_FILE" "$FILES_FILE" "$COMPLETE_FILES_FILE"
 prepare_followup_originals_context "$META_FILE" "$WORKDIR/followup-trackers"
+prepare_main_fix_ledger "$WORKDIR/main-fix-ledger"
 prepare_prior_round_context "$WORKDIR/prior-round"
+
+# ── MEDIUM CLASSES (founders' decision 2026-12-21) ──────────────────────────
+# Every MEDIUM finding declares ``class: <id>`` from ONE list, so a guard can
+# target a class (measured in a consumer: ~0.9 MEDIUM per review, 77 % of them
+# with no class). The list is ``review.medium_classes`` of .hstack.yaml, which
+# ``hstack sync`` renders into $REVIEW_MEDIUM_CLASSES_FILE; it is read from the
+# PR's BASE commit like review.generated_paths (a PR cannot rewrite the list it
+# is graded against), and a base without a usable file reviews against the
+# baked default below (hstack.review_medium_classes_knobs.DEFAULT_MEDIUM_CLASSES,
+# pinned equal by tests/test_review_medium_classes.py). The list goes into the
+# sealed reviewer input as its own block. A MEDIUM with no class, or an id not
+# in the list, is a MALFORMED answer: review_medium_class_gate asks the same
+# rung once more; past that the finding is graded exactly as before, with one
+# WARN naming it and the head, never dropped and never failing the review.
+# HIGH, LOW and DESIGN_CONFLICT carry ``class: null`` and are not checked.
+REVIEW_MEDIUM_CLASSES_FILE=".github/review-medium-classes.json"
+MEDIUM_CLASSES_FILE=""
+AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT=""
+read -r -d '' MEDIUM_CLASSES_DEFAULT_JSON <<'JSON' || :
+{"classes": [
+  {"id": "C0", "definition": "other: a logic defect specific to the change, which no other class describes"},
+  {"id": "C1", "definition": "carried: a previous round's finding re-posted because it is unresolved on this head"},
+  {"id": "C2", "definition": "the PR description claims what the diff does not do"},
+  {"id": "C3", "definition": "a report, record or doc misstates what the code or the data shows"},
+  {"id": "C4", "definition": "stale or unbounded input accepted (freshness, age, timeout)"},
+  {"id": "C5", "definition": "race, non-atomic or partial write of a shared file"},
+  {"id": "C6", "definition": "silent failure: swallowed exception, ignored return code, fallback"},
+  {"id": "C7", "definition": "a test does not guard the claim it names"},
+  {"id": "C8", "definition": "wrong boundary, comparison, rounding or unit"},
+  {"id": "C9", "definition": "a message or error lacks the object or the cause"},
+  {"id": "C10", "definition": "a value hardcoded or duplicated instead of declared once"},
+  {"id": "pr-description", "definition": "the finding is about the PR title or description alone and cites no file (file: null); a description claim cited at a file is C2"}
+]}
+JSON
+# ``block <classes.json>`` prints the reviewer-input block; ``gaps <classes.json>
+# <payload.json>`` prints one line per MEDIUM finding without a listed class;
+# ``merge <classes.json> <first.json> <retry.json>`` prints the FIRST answer with
+# each unclassed MEDIUM given the listed class of the retry's MEDIUM at the same
+# file and line, only where that location holds ONE MEDIUM in the first answer
+# and ONE listed class in the retry (an ambiguous location lends nothing). The
+# retry never replaces a finding, so none can be dropped.
+# Exit 2 naming the cause when a file is unusable.
+read -r -d '' MEDIUM_CLASSES_PY <<'PY' || :
+import json, re, sys
+from pathlib import Path
+
+ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9-]{0,39}"
+
+
+def fail(reason):
+    print(f"medium classes: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def load_classes(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        fail(f"{path} is not readable JSON: {exc}")
+    classes = data.get("classes") if isinstance(data, dict) else None
+    if not isinstance(classes, list) or not classes:
+        fail(f"{path} has no non-empty 'classes' list")
+    seen = []
+    for entry in classes:
+        ok = isinstance(entry, dict) and set(entry) == {"id", "definition"}
+        if not ok or not isinstance(entry["id"], str) or re.fullmatch(ID_PATTERN, entry["id"]) is None:
+            fail(f"{path} has an entry that is not {{id, definition}} with a plain id: {json.dumps(entry)[:200]}")
+        text = entry["definition"]
+        if not isinstance(text, str) or not text.strip() or "\n" in text or entry["id"] in seen:
+            fail(f"{path}: class {entry['id']} has no one-line definition or is declared twice")
+        seen.append(entry["id"])
+    return classes
+
+
+def block(classes):
+    print("=== MEDIUM classes: every MEDIUM finding sets \"class\" to ONE id below; HIGH, LOW and DESIGN_CONFLICT "
+          "findings set \"class\": null. A MEDIUM with no class, or an id not listed, is a malformed answer ===")
+    for entry in classes:
+        print(f"- {entry['id']}: {entry['definition'].strip()}")
+    print("=== END MEDIUM classes ===")
+
+
+def read_payload(payload_path):
+    try:
+        payload = json.loads(Path(payload_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        fail(f"{payload_path} is not readable JSON: {exc}")
+    findings = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(findings, list):
+        fail(f"{payload_path} has no findings list")
+    return payload, [(n, f) for n, f in enumerate(findings, 1) if isinstance(f, dict) and f.get("severity") == "MEDIUM"]
+
+
+def listed(finding, ids):
+    declared = finding.get("class")
+    return declared if isinstance(declared, str) and declared in ids else None
+
+
+def where(finding):
+    return json.dumps([finding.get("file"), finding.get("line")])
+
+
+def merge(classes, first_path, retry_path):
+    ids = {entry["id"] for entry in classes}
+    first, first_mediums = read_payload(first_path)
+    lent = {}
+    for _, finding in read_payload(retry_path)[1]:
+        if listed(finding, ids) is not None:
+            lent.setdefault(where(finding), set()).add(finding["class"])
+    crowded = [where(finding) for _, finding in first_mediums]
+    for _, finding in first_mediums:
+        key = where(finding)
+        if listed(finding, ids) is None and crowded.count(key) == 1 and len(lent.get(key, ())) == 1:
+            finding["class"] = next(iter(lent[key]))
+    print(json.dumps(first))
+
+
+def gaps(classes, payload_path):
+    ids = {entry["id"] for entry in classes}
+    for number, finding in read_payload(payload_path)[1]:
+        declared = finding.get("class")
+        label = f"MEDIUM finding {number} ({finding.get('file') or 'no file'}:{finding.get('line')})"
+        if declared is None or declared == "":
+            print(f"{label} has no class")
+        elif listed(finding, ids) is None:
+            print(f"{label} has class {json.dumps(declared)[:80]}, which is not in the list")
+
+
+classes = load_classes(sys.argv[2])
+if sys.argv[1] == "block":
+    block(classes)
+elif sys.argv[1] == "merge":
+    merge(classes, sys.argv[3], sys.argv[4])
+else:
+    gaps(classes, sys.argv[3])
+PY
+
+medium_classes_py() { "$AGENT_REVIEW_PYTHON" -I -c "$MEDIUM_CLASSES_PY" "$@"; }
+
+# Set MEDIUM_CLASSES_FILE (the base's rendered list, else the baked default) and
+# AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT (the reviewer-input block). Every fallback
+# is logged with its cause.
+resolve_review_medium_classes() {
+  local err_file="$WORKDIR/review-medium-classes.err" base_file="$WORKDIR/base-review-medium-classes.json"
+  local base_sha="" fallback="using the baked default class list"
+  MEDIUM_CLASSES_FILE="$WORKDIR/review-medium-classes-default.json"
+  printf '%s\n' "$MEDIUM_CLASSES_DEFAULT_JSON" > "$MEDIUM_CLASSES_FILE"
+  if ! base_sha="$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.base.sha' 2> "$err_file")" \
+    || ! [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    log "MEDIUM classes: could not resolve PR #$PR_NUMBER's base commit (got '${base_sha:-empty}'; gh stderr: $(tr '\n' ' ' < "$err_file")); $fallback."
+  elif ! gh api -H 'Accept: application/vnd.github.raw' \
+    "repos/{owner}/{repo}/contents/${REVIEW_MEDIUM_CLASSES_FILE}?ref=$base_sha" > "$base_file" 2> "$err_file"; then
+    log "MEDIUM classes: could not read ${REVIEW_MEDIUM_CLASSES_FILE} at base $base_sha (absent until hstack sync renders it; gh stderr: $(tr '\n' ' ' < "$err_file")); $fallback."
+  elif ! medium_classes_py block "$base_file" > /dev/null 2> "$err_file"; then
+    log "MEDIUM classes: ${REVIEW_MEDIUM_CLASSES_FILE} at base $base_sha is unusable: $(tr '\n' ' ' < "$err_file"); $fallback."
+  else
+    MEDIUM_CLASSES_FILE="$base_file"
+    log "MEDIUM classes: the class list is ${REVIEW_MEDIUM_CLASSES_FILE} at base $base_sha."
+  fi
+  AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT="$(medium_classes_py block "$MEDIUM_CLASSES_FILE")" \
+    || die "MEDIUM classes: the class list $MEDIUM_CLASSES_FILE cannot be rendered into the reviewer input."
+}
+
+# Print one line per MEDIUM finding of verdict $1 without a listed class.
+# Status 1 (logged) when the check itself cannot read the verdict: the verdict
+# is then graded as before, unchecked, never refused.
+medium_class_gaps() {
+  local err="" out="$WORKDIR/medium-class-gaps.txt"
+  if ! err="$(medium_classes_py gaps "$MEDIUM_CLASSES_FILE" "$1" 2>&1 > "$out")"; then
+    log_stderr "MEDIUM classes: the class check could not read $1 (${err}); the verdict is graded as before, unchecked."
+    return 1
+  fi
+  cat "$out"
+}
+
+# The retry of a malformed answer: run rung $1 once more on the same input.
+# The FIRST answer stays the verdict in ${2%.out}.json: the retry only lends
+# the classes of its MEDIUMs at the same file and line, so a retry that found
+# less (an empty PASS) can drop nothing. Status 0 when the retry was read.
+# Never on a Claude rung: one review is one
+# approval slot, one plan start or one API-key review (hstack#6573), so a
+# second call would spend past the caps the rung's gates counted.
+medium_class_retry() {
+  local reviewer="$1" out_file="$2" json_file="${2%.out}.json" kept="${2%.out}.class-first.json" spent=""
+  local merged="${2%.out}.class-merged.json"
+  if [[ "$(reviewer_cli_binary "$reviewer")" == claude ]]; then
+    log "MEDIUM classes: no retry of Claude rung '$reviewer' (one review is one approval slot or capped call)."
+    return 1
+  fi
+  spent="$(_review_cost_spent)"
+  if (( ${spent:-0} > AGENT_REVIEW_COST_CAP_TOKENS )) \
+    || ! compute_effective_reviewer_timeout "$reviewer (MEDIUM class retry)"; then
+    log "MEDIUM classes: no retry of '$reviewer': the per-review cost cap or the cascade budget is spent."
+    return 1
+  fi
+  cp "$json_file" "$kept"
+  log "MEDIUM classes: retrying reviewer '$reviewer' once on the same input (malformed answer)."
+  if run_reviewer "$reviewer" "$INPUT_FILE" "$out_file" \
+    && medium_classes_py merge "$MEDIUM_CLASSES_FILE" "$kept" "$json_file" > "$merged" \
+    && cp "$merged" "$json_file"; then
+    return 0
+  fi
+  cp "$kept" "$json_file"
+  log "MEDIUM classes: the retry of '$reviewer' produced no usable verdict; its first answer stands, unchanged."
+  return 1
+}
+
+# After rung $1 produced a verdict (${2%.out}.json): a MEDIUM without a listed
+# class makes the answer malformed, retried once (medium_class_retry). A class
+# still missing is WARNed once, on the final verdict (medium_class_final_audit).
+review_medium_class_gate() {
+  local reviewer="$1" out_file="$2" json_file="${2%.out}.json" gaps=""
+  gaps="$(medium_class_gaps "$json_file")" || return 0
+  [[ -n "$gaps" ]] || return 0
+  log "MEDIUM classes: reviewer '$reviewer' returned a malformed answer at head $REVIEW_SHA: ${gaps//$'\n'/; }."
+  medium_class_retry "$reviewer" "$out_file" || return 0
+  log "MEDIUM classes: the retry of '$reviewer' was read; the first answer stays the verdict, with only the classes it could lend (the final-verdict audit WARNs any still missing)."
+}
+
+# One WARN per MEDIUM of the FINAL verdict (after the prior-round grading and the
+# fix-added cap, which add MEDIUMs of their own) without a listed class, naming it
+# and the head; the finding is graded as before, never dropped.
+medium_class_final_audit() {
+  local gaps="" line
+  [[ -n "${VERDICT_JSON:-}" && -f "$VERDICT_JSON" && -n "$MEDIUM_CLASSES_FILE" ]] || return 0
+  gaps="$(medium_class_gaps "$VERDICT_JSON")" || return 0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    log "WARN: MEDIUM classes: $line at head $REVIEW_SHA; graded as before, never dropped."
+  done <<< "$gaps"
+  return 0
+}
+
+resolve_review_medium_classes
 
 # PR title/body is untrusted and may itself contain "=== Unified diff ===".
 # Use an unpredictable runner-owned boundary so oversized transport compaction
@@ -13803,6 +14166,9 @@ PY
     echo
     printf '%s\n' "$AGENT_REVIEW_DISPOSITION_CONTEXT"
   fi
+  if [[ -n "${AGENT_REVIEW_MAIN_FIX_CONTEXT:-}" ]]; then
+    printf '\n%s\n' "$AGENT_REVIEW_MAIN_FIX_CONTEXT"
+  fi
   if [[ -n "$AGENT_REVIEW_FOLLOWUP_CONTEXT" ]]; then
     echo
     printf '%s\n' "$AGENT_REVIEW_FOLLOWUP_CONTEXT"
@@ -13811,6 +14177,9 @@ PY
     echo
     printf '%s\n' "$AGENT_REVIEW_PRIOR_ROUND_CONTEXT"
   fi
+  # Founders' decision 2026-12-21: the class list every MEDIUM finding declares.
+  echo
+  printf '%s\n' "$AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT"
   echo
   echo "=== Unified diff ==="
   # hstack#1190: when the diff was reduced to its non-canonical subset, tell the
@@ -13939,11 +14308,14 @@ cat > "$SCHEMA_FILE" <<'JSON'
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "file", "line", "description", "fix_proposal"],
+        "required": ["severity", "class", "file", "line", "description", "fix_proposal"],
         "properties": {
           "severity": {
             "type": "string",
             "enum": ["HIGH", "MEDIUM", "LOW", "DESIGN_CONFLICT"]
+          },
+          "class": {
+            "type": ["string", "null"]
           },
           "file": {
             "type": ["string", "null"]
@@ -14263,7 +14635,8 @@ def _check_finding(where: str, finding: object) -> None:
     if not isinstance(finding, dict):
         _schema_reject(f"{where} is not a JSON object: {_shown(finding)}")
     required = {"severity", "file", "line", "description"}
-    allowed = required | {"fix_proposal"}
+    # ``class`` is judged by review_medium_class_gate (a missing one is retried, never a refused review).
+    allowed = required | {"fix_proposal", "class"}
     if not required.issubset(finding):
         _schema_reject(f"{where} misses keys {_shown(sorted(required - set(finding)))}")
     if not set(finding).issubset(allowed):
@@ -14332,6 +14705,7 @@ for finding in payload["findings"]:
     # as noise (and flagged ``fix_proposal_dropped``), which left a deferred
     # MEDIUM's follow-up builder to re-derive the fix from the symptom.
     finding.setdefault("fix_proposal", None)
+    finding.setdefault("class", None)
 # Re-emit the canonical JSON (not the raw string) so downstream consumers
 # always see the validated shape.
 sys.stdout.write(json.dumps(payload))
@@ -16820,6 +17194,7 @@ for reviewer in "${REVIEWERS[@]}"; do
   log "invoking reviewer: $reviewer (timeout ${AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS}s)"
   stage_started_epoch="$(date +%s)"
   if run_reviewer "$reviewer" "$INPUT_FILE" "$out_file"; then
+    review_medium_class_gate "$reviewer" "$out_file"
     record_stage_budget_margin "$reviewer" "$(( $(date +%s) - stage_started_epoch ))" "$stage_timeout"
     USED_REVIEWER="$reviewer"
     VERDICT_JSON="${out_file%.out}.json"
@@ -17557,6 +17932,7 @@ cap_fix_added_findings() {
   VERDICT_JSON="$capped"
 }
 cap_fix_added_findings
+medium_class_final_audit
 
 # ---------------------------------------------------------------------------
 # Aggregate + render comment
@@ -20483,6 +20859,41 @@ def _validated_grades(returned: object, inventory: list[dict[str, str]]) -> tupl
     return grades, gaps
 
 
+
+# Fixed-on-main ledger (founders' decision 2026-12-21; prepare_main_fix_ledger): the rows the runner checked.
+def _main_fix_ledger() -> dict:
+    """The ledger rows the runner recorded; none recorded (no ledger line, or no runner check) is empty."""
+    raw_path = os.environ.get("AGENT_REVIEW_MAIN_FIX_LEDGER", "").strip()
+    if not raw_path or not Path(raw_path).is_file():
+        return {"rows": [], "proven": 0, "total": 0}
+    return json.loads(Path(raw_path).read_text(encoding="utf-8"))
+
+
+def _main_fix_unproven(ledger: dict) -> dict:
+    """``{original id: why}`` of every UNPROVEN ledger row."""
+    return {str(row.get("id")): str(row.get("text")) for row in ledger.get("rows") or []
+            if isinstance(row, dict) and row.get("status") == "UNPROVEN"}
+
+
+def _main_fix_rows(ledger: dict, cite: "Callable[[str], str]") -> "tuple[list[str], list[list[str]]]":
+    """The ``### Fixed-on-main ledger`` rows and one HIGH per UNPROVEN row, every PR-authored text quoted."""
+    rows, highs = [], []
+    for row in ledger.get("rows") or []:
+        status, ident = str(row.get("status")), str(row.get("id"))
+        text = _quoted(str(row.get("text", "")), f"the fixed-on-main ledger row of {ident}", "(no text)")
+        at = cite(str(row.get("at") or ""))
+        digest = str(row.get("digest") or "") if status == "PROVEN" else ""  # the section the runner checked
+        rows.append(f"- {status} [{ident}] " + (f"section-sha256={digest} " if digest else "") + f"[{at}] {text}")
+        if status != "PROVEN":
+            highs.append([f"- [{at}] UNPROVEN fixed-on-main ledger line {ident}: {text}"])
+    return rows, highs
+
+
+main_fix_ledger = _main_fix_ledger()
+main_fix_section, main_fix_highs = _main_fix_rows(
+    main_fix_ledger, lambda raw: _structural(raw, "a fixed-on-main ledger line", "(no line)"))
+main_fix_unproven = _main_fix_unproven(main_fix_ledger)
+
 if followup_trackers and not infra_result:
     original_inventory, original_gaps, originals_digest = _original_inventory()
     original_grades, grade_gaps = _validated_grades(data.get("deferred_originals"), original_inventory)
@@ -20500,6 +20911,10 @@ if followup_trackers and not infra_result:
         if refusal is not None:  # a dismissal that does not stand is UNRESOLVED, which is a HIGH (U1)
             status = "UNRESOLVED"
             why += " (graded DISMISSED, refused: " + _quoted(refusal, "a dismissal refusal", "(no reason)") + ")"
+        if status == "RESOLVED" and original["id"] in main_fix_unproven:  # its ledger line is unproven
+            status = "UNRESOLVED"
+            why += " (graded RESOLVED, its fixed-on-main ledger line is UNPROVEN: " + _quoted(
+                main_fix_unproven[original["id"]], "a fixed-on-main ledger refusal", "(no reason)") + ")"
         original_rows.append(f"- {status} [{original['id']}] [{cite}] {why}")
         dismissal_stood = dismissal_stood or status == "DISMISSED"
         if status == "UNRESOLVED":
@@ -20519,6 +20934,9 @@ if followup_trackers and not infra_result:
     if promoted_originals:
         overall_fail = True
 
+if main_fix_highs and not infra_result:  # an unproven fixed-on-main ledger line blocks like a HIGH
+    by_severity["HIGH"].extend(main_fix_highs)
+    overall_fail = True
 design_conflicts = by_severity["DESIGN_CONFLICT"]
 
 # MEDIUM blocks by default (hstack#1381). Under an explicit advisory opt-out, a
@@ -20840,6 +21258,11 @@ if followup_trackers and not infra_result:
     lines.extend(
         f"- INCOMPLETE {gap}; this follow-up cannot defer its MEDIUMs (hstack#4702)" for gap in original_gaps
     )
+    lines.append("")
+if main_fix_section and not infra_result:
+    lines.append(f"### Fixed-on-main ledger (proven {main_fix_ledger.get('proven', 0)} of "
+                 f"{main_fix_ledger.get('total', 0)})")
+    lines.extend(main_fix_section)
     lines.append("")
 # QTP #21825 delta review: the previous round's grading, as written by
 # grade_prior_round_findings (no file on round 1 or with the delta review off).

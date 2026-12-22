@@ -22,6 +22,10 @@ the command prints ONE JSON line, the newest matching job::
 start, exits non-zero, times out, prints no JSON line, or prints an unknown state or an unreadable ``at`` is
 ``Unreadable``: the check FAILs naming the reader and the cause, and the row never counts as in flight.
 Nothing here names a consumer or a job system.
+
+It also reads the MERGED pull requests that carry a ``Programme: <id>/<row>`` line (one ``gh pr list --state merged
+--search`` call per repository, at most ``MERGED_LIMIT`` PRs, newest first): such a PR built that row, so a plan row
+still reading ``todo`` or ``building`` is a stale record (a WARN naming the row and the PR), never a stall.
 """
 
 from __future__ import annotations
@@ -29,24 +33,34 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from standing_programmes_prs import (
     KNOB,
+    MARKER,
     Evidence,
     EvidenceReader,
     HeaderError,
     NotFresh,
     Unreadable,
     instant,
+    parse_listing,
     yaml_load,
 )
 from standing_programmes_prs import evidence_reader as builtin_reader
 
 READER_TIMEOUT_SECONDS = 60
 STATES = ("running", "finished", "failed")
+MERGED_LIMIT = 500  # gh pages 100 PRs per GraphQL search call: at most 5 pages per repository
+MERGED_SEARCH = "Programme in:body sort:created-desc"
+PR_STATES = ("OPEN", "CLOSED", "MERGED")
+STALE_ROW = "plan row stale"
+MERGED_ARGV = ("gh", "pr", "list", "--state", "merged", "--search", MERGED_SEARCH, "--limit", str(MERGED_LIMIT),
+               "--json", "number,body,state")
+#: The ``--merged-prs-file`` help of both CLIs: the exact search a saved listing must come from.
+MERGED_HELP = f"a saved listing of `{shlex.join(MERGED_ARGV)}`, read instead of that search"
 
 
 def evidence_commands(config_text: str, source: str) -> dict[str, str]:
@@ -141,3 +155,68 @@ def evidence_reader(repo_root: Path, ref: str | None, commands: Mapping[str, str
             return read_command(evidence, dict(commands or {}), repo_root, now)
         return builtin(evidence)
     return read
+
+
+def parse_merged(text: str, source: str) -> dict[int, str]:
+    """``{number: body}`` of the MERGED PRs of a ``gh pr list --json number,body,state`` listing. A PR closed
+    unmerged or still open never counts; an item without a known ``state`` is ``Unreadable``, never guessed."""
+    listing = parse_listing(text, source)  # validates the JSON array, each number and body
+    raw: object = json.loads(text)
+    assert isinstance(raw, list)
+    states = {item["number"]: item.get("state") for item in raw}
+    unknown = sorted(number for number, state in states.items() if state not in PR_STATES)
+    if unknown:
+        raise Unreadable(f"{source}: PR(s) {unknown} carry no state among {list(PR_STATES)}: a listing of merged "
+                         "PRs needs --json number,body,state")
+    return {number: body for number, body in listing.items() if states[number] == "MERGED"}
+
+
+def load_merged(path: Path) -> dict[int, str]:
+    """The merged-PR listing a caller saved to ``path``."""
+    try:
+        return parse_merged(path.read_text(encoding="utf-8"), str(path))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Unreadable(f"{path}: cannot read the merged-PR listing: {exc}") from exc
+
+
+def fetch_merged_prs(repo_root: Path) -> dict[int, str]:
+    """The repository's merged PRs whose body mentions a programme, from ONE ``gh pr list`` search; any failure
+    is ``Unreadable`` (the run reads UNREADABLE, never green)."""
+    try:
+        result = subprocess.run(list(MERGED_ARGV), cwd=repo_root, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise Unreadable(f"gh pr list --state merged cannot start: {exc}") from exc
+    if result.returncode:
+        raise Unreadable(f"gh pr list --state merged failed (exit {result.returncode}): {result.stderr.strip()}")
+    return parse_merged(result.stdout, "gh pr list --state merged")
+
+
+def merged_listing(repo_root: Path, saved: Path | None, search: bool) -> dict[int, str] | None:
+    """The merged PRs a run grades with: the ``saved`` listing when given (never searched then), else the live
+    search when ``search``, else ``None`` (not read)."""
+    if saved is not None:
+        return load_merged(saved)
+    return fetch_merged_prs(repo_root) if search else None
+
+
+def merged_rows(merged: Mapping[int, str], ident: str) -> dict[str, int]:
+    """``{row: newest merged PR}`` for every whole line ``Programme: <ident>/<row>`` of a merged PR body; the id
+    and the row match exactly, and a line naming only the programme names no row."""
+    rows: dict[str, int] = {}
+    for number, body in sorted(merged.items(), reverse=True):
+        for line in body.splitlines():
+            found = MARKER.fullmatch(line.rstrip())
+            if found is not None and found["id"] == ident and found["row"]:
+                rows.setdefault(found["row"], number)
+    return rows
+
+
+def merged_unbuilt(ident: str, rows: Sequence[tuple[str, str]], merged: Mapping[int, str] | None,
+                   found: list[tuple[str, str]]) -> frozenset[str]:
+    """The keys of the ``todo``/``building`` (key, state) rows a merged PR names, each with one WARN in ``found``;
+    empty when the merged PRs were not read (``None``)."""
+    built = merged_rows(merged, ident) if merged is not None else {}
+    stale = [(key, built[key]) for key, state in rows if state in ("todo", "building") and key in built]
+    found += [("WARN", f"{STALE_ROW}: {ident}/{key} merged as #{number}: record the row merged (pr: {number}) "
+                       "in the plan") for key, number in stale]
+    return frozenset(key for key, _ in stale)

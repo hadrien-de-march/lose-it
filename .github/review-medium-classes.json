@@ -1,0 +1,53 @@
+{
+  "doc": "Rendered by hstack sync from .hstack.yaml review.medium_classes (default list when unset); do not edit. Agent Review reads it from the PR base commit.",
+  "classes": [
+    {
+      "id": "C0",
+      "definition": "other: a logic defect specific to the change, which no other class describes"
+    },
+    {
+      "id": "C1",
+      "definition": "carried: a previous round's finding re-posted because it is unresolved on this head"
+    },
+    {
+      "id": "C2",
+      "definition": "the PR description claims what the diff does not do"
+    },
+    {
+      "id": "C3",
+      "definition": "a report, record or doc misstates what the code or the data shows"
+    },
+    {
+      "id": "C4",
+      "definition": "stale or unbounded input accepted (freshness, age, timeout)"
+    },
+    {
+      "id": "C5",
+      "definition": "race, non-atomic or partial write of a shared file"
+    },
+    {
+      "id": "C6",
+      "definition": "silent failure: swallowed exception, ignored return code, fallback"
+    },
+    {
+      "id": "C7",
+      "definition": "a test does not guard the claim it names"
+    },
+    {
+      "id": "C8",
+      "definition": "wrong boundary, comparison, rounding or unit"
+    },
+    {
+      "id": "C9",
+      "definition": "a message or error lacks the object or the cause"
+    },
+    {
+      "id": "C10",
+      "definition": "a value hardcoded or duplicated instead of declared once"
+    },
+    {
+      "id": "pr-description",
+      "definition": "the finding is about the PR title or description alone and cites no file (file: null); a description claim cited at a file is C2"
+    }
+  ]
+}

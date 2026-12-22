@@ -16,6 +16,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import TextIO
 
 PREFIX = "hstack/agent-effort-gate"
@@ -25,6 +26,7 @@ RESUME_TOOL = "SendMessage"
 FABLE_MODULE, ACTOR_MODULE = "agent_effort_gate_fable", "agent_effort_gate_actor"
 CACHE_MODULE = "agent_effort_gate_cache"  # the transcript cache across hook runs: ``remember_transcripts``
 SPLIT_MODULE, RUNWAY_MODULE = "agent_effort_gate_split", "agent_effort_gate_runway"  # the pool-split reader, the runway
+OVERLOAD_MODULE = "agent_effort_gate_overload"  # a8: a NEW launch is held while the API is overloaded
 BUDGET_MODULE, BUDGET_KEY, BUDGET_LOG_NAME = "agent_effort_gate_budget", "Budget override:", "budget-overrides.jsonl"
 UNGATED_EFFORTS = ("low", "medium")  # the overall gate's lever: over budget, a new launch's effort goes down first
 REQUIRED_FIELDS = ("model", "effort")
@@ -78,7 +80,8 @@ POLICY = (
     f"burn over max(3 h, its median run / the cap) is at or over its /goal's general cap. `{BUDGET_KEY} <reason>` "
     "passes those two checks, logged. A Fable launch or resume is also refused while the account's weekly-limit runway "
     "(the gauge's `account` line) is shorter than the hours to its weekly reset; an unknown runway only warns, and "
-    f"`{BUDGET_KEY} <reason>` passes it too, logged. "
+    f"`{BUDGET_KEY} <reason>` passes it too, logged. A NEW launch (never a resume) is held after repeated API 529s "
+    "(2 in 10 min by default, `agent_hooks.launch_overload`); `Overload override: <reason>` passes it, logged. "
     f'A launch with subagent_type "{EXEMPT_SUBAGENT_TYPE}" is exempt: it inherits its parent\'s model.'
 )
 
@@ -217,12 +220,25 @@ def audit_dir() -> Path:
     return Path(os.environ.get(OVERRIDE_LOG_DIR_ENV) or str(Path.home() / ".hstack" / "agent-audit"))
 
 
+def sibling(name: str) -> ModuleType:
+    """The module ``name`` beside this file (under ``python3 -I`` this directory is off ``sys.path``: appended)."""
+    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+        sys.path.append(here)
+    return importlib.import_module(name)
+
+
+def fail_open(module: str, what: str, call: Callable[[ModuleType], tuple[str | None, str]]) -> tuple[str | None, str]:
+    """``call`` on the sibling ``module``; one that cannot load or run never refuses: ``what`` is allowed, warned."""
+    try:
+        return call(sibling(module))
+    except Exception as error:  # noqa: BLE001 -- these checks refuse only on what they could read
+        return None, f"{PREFIX}: WARNING, {what} allowed: {module} failed: {type(error).__name__}: {error}"
+
+
 def read_split(path: Path, session: object, now: float) -> tuple[dict[str, object] | None, str]:
     """The freshest usable pool split of ``path`` (``agent_effort_gate_split.py``, moved there to keep this file under
     its size cap): a missing or stale file is ``(None, "")``, a corrupt or unreadable one ``(None, note)``."""
-    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
-        sys.path.append(here)
-    split = importlib.import_module(SPLIT_MODULE)
+    split = sibling(SPLIT_MODULE)
     result: tuple[dict[str, object] | None, str] = split.read_split(
         path, session, now, SPLIT_MAX_AGE_SECONDS, SPLIT_CLOCK_SKEW_SECONDS)
     return result
@@ -241,10 +257,8 @@ def fable_verdict(tool_name: str, tool_input: object, transcript: object) -> tup
     ``python3 -I`` this directory is off ``sys.path``, so it is appended after the standard library and the siblings
     load from this ``scripts/``. A sibling that cannot load or run refuses, named: escaping, it would exit 1."""
     here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.append(here)
     try:
-        module = importlib.import_module(FABLE_MODULE)
+        module = sibling(FABLE_MODULE)
         verdict: tuple[str | None, str] = module.refusal(tool_name, tool_input, transcript, time.time(), os.environ)
     except Exception as error:  # noqa: BLE001 -- fails CLOSED, whatever stops the check
         return (f"{PREFIX}: {tool_name} refused: its Fable cap check {here}/{FABLE_MODULE}.py could not be loaded "
@@ -260,10 +274,9 @@ def launch_verdict(fields: dict[str, object], session: object, transcript: objec
     fable, gated = is_fable_model(fields["model"]), str(fields["effort"]).strip().lower() not in UNGATED_EFFORTS
     if not (fable or gated):
         return None, ""
-    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
-        sys.path.append(here)
+    here = str(Path(__file__).resolve().parent)
     try:
-        budget = importlib.import_module(BUDGET_MODULE).LaunchBudget(
+        budget = sibling(BUDGET_MODULE).LaunchBudget(
             fields, session, tagged_value(fields, BUDGET_KEY), audit / BUDGET_LOG_NAME, time.time(), append_override)
         verdict: tuple[str | None, str] = budget.verdict(transcript, fable, gated)
     except Exception as error:  # noqa: BLE001 -- fails CLOSED, whatever stops the check
@@ -274,14 +287,7 @@ def launch_verdict(fields: dict[str, object], session: object, transcript: objec
 
 def actor_verdict(raw: str, fields: dict[str, object], session: object, audit: Path, *, runtime: str = "claude",
                   breaches_for: Callable[[str, str, str], list[str]] = ceiling_breaches) -> tuple[str | None, str]:
-    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
-        sys.path.append(here)
-    try:
-        actor = importlib.import_module(ACTOR_MODULE)
-        verdict: tuple[str | None, str] = actor.verdict(raw, fields, session, audit, runtime, breaches_for)
-        return verdict
-    except Exception as error:  # noqa: BLE001 -- an actor budget that cannot be read never refuses (UNKNOWN)
-        return None, f"{PREFIX}: WARNING, launch allowed: {ACTOR_MODULE} failed: {type(error).__name__}: {error}"
+    return fail_open(ACTOR_MODULE, "launch", lambda m: m.verdict(raw, fields, session, audit, runtime, breaches_for))
 
 
 def runway_verdict(tool_name: str, tool_input: object, session: object, transcript: object,
@@ -289,16 +295,9 @@ def runway_verdict(tool_name: str, tool_input: object, session: object, transcri
     """``agent_effort_gate_runway.py`` (retro F20261123-3a1d2c): refuses a Fable launch or resume while the account's
     weekly-limit runway is shorter than the hours to its reset. A runway it cannot measure only warns, and so does a
     module that cannot load or run: this check never refuses on what it does not know."""
-    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
-        sys.path.append(here)
-    try:
-        runway = importlib.import_module(RUNWAY_MODULE)
-        verdict: tuple[str | None, str] = (
-            runway.launch_verdict(launch_fields(tool_input), session, audit) if tool_name == GATED_TOOL
-            else runway.resume_verdict(tool_input, transcript, audit))
-        return verdict
-    except Exception as error:  # noqa: BLE001 -- the runway guard refuses only on a measured runway
-        return None, f"{PREFIX}: WARNING, {tool_name} allowed: {RUNWAY_MODULE} failed: {type(error).__name__}: {error}"
+    return fail_open(RUNWAY_MODULE, tool_name, lambda runway: (
+        runway.launch_verdict(launch_fields(tool_input), session, audit) if tool_name == GATED_TOOL
+        else runway.resume_verdict(tool_input, transcript, audit)))
 
 
 def split_warning(fields: dict[str, object], session: object, audit: Path) -> tuple[str, str]:
@@ -341,8 +340,7 @@ def gate_outcome(raw: str, override_log: Path | None = None, audit: Path | None 
             return resume_outcome(tool_input, session, transcript, audit or audit_dir())
         if tool_name != GATED_TOOL:
             return ALLOW, "", ""
-        missing = missing_fields(tool_input)
-        fields = launch_fields(tool_input)
+        missing, fields = missing_fields(tool_input), launch_fields(tool_input)
     except UnreadableHookInput as error:
         return REFUSE, f"{PREFIX}: launch refused, unreadable hook input: {error}. {POLICY}", ""
     if missing:
@@ -357,11 +355,13 @@ def gate_outcome(raw: str, override_log: Path | None = None, audit: Path | None 
     refusal, actor_note = (refusal, "") if refusal else actor_verdict(raw, fields, session, directory)
     refusal, runway_note = (refusal, "") if refusal else runway_verdict(tool_name, tool_input, session, transcript,
                                                                          directory)
+    refusal, held_note = (refusal, "") if refusal else fail_open(  # a8: never on a resume, fails open
+        OVERLOAD_MODULE, "launch", lambda held: held.verdict(fields, session, transcript, directory))
     if refusal:
         return REFUSE, f"{refusal} {fable_note}".strip(), ""
     warning, note = split_warning(fields, session, directory)
-    return ALLOW, " ".join(part for part in (message, fable_note, actor_note, runway_note, warning) if part), "\n".join(
-        part for part in (note, fable_note, actor_note) if part)
+    return ALLOW, " ".join(part for part in (message, fable_note, actor_note, runway_note, held_note, warning)
+                           if part), "\n".join(part for part in (note, fable_note, actor_note, held_note) if part)
 
 
 def decide(raw: str, override_log: Path | None = None, audit: Path | None = None,
@@ -386,10 +386,8 @@ def main(stdin: TextIO | None = None, stderr: TextIO | None = None, stdout: Text
 def remember_transcripts(audit: Path) -> None:
     """Turn on ``agent_effort_gate_cache.py`` (each transcript's verified calls kept between hook runs: a launch reads
     what was appended since). One that cannot load is named on stderr, never refuses: every file is read in full."""
-    if (here := str(Path(__file__).resolve().parent)) not in sys.path:
-        sys.path.append(here)
     try:
-        importlib.import_module(CACHE_MODULE).install(audit)
+        sibling(CACHE_MODULE).install(audit)
     except Exception as error:  # noqa: BLE001 -- the cache only saves time: it never decides a launch
         print(f"{PREFIX}: WARNING: no transcript cache, every transcript is read in full: {error!r}", file=sys.stderr)
 

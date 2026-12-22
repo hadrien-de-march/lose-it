@@ -108,6 +108,7 @@ class BoardConfig:
     #: The universal pool scaler's served ledger (hstack#3839 phase 5); ``None`` (unset, or a config rendered before
     #: this key): the queue-wait row is NA.
     pool_served_ledger: str | None = None
+    pool_member_ledger: str | None = None  #: a consumer's read of that ledger: only its own queue wait and blind rows
     #: A pool member whose p90 queue wait is past this many seconds WARNs.
     pool_queue_wait_warn_seconds: int = 600
     pool_tier_wait_quality_seconds: int = 120  #: the quality tier's p90 pool wait bound (hstack#4715 P4)
@@ -318,7 +319,7 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
             "pr_no_run_bound_minutes", "review_high_under_min_pr_lines", "section_deadline_seconds")},
         "pool_app_coverage": payload.get("pool_app_coverage"),
         **{key: _optional_text(payload, key, path) if key in payload else None
-           for key in ("pool_mirror_stamp", "pool_mirror_image_record")},
+           for key in ("pool_mirror_stamp", "pool_mirror_image_record", "pool_member_ledger")},
         "consumers": _consumers(payload, path),
         "innovation_globs": _names(payload, "innovation_globs", path)
         if "innovation_globs" in payload else DEFAULT_INNOVATION_GLOBS,

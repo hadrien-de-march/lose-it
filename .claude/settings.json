@@ -59,6 +59,17 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-reader-stop: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; the stop is allowed\" >&2; exit 1; }; hook=\"$repo_root/scripts/room_reader_stop_hook.py\"; [ -f \"$hook\" ] || { echo \"hstack/room-reader-stop: $hook is missing; the stop is allowed\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -ne 2 ] || rc=1; exit \"$rc\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

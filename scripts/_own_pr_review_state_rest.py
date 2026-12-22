@@ -6,8 +6,9 @@ and 2,857 at peak, until the account's shared GraphQL bucket ran dry. NOW the sa
 reads behind :mod:`_gh_rest_etag_cache` (a ``304 Not Modified`` costs no quota), translated field by field into the
 GraphQL shape the classifier already reads, so nothing downstream changes:
 
-* ``pulls/N`` gives head/base refs, title, body, url, labels and mergeability: ``mergeable`` true/false/null is
-  ``MERGEABLE``/``CONFLICTING``/``UNKNOWN`` and ``mergeable_state`` upper-cased is ``mergeStateStatus`` (the same enum);
+* ``pulls/N`` (:func:`read_pull`: ``If-Modified-Since`` while the base tip stands still, because its ETag moves on
+  every push to the repository, hstack#6943) gives head/base refs, title, body, url, labels and mergeability:
+  ``mergeable`` true/false/null is ``MERGEABLE``/``CONFLICTING``/``UNKNOWN`` and ``mergeable_state`` upper-cased is ``mergeStateStatus`` (the same enum);
 * ``issues/N/comments`` and ``pulls/N/reviews`` give the comments and reviews; a bot's REST login carries a
   ``[bot]`` suffix that GraphQL's does not, so it is dropped (``github-actions[bot]`` reads ``github-actions``);
 * ``commits/<sha>/check-runs`` (latest per check, as the rollup) and ``commits/<sha>/status`` give
@@ -26,12 +27,17 @@ import json
 import os
 import sys
 import time
-from typing import Callable, TypeVar  # noqa: UP035 -- the review runner may run Python 3.8
+import urllib.parse
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from typing import Callable, Tuple, TypeVar  # noqa: UP035 -- the review runner may run Python 3.8
 
 from _gh_rest_etag_cache import (
+    Record,
     RestRateLimited,
     RestUnavailable,
     Runner,
+    cache_key,
     get_all,
     get_json,
     read_record,
@@ -48,6 +54,21 @@ TRANSPORT_ENV = "HSTACK_REVIEW_STATE_TRANSPORT"
 #: Longest a cached closing-reference list is trusted while the PR's ``updated_at`` and head stand still: a manual
 #: "Development" link is the one change that might not move ``updated_at``, and this bounds how long it can hide.
 CLOSING_REFS_MAX_AGE_SECONDS = 900
+
+#: ``(base ref, its tip sha, the tip commit's committer date in POSIX seconds)``, as :func:`_base_tip` reads it.
+BaseTip = Tuple[str, str, float]  # noqa: UP006 -- runtime alias, Python 3.8
+
+#: Longest a PR body is revalidated by date before an ETag read refreshes it: the backstop for a mergeability GitHub
+#: changed without moving the PR's ``updated_at`` or its base tip (hstack#6943).
+PULL_BY_DATE_MAX_AGE_SECONDS = 3600
+
+#: A body read within this many seconds of its own ``Last-Modified`` (server clock) is never revalidated by date:
+#: ``If-Modified-Since`` has one-second resolution, so a change in that same second would read as unchanged.
+PULL_DATE_MARGIN_SECONDS = 2
+
+#: A body GitHub served less than this many seconds after the base tip's commit is never revalidated by date: GitHub
+#: recomputes mergeability after the base moves, and a body read meanwhile may carry the old answer.
+PULL_SETTLE_SECONDS = 60
 
 _CLOSING_REFS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
@@ -152,9 +173,120 @@ def _pull_repo(pull: JsonObject, pr: int) -> str:
     return full_name
 
 
+def read_pull(pr: int, repo: str | None, run: Runner = run_gh) -> JsonObject:
+    """``pulls/N``, a free 304 while the PR is unchanged although every push in the repository moves its ETag.
+
+    BEFORE (hstack#6943): ``pulls/N`` embeds ``head.repo`` and ``base.repo``, whose ``pushed_at`` moves on a push to
+    ANY branch, so its ETag changed between nearly every two reads and every classification was charged for it (two
+    reads of one idle PR on 2026-12-21 differed ONLY in those two ``pushed_at``). Every field the classifier reads
+    moves the PR's ``Last-Modified`` (its ``updated_at``) except mergeability, which follows the head (that moves it)
+    and the base tip. So the read offers ``If-Modified-Since`` only when the base tip read just now (an ETag read
+    every PR of that base shares) is the tip stored with the body and :func:`_since` finds the body settled; any
+    other case is the ETag read it always was. The cache never skips a read: GitHub answers every one.
+
+    The settle clock is the tip commit's committer date: the merge time for every merge made on GitHub, the only way
+    these bases move (no push to ``main``). A push of commits dated long before would settle at once; the 1-hour
+    :data:`PULL_BY_DATE_MAX_AGE_SECONDS` bounds that case.
+    """
+    endpoint = f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}"
+    key = cache_key(endpoint)
+    cached = read_record(key, quiet=True)  # the get_json below names an unreadable entry, once
+    prior = _cached_pull(cached)
+    tip = _base_tip(prior, pr, run) if prior is not None else None
+    pull = get_json(endpoint, run, since=_since(cached, prior, tip), extra=_tip_fields(tip))
+    if prior is None:
+        _stamp_tip(key, pull, pr, run)
+    return pull
+
+
+def _cached_pull(cached: Record | None) -> JsonObject | None:
+    try:
+        body = json.loads(str(cached.get("body") or "")) if cached is not None else None
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _tip_fields(tip: BaseTip | None) -> Record | None:
+    return {"base_ref": tip[0], "base_tip": tip[1]} if tip is not None else None
+
+
+def _stamp_tip(key: str, pull: JsonObject, pr: int, run: Runner) -> None:
+    """Store *pull*'s base tip with a first read's record. The tip is read AFTER the body, so a tip that moved in
+    between has a commit newer than the body: :func:`_since` refuses the record until it settles. No record, no
+    read."""
+    record = read_record(key)
+    if record is None or record.get("base_tip") is not None:
+        return
+    fields = _tip_fields(_base_tip(pull, pr, run))
+    if fields is not None:
+        write_record(key, {**record, **fields})
+
+
+def _base_tip(pull: JsonObject, pr: int, run: Runner) -> BaseTip | None:
+    """``(base ref, its tip sha, the tip commit's committer date)`` of *pull*'s base from ``branches/<ref>`` (an ETag
+    read every PR of that base shares), or ``None`` (named on stderr) when REST cannot read it; a rate-limit refusal
+    is raised. A merge made on GitHub commits with the merge time as its committer date, on GitHub's own clock."""
+    ref = str(_dict_at(pull, "base").get("ref") or "")
+    if not ref:
+        return None
+    try:
+        branch = get_json(f"repos/{_pull_repo(pull, pr)}/branches/{urllib.parse.quote(ref, safe='/')}", run)
+    except RestRateLimited:
+        raise
+    except RestUnavailable as exc:
+        branch = {"unreadable": str(exc)}
+    commit = _dict_at(branch, "commit")
+    sha = commit.get("sha")
+    moved_at = _iso_seconds(_dict_at(_dict_at(commit, "commit"), "committer").get("date"))
+    if not isinstance(sha, str) or not sha or moved_at is None:
+        cause = branch.get("unreadable") or "no tip sha or committer date in the answer"
+        print(f"own_pr_review_state: base tip {ref!r} of PR #{pr} unreadable ({cause}); the PR is read by its ETag",
+              file=sys.stderr)
+        return None
+    return ref, sha, moved_at
+
+
+def _since(cached: Record | None, prior: JsonObject | None, tip: BaseTip | None) -> str | None:
+    """The cached ``Last-Modified`` when a date revalidation cannot hide a change the classifier reads, else ``None``.
+
+    It needs: the stored tip IS the base tip now (same ref, same sha) and a known ``mergeable`` (``null`` means
+    GitHub is still computing it); a body GitHub served (its ``Date``) :data:`PULL_SETTLE_SECONDS` after the tip
+    commit and :data:`PULL_DATE_MARGIN_SECONDS` after its own ``Last-Modified`` (one-second resolution); younger than
+    :data:`PULL_BY_DATE_MAX_AGE_SECONDS` on this host's clock, the backstop.
+    """
+    if cached is None or prior is None or tip is None:
+        return None
+    ref, sha, moved_at = tip
+    same_tip = cached.get("base_ref") == ref == _dict_at(prior, "base").get("ref") and cached.get("base_tip") == sha
+    last_modified, fetched = cached.get("last_modified"), cached.get("fetched_at")
+    served, modified = _http_seconds(cached.get("date")), _http_seconds(last_modified)
+    if not (same_tip and isinstance(prior.get("mergeable"), bool) and isinstance(fetched, (int, float))
+            and served is not None and modified is not None):
+        return None
+    settled = served - modified >= PULL_DATE_MARGIN_SECONDS and served - moved_at >= PULL_SETTLE_SECONDS
+    return str(last_modified) if settled and time.time() - fetched < PULL_BY_DATE_MAX_AGE_SECONDS else None
+
+
+def _http_seconds(value: object) -> float | None:
+    """POSIX seconds of an HTTP date, or ``None`` when it does not parse."""
+    try:
+        return parsedate_to_datetime(str(value)).timestamp() if isinstance(value, str) and value else None
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _iso_seconds(value: object) -> float | None:
+    """POSIX seconds of an ISO 8601 date (``Z`` or an offset), or ``None`` when it does not parse."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
 def rest_pr_view(pr: int, repo: str | None, run: Runner = run_gh) -> JsonObject:
     """The ``gh pr view --json ...`` payload of ``own_pr_review_state``, read over REST (see the module docstring)."""
-    pull = get_json(f"repos/{repo or '{owner}/{repo}'}/pulls/{pr}", run)
+    pull = read_pull(pr, repo, run)
     full = _pull_repo(pull, pr)
     payload = _pull_fields(pull)
     sha = str(payload.get("headRefOid") or "")

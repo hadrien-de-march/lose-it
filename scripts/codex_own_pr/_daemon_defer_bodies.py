@@ -332,30 +332,34 @@ def _require_verdict_of_head(verdict: str, *, current_head: str, pr_number: int,
 
 
 def _theme_section_resolver(
-    *, policy: object, pr_number: int, repo: str, current_head: str, owner_slug: str, verdict: str
+    *, policy: object, pr_number: int, repo: str, current_head: str, owner_slug: str, verdict: str,
+    run_gh: Callable[[Sequence[str]], str] | None = None,
 ) -> Callable[[], int]:
     """Under the filing claims: append this parent's section to its theme tracker and return that tracker.
 
     *verdict* is the ONE verdict read the caller also built the parent's cross-link from: a second read here could
-    see a same-head re-review and record other findings than the cross-link (hstack#5481 MEDIUM 2)."""
+    see a same-head re-review and record other findings than the cross-link (hstack#5481 MEDIUM 2). *run_gh* is the
+    ``gh`` runner (default :func:`_theme_gh`); a test passes its in-memory fake."""
     _require_verdict_of_head(verdict, current_head=current_head, pr_number=pr_number, repo=repo)
-    dtt = _theme_tracker_module()
-    run_gh = _theme_gh(dtt)
+    dtt = _theme_tracker_module()  # before the runner: a broken install refuses first
+    run_gh = run_gh if run_gh is not None else _theme_gh(dtt)
 
     def resolve() -> int:
         try:
             section = dtt.render_section(
                 parent=pr_number, owner=owner_slug.strip() or THEME_UNRESOLVED_OWNER,
-                source_sha=current_head.lower(), medium_lines=dtt.checked_lines(run_gh, repo, pr_number, verdict),
-            )
+                source_sha=current_head.lower(), medium_lines=dtt.checked_lines(run_gh, repo, pr_number, verdict))
             theme = dtt.theme_of(dtt.changed_files(run_gh, repo=repo, parent=pr_number), policy)
+            # hstack#6668 (second finding): plan the destination BEFORE the theme lock, as the orchestrator does;
+            # under the lock append_section only re-reads the chosen tracker. One permission reader serves both.
+            kw = dict(repo=repo, theme=theme, parent=pr_number, source_sha=current_head.lower(), section=section,
+                      permission_for=dtt.repo_permission(repo))
+            plan = dtt.plan_append(run_gh, **kw)
             with dtt.theme_lock(repo, theme, root=dtt.LOCK_ROOT):
-                resolution = dtt.append_section(
-                    run_gh, repo=repo, theme=theme, parent=pr_number, source_sha=current_head.lower(), section=section
-                )
-                dtt.supersede_after_append(  # medium-followups row 2: one open section per parent
-                    run_gh, repo=repo, theme=theme, parent=pr_number, source_sha=current_head.lower(),
-                    number=resolution.number, verdict=verdict, permission_for=dtt.repo_permission(repo))
+                resolution = dtt.append_section(run_gh, **kw, plan=plan)
+                # medium-followups row 2: one open section per parent
+                dtt.supersede_after_append(run_gh, **{k: v for k, v in kw.items() if k != "section"},
+                                           number=resolution.number, verdict=verdict)
         except (dtt.OrchestrateDeferError, dtt.ThemeSectionError, dtt.ThemeMapError, OSError) as exc:
             raise OrchestrateDeferError(f"theme tracker for parent #{pr_number} in {repo}: {exc}") from exc
         logger.info(

@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 """``scripts/check_standing_programmes.py``: an operator-ruled plan never stalls with nothing in flight.
 
-OPERATOR RULING 2026-11-14 ~12:58 Paris: a ruled seven-PR plan stalled for 11 h after
-its first PR. The rule ("Ruled programmes never stall", managed CLAUDE.md block): an
-open programme has an agent or a PR in flight until its plan is done. The header
-format a plan file carries is ``docs/standing-programmes.md``.
+OPERATOR RULING 2026-11-14 ~12:58 Paris: a ruled seven-PR plan stalled for 11 h after its first PR. The rule ("Ruled
+programmes never stall", managed CLAUDE.md block): an open programme has an agent or a PR in flight until its plan is
+done. The header format, the in-flight sources and the rows' states are ``docs/standing-programmes.md``.
 
-Plan files are the ``standing_programmes.plan_globs`` of the BASE branch's
-``.hstack.yaml`` (default ``["docs/plans/*.md"]``), so a PR cannot hide its own plan, and the plan files
-are read from that base ref too (hstack#5218): a checkout behind its base, or a branch's own plan edits,
-never change a verdict about the base. ``--working-tree`` grades the checkout's plan files instead (a PR's
-headers, validated on what it proposes).
-An OPEN programme with a ``todo`` or ``building`` PR FAILs unless something is in
-flight: a planned PR in state ``open`` that is OPEN on GitHub, an OPEN PR whose body
-carries the line ``Programme: <id>`` (``standing_programmes_prs.py``: no plan edit per
-state change), or an ``in_flight`` declaration younger than the TTL (6 h: half the 11 h
-stall behind the ruling, and longer than the step cadence at which a live agent refreshes
-``at``), or an ``operational`` row whose measured ``evidence`` is fresh (docs/standing-programmes.md). A ``deferred``
-row (``until`` + ``ruling``, hstack#4942) is no stall while its
-trigger is unmet, and FAILs once that trigger is met or unreadable. A plan with no header is
-reported, never graded. ``--offline`` validates the headers only (no network); ``--open-prs``
-(numbers, no bodies) or ``--open-prs-file`` (``gh pr list --json number,body`` output) inject
-the open-PR list instead of asking ``gh``. A plan's ``owner`` and ``hstack_rows``: ``standing_programmes_owner.py``.
+Plan files are the ``standing_programmes.plan_globs`` of the BASE branch's ``.hstack.yaml`` (default
+``["docs/plans/*.md"]``), read from that base ref too (hstack#5218); ``--working-tree`` grades the checkout's plan
+files instead. An OPEN programme with a ``todo`` or ``building`` row FAILs (STALLED) unless something is in flight:
+a planned PR ``open`` on GitHub, an OPEN PR whose body carries ``Programme: <id>``, an ``in_flight`` stamp younger
+than the TTL (6 h), or an ``operational`` row with fresh ``evidence``. A ``deferred`` row is no stall while its
+trigger is unmet. A ``todo``/``building`` row that a MERGED PR names with ``Programme: <id>/<row>`` is built: it is a
+WARN ``plan row stale``, never a stall (``standing_programmes_reader.py``). ``--offline`` validates the headers only;
+``--open-prs``/``--open-prs-file`` and ``--merged-prs-file`` inject the listings instead of asking ``gh`` (merged PRs
+are read from ``gh`` only when the open PRs are). A plan's ``owner``: ``standing_programmes_owner.py``.
 
 Exit 0 ok, 1 findings (a stall, a bad field, a false ``open`` claim), 2 unreadable input.
 """
@@ -56,7 +48,7 @@ from standing_programmes_prs import (
 )
 from standing_programmes_prs import HeaderError as HeaderError  # re-exported: consumers import it from here
 from standing_programmes_prs import plan_globs as plan_globs  # re-exported, as above
-from standing_programmes_reader import evidence_commands, evidence_reader
+from standing_programmes_reader import MERGED_HELP, evidence_commands, evidence_reader, merged_listing, merged_unbuilt
 
 EXIT_OK, EXIT_FINDINGS, EXIT_UNREADABLE, DEFAULT_TTL_HOURS = 0, 1, 2, 6.0
 STATUSES = ("open", "done", "paused-by-operator")
@@ -237,9 +229,10 @@ def _iso_date(value: str) -> bool:
 
 
 def grade(programme: Programme, open_prs: Mapping[int, str], now: datetime, ttl: timedelta,
-          read: EvidenceReader | None = None) -> list[tuple[str, str]]:
+          read: EvidenceReader | None = None, merged: Mapping[int, str] | None = None) -> list[tuple[str, str]]:
     """(level, reason) lines for one open programme: FAIL on a stall or a false ``open`` claim, else OK or WARN.
-    ``read`` measures the ``operational`` rows' evidence; without it none counts as in flight.
+    ``read`` measures the ``operational`` rows' evidence; without it none counts as in flight. ``merged`` (the
+    merged PRs' bodies; ``None``: not read) marks a row a merged PR names as built (a stale-row WARN).
 
     A programme that is not open is not graded for a stall, but its deferred triggers still are."""
     found: list[tuple[str, str]] = []
@@ -255,14 +248,15 @@ def grade(programme: Programme, open_prs: Mapping[int, str], now: datetime, ttl:
                                   "record it merged or dropped"))
     fresh, flight = _flight(programme, now, ttl, found)
     counted, stale = _counted(programme, open_prs, live, read, now, found)
-    unbuilt = [pr for pr in programme.prs if pr.state in UNBUILT | {"operational"}]
+    built = merged_unbuilt(programme.ident, [(pr.key, pr.state) for pr in programme.prs], merged, found)
+    unbuilt = [pr for pr in programme.prs if pr.state in UNBUILT | {"operational"} and pr.key not in built]
     if unbuilt and not counted and not fresh:
         nxt = unbuilt[0]
         found.append(("FAIL", f"STALLED: {len(unbuilt)} planned PR(s) unbuilt, next is {nxt.key} ({nxt.title!r}), "
                               f"and nothing is in flight: no planned PR is open on GitHub and no open PR has "
                               f"the line 'Programme: {programme.ident}' in its body, {flight}{stale}. "
                               "Launch the next PR's builder now and record it in programme.in_flight"))
-    elif not unbuilt and not declared and not counted and not held:
+    elif not unbuilt and not declared and not counted and not held and not built:
         found.append(("WARN", "every planned PR is merged or dropped: set programme.status to done"))
     elif not found:
         found.append(("OK", f"in flight: {', '.join(counted) or flight}"))
@@ -304,7 +298,7 @@ def _flight(programme: Programme, now: datetime, ttl: timedelta, found: list[tup
 
 def check_file(rel: str, text: str, open_prs: Mapping[int, str] | None, now: datetime, ttl: timedelta,
                read: EvidenceReader | None = None, owners: OwnerPolicy = OwnerPolicy(),
-               hstack: HstackListing | None = None) -> list[tuple[str, str]]:
+               hstack: HstackListing | None = None, merged: Mapping[int, str] | None = None) -> list[tuple[str, str]]:
     """Lines for one plan file's text; ``open_prs`` ``None`` validates the header only (offline)."""
     yaml_text = front_matter(text, rel)
     header = yaml_load(yaml_text, f"{rel} header") if yaml_text is not None else None
@@ -315,22 +309,21 @@ def check_file(rel: str, text: str, open_prs: Mapping[int, str] | None, now: dat
     if programme is None:
         return [("NOHEADER", f"{rel}: no programme header, so it cannot be checked (docs/standing-programmes.md)")]
     graded = ([("OK", f"header valid ({programme.status}); stall not graded offline")] if open_prs is None
-              else grade(programme, open_prs, now, ttl, read))
+              else grade(programme, open_prs, now, ttl, read, merged))
     return [(level, f"{rel}:{programme.ident}: {reason}")
             for level, reason in owner_review(header, programme, rel, graded, owners, hstack)]
 
 
 def run(repo_root: Path, config_text: str, config_source: str, open_prs: Mapping[int, str] | None,
         now: datetime, ttl: timedelta, *, plans_ref: str | None,
-        hstack_prs: Mapping[int, str] | None = None) -> tuple[int, list[str]]:
+        hstack_prs: Mapping[int, str] | None = None, merged: Mapping[int, str] | None = None) -> tuple[int, list[str]]:
     """Check every plan file at ``plans_ref`` (``None``: the worktree); (exit code, report lines)."""
     try:
         globs, owners = plan_globs(config_text, config_source), owner_policy(config_text, config_source)
         hstack = lister(repo_root, owners, hstack_prs) if open_prs is not None else None
         read = evidence_reader(repo_root, plans_ref, evidence_commands(config_text, config_source), now)
         lines = [line for rel, text in plan_texts(repo_root, globs, plans_ref)
-                 for line in check_file(rel, text, open_prs, now, ttl, read, owners,
-                                        hstack)]
+                 for line in check_file(rel, text, open_prs, now, ttl, read, owners, hstack, merged)]
         lines += malformed_lines(open_prs or {})
     except Unreadable as exc:
         return EXIT_UNREADABLE, [f"{PREFIX} UNREADABLE {exc}"]
@@ -360,6 +353,7 @@ def _parser() -> argparse.ArgumentParser:
     source.add_argument("--offline", action="store_true", help="validate headers only; never call gh")
     source.add_argument("--open-prs", type=_open_prs_arg, help="comma-separated open PR numbers instead of gh")
     source.add_argument("--open-prs-file", type=Path, help="a saved 'gh pr list --json number,body' instead of gh")
+    parser.add_argument("--merged-prs-file", type=Path, help=MERGED_HELP)
     parser.add_argument("--hstack-open-prs-file", type=Path, help="the other repository's saved PR listing, as above")
     parser.add_argument("--ttl-hours", type=float, default=DEFAULT_TTL_HOURS, help="in_flight freshness (default 6)")
     parser.add_argument("--now", type=datetime.fromisoformat, help="the instant to grade at (ISO, with offset)")
@@ -376,11 +370,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             text, source = base_config_text(root, args.base_ref), f"{args.base_ref}:{CONFIG}"
         open_prs = None if args.offline else args.open_prs
+        searched = open_prs is None and args.open_prs_file is None and not args.offline
         other = None if args.hstack_open_prs_file is None else load_listing(args.hstack_open_prs_file)
         if args.open_prs_file is not None:
             open_prs = load_listing(args.open_prs_file)
-        elif open_prs is None and not args.offline:
+        elif searched:
             open_prs = fetch_open_prs(root)
+        merged = merged_listing(root, args.merged_prs_file, searched)  # a saved listing replaces the search
     except (Unreadable, OSError) as exc:
         print(f"{PREFIX} UNREADABLE {exc}", file=sys.stderr)
         return EXIT_UNREADABLE
@@ -388,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{PREFIX} UNREADABLE --now needs a UTC offset and --ttl-hours must be positive", file=sys.stderr)
         return EXIT_UNREADABLE
     code, lines = run(root, text, source, open_prs, now, timedelta(hours=args.ttl_hours),
-                      plans_ref=None if args.working_tree else args.base_ref, hstack_prs=other)
+                      plans_ref=None if args.working_tree else args.base_ref, hstack_prs=other, merged=merged)
     for line in lines:
         print(line, file=sys.stdout if code == EXIT_OK else sys.stderr)
     return code
