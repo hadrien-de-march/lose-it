@@ -185,9 +185,9 @@ def tracker_material(body: str, *, theme: bool, parents: frozenset[int] | None, 
     reader calls (``agent-review.sh``, ``_own_pr_review_state_chain``, and a consumer's own writer).
 
     *body* is the tracker as ``_own_pr_review_state_chain`` reads it: a per-parent tracker's issue body (returned
-    whole), or a theme tracker's ``theme_comments_body``, whose comment rule is explicit: only ``## Parent #<pr>``
+    whole), or a theme tracker's ``void_checked_theme_body``, whose comment rule is explicit: only ``## Parent #<pr>``
     section comments count, each by an author with write, maintain or admin permission, up to the first
-    ``**Sealed by:**`` comment; cross-links, ``**Sections done by:**`` ticks, discussion and anything after the
+    ``**Sealed by:**`` comment that is not void (:func:`seal_is_void`); cross-links, ``**Sections done by:**`` ticks, discussion and anything after the
     first seal never count. Of those, :func:`theme_scope` keeps the sections *parents* names (else ``1..upto``),
     less the sections a docs-ledger PR folds away (*folded*, ``_deferral_theme_fold_lines.folded_sections``).
     """

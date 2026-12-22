@@ -55,7 +55,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from _deferral_theme_cap import CAP_RULING
-from _deferral_theme_close import checked_section_state
 from _deferral_theme_fold_lines import FoldLine, PerParentSource, findings_of, per_parent_number, per_parent_source
 from _deferral_theme_fold_place import FoldError, GhRunner, PermissionFor, precheck
 from _deferral_theme_fold_place import place as _place
@@ -71,7 +70,7 @@ from _deferral_theme_sections import (
     theme_title,
 )
 from _own_pr_review_state_chain import repo_permission
-from _theme_inventory_scope import void_seals
+from _theme_void_bodies import void_checked_section_state
 from codex_own_pr import deferral_theme_tracker as dtt
 from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
@@ -224,10 +223,7 @@ def plan(
     if src.get("state") != "OPEN":
         raise FoldError(f"source #{source} is {src.get('state')}: only an open tracker is folded before its close")
     rows = _rows(src, source)  # a partial's seal is void (OPERATOR RULING 2026-12-01; hstack#5756): read past it
-    state = checked_section_state(rows, permission_for, tracker=source)
-    if state.sealed_by is not None:
-        void = void_seals(run_gh, repo=repo, tracker=source, comments=rows)
-        state = checked_section_state(rows, permission_for, tracker=source, void=void)
+    state = void_checked_section_state(rows, permission_for, run_gh=run_gh, repo=repo, tracker=source)
     _check_destination(run_gh, repo=repo, destination=destination, row=dst, permission_for=permission_for)
     return theme, list(state.open_sections)
 

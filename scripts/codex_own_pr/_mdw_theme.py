@@ -39,7 +39,6 @@ from _deferral_original_dismissal import gh_comment_reader
 from _deferral_theme_close import (
     PermissionFor,
     SectionState,
-    checked_section_state,
     declared_sections,
     has_sections_line,
     render_done,
@@ -53,6 +52,7 @@ from _deferral_theme_sections import (
     theme_title,
 )
 from _theme_inventory_scope import partial_tracker_numbers
+from _theme_void_bodies import void_checked_section_state
 from _tracker_commit_close import CommitCloseError, commit_closing_prs
 from deferral_theme_split import split_discharges
 
@@ -99,14 +99,15 @@ def _same_commit(a: str, b: str) -> bool:
     return len(a) >= 7 and len(b) >= 7 and (a.startswith(b) or b.startswith(a))
 
 
-def _state(row: Mapping[str, object], number: int, permission_for: PermissionFor) -> SectionState:
-    """A theme tracker row's sections and seal (by writers only) and the watchdog's own ticks, through the one
-    writer check (``checked_section_state``); a refused author or a failed lookup names the tracker."""
+def _state(row: Mapping[str, object], number: int, permission_for: PermissionFor, run_gh: GhRunner, repo: str
+           ) -> SectionState:
+    """A theme tracker row's writer-checked sections, seal and watchdog ticks, read past a partial's void seal
+    (``void_checked_section_state``, lose-it#26798); a refusal or an unreadable sealer names the tracker."""
     comments = row.get("comments")
     if not isinstance(comments, list) or not all(isinstance(c, dict) for c in comments):
         raise OrchestrateDeferError(f"theme tracker #{number}: `gh issue view` returned no comment list")
     try:
-        return checked_section_state(comments, permission_for, tracker=number)
+        return void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=number)
     except ThemeSectionError as exc:
         raise OrchestrateDeferError(str(exc)) from exc
 
@@ -145,11 +146,10 @@ def existing_section_tracker(
     """The theme tracker already holding this (parent, Source SHA) as a counted, live or discharged section.
 
     The section must carry ``expected_lines``, the current verdict's MEDIUM records: a second review of the
-    same head can change them, and the append path dedups on the SHA alone, so a mismatch is refused here.
-    """
+    same head can change them, and the append path dedups on the SHA alone, so a mismatch is refused here."""
     for number in _theme_numbers(run_gh, repo=repo, title=theme_title(theme), parent=parent):
         row = dtt._view(run_gh, repo=repo, number=number)
-        state = _state(row, number, permission_for)
+        state = _state(row, number, permission_for, run_gh, repo)
         matching = [s for s in state.counted if s.parent == parent and _same_commit(s.source_sha, head)]
         if matching and _discharged(run_gh, repo=repo, row=row, number=number, parent=parent, done=state.done,
                                     permission_for=permission_for, source_sha=matching[-1].source_sha):
@@ -257,14 +257,15 @@ def _snapshot(run_gh: GhRunner) -> Callable[[str], Mapping[str, object]]:
 
 
 def _theme_states(
-    view: Callable[[str], Mapping[str, object]], *, repo: str, trackers: list[int], permission_for: PermissionFor
+    view: Callable[[str], Mapping[str, object]], *, repo: str, trackers: list[int], permission_for: PermissionFor,
+    run_gh: GhRunner,
 ) -> dict[int, SectionState]:
     """The referenced trackers that are THEME trackers, each with its state; read before anything is written."""
     states: dict[int, SectionState] = {}
     for tracker in trackers:
         row = view(bound.identity(repo, tracker))
         if is_theme_tracker(_issue_text(row, "title", tracker), _issue_text(row, "body", tracker)):
-            states[tracker] = _state(row, tracker, permission_for)
+            states[tracker] = _state(row, tracker, permission_for, run_gh, repo)
     return states
 
 
@@ -295,7 +296,7 @@ def _tick_one(run_gh: GhRunner, *, repo: str, tracker: int, state: SectionState,
         closed = bound.close_when_done(run_gh, repo, tracker, state, pr_number, dtt._view, permission_for)
         return f"#{tracker}: nothing graded RESOLVED and open to tick for {sorted(declared)}{closed}"
     run_gh(["issue", "comment", str(tracker), "--repo", repo, "--body", render_done(pr_number, to_tick, dismissed)])
-    after = _state(dtt._view(run_gh, repo=repo, number=tracker), tracker, permission_for)
+    after = _state(dtt._view(run_gh, repo=repo, number=tracker), tracker, permission_for, run_gh, repo)
     named = ", ".join(f"#{s.parent} at {s.source_sha[:12]}" for s in to_tick)
     if not bound.tick_read_back(after, to_tick):
         raise OrchestrateDeferError(f"posted the done comment of #{pr_number} on #{tracker}, but it does not read "
@@ -331,13 +332,13 @@ def _verdict_grades(pr: Mapping[str, object], *, repo: str, pr_number: int, run_
             return readers.setdefault(owner_repo, permission_for if owner_repo == repo.lower()
                                       else repo_permission(owner_repo))
         proven = bound.ledger_proven(verdict)  # fixed on main, proven by the ledger (founders' decision 2026-12-21)
-        bound.require_ledger_digests(proven, view, permissions, pr_number=pr_number)  # the sections it reviewed
+        bound.require_ledger_digests(proven, view, permissions, pr_number=pr_number, run_gh=run_gh)  # as reviewed
         if proven and not bound.grades_originals(verdict):  # a reviewer grading no original: the ledger alone
             return _Grades(dict.fromkeys(proven, True), frozenset(), {})
         grades = bound.original_grades(verdict, pr_number=pr_number)
         grades.update({ident: True for ident in proven if ident not in grades})
         body = str(pr.get("body") or "")
-        bound.require_graded_inventory(verdict, grades, body, view, pr_number=pr_number, permissions=permissions)
+        bound.require_graded_inventory(verdict, grades, body, view, permissions, pr_number=pr_number, run_gh=run_gh)
         dismissed, refusals = bound.checked_dismissals(
             verdict, grades, body, lambda: run_gh(["pr", "diff", str(pr_number), "--repo", repo]), gh_comment_reader,
             permissions, pr_number=pr_number)
@@ -351,8 +352,7 @@ def _declared_in_theme_mode(run_gh: GhRunner, *, repo: str, pr_number: int, pr: 
     """The PR's declared sections in theme mode, or the no-action result (no line, or per_parent at the base).
 
     Only the PRESENCE of a ``Sections:`` line is read before the mode: a prose line of that shape in a
-    per_parent repository is never parsed, so it can never fail the step.
-    """
+    per_parent repository is never parsed, so it can never fail the step."""
     body = str(pr.get("body") or "")
     if not has_sections_line(body):
         return WatchdogResult(pr_number, "no-action", "the PR body names no `Sections:`; nothing to tick")
@@ -386,7 +386,7 @@ def tick_theme_sections(run_gh: GhRunner, *, repo: str, pr_number: int) -> Watch
         raise OrchestrateDeferError(f"PR #{pr_number} names `Sections:` but references no tracker "
                                     "(`Refs #N`, or a closing reference GitHub lists); its sections cannot be ticked")
     permission_for, view = repo_permission(repo), _snapshot(run_gh)  # each author asked, each tracker read, once
-    states = _theme_states(view, repo=repo, trackers=trackers, permission_for=permission_for)
+    states = _theme_states(view, repo=repo, trackers=trackers, permission_for=permission_for, run_gh=run_gh)
     _require_covered(pr_number, declared, states)
     grades = _verdict_grades(pr, repo=repo, pr_number=pr_number, run_gh=run_gh, view=view,
                              permission_for=permission_for)

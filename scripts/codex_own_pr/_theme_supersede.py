@@ -15,9 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from _deferral_theme_carry import Placed, may_supersede, prior_grades, render_supersede, superseded_by
-from _deferral_theme_close import checked_section_state
 from _deferral_theme_sections import ACTIONS_BOT_LOGINS, Section, ThemeSectionError, theme_title
 from _own_pr_review_state_manifest import ManifestError, section_originals
+from _theme_void_bodies import void_checked_section_state
 
 from codex_own_pr._closing_refs_row import view_issue_with_closing_refs
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
@@ -53,7 +53,8 @@ def _with_actions_bot(permission_for: PermissionFor) -> PermissionFor:
 
 def parent_sections(run_gh: GhRunner, *, repo: str, title: str, trackers: Sequence[int], parent: int,
                     permission_for: PermissionFor) -> list[Placed]:
-    """The parent's counted sections on the OPEN trackers titled *title* among *trackers*, oldest first."""
+    """The parent's counted sections on the OPEN trackers titled *title* among *trackers*, oldest first, read past a
+    partial's void seal like the append path that placed them (lose-it#26798)."""
     placed: list[Placed] = []
     writer = _with_actions_bot(permission_for)
     for number in sorted(set(trackers)):
@@ -62,7 +63,7 @@ def parent_sections(run_gh: GhRunner, *, repo: str, title: str, trackers: Sequen
         if row.get("title") != title or row.get("state") != "OPEN" or not isinstance(comments, list):
             continue
         try:
-            state = checked_section_state(comments, writer, tracker=number)
+            state = void_checked_section_state(comments, writer, run_gh=run_gh, repo=repo, tracker=number)
         except ThemeSectionError as exc:
             raise OrchestrateDeferError(f"supersede: theme tracker {repo}#{number}: {exc}") from exc
         placed += [Placed(number, s, (s.parent, s.index) not in state.covered)

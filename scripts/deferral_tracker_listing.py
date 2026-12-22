@@ -27,9 +27,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _deferral_theme_close import SectionState, checked_section_state  # noqa: E402
+from _deferral_theme_close import SectionState  # noqa: E402
 from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
-from _theme_inventory_scope import void_seals  # noqa: E402 -- a partial's seal is void (hstack#5756)
+from _theme_void_bodies import void_checked_section_state  # noqa: E402 -- a partial's seal is void (hstack#5756)
 from _tracker_comment_rows import comment_rows, read_workers  # noqa: E402 -- REST behind the ETag cache (hstack#6943)
 from deferral_tracker_match import (  # noqa: E402 — sys.path bootstrap must precede the import
     _CANDIDATE_LABELS,
@@ -236,11 +236,7 @@ def theme_state(repo: str, number: int, permission_for: Callable[[str], str] | N
     try:
         comments = comment_rows(repo, number, lambda: _graphql_comments(repo, number, where))
         permission = permission_for or repo_permission(repo)
-        state = checked_section_state(comments, permission, tracker=number)
-        if state.sealed_by is None:
-            return state
-        void = void_seals(run_gh, repo=repo, tracker=number, comments=comments)
-        return checked_section_state(comments, permission, tracker=number, void=void)
+        return void_checked_section_state(comments, permission, run_gh=run_gh, repo=repo, tracker=number)
     except (json.JSONDecodeError, KeyError, ThemeSectionError) as exc:
         raise DuplicateCheckError(f"could not read the {where}: {exc}") from exc
 

@@ -177,6 +177,14 @@ decision derives from live listings, so two ticks converge.
    registered on the repo, and every queued job — from runs both `queued` AND
    `in_progress` (a run with one lane executing and another waiting is
    `in_progress`; reading queued runs alone misses most of the queue).
+   An idle repository costs one run listing instead of five: after a full read
+   that found no active run, the tick reads only the newest page of runs, and
+   while that page is unchanged it reads no further. The record (`idle-*.json`
+   in the state directory's `github-http-cache`) stands for 5 minutes at most,
+   then the next tick reads in full. So a new run, or a re-run of a run on that
+   page (the newest 100), is seen on the next tick as before; only a re-run of
+   an older run can wait, up to those 5 minutes. A missing or damaged record
+   means a full read.
 4. **Probe** every running box with a public IPv4 over SSH for its
    between-jobs phase (see [Box reuse](#box-reuse)). A failed probe is data,
    not an error: a booting box has no sshd yet.

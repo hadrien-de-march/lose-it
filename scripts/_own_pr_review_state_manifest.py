@@ -382,12 +382,13 @@ def theme_tracker_body(
     return checked_body(body, originals, limit)
 
 
-def theme_comments_body(comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str]) -> str:
-    """:func:`theme_tracker_body` of ``gh issue view --json comments`` rows, read through the one writer check
-    :func:`_deferral_theme_sections.writer_checked_bodies` (every section and seal up to the first seal by an author
-    *permission_for* reads as a writer), lenient: a section that cannot be read blocks only a scope holding it."""
+def theme_comments_body(comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str],
+                        void: frozenset[int] = frozenset()) -> str:
+    """:func:`theme_tracker_body` of ``gh issue view --json comments`` rows, writer-checked (``writer_checked_bodies``)
+    and lenient (an unreadable section blocks only a scope holding it), read past the seals of the *void* PRs. Read a
+    live tracker through ``_theme_void_bodies.void_checked_theme_body``, which finds them (hstack#6785)."""
     try:
-        bodies = writer_checked_bodies(comments, permission_for)
+        bodies = [s.body for s in counted_sections(writer_checked_bodies(comments, permission_for, void), void)[0]]
     except ThemeSectionError as exc:
         raise ManifestError(str(exc)) from exc
     return theme_tracker_body(bodies, limit=None, lenient=True)

@@ -16,8 +16,7 @@ writer-checked sections itself (it works for a reviewer that grades no original,
 any check is UNPROVEN, named (the checks: :func:`parse`, :func:`refuse_foreign`, :func:`check_entry`). Both copies of
 ``agent-review.sh`` render ``### Fixed-on-main ledger (proven P of N)``: every UNPROVEN row is a HIGH; the reviewer
 reports a HIGH when a PROVEN claim's defect still stands. The Medium Defer Watchdog counts a PASS verdict's PROVEN rows
-as RESOLVED grades. Stdlib only (PyYAML lazily, for the knob), Python 3.8 (the review runner's interpreter).
-"""
+as RESOLVED grades. Stdlib only (PyYAML lazily, for the knob), Python 3.8 (the review runner's interpreter)."""
 
 from __future__ import annotations
 
@@ -30,9 +29,10 @@ from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple  # noqa: UP035 -- runtime aliases, Python 3.8
 
 from _deferral_original_dismissal import _diff_target, _review_mapping
-from _deferral_theme_close import body_prose, checked_section_state, declared_sections
+from _deferral_theme_close import body_prose, declared_sections
 from _deferral_theme_sections import is_theme_tracker, repo_permission
 from _theme_inventory_scope import partial_tracker_numbers
+from _theme_void_bodies import gh_cli, void_checked_section_state
 
 DEFAULT_LEDGER_DIR = "docs/tracker_regrade/"
 #: The ``review.*`` key of ``.hstack.yaml`` naming the ledger directory.
@@ -40,8 +40,7 @@ LEDGER_DIR_KEY = "tracker_regrade_ledger_dir"
 MARKER = "- FIXED ON MAIN "
 LINE_RE = re.compile(
     r"^- FIXED ON MAIN ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+\.\d+\.\d+) \(section #(\d+)\): "
-    r"`([0-9a-f]{7,40})` \(PR #(\d+)\) ([^\s:]+):(\d+): (\S.*)$"
-)
+    r"`([0-9a-f]{7,40})` \(PR #(\d+)\) ([^\s:]+):(\d+): (\S.*)$")
 _FULL_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _ANCESTOR = ("ahead", "identical")
 
@@ -319,13 +318,14 @@ def pr_scope(body: str) -> Tuple[frozenset, frozenset]:  # noqa: UP006
             frozenset(declared_sections(body) or ()))
 
 
-def tracker_originals(identity: str, comments: List[Dict[str, object]], permission_for: Callable[[str], str]  # noqa: UP006
-                      ) -> Dict[str, Original]:  # noqa: UP006
-    """Every original of tracker *identity* (``owner/repo#N``) by its id ``<identity>.<ordinal>.<k>``, read from
-    its writer-checked section comments (the watchdog's own reader, so both number the sections alike)."""
+def tracker_originals(identity: str, comments: List[Dict[str, object]], permission_for: Callable[[str], str],  # noqa: UP006
+                      run_gh: Callable[[List[str]], str] = gh_cli) -> Dict[str, Original]:  # noqa: UP006
+    """Every original of tracker *identity* (``owner/repo#N``) by its id ``<identity>.<ordinal>.<k>``, read from its
+    writer-checked sections past a partial's void seal (the watchdog's own reader, so both number them alike)."""
     from _own_pr_review_state_manifest import ManifestError, section_originals  # noqa: PLC0415
 
-    state = checked_section_state(comments, permission_for, tracker=int(identity.rsplit("#", 1)[1]))
+    repo, number = identity.rsplit("#", 1)  # a sealer is read through *run_gh* (lose-it#26798)
+    state = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=int(number))
     found: Dict[str, Original] = {}  # noqa: UP006
     for ordinal, section in enumerate(state.counted, 1):
         open_now, digest = (section.parent, section.index) not in state.covered, section_digest(section.body)

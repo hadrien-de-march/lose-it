@@ -13,14 +13,45 @@ partial) is untouched and still seals.
 The merge gate reads a parent's section through :func:`counted_parent_section`, the same reading. BEFORE it read
 the comments through ``writer_checked_bodies`` alone (QTP #26756, 2026-12-21: the poster counted its section after
 the partial #26708's void seal on tracker #26625, the gate read that seal as real and refused the merge).
+
+Every reader of a tracker's section STATE goes through :func:`void_checked_section_state`, the same reading: the
+watchdog's initial state, read-back and close re-read, the fixed-on-main ledger runner and its digest check, and
+the supersede, split, fold and listing readers. A follow-up's MATERIAL is read the same way (hstack#6785): the
+classifier's and the reviewer's through :func:`void_checked_theme_body`, the tick's digest rebuild
+(``_deferral_theme_tick_bound.graded_material``) through :func:`void_checked_bodies`, so the three hash one text, and
+the close check through :func:`void_trusted_bodies`. BEFORE the watchdog, the ledger readers, the supersede and the
+split stopped at a void seal (lose-it#26798 MEDIUM, 2026-12-21: once the sections before it were ticked,
+the watchdog could close a tracker whose section after the void seal was still open).
 """
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 
-from _deferral_theme_sections import Section, counted_sections, parent_section, writer_checked_bodies
+from _deferral_theme_close import SectionState, checked_section_state, trusted_comment_bodies
+from _deferral_theme_sections import (
+    Section,
+    ThemeSectionError,
+    counted_sections,
+    parent_section,
+    writer_checked_bodies,
+)
 from _theme_inventory_scope import void_seals
+
+
+def gh_cli(args: Sequence[str]) -> str:
+    """``gh <args>``'s output, the sealer reader of a caller that has no ``gh`` runner of its own (the fixed-on-main
+    ledger runner). A ``gh`` that cannot run, times out or exits non-zero refuses (``ThemeSectionError`` naming the
+    command), so an unreadable sealer is never read as void or as a seal."""
+    command = " ".join(list(args)[:2])
+    try:
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ThemeSectionError(f"`gh {command}` did not run: {exc}") from exc
+    if proc.returncode != 0:
+        raise ThemeSectionError(f"`gh {command}` exited {proc.returncode}: {proc.stderr.strip()[:300]}")
+    return proc.stdout
 
 
 def blank_void_seals(bodies: Sequence[str], void: frozenset[int]) -> list[str]:
@@ -50,6 +81,32 @@ def void_checked_bodies(
     return blank_void_seals(writer_checked_bodies(comments, permission_for, void), void)
 
 
+def void_checked_theme_body(
+    comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
+    run_gh: Callable[[Sequence[str]], str], repo: str, tracker: int,
+) -> str:
+    """THE body of theme tracker ``repo#tracker`` a follow-up is graded and hashed by (``theme_comments_body``), read
+    past its void seals: the one reading of the review-state classifier (``fetch_theme_tracker_body``) and of the
+    reviewer's render step (``agent-review.sh``). BEFORE both stopped at a partial's void seal (QTP #26793,
+    2026-12-21: 6 of tracker #26625's 17 sections read, so the review found no original of the section it graded).
+    An unreadable sealer refuses (``ThemeSectionError``, naming the PR), never read as void or as a seal."""
+    from _own_pr_review_state_manifest import theme_comments_body  # noqa: PLC0415 -- the chain, only when read
+
+    void = tracker_void(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
+    return theme_comments_body(comments, permission_for, void)
+
+
+def void_trusted_bodies(
+    comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
+    run_gh: Callable[[Sequence[str]], str], repo: str, tracker: int,
+) -> list[str]:
+    """``trusted_comment_bodies`` (a done tick not by the watchdog blanked) read past the void seals like
+    :func:`void_checked_bodies`: what a seal-by-split proof reads of the old tracker, so a section after a partial's
+    void seal must be found on the named trackers too; and what the close check reads of a tracker (hstack#6785)."""
+    void = tracker_void(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
+    return blank_void_seals(trusted_comment_bodies(comments, permission_for, void), void)
+
+
 def counted_parent_section(
     comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
     run_gh: Callable[[Sequence[str]], str], repo: str, tracker: int, parent: int, source_sha: str,
@@ -60,3 +117,18 @@ def counted_parent_section(
     counts in neither. Refuses (``ThemeSectionError``) naming what the tracker holds."""
     bodies = void_checked_bodies(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     return parent_section(bodies, parent=parent, source_sha=source_sha, tracker=tracker)
+
+
+def void_checked_section_state(
+    comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
+    run_gh: Callable[[list[str]], str], repo: str, tracker: int,
+) -> SectionState:
+    """``checked_section_state`` of theme tracker ``repo#tracker``'s comment rows, read past its void seals. The
+    writer check runs FIRST (its refusal names the tracker) and a stream with no seal makes no ``gh`` call; only a
+    seal makes :func:`void_seals` read its sealer. A section after a partial's void seal counts, one after a genuine
+    seal never does, and an unreadable sealer refuses (``ThemeSectionError``), never read as void or as a seal."""
+    state = checked_section_state(comments, permission_for, tracker=tracker)
+    if state.sealed_by is None:
+        return state
+    void = void_seals(run_gh, repo=repo, tracker=tracker, comments=comments)
+    return checked_section_state(comments, permission_for, tracker=tracker, void=void)
