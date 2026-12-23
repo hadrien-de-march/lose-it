@@ -3,7 +3,9 @@
 The fake server echoes the ``ActiveFoods`` (field 2) and ``ActiveFoodServings``
 (field 29) rows of an applied transaction into the change feed, as the real one
 does for the app's own first logs; ``hide_food_rows`` models a server that
-stores the entry but not the rows. All values are invented.
+stores the entry but not the rows, ``omit_measure`` one that drops the serving
+row of one measure, and ``stale_active`` one that keeps an older ``ActiveFoods``
+row. All values are invented.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from .test_food_log_write import FOOD, NUTRIENTS, FakeGateway
 
 NEW_ID = bytes.fromhex("0f1e2d3c4b5a69788796a5b4c3d2e1f0")
 GRAM = AppServing("100 g", 1.0, 100.0, 8, "Gram", "Grams", False)
+ML = AppServing("100 ml", 1.0, 100.0, 11, "Milliliter", "Milliliters", False)
 PIECE = AppServing("1 each", 0.5, 1.0, 4, "Each", "Each", True)
 SEARCH_FOOD = AppFood(
     unique_id=NEW_ID,
@@ -61,12 +64,24 @@ class RowsGateway(FakeGateway):
         self.transactions: list[bytes] = []
         self.food_rows: list[tuple[int, bytes]] = []
         self.hide_food_rows = False
+        self.omit_measure: int | None = None
+        self.stale_active = False
 
     def _apply(self, tx: bytes, now: int) -> bytes:
         self.transactions.append(tx)
         if not self.hide_food_rows and not self.drop:
-            self.food_rows += [(n, bytes(v)) for n, k, v in _fields(tx) if n in (2, 29)]  # type: ignore[arg-type]
+            for n, _, v in _fields(tx):
+                if n in (2, 29):
+                    self._store(n, bytes(v))  # type: ignore[arg-type]
         return super()._apply(tx, now)
+
+    def _store(self, number: int, raw: bytes) -> None:
+        if number == 29 and FoodServingRow.decode(raw).measure_id == self.omit_measure:
+            return
+        if number == 2 and self.stale_active:
+            row = ActiveFoodRow.decode(raw)
+            raw = replace(row, last_updated=row.last_updated - 1).encode()
+        self.food_rows.append((number, raw))
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         response = super().__call__(request)
@@ -95,9 +110,9 @@ def http(test_config):
     client.close()
 
 
-def _entry(amount: float = 150.0) -> FoodLogEntry:
+def _entry(amount: float = 150.0, unit: str = "g", food: AppFood = SEARCH_FOOD) -> FoodLogEntry:
     return new_search_food_entry(
-        food=SEARCH_FOOD, day=date(2026, 12, 18), meal=2, amount=amount, unit="g", entry_order=4
+        food=food, day=date(2026, 12, 18), meal=2, amount=amount, unit=unit, entry_order=4
     )
 
 
@@ -156,6 +171,42 @@ def test_food_rows_missing_from_the_feed_raise_and_are_not_resent(server, http):
     with pytest.raises(FoodLogWriteError, match="food rows of new foods"):
         add_food_entries(http, [_entry()], new_foods=[SEARCH_FOOD])
     assert len(server.transactions) == 1
+
+
+def test_every_measure_a_batch_logs_gets_its_serving_row_once(server, http):
+    food = replace(SEARCH_FOOD, servings=(GRAM, ML, PIECE))
+    entries = [_entry(food=food), _entry(200.0, "ml", food), _entry(50.0, food=food)]
+    add_food_entries(http, entries, new_foods=[food])
+    assert len(server.transactions) == 1
+    (active,) = [ActiveFoodRow.decode(raw) for raw in _sent(server, 2)]
+    assert active.total_usages == 3
+    measures = [FoodServingRow.decode(raw).measure_id for raw in _sent(server, 29)]
+    assert sorted(measures) == [4, 8, 11], "grams, millilitres and the default piece, once each"
+
+
+@pytest.mark.parametrize(
+    ("omit_measure", "stale_active"),
+    [(4, False), (None, True)],
+    ids=["serving row missing", "food row stale"],
+)
+def test_one_kind_of_food_row_missing_from_the_feed_is_enough_to_raise(
+    server, http, omit_measure, stale_active
+):
+    server.omit_measure, server.stale_active = omit_measure, stale_active
+    with pytest.raises(FoodLogWriteError, match="food rows of new foods") as caught:
+        add_food_entries(http, [_entry()], new_foods=[SEARCH_FOOD])
+    assert len(server.transactions) == 1
+    assert NEW_ID.hex() in str(caught.value)
+
+
+def test_a_food_row_read_failing_after_the_ack_raises_the_writer_error(server, http):
+    server.fail_read = 2  # read 1 confirms the entry, read 2 looks for the food rows
+    entry = _entry()
+    with pytest.raises(FoodLogWriteError, match="read-back for entries") as caught:
+        add_food_entries(http, [entry], new_foods=[SEARCH_FOOD])
+    assert len(server.transactions) == 1 and server.reads_after_write == 2
+    assert entry.context.unique_id.hex() in str(caught.value)
+    assert caught.value.__cause__ is not None
 
 
 def test_a_new_food_without_an_entry_is_refused_before_sending(httpx_mock, http):

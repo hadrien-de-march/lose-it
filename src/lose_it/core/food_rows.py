@@ -204,7 +204,15 @@ def new_food_rows(
         total_usages=len(mine),
         last_updated=first.context.last_updated,
     )
-    return NewFoodRows(active, _serving_rows(first, food))
+    # Every measure the batch logs gets its row, then the food's default one;
+    # a logged measure wins over the same measure derived as the default.
+    servings: dict[int, FoodServingRow] = {}
+    for entry in mine:
+        logged = _serving_rows(entry, food)[0]
+        servings.setdefault(logged.measure_id, logged)
+    for default in _serving_rows(first, food)[1:]:
+        servings.setdefault(default.measure_id, default)
+    return NewFoodRows(active, tuple(servings.values()))
 
 
 def feed_food_rows(

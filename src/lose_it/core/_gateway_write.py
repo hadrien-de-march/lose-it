@@ -5,7 +5,9 @@ Shared by the food (:mod:`lose_it.core.food_log_write`) and exercise
 
 1. one transaction, sent once: the server must echo its id (its own
    acknowledgement), or the call raises;
-2. a fresh change-feed read must carry every entry as sent, or the call raises.
+2. a fresh change-feed read must carry every entry as sent, or the call raises;
+   a read that fails after the acknowledgement raises the writer's own error
+   too (:func:`read_after_ack`), never a bare transport error.
 
 Nothing here ever resends: an unacknowledged or unconfirmed write may still
 have landed, so the caller reads the day before deciding anything.
@@ -89,6 +91,23 @@ def send_once(
     return transaction_id, started
 
 
+def read_after_ack[T](read: Callable[[], T], *, ids: str, error: type[GatewayError]) -> T:
+    """Run ``read``, a change-feed read made after the server acknowledged a write.
+
+    The write has landed, so any failure of the read (a timeout, an
+    undecodable answer) is raised as the writer's own ``error`` naming the
+    entries, with the cause kept: the caller can tell an acknowledged write
+    from one that never left, and reconcile it.
+    """
+    try:
+        return read()
+    except Exception as exc:
+        raise error(
+            f"acknowledged, but the change-feed read-back for entries {ids} failed ({exc}); "
+            "read the day before writing again (never resend blindly)"
+        ) from exc
+
+
 def latest_in_feed[E](
     http: HttpClient,
     since_ms: int,
@@ -120,17 +139,32 @@ def read_back[E](
     pause_s: float,
 ) -> list[E]:
     """Poll the change feed (read-only) until every sent entry is stored as sent."""
+    ids = ", ".join(key(e).hex() for e in sent)
     stored: dict[bytes, E] = {}
     for attempt in range(attempts):
         if attempt:
             time.sleep(pause_s)
-        feed = latest_in_feed(http, since_ms - FEED_MARGIN_MS, decode, key, updated)
+        feed = read_after_ack(
+            lambda: latest_in_feed(http, since_ms - FEED_MARGIN_MS, decode, key, updated),
+            ids=ids,
+            error=error,
+        )
         stored = {key(e): feed[key(e)] for e in sent if key(e) in feed}
         if all(key(e) in stored and matches(e, stored[key(e)]) for e in sent):
             return [stored[key(e)] for e in sent]
+    raise error(_not_as_sent(sent, stored, key, matches))
+
+
+def _not_as_sent[E](
+    sent: Sequence[E],
+    stored: dict[bytes, E],
+    key: Callable[[E], bytes],
+    matches: Callable[[E, E], bool],
+) -> str:
+    """Why the last read-back failed: the entries it lacked, and those stored differently."""
     missing = [key(e).hex() for e in sent if key(e) not in stored]
     differ = [key(e).hex() for e in sent if key(e) in stored and not matches(e, stored[key(e)])]
-    raise error(
+    return (
         f"acknowledged, but the change feed does not carry the entries as sent: missing {missing}, "
         f"different {differ}; read the day before writing again (never resend blindly)"
     )

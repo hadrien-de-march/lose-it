@@ -1,0 +1,3 @@
+- A change-feed read that fails after the server acknowledged a write (a timeout, an undecodable answer) now raises the writer's own error (`ExerciseLogWriteError` or `FoodLogWriteError`) naming the entries, with the cause kept, instead of a bare transport error: the entry read-back, the snack section row check and the new-food row check all go through `read_after_ack` in `lose_it.core._gateway_write`. Never resent.
+- A batch that logs a food new to the account in several measures (grams and millilitres, say) now sends one `ActiveFoodServings` row per logged measure, plus the food's default one, instead of only the first entry's; the read-back checks every one of them.
+- `new_exercise_entry` refuses a NaN or infinite profile weight, as it already refused zero.
