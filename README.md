@@ -1034,7 +1034,7 @@ $ loseit --log-level info search "tortilla" 1>/dev/null
 **Output:**
 
 ```text
-12:00:00.123 INFO     lose_it._cli_food:search:48 cli.search: query='tortilla' output=text
+12:00:00.123 INFO     lose_it._cli_food:search:48 cli.search: query='tortilla' output=text verbose=False
 12:00:00.135 INFO     lose_it.client:from_env:184 LoseIt.from_env: user='you@example.com' hours_from_gmt=-6 permutation=351AE5DC0CA36AD3BA9C7CBA7B0E07B8
 12:00:00.140 INFO     lose_it.core.foods:search:183 foods.search: query='tortilla'
 12:00:00.330 SUCCESS  lose_it.core._http:post_rpc:205 rpc searchFoods OK in 188.5 ms (2764 bytes)

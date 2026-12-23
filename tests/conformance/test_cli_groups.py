@@ -63,6 +63,21 @@ def test_group_opens_the_client_through_the_replaceable_name(group: str) -> None
     assert import_module(f"lose_it._cli_{group}")._open_loseit is session.open_client
 
 
+def test_open_client_looks_the_name_up_when_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy taken at import time would open the real account although the name was replaced."""
+    opened: list[object] = []
+    client = object()
+
+    def replacement(ctx: object) -> object:
+        opened.append(ctx)
+        return client
+
+    monkeypatch.setattr(cli, "_open_loseit", replacement)
+    context: Any = object()
+    assert import_module("lose_it._cli_session").open_client(context) is client
+    assert opened == [context]
+
+
 @pytest.mark.parametrize("module", MODULES)
 def test_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
     """No import cycle, whichever module is imported first."""

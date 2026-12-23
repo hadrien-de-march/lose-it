@@ -1,0 +1,1 @@
+- Installs no longer accept versions of `anyio`, `certifi` and `pydantic-settings` with published security advisories: the package now requires `anyio>=4.14.2`, `certifi>=2026.10.18` and `pydantic-settings>=2.14.2`. The lock file moves to the fixed versions, and so does the test-only `vcrpy` (8.2.1).
