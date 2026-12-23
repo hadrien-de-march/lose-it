@@ -46,7 +46,7 @@ row   condition                                              prepare      action
 11    review state not recognised                            none         error
 12    medium_only_defer, deferral fact not gathered yet      none         lookup_deferral
 13    medium_only_defer, deferral lookup failed              none         error
-14    medium_only_defer, another session is filing it        none         wait
+14    medium_only_defer, another session files or writes it  none         wait
 23    medium_only_defer, a newer verdict on this head        none         blocked
       changed the findings after the cross-link (#6591)
 15    required check unreadable                              (deferral)   error
@@ -153,9 +153,9 @@ class DeferralStatus(StrEnum):
     STALE = "stale"
     #: No tracker; file one.
     ABSENT = "absent"
-    #: Another live session is filing it right now.
+    #: Another live session is filing it right now, or holds the PR's writer lease.
     CLAIMED = "claimed"
-    #: The dedup check itself failed.
+    #: The dedup check, or the writer-lease read before it, failed.
     UNREADABLE = "unreadable"
     #: The cross-link predates a newer verdict on THIS head with other MEDIUMs: the guard refuses it (#6591).
     SUPERSEDED = "superseded"
@@ -309,8 +309,8 @@ _STUCK = "stuck: re-review changed the findings on a deferred head; push a new h
 #: Rows 13, 14 and 23: a MEDIUM deferral that holds the PR, by the lookup's answer.
 _DEFERRAL_TROUBLE: dict[DeferralStatus, tuple[Action, str, int]] = {
     DeferralStatus.SUPERSEDED: (Action.BLOCKED, _STUCK, 23),
-    DeferralStatus.CLAIMED: (Action.WAIT, "another session is filing the deferral", 14),
-    DeferralStatus.UNREADABLE: (Action.ERROR, "deferral dedup check failed", 13),
+    DeferralStatus.CLAIMED: (Action.WAIT, "another session is filing the deferral or writing the PR", 14),
+    DeferralStatus.UNREADABLE: (Action.ERROR, "deferral lookup failed", 13),
 }
 
 

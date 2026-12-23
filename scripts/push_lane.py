@@ -45,12 +45,11 @@ from typing import TextIO
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from push_lane_settings import (  # noqa: E402
-    DEFAULTS,
     ConfigUnavailableError,
     Names,
     find_root,
     read_guards_settings,
-    read_settings,
+    settings_or_fallback,
 )
 
 #: hstack's own names, and the defaults of a repository with no `.hstack.yaml`.
@@ -90,16 +89,14 @@ class Ticket:
 
 
 def load_config(env: dict[str, str], start: Path | None = None) -> Config:
-    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad value is a LaneError."""
+    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad value is a LaneError.
+    PR_PUSH_STATIC_PREFLIGHT=off is the escape hatch for an unreadable or removed file, never for a bad value; the push
+    then stays in this repository's own queue (`settings_or_fallback`)."""
+    waiver = f"{OFF_ENV}=off" if env.get(OFF_ENV) == "off" else ""
     try:
-        names, mode, (slots, max_wait, stale) = read_settings(start or find_root())
+        names, mode, (slots, max_wait, stale) = settings_or_fallback(start or find_root(), waiver)
     except ConfigUnavailableError as exc:
-        if exc.invalid_value or env.get(OFF_ENV) != "off":
-            raise LaneError(f"push-lane: the lane config cannot be read: {exc}") from exc
-        # PR_PUSH_STATIC_PREFLIGHT=off is the escape hatch for an unreadable .hstack.yaml, never for a bad value.
-        print(f"push-lane: WARNING the lane config cannot be read ({exc}); using {DEFAULTS} under {OFF_ENV}=off",
-              file=sys.stderr)
-        names, mode, (slots, max_wait, stale) = Names(), "canonical", DEFAULTS
+        raise LaneError(f"push-lane: the lane config cannot be read: {exc}") from exc
     override = env.get(names.slots_env, "")
     if override:
         if not override.isdigit() or int(override) < 1:
@@ -351,9 +348,8 @@ def status(env: dict[str, str], repo: Path | None = None) -> int:
     (root / "queue").mkdir(parents=True, exist_ok=True)
     with _locked(root / "lane.lock"):
         tickets = scan(root)
-    now = time.time()
     for ticket in tickets:
-        state = f"admitted {now - ticket.admitted_at:.0f}s ago" if ticket.admitted_at else "queued"
+        state = f"admitted {time.time() - ticket.admitted_at:.0f}s ago" if ticket.admitted_at else "queued"
         print(f"{ticket.number}\tpid {ticket.pid}\t{ticket.phase}\t{state}")
     return 0
 
@@ -363,7 +359,9 @@ def settings(env: dict[str, str], repo: Path | None = None) -> int:
     config = load_config(env, repo)
     try:
         guards_mode = read_guards_settings(repo or find_root())[1]
-    except ConfigUnavailableError:  # accepted by the off hatch: the guard set reads and refuses it itself
+    except ConfigUnavailableError as exc:  # unreadable, accepted by the off hatch: the guard set refuses it itself
+        if exc.invalid_value:  # a wrong value: no hatch accepts it, and a tags-only push never reaches the guard set
+            raise
         guards_mode = "canonical"
     print(f"{config.names.member_env} {config.mode} {guards_mode}")
     return 0
@@ -382,15 +380,13 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     env = dict(os.environ)
     try:
-        if args.cmd == "status":
-            return status(env, args.repo_root)
-        if args.cmd == "settings":
-            return settings(env, args.repo_root)
+        if args.cmd in ("status", "settings"):
+            return (status if args.cmd == "status" else settings)(env, args.repo_root)
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             parser.error("run needs a command after --")
         return run(command, args.phase, args.owner, env, repo=args.repo_root)
-    except LaneError as exc:
+    except (LaneError, ConfigUnavailableError) as exc:
         print(f"{exc}; nothing was run", file=sys.stderr)
         return EXIT_CONFIG
 

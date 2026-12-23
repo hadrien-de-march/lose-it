@@ -342,7 +342,7 @@ _remove_git_worktree_registration() {
     return 1
   fi
   _wc_restore_before_prune "$context" "$wt_path" || return 1  # restore or refuse BEFORE any prune (hstack#6255)
-  local wc_event_private; wc_event_private="$(_wc_event_measure "$wt_path")"  # before git deletes it
+  local wc_event_private="${RELEASE_SURVEY_PRIVATE:-}"; [[ -n "$wc_event_private" ]] || wc_event_private="$(_wc_event_measure "$wt_path")"  # before git deletes it
   if [[ -d "$wt_path" ]]; then
     _wc_remove_checkout "$context" "$wt_path" || return 1  # moved aside, deleted after the mutex (worktree-claim-detach.sh)
   fi

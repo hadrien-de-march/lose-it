@@ -6,11 +6,11 @@ bounded pattern. Nothing is inferred from words elsewhere in the brief, and a ke
 
 Every class: ``Task class: critical|investigation|mechanical``; ``Handoff: <N> tool calls, PROGRESS.md in <folder>``
 with N <= 150; ``Waits: foreground chunks of at most <N<=150> s on <exit condition>; never end the turn while it runs``
-(``Monitor`` is refused with the line to paste, ``brief_lint_waits.py``). Critical adds ``Owns PR: #<N>`` or
-``Owns PR: new: <scope>``, ``Changes: code`` and ``Failure modes: <modes and tests>``; investigation adds
-``Scope: <the one question>``; mechanical adds ``Runbook: <commands>``. ``Programme: <id>[/<row>]``, when present, must
-be well formed, and ``Shape: <shape id>`` must match the plan's ``plan_shape`` when the plan declares one
-(``brief_lint_shape.py``, row a2). A weekday-date pair wrong in Europe/Paris is refused (``brief_lint_weekday.py``).
+(or the stop-hook form where that hook is registered; ``Monitor`` is refused: ``brief_lint_waits.py``). Critical adds
+``Owns PR: #<N>`` or ``Owns PR: new: <scope>``, ``Changes: code`` and ``Failure modes: <modes and tests>``;
+investigation adds ``Scope: <the one question>``; mechanical adds ``Runbook: <commands>``. ``Programme: <id>[/<row>]``,
+when present, must be well formed, and ``Shape: <shape id>`` must match the plan's ``plan_shape`` when the plan declares
+one (``brief_lint_shape.py``, row a2). A weekday-date pair wrong in Europe/Paris is refused (``brief_lint_weekday.py``).
 
 Rollout mode, ``agent_rules.brief_lint_mode`` in ``.hstack.yaml`` (or ``$HSTACK_BRIEF_LINT_MODE``): ``warn`` (the
 default) lets the launch through and shows every defect as a warning; ``refuse`` refuses it with exit 2 and FAILS CLOSED
@@ -61,11 +61,18 @@ GRAMMAR: dict[str, re.Pattern[str]] = {
     "Shape": re.compile(r"[a-z0-9][a-z0-9-]{0,63}"),
     "Brief lint override": re.compile(_TEXT),
 }
+#: What precedes the free text of a structured value (the limit binds that text only), and the keys that hold none.
+TEXT_AFTER = {
+    "Handoff": re.compile(r"[0-9]{1,3} tool calls, PROGRESS\.md in "),
+    "Owns PR": re.compile(r"new: "),
+    "Changes": re.compile(r"(?:code|docs|none): "),
+}
+NO_TEXT = frozenset({"Task class", "Programme", "Shape"})
 LINE = re.compile(r"(?P<key>[A-Z][A-Za-z ]{1,30}):(?: (?P<value>.*))?")
 REQUIRED = {
     "Task class": "the launch gate's class",
     "Handoff": "a resumable agent states its tool-call cap and its PROGRESS.md folder",
-    "Waits": "a subagent waits in foreground chunks, never under Monitor",
+    "Waits": "a subagent states how it waits, never under Monitor",
 }
 BY_CLASS = {
     "critical": {
@@ -105,8 +112,8 @@ FIX = (
 )
 
 
-def parse(text: str) -> tuple[dict[str, str], list[str]]:
-    """The values of the grammar's keys, one per key, and the defects of the lines that name one."""
+def parse(text: str, root: Path | None = None) -> tuple[dict[str, str], list[str]]:
+    """The values of the grammar's keys, one per key, and the defects of the lines naming one (``root``: ``lint``)."""
     values: dict[str, str] = {}
     defects: list[str] = []
     for raw in text.replace("\r\n", "\n").split("\n"):
@@ -121,9 +128,9 @@ def parse(text: str) -> tuple[dict[str, str], list[str]]:
         key, value = line.group("key"), line.group("value") or ""
         if key in values:
             defects.append(f"`{key}:` is given twice; a brief states each key once")
-        elif key == "Waits" and (waits := load_sibling("brief_lint_waits").waits_defect(value, GRAMMAR[key])):
+        elif key == "Waits" and (waits := load_sibling("brief_lint_waits").waits_defect(value, GRAMMAR[key], root)):
             defects.append(waits)
-        elif GRAMMAR[key].fullmatch(value) is None:
+        elif key != "Waits" and GRAMMAR[key].fullmatch(value) is None:
             defects.append(grammar_defect(key, value))
         else:
             values[key] = value
@@ -131,15 +138,20 @@ def parse(text: str) -> tuple[dict[str, str], list[str]]:
 
 
 def grammar_defect(key: str, value: str) -> str:
-    """The exact defect of a value its grammar refuses: too long (with both lengths), else the line to write."""
+    """The exact defect of a value its grammar refuses: its free text too long (with both lengths), else the line to
+    write. A structured value (``TEXT_AFTER``) names its shape in both: shortened alone it could be refused again."""
     limit = LIST_LIMIT if key == "Failure modes" else TEXT_LIMIT
-    if len(value) > limit:
-        detail = f"`{key}:` is too long: {len(value)} > {limit} characters; shorten it to one line of at most {limit}"
-        # A shortened Changes value outside the grammar is refused again: name the allowed values now too.
-        return f"{detail}; {load_sibling('brief_lint_reclass').CHANGES_VALUES}" if key == "Changes" else detail
+    prefix = TEXT_AFTER.get(key)
+    start = prefix.match(value) if prefix else None
+    size = len(value) - (start.end() if start else 0)
+    shape = f"write it like `{EXAMPLES.get(key, key + ': <value>')}`"
     if key == "Changes":
-        return f"`{key}: {value[:80]}` does not match its grammar; {load_sibling('brief_lint_reclass').CHANGES_VALUES}"
-    return f"`{key}: {value[:80]}` does not match its grammar; write it like `{EXAMPLES.get(key, key + ': <value>')}`"
+        shape = load_sibling("brief_lint_reclass").CHANGES_VALUES
+    if size <= limit or key in NO_TEXT:
+        return f"`{key}: {value[:80]}` does not match its grammar; {shape}"
+    what = "its free text" if start else "it"
+    detail = f"`{key}:` is too long: {size} > {limit} characters; shorten {what} to one line of at most {limit}"
+    return f"{detail}; {shape}" if prefix else detail
 
 
 def missing(values: dict[str, str], wanted: dict[str, str], what: str) -> list[str]:
@@ -186,9 +198,9 @@ def load_sibling(name: str) -> ModuleType:
 
 
 def lint(text: str, model: str | None = None, root: Path | None = None) -> list[str]:
-    """Every defect of ``text`` as a brief; empty when it passes. ``root`` is the repo whose plans a ``Programme:``
-    line is checked against (default: the repo this script sits in)."""
-    values, defects = parse(text)
+    """Every defect of ``text`` as a brief; empty when it passes. ``root`` is the repo whose plans and stop hook
+    the brief is checked against (default: the repo this script sits in)."""
+    values, defects = parse(text, root)
     defects += missing(values, REQUIRED, "the brief") + turn_cap_defects(values)
     klass = values.get("Task class")
     if klass is not None:
@@ -295,17 +307,18 @@ def honoured_override(text: str) -> str | None:
     return values.get("Brief lint override")
 
 
+def config_refusal(error: OSError | ValueError, root: Path) -> str:
+    """The refusal of a launch whose rollout mode cannot be read, naming the cause."""
+    unread = f"configuration {root / '.hstack.yaml'}: {type(error).__name__}: "
+    return f"brief_lint hook: launch refused, {'' if isinstance(error, ValueError) else unread}{error}"
+
+
 def run_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str]:
     """``hook_verdict``. In ``refuse`` mode any error refuses (exit 2, named); in ``warn`` it only warns."""
     try:
         mode = configured_mode(root)
-    except ValueError as error:
-        return 2, f"brief_lint hook: launch refused, {error}"
-    except OSError as error:
-        return 2, (
-            f"brief_lint hook: launch refused, configuration {root / '.hstack.yaml'}: "
-            f"{type(error).__name__}: {error}"
-        )
+    except (OSError, ValueError) as error:
+        return 2, config_refusal(error, root)
     try:
         return hook_verdict(raw, mode, audit_log() if log is None else log, root)
     except Exception as error:  # noqa: BLE001 - not swallowed: reported, and refused in refuse mode
@@ -314,12 +327,21 @@ def run_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str]:
 
 def repaired_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, str, dict[str, object] | None]:
     """``run_hook``; in ``refuse`` mode the boilerplate lines are repaired first (``brief_lint_repair.py``), and a
-    launch that then passes returns its corrected tool input, to send back as ``updatedInput`` with an allow."""
+    launch that then passes returns its corrected tool input, to send back as ``updatedInput`` with an allow. A repair
+    that fails is named, with its cause, before the verdict on the brief as it was given."""
     try:
         refusing = configured_mode(root) == "refuse"
-        fixed = load_sibling("brief_lint_repair").repair_payload(raw, parse) if refusing else None
-    except Exception:  # noqa: BLE001 - not swallowed: run_hook reports the same error, and refuses in refuse mode
-        fixed = None
+    except (OSError, ValueError) as error:
+        return 2, config_refusal(error, root), None
+    try:
+        fixed = load_sibling("brief_lint_repair").repair_payload(raw, lambda t: parse(t, root)) if refusing else None
+    except Exception as error:  # noqa: BLE001 - not swallowed: named in the message, beside the unrepaired verdict
+        code, message = run_hook(raw, root, log)
+        failed = (f"brief_lint: the repair (brief_lint_repair.py) failed, {type(error).__name__}: {error}; "
+                  "the brief was linted as given")
+        if code == 0:  # a launch that goes on prints its warning as JSON only: say it on stderr too
+            print(failed, file=sys.stderr)
+        return code, f"{failed}\n{message}".rstrip(), None
     if fixed is None:
         return (*run_hook(raw, root, log), None)
     repaired_raw, tool_input, keys = fixed

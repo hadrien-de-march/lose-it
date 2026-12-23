@@ -2,19 +2,54 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import TypeVar
 
 _END: ContextVar[float | None] = ContextVar('deploy_evidence_deadline', default=None)
+_CALL_CAP: ContextVar[float | None] = ContextVar('deploy_evidence_call_cap', default=None)
 # gh flags whose NEXT argument is a payload or header value, never part of naming the request.
 _VALUE_FLAGS = frozenset({'-f', '-F', '--field', '--raw-field', '-H', '--header', '--input'})
 _STDERR_TAIL = 400
+#: Seconds ONE read may take before it is killed and asked once more (hstack#6569: a stalled jobs page ate the whole
+#: 480 s budget). The largest reads, a 3 MB compare or tree, take under 10 s even on a slow link.
+READ_CALL_SECONDS = 60.0
+_T = TypeVar('_T')
 
 
 class DeadlineExpired(RuntimeError):
     """The check ran out of time; unread evidence cannot be accepted."""
+
+
+class CallStalled(RuntimeError):
+    """One ``gh`` child outlasted its own cap while the shared budget still had time (hstack#6569)."""
+
+
+@contextmanager
+def call_cap(seconds: float) -> Iterator[None]:
+    """Cap EACH child started here, so one stalled read cannot eat the whole budget; the budget still wins."""
+    token = _CALL_CAP.set(seconds)
+    try:
+        yield
+    finally:
+        _CALL_CAP.reset(token)
+
+
+def ask_twice(ask: Callable[[], _T], seconds: float | None = None) -> _T:  # noqa: UP047 (3.12-only syntax)
+    """``ask()`` (one read) under :func:`call_cap`; a stalled one is asked once more, then :class:`CallStalled`."""
+    try:
+        with call_cap(READ_CALL_SECONDS if seconds is None else seconds):
+            return ask()
+    except CallStalled as exc:
+        print(f'deploy-evidence: {exc}; asking once more', file=sys.stderr)
+    try:
+        with call_cap(READ_CALL_SECONDS if seconds is None else seconds):
+            return ask()
+    except CallStalled as exc:
+        raise CallStalled(f'{exc}, twice: nothing was read') from exc
 
 
 @contextmanager
@@ -50,13 +85,17 @@ def pause(seconds: float, sleep: Callable[[float], None] = time.sleep) -> None:
 
 def run(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Bound only this check's gh child; no live workflow is cancelled."""
-    left = remaining()
-    if left is None:
+    left, cap = remaining(), _CALL_CAP.get()
+    if left is None and cap is None:
         return subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
+    if cap is not None and (left is None or cap < left):
+        return _bounded_child(argv, env, cap, capped=True)
+    assert left is not None
     return _bounded_child(argv, env, left)
 
 
-def _bounded_child(argv: list[str], env: dict[str, str] | None, left: float) -> subprocess.CompletedProcess[str]:
+def _bounded_child(argv: list[str], env: dict[str, str] | None, left: float, *,
+                   capped: bool = False) -> subprocess.CompletedProcess[str]:
     import os
     import signal
 
@@ -70,6 +109,8 @@ def _bounded_child(argv: list[str], env: dict[str, str] | None, left: float) -> 
             except ProcessLookupError:
                 pass  # The child may have exited at the deadline; its descendants still need draining.
             _, err = proc.communicate()
+            if capped:
+                raise CallStalled(f'`{_request(argv)}` gave no answer within {left:g} s') from exc
             raise DeadlineExpired(_expiry_message(argv, left, err)) from exc
         remaining()
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)

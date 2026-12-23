@@ -4,27 +4,35 @@
 ``deferral_theme_tracker`` re-exports each: ``LOCK_ROOT``, ``ThemeResolution``, ``theme_lock`` and ``changed_files``
 under their names, the checks under their former private names (``_counted``, ``_has_room``, ``_prove_readable``,
 ``_prove_parent_scope``), which ``_deferral_theme_fold_place`` calls. The move keeps that module under its 400-line
-cap while hstack#6659 adds the bounded pick.
+cap while hstack#6659 adds the bounded pick. :class:`PostRecord` and :func:`read_back` keep a post that GitHub's
+reads do not show yet from being repeated (hstack#6826).
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import fcntl
 import hashlib
+import json
+import os
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from _deferral_theme_cap import rows_take_sections
-from _deferral_theme_sections import ThemeSectionError, counted_sections, parent_section
+from _deferral_theme_sections import ThemeSectionError, counted_sections, same_round
 from _own_pr_review_state_manifest import ManifestError, theme_tracker_body
 from _theme_inventory_scope import theme_scope
 
+from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
 
 GhRunner = Callable[[Sequence[str]], str]
 LOCK_ROOT = Path.home() / ".hstack" / "deferral-claims"
+#: Seconds waited before each read of a section just posted: GitHub can answer a read from before its own write.
+READ_BACK_PAUSES = (0.0, 2.0, 5.0)
 
 
 @dataclass(frozen=True)
@@ -59,11 +67,13 @@ def changed_files(run_gh: GhRunner, *, repo: str, parent: int) -> list[str]:
     return paths
 
 
-def has_room(row: Mapping[str, object], number: int, section: str) -> bool:
-    """Whether tracker *number* takes *section* under the cap (``_deferral_theme_cap.rows_take_sections``)."""
+def has_room(row: Mapping[str, object], bodies: Sequence[str], number: int, section: str) -> bool:
+    """Whether tracker *number* takes *section* under the cap (``_deferral_theme_cap.rows_take_sections``); *bodies*
+    are its checked bodies (``deferral_theme_tracker._comment_bodies``), read past a partial's void seal."""
     comments = row.get("comments")
     try:
-        return rows_take_sections(comments if isinstance(comments, list) else [], tracker=number, texts=[section])
+        return rows_take_sections(comments if isinstance(comments, list) else [], bodies, tracker=number,
+                                  texts=[section])
     except ThemeSectionError as exc:
         raise OrchestrateDeferError(str(exc)) from exc
 
@@ -97,19 +107,129 @@ def findings_of(section_text: str) -> str:
 def counted_round(bodies: Sequence[str], *, parent: int, source_sha: str, tracker: int, expected: str) -> bool:
     """True when *bodies* count this parent's section at *source_sha* recording *expected*'s findings.
 
-    A counted section with OTHER findings (a re-review of the same head that changed them) is refused naming the
-    tracker, the parent and the SHA, never taken as this round's record (QTP #23009 MEDIUM 3, #23018 MEDIUM 3).
+    A counted section with OTHER findings (a re-review of the same head that changed them, or another host's post of
+    the same round) is refused naming the tracker, the parent and the SHA, never taken as this round's record (QTP
+    #23009 MEDIUM 3, #23018 MEDIUM 3). EVERY section of the round is compared, whatever their order: the manifest
+    counts them all.
     """
     try:
-        existing = parent_section(bodies, parent=parent, source_sha=source_sha, tracker=tracker)
+        existing = same_round(counted_sections(bodies)[0], parent=parent, source_sha=source_sha)
     except ThemeSectionError:
         return False
-    if findings_of(existing.body) != findings_of(expected):
+    if not existing:
+        return False
+    if any(findings_of(section.body) != findings_of(expected) for section in existing):
         raise OrchestrateDeferError(
             f"theme tracker #{tracker} already records DIFFERENT findings for parent #{parent} at Source SHA "
             f"{source_sha[:12]} (a re-review of the same head changed them); a section is never rewritten, so "
             "the new findings need a new head or the operator"
         )
+    return True
+
+
+def shown(bodies: Sequence[str], section: str) -> bool:
+    """Whether the comment stream *bodies* shows the posted *section* at all, counted or not (after a seal)."""
+    return section.strip() in {body.strip() for body in bodies}
+
+
+@dataclass(frozen=True)
+class PostRecord:
+    """Which tracker received this round's section, on disk from its post until a read settles where it counts.
+
+    The file lies beside the theme lock and is written and read under it, so every writer of this host and user (the
+    janitor's deferral, the daemon, a run by hand) sees it: a re-run reads that tracker before it posts anything. A
+    run on another host, or in a runner's own home, does not see it: there only :func:`read_back`'s repeated reads
+    stand between a late read and a second post."""
+
+    path: Path
+    repo: str
+    parent: int
+    sha: str
+
+    @classmethod
+    def of(cls, root: Path, *, repo: str, theme: str, parent: int, sha: str) -> PostRecord:
+        key = hashlib.sha256(f"{repo.lower()}|{theme}|{parent}|{sha.lower()}".encode()).hexdigest()[:24]
+        return cls(root / f"posted-{key}.json", repo, parent, sha)
+
+    def pending(self) -> int | None:
+        """The tracker an earlier post still waits on, ``None`` without one; an unreadable record refuses."""
+        try:
+            number = json.loads(self.path.read_text(encoding="utf-8"))["tracker"]
+            if type(number) is not int:
+                raise TypeError(f"tracker is {number!r}, not a number")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise OrchestrateDeferError(
+                f"the record of a posted section, {self.path}, cannot be read ({exc!r}); nothing is posted: it names "
+                f"the tracker that may already hold parent #{self.parent} at Source SHA {self.sha[:12]}") from exc
+        return number
+
+    def write(self, number: int) -> None:
+        """Right after the post: tracker *number* received the section. Replaced whole, never half written."""
+        row = {"tracker": number, "repo": self.repo, "parent": self.parent, "source_sha": self.sha}
+        draft = self.path.with_suffix(".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            draft.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            os.replace(draft, self.path)
+        except OSError as exc:
+            raise OrchestrateDeferError(
+                f"theme tracker {self.repo}#{number} accepted the section for parent #{self.parent} (Source SHA "
+                f"{self.sha[:12]}), but {self.path} cannot be written: {exc}. Re-run only once #{number} shows the "
+                "section, or it is posted twice") from exc
+
+    def clear(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+    def settle(self, number: int, read: Callable[[], bool | None]) -> bool:
+        """:func:`read_back`'s verdict on tracker *number*, which ends the record. A refusal keeps it, and so does a
+        read that failed."""
+        landed = read_back(where=f"{self.repo}#{number}", parent=self.parent, sha=self.sha, read=read,
+                           record=self.path)
+        self.clear()
+        return landed
+
+
+def read_back(*, where: str, parent: int, sha: str, read: Callable[[], bool | None], record: Path) -> bool:
+    """*read*'s verdict on a section posted on *where*: ``True`` counted there, ``False`` excluded there (post it on
+    another tracker). ``None``, the read does not show the post, is no evidence that the post is missing: it is read
+    again after each of :data:`READ_BACK_PAUSES`, then refused. A second post would record the round twice."""
+    for pause in READ_BACK_PAUSES:
+        time.sleep(pause)
+        landed = read()
+        if landed is not None:
+            return landed
+    raise OrchestrateDeferError(
+        f"theme tracker {where} accepted the section for parent #{parent} (Source SHA {sha[:12]}), but "
+        f"{len(READ_BACK_PAUSES)} reads of its comments do not show it; nothing is posted again. Cross-link nothing "
+        f"and re-run on this host: {record} makes the re-run read that tracker before any post. Remove that file only "
+        "if the comment itself was deleted"
+    )
+
+
+def take(run_gh: GhRunner, *, repo: str, number: int, row: Mapping[str, object], bodies: Sequence[str], parent: int,
+         added: str | None) -> tuple[int, bool]:
+    """Tracker *number* as this round's destination, once readable, its parent scope reviewable with *added* (the
+    section to post; ``None`` when it holds the round already, proven too: a retry of a refused deferral must refuse
+    again while the scope is oversized) and labelled."""
+    prove_readable(bodies, where=f"theme tracker {repo}#{number}")
+    prove_parent_scope(bodies if added is None else [*bodies, added], parent=parent, where=f"{repo}#{number}")
+    dtk._ensure_reused_tracker_labelled(run_gh, repo=repo, row=dict(row))
+    return number, added is None
+
+
+def reuse_counted_round(
+    run_gh: GhRunner, *, repo: str, number: int, row: Mapping[str, object], bodies: Sequence[str], parent: int,
+    source_sha: str, section: str,
+) -> bool:
+    """True when tracker *number* already counts this round with *section*'s findings; it is then proven readable
+    (never cross-link an unreadable tracker) and labelled (the gate refuses an unlabelled one) for reuse (#5519)."""
+    if not counted_round(bodies, parent=parent, source_sha=source_sha, tracker=number, expected=section):
+        return False
+    prove_readable(bodies, where=f"theme tracker {repo}#{number}")
+    prove_parent_scope(bodies, parent=parent, where=f"{repo}#{number}")
+    dtk._ensure_reused_tracker_labelled(run_gh, repo=repo, row=dict(row))
     return True
 
 
@@ -119,3 +239,15 @@ def is_sealed(row: Mapping[str, object], bodies: Sequence[str]) -> bool:
     closing it."""
     _sections, sealed_by = counted_sections(bodies)
     return row.get("state") != "OPEN" or sealed_by is not None or bool(row.get("closedByPullRequestsReferences"))
+
+
+def argument_parser() -> argparse.ArgumentParser:
+    """The command line of ``deferral_theme_tracker``."""
+    parser = argparse.ArgumentParser(description="Append the deferred MEDIUMs of a parent to its THEME tracker.")
+    parser.add_argument("--repo", required=True, help="owner/repo")
+    parser.add_argument("--parent", required=True, type=int, help="the MEDIUM-deferred parent PR number")
+    parser.add_argument("--base-ref", required=True, help="the parent's baseRefName, whose .hstack.yaml is read")
+    parser.add_argument("--owner", required=True, help="who owns the follow-up (the section's owner: line)")
+    parser.add_argument("--source-sha", required=True, help="the parent head the findings were captured on")
+    parser.add_argument("--verdict-file", required=True, help="the parent's current-head Agent Review comment body")
+    return parser

@@ -64,8 +64,21 @@ RULE_CONTRACT: tuple[tuple[str, str], ...] = (
         r"USER DECISION REQUIRED:",
     ),
     (
-        "deep-reasoning-at-escalation",
-        r"maximum reasoning depth|engage.*reasoning|ultrathink-?level reflection",
+        "escalation-is-really-the-operators-choice",
+        r"check that the choice is really the operator's",
+    ),
+    # The three questions of that check, one entry each: the opening sentence alone must not satisfy the contract.
+    (
+        "escalation-is-a-user-decision",
+        r"genuinely a user decision, not a technical question the evidence settles",
+    ),
+    (
+        "escalation-lists-no-applicable-code-fix",
+        r"No listed option is a code-level fix \([^)]*\) you could apply yourself",
+    ),
+    (
+        "escalation-framing-matches-the-reviewer",
+        r"Your framing matches what the reviewer actually asked",
     ),
     # PR D additions — each entry pins a canonical safety rule that
     # was previously un-pinned. The marker region is the

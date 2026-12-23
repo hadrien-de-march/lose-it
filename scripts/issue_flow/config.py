@@ -8,6 +8,8 @@ loads the config, so a typo stops the sync::
       window_days: 7                  # calendar days `flow` counts, today included (default 7)
       remaining_scope_days: 7         # past this age a task or finding states its remaining scope (default 7)
       timezone: Europe/Paris          # what a person reads; stored data stays UTC (default Europe/Paris)
+      close_cap: 3                    # the most issues one `close --apply` closes (default 3)
+      hourly_apply: false             # true lets the hourly job close and open pull requests (default false)
       sources:                        # the first source an issue matches owns it, so order matters
         - id: alarm-main-red          # lower-case words joined by dashes, unique
           kind: alarm                 # alarm | outage | tracker | finding | task
@@ -23,6 +25,9 @@ loads the config, so a typo stops the sync::
           # channel_self_close | ledger_auto | ledger_verified | followup_fixes | ledger_manual
           close: ledger_manual
           condition: "the shard is green on main again"
+          clears:                     # optional: the fact `plan` and `close` read; without it they skip the source
+            evaluator: board_row      # board_row | fixing_pr_merged | tracker_sealed
+            board_row: main_shards    # required by board_row, refused by the others
           cap: 1                      # required; null when no bound is ruled
           basis: "one rolling issue"  # required: where the cap, or its absence, comes from
           ruling: "..."               # optional
@@ -40,14 +45,23 @@ from pathlib import Path
 from typing import Final, TypeVar
 from zoneinfo import ZoneInfo
 
-from .model import ClosePath, Kind, Match, Source
+from .model import Clears, ClosePath, Evaluator, Kind, Match, Source
 
 SECTION: Final = "issue_flow"
-KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "sources"})
+KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "close_cap", "hourly_apply", "sources"})
 SOURCE_REQUIRED: Final = frozenset({"id", "kind", "owner", "match", "close", "condition", "cap", "basis"})
-SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling"}
+SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears"}
 MATCH_KEYS: Final = frozenset({"marker", "title", "labels", "authors", "not_authors"})
+CLEARS_KEYS: Final = frozenset({"evaluator", "board_row"})
 DEFAULT_DAYS: Final = 7
+DEFAULT_CLOSE_CAP: Final = 3
+#: Titles with nothing in common. A pattern that matches them all (``.+``, ``^.{1,}$``, ``(?!x)``) tells no source
+#: apart: it would claim every issue, and no new alarm could ever read as unregistered.
+_UNLIKE_TITLES: Final = (
+    "main is red after a merge, run 51048525033", "Shard wall budget: 3 shards over 10 min on CX23",
+    "[retro F20261203-37f17d] Give gating jobs priority", "`gh` 2.104 refuses escape sequences in a job log",
+    "7 of 12 consumers lag the newest release", "\u00c9chec du d\u00e9ploiement, h\u00f4te injoignable (#12)",
+)
 DEFAULT_TIMEZONE: Final = "Europe/Paris"
 _ID: Final = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _REPO: Final = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -64,6 +78,8 @@ class Settings:
     window_days: int
     remaining_scope_days: int
     timezone: ZoneInfo
+    close_cap: int = DEFAULT_CLOSE_CAP
+    hourly_apply: bool = False
 
 
 def _mapping(where: str, raw: object, allowed: frozenset[str],
@@ -97,6 +113,12 @@ def _count(where: str, raw: object) -> int:
     return raw
 
 
+def _flag(where: str, raw: object) -> bool:
+    if not isinstance(raw, bool):
+        raise IssueFlowConfigError(f"{where} must be true or false, got {raw!r}")
+    return raw
+
+
 def _choice(where: str, raw: object, options: type[Choice]) -> Choice:
     for option in options:
         if raw == option.value:
@@ -119,7 +141,7 @@ def _match(where: str, raw: object) -> Match:
     if not section:
         raise IssueFlowConfigError(f"{where} declares nothing: such a source would claim no issue")
     title = _pattern(f"{where}.title", section["title"]) if "title" in section else None
-    if title is not None and title.match(""):
+    if title is not None and (title.match("") or all(title.match(sample) for sample in _UNLIKE_TITLES)):
         raise IssueFlowConfigError(f"{where}.title: {title.pattern!r} matches every title, so no issue could ever "
                                    "read as unregistered")
     names = {key: frozenset(_texts(f"{where}.{key}", section[key]))
@@ -127,6 +149,15 @@ def _match(where: str, raw: object) -> Match:
     return Match(marker=_text(f"{where}.marker", section["marker"]) if "marker" in section else None, title=title,
                  labels=names.get("labels", frozenset()), authors=names.get("authors", frozenset()),
                  not_authors=names.get("not_authors", frozenset()))
+
+
+def _clears(where: str, raw: object) -> Clears:
+    section = _mapping(where, raw, CLEARS_KEYS, frozenset({"evaluator"}))
+    evaluator = _choice(f"{where}.evaluator", section["evaluator"], Evaluator)
+    if (evaluator is Evaluator.BOARD_ROW) != ("board_row" in section):
+        raise IssueFlowConfigError(f"{where}: `board_row` names the row the `board_row` evaluator reads: that evaluator "
+                                   "requires it, the others refuse it")
+    return Clears(evaluator, _text(f"{where}.board_row", section["board_row"]) if "board_row" in section else "")
 
 
 def _source(where: str, raw: object) -> Source:
@@ -144,6 +175,7 @@ def _source(where: str, raw: object) -> Source:
         dedup=_pattern(f"{where}.dedup", row["dedup"], groups=1) if "dedup" in row else None,
         openers=_texts(f"{where}.openers", row["openers"]) if "openers" in row else (),
         ruling=_text(f"{where}.ruling", row["ruling"]) if "ruling" in row else "",
+        clears=_clears(f"{where}.clears", row["clears"]) if "clears" in row else None,
     )
 
 
@@ -179,7 +211,16 @@ def parse(path: str, config: Mapping[object, object]) -> Settings | None:
         window_days=_count(f"{where}.window_days", block.get("window_days", DEFAULT_DAYS)),
         remaining_scope_days=_count(f"{where}.remaining_scope_days", block.get("remaining_scope_days", DEFAULT_DAYS)),
         timezone=_timezone(f"{where}.timezone", block.get("timezone", DEFAULT_TIMEZONE)),
+        close_cap=_count(f"{where}.close_cap", block.get("close_cap", DEFAULT_CLOSE_CAP)),
+        hourly_apply=_flag(f"{where}.hourly_apply", block.get("hourly_apply", False)),
     )
+
+
+def env_prefix_of(config: Mapping[object, object]) -> str:
+    """``repo.env_var_prefix``: what the repository's own variables start with (``HSTACK`` without one)."""
+    repo = config.get("repo")
+    prefix = repo.get("env_var_prefix") if isinstance(repo, dict) else None
+    return prefix if isinstance(prefix, str) and prefix else "HSTACK"
 
 
 def repo_of(path: str, config: Mapping[object, object]) -> str:

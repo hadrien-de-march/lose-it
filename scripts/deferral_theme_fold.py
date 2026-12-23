@@ -23,8 +23,9 @@ none of, so each unsealed source needed a hand seal. This tool posts no seal: it
 
 Refused (exit 1, named on stderr): a source and destination of different themes, the same tracker twice, a closed
 source, a destination that is closed, sealed or linked to a closing PR, and a source section the writer cannot
-reproduce byte for byte. Since the 16 KB cap of open sections (OPERATOR RULING 2026-12-13, DECIDED
-c7666382663) a theme may hold N open trackers, and any of them may be the destination.
+reproduce byte for byte, and a theme source with no open section left (nothing to fold, so no ledger line: its
+ledger PR would carry neither a fold line nor a ``Sections:`` line). Since the 16 KB cap of open sections (OPERATOR
+RULING 2026-12-13, DECIDED c7666382663) a theme may hold N open trackers, and any of them may be the destination.
 A theme-to-theme fold NEVER overflows a destination (the cap's purpose: one follow-up PR can always fix and close a
 tracker): each section goes to ``--destination`` while it has room under the cap, else to another open tracker of the
 theme with room (the newest first, never the source), else to a new tracker (a section over the limit goes alone); the
@@ -67,13 +68,14 @@ from _deferral_theme_sections import (
     ThemeSectionError,
     render_header,
     render_section,
+    repo_permission,
     theme_title,
 )
-from _own_pr_review_state_chain import repo_permission
 from _theme_void_bodies import void_checked_section_state
 from codex_own_pr import deferral_theme_tracker as dtt
 from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
+from codex_own_pr._theme_tracker_pick import AppendPlan
 
 _OWNER_RE = re.compile(r"(?m)^owner: (.+)$")
 
@@ -129,18 +131,26 @@ def _check_destination(
         raise FoldError(f"destination #{destination} is closed, sealed or linked to a closing PR: it takes no section")
 
 
-def _check_writer_choice(
-    run_gh: GhRunner, *, repo: str, theme: str, src: PerParentSource, text: str, destination: int,
-    permission_for: PermissionFor,
-) -> None:
-    """A per-parent fold's ``--destination`` must be the tracker the writer would post *text* on (or holds it):
-    checked before the post, so a section never lands on another tracker first."""
-    chosen = dtt._destination(run_gh, repo=repo, title=theme_title(theme), parent=src.parent,
-                              source_sha=src.source_sha, section=text, permission_for=permission_for)
-    if chosen is None or chosen[0] != destination:
-        where = f"#{chosen[0]}" if chosen else "a new tracker (none open has room)"
+def _check_writer_choice(ahead: AppendPlan, *, theme: str, src: PerParentSource, destination: int) -> None:
+    """A per-parent fold's ``--destination`` must be the tracker the writer's plan *ahead* posts the section on (or
+    finds it on). It reads nothing more, so it runs before the theme lock; under the lock the writer refuses any
+    other choice before it posts (``append_section``'s ``only``)."""
+    chosen = ahead.chosen if ahead.recorded is None else ahead.recorded
+    if chosen != destination:
+        where = "a new tracker (none open has room)" if chosen is None else f"#{chosen}"
         raise FoldError(f"destination #{destination} is not the theme {theme} tracker the writer chooses for the "
                         f"section of #{src.parent} ({where}, under the 16 KB cap of open sections, {CAP_RULING})")
+
+
+def _refuse_closed_holder(run_gh: GhRunner, *, repo: str, theme: str, src: PerParentSource, text: str,
+                          destination: int, permission_for: PermissionFor) -> None:
+    """Under the theme lock: refuse a ``--destination`` the plan found holding the section already, unless it is still
+    OPEN and still counts it. The writer reuses a closed holder; a named fold never prints a ledger line for one."""
+    held = dtt._destination(run_gh, repo=repo, title=theme_title(theme), parent=src.parent, source_sha=src.source_sha,
+                            section=text, permission_for=permission_for, numbers=[destination], held_search=False)
+    if held != (destination, True):
+        raise FoldError(f"destination #{destination} held the section of #{src.parent} and is no longer an open "
+                        "tracker that counts it; nothing was posted")
 
 
 @dataclass(frozen=True)
@@ -193,16 +203,22 @@ def fold_per_parent(
     """Repost per-parent tracker *source* as one section of its theme tracker the canonical writer chooses (filed when
     none has room), under the theme lock; a rerun finds the section counted and posts nothing."""
     theme, src, text = per_parent_plan(run_gh, repo=repo, source=source, row=row, how=how)
+    if how.destination is not None:
+        dst = dtt._view(run_gh, repo=repo, number=how.destination)
+        if dst.get("title") != theme_title(theme):
+            raise FoldError(f"destination #{how.destination} is titled {dst.get('title')!r}, not the theme "
+                            f"{theme} tracker per-parent tracker #{source} belongs to")
+    ahead = dtt.plan_append(run_gh, repo=repo, theme=theme, parent=src.parent, source_sha=src.source_sha, section=text,
+                            permission_for=permission_for)
+    if how.destination is not None:
+        _check_writer_choice(ahead, theme=theme, src=src, destination=how.destination)
     with dtt.theme_lock(repo, theme, root=lock_root):
-        if how.destination is not None:
-            dst = dtt._view(run_gh, repo=repo, number=how.destination)
-            if dst.get("title") != theme_title(theme):
-                raise FoldError(f"destination #{how.destination} is titled {dst.get('title')!r}, not the theme "
-                                f"{theme} tracker per-parent tracker #{source} belongs to")
-            _check_writer_choice(run_gh, repo=repo, theme=theme, src=src, text=text, destination=how.destination,
-                                 permission_for=permission_for)
+        if how.destination is not None and ahead.recorded is not None:
+            _refuse_closed_holder(run_gh, repo=repo, theme=theme, src=src, text=text, destination=how.destination,
+                                  permission_for=permission_for)
         landed = dtt.append_section(run_gh, repo=repo, theme=theme, parent=src.parent, source_sha=src.source_sha,
-                                    section=text, permission_for=permission_for)
+                                    section=text, permission_for=permission_for, lock_root=lock_root, plan=ahead,
+                                    only=how.destination)
     if how.destination is not None and landed.number != how.destination:
         raise FoldError(f"the section of #{src.parent} landed on #{landed.number}, not destination "
                         f"#{how.destination}; print no ledger line and rerun")
@@ -239,15 +255,34 @@ def _rows(row: Mapping[str, object], number: int) -> list[Mapping[str, object]]:
     return comments
 
 
+def _locked_texts(
+    run_gh: GhRunner, *, repo: str, theme: str, source: int, destination: int, permission_for: PermissionFor,
+) -> list[tuple[Section, str]]:
+    """Under *theme*'s lock: each open section of *source* with its text to post (:func:`plan`, :func:`resend`).
+    Refused when the source was retitled to another theme since the lock was chosen, or holds no open section."""
+    current, sections = plan(run_gh, repo=repo, source=source, destination=destination, permission_for=permission_for)
+    if current != theme:
+        raise FoldError(f"source #{source} moved from theme {theme} to {current} while the fold waited for the lock; "
+                        "nothing was posted, rerun the fold")
+    if not sections:
+        raise FoldError(f"source #{source} has no open section to fold into #{destination}: every counted section "
+                        "already has a trusted done tick, so there is no ledger line to print and nothing was posted")
+    return [(section, resend(section)) for section in sections]
+
+
 def fold(
     run_gh: GhRunner, *, repo: str, source: int, destination: int, permission_for: PermissionFor,
     lock_root: Path = dtt.LOCK_ROOT,
 ) -> list[Moved]:
     """Move every open section of *source* onto the theme's trackers under the theme lock (*destination* while it has
-    room, else another tracker with room, else a new one); one :class:`Moved` each, naming where it landed."""
-    theme, sections = plan(run_gh, repo=repo, source=source, destination=destination, permission_for=permission_for)
-    texts = [(section, resend(section)) for section in sections]
+    room, else another tracker with room, else a new one); one :class:`Moved` each, naming where it landed.
+
+    Only the theme is read before the lock (it names the lock): every section and destination check runs under it, so
+    a fold that waited never posts from a snapshot another writer changed meanwhile."""
+    theme = _theme(dtt._view(run_gh, repo=repo, number=source), source)
     with dtt.theme_lock(repo, theme, root=lock_root):
+        texts = _locked_texts(run_gh, repo=repo, theme=theme, source=source, destination=destination,
+                              permission_for=permission_for)
         pending: dict[int, list[str]] = {}
         targets = [_place(run_gh, repo=repo, theme=theme, source=source, destination=destination, text=text,
                           section=section, permission_for=permission_for, pending=pending)

@@ -194,10 +194,10 @@ def checked_section_state(
     """:func:`section_state` of tracker ``tracker``'s comment ROWS, read through :func:`trusted_comment_bodies`;
     a refused row, section or seal raises ``ThemeSectionError`` naming the tracker. *void*: the seals read past."""
     try:
-        bodies = trusted_comment_bodies(comments, permission_for, void)
+        bodies = trusted_comment_bodies(comments, permission_for, voided := frozenset(void))
     except ThemeSectionError as exc:
         raise ThemeSectionError(f"theme tracker #{tracker}: {exc}") from exc
-    return section_state(bodies, tracker=tracker, void=void)
+    return section_state(bodies, tracker=tracker, void=voided)
 
 
 def section_state(comment_bodies: Sequence[str], *, tracker: int, void: Iterable[int] = ()) -> SectionState:

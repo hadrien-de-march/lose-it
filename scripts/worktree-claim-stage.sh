@@ -41,17 +41,32 @@ _claim_stage_pid_gone() {
   [[ "$probe" == *'No such process'* ]]
 }
 
-# Under the mutex: remove the staging dir and the registration lock of every claim whose process is gone, then prune
-# their registrations. Returns 1, said, when one cannot be removed or the prune fails.
+# Move the staging dir $1 (<slot>.<pid>) of a claim whose process is gone to the pool's ``.claim-release-reaping`` in
+# one rename and start the detached reaper on it. Deleted in place under the mutex, one full checkout took at least
+# 84 s at load 450 (2026-12-22), and the claim doing it neared its own hold bound. Returns 1, said, when the move
+# fails. A reaper that does not start is a warning: the claim needs only the path, and a later removal sweeps it.
+_claim_stage_set_aside() {
+  local dir="$1" ready_dir="${WORKTREE_ROOT%/}/.claim-release-reaping" ready="" out=""
+  ready="${ready_dir}/${dir##*/}.$(date +%s)" || {  # the sweep reads the age in the name
+    echo "ERROR: worktree-claim: cannot read the time to name the move of '${dir}', the staging dir of a claim whose process ${dir##*.} is gone ('date +%s' failed, above); nothing was claimed." >&2
+    return 1
+  }
+  if ! out="$({ mkdir -p -- "$ready_dir" && mv -- "$dir" "$ready"; } 2>&1)"; then
+    echo "ERROR: worktree-claim: cannot move '${dir}', the staging dir of a claim whose process ${dir##*.} is gone, to '${ready}': ${out//$'\n'/ | }; nothing was claimed." >&2
+    return 1
+  fi
+  python3 "$(_wc_helper_py worktree_release_reap.py)" start "$ready" ||
+    echo "WARNING: worktree-claim: the reaper did not start for '${ready}' (above); it stays there until a later removal sweeps it." >&2
+  echo "NOTE: worktree-claim: moved '${dir}', the staging dir of a claim whose process ${dir##*.} is gone, to '${ready}'; it is deleted outside the mutex." >&2
+}
+
+# Under the mutex: set aside the staging dir and drop the registration lock of every claim whose process is gone, then
+# prune their registrations. Returns 1, said, when one cannot be moved or the prune fails.
 _claim_stage_reap() {
-  local dir out="" reaped=0
+  local dir reaped=0
   for dir in "${WORKTREE_ROOT%/}/${CLAIM_STAGING_DIRNAME}"/*.*; do
     [[ -d "$dir" && ! -L "$dir" ]] && _claim_stage_pid_gone "${dir##*.}" || continue
-    if ! out="$(rm -rf -- "$dir" 2>&1)"; then
-      echo "ERROR: worktree-claim: cannot remove '${dir}', the staging dir of a claim whose process ${dir##*.} is gone: ${out//$'\n'/ | }; nothing was claimed." >&2
-      return 1
-    fi
-    echo "NOTE: worktree-claim: removed '${dir}', the staging dir of a claim whose process ${dir##*.} is gone." >&2
+    _claim_stage_set_aside "$dir" || return 1
     reaped=1
   done
   _claim_stage_unlock_dead || return 1

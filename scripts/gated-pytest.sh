@@ -192,8 +192,9 @@ run_remote() { # run_remote [--] <pytest args...> -- the exact-commit CI route; 
   [[ "${1:-}" != "--" ]] || shift
   [[ $# -gt 0 ]] || die 2 "--remote needs pytest arguments (usage: gated-pytest.sh --remote [--] <pytest args...>)"
   [[ -f "$SCRIPT_DIR/agent_pytest_remote.py" ]] || die "$EXIT_PRECONDITION" "remote route not found at '$SCRIPT_DIR/agent_pytest_remote.py'. Run 'hstack sync' to restore it."
-  # --max-concurrent: agent_pytest.max_concurrent of .hstack.yaml (repository-wide slots, b8b).
-  exec python3 "$SCRIPT_DIR/agent_pytest_remote.py" --max-concurrent 6 -- "$@"
+  # From agent_pytest in .hstack.yaml: max_concurrent (repository-wide slots, b8b), start_deadline_minutes (counted
+  # from the dispatch) and sweep_scratch_tags (n2).
+  exec python3 "$SCRIPT_DIR/agent_pytest_remote.py" --max-concurrent 6 --start-deadline-seconds 900 -- "$@"
 }
 
 main() {

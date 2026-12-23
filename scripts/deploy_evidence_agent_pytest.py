@@ -298,7 +298,7 @@ def _tests_of(select: ModuleType, index: object, path: str) -> tuple[frozenset[s
 def _runs_on(config: EvidenceConfig, sha: str, now: datetime) -> list[dict[str, object]] | None:
     """The agent-pytest runs naming ``sha``, in EVERY status (rule 1c), newest first; ``None`` without the workflow."""
     since = now - timedelta(hours=config.proof_ttl_hours)  # the proof window, never the commit date
-    window = f"created=>={since - timedelta(days=lifetime.RERUN_DAYS):%Y-%m-%dT%H:%M:%SZ}"
+    window = f"created=>={since - timedelta(days=lifetime.LOOKBACK_DAYS):%Y-%m-%dT%H:%M:%SZ}"
     try:
         listing = journal.with_live(config, WORKFLOW, "event=workflow_dispatch", window)
     except journal.PartialListing as exc:  # journal the runs already collected (#6326 deferral), then UNKNOWN

@@ -13,7 +13,8 @@ run's jobs can never fit the board's GitHub call budget (hstack#5711). The sampl
 * every BULK CANDIDATE (:func:`is_bulk_candidate`) is read besides, first: a bulk run is rare, graded on its own row
   and never allowed to hide behind the sampling.
 
-Pure functions: no GitHub call is made here.
+No GitHub call is made here; :func:`recorded_picks` alone touches the board's cache. The checks of a listing's entries and pages (:func:`run_of`,
+:func:`page_problem`, :func:`first_page_change`) are here too, for ``pool_tier_github``, which reads them.
 """
 
 from __future__ import annotations
@@ -21,6 +22,10 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
+
+from check_platform.context import GhReader, parse_instant
+from check_platform.rows import MeasureError
 
 #: Hours of one slice of the window. Epoch-aligned: 7 days span 14 or 15 slices (the two ends are partial).
 SLICE_HOURS = 12
@@ -42,11 +47,44 @@ class Run:
     created: datetime
     #: File name of the run's workflow (``deploy-candidate.yml``); empty when the listing carried no path.
     workflow: str = ""
+    #: False while the run is queued or running: it is listed, so it holds its place, and never sampled.
+    completed: bool = True
 
 
 def workflow_file(path: str) -> str:
     """The workflow file name of a run's ``path`` (``.github/workflows/ci.yml@refs/heads/main`` -> ``ci.yml``)."""
     return path.split("@", 1)[0].rsplit("/", 1)[-1]
+
+
+def run_of(entry: dict[str, object], path: str) -> Run:
+    """The listed run; a misshapen entry raises naming the call."""
+    run_id, attempt, event = entry.get("id"), entry.get("run_attempt"), entry.get("event")
+    status = entry.get("status")
+    if type(run_id) is not int or type(attempt) is not int or attempt < 1 or not isinstance(event, str) \
+            or not isinstance(status, str):
+        raise MeasureError(f"gh api {path}", f"invalid run entry {str(entry)[:200]}")
+    try:
+        created = parse_instant(str(entry.get("created_at")))
+    except ValueError as exc:
+        raise MeasureError(f"gh api {path}", f"run {run_id} created_at {entry.get('created_at')!r}: {exc}") from exc
+    return Run(run_id, attempt, event, created, workflow_file(str(entry.get("path") or "")), status == "completed")
+
+
+def page_problem(total: int, seen: set[int], again: int, runs: list[Run], page: int) -> str | None:
+    """Why page ``page`` does not belong to the listing page 1 counted, or ``None``."""
+    if again != total:
+        return f"page 1 counted {total} runs, page {page} counts {again}"
+    repeated = [run.id for run in runs if run.id in seen]
+    # a run left the front and another entered: the same total, shifted pages
+    return f"run {repeated[0]} repeated on page {page} at total_count {total}" if repeated else None
+
+
+def first_page_change(total: int, first: list[int], again: int, now: list[int]) -> str:
+    """What moved on page 1, as the runs that left and entered (never the 100 entries of each read: the row value is
+    cut at a few hundred characters and would hide the change)."""
+    gone, new = [run for run in first if run not in now], [run for run in now if run not in first]
+    return (f"the first page changed at total_count {total} -> {again}: left {gone[:4]} ({len(gone)}), entered "
+            f"{new[:4]} ({len(new)})" + ("" if gone or new else ", same runs in another order"))
 
 
 def is_bulk_candidate(run: Run) -> bool:
@@ -109,19 +147,38 @@ def fit_plan(strata: dict[tuple[str, int], list[Run]], known: Collection[tuple[s
     return plan(strata, 1)
 
 
+def recorded_picks(gh: GhReader, strata: dict[tuple[str, int], list[Run]], known: Collection[tuple[str, Run]],
+                   budget: int, truncated: list[str]) -> list[tuple[str, Run]]:
+    """The :func:`fit_plan` of this board run, recorded; an offline replay reads the recorded one instead of planning
+    again: runs have left the window since and it has another budget, so its own plan would pick runs whose jobs were
+    never read. A pick that left the window is dropped, and a slice left without any is named in ``truncated``."""
+    key = "tier-wait:picks"
+    saved = gh.remember(key, -1.0, lambda: [[member, run.id] for member, run in fit_plan(strata, known, budget)])
+    if not isinstance(saved, list) or not all(
+            isinstance(item, list) and [type(part) for part in item] == [str, int] for item in saved):
+        raise MeasureError(f"read the cached {key}", f"expected [member, run id] pairs, got {str(saved)[:200]}")
+    listed = {(member, run.id): (member, run) for (member, _index), runs in strata.items() for run in runs}
+    picks = [listed[(member, run_id)] for member, run_id in saved if (member, run_id) in listed]
+    covered = {(member, slice_index(run.created)) for member, run in picks}
+    truncated.extend(f"{member}: every sampled run of the {slice_start(index):%Y-%m-%d %H:%M}Z slice has left the window"
+                     for member, index in sorted(strata.keys() - covered))
+    return picks
+
+
 #: One sampled job's wait in seconds and its stratum weight (listed runs / read runs of its member and slice).
-Weighted = tuple[float, float]
+Weighted = tuple[float, Fraction | int]
 
 
 def weighted_p90(waits: Sequence[Weighted]) -> float:
     """The weighted nearest-rank 90th percentile: the smallest wait at which the cumulative weight reaches 90 % of
     the total. Each stratum is sampled at its own fraction, so a job stands for ``weight`` jobs of the window; equal
-    weights give the plain nearest-rank p90."""
+    weights give the plain nearest-rank p90. The arithmetic is exact, so a cumulative weight that IS 90 % reaches the
+    rank whatever the weights are (181 runs read at 6 a slice weigh 181/6 each)."""
     ordered = sorted(waits)
-    rank = 0.9 * sum(weight for _wait, weight in ordered)
-    cumulative = 0.0
+    rank = Fraction(9, 10) * sum(weight for _wait, weight in ordered)
+    cumulative = Fraction(0)
     for wait, weight in ordered:
         cumulative += weight
-        if cumulative >= rank - 1e-9:
+        if cumulative >= rank:
             return wait
     raise ValueError(f"weighted p90 rank {rank} exceeds the cumulative weight {cumulative}")

@@ -12,7 +12,7 @@ share of the calls that reached GitHub. A call answered from the wrapper's cache
 a refused call, a GraphQL call (its own bucket, the ``pr`` and ``issue`` reads of ``GRAPHQL_READS`` included, under
 their ``ls`` aliases too), a ``rate_limit`` read (free) and a local ``gh auth token`` read (``LOCAL_COMMANDS``, no
 request) are not spent. A paginated read is one ledger line
-however many pages it sent, and the ledger is written before the call, so it cannot know how many: such a line counts
+however many pages it sent, and the wrapper does not count them: such a line counts
 as ``PAGINATED_CALLS`` calls, a stated weight, and the value names how many of them its total holds (hstack#4974).
 
 One caller above ``HSTACK_GH_CALLER_WARN_SHARE`` (default ``WARN_SHARE``) of at least ``MIN_CALLS`` spent calls
@@ -69,16 +69,16 @@ LOCAL_COMMANDS = frozenset({"auth token"})
 RECORD_FIELDS = (("caller", str), ("refused", bool), ("endpoint", str), ("command", str))
 #: Read when present: lines written before the ETag cache (hstack#4211) have no ``cache``, and lines written before
 #: hstack#5153 have no ``revalidated_304``, and only a ``--include`` read has ``http_status`` (hstack#6796). A line
-#: without ``paginated`` is one call.
+#: without ``paginated`` is one call. ``stopped_mid_run`` is on a read the floor stopped after it was sent.
 OPTIONAL_FIELDS = (("cache", str), ("revalidated_304", bool), ("paginated", bool), ("credential", str),
-                   ("http_status", int))
+                   ("http_status", int), ("stopped_mid_run", bool))
 #: The status GitHub answers a conditional request with when nothing changed; it does not count it (hstack#6796).
 NOT_MODIFIED = 304
 #: The token classes a ledger line names (``gh_quota_argv.CREDENTIAL_CLASSES``); only ``USER`` spends the user bucket.
 CREDENTIALS = ("user", "app_installation", "unknown")
 USER = "user"
-#: The calls one paginated line counts as (hstack#4974): its page count is unknown, since the ledger line is written
-#: before gh runs, and ``--paginate`` is asked for an answer expected to span pages, the fewest of which is 2. A read
+#: The calls one paginated line counts as (hstack#4974): its page count is unknown, since the wrapper does not count
+#: pages, and ``--paginate`` is asked for an answer expected to span pages, the fewest of which is 2. A read
 #: whose answer fit one page counts one call high and a longer walk still counts low; the value says how many lines
 #: carry the weight, so a reader can see how much of a share rests on it.
 PAGINATED_CALLS = 2

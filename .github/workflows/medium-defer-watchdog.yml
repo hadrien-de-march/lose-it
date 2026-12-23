@@ -262,11 +262,12 @@ jobs:
               control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
               continue
             fi
-            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
-              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+            # Only stdout is the version: a warning on stderr goes to the job log, whenever it comes.
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])')"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): its version probe exited non-zero (stdout: ${control_version:-empty}; its stderr is in the job log above)"
               continue
             fi
-            # The last line: an interpreter may warn on stderr first.
+            # The last line: a wrapper may print a banner first.
             control_version="${control_version##*$'\n'}"
             control_major="${control_version%% *}"
             control_minor="${control_version#* }"
@@ -285,9 +286,18 @@ jobs:
             control_python="${control_path}"
             break
           done
+          # An annotation is one line: escape the line ends of what a candidate said.
+          control_python_said="${control_python_why//%/%25}"
+          control_python_said="${control_python_said//$'\r'/%0D}"
+          control_python_said="${control_python_said//$'\n'/%0A}"
           if [[ -z "${control_python}" ]]; then
-            echo "::error title=No control Python::no Python 3.12 or newer able to build a venv on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            echo "::error title=No control Python::no Python 3.12 or newer able to build a venv on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_said:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
             exit 1
+          fi
+          if [[ "${control_python_why}" == "python3.12: not on PATH" ]]; then
+            echo "control Python passed over python3.12: not on PATH"
+          elif [[ -n "${control_python_why}" ]]; then
+            echo "::warning title=Control Python candidates passed over::on runner ${RUNNER_NAME:-<unknown>}, ${control_python} was used after: ${control_python_said}" >&2
           fi
           echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
           "${control_python}" -m venv .medium-defer-watchdog-venv
@@ -348,6 +358,18 @@ jobs:
           PYTHONPATH=scripts .medium-defer-watchdog-venv/bin/python -m codex_own_pr.medium_defer_watchdog \
             --repo "${{ github.repository }}" --repo-root . --tick-theme-sections \
             --pr "$WATCHDOG_PR"
+      - name: close the theme trackers whose every section is done
+        # The tick above closes a tracker at its last tick. One whose close failed there, or whose ticks are older
+        # than that rule (founders' decision 2026-12-21), had nobody to close it: this pass asks the same rule of
+        # every open theme tracker, a bounded number a run. A tracker it cannot read stays open and fails the step.
+        if: always() && env.SWEEP == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts .medium-defer-watchdog-venv/bin/python -m codex_own_pr.medium_defer_watchdog \
+            --repo "${{ github.repository }}" --repo-root . --close-done-theme-trackers
       - name: report open PRs blocked by a stale deferral
         # The reconcile step above looks only at MERGED PRs. An OPEN PR whose
         # deferral cross-link was built for an earlier head (any push after the

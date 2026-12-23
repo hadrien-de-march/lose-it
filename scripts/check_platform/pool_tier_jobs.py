@@ -15,19 +15,23 @@ One board run reads a run's job pages through ONE :class:`RunMemo` (:func:`run_m
 hstack#6443): a run dropped as unreadable is dropped again at once, with no call, when a later read in the same board
 run (a listing reread, another section) asks for it, and the same-page retries of every run draw on one allowance of
 :data:`RETRIES_PER_RUN`, so a persistent 5xx can never multiply its cost by the runs or the sections that meet it.
+
+A run a board run could not read (:class:`Unread`: refused by the call budget, a 404, dropped) leaves no page in the
+cache. What happened to it is kept instead, so an offline replay names it again and grades the runs that were read.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from weakref import WeakKeyDictionary
 
-from check_platform.context import as_list
+from check_platform.context import Context, GhReader, as_list
 from check_platform.pool_tier_sample import Run
-from check_platform.rows import MeasureError
+from check_platform.rows import GitHubNotFound, MeasureError, OfflineMiss
 
 #: Page sizes tried in order; the first one the run's job pages answer at wins.
 JOB_PAGE_SIZES = (100, 30, 10)
@@ -47,6 +51,10 @@ Report = Callable[[str], None]
 Jobs = list[dict[str, object]]
 
 
+class CallBudgetExhausted(Exception):
+    """The board run's GitHub call budget is spent: the read it was about to make did not happen."""
+
+
 class RunUnreadable(Exception):
     """A run whose job pages stay a server error at every page size: dropped from the sample, named."""
 
@@ -54,6 +62,79 @@ class RunUnreadable(Exception):
         super().__init__(f"run {run.id} attempt {run.attempt}: {reason}")
         self.run = run
         self.reason = reason
+
+
+def _cut_key(member: str) -> str:
+    return f"tier-wait:listing-cut:{member}"
+
+
+def new_listing(ctx: Context, member: str) -> None:
+    """A live board run lists ``member`` again: where the last one was cut no longer counts."""
+    if not ctx.offline:
+        ctx.gh.discard([_cut_key(member)])
+
+
+@contextlib.contextmanager
+def listing_step(ctx: Context, member: str, step: str) -> Iterator[None]:
+    """One read of ``member``'s runs listing. The step the call budget refuses is recorded, and an offline replay is
+    refused at that same step, whatever older answer the cache still holds for it."""
+    if ctx.offline and ctx.gh.peek(_cut_key(member), 0.0) == step:
+        raise CallBudgetExhausted(f"the recorded board run's call budget refused {step}")
+    try:
+        yield
+    except CallBudgetExhausted:
+        if not ctx.offline:
+            ctx.gh.remember(_cut_key(member), -1.0, lambda: step)
+        raise
+
+
+#: What ends the reading of ONE run and not of the others, and the kind it is kept under.
+_KINDS: dict[type[Exception], str] = {CallBudgetExhausted: "refused", GitHubNotFound: "missing",
+                                      RunUnreadable: "dropped"}
+UNREAD_ERRORS = tuple(_KINDS)
+UNREAD_KEY = "tier-wait:unread"
+
+
+@dataclass
+class Unread:
+    """What the reading could not do: runs the budget refused, runs that answered 404, runs dropped after a server
+    error at every page size (member, run, picked by the sample, why)."""
+
+    refused: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    dropped: list[tuple[str, Run, bool, str]] = field(default_factory=list)
+    #: ``member:run:attempt`` -> ``[kind, why, the job-page errors it met]``: what :meth:`replay` reads offline.
+    kept: dict[str, list[object]] = field(default_factory=dict)
+
+    def add(self, member: str, run: Run, sampled: bool, error: Exception, met: list[str]) -> None:
+        """Run ``run`` was not read: ``error`` is one of :data:`UNREAD_ERRORS`."""
+        self._name(member, run, sampled, _KINDS[type(error)], str(error), met)
+
+    def _name(self, member: str, run: Run, sampled: bool, kind: str, why: str, met: list[str]) -> None:
+        if kind == "dropped":
+            self.dropped.append((member, run, sampled, why))
+        else:
+            (self.refused if kind == "refused" else self.missing).append(why)
+        self.kept[f"{member}:{run.id}:{run.attempt}"] = [kind, why, met]
+
+    def keep(self, gh: GhReader) -> None:
+        """Record the unread runs of this board run, replacing the last one's."""
+        gh.remember(UNREAD_KEY, -1.0, lambda: self.kept)
+
+    def replay(self, gh: GhReader, member: str, run: Run, sampled: bool, miss: OfflineMiss) -> list[str]:
+        """``run`` named again as the recorded board run named it, and the job-page errors it met then. A page missing
+        for any other reason is ``miss``, raised: a run that was read, or never asked for, is no unread run."""
+        saved, key = gh.peek(UNREAD_KEY, 0.0), f"{member}:{run.id}:{run.attempt}"
+        if saved is None or (isinstance(saved, dict) and key not in saved):
+            raise miss
+        entry = saved[key] if isinstance(saved, dict) else None
+        if not (isinstance(entry, list) and len(entry) == 3 and entry[0] in _KINDS.values()
+                and isinstance(entry[1], str) and isinstance(entry[2], list)
+                and all(isinstance(error, str) for error in entry[2])):
+            raise MeasureError(f"read the cached {UNREAD_KEY}",
+                               f"expected [kind, why, errors] under {key}, got {str(entry or saved)[:200]}")
+        self._name(member, run, sampled, entry[0], entry[1], entry[2])
+        return entry[2]
 
 
 @dataclass

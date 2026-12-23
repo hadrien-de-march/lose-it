@@ -68,7 +68,7 @@ _plist_program_xml() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>$home_escaped</string>
-    <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$repo_escaped/.safety-hooks/gh-only:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>PYTHONPATH</key><string>$repo_escaped/src</string>
     <key>HSTACK_REPO</key><string>$repo_escaped</string>$ci_env_xml
 EOF

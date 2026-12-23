@@ -54,7 +54,6 @@ def token_class(token: str) -> str:
         "user" if token.startswith(USER_TOKEN_PREFIXES) else "unknown")
 
 
-
 #: The ``gh`` groups whose calls GitHub serves from the REST core bucket, each with its WRITE verbs (and their
 #: built-in aliases). Every other verb of these groups is judged as a read: an allowlist of reads missed gh's own
 #: ``ls`` aliases (review of #3987), and a verb gh adds later should meet the floor, not slip past it.
@@ -83,9 +82,16 @@ BYPASS_CAUSES = frozenset({
 #: Flags that never take a value wherever they sit before the command words.
 _BOOL_FLAGS = {"-h", "--help", "--version"}
 _HOST_FLAGS = {"-R", "--repo", "--hostname"}  # the flags that name the host a call reaches
+#: Commands gh sends to its default host, whatever GH_REPO, ``--repo`` (a search filter) or the git remotes say.
+_ACCOUNT_COMMANDS = {("gist",), ("search",), ("ssh-key",), ("gpg-key",), ("org",), ("project",), ("status",),
+                     ("repo", "list"), ("repo", "ls")}
 # Value arity is command-specific: -i is boolean for api, but takes a value for run watch;
 # -w is a workflow value for run list, but boolean for run/workflow/release view.
-_READ_VALUE_FLAGS = {
+_VALUE_FLAGS = {  # by group, then by verb; a group's prose options may hold text that looks like a host flag
+    ("issue",): "-b --body -F --body-file --title",
+    ("pr",): "-b --body -F --body-file --title --subject",
+    ("release",): "-F --notes-file -n --notes --title",
+    **{(group, verb): "-c --comment" for group in ("issue", "pr") for verb in ("close", "reopen")},
     ("run", "list"): "-b --branch -c --commit --created -e --event -L --limit -s --status -u --user -w --workflow",
     ("run", "view"): "-a --attempt -j --job",
     ("run", "watch"): "-i --interval",
@@ -221,7 +227,7 @@ def _host_value_flags(argv: Sequence[str]) -> set[str]:
         return _API_VALUE_FLAGS | _HOST_FLAGS
     if len(words) > 1 and words[1] == "ls":
         words[1] = "list"
-    specific = _READ_VALUE_FLAGS.get(tuple(words[:2]), "")
+    specific = f"{_VALUE_FLAGS.get(tuple(words[:1]), '')} {_VALUE_FLAGS.get(tuple(words[:2]), '')}"
     return _HOST_FLAGS | set(specific.split()) | {"-q", "--jq", "--json", "-t", "--template"}
 
 
@@ -358,8 +364,8 @@ def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | No
         return [hostname]
     logged_in = _logged_in_hosts(env)
     defaults = _default_hosts(env, logged_in)
-    if not words or words[0][1] == "api":
-        return defaults  # gh api takes no repository: GH_REPO only fills its {owner}/{repo} placeholders
+    if not words or words[0][1] == "api" or _ACCOUNT_COMMANDS & {(words[0][1],), tuple(w for _, w in words[:2])}:
+        return defaults  # no repository picks the host: for gh api GH_REPO only fills {owner}/{repo}
     repo = repo or env.get("GH_REPO", "").strip()
     if repo:
         return [_repo_host(repo)] if _repo_host(repo) else defaults

@@ -56,7 +56,12 @@ from prepush_route import (  # noqa: E402
 if TYPE_CHECKING:
     from hstack.pr_push_guards_policy import PrePushGuard
 
-from push_lane_settings import ConfigUnavailableError, parse_yaml_text, read_guards_settings  # noqa: E402
+from push_lane_settings import (  # noqa: E402
+    ConfigUnavailableError,
+    parse_yaml_text,
+    read_guards_settings,
+    refuse_removed_config,
+)
 from push_lane_settings import _names as names_of  # noqa: E402
 
 PREFIX = "prepush-guards:"
@@ -68,15 +73,13 @@ DEFAULT_RULINGS_PATH = "scripts/prepush_skip_rulings.json"
 def configured_prepush(repo_root: Path) -> tuple[tuple[PrePushGuard, ...], str]:
     """``pr_push.prepush_guards`` and the waiver registry path, read through ``pr_push_config`` imported on demand.
 
-    A render that does not ship ``pr_push_config.py`` (a consumer that excludes it) refuses loudly, naming the file and
-    both ways out, instead of failing at import: sync it, or set ``pr_push.prepush_guards_mode: off``.
+    A render that does not ship ``pr_push_config.py`` (a consumer that excludes it) raises ``ImportError``, which
+    ``main`` refuses (exit 2) naming both ways out. It is not an unreadable config, so no skip waiver excuses it.
     """
     try:
         import pr_push_config
     except ImportError as exc:
-        raise ConfigUnavailableError(
-            f"scripts/pr_push_config.py cannot be imported ({exc}); sync it, or set `pr_push.prepush_guards_mode: off` "
-            "in .hstack.yaml if this repository runs its own guard set") from exc
+        raise ImportError(f"scripts/pr_push_config.py cannot be imported: {exc}") from exc
     try:
         return pr_push_config.configured_prepush(repo_root)
     except pr_push_config.ConfigUnavailableError as exc:
@@ -246,6 +249,7 @@ def run_all(repo_root: Path, push_args: list[str], backend: Backend, skip_value:
             config_off: bool = False) -> int:
     """The whole guard set for one push; returns the exit status (module docstring)."""
     try:
+        refuse_removed_config(repo_root)
         guards, rulings_path = configured_prepush(repo_root)
     except ConfigUnavailableError as exc:
         code, line = unreadable_outcome(repo_root, backend, skip_value, config_off, exc)

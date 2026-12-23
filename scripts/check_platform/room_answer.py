@@ -9,7 +9,8 @@ How it differs from ``room_listener/<room>/<member>``: that row asks whether a m
 an operator message still unanswered past ``answer_deadline`` (a later post by the addressed member counts as the
 answer). This row grades the ANSWERS over the last 24 h, one verdict per member: an ask that was answered LATE fails
 even though nobody is waiting any more, and a question the room hub routed to the member (a lead route) is an ask too.
-An answer is a reply to the question or to one of its asks, never a later post alone. A message addressed to no one is
+An answer is a reply to the question or to one of its asks, never a later post alone; the room's own ``close`` of an
+earlier line of a burst, written with the answer that covered it, counts as that answer. A message addressed to no one is
 no ask here (the listener row still covers it).
 
 An ASK puts a question to a member: an operator message (not a reaction, not private) whose ``to`` names it (the
@@ -20,7 +21,7 @@ summary, is owed no answer (:func:`check_platform.room_listener_reads.owed_answe
 
 * FAIL: an ask started in the last 24 h was answered later than ``answer_deadline`` after it, or is still unanswered
   past it; the value names each question, its message id and its age or latency;
-* PASS: every ask of the last 24 h was answered inside the deadline (asks still inside it are counted as pending);
+* PASS: no ask of the last 24 h passed the deadline (the value counts the answered ones and those still inside it);
 * NA: no ask to that member in the last 24 h, or the room sets ``answer_deadline`` ``off``;
 * UNKNOWN: the hub does not answer, or a message lacks a field the grade reads; never PASS.
 
@@ -36,14 +37,14 @@ from datetime import datetime, timedelta
 from check_platform import room_listener_reads as reads
 from check_platform.context import Context, guarded, parse_instant
 from check_platform.room_listener_config import RoomListener
-from check_platform.room_listeners import RoomState, read_room
+from check_platform.room_listeners import Rooms, RoomState, shared_room
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
 NONE_ROW = "room_answer_latency"
 ROW_PREFIX = "room_answer_latency/"
 WINDOW = timedelta(hours=24)
-ROUTE = "route"
+ROUTE, CLOSE = "route", "close"
 #: A FAIL row names at most this many asks (400-char value), oldest first; the rest are counted.
 SHOWN = 4
 RERUN = "then rerun `scripts/check-platform --section host`"
@@ -133,11 +134,13 @@ def asks_to(member: str, raws: Sequence[reads.Json], since: datetime) -> list[As
 
 
 def answer_times(member: str, raws: Sequence[reads.Json]) -> dict[int, datetime]:
-    """The id each of the member's non-reaction replies answers -> its earliest reply."""
+    """The id each of the member's non-reaction replies answers -> its earliest reply. A ``close`` the room wrote naming
+    the member as its ``lead`` is the member's: its answer to a later line covered that one, at that time."""
     out: dict[int, datetime] = {}
     for raw in raws:
         msg = parse_message(raw)
-        if msg.sender == member and msg.in_reply_to is not None and msg.kind != reads.REACTION:
+        covered = msg.sender == reads.SYSTEM and msg.kind == CLOSE and raw.get("lead") == member
+        if (msg.sender == member or covered) and msg.in_reply_to is not None and msg.kind != reads.REACTION:
             out[msg.in_reply_to] = min(out.get(msg.in_reply_to, msg.at), msg.at)
     return out
 
@@ -169,8 +172,20 @@ def _evidence(item: RoomListener) -> tuple[str, ...]:
     return (reads.room_url(item.hub, item.room, "messages"),)
 
 
-def _fail_action(item: RoomListener, late: Sequence[Late]) -> str:
+def _unanswered(questions: Sequence[str]) -> str:
+    return f" (still unanswered: {', '.join(questions)})" if questions else ""
+
+
+def _fail_action(item: RoomListener, late: Sequence[Late], driver: str | None) -> str:
+    """What to do about the late asks, by how the member is driven: only a ``channel`` member has a listener."""
     open_ = [f"#{entry.ask.question}" for entry in late if entry.answered_at is None]
+    if driver is None:
+        return (f"{item.member} is not a member of {item.room} on {item.hub}: add it, or correct "
+                f"`check_platform.room_listeners`{_unanswered(open_)}; {RERUN}")
+    if driver != "channel":
+        return (f"{item.member} is a {driver!r} member, it has no listener: read the log of {item.room}'s "
+                f"`hstack room run-drivers` service for why it let {len(late)} question(s) pass the deadline"
+                f"{_unanswered(open_)}; {RERUN}")
     answer = (f"{item.member}: post the answer to {', '.join(open_)} in {item.room} now (one message replying to each "
               "question); then " if open_ else f"{item.member}: ")
     return (f"{answer}re-arm {item.member}'s room listener as a streaming listener that stays on across messages: it "
@@ -191,13 +206,14 @@ def grade(item: RoomListener, state: RoomState, ctx: Context) -> Row:
     late = [entry for entry in graded if entry.waited > state.deadline]
     if not late:
         pending = sum(1 for entry in graded if entry.answered_at is None)
-        return Row(_row_id(item), SECTION, Status.PASS, f"{len(graded)} question(s) in 24 h, every one answered "
-                   f"within {deadline} ({pending} still inside it, read {ctx.when(ctx.now)})", TARGET, _evidence(item))
+        return Row(_row_id(item), SECTION, Status.PASS, f"{len(graded)} question(s) in 24 h: {len(graded) - pending} "
+                   f"answered within {deadline}, {pending} still inside it (read {ctx.when(ctx.now)})", TARGET,
+                   _evidence(item))
     shown = "; ".join(_late_text(entry, ctx) for entry in late[:SHOWN])
     more = f" (oldest {SHOWN} shown)" if len(late) > SHOWN else ""
     value = f"{len(late)} of {len(graded)} question(s) past {deadline}{more}: {shown}"
     return Row(_row_id(item), SECTION, Status.FAIL, value[:VALUE_CHARS], TARGET, _evidence(item),
-               _fail_action(item, late))
+               _fail_action(item, late, state.drivers.get(item.member)))
 
 
 def _unknown(item: RoomListener, detail: str) -> Row:
@@ -207,18 +223,17 @@ def _unknown(item: RoomListener, detail: str) -> Row:
                       f"proves no answer; {RERUN}")
 
 
-def _row(ctx: Context, item: RoomListener, rooms: dict[tuple[str, str], RoomState]) -> Row:
-    key = (item.hub, item.room)
+def _row(ctx: Context, item: RoomListener, rooms: Rooms) -> Row:
     try:
-        if key not in rooms:
-            rooms[key] = read_room(item.hub, item.room)
+        state = shared_room(item, rooms)
     except (reads.HubUnreachable, reads.HubRefused) as exc:
         return _unknown(item, str(exc))
-    return grade(item, rooms[key], ctx)
+    return grade(item, state, ctx)
 
 
-def collect(ctx: Context, rooms: dict[tuple[str, str], RoomState] | None = None) -> list[Row]:
-    """One row per ``room_listeners`` entry; ``rooms`` is the hub reads already made this run (shared)."""
+def collect(ctx: Context, rooms: Rooms | None = None) -> list[Row]:
+    """One row per ``room_listeners`` entry; ``rooms`` is the hub reads already made this run (shared), the failed
+    ones included."""
     if not ctx.board.room_listeners:
         return [Row(NONE_ROW, SECTION, Status.NA, "no room declared (check_platform.room_listeners)", "no target")]
     shared = {} if rooms is None else rooms

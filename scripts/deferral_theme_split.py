@@ -37,7 +37,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from _deferral_theme_cap import open_bytes, section_bytes, tick_trusted
+from _deferral_theme_cap import open_bytes, rows_state, section_bytes
 from _deferral_theme_close import section_state
 from _deferral_theme_sections import (
     BODY_BYTE_LIMIT,
@@ -212,7 +212,7 @@ def plan_lines(split: Split) -> list[str]:
     if current is not None:
         row, bodies = split.bodies(current)
         held = -1 if dtt.is_sealed(row, bodies) else open_bytes(
-            section_state(tick_trusted(_comment_rows(row, current))[1], tracker=current))
+            rows_state(_comment_rows(row, current), bodies, tracker=current))
     lines = [f"#{split.old}: {len(split.moves)} open section(s), {sum(section_bytes(t) for _s, t in split.moves)} "
              f"bytes moved; {len(split.moves) - len(todo)} already moved"]
     groups = chunks([section_bytes(t) for _s, t in todo], held=held, limit=BODY_BYTE_LIMIT)
@@ -233,7 +233,7 @@ def _room(split: Split, number: int | None, text: str) -> bool:
     if number is None:
         return False
     row, bodies = split.bodies(number)
-    return not dtt.is_sealed(row, bodies) and dtt._has_room(row, number, text)
+    return not dtt.is_sealed(row, bodies) and dtt._has_room(row, bodies, number, text)
 
 
 def _new_target(split: Split) -> int:

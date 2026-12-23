@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
+from . import gh_read
 from .model import Issue, Kind, Source, classify
 
 SCOPE_KINDS: Final = frozenset({Kind.TASK, Kind.FINDING})
@@ -114,3 +115,11 @@ def readings(pairs: list[tuple[Issue, Source]], now: datetime, whole: Callable[[
             problem = thread_problem(whole(issue))
         found.append(ScopeReading(issue, source, (now - issue.created_at).total_seconds() / 86400, problem))
     return found
+
+
+def measure(repo: str, pairs: list[tuple[Issue, Source]], graphql: gh_read.GraphQL,
+            now: datetime) -> list[ScopeReading]:
+    """:func:`readings` of the ``bound`` pairs, their comments read from GitHub now."""
+    talked = gh_read.with_comments(repo, [issue for issue, _source in pairs], graphql)
+    return readings([(issue, source) for issue, (_unread, source) in zip(talked, pairs, strict=True)], now,
+                    lambda issue: gh_read.with_whole_thread(repo, issue, graphql))

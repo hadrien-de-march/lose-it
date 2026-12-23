@@ -354,7 +354,14 @@ def _group_members_by_ps(pgid: int) -> list[str]:
     return members
 
 
-def _gh_open_pr_for_branch(repo_root: str, branch: str) -> subprocess.CompletedProcess[str]:
+#: Seconds one GitHub lookup may take: 35-43 s measured on 2026-12-22 on a host at load 440-570, where the former
+#: 15 s refused four pushes. Still a limit: past it the lookup is refused, never read as "no PR".
+_GH_LOOKUP_TIMEOUT_SECONDS = 90
+
+
+def _gh_open_pr_for_branch(
+    repo_root: str, branch: str, timeout: float = _GH_LOOKUP_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
     try:
         argv = ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number",
                 "--jq", ".[0].number // empty"]
@@ -362,7 +369,7 @@ def _gh_open_pr_for_branch(repo_root: str, branch: str) -> subprocess.CompletedP
         # says so (hstack#6433). A timeout stays this function's own PRResolutionError below.
         return gh_backoff().run_with_backoff(
             lambda: _seam()._SUBPROCESS_RUN(
-                argv, cwd=repo_root, check=False, capture_output=True, text=True, timeout=15
+                argv, cwd=repo_root, check=False, capture_output=True, text=True, timeout=timeout
             ),
             f"gh pr list --head {branch}",
             transient=False,
@@ -373,5 +380,6 @@ def _gh_open_pr_for_branch(repo_root: str, branch: str) -> subprocess.CompletedP
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise PRResolutionError(
-            f"timed out resolving open PR for branch {branch!r} in {repo_root}"
+            f"timed out resolving open PR for branch {branch!r} in {repo_root}: "
+            f"no answer in {timeout:g} s"
         ) from exc

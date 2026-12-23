@@ -10,7 +10,7 @@ How an agent in this repo spends tokens, delegates work, makes decisions, and tr
   - **Balanced / strongest tier**: a code change whose correctness depends on reading the surrounding design; strongest for concurrency, exactness invariants, and guard design.
   - **Keep in the main session**: the diagnosis, the decision, the prompt to the operator, and anything that reverses a prior ruling.
 - **Brief a delegated agent like a runbook, not a wish**: exact commands, exact file paths, exact success criteria, and a hard "do NOT" list — no branch change in the shared checkout, no merge or push unless named, no workflow dispatches, no workarounds (stop and report the exact error instead) — and ask for a COMPACT report. A vague brief buys a wide, expensive exploration; a runbook buys one cheap result.
-- **Tell a delegated agent to wait in the foreground.** An agent that backgrounds a long wait and ends its turn is never woken again; it must poll in the foreground until its work lands or is genuinely blocked.
+- **Tell a delegated agent to wait in the foreground.** An agent that backgrounds a long wait and ends its turn is never woken again, unless a SubagentStop hook that is registered and on wakes it (the agent rules, "A subagent waits in the foreground"); without that hook it must poll in the foreground until its work lands or is genuinely blocked.
 - **Do not duplicate a running agent's work** — never re-read the files or re-run the checks it was handed; wait for its report. Launch background agents first and do the thinking in parallel.
 
 ## 2. Right-size the executor for every review-fix round

@@ -56,7 +56,7 @@ try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
     from gh_quota_argv import credential_identity, destination_hosts, is_core_read, one_request, refusal  # noqa: E402
     from gh_quota_credential import bucket_host, one_call  # noqa: E402
-    from gh_quota_seen import load_reading, lowest, reading_digest, store_reading  # noqa: E402
+    from gh_quota_seen import invalidate_readings, load_reading, lowest, reading_digest, store_reading  # noqa: E402
 except ImportError as _missing:
     ARGV_HELPER_ERROR: ImportError | None = _missing
 else:
@@ -187,6 +187,10 @@ def poll_seconds(env: Mapping[str, str]) -> float:
         return POLL_SECONDS
 
 
+class MidRunStop(int):
+    """The exit status of a read this helper stopped at the floor, told apart from a ``gh`` that itself exited 75."""
+
+
 def _stop(child: subprocess.Popen[bytes]) -> None:
     child.terminate()
     try:
@@ -209,18 +213,6 @@ def _recheck(real_gh: str, env: Mapping[str, str], klass: str, paths: Mapping[st
         print(f"hstack/gh: quota floor re-check failed ({type(exc).__name__}: {exc}); letting it run",
               file=sys.stderr)
     return True, ""
-
-
-def invalidate_readings(paths: Mapping[str, Path]) -> None:
-    """Expire completed reads without unlinking the inode other callers may already have locked."""
-    for host, path in paths.items():
-        try:
-            with open(path, "a+", encoding="utf-8") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX)
-                store_reading(handle, {})
-        except OSError as exc:
-            print(f"hstack/gh: quota cache invalidation failed for {host or 'the default host'} "
-                  f"at {path} ({exc}); its cached balance may be stale until refresh", file=sys.stderr)
 
 
 def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: str,
@@ -249,7 +241,7 @@ def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: 
                 elif events:
                     events.write_stderr(output.communicate()[1])
                 print(message, file=sys.stderr)
-                return EXIT_REFUSED
+                return MidRunStop(EXIT_REFUSED)
     finally:
         if not one_request(argv):
             invalidate_readings(paths)
@@ -271,7 +263,7 @@ def _wait_child(child: subprocess.Popen[bytes], output: StreamingOutput | subpro
 def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool, cache: str = "bypass",
               cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
               revalidated_304: bool = False, real_gh: str = "", env: Mapping[str, str] | None = None,
-              http_status: int | None = None) -> None:
+              http_status: int | None = None, stopped: bool = False) -> None:
     """Append the call to the ledger (hstack#4183), its credential read from ``env``, the environment the call was
     sent with (#5791 review); a failed record is said on stderr and never blocks the call."""
     if LEDGER_ERROR is not None:
@@ -281,7 +273,7 @@ def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool
         record_call(gh_args, klass=klass, rest_read=rest_read, refused=refused, root=quota_root(os.environ),
                     env=os.environ if env is None else env, cache=cache, cache_cause=cache_cause,
                     cache_log_error=cache_log_error, remaining=remaining, revalidated_304=revalidated_304,
-                    real_gh=real_gh, bypass_cause=bypass_cause, http_status=http_status)
+                    real_gh=real_gh, bypass_cause=bypass_cause, http_status=http_status, stopped_mid_run=stopped)
     except Exception as exc:  # noqa: BLE001 - the ledger must never stand between a caller and GitHub
         print(f"hstack/gh: call ledger write failed ({type(exc).__name__}: {exc}); this call is not recorded",
               file=sys.stderr)
@@ -302,28 +294,34 @@ def _prepared(real_gh: str, gh_args: Sequence[str],
 
 def _run_admitted(real_gh: str, gh_args: Sequence[str], klass: str, rest_read: bool, judged: bool,
                   events: CacheEvents | None = None, *, settled: bool = False) -> int:
-    """A fresh cache entry is served BEFORE quota admission (#4879): a floor hit sends nothing and spends nothing."""
+    """A fresh cache entry is served BEFORE quota admission (#4879): a floor hit sends nothing and spends nothing. A
+    supervised call is recorded once it ended, so its line can say the floor stopped it; an exec'd one, before."""
     cache, events = _prepared(real_gh, gh_args, events)
-    refused = ""
+    refused, recorded, code = "", False, 0
     try:  # the cleanup covers the floor hit too: a broken stdout still closes the file and records the call
         served = cache.floor_hit(klass, os.environ) if cache is not None else None
         if served is None and not settled:
             judged, refused = _admission(real_gh, gh_args, klass, judged, cache.env if cache else os.environ)
             if refused:
                 return _refuse(real_gh, gh_args, klass, rest_read, events, refused, cache.env if cache else None)
-        if cache is None:
+        if served is not None:
+            return served
+        if events is None:
+            _warn_uncached(gh_args, rest_read)  # before the call, so gh's own stderr ends the output
+        failed = events if cache is None and events and events.cause else None
+        if cache is None and not judged and failed is None:
+            recorded = True
             _note_cache_call(real_gh, gh_args, klass, rest_read, events)
-            if not judged and not (events and events.cause):
-                os.execv(real_gh, [real_gh, *gh_args])
-            return supervise(real_gh, gh_args, os.environ, klass if judged else "critical",
-                             events=events if events and events.cause else None)
-        return served if served is not None else supervise(real_gh, gh_args, cache.env,
-                                                             klass if judged else "critical", cache=cache)
+            os.execv(real_gh, [real_gh, *gh_args])
+        code = supervise(real_gh, gh_args, cache.env if cache else os.environ, klass if judged else "critical",
+                         cache=cache, events=failed)
+        return code
     finally:
         if cache is not None:
             cache.stdout.close()
-            if not refused:
-                _note_cache_call(real_gh, gh_args, klass, rest_read, events, env=cache.env)
+        if not refused and not recorded:
+            _note_cache_call(real_gh, gh_args, klass, rest_read, events, env=cache.env if cache else None,
+                             stopped=isinstance(code, MidRunStop))
 
 
 def _admission(real_gh: str, gh_args: Sequence[str], klass: str, judged: bool,
@@ -358,18 +356,23 @@ def _uncached(gh_args: Sequence[str], rest_read: bool) -> tuple[str, str]:
     if (ETAG_ERROR is None or not rest_read or gh_args[:1] != ["api"]
             or os.environ.get("HSTACK_GH_ETAG_CACHE", "").strip() == "0"):
         return "bypass", ""
-    print(f"hstack/gh-cache: cache helper unavailable ({type(ETAG_ERROR).__name__}: {ETAG_ERROR.name}); "
-          "request served without the cache", file=sys.stderr)
     return "unavailable", "import-error"
 
 
+def _warn_uncached(gh_args: Sequence[str], rest_read: bool) -> None:
+    if ETAG_ERROR is not None and _uncached(gh_args, rest_read)[0] == "unavailable":
+        print(f"hstack/gh-cache: cache helper unavailable ({type(ETAG_ERROR).__name__}: {ETAG_ERROR.name}); "
+              "request served without the cache", file=sys.stderr)
+
+
 def _note_cache_call(real_gh: str, gh_args: Sequence[str], klass: str, rest_read: bool,
-                     events: CacheEvents | None, *, env: Mapping[str, str] | None = None) -> None:
+                     events: CacheEvents | None, *, env: Mapping[str, str] | None = None,
+                     stopped: bool = False) -> None:
     outcome, cause = _uncached(gh_args, rest_read) if events is None else (events.outcome, events.cause)
     note_call(gh_args, klass, rest_read, refused=False, cache=outcome, cache_cause=cause, real_gh=real_gh, env=env,
               cache_log_error=events.log_error if events else "", remaining=events.remaining if events else None,
               revalidated_304=events.revalidated_304 if events else False, bypass_cause=events.bypass if events else "",
-              http_status=events.http_status if events else None)
+              http_status=events.http_status if events else None, stopped=stopped)
 
 
 def main(argv: Sequence[str]) -> int:

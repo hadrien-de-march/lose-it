@@ -18,9 +18,9 @@
 #      bounded hold of the mutex (_claim_split_locked -> `claim-split-locked`), as the clean and maintenance steps
 #      do. A slot given up on lets the walk go on: the next locked child resumes at the next index, carrying the
 #      slots already set aside and failed, so the failure limit (hstack#3726) counts across the attempts.
-# A lock whose populating process is alive is never stale (_is_stale) and never released by `clean`. A sparse claim
-# (its cone writes git config), a slot this session already holds, and a claim inside a caller's transaction keep
-# the whole claim under the mutex, as before.
+# A lock whose populating process is alive is never stale (_is_stale) and never released by `clean`. A slot this
+# session already holds, a claim inside a caller's transaction, and a sparse claim whose cone git would write to the
+# SHARED config (_sparse_may_split) keep the whole claim under the mutex, as before.
 
 # shellcheck source=worktree-slot-populating.sh
 source "${BASH_SOURCE[0]%/*}/worktree-slot-populating.sh"  # _slot_populating, shared with every reaper
@@ -31,15 +31,15 @@ CLAIM_SPLIT_HANDOFF_RC=88
 CLAIM_SPLIT_NEXT_RC=89
 claim_hold_bound_env_var_name="${repo_env_prefix}_WORKTREE_CLAIM_HOLD_BOUND_SECONDS"
 # UNVALIDATED: the longest one locked step of a claim may hold the mutex before it is stopped (status 124). The
-# critical section measured 5-10 s at load 225; the bound is the clean step's 300 s, because a slot that keeps its
-# whole claim under the mutex (sparse, or a nested transaction) still runs its fetch there.
+# critical section measured 5-10 s at load 225; the bound is the clean step's 300 s, because a sparse claim that
+# keeps its whole claim under the mutex (_sparse_may_split) still runs its fetch there.
 CLAIM_HOLD_BOUND_SECONDS="$(resolve_first_nonempty_env "$claim_hold_bound_env_var_name" \
   "HSTACK_WORKTREE_CLAIM_HOLD_BOUND_SECONDS" "300")"
 CLAIM_SPLIT_UNLOCKED=0    # 1 only in the unlocked parent while it finishes a handed-off slot
 CLAIM_SPLIT_START=0       # the slot index the locked child's walk starts at
 CLAIM_SPLIT_HANDOFF=""    # where a locked child writes the slot it hands off (set by the parent, proven in the child)
 CLAIM_SPLIT_CARRY=""      # the skip reasons and failed slots of the earlier attempts of this claim
-CLAIM_SPLIT_ESTIMATE=""   # "<clone|checkout> <KiB> [<clone source>]", estimated before the mutex was taken
+CLAIM_SPLIT_ESTIMATE=""   # "<clone|checkout|sparse> <KiB> [<clone source, or cone>]", made before the mutex was taken
 CLAIM_SPLIT_ESTIMATE_NOTE=""  # what that estimate printed, said by the locked child where the claim always said it
 CLAIM_SPLIT_POPULATOR_PID=""
 CLAIM_RESERVED_KIB=""     # the KiB this claim's disk admission charged, recorded as its reservation
@@ -50,13 +50,13 @@ CLAIM_SPLIT_TRACK_FLAG=""
 CLAIM_SPLIT_SCALARS=(agent token sname ld wt_path i last_index reused_existing_claim had_preexisting_worktree
   claim_split_added claim_split_created_branch claim_created_home_branch integrity_ok integrity_failure
   CLAIM_MODE_READ_FAILED pre_probe_branch reset_err MIN_FREE_GIB CLAIM_CLONE_MODE CLAIM_CLONE_SOURCE CLAIM_ADD_FLAG
-  WORKTREE_CLAIM_AUTO_CLEAN_REFUSED CLAIM_BASE_COMMIT slot_path CLAIM_STAGE_ADMIN)
+  WORKTREE_CLAIM_AUTO_CLEAN_REFUSED CLAIM_BASE_COMMIT slot_path CLAIM_STAGE_ADMIN SPARSE_ENABLED SPARSE_ADD_FLAG)
 CLAIM_SPLIT_ARRAYS=(slot_skip_reasons claim_failed_slots)
 CLAIM_SPLIT_RESULT_SCALARS=(__r__claim_try_slot __r__claim_bring_to_origin_main)
-# The only steps `claim-split-locked` runs: each one a slot's release, quarantine or full-checkout reservation.
+# The only steps `claim-split-locked` runs: a slot's release, quarantine, reservation, or the end of its marker.
 CLAIM_SPLIT_LOCKED_STEPS=" _claim_reserve_full_checkout _clone_abandon_slot _claim_refuse_unlinked_worktree _claim_skip_home_branch \
 _claim_quarantine_failed_integrity _claim_skip_unsafe_preexisting _claim_stamp_unsafe_preexisting \
-_claim_refuse_unreadable_mode _claim_stage_move_out _claim_stage_move_in _claim_stage_settle "
+_claim_refuse_unreadable_mode _claim_stage_move_out _claim_stage_move_in _claim_stage_settle _claim_split_clear_populating "
 CLAIM_SPLIT_MARKERS=(state populating_pid populating_pid_start reserved_kib)
 
 # Print, as shell assignments, each named scalar that is set. Names come from the fixed lists above only.
@@ -84,13 +84,13 @@ _claim_split_dump_arrays() {
 }
 
 _claim_split_dump_state() {
-  _claim_split_dump_scalars "${CLAIM_SPLIT_SCALARS[@]}" && _claim_split_dump_arrays "${CLAIM_SPLIT_ARRAYS[@]}"
+  _claim_split_dump_scalars "${CLAIM_SPLIT_SCALARS[@]}" && _claim_split_dump_arrays "${CLAIM_SPLIT_ARRAYS[@]}" SPARSE_DIRS
 }
 
 # 1 when this locked claim may hand its slot to the unlocked parent. Runs in _claim_try_slot's scope.
 _claim_split_eligible() {
   [[ "${CLAIM_LOCKED_CHILD:-0}" -eq 1 && -n "$CLAIM_SPLIT_HANDOFF" && -n "$CLAIM_SPLIT_POPULATOR_PID" ]] || return 1
-  [[ "${SPARSE_ENABLED:-0}" -eq 0 && "${reused_existing_claim:-0}" -eq 0 ]]
+  [[ "${reused_existing_claim:-0}" -eq 0 ]] && _sparse_may_split
 }
 
 # Write the slot's populating marker: the parent that populates it, its start time, and the KiB reserved.
@@ -104,7 +104,7 @@ _claim_split_mark_populating() {
 }
 
 # Clear the marker, `state` first: once it is gone the slot no longer reads populating, and until it is gone the
-# fields that interpret it stay. Returns 1 on the first removal that fails, naming it (hstack#5698).
+# fields that interpret it stay. Runs under the mutex. Returns 1 on the first failed removal, naming it (hstack#5698).
 _claim_split_clear_populating() {
   local marker
   for marker in "${CLAIM_SPLIT_MARKERS[@]}"; do
@@ -192,13 +192,13 @@ _claim_split_incomplete() {
 }
 
 # ``claim-split-locked <state> <result> <step> [args]``: internal, always under the mutex (the entry point takes it).
-# Rebuilds the slot's scope from STATE, runs one release or quarantine STEP of CLAIM_SPLIT_LOCKED_STEPS, and writes
+# Rebuilds the slot's scope from STATE, runs one STEP of CLAIM_SPLIT_LOCKED_STEPS, and writes
 # its verdicts to RESULT. Refuses a step it does not know, and a slot whose lock names another claim token.
 cmd_claim_split_locked() {
   local state="$1" result="$2" fn="$3" rc=0
   shift 3
   if [[ "$CLAIM_SPLIT_LOCKED_STEPS" != *" ${fn} "* ]]; then
-    echo "ERROR: worktree-claim: claim-split-locked runs only a slot's release or quarantine step, not '${fn}'." >&2
+    echo "ERROR: worktree-claim: claim-split-locked runs only a step of CLAIM_SPLIT_LOCKED_STEPS, not '${fn}'." >&2
     return 2
   fi
   local agent token sname ld wt_path i last_index reused_existing_claim had_preexisting_worktree claim_split_added
@@ -223,9 +223,8 @@ _claim_split_owns_slot() {
   fi
 }
 
-# Unlocked parent: the disk estimate of this claim, before the mutex (36-41 s at load 225). Sets
-# CLAIM_SPLIT_ESTIMATE. When it cannot be made (a sparse claim, a malformed knob, a failed read), it is left empty
-# and the locked child estimates as before, printing the cause and auditing an urgent attempt.
+# Unlocked parent: the disk estimate of this claim, before the mutex (36-41 s at load 225), in CLAIM_SPLIT_ESTIMATE. One
+# that cannot be made is left empty: the locked child estimates, printing the cause and auditing an urgent attempt.
 _claim_split_pre_estimate() {
   local out="" notes=""
   CLAIM_SPLIT_ESTIMATE="" CLAIM_SPLIT_ESTIMATE_NOTE=""
@@ -246,17 +245,18 @@ _claim_split_pre_estimate() {
 _claim_split_estimate_now() {
   local agent="" checkout_kib=""
   _claim_parse_args "$@" && _sparse_load && _sparse_apply_claim_request || return 1
-  [[ "$SPARSE_ENABLED" -eq 0 ]] || return 1
   _claim_real_checkout_kib || return 1
+  [[ "$SPARSE_ENABLED" -eq 0 ]] || CLAIM_CLONE_MODE=sparse CLAIM_CLONE_SOURCE="${SPARSE_DIRS[*]}"
   printf '%s %s %s\n' "$CLAIM_CLONE_MODE" "$checkout_kib" "$CLAIM_CLONE_SOURCE"
 }
 
 # Locked child, in _claim_real_checkout_kib's scope: take the parent's estimate instead of making it under the mutex.
-# Returns 1 (estimate here) when there is none, or it is malformed (said).
+# Returns 1 (estimate here) when there is none, it is malformed (said), or it is another mode's or cone's.
 _claim_split_take_estimate() {
   local mode="" kib="" source=""
-  [[ "${CLAIM_LOCKED_CHILD:-0}" -eq 1 && -n "$CLAIM_SPLIT_ESTIMATE" && "${SPARSE_ENABLED:-0}" -eq 0 ]] || return 1
+  [[ "${CLAIM_LOCKED_CHILD:-0}" -eq 1 && -n "$CLAIM_SPLIT_ESTIMATE" ]] || return 1
   read -r mode kib source <<< "$CLAIM_SPLIT_ESTIMATE"
+  _sparse_take_estimate_mode || return 1
   if [[ ! "$kib" =~ ^[0-9]+$ || ! "$mode" =~ ^(clone|checkout)$ || ( "$mode" == clone && -z "$source" ) ]]; then
     echo "WARNING: worktree-claim: the estimate made before the mutex ('${CLAIM_SPLIT_ESTIMATE}') is malformed; estimating again under it (hstack#5683)." >&2
     return 1

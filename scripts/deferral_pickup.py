@@ -52,9 +52,8 @@ which may be any of them); and the issue's assignee is not read, because one ass
 section among several. ``--seal-pr <follow-up PR>`` SEALS the tracker on a workable pickup only when that PR's
 ``Sections:`` line names every open section (it closes the tracker): it posts ``**Sealed by:** #<PR>`` unless a
 seal is already there, and reads it back. A partial is answered workable and NOT sealed
-(``_deferral_pickup_partial``, hstack#5594), and a tracker whose OLDER sibling of the theme is still open and
-sealed is answered exit 2, NOT sealed (trackers seal oldest first, hstack#5572). A per-parent tracker is
-answered exactly as before.
+(``_deferral_pickup_partial``, hstack#5594). A sealed sibling of the theme never holds the seal: trackers seal in
+any order (founders' decision, 2026-12-22, hstack#5728). A per-parent tracker is answered exactly as before.
 
 Exit codes match the filing mode so a caller cannot confuse them:
 
@@ -79,9 +78,7 @@ import deferral_tracker_match as match  # noqa: E402 — the shared tracker mode
 from _deferral_pickup_partial import (  # noqa: E402 — sibling module
     fold_destinations,
     partial_follow_up,
-    report_successor_held,
     report_unsealed,
-    successor_refusal,
 )
 from _deferral_theme_close import declared_sections, render_seal  # noqa: E402 — sibling module
 from _deferral_theme_sections import ThemeSectionError  # noqa: E402 — sibling module
@@ -385,9 +382,6 @@ def _report_theme_ok(repo: str, issue_number: int, parent_pr: int, head: str, se
     partial = partial_follow_up(repo, state, seal_pr) if state is not None else None
     if state is None or partial is not None:
         return report_unsealed(where, partial)
-    held = None if state.sealed_by is not None else successor_refusal(repo, issue_number, seal_pr)
-    if held is not None:  # trackers seal oldest first (hstack#5572): an older sealed tracker is still open
-        return report_successor_held(where, held)
     sealed = seal_theme_tracker(repo, issue_number, seal_pr)
     print(f"deferral_pickup: OK — {where} is yours to work; the tracker is sealed by #{sealed}. Name the parents "
           "you fix on a `Sections: #<parent>, ...` line of your PR body.")

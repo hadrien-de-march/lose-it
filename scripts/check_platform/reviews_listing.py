@@ -26,8 +26,9 @@ WINDOW_DAYS = 7
 MAX_PAGES = 10
 #: Pages of 100 PRs one listing may read, every walk included: 5,000 PRs updated in the window, at 1 point each.
 LISTING_MAX_PAGES = 50
-#: The listing's cache key: the window's merged PRs with their merge times, kept :data:`TTL_SETTLED_SECONDS`.
-LISTING_KEY = f"reviews-merged:v1:{WINDOW_DAYS}d"
+#: The listing's cache key: the window's merged PRs with their merge and update times, kept
+#: :data:`TTL_SETTLED_SECONDS`. v1 carried no update time, which a PR's kept record is keyed by (hstack#6447).
+LISTING_KEY = f"reviews-merged:v2:{WINDOW_DAYS}d"
 LISTING = """
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -84,7 +85,7 @@ def whole(connection: object, what: str, overflow: str) -> list[dict[str, object
     return nodes
 
 
-def _listed(node: dict[str, object]) -> tuple[int, str, datetime]:
+def _listed(node: dict[str, object]) -> tuple[int, str, str]:
     """A listing node's number, merge time and update time; a node lacking one makes the listing unreadable."""
     number, merged, updated = node.get("number"), node.get("mergedAt"), node.get("updatedAt")
     if isinstance(number, bool) or not isinstance(number, int) or not isinstance(merged, str) or not isinstance(
@@ -92,24 +93,26 @@ def _listed(node: dict[str, object]) -> tuple[int, str, datetime]:
         raise fail(f"a merged-PR listing node lacks its number, mergedAt or updatedAt; the listing is unreadable: "
                    f"{node!r}"[:300])
     parse_instant(merged)
-    return number, merged, parse_instant(updated)
+    parse_instant(updated)
+    return number, merged, updated
 
 
-def _walk(ctx: Context, floor: datetime, budget: int) -> tuple[dict[int, str], datetime | None, int]:
-    """One walk down to the first page reaching a PR updated before ``floor``: every PR it served with its merge
-    time, the newest update its first page served (None when nothing is merged), and the pages it read."""
+def _walk(ctx: Context, floor: datetime, budget: int) -> tuple[dict[int, tuple[str, str]], datetime | None, int]:
+    """One walk down to the first page reaching a PR updated before ``floor``: every PR it served with its merge and
+    update times, the newest update its first page served (None when nothing is merged), and the pages it read."""
     owner, _, name = ctx.repo.partition("/")
     variables: dict[str, str | bool] = {"owner": owner, "name": name}
-    merged: dict[int, str] = {}
+    merged: dict[int, tuple[str, str]] = {}
     top: datetime | None = None
     for page in range(1, budget + 1):
         answer = as_object(ctx.gh.graphql_uncached(LISTING, variables), "answer")
         repo = as_object(as_object(answer.get("data"), "data").get("repository"), "repository")
         nodes, cursor = nodes_and_cursor(repo.get("pullRequests"), "merged pullRequests")
         listed = [_listed(node) for node in nodes]
-        merged.update((number, at) for number, at, _ in listed)
-        top = top or max((updated for _, _, updated in listed), default=None)
-        if cursor is None or any(updated < floor for _, _, updated in listed):
+        merged.update((number, (at, updated)) for number, at, updated in listed)
+        times = [parse_instant(updated) for _, _, updated in listed]
+        top = top or max(times, default=None)
+        if cursor is None or any(at < floor for at in times):
             return merged, top, page
         variables["after"] = cursor
     raise fail(f"the merged-PR listing reached its cap of {LISTING_MAX_PAGES} pages ({LISTING_MAX_PAGES * 100} PRs) "
@@ -117,23 +120,24 @@ def _walk(ctx: Context, floor: datetime, budget: int) -> tuple[dict[int, str], d
 
 
 def _listing(ctx: Context, since: datetime) -> list[list[object]]:
-    """Every PR merged since ``since`` as ``[number, mergedAt]``, newest merge first, as JSON the cache keeps."""
+    """Every PR merged since ``since`` as ``[number, mergedAt, updatedAt]``, newest merge first, as JSON the cache
+    keeps; a PR two walks served keeps the later walk's update time."""
     merged, top, pages = _walk(ctx, since, LISTING_MAX_PAGES)
     spent = pages
     while pages > 1 and top is not None:  # a PR updated during that walk sits above its newest update
         more, newer, pages = _walk(ctx, top, LISTING_MAX_PAGES - spent)
         merged.update(more)
         spent, top = spent + pages, newer or top
-    return [[number, at] for number, at in sorted(merged.items(), key=lambda item: item[1], reverse=True)]
+    return [[number, *times] for number, times in sorted(merged.items(), key=lambda item: item[1], reverse=True)]
 
 
-def merged_since(ctx: Context) -> list[int]:
-    """The numbers of the PRs merged in the window, newest merge first."""
+def merged_since(ctx: Context) -> list[tuple[int, str]]:
+    """The PRs merged in the window, newest merge first, each with its ``updatedAt``."""
     since = ctx.now - timedelta(days=WINDOW_DAYS)
     listed = ctx.gh.remember(LISTING_KEY, TTL_SETTLED_SECONDS, partial(_listing, ctx, since))
     if not isinstance(listed, list) or not all(
-            isinstance(item, list) and len(item) == 2 and type(item[0]) is int and isinstance(item[1], str)
-            for item in listed):
-        raise fail(f"the cached merged-PR listing ({LISTING_KEY}) is not a list of [number, mergedAt] pairs; "
-                   "delete the board's cache.json")
-    return [number for number, at in listed if parse_instant(at) >= since]
+            isinstance(item, list) and len(item) == 3 and type(item[0]) is int
+            and all(isinstance(at, str) for at in item[1:]) for item in listed):
+        raise fail(f"the cached merged-PR listing ({LISTING_KEY}) is not a list of [number, mergedAt, updatedAt] "
+                   "entries; delete the board's cache.json")
+    return [(number, updated) for number, at, updated in listed if parse_instant(at) >= since]

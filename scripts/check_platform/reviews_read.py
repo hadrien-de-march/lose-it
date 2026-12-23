@@ -1,13 +1,18 @@
 """The ``reviews`` section's reader (hstack#4862): the window's merged PRs, each reduced to its Agent Review verdicts.
 
 One listing of the window's merged PRs (``reviews_listing.merged_since``, hstack#5237: no search cap, cached an
-hour), then one reduced record per merged PR, cached for :data:`CACHE_RETENTION_SECONDS`: a merged PR never changes,
-so a daily board reads only the PRs merged since its last run. The record keeps what the rows grade and nothing
-else, because verdict bodies run to tens of KB each. #4864 measured why the cache matters: two uncached 30-day runs
-spent about 160 calls on the day six sessions emptied the shared 5,000/h quota and broke a guarded merge mid-way.
-Inside that record, a head's first verdict waits from the head's first pull_request run on THIS PR's head branch,
-one REST run listing per head (:data:`RUNS_PATH`, hstack#5069), so a head two PRs share never lends one PR's run to
-the other.
+hour), then one reduced record per merged PR, read in batches (``reviews_batch``, hstack#6447). The record keeps what
+the rows grade and nothing else, because verdict bodies run to tens of KB each. Inside it, a head's first verdict
+waits from the head's first pull_request run on THIS PR's head branch (hstack#5069), so a head two PRs share never
+lends one PR's run to the other.
+
+Where a record is kept (hstack#6447): the host's shared immutable cache (``gh_immutable_cache``), in its own
+:data:`FAMILY` folder, under everything it depends on (:func:`_key`): the definition, the repository, the review check
+and the PR's ``updatedAt`` as the listing gave it. A merged PR nobody touched is therefore read once, whatever happens
+to the board's config or state directory; one updated since (an edited comment) has another key and is read again.
+Until then a record lived in the board's ``cache.json`` under the fingerprint of the whole config, so any config
+change re-read the window. Each batch is stored as soon as it is read, so a run its deadline cuts loses at most one
+batch and the next run continues from there. An entry that cannot be read is named on stderr and read again.
 
 A verdict is a TRUSTED Agent Review publication (``trusted_publications``, the classifier's own reader: comments and
 submitted reviews by the Actions bot), so a lookalike comment never counts. Its severities come from the canonical
@@ -16,70 +21,26 @@ submitted reviews by the Actions bot), so a lookalike comment never counts. Its 
 
 from __future__ import annotations
 
+import json
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
-from urllib.parse import quote
 
 from _own_pr_review_state_locate import trusted_publications
 from _own_pr_review_state_parse import _review_counts
 
-from check_platform.context import CACHE_RETENTION_SECONDS, Context, parse_instant
-from check_platform.reviews_listing import MAX_PAGES, merged_since
+from check_platform.context import Context, parse_instant
+from check_platform.gh_immutable_cache import ImmutableCache, shared
+from check_platform.reviews_batch import PRS_PER_CALL, HeadOf, attempts, first_run, read_heads, read_prs
 from check_platform.reviews_listing import as_object as _dict
 from check_platform.reviews_listing import fail as _fail
-from check_platform.reviews_listing import nodes_and_cursor as _nodes
+from check_platform.reviews_listing import merged_since
 from check_platform.reviews_listing import objects as _objects
-from check_platform.reviews_listing import page_info as _page_info
 from check_platform.reviews_listing import whole as _whole
+from check_platform.rows import MeasureError
 
-#: ``__NUMBER__`` is replaced by the PR number, an int this module produced: ``GhReader`` sends every variable as a
-#: string, and ``pullRequest(number:)`` takes an ``Int``. Reviews and commits ride on the first page only.
-PR_QUERY = """
-query($owner: String!, $name: String!, $after: String, $first: Boolean!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: __NUMBER__) {
-      mergedAt createdAt headRefName additions deletions
-      comments(first: 100, after: $after) {
-        nodes { createdAt author { login } body }
-        pageInfo { hasNextPage endCursor }
-      }
-      reviews(first: 100) @include(if: $first) {
-        nodes { submittedAt author { login } body }
-        pageInfo { hasNextPage }
-      }
-      commits(last: 100) @include(if: $first) { nodes { commit { oid } } }
-    }
-  }
-}
-"""
-#: A re-review's own trigger (2026-11-27): every Agent Review attempt on the heads that carry a later verdict, read
-#: in ONE extra call per PR that has such a head. ``checkType: ALL`` keeps the attempts a rerun replaced; the
-#: default (LATEST) would show only the newest. ``__HEADS__`` is one ``ATTEMPTS_HEAD`` per head, whose oid this
-#: module parsed from a verdict's ``**SHA:**`` line (40 hex characters), so it is safe to inline.
-ATTEMPTS_QUERY = """
-query($owner: String!, $name: String!, $review: String!) {
-  repository(owner: $owner, name: $name) {
-__HEADS__
-  }
-}
-"""
-ATTEMPTS_HEAD = ('    h__OID__: object(oid: "__OID__") { ... on Commit { checkSuites(first: 50) { nodes { app { slug } '
-                 'checkRuns(first: 50, filterBy: {checkName: $review, checkType: ALL}) { nodes { startedAt status } '
-                 'pageInfo { hasNextPage } } } pageInfo { hasNextPage } } } }')
-ACTIONS_APP = "github-actions"
-#: The event of the CI run that dispatches a head's first Agent Review. A push-event run (a consumer's push-only
-#: backstop workflow) can start before the PR exists, so it is never a review's start.
-PR_EVENT = "pull_request"
-#: A head's pull_request-event runs from ONE branch, read over REST (hstack#5069). The check suites GraphQL lists are
-#: the COMMIT's, so on a head two PRs share they hold both PRs' runs, and a suite's ``branch`` reads null once the
-#: branch is deleted, as it is on most merged PRs; a REST run keeps its ``head_branch``. ``{branch}`` is URL-quoted.
-RUNS_PATH = ("repos/{repo}/actions/runs?head_sha={oid}&event=" + PR_EVENT
-             + "&branch={branch}&per_page={per_page}&page={page}")
-RUNS_PER_PAGE = 100
-RUNS_JQ = "[.total_count, [.workflow_runs[] | [.head_sha, .head_branch, .event, .created_at]]]"
 #: Which start a verdict's wait counts from (definition of 2026-11-27): the head's first verdict from its
 #: pull_request CI run's creation, a later verdict of the same head from its own Agent Review attempt.
 RULES = ("first", "rereview")
@@ -121,11 +82,13 @@ class Review:
     at: str = ""
 
 
-#: The cache key of a PR's reduced record. Versioned (DECIDED on hstack#5014): #4999's records carry no reason, v2's
-#: waits count from the head's first check suite (before 2026-11-27), v3's can count from a pull_request run created
-#: after the verdict (hstack#5292), v4's from another PR's run on a head two PRs share (hstack#5069), v5's carry no
-#: PR size (hstack#4783), v6's carry no run id (programme claude-review-budget-2026-12 row 7), so none is read and
-#: every PR in the window is read again once.
+#: The immutable cache's folder of these records: its own bound, so job pages and records never evict each other.
+FAMILY = "reviews"
+#: The definition a PR's reduced record was made under, the head of its cache key. Versioned (DECIDED on
+#: hstack#5014): #4999's records carry no reason, v2's waits count from the head's first check suite (before
+#: 2026-11-27), v3's can count from a pull_request run created after the verdict (hstack#5292), v4's from another PR's
+#: run on a head two PRs share (hstack#5069), v5's carry no PR size (hstack#4783), v6's carry no run id (programme
+#: claude-review-budget-2026-12 row 7), so none is read and every PR in the window is read again once.
 CACHE_KEY = "reviews-pr:v7"
 
 #: Why a fresh verdict's wait was not measured, as the wait row words it (hstack#5008: the two are different facts).
@@ -139,34 +102,6 @@ UNMEASURED = {
 }
 
 
-def _pr_pages(ctx: Context, number: int) -> tuple[dict[str, object], list[dict[str, object]]]:
-    """The PR node of the first page and every comment of every page."""
-    owner, _, name = ctx.repo.partition("/")
-    query = PR_QUERY.replace("__NUMBER__", str(number))
-    variables: dict[str, str | bool] = {"owner": owner, "name": name, "first": True}
-    first: dict[str, object] | None = None
-    comments: list[dict[str, object]] = []
-    for _ in range(MAX_PAGES):
-        data = _dict(_dict(ctx.gh.graphql_uncached(query, variables), "answer").get("data"), "data")
-        pr = _dict(_dict(data.get("repository"), "repository").get("pullRequest"), f"PR #{number}")
-        first = first or pr
-        page, cursor = _nodes(pr.get("comments"), f"PR #{number} comments")
-        comments += page
-        if cursor is None:
-            return first, comments
-        variables.update(after=cursor, first=False)
-    raise _fail(f"PR #{number} has more than {MAX_PAGES * 100} comments; its verdicts may be partial")
-
-
-def _app_slug(suite: dict[str, object], what: str) -> str:
-    """The app that ran a suite; one without a slug cannot be told apart from GitHub Actions, so it is refused."""
-    app = suite.get("app")
-    slug = app.get("slug") if isinstance(app, dict) else None
-    if not isinstance(slug, str) or not slug:
-        raise _fail(f"a check suite of {what} names no app slug ({app!r}); its Actions suite cannot be told apart")
-    return slug
-
-
 def _listed_heads(pr: dict[str, object], number: int) -> set[str]:
     """The PR's last 100 commits, listed with no page info: an older head is absent, the same answer as a head a
     force-push dropped."""
@@ -177,84 +112,6 @@ def _listed_heads(pr: dict[str, object], number: int) -> set[str]:
             raise _fail(f"a listed commit of PR #{number} carries no oid; whether a head is absent cannot be told")
         heads.add(oid)
     return heads
-
-
-def _own_run(run: object, oid: str, branch: str, opened: datetime, what: str) -> datetime | None:
-    """When a listed run was created, if it is a pull_request run of ``oid`` on the PR's own head ``branch``, created
-    once the PR was open (an earlier one belongs to an earlier PR of that branch); None for any other run."""
-    fields = run if isinstance(run, list) else []
-    if len(fields) != 4 or not all(isinstance(field, str) and field for field in fields):
-        raise _fail(f"a run listed for {what} lacks its head_sha, head_branch, event or created_at ({run!r})")
-    sha, ref, event, created = fields
-    at = parse_instant(created)
-    return at if (sha, ref, event) == (oid, branch, PR_EVENT) and at >= opened else None
-
-
-def _first_run(ctx: Context, oid: str, branch: str, opened: datetime) -> datetime | None:
-    """The earliest pull_request-event run of ``oid`` from the PR's own head ``branch``; None without one: a run of
-    another PR sharing the head is never borrowed (hstack#5069)."""
-    what, seen = f"head {oid} on branch {branch!r}", 0
-    created: list[datetime] = []
-    for page in range(1, MAX_PAGES + 1):
-        path = RUNS_PATH.format(repo=ctx.repo, oid=oid, branch=quote(branch, safe=""), per_page=RUNS_PER_PAGE,
-                                page=page)
-        answer = ctx.gh.json_uncached(path, jq=RUNS_JQ)
-        total, runs = answer if isinstance(answer, list) and len(answer) == 2 else (None, None)
-        if isinstance(total, bool) or not isinstance(total, int) or not isinstance(runs, list):
-            raise _fail(f"the run listing of {what} is not [total_count, runs] ({str(answer)[:200]})")
-        created += [at for run in runs if (at := _own_run(run, oid, branch, opened, what)) is not None]
-        seen += len(runs)
-        if seen >= total or not runs:
-            return min(created) if created else None
-    raise _fail(f"{what} lists more than {MAX_PAGES * RUNS_PER_PAGE} pull_request runs; its first one is unread")
-
-
-def _first_runs(ctx: Context, pr: dict[str, object], number: int, heads: set[str]) -> dict[str, datetime | None]:
-    """Each head's first pull_request run from THIS PR's head branch: one REST read per head with a first verdict."""
-    if not heads:
-        return {}
-    branch = pr.get("headRefName")
-    if not isinstance(branch, str) or not branch.strip():
-        raise _fail(f"PR #{number} has an invalid headRefName ({branch!r}); its own runs cannot be told apart")
-    opened = parse_instant(str(pr.get("createdAt")))
-    return {oid: _first_run(ctx, oid, branch, opened) for oid in sorted(heads)}
-
-
-def _attempt_start(run: dict[str, object], what: str) -> datetime | None:
-    """When an attempt started, None for one still waiting to start; any other unreadable start is refused."""
-    at, status = run.get("startedAt"), run.get("status")
-    if at is None and "startedAt" in run and status in ("QUEUED", "PENDING", "REQUESTED", "WAITING"):
-        return None
-    if not isinstance(at, str) or not at:
-        raise _fail(f"an Agent Review attempt on {what} has status {status!r} and unreadable startedAt {at!r}")
-    return parse_instant(at)
-
-
-def _head_attempts(commit: object, oid: str) -> list[datetime] | None:
-    """When each Agent Review attempt on ``oid`` started; None when a suite lists only its first page of them."""
-    what = f"head {oid}"
-    suites = _whole(_dict(commit, f"{what} (attempts read)").get("checkSuites"), f"{what} check suites",
-                    f"{what} has more than 50 check suites; its Agent Review attempts are partial")
-    started: list[datetime] = []
-    for suite in suites:
-        if _app_slug(suite, what) != ACTIONS_APP:
-            continue
-        runs, (more, _) = _objects(suite.get("checkRuns"), what), _page_info(suite.get("checkRuns"), what)
-        if more:
-            return None
-        started += [at for run in runs if (at := _attempt_start(run, what)) is not None]
-    return started
-
-
-def _attempts(ctx: Context, heads: Sequence[str]) -> dict[str, list[datetime] | None]:
-    """Every Agent Review attempt on ``heads``, in one call; no call when no head carries a later verdict."""
-    if not heads:
-        return {}
-    owner, _, name = ctx.repo.partition("/")
-    query = ATTEMPTS_QUERY.replace("__HEADS__", "\n".join(ATTEMPTS_HEAD.replace("__OID__", oid) for oid in heads))
-    answer = ctx.gh.graphql_uncached(query, {"owner": owner, "name": name, "review": ctx.board.review_check})
-    repo = _dict(_dict(_dict(answer, "answer").get("data"), "data").get("repository"), "repository")
-    return {oid: _head_attempts(repo.get(f"h{oid}"), oid) for oid in heads}
 
 
 def _rung(body: str) -> str:
@@ -326,66 +183,119 @@ def _review(number: int, publication: dict[str, object], start: tuple[str, datet
             "run": _run_id(body)}
 
 
-def _read_pr(ctx: Context, number: int) -> list[dict[str, object]]:
-    """The PR's verdicts published before its merge, as JSON the board's cache can keep."""
-    pr, comments = _pr_pages(ctx, number)
+@dataclass(frozen=True)
+class _Verdict:
+    """One verdict published before its PR's merge; ``previous`` is when its head's verdict before it came."""
+
+    at: datetime
+    head: str
+    previous: datetime | None
+    publication: dict[str, object]
+
+
+def _verdicts(number: int, pr: dict[str, object], comments: list[dict[str, object]]) -> list[_Verdict]:
+    """The PR's verdicts published before its merge, oldest first."""
     reviews = _whole(pr.get("reviews"), f"PR #{number} reviews",
                      f"PR #{number} has more than 100 reviews; its verdicts may be partial")
     merged = parse_instant(str(pr.get("mergedAt")))
-    listed = _listed_heads(pr, number)
     # The cutoff comes BEFORE parsing (hstack#5008): a post-merge publication is outside the sample, so even a
     # malformed one cannot make the section UNKNOWN.
     # The verdict test runs before the date is parsed (hstack#5014 review): an ordinary bot comment is no sample.
-    verdicts = [p for p in trusted_publications({"comments": comments, "reviews": reviews}) if _is_verdict(p)]
-    kept = sorted(((_published_at(p), _head(number, p), p) for p in verdicts if _published_at(p) <= merged),
+    found = [p for p in trusted_publications({"comments": comments, "reviews": reviews}) if _is_verdict(p)]
+    kept = sorted(((_published_at(p), _head(number, p), p) for p in found if _published_at(p) <= merged),
                   key=lambda item: item[0])
     previous: dict[str, datetime] = {}
-    befores: list[datetime | None] = []
-    for at, head, _ in kept:
-        befores.append(previous.get(head))
+    out: list[_Verdict] = []
+    for at, head, publication in kept:
+        out.append(_Verdict(at, head, previous.get(head), publication))
         previous[head] = at
-    # Only the listed heads that carry a verdict are read; a head absent from ``starts`` is unlisted.
-    starts = _first_runs(ctx, pr, number, listed & set(previous))
-    attempts = _attempts(ctx, sorted({head for (_, head, _), before in zip(kept, befores, strict=True)
-                                      if before is not None and head in starts}))
+    return out
+
+
+def _records(ctx: Context, number: int, pr: dict[str, object], verdicts: Sequence[_Verdict],
+             commits: dict[str, object]) -> list[dict[str, object]]:
+    """The PR's verdicts as JSON the cache can keep; ``commits`` holds the listed heads that carry one."""
+    starts: dict[str, datetime | None] = {}
+    for oid in sorted({v.head for v in verdicts} & _listed_heads(pr, number)):
+        branch = pr.get("headRefName")
+        if not isinstance(branch, str) or not branch.strip():
+            raise _fail(f"PR #{number} has an invalid headRefName ({branch!r}); its own runs cannot be told apart")
+        starts[oid] = first_run(ctx, commits[oid], HeadOf(oid, branch, parse_instant(str(pr.get("createdAt")))))
+    again = {v.head for v in verdicts if v.previous is not None and v.head in starts}
+    tries = {oid: attempts(commits[oid], oid) for oid in sorted(again)}
     size = _size(pr, number)
-    return [_review(number, p, _start(head, at, before, starts, attempts), size)
-            for (at, head, p), before in zip(kept, befores, strict=True)]
+    return [_review(number, v.publication, _start(v.head, v.at, v.previous, starts, tries), size) for v in verdicts]
+
+
+def _read_batch(ctx: Context, numbers: Sequence[int]) -> dict[int, list[dict[str, object]]]:
+    """The records of ``numbers``, two GraphQL calls for all of them (``reviews_batch`` names what costs more)."""
+    prs = read_prs(ctx, numbers)
+    verdicts = {number: _verdicts(number, pr, comments) for number, (pr, comments) in prs.items()}
+    # Only the listed heads that carry a verdict are read; a head absent from them is unlisted.
+    heads: dict[str, bool] = {}
+    for number, (pr, _) in prs.items():
+        listed = _listed_heads(pr, number)
+        for verdict in verdicts[number]:
+            if verdict.head in listed:
+                heads[verdict.head] = heads.get(verdict.head, False) or verdict.previous is not None
+    commits = read_heads(ctx, heads)
+    return {number: _records(ctx, number, pr, verdicts[number], commits) for number, (pr, _) in prs.items()}
 
 
 def _as_review(record: object) -> Review:
     row = _dict(record, "a cached review record")
     where = f"the cached record of PR #{row.get('pr')} head {str(row.get('head'))[:12]}"
     if "wait_seconds" not in row:
-        raise _fail(f"{where} has no wait_seconds field; an omitted wait is not a null one. "
-                    "Delete the board's cache.json")
+        raise _fail(f"{where} has no wait_seconds field; an omitted wait is not a null one")
     wait, gap, rule = row["wait_seconds"], row.get("unmeasured"), row.get("rule")
     # Types first: a boolean is an int in Python, and an unhashable reason would raise a bare TypeError.
     if isinstance(wait, bool) or not (wait is None or isinstance(wait, (int, float))):
-        raise _fail(f"{where} has wait_seconds {wait!r}, not a number or null; delete the board's cache.json")
+        raise _fail(f"{where} has wait_seconds {wait!r}, not a number or null")
     if wait is None and not (isinstance(gap, str) and gap in UNMEASURED):
-        raise _fail(f"{where} has an unmeasured wait with reason {gap!r}, not one of {sorted(UNMEASURED)}; "
-                    "delete the board's cache.json")
+        raise _fail(f"{where} has an unmeasured wait with reason {gap!r}, not one of {sorted(UNMEASURED)}")
     if rule not in RULES:
-        raise _fail(f"{where} has rule {rule!r}, not one of {list(RULES)}; delete the board's cache.json")
+        raise _fail(f"{where} has rule {rule!r}, not one of {list(RULES)}")
     size = row.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
-        raise _fail(f"{where} has size {size!r}, not a count of changed lines; delete the board's cache.json")
+        raise _fail(f"{where} has size {size!r}, not a count of changed lines")
     measured = None if wait is None else float(wait)
     reason = None if measured is not None else str(gap)
     run, at = row.get("run"), row.get("at")
     if not isinstance(run, str) or not isinstance(at, str):
-        raise _fail(f"{where} has run {run!r} and at {at!r}, not two texts; delete the board's cache.json")
+        raise _fail(f"{where} has run {run!r} and at {at!r}, not two texts")
     return Review(int(str(row["pr"])), str(row["head"]), str(row["rung"]), int(str(row["high"])),
                   int(str(row["medium"])), row.get("fresh") is True, measured, reason, str(rule), size, run, at)
 
 
+def _key(ctx: Context, number: int, updated: str) -> str:
+    """Everything the PR's record depends on; ``updated`` is the PR's ``updatedAt``."""
+    return f"{CACHE_KEY}|{ctx.repo}|{ctx.board.review_check}|{number}|{updated}"
+
+
+def _stored(store: ImmutableCache, key: str) -> list[Review] | None:
+    """The record kept under ``key``; None when there is none, or when it cannot be read, which is named on stderr."""
+    text = store.read(key)
+    if text is None:
+        return None
+    try:
+        records = json.loads(text)
+        if not isinstance(records, list):
+            raise _fail(f"it is {type(records).__name__}, not a list of reviews")
+        return [_as_review(record) for record in records]
+    except (KeyError, ValueError, MeasureError) as exc:
+        print(f"check-platform: the kept review record {store.path_of(key)} (key {key!r}) is damaged: "
+              f"{type(exc).__name__}: {exc}; the PR is read again", file=sys.stderr)
+        return None
+
+
 def read(ctx: Context) -> list[Review]:
-    """Every verdict on every PR merged in the window; each PR read once per cache retention."""
-    out: list[Review] = []
-    for number in merged_since(ctx):
-        cached = ctx.gh.remember(f"{CACHE_KEY}:{number}", CACHE_RETENTION_SECONDS, partial(_read_pr, ctx, number))
-        if not isinstance(cached, list):
-            raise _fail(f"the cached review record of PR #{number} is not a list")
-        out += [_as_review(record) for record in cached]
-    return out
+    """Every verdict on every PR merged in the window; a PR is read once until it is updated."""
+    store = shared(FAMILY)
+    keys = {number: _key(ctx, number, updated) for number, updated in merged_since(ctx)}
+    found = {number: kept for number, key in keys.items() if (kept := _stored(store, key)) is not None}
+    missing = [number for number in keys if number not in found]
+    for first in range(0, len(missing), PRS_PER_CALL):
+        for number, records in _read_batch(ctx, missing[first:first + PRS_PER_CALL]).items():
+            found[number] = [_as_review(record) for record in records]
+            store.write(keys[number], json.dumps(records))
+    return [review for number in keys for review in found[number]]

@@ -58,8 +58,9 @@ PIPELINE_GLOB = "claude_usage_*.py"
 #: Every file the cache writes starts with this: ``prune`` deletes nothing else (review of 36273b5c3).
 FILE_PREFIX = "claude-transcript-verdicts-"
 #: The exact names the cache writes: ``entry_file``'s, and ``mkstemp``'s temporary files beside them (its random part:
-#: letters, digits, underscores). A file that merely starts with the prefix is not one (review of c34feba30).
-OWNED = re.compile(re.escape(FILE_PREFIX) + r"[0-9a-f]{32}(?:\.json|[A-Za-z0-9_]{1,16}\.tmp)")
+#: EIGHT lowercase letters, digits or underscores, review of #5870). A file that merely starts with the prefix is not
+#: one (review of c34feba30).
+OWNED = re.compile(re.escape(FILE_PREFIX) + r"[0-9a-f]{32}(?:\.json|[a-z0-9_]{8}\.tmp)")
 INERT, TIMED, RAW = "inert", "timed", "raw"
 #: Judges one line the scan must read: ``(raw bytes, line number, the classifier or None) -> its record or None``.
 type Process[T] = Callable[[bytes, int, Seen], T | None]
@@ -185,7 +186,7 @@ class TranscriptCache:
                 return entry_in(handle.read())
         except FileNotFoundError:
             return None
-        except (OSError, ValueError, TypeError, RecursionError) as error:  # JSON and UTF-8 errors are ValueErrors
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError) as error:  # JSON, UTF-8: ValueErrors
             note(f"the entry {where} for {path} is ignored and rebuilt by a full read ({type(error).__name__}: "
                  f"{error})")
             return None
@@ -217,15 +218,16 @@ class TranscriptCache:
         try:
             with open_regular(item) as handle:
                 entry = entry_in(handle.read())
+            return self.entry_file(Path(entry.path)).name == FILE_PREFIX + item.name
         except FileNotFoundError:
             return False  # a concurrent prune took it
-        except OSError as error:  # unreadable: left in place, and said (review of c34feba30)
+        except (OSError, OverflowError, UnicodeEncodeError) as error:
+            # Unreadable, an mtime no float holds, or a path no file name encodes (review of #5870): kept, and said.
             note(f"{item} is left in place: it could not be read to prove it is a cache entry ({type(error).__name__}: "
                  f"{error})")
             return False
         except (ValueError, TypeError, RecursionError):
             return False  # not a cache entry: not ours, left in place
-        return self.entry_file(Path(entry.path)).name == FILE_PREFIX + item.name
 
     def prune(self, now: float) -> None:
         """Drop every entry (and left-over temporary file) unseen for ``KEEP_S``: the cache stays bounded."""

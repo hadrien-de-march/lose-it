@@ -107,7 +107,8 @@ def no_zero(names: list[str], rows: list[Row]) -> list[Defect]:
 
 
 def started(names: list[str], rows: list[Row]) -> list[Defect]:
-    """A running or started row prints its cost cells as ``remaining / total`` with remaining <= total."""
+    """A running or started row prints its cost cells as ``remaining / total``, one number on each side of
+    one slash, with remaining <= total."""
     found: list[Defect] = []
     costs = [c for c in ("CPU-h", "AI %") if c.casefold() in names]
     for row in rows:
@@ -115,12 +116,11 @@ def started(names: list[str], rows: list[Row]) -> list[Defect]:
             continue
         for column in costs:
             cell = row.get(column).strip(eta._DECORATION)
-            parts = [p for p in cell.split("/") if p.strip()]
-            nums = numbers(cell)
-            if len(parts) != 2 or len(nums) != 2:
+            sides = [numbers(part) for part in cell.split("/")]
+            if len(sides) != 2 or any(len(side) != 1 for side in sides):
                 why = f"{column} cell {cell!r} of a started row is not 'remaining / total'"
                 found.append(Defect("started", row, why))
-            elif nums[0] > nums[1]:
+            elif sides[0][0] > sides[1][0]:
                 found.append(Defect("started", row, f"{column} cell {cell!r}: remaining is above total"))
     return found
 

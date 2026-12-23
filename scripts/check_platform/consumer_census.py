@@ -39,7 +39,7 @@ GROUP_PREFIX = {"codex": ".codex", "safety-hooks": ".safety-hooks", "ci": ".gith
 CLAUDE_GROUP_PREFIX = "claude"
 #: Groups that render at the repository root (prefix ``.``).
 ROOT_GROUPS = frozenset({"ao", "suite-shards", "agent-safety", "linux-runners", "alembic", "deploy", "retro",
-                         "deploy-evidence"})
+                         "deploy-evidence", "agent-rules"})
 CODE_SUFFIXES = (".py", ".sh", ".j2", ".yml", ".yaml")
 PY_FUNCTION = re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE)
 SHELL_FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", re.MULTILINE)

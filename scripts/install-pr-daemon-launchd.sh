@@ -53,7 +53,7 @@ _daemon_plist_environment() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin</string>
+    <string>${REPO_ROOT}/.safety-hooks/gh-only:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin</string>
     <key>HOME</key>
     <string>${HOME}</string>
     <key>LOSEIT_PR_DAEMON_PR_NUMBER</key>

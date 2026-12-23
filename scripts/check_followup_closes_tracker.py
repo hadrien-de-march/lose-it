@@ -25,8 +25,8 @@ named WITHOUT being closed (the title's number, or a ``Refs #N`` of a follow-up 
 is a partial: ``Refs #N`` plus ``Partial:`` when the title names it, a ``Sections:`` line covered by the named trackers
 together, and a seal (``_deferral_theme_close.follow_up_refusal``); a ``Sections:`` line naming no tracker is refused.
 A fold ledger PR closing legacy per-parent trackers must fold each one (``_deferral_theme_fold_lines``, #5474).
-A theme tracker closed while an OLDER open tracker of its theme is sealed (by any PR) is refused: trackers seal
-and close oldest first (``_deferral_pickup_partial.successor_refusal``, the pickup's rule; hstack#5572).
+The other trackers of the theme are never read: trackers close in any order (founders' decision, 2026-12-22,
+hstack#5728).
 In ``per_parent`` mode (the default) none of this runs. A plain PR passes untouched, and so does a PR whose title
 mentions a follow-up anywhere but at its START. ONE MATCHER: ``own_pr_review_state._FOLLOWUP_TITLE_RE``, imported.
 
@@ -56,7 +56,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gh_backoff  # noqa: E402 — the shared bounded retry (hstack#6720)
-from _deferral_pickup_partial import successor_refusal  # noqa: E402 — the one-successor rule
 from _deferral_theme_close import (  # noqa: E402 — same bootstrap
     PARTIAL_LINE_RE,
     REFS_RE,
@@ -70,7 +69,6 @@ from _deferral_theme_map import ThemeMapError, read_policy  # noqa: E402 — sam
 from _deferral_theme_sections import is_theme_tracker, repo_permission  # noqa: E402
 from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # noqa: E402 — the classifier's grammar
 from _theme_void_bodies import gh_cli, void_trusted_bodies  # noqa: E402 — a partial's seal is void
-from deferral_pickup_payload import PickupCheckError  # noqa: E402 — the successor rule's refusal
 from function_size_cap_config import (  # noqa: E402 — sys.path bootstrap must precede the import
     CONFIG_PATH,
     KnobError,
@@ -359,11 +357,9 @@ def _judge(
     waive = set() if _FIX_TITLE.match(current.title.strip()) else referenced & {*partial_tracker_numbers(current.body)}
     if message and not waive and follow_up_number(current.title) not in current.theme_closed | referenced:
         return message
-    repo, number = os.environ[args.repo_env], int(os.environ[args.pr_env])
     problems = (_title_partial(current.title, current, referenced),
                 follow_up_refusal(current.body, closed=current.theme_closed, referenced=referenced,
-                                  comments_for=fetch_comments, per_parent=current.per_parent_closed),
-                *(successor_refusal(repo, tracker, number) for tracker in sorted(current.theme_closed)))
+                                  comments_for=fetch_comments, per_parent=current.per_parent_closed))
     return "\n  ".join(p for p in problems if p) or None
 
 
@@ -384,7 +380,7 @@ def main(
         print(f"check_followup_closes_tracker: cannot read review.medium_trackers at the base: {error}",
               file=sys.stderr)
         return 2
-    except (ApiError, PickupCheckError) as error:
+    except ApiError as error:
         print(f"check_followup_closes_tracker: cannot tell what the PR closes, so it is NOT passed: {error}",
               file=sys.stderr)
         return 2

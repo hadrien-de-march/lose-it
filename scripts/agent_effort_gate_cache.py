@@ -35,6 +35,7 @@ from typing import BinaryIO
 
 import agent_effort_gate_records as records
 import agent_effort_gate_snapshot as snapshot
+from agent_effort_gate_prune import prune_hourly
 from agent_effort_gate_records import Call, Counts, Identity, being_written, call_model, identity_of, within
 from agent_effort_gate_snapshot import Pass, carried
 
@@ -210,29 +211,11 @@ class Store:
             note(f"the entry {where} for {path} could not be written ({type(error).__name__}: {error})")
 
     def touch(self, path: Path) -> None:
-        """Mark ``path``'s unchanged entry as seen now, so ``prune`` keeps it."""
+        """Mark ``path``'s unchanged entry as seen now, so ``agent_effort_gate_prune`` keeps it."""
         try:
             os.utime(self.entry_file(path))
         except OSError as error:
             note(f"the entry for {path} could not be marked as seen ({type(error).__name__}: {error})")
-
-    def prune(self, now: float) -> None:
-        """Drop every entry (and left-over temporary file) unseen for ``KEEP_S``: the cache stays bounded."""
-        try:
-            listed = list(os.scandir(self.directory))
-        except FileNotFoundError:
-            return
-        except OSError as error:
-            note(f"{self.directory} could not be listed for pruning ({type(error).__name__}: {error})")
-            return
-        for item in listed:
-            try:
-                if item.name.endswith((".json", ".tmp")) and item.stat().st_mtime < now - KEEP_S:
-                    os.unlink(item.path)
-            except FileNotFoundError:
-                continue  # a concurrent prune took it
-            except OSError as error:
-                note(f"{item.path} could not be pruned ({type(error).__name__}: {error})")
 
     def stream(self, path: Path, deadline: float, kept: Pass, listed: Identity | None = None,
                launch: str = "", now: float | None = None) -> Iterator[Call]:
@@ -392,8 +375,8 @@ class CachedPass:
 
 def install(audit: Path) -> Store:
     """Turn the cache on for this process (the hook's ``__main__`` only): every ``Reader`` pass then runs through it.
-    Entries unseen for ``KEEP_S`` are dropped first."""
+    Entries unseen for ``KEEP_S`` are dropped first, at most once an hour."""
     store = Store(audit / CACHE_DIR)
-    store.prune(time.time())
+    prune_hourly(store.directory, time.time(), KEEP_S, note)
     snapshot.pass_stream = store.stream
     return store

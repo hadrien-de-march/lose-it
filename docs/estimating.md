@@ -73,7 +73,7 @@ It reads the Claude subagent runs of the last 7 days (or a stored collection, `-
 of the launch's class (the brief's `Task class:` line, the launch model family, the launch effort), and prints their
 nearest-rank P50 and P90 in % of the weekly limit and in turns, then the `Estimate:` line of step 6. A class of
 fewer than 5 runs gives NO figure (UNMEASURED, exit 3) and lists the neighbouring classes: pick one, and say which
-in the brief. `scripts/retrospective reference-classes --write` regenerates every class as a table between two
+in the brief. Exit 1 means the figure is printed but part of the collection was not measured (stderr names what). `scripts/retrospective reference-classes --write` regenerates every class as a table between two
 marker lines of the guide the repository owns (`retro.estimating_doc`; `docs/retrospective.md`, section 14).
 
 Without the group, fill this table from your own retrospective (one row per model, effort and kind of task). Until

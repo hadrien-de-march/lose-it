@@ -2749,6 +2749,8 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
       _rh_adopted_what="re-rendered the managed block in '${_rh_block_value_changed}'"
     elif [[ -n "$_rh_added" ]]; then
       _rh_adopted_what="managed path '${_rh_added}' un-excluded"
+      # A group can add files and a block at once (agent_rules: its manuals beside the block): name both.
+      [[ -z "$_rh_block_added" ]] || _rh_adopted_what+=" and managed block added to '${_rh_block_added}'"
     else
       _rh_adopted_what="managed block added to '${_rh_block_added}'"
     fi

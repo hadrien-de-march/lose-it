@@ -32,13 +32,13 @@
 #   {"pool":"...", "ttl_days":N, "max_gb":N, "deleted_by_ttl":N,
 #    "deleted_by_size":N, "final_gb":float, "dry_run":bool,
 #    "size_proven":bool, "unmeasured_entries":N, "skipped_changed":N,
-#    "preserved_gb":float}
-#   ``final_gb`` is a lower bound whenever ``size_proven`` is false.
+#    "preserved_gb":float|null}
+#   ``final_gb``: a lower bound if ``size_proven`` is false. ``preserved_gb``: null if unsized.
 #
 # Exit codes:
 #   0  success (or no-op when pool is empty / missing)
 #   4  argv error
-#   5  removal failure mid-pass (cleanup may be partial; JSON still emitted)
+#   5  removal failure (cleanup may be partial) or preserved folder unsized; JSON still emitted
 #   6  the pool size could not be proven -- an entry was not measured, or the
 #      listing/measurement itself failed (JSON still emitted; nothing was
 #      removed on an unproven size)
@@ -386,10 +386,10 @@ if (( unmeasured > 0 || scan_failed )); then
   printf 'gc-stale-incidents: pool %s: SIZE NOT PROVEN -- %d entr(ies) could not be measured (budget %ss); %s GB is only a LOWER BOUND and nothing was removed on an unproven size. The size cache fills across runs; a pool that stays unproven needs an operator.\n' \
     "$pool" "$unmeasured" "$measure_budget" "$final_gb" >&2
 fi
-preserved_gb="$(_preserved_gb)" || exit 5
+preserved_gb="$(_preserved_gb)" || preserved_gb=null  # the summary still prints: entries may be gone already
 emit_json "$deleted_by_ttl" "$deleted_by_size" "$final_gb" "$size_proven" "$unmeasured" "$skipped_changed" "$preserved_gb"
 
-if (( rm_failures > 0 )); then exit 5; fi
+if (( rm_failures > 0 )) || [[ "$preserved_gb" == null ]]; then exit 5; fi
 if [[ "$size_proven" == false ]]; then exit 6; fi
 if (( cache_degraded )); then
   printf 'gc-stale-incidents: pool %s: the size cache %s could not be maintained; sizes were measured, but every run pays the full scan until it is repaired.\n' \

@@ -5,11 +5,19 @@ Split out of ``push_lane.py`` (400-line cap, hstack#6309). The names come from `
 ONE asset serves every consumer: `<PREFIX>_PUSH_LANE_MEMBER` / `_DIR` / `_SLOTS` and `~/.<slug>/push-lane/` (hstack
 itself: `HSTACK_*`, `~/.hstack/push-lane/`). It imports no other canonical script, so a consumer that excludes
 `pr_push_config.py` (hstack#6309) still works.
+
+A repository that has no `.hstack.yaml` at all uses the defaults under hstack's names. A file that HEAD tracks and the
+checkout lacks is NOT that case: it reads as unavailable, like an unparsable one, so a push never leaves its own
+repository's queue for hstack's in silence. Under the caller's waiver, `settings_or_fallback` finds the queue again.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,10 +26,19 @@ DEFAULTS = (3, 1200, 900)
 MODES = ("canonical", "off")
 _PREFIX_SHAPE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SLUG_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+HEAD_LABEL = "HEAD:.hstack.yaml"
+GIT_TIMEOUT_SECONDS = 30
+#: git's words when HEAD holds no `.hstack.yaml`: no such path, a path only on disk, no commit yet, or no repository
+#: found from here up. A NAMED git directory that is broken reads "not a git repository: <path>": that is a failure.
+_NOT_IN_HEAD = ("does not exist in 'HEAD'", "exists on disk, but not in 'HEAD'", "invalid object name 'HEAD'",
+                "not a git repository (or any ")
+_REPO_LINE = re.compile(r"""(["']?)repo\1\s*:\s*(?:#.*)?""")
+_NAME_KEY = re.compile(r"""(?P<indent>\s+)(?P<quote>["']?)(?P<key>slug|env_var_prefix)(?P=quote)\s*:""")
+_NAME_VALUE = re.compile(r"""\s+(["']?)([A-Za-z0-9._-]+)\1\s*(?:\s#.*)?""")
 
 
 class ConfigUnavailableError(Exception):
-    """`.hstack.yaml` exists but the lane settings cannot be read from it; the message names the file and the cause."""
+    """The lane settings cannot be read from `.hstack.yaml`; the message names the file and the cause."""
 
     #: True when the file was read and one of its `pr_push` values is wrong: no override accepts that.
     invalid_value = False
@@ -61,6 +78,10 @@ class Names:
         return Path.home() / f".{self.slug}" / "push-lane"
 
 
+#: What the lane reads: the names, `pr_push.lane`, and (lane_max, max wait, stale bound).
+Settings = tuple[Names, str, tuple[int, int, int]]
+
+
 def find_root(start: Path | None = None) -> Path:
     """The directory holding `.hstack.yaml`, found by walking up from `start` (default: this script)."""
     here = (start or Path(__file__)).resolve()
@@ -91,6 +112,42 @@ def _load_yaml(path: Path) -> dict[str, object]:
     return parse_yaml_text(text, str(path))
 
 
+def committed_text(root: Path) -> str | None:
+    """`.hstack.yaml` as HEAD holds it at the top of `root`'s repository, None when HEAD holds none; any other git
+    failure raises, so an unanswered question never reads as "no config"."""
+    argv = ["git", "-C", str(root), "show", HEAD_LABEL]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=GIT_TIMEOUT_SECONDS,
+                              env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ConfigUnavailableError(f"cannot read {HEAD_LABEL} in {root}: {exc}") from exc
+    if proc.returncode == 0:
+        return proc.stdout
+    if any(words in proc.stderr for words in _NOT_IN_HEAD):
+        return None
+    raise ConfigUnavailableError(f"cannot read {HEAD_LABEL} in {root}: git show exited {proc.returncode}: "
+                                 f"{proc.stderr.strip()[-300:]}")
+
+
+def _config_of(root: Path) -> dict[str, object] | None:
+    """`root`'s parsed `.hstack.yaml`; None for a repository without one. A file HEAD tracks but the checkout lacks
+    raises."""
+    path = root / ".hstack.yaml"
+    if path.is_file():
+        return _load_yaml(path)
+    refuse_removed_config(root)
+    return None
+
+
+def refuse_removed_config(root: Path) -> None:
+    """Raise when HEAD tracks a `.hstack.yaml` the checkout lacks, so a removed file never reads as "nothing
+    configured"."""
+    if (root / ".hstack.yaml").is_file() or committed_text(root) is None:
+        return
+    raise ConfigUnavailableError(f"the checkout's copy of {HEAD_LABEL} is missing; restore it: "
+                                 f"git -C {shlex.quote(str(root))} checkout HEAD -- :/.hstack.yaml")
+
+
 def _names(path: Path | str, data: dict[str, object]) -> Names:
     repo = data.get("repo")
     block = repo if isinstance(repo, dict) else {}
@@ -102,7 +159,7 @@ def _names(path: Path | str, data: dict[str, object]) -> Names:
     return Names(prefix=prefix, slug=slug)
 
 
-def _pr_push(path: Path, data: dict[str, object]) -> dict[object, object]:
+def _pr_push(path: Path | str, data: dict[str, object]) -> dict[object, object]:
     """The `pr_push` block; absent (or left empty in the YAML) means the defaults, any other non-mapping is refused."""
     block = data.get("pr_push")
     if block is None:
@@ -118,19 +175,20 @@ def _mode(block: dict[object, object], key: str) -> object:
     return "off" if value is False else value
 
 
-def _knob(path: Path, block: dict[object, object], key: str, default: int) -> int:
+def _knob(path: Path | str, block: dict[object, object], key: str, default: int) -> int:
     value = block.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise InvalidSettingError(f"{path}: `pr_push.{key}` must be a positive integer; got {value!r}")
     return value
 
 
-def read_settings(root: Path) -> tuple[Names, str, tuple[int, int, int]]:
+def read_settings(root: Path) -> Settings:
     """The names, `pr_push.lane` mode and (lane_max, wait, stale) of `root`'s config; defaults without one."""
-    path = root / ".hstack.yaml"
-    if not path.is_file():
-        return Names(), "canonical", DEFAULTS
-    data = _load_yaml(path)
+    data = _config_of(root)
+    return (Names(), "canonical", DEFAULTS) if data is None else _settings(root / ".hstack.yaml", data)
+
+
+def _settings(path: Path | str, data: dict[str, object]) -> Settings:
     block = _pr_push(path, data)
     mode = _mode(block, "lane")
     if mode not in MODES:
@@ -140,12 +198,69 @@ def read_settings(root: Path) -> tuple[Names, str, tuple[int, int, int]]:
     return _names(path, data), str(mode), (slots, max_wait, stale)
 
 
+def _names_in_text(label: str, text: str) -> Names | None:
+    """The names in the top-level `repo:` block of a config that does not parse (bad YAML elsewhere in it, or no
+    PyYAML), read line by line; None when the block does not give them, or gives one in a form not read here: a name
+    is never derived over one that was written."""
+    found: dict[str, object] = {}
+    inside, indent = False, ""
+    for line in text.splitlines():
+        if line[:1] not in ("", " ", "\t", "#"):
+            inside, indent = _REPO_LINE.fullmatch(line.rstrip()) is not None, ""
+        elif inside and line.strip() and not line.lstrip().startswith("#"):
+            indent = indent or line[:len(line) - len(line.lstrip())]
+            key = _NAME_KEY.match(line)
+            if key and key["indent"] == indent:
+                value = _NAME_VALUE.fullmatch(line, key.end())
+                if value is None:
+                    return None
+                found[key["key"]] = value[2]
+    try:
+        return _names(label, {"repo": found})
+    except ConfigUnavailableError:
+        return None
+
+
+def _fallback(root: Path, cause: ConfigUnavailableError) -> tuple[Settings, str]:
+    """This repository's own settings without its checkout's config, and where they were found: HEAD's copy, else the
+    names in the text that does not parse, with the default knobs. Raises when neither names the repository: a push
+    must not queue under another one's name."""
+    path, committed = root / ".hstack.yaml", committed_text(root)
+    if committed is not None:
+        try:
+            return _settings(HEAD_LABEL, parse_yaml_text(committed, HEAD_LABEL)), HEAD_LABEL
+        except InvalidSettingError:
+            raise
+        except ConfigUnavailableError as exc:
+            print(f"push-lane: WARNING HEAD's config cannot be read either ({exc})", file=sys.stderr)
+    on_disk = path.read_text(encoding="utf-8", errors="replace") if os.access(path, os.R_OK) else ""
+    for label, text in ((str(path), on_disk), (HEAD_LABEL, committed or "")):
+        names = _names_in_text(label, text)
+        if names is not None:
+            return (names, "canonical", DEFAULTS), f"the repo block of {label} and the default knobs {DEFAULTS}"
+    raise ConfigUnavailableError(f"{cause}; neither it nor {HEAD_LABEL} names this repository (repo.slug), so its "
+                                 "push queue is unknown: repair or restore the file") from cause
+
+
+def settings_or_fallback(root: Path, waiver: str) -> Settings:
+    """`read_settings`; when the config is unavailable and `waiver` names the caller's escape hatch, the fallback
+    settings with a warning. An invalid value is refused under either."""
+    try:
+        return read_settings(root)
+    except ConfigUnavailableError as exc:
+        if exc.invalid_value or not waiver:
+            raise
+        settings, source = _fallback(root, exc)
+        print(f"push-lane: WARNING the lane config cannot be read ({exc}); using {source} under {waiver}",
+              file=sys.stderr)
+        return settings
+
+
 def read_guards_settings(root: Path) -> tuple[Names, str]:
     """The names and the `pr_push.prepush_guards_mode` (`canonical` or `off`) of `root`'s config."""
-    path = root / ".hstack.yaml"
-    if not path.is_file():
+    path, data = root / ".hstack.yaml", _config_of(root)
+    if data is None:
         return Names(), "canonical"
-    data = _load_yaml(path)
     mode = _mode(_pr_push(path, data), "prepush_guards_mode")
     if mode not in MODES:
         raise InvalidSettingError(

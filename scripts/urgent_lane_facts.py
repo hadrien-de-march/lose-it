@@ -42,20 +42,29 @@ WORKFLOW_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
 SCRIPT_SUFFIXES = (".py", ".sh")
 REVIEW_TITLE_RE = re.compile(r"^## Agent Review\b")
 VERDICT_SHA_RE = re.compile(r"\*\*SHA:\*\*\s*`([0-9a-f]{7,40})`")
+# The other verdict format the guarded merge accepts (hstack#651): posted as a PR review, its SHA often abbreviated.
+PR_REVIEW_HEADER_RE = re.compile(r"^Automated [\w-]+/[\w-]+ review for #\d+")
+PR_REVIEW_SHA_RE = re.compile(r"Reviewed SHA:\s*`([0-9a-f]{7,40})`")
+# GitHub's compare API lists at most this many files and says nothing when it cuts the list.
+COMPARE_FILES_LIMIT = 300
 
 
 INCIDENT_URL_PATTERN = (r"https://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/\d+"
                         r"#issuecomment-(?P<comment>\d+)")
 # The row id is opaque: everything between `Danger:` and the incident URL, the LAST token (`%`, spaces, `/` allowed).
-DANGER_LINE_RE = re.compile(rf"^Danger:\s+(?P<row>\S(?:.*\S)?)\s+(?P<url>{INCIDENT_URL_PATTERN})$")
+# Only plain spaces separate, so a tab at an edge of the row id stays in it and is refused, never stripped.
+DANGER_LINE_RE = re.compile(rf"^Danger: +(?P<row>[^ ](?:.*[^ ])?) +(?P<url>{INCIDENT_URL_PATTERN})$")
 _INCIDENT_URL_RE = re.compile(f"^{INCIDENT_URL_PATTERN}$")
 
 
 def danger_line_fault(line: str) -> str:
-    """Name the rule a malformed ``Danger:`` line breaks: no valid last-token URL, or an empty row id."""
+    """Name the rule a malformed ``Danger:`` line breaks: no valid last-token URL, a control character, or an empty
+    row id."""
     tokens = line.removeprefix("Danger:").split()
     if not tokens or _INCIDENT_URL_RE.match(tokens[-1]) is None:
         return "has no valid incident URL as its last token (`Danger: <row id> <GitHub issue comment URL>`)"
+    if not line.isprintable():
+        return "carries a control character: only plain spaces separate `Danger:`, the row id and the incident URL"
     return "has an empty row id (`Danger: <row id> <GitHub issue comment URL>`)"
 
 
@@ -291,50 +300,44 @@ def in_tree_targets(tree: Path, paths: set[str]) -> set[str]:
     return targets
 
 
-def _changed_file_count(repo: str, pr: int) -> int:
-    """GitHub's own ``changed_files`` count of the PR, the completeness bar of the files API."""
-    meta = json.loads(run(["gh", "api", f"repos/{repo}/pulls/{pr}"]) or "{}")
-    count = meta.get("changed_files") if isinstance(meta, dict) else None
-    if type(count) is not int:
-        raise FactError(f"{repo} PR #{pr}: the pulls API carries no integer changed_files, got {count!r}")
-    return count
+def changed_paths(repo: str, base_sha: str, head: str) -> set[str]:
+    """Every path the admitted head changes since its merge base with the admitted base, both sides of a rename.
 
-
-def changed_paths(repo: str, pr: int) -> set[str]:
-    """Every path the PR touches, both sides of a rename, from the paginated files API.
-
-    The files API stops at 3,000 entries without saying so; a PR could hide a lane gate path past
-    that point, so the record count must equal GitHub's ``changed_files`` or the lane refuses.
+    Read from the compare API of the two COMMITS, never from the PR's files API: that one answers for whatever
+    head the PR has at the moment of the read, so a head swapped for the length of the read would be judged in
+    place of the admitted one. The compare API cuts its list at :data:`COMPARE_FILES_LIMIT` files without saying
+    so, and a lane gate path could hide past the cut, so a list that long refuses.
     """
-    pages = json.loads(run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files"]) or "[]")
-    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
-        raise FactError(f"the files API of PR #{pr} returned no list of pages")
-    expected, received = _changed_file_count(repo, pr), sum(len(page) for page in pages)
-    if expected != received:
-        raise FactError(f"{repo} PR #{pr}: the files API returned {received} file record(s), GitHub counts "
-                        f"changed_files={expected}; the lane refuses a diff it cannot see whole")
-    paths: set[str] = set()
-    for item in (item for page in pages for item in page):
-        for key in ("filename", "previous_filename"):
-            if isinstance(item, dict) and isinstance(item.get(key), str):
-                paths.add(item[key])
+    where = f"{repo} {base_sha[:12]}...{head[:12]}"
+    answer = json.loads(run(["gh", "api", f"repos/{repo}/compare/{base_sha}...{head}"]) or "{}")
+    files = answer.get("files") if isinstance(answer, dict) else None
+    if not isinstance(files, list) or not all(isinstance(f, dict) and isinstance(f.get("filename"), str)
+                                          for f in files):
+        raise FactError(f"{where}: the compare API returned no list of named files")
+    if len(files) >= COMPARE_FILES_LIMIT:
+        raise FactError(f"{where}: the compare API listed {len(files)} files, its limit is {COMPARE_FILES_LIMIT}; "
+                        "the lane refuses a diff it cannot see whole")
+    paths = {f[key] for f in files for key in ("filename", "previous_filename") if isinstance(f.get(key), str)}
     if not paths:
-        raise FactError(f"the files API of PR #{pr} listed no changed path")
+        raise FactError(f"{where}: the compare API listed no changed path")
     return paths
 
 
 def head_verdicts(comments: list[object], head: str) -> int:
-    """How many Agent Review verdict comments name this head."""
+    """How many Agent Review verdicts name this head, in either format the guarded merge accepts."""
     count = 0
     for comment in comments:
         body = comment.get("body") if isinstance(comment, dict) else None
-        if isinstance(body, str) and REVIEW_TITLE_RE.match(body.lstrip()):
-            count += any(head.startswith(sha) for sha in VERDICT_SHA_RE.findall(body))
+        if not isinstance(body, str):
+            continue
+        for title, sha_line in ((REVIEW_TITLE_RE, VERDICT_SHA_RE), (PR_REVIEW_HEADER_RE, PR_REVIEW_SHA_RE)):
+            if title.match(body.lstrip()):
+                count += any(head.startswith(sha) for sha in sha_line.findall(body))
     return count
 
 
 def flat_comments(path: Path) -> list[object]:
-    """The gate's issue-comment snapshot (``--slurp`` pages, or one list)."""
+    """The gate's snapshot of the PR's issue comments and PR reviews (a list of lists, or one flat list)."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, list):
         raise FactError(f"{path}: expected a JSON list of comments")

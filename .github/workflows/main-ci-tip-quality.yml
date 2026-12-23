@@ -1,7 +1,7 @@
 name: Main CI Tip Quality
 
-# Give EVERY commit pushed to main an exact-SHA
-# `Main CI quality` run (hstack#4854).
+# Give the TIP of main an exact-SHA
+# `Main CI quality` run after every push (hstack#4854).
 #
 # THE GAP THIS CLOSES. Main CI is dispatch-only: only a focus-aware (waived)
 # merge dispatches a run for its merge SHA. An ordinary merge relied on the PR
@@ -11,11 +11,17 @@ name: Main CI Tip Quality
 # on TravelVibeManager (24-25 Nov 2026); a red reaching main that way was seen
 # just as late.
 #
-# WHAT IT DOES. scripts/ensure_exact_quality.py --dispatch-only on the pushed
-# SHA: no quality-only run yet -> dispatch ONE and return once it is visible;
-# a live or green run -> nothing; a RED run -> exit non-zero WITHOUT a dispatch
+# WHAT IT DOES. scripts/ensure_exact_quality.py --dispatch-only --newest-tip on
+# the LIVE tip when the job starts (the pushed SHA, or a newer commit that
+# contains it): no quality-only run yet -> dispatch ONE and return once it is
+# visible; a live or green run -> nothing; a RED run -> exit non-zero WITHOUT a dispatch
 # (a red is never re-dispatched to launder a green), so the red shows on the
 # push. It never waits for the verdict; the board and the deploy read it.
+#
+# A COMMIT PUSHED OVER WHILE THE POOL IS BUSY MAY GET NO RUN OF ITS OWN: the
+# tip's run tests a tree that contains it, so a red it brought still shows
+# there. A deploy of such a commit gets its evidence on demand:
+# deploy_evidence_gate.py dispatches the exact SHA it was asked to prove.
 #
 # WHY IT CANNOT EVICT A FULL RUN. A quality-only dispatch keys its own
 # `<sha>-quality` concurrency group in main-ci.yml, never the full run's, and
@@ -45,16 +51,16 @@ permissions:
   contents: read
 
 concurrency:
-  # One group PER PUSHED SHA (hstack#5178): every push gets its own
-  # exact-SHA quality run, so a newer push must never cancel or replace an
-  # older push's dispatcher. A shared group did: a second push cancelled the
-  # first push's dispatcher while it was still checking out, before it called
-  # ensure_exact_quality.py, and the second dispatcher only knows its own SHA.
-  # Only a duplicate dispatcher for the SAME SHA (a re-run) supersedes the
-  # earlier one; it reads that SHA's runs again before it dispatches, and a
-  # quality run already dispatched keeps its own `<sha>-quality` group.
-  group: main-ci-tip-quality-${{ github.sha }}
-  cancel-in-progress: true
+  # One group for the branch, so at most ONE dispatcher waits behind the
+  # current one: GitHub itself drops an older pending run when a newer push
+  # arrives, with no runner. On a busy pool one group per SHA queued a runner
+  # job for every push, most of them for a SHA that was no longer the tip.
+  # `cancel-in-progress` stays FALSE (hstack#5178): a push must never cancel a
+  # dispatcher that is already checking out. The current one may have queued for
+  # long, so it checks the live tip (`--newest-tip`), not the SHA it was pushed
+  # for. The newest push's run is never dropped, so the tip always gets its run.
+  group: main-ci-tip-quality
+  cancel-in-progress: false
 
 jobs:
   dispatch:
@@ -92,11 +98,12 @@ jobs:
               control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
               continue
             fi
-            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])' 2>&1)"; then
-              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): ${control_version:-exited non-zero and printed nothing}"
+            # Only stdout is the version: a warning on stderr goes to the job log, whenever it comes.
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])')"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): its version probe exited non-zero (stdout: ${control_version:-empty}; its stderr is in the job log above)"
               continue
             fi
-            # The last line: an interpreter may warn on stderr first.
+            # The last line: a wrapper may print a banner first.
             control_version="${control_version##*$'\n'}"
             control_major="${control_version%% *}"
             control_minor="${control_version#* }"
@@ -111,9 +118,18 @@ jobs:
             control_python="${control_path}"
             break
           done
+          # An annotation is one line: escape the line ends of what a candidate said.
+          control_python_said="${control_python_why//%/%25}"
+          control_python_said="${control_python_said//$'\r'/%0D}"
+          control_python_said="${control_python_said//$'\n'/%0A}"
           if [[ -z "${control_python}" ]]; then
-            echo "::error title=No control Python::no Python 3.12 or newer on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_why:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            echo "::error title=No control Python::no Python 3.12 or newer on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_said:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
             exit 1
           fi
+          if [[ "${control_python_why}" == "python3.12: not on PATH" ]]; then
+            echo "control Python passed over python3.12: not on PATH"
+          elif [[ -n "${control_python_why}" ]]; then
+            echo "::warning title=Control Python candidates passed over::on runner ${RUNNER_NAME:-<unknown>}, ${control_python} was used after: ${control_python_said}" >&2
+          fi
           echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
-          "${control_python}" scripts/ensure_exact_quality.py --sha "${SHA}" --dispatch-only --wait-seconds 180
+          "${control_python}" scripts/ensure_exact_quality.py --sha "${SHA}" --dispatch-only --newest-tip --wait-seconds 180

@@ -40,6 +40,7 @@ from check_platform.config import Consumer
 from check_platform.consumers import CHECKOUT_VARIABLE
 from check_platform.kpi_config import KpiSettings
 from check_platform.quiet_windows import quiet_window
+from check_platform.rows import MeasureError
 
 EXIT_DEFERRED = 75
 LOCK_NAME = "kpi-archive.lock"
@@ -135,14 +136,23 @@ def locked_tick(archive_dir: Path, now: datetime, settings: KpiSettings, timezon
         payload = archive_once(archive_dir, run_board, sections)
         calls = payload.get("github_calls")
         counted = calls.get("counted", "?") if isinstance(calls, dict) else "?"
-        print(f"kpi archive {payload['archive_name']}: {counted} counted GitHub calls; quota spent "
-              f"{spend(before, read_quota())}", file=sys.stderr)
+        published = f"kpi archive {payload['archive_name']}: {counted} counted GitHub calls"
+        try:
+            after = read_quota()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"{published}; the reading IS published, but the quota it spent is unmeasured: "
+                             f"{exc}") from exc
+        print(f"{published}; quota spent {spend(before, after)}", file=sys.stderr)
         return 0
 
 
 def read_quota(runner: Callable[[list[str]], object]) -> Quota:
-    """``gh api rate_limit`` (free of quota) through the board's pinned runner."""
-    result = runner(["api", "rate_limit"])
+    """``gh api rate_limit`` (free of quota) through the board's pinned runner, whose unusable login (a
+    :class:`MeasureError`) is a :class:`ValueError` here like every other unreadable quota."""
+    try:
+        result = runner(["api", "rate_limit"])
+    except MeasureError as exc:
+        raise ValueError(f"the pinned GitHub account cannot read its quota: {exc}") from exc
     if getattr(result, "returncode", 1) != 0:
         raise ValueError(f"`gh api rate_limit` failed: {getattr(result, 'stderr', '')!s}".strip())
     quota = json.loads(str(getattr(result, "stdout", "")))
@@ -164,8 +174,9 @@ class ScheduleError(ValueError):
 
 def tick_path(executable: str, version: tuple[int, ...],
               which: Callable[[str], str | None] = shutil.which) -> str:
-    """The agent's PATH: the printing interpreter's directory first, so the tick's bare ``python3`` is that one,
-    then ``gh``'s directory (a virtualenv's python and Homebrew's gh live apart; hstack#6491).
+    """The agent's PATH after the quota shim's folder, which ``--print-schedule`` puts first and which holds only
+    ``gh``: the printing interpreter's directory, so the tick's bare ``python3`` is that one, then ``gh``'s
+    directory (a virtualenv's python and Homebrew's gh live apart; hstack#6491).
 
     launchd starts an agent with PATH ``/usr/bin:/bin:/usr/sbin:/sbin``, where ``python3`` may be a system Python
     older than :data:`MIN_PYTHON`; the tick then dies on its first import. Refuses such an interpreter loudly."""

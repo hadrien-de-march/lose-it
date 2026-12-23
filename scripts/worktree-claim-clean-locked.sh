@@ -16,7 +16,8 @@
 #     the survey proved on its remote branch is, by then, in a remote-tracking ref (the survey records it there,
 #     _clean_prime_remote_tracking), which the locked step reads from the repository itself, and a head proved
 #     to be a merged PR's head is in the merged-PR proof cache. It skips the diagnostic PR lookup as well. A head
-#     that no remote-tracking ref holds is re-proved live, under the mutex, exactly as before.
+#     that no remote-tracking ref holds is unprovable there: the slot is kept, and the next survey re-proves it
+#     (hstack#6489).
 #     THE PROOF IS NOT THE CALLER'S TO GIVE (hstack#5517). ``clean-locked-slot`` is a command anyone can
 #     dispatch, and it removes a checkout nothing can bring back, so it takes exactly <slot> <fingerprint> and
 #     reads no evidence from its arguments, its environment or the processes above it (a caller is always one of
@@ -109,7 +110,7 @@ _clean_locked_step_begin() {
 # the repository. A detached HEAD never takes this shortcut: a remote-tracking ref can outlive its remote branch
 # (deleted unmerged, then pruned by the next ``fetch --prune``), and a detached checkout has no branch of its own to
 # keep the commit once it is removed. A branch ref does. Everything else (a commit made after the survey, a bare
-# detached checkout) returns 1: re-prove live. A git read that FAILS is no answer: it ends the locked step with
+# detached checkout) returns 1: not proved, so the slot is kept. A git read that FAILS is no answer: it ends the locked step with
 # status 2, which is no verdict, so the slot is kept, nothing is removed, and ``clean --auto-safe`` exits non-zero
 # (_clean_locked_step_failed) instead of reporting a complete sweep (#6727 review). This runs only in the
 # ``clean-locked-slot`` process (CLEAN_LOCKED_STEP), so the exit ends that step alone.

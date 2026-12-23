@@ -10,19 +10,26 @@ checks mergeability FIRST, before any verdict or run is read, and names the caus
 ``mergeable=UNKNOWN`` (GitHub still computing) is NOT dirty: the verdict route runs as before and the
 rationale names the unknown mergeability.
 
-The conflicting files are listed only from a LOCAL ``git merge-tree`` of the base and head commits already in
-the checkout (:func:`annotate_conflicting_files`): never a fetch, never an extra API call. When they cannot be
-listed, ``conflicting_files`` is absent and ``conflicting_files_unavailable`` says why.
+The conflicting files are listed only from a LOCAL ``git merge-tree`` (:func:`annotate_conflicting_files`), never a
+fetch, of the head and the base tip GitHub answered for this classification (``base_sha``): never the checkout's own
+``origin/<base>``, which another commit's conflict may stand behind. When either commit is not in the checkout or the
+tip was not read (the GraphQL fallback carries none), ``conflicting_files`` is absent and
+``conflicting_files_unavailable`` says why.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 
 from _own_pr_review_state_parse import JsonObject
 
 DIRTY_STATE = "dirty_no_runs"
+
+#: A partial clone fetches a missing object on demand. ``GIT_NO_LAZY_FETCH`` stops that from git 2.44 on; an older git
+#: ignores it, so no transport is allowed either.
+NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 #: The action every consumer maps ``dirty_no_runs`` to (CLAUDE.md, "Conflict & Stale-Base Discipline").
 DIRTY_ACTION = (
@@ -55,6 +62,7 @@ def dirty_result(pr_data: JsonObject, *, is_followup: bool) -> JsonObject | None
         ),
         "is_followup": is_followup,
         "base_ref": base,
+        "base_sha": pr_data.get("baseTipOid"),  # _own_pr_review_state_rest._conflicting_tip, not baseRefOid
         "head_sha": head,
         "mergeable": pr_data.get("mergeable"),
         "merge_state_status": pr_data.get("mergeStateStatus"),
@@ -71,27 +79,31 @@ def name_unknown_mergeability(result: JsonObject, pr_data: JsonObject) -> JsonOb
 
 
 def _run_git(argv: list[str], cwd: str) -> tuple[int, str, str]:
-    """``(returncode, stdout, stderr)`` of *argv*; a git that cannot run reads as a failed call, named."""
+    """``(returncode, stdout, stderr)`` of *argv*; a git that cannot run reads as a failed call, named. It never
+    fetches (:data:`NO_FETCH_ENV`): an object missing from a partial clone is a failed call too."""
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60, check=False)
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60, check=False,
+                              env={**os.environ, **NO_FETCH_ENV})
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", f"{argv[:2]} could not run in {cwd}: {exc}"
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def list_conflicting_files(base: str, head: str, cwd: str, run: GitRunner = _run_git) -> tuple[list[str] | None, str]:
-    """``(files, "")`` from a local ``git merge-tree`` of ``origin/<base>`` and *head*, or ``(None, why)``."""
-    base_ref = f"origin/{base}"
-    for ref in (base_ref, head):
+def list_conflicting_files(
+    base_sha: str, head: str, cwd: str, run: GitRunner = _run_git
+) -> tuple[list[str] | None, str]:
+    """``(files, "")`` from a local ``git merge-tree`` of the commits *base_sha* and *head*, or ``(None, why)``."""
+    for ref in (base_sha, head):
         rc, _out, err = run(["git", "cat-file", "-e", f"{ref}^{{commit}}"], cwd)
         if rc != 0:
             return None, (f"{ref or '<no head>'} is not in the local checkout {cwd} (no fetch is made to list the "
                           f"files): {err.strip() or f'git cat-file exited {rc}'}")
-    rc, out, err = run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base_ref, head], cwd)
+    rc, out, err = run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base_sha, head], cwd)
     if rc == 1:
         return [line for line in out.splitlines()[1:] if line.strip()], ""
     if rc == 0:
-        return None, f"the local {base_ref} merges cleanly with {head[:12]}: it is older than the base GitHub read"
+        return None, (f"base {base_sha[:12]} and head {head[:12]} merge cleanly in {cwd}, although GitHub reports a "
+                      "conflict (the base moved, or its answer is older)")
     return None, f"git merge-tree exited {rc}: {err.strip() or '<no stderr>'}"
 
 
@@ -99,8 +111,11 @@ def annotate_conflicting_files(result: JsonObject, cwd: str, run: GitRunner = _r
     """*result* with ``conflicting_files``, or ``conflicting_files_unavailable`` naming why there are none."""
     if result.get("state") != DIRTY_STATE:
         return result
-    files, why = list_conflicting_files(str(result.get("base_ref") or "main"), str(result.get("head_sha") or ""),
-                                        cwd, run)
+    base, base_sha = result.get("base_ref"), result.get("base_sha")
+    if not isinstance(base_sha, str) or not base_sha:
+        return {**result, "conflicting_files_unavailable": (
+            f"the tip of {base} was not read from GitHub, and the local origin/{base} may be another commit")}
+    files, why = list_conflicting_files(base_sha, str(result.get("head_sha") or ""), cwd, run)
     if files is None:
         return {**result, "conflicting_files_unavailable": why}
     return {**result, "conflicting_files": files}

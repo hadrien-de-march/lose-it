@@ -8,12 +8,9 @@ only for a follow-up whose ``Sections:`` line names every open section of the tr
 ``Fixes #N``); a partial is answered workable and NOT sealed, and its done tick covers only the sections it names,
 posted before it (``_deferral_theme_close.covered_sections``).
 
-A theme's trackers seal oldest first (OPERATOR RULING 2026-12-01, hstack#5572; DECIDED on hstack#5728, option 1).
-Since the 16 KB cap of open sections (OPERATOR RULING 2026-12-13, DECIDED on lose-it#18222, c7666382663)
-a theme may hold N open trackers, each new deferral joining the newest one with room; the seal order is unchanged.
-So ``--seal-pr`` refuses (:func:`successor_refusal`) while an OLDER tracker of the theme is open and sealed (a
-``**Sealed by:**`` comment or a linked closing PR), even by the same PR: that follow-up waits for the older one to
-close, or goes partial (``Refs #N`` plus a ``Partial:`` line, which never seals).
+A theme's trackers seal and close in ANY order (founders' decision, 2026-12-22, hstack#5728 comment 7970965156, which
+replaced the oldest-first order of hstack#5572): whether an older or a newer tracker of the theme is sealed never holds
+this one, so each follow-up lands on its own.
 
 A FOLD ledger PR (``deferral_theme_fold.py``, hstack#5740) closes its source with ``Closes #<src>`` and carries one
 fold line per moved section instead of a ``Sections:`` line. Its pickup seals the source exactly like a closer:
@@ -40,13 +37,8 @@ from _deferral_theme_fold_lines import CountedFor, fold_lines, fold_problems, un
 from _deferral_theme_sections import (
     Section,
     ThemeSectionError,
-    older_sealed,
-    repo_permission,
-    successor_holders,
-    theme_title,
-    tracker_theme,
 )
-from _theme_inventory_scope import partial_tracker_numbers, void_reader
+from _theme_inventory_scope import partial_tracker_numbers
 from deferral_pickup_payload import PickupCheckError, _decode_gh_json
 
 
@@ -167,42 +159,3 @@ def report_unsealed(where: str, partial: str | None) -> int:
           "keeps landing on this tracker. Only the follow-up whose `Sections:` names every open section runs "
           "--seal-pr <its number> (it closes the tracker with `Fixes #<tracker>`).")
     return 0
-
-
-def _tracker_theme(repo: str, tracker: int) -> str:
-    """Theme tracker ``repo#tracker``'s theme, read from its live title and body; unreadable is a refusal."""
-    row = _decode_gh_json(listing.run_gh(["issue", "view", str(tracker), "--repo", repo, "--json", "title,body"]),
-                          f"`gh issue view {tracker}` (repo {repo})")
-    title, body = (row.get("title"), row.get("body")) if isinstance(row, dict) else (None, None)
-    theme = tracker_theme(title, body) if isinstance(title, str) and isinstance(body, str) else None
-    if theme is None:
-        raise PickupCheckError(f"{repo}#{tracker} names no theme in its title or body: {row!r:.120}")
-    return theme
-
-
-def successor_refusal(repo: str, tracker: int, follow_up: int) -> str | None:
-    """Why follow-up ``follow_up`` must NOT seal theme tracker ``tracker`` yet: an OLDER open tracker of the same
-    theme is sealed (by any PR, this one included): trackers seal and close oldest first. ``None`` only when no
-    older tracker is open and sealed (DECIDED on hstack#5728, option 1).
-    The open trackers come from the REST listing; an unreadable one refuses, never reads as "none older"."""
-    title = theme_title(_tracker_theme(repo, tracker))
-    try:
-        older = older_sealed(listing.run_gh, repo=repo, title=title, tracker=tracker,
-                             permission_for=repo_permission(repo), void_of=void_reader(listing.run_gh, repo))
-    except ThemeSectionError as exc:
-        raise PickupCheckError(f"cannot read the open '{title}' trackers of {repo}: {exc}") from exc
-    held = successor_holders(older)
-    if not held:
-        return None
-    named = "; ".join(f"#{n} (sealed for {', '.join(f'#{p}' for p in sorted(s))})" for n, s in held.items())
-    return (f"an older tracker of the theme is still open and sealed: {named}. Trackers seal oldest first: #{tracker} "
-            f"keeps taking deferrals (while it has room under the 16 KB cap) until {', '.join(f'#{n}' for n in held)} "
-            f"closes. PR #{follow_up} "
-            f"waits for that, or goes partial (`Refs #{tracker}` plus a `Partial:` line), which never seals; until "
-            f"then its body names #{tracker} with `Refs`, never `Fixes` (the close check refuses that closing link)")
-
-
-def report_successor_held(where: str, refusal: str) -> int:
-    """Exit 2, NOT sealed: the seal order holds this seal (OPERATOR RULING 2026-12-01, hstack#5572)."""
-    print(f"deferral_pickup: NOT SEALED — {where}: {refusal}.", file=sys.stderr)
-    return 2

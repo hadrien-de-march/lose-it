@@ -15,6 +15,7 @@ next read then sees the bucket again. The file holds three numbers, never a toke
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
@@ -61,6 +62,18 @@ def store_reading(handle: TextIO, data: Mapping[str, float]) -> None:
     handle.truncate()
     handle.write(json.dumps(data))
     handle.flush()
+
+
+def invalidate_readings(paths: Mapping[str, Path]) -> None:
+    """Expire completed reads without unlinking the inode other callers may already have locked."""
+    for host, path in paths.items():
+        try:
+            with open(path, "a+", encoding="utf-8") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                store_reading(handle, {})
+        except OSError as exc:
+            print(f"hstack/gh: quota cache invalidation failed for {host or 'the default host'} "
+                  f"at {path} ({exc}); its cached balance may be stale until refresh", file=sys.stderr)
 
 
 def seen_path(reading: Path) -> Path:

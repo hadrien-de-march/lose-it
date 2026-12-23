@@ -107,3 +107,16 @@ _claim_repo_guard() {
   [[ "${1:-}" != "claim" ]] || _claim_refusal_eval_line 2
   return 2
 }
+
+_claim_usage() {
+  echo "Usage: $0 {claim|release|list|prune|prune-branches|clean|reclaim-unused|sweep-orphans|status|incidents|sidecar-migrate-stale} [args]"
+}
+
+# ``_claim_help_and_exit <subcommand>``: help reads no slot, so it answers before the repository, the host mutex and
+# the heartbeat. No subcommand at all is a misuse: the usage on stderr, status 1. Anything else returns.
+_claim_help_and_exit() {
+  case "${1:-}" in
+    help|--help|-h) _claim_usage; exit 0 ;;
+    '') _claim_usage >&2; exit 1 ;;
+  esac
+}

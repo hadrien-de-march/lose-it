@@ -31,22 +31,24 @@ from check_platform import config as board_config
 from check_platform.context import CACHE_NAME, Context, GhReader, pinned_gh, state_dir
 from check_platform.gh_callers import declare_board_caller
 from check_platform.render import board_payload, render_json, render_table
-from check_platform.rows import BOARD_COMMAND, EXIT_UNKNOWN, Row, Status, exit_code, unknown_row
+from check_platform.rows import BOARD_COMMAND, EXIT_UNKNOWN, MeasureError, Row, Status, exit_code, unknown_row
 from check_platform.section_clock import SectionClock, SectionDeadline, deadline_row
 from check_platform.sections import SECTIONS, Collector
 
+#: The checkout this package sits in; ``scripts/check-platform`` passes the same one when the caller names none.
+OWN_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PR_SAMPLE = 10
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="check-platform", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--repo-root", type=Path, default=OWN_REPO_ROOT)
     parser.add_argument("--section", action="append", choices=list(SECTIONS), help="repeatable; default: all")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--offline", action="store_true", help="answer from the board's cache only")
     parser.add_argument("--live", action="store_true", help="also run the configured fleet reader (production)")
-    parser.add_argument("--prs", type=int, default=DEFAULT_PR_SAMPLE, help="merged PR heads the ci section samples")
+    parser.add_argument("--prs", type=int, help=f"merged PR heads the ci section samples (default {DEFAULT_PR_SAMPLE})")
     parser.add_argument("--archive", action="store_true", help="also publish this run as a completed archive reading")
     parser.add_argument("--kpi", action="store_true", help="answer the KPI table from the archive alone (no GitHub "
                         "call); exit 3 when the archive is empty or stale")
@@ -54,12 +56,25 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                         "non-live board, archived; exit 75 when deferred")
     parser.add_argument("--print-schedule", action="store_true", help="print the launchd agent of --archive-tick")
     args = parser.parse_args(argv)
+    _refuse_mode_options(parser, args)
+    args.prs = DEFAULT_PR_SAMPLE if args.prs is None else args.prs
+    return args
+
+
+def _refuse_mode_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Exit 2 on a board option a mode would silently ignore. ``--prs`` is ``None`` until the caller gives it, so its
+    default value given explicitly is refused too. ``--kpi`` reads no checkout: only the package's own root, which the
+    wrapper always passes, is accepted beside it."""
     modes = [flag for flag, on in (("--kpi", args.kpi), ("--archive-tick", args.archive_tick),
                                    ("--print-schedule", args.print_schedule)) if on]
-    if len(modes) > 1 or (modes and (args.archive or args.section or args.as_json or args.offline or args.live)):
+    board_option = (args.archive or args.section or args.as_json or args.offline or args.live
+                    or args.prs is not None)
+    if len(modes) > 1 or (modes and board_option):
         parser.error(f"{' and '.join(modes)}: a mode takes no other mode and no --archive, --section, --json, "
-                     "--offline or --live")
-    return args
+                     "--offline, --live or --prs")
+    if args.kpi and args.repo_root.resolve() != OWN_REPO_ROOT:
+        parser.error(f"--kpi reads the archive of this checkout ({OWN_REPO_ROOT}); it takes no other --repo-root, "
+                     f"got {args.repo_root}")
 
 
 def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collector] | None = None,
@@ -132,9 +147,17 @@ def build_context(args: argparse.Namespace, now: datetime) -> Context:
     cache = state_dir(board, Path.home()) / CACHE_NAME
     # One throttle-retry budget per board run, shared by the owner runners through the reader (hstack#6443).
     throttle = gh_throttle.ThrottleBudget()
-    budget = api_budget.CallBudget()  # every call is admitted against the run's ceilings before it is sent (a37)
-    reader = GhReader(cache, now, offline=offline, runner=api_budget.budgeted_runner(gh_throttle.throttled_runner(
-        pinned_gh(evidence.github_login), throttle), budget), refusal=account_refusal(evidence, offline=offline))
+    try:
+        budget = api_budget.CallBudget()  # every call is admitted against the run's ceilings before it is sent (a37)
+    except MeasureError as exc:  # a ceiling variable that is no positive integer: named at startup, exit 2
+        raise board_config.BoardConfigError(str(exc)) from exc
+
+    def uncount_refused() -> None:
+        reader.calls -= 1  # the reader counted the call before its runner refused it
+
+    runner = api_budget.budgeted_runner(gh_throttle.throttled_runner(pinned_gh(evidence.github_login), throttle),
+                                        budget, on_refusal=uncount_refused)
+    reader = GhReader(cache, now, offline=offline, runner=runner, refusal=account_refusal(evidence, offline=offline))
     gh_throttle.share(reader, throttle)
     api_budget.share(reader, budget)
     return Context(repo_root=Path(args.repo_root).resolve(), now=now, gh=reader, evidence=evidence, board=board,
@@ -168,8 +191,9 @@ def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
 
 def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
-    the programme-stall ping (``programme_ping.py``, row a4) unless the archive deferred; its failure is the exit when
-    the archive's is not."""
+    the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
+    row a31) unless the archive deferred. The exit is the first FAILURE in that order; a deferral (75) of one never
+    hides a failure of the next."""
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
         runner = pinned_gh(evidence.github_login)
@@ -179,7 +203,7 @@ def tick_main(now: datetime, repo_root: Path) -> int:
             lambda: main(["--archive"]), list(SECTIONS))
     except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
             KeyError, TypeError) as exc:
-        print(f"check-platform --archive-tick: FAILED, nothing new was archived: {exc}", file=sys.stderr)
+        print(f"check-platform --archive-tick: FAILED: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
     if code == kpi_schedule.EXIT_DEFERRED:
         # A deferral (quiet window, quota floor, an account pin that does not resolve) holds for the ping too: it
@@ -190,24 +214,33 @@ def tick_main(now: datetime, repo_root: Path) -> int:
                                      dict(board.programme_ping_owners))
     watch = gate_starvation_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), board.gate_starvation,
                                              board.room_listeners, Path.home(), gate_starvation.when_in(board.timezone))
-    return programme_ping.after_archive(code, ping or watch)
+    return programme_ping.after_archive(programme_ping.after_archive(code, ping), watch)
 
 
 def print_schedule_main(repo_root: Path) -> int:
-    """``--print-schedule``: the launchd agent's plist on stdout, for the operator to install."""
+    """``--print-schedule``: the launchd agent's plist on stdout, for the operator to install. It creates the archive
+    directory: launchd opens the agent's log there before the first tick could."""
     try:
         board, settings = board_config.load(), kpi_config.load()
     except board_config.BoardConfigError as exc:
         print(f"check-platform --print-schedule: the rendered config is unusable: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
     try:
-        environment = {"PATH": kpi_schedule.tick_path(sys.executable, tuple(sys.version_info)),
+        # The gh that records each call in the call ledger comes first; its folder holds nothing else (hstack#6506).
+        shim = Path(repo_root).resolve() / ".safety-hooks" / "gh-only"
+        environment = {"PATH": f"{shim}:{kpi_schedule.tick_path(sys.executable, tuple(sys.version_info))}",
                        "GH_CONFIG_DIR": kpi_schedule.daemon_gh_config(Path(repo_root).resolve()),
                        **kpi_schedule.checkout_environment(board.consumers, os.environ)}
     except kpi_schedule.ScheduleError as exc:
         print(f"check-platform --print-schedule: refused: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
     archive_dir = archive.directory(state_dir(board, Path.home()))
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"check-platform --print-schedule: refused: the agent's log directory {archive_dir} cannot be created: "
+              f"{exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
     sys.stdout.write(kpi_schedule.schedule_plist(
         kpi_schedule.schedule_label(settings, board.state_dir_env), Path(repo_root).resolve() / BOARD_COMMAND,
         archive_dir, settings.interval_minutes, environment).decode())

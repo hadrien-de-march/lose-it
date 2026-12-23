@@ -14,13 +14,18 @@ not a terminal. When that stderr says an API rate limit was exceeded, ``purge_ra
 folder once and deletes ONLY the entries whose cached HTTP response parses to a JSON body with such an error object;
 an entry that merely mentions the phrase inside a string value, an unparsable entry, a symlink and anything outside
 the cache folder's ``xx/yy/<rest>`` key layout stay. A genuine exhaustion re-fails honestly at GitHub; the next call
-after recovery heals. Each removal is said on stderr, naming the cache key, never the body.
+after recovery heals. Each removal is said on stderr, naming the cache key, never the body. A folder or entry that
+cannot be read is said too, after the readable rest was scanned: it may be the poisoned one.
+
+The watcher sees gh's stderr, never its exit status. So only a diagnostic line of gh starts a scan, not the phrase
+inside a JSON answer that ``GH_DEBUG=api`` prints there.
 
 ``HSTACK_GH_CACHE_HEAL=0`` turns the watcher off.
 """
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import re
@@ -28,10 +33,14 @@ import signal
 import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from itertools import islice
 from pathlib import Path
 
-#: What gh prints when GitHub refused a call for the rate limit (``GraphQL: API rate limit already exceeded ...``).
-RATE_LIMIT_STDERR = re.compile(r"\bAPI rate limit (?:already )?exceeded\b", re.IGNORECASE)
+#: What gh prints when GitHub refused a call for the rate limit (``GraphQL: API rate limit already exceeded ...``),
+#: alone or after what gh was doing (``failed to get runs: HTTP 403: ...``). A quote or brace before it: a JSON answer.
+RATE_LIMIT_STDERR = re.compile(
+    r"""^[^"{}\n]*\b(?:GraphQL|gh|HTTP [0-9]{3}):[ \t]+API rate limit (?:already )?exceeded\b""",
+    re.IGNORECASE | re.MULTILINE)
 #: The GraphQL error object fields that prove a cached answer is a rate-limit refusal.
 RATE_LIMIT_TYPES = frozenset({"RATE_LIMITED"})
 RATE_LIMIT_CODES = frozenset({"graphql_rate_limit"})
@@ -109,12 +118,18 @@ def is_rate_limit_body(body: bytes) -> bool:
                                             or error.get("code") in RATE_LIMIT_CODES) for error in errors)
 
 
+class CacheUnreadable(OSError):
+    """Part of gh's cache folder was not read or cleaned, so a poisoned entry may still be there."""
+
+
 def _read_entry(path: Path, expected: os.stat_result) -> bytes | None:
-    """The entry's bytes, read without following a symlink; None if it changed since it was listed."""
+    """The entry's bytes, read without following a symlink; None if it changed since ``expected``."""
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return None
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP):  # removed, or replaced by a symlink, since ``expected``
+            return None
+        raise
     with os.fdopen(fd, "rb") as handle:
         if not _same_file(os.fstat(handle.fileno()), expected):
             return None
@@ -126,27 +141,58 @@ def _same_file(seen: os.stat_result, expected: os.stat_result) -> bool:
         expected.st_ino, expected.st_dev, expected.st_size, expected.st_mtime_ns)
 
 
-def _subdirs(folder: Path) -> Iterator[Path]:
-    """The two-hex-digit shard folders gh's cache keys live under; never a symlinked one."""
+def _collect(exc: OSError, path: Path, unread: list[OSError]) -> None:
+    """Keep an error for the end of the scan, with the path it is about: a read through a descriptor names none."""
+    if exc.filename is None:
+        exc.filename = str(path)
+    unread.append(exc)
+
+
+def _is_shard(entry: os.DirEntry[str], unread: list[OSError]) -> bool:
+    try:
+        return _SHARD.fullmatch(entry.name) is not None and entry.is_dir(follow_symlinks=False)
+    except OSError as exc:
+        _collect(exc, Path(entry.path), unread)
+        return False
+
+
+def _subdirs(folder: Path, unread: list[OSError]) -> Iterator[Path]:
+    """The two-hex-digit shard folders gh's cache keys live under; never a symlinked one. A folder that is gone holds
+    none; one that cannot be read is added to ``unread`` and never hides its siblings."""
+    names: list[str] = []
     try:
         with os.scandir(folder) as listing:
-            names = sorted(e.name for e in listing if _SHARD.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
-    except OSError:
-        return
-    yield from (folder / name for name in names)
+            names.extend(entry.name for entry in listing if _is_shard(entry, unread))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _collect(exc, folder, unread)
+    yield from (folder / name for name in sorted(names))
 
 
-def cache_entries(cache_dir: Path) -> Iterator[tuple[Path, os.stat_result]]:
-    """Every regular file at ``<cache_dir>/xx/yy/<rest>`` (gh's key layout), small enough to be a rate-limit answer."""
-    for first in _subdirs(cache_dir):
-        for second in _subdirs(first):
-            try:
-                with os.scandir(second) as listing:
-                    found = [(Path(e.path), e.stat(follow_symlinks=False)) for e in listing]
-            except OSError:
-                continue
-            yield from ((path, info) for path, info in sorted(found, key=lambda item: item[0])
-                        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_ENTRY_BYTES)
+def _shard_entries(shard: Path, most: int, unread: list[OSError]) -> list[Path]:
+    """At most ``most`` entries of one shard folder, as listed: nothing is known of them yet."""
+    found: list[Path] = []
+    try:
+        with os.scandir(shard) as listing:
+            found.extend(Path(entry.path) for entry in islice(listing, most))
+    except FileNotFoundError:
+        pass  # the whole shard is gone
+    except OSError as exc:
+        _collect(exc, shard, unread)
+    return found
+
+
+def cache_entries(cache_dir: Path, most: int, unread: list[OSError]) -> Iterator[Path]:
+    """At most ``most`` entries at ``<cache_dir>/xx/yy/<rest>`` (gh's key layout), whatever they are, so that the bound
+    covers every entry listed, one that is gone since included; a folder that cannot be read is added to ``unread``."""
+    for first in _subdirs(cache_dir, unread):
+        for second in _subdirs(first, unread):
+            found = _shard_entries(second, most, unread)
+            yield from found
+            most -= len(found)
+            if most <= 0:
+                return
 
 
 def cache_key(cache_dir: Path, path: Path) -> str:
@@ -158,29 +204,49 @@ def _say(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _remove_if_poisoned(path: Path) -> bool:
+    """Delete one entry when it holds a cached rate-limit error; one that changes or goes meanwhile is left alone."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENTRY_BYTES:
+            return False
+        raw = _read_entry(path, info)
+        body = response_body(raw) if raw is not None and len(raw) <= MAX_ENTRY_BYTES else None
+        if body is None or not is_rate_limit_body(body) or not _same_file(os.lstat(path), info):
+            return False
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def purge_rate_limited_entries(cache_dir: Path, log: Callable[[str], None] = _say) -> int:
     """Delete the entries of gh's cache folder that hold a cached GraphQL rate-limit error; the count removed.
 
-    A missing folder removes nothing. An entry that changed between listing and deletion stays (its owner rewrote it).
+    A missing folder removes nothing. An entry that changed between its check and its deletion stays.
+    A folder or entry that cannot be read or removed never stops the scan: ``CacheUnreadable`` is raised at its end,
+    naming each one, and also when the scan stopped at its bound with entries left.
     """
-    removed = 0
-    for scanned, (path, info) in enumerate(cache_entries(cache_dir)):
+    removed, missed = 0, list[str]()
+    unread: list[OSError] = []
+    for scanned, path in enumerate(cache_entries(cache_dir, MAX_ENTRIES + 1, unread)):
         if scanned >= MAX_ENTRIES:
-            log(f"hstack/gh: gh cache scan stopped after {MAX_ENTRIES} entries of {cache_dir}")
+            missed.append(f"the scan stopped after {MAX_ENTRIES} entries of {cache_dir}, the rest was not examined")
             break
-        raw = _read_entry(path, info)
-        body = response_body(raw) if raw is not None and len(raw) <= MAX_ENTRY_BYTES else None
-        if body is None or not is_rate_limit_body(body):
-            continue
         try:
-            if not _same_file(os.lstat(path), info):
+            if not _remove_if_poisoned(path):
                 continue
-            path.unlink()
-        except FileNotFoundError:
+        except OSError as exc:
+            _collect(exc, path, unread)
             continue
         removed += 1
         log(f"hstack/gh: removed gh's cached GraphQL rate-limit answer {cache_key(cache_dir, path)} from {cache_dir}; "
             "the next call asks GitHub again")
+    if unread:
+        causes = "; ".join(f"{type(exc).__name__}: {exc}" for exc in unread)
+        missed.append(f"{len(unread)} place(s) could not be read or cleaned: {causes}")
+    if missed:
+        raise CacheUnreadable(f"{'; '.join(missed)}; {removed} entries removed elsewhere")
     return removed
 
 
@@ -286,7 +352,11 @@ def main(argv: Sequence[str]) -> int:
         if cache_dir is None:
             _say("hstack/gh: neither XDG_CACHE_HOME nor HOME is set; pass gh's cache folder")
             return 2
-        print(f"removed {purge_rate_limited_entries(cache_dir)}")
+        try:
+            print(f"removed {purge_rate_limited_entries(cache_dir)}")
+        except OSError as exc:
+            _say(f"hstack/gh: gh cache purge failed at {cache_dir} ({type(exc).__name__}: {exc})")
+            return 1
         return 0
     _say("usage: gh_cache_heal.py run-floor REAL_GH GH_ARGS... | after-stderr FILE | purge [CACHE_DIR]")
     return 2

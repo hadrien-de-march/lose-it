@@ -337,7 +337,9 @@ ssh root@<review-box> '/root/hstack-review-install/install-review-box.sh ready -
 #    installer refuses slots whose MemoryMax add up past the box's RAM.
 ssh root@<review-box> 'mkdir -p /root/ci-pool-guest-install'
 scp scripts/install-ci-pool-guest.sh scripts/ci_pool_guest.py scripts/ci_pool_guest_slots.py \
-    scripts/runner_log_rules.py root@<review-box>:/root/ci-pool-guest-install/
+    scripts/ci_pool_guest_mirror.py scripts/runner_log_rules.py scripts/review_box_*.py \
+    scripts/hstack_pool_mirror.py scripts/hstack_pool_mirror_fs.py scripts/hstack_pool_mirror_trust.py \
+    root@<review-box>:/root/ci-pool-guest-install/
 ssh root@<review-box> '/root/ci-pool-guest-install/install-ci-pool-guest.sh --runner-archive <archive> \
     --runner-sha256 <sha256> --scaler-key <scaler key.pub> --slots 3 --cpu-per-slot 133 --memory-per-slot 2048M \
     --review-account hstack-review'

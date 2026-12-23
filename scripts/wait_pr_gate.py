@@ -19,9 +19,12 @@ checks=<n> not_green=<names|->``, or one JSON object with ``--json``.
 Exit codes (each pinned by ``tests/test_wait_pr_gate.py``):
 
 * 0: the gate answered for the head.
-* 2: bad arguments, no GitHub account pin, a PR that is not OPEN, an unknown classifier state, or 3 failed
-  reads in a row (an unreadable GitHub answer is never a pass).
-* 3: the deadline passed first; the last observation is printed.
+* 2: bad arguments, no GitHub account pin, a PR that is not OPEN (at once, never retried), an unknown
+  classifier state, or 3 failed polls in a row, the first read of the head included when ``--head`` is not
+  given (an unreadable GitHub answer is never a pass).
+* 3: the deadline passed first, also in the middle of a read (the read is stopped, and an answer that comes
+  after the deadline is not used) or while the account is pinned (that lookup has its own timeout of a few
+  seconds, so it ends by itself); the last observation is printed.
 * 4: ``HEAD MOVED <old> -> <new>``: the answer would belong to another head, so none is given.
 
 The repository is the ``origin`` remote of this checkout unless ``--repo`` says otherwise; the GitHub account
@@ -37,10 +40,19 @@ import json
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import wait_pr_gate_reads as reads
-from wait_pr_gate_reads import Context, HeadMovedError, PollError, Runner, UnknownStateError
+from wait_pr_gate_reads import (
+    Context,
+    DeadlineExceededError,
+    HeadMovedError,
+    PollError,
+    PrNotOpenError,
+    Runner,
+    TimedRunner,
+    UnknownStateError,
+)
 
 WAITING_STATE = "no_review"
 MIN_INTERVAL_S = 60.0
@@ -92,12 +104,11 @@ def observe_rows(rollup: list[object]) -> tuple[int, tuple[str, ...], tuple[str,
 
 
 def poll_once(ctx: Context, dirty_state: str) -> Observation:
-    """One observation; the head is read before and after the classifier, so every part is the head's."""
+    """One observation; the head and the PR state are read before and after the classifier, so every part is the
+    head's, and a PR merged or closed meanwhile raises PrNotOpenError instead of answering."""
     first = reads.read_pr(ctx)
     if first.head != ctx.head:
         raise HeadMovedError(ctx.head, first.head)
-    if first.state != "OPEN":
-        raise PollError(f"PR #{ctx.pr} is {first.state}, not OPEN: there is no gate to wait for")
     state = reads.read_review_state(ctx)
     after = reads.read_head(ctx)
     if after != ctx.head:
@@ -110,7 +121,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     parser.add_argument("pr", type=int, help="PR number")
     parser.add_argument("--repo", default=None, help="OWNER/NAME; default: origin of this repository")
-    parser.add_argument("--head", default=None, help="40-hex head SHA to wait on; default: the PR head at start")
+    parser.add_argument("--head", default=None, help="40-hex head SHA to wait on; default: the first PR head read")
     parser.add_argument("--interval", type=float, default=120.0, help="seconds between polls (min 60, default 120)")
     parser.add_argument("--deadline-min", type=float, default=240.0, help="minutes before exit 3 (default 240)")
     parser.add_argument("--json", action="store_true", dest="json_output", help="final answer as one JSON object")
@@ -118,16 +129,17 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _context(args: argparse.Namespace, runner: Runner, states: tuple[str, ...]) -> Context:
-    """Resolve the repository and the head; raises PollError naming what could not be resolved."""
+    """Resolve the repository and check ``--head`` (absent: an empty head, which the first poll reads); raises
+    PollError naming what could not be resolved."""
     repo = args.repo or reads.resolve_repo(runner)
     if args.head is not None and not reads.SHA_RE.match(args.head):
         raise PollError(f"--head {args.head!r} is not a 40-hex lowercase SHA")
-    probe = Context(args.pr, repo, args.head or "", runner, states)
-    return Context(args.pr, repo, args.head or reads.read_head(probe), runner, states)
+    return Context(args.pr, repo, args.head or "", runner, states)
 
 
 @dataclass
 class _Progress:
+    head: str = ""
     errors: int = 0
     last: Observation | None = None
 
@@ -135,10 +147,15 @@ class _Progress:
 def _step(ctx: Context, args: argparse.Namespace, progress: _Progress, dirty_state: str) -> int | None:
     """One poll: the exit code when the wait is over, None to keep waiting."""
     try:
-        obs = poll_once(ctx, dirty_state)
+        # The head is read once: every later poll is held to the first one GitHub gave.
+        progress.head = progress.head or ctx.head or reads.read_head(ctx)
+        obs = poll_once(replace(ctx, head=progress.head), dirty_state)
     except HeadMovedError as exc:
         sys.stdout.write(f"{exc}\n")
         return EXIT_HEAD_MOVED
+    except PrNotOpenError as exc:
+        sys.stderr.write(f"wait_pr_gate: {exc}\n")
+        return EXIT_ERROR
     except UnknownStateError as exc:
         sys.stderr.write(f"wait_pr_gate: PR #{ctx.pr}: {exc}; update this waiter's caller, not a subset\n")
         return EXIT_ERROR
@@ -156,26 +173,37 @@ def _step(ctx: Context, args: argparse.Namespace, progress: _Progress, dirty_sta
     return EXIT_OK
 
 
+def _deadline_exit(args: argparse.Namespace, last: Observation | None) -> int:
+    """Exit 3 with one summary on both streams: stdout is the answer, stderr says why the command failed."""
+    seen = last.line() if last is not None else "nothing observed"
+    summary = f"DEADLINE after {args.deadline_min:g} min on PR #{args.pr}: last observed {seen}\n"
+    sys.stdout.write(summary)
+    sys.stderr.write(f"wait_pr_gate: {summary}")
+    return EXIT_DEADLINE
+
+
 def wait(
     ctx: Context,
     args: argparse.Namespace,
     dirty_state: str,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
+    deadline: float,
 ) -> int:
-    """Poll until the gate answers, the head moves, reads keep failing or the deadline passes."""
-    deadline = clock() + args.deadline_min * 60.0
+    """Poll until the gate answers, the head moves, reads keep failing or ``deadline`` (on ``clock``) passes."""
     progress = _Progress()
     while clock() < deadline:
-        code = _step(ctx, args, progress, dirty_state)
+        try:
+            code = _step(ctx, args, progress, dirty_state)
+        except DeadlineExceededError as exc:
+            sys.stderr.write(f"wait_pr_gate: PR #{ctx.pr}: {exc}\n")
+            break
         if code is not None:
             return code
         remaining = deadline - clock()
         if remaining > 0:
             sleep(min(args.interval, remaining))
-    seen = progress.last.line() if progress.last is not None else "nothing observed"
-    sys.stdout.write(f"DEADLINE after {args.deadline_min:g} min on PR #{ctx.pr}: last observed {seen}\n")
-    return EXIT_DEADLINE
+    return _deadline_exit(args, progress.last)
 
 
 def _pin_account() -> str | None:
@@ -190,10 +218,22 @@ def _pin_account() -> str | None:
     return None
 
 
+def _pin_exit(args: argparse.Namespace, refusal: str | None, *, late: bool) -> int | None:
+    """The exit code when the account pin ends the wait (the deadline passed, or it was refused), else None."""
+    if late:
+        cause = f": {refusal}" if refusal is not None else ""
+        sys.stderr.write(f"wait_pr_gate: PR #{args.pr}: the deadline passed while pinning the GitHub account{cause}\n")
+        return _deadline_exit(args, None)
+    if refusal is not None:
+        sys.stderr.write(f"wait_pr_gate: PR #{args.pr}: cannot pin the GitHub account: {refusal}\n")
+        return EXIT_ERROR
+    return None
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
-    runner: Runner = reads.default_runner,
+    runner: TimedRunner = reads.default_runner,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     pin: Callable[[], str | None] = _pin_account,
@@ -204,17 +244,20 @@ def main(
             f"wait_pr_gate: --interval must be at least {MIN_INTERVAL_S:g} s and --deadline-min positive\n"
         )
         return EXIT_ERROR
-    refusal = pin()
-    if refusal is not None:
-        sys.stderr.write(f"wait_pr_gate: PR #{args.pr}: cannot pin the GitHub account: {refusal}\n")
-        return EXIT_ERROR
+    deadline = clock() + args.deadline_min * 60.0
+    unpinned = _pin_exit(args, pin(), late=clock() >= deadline)
+    if unpinned is not None:
+        return unpinned
     states, dirty_state = reads.classifier_names()
     try:
-        ctx = _context(args, runner, states)
+        ctx = _context(args, reads.bounded(runner, deadline, clock), states)
+    except DeadlineExceededError as exc:
+        sys.stderr.write(f"wait_pr_gate: PR #{args.pr}: {exc}\n")
+        return _deadline_exit(args, None)
     except PollError as exc:
         sys.stderr.write(f"wait_pr_gate: PR #{args.pr}: cannot start: {exc}\n")
         return EXIT_ERROR
-    return wait(ctx, args, dirty_state, sleep, clock)
+    return wait(ctx, args, dirty_state, sleep, clock, deadline)
 
 
 if __name__ == "__main__":

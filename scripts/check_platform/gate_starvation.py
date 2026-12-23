@@ -15,20 +15,23 @@ NO GitHub call, and it measures nothing the tier rows already measure (it reads 
 * ``ci_box_busy_ratio``: FAIL when ONE box has sat awaiting its next config, at every tick for at least
   :data:`BUSY_SUSTAIN` up to the newest one, while its kind had queued jobs the scaler neither held nor found
   unservable, and fewer than :data:`BUSY_RATIO_FLOOR` of the probed boxes were busy. Busy = phase ``running`` and
-  named neither idle, booting nor awaiting by the tick's own lines. The SAME box must wait through the streak (the
-  scaler logs no job identity, a box's name is the identity it does log): a queue that turns over each tick, every
-  job fed within one, leaves no box awaiting across ticks and is not waste.
+  named neither idle, booting nor awaiting by the tick's own lines. The SAME box must wait through the streak, with the
+  SAME ``jobs_served`` count (the scaler logs no job identity; a box's name and count are what it does log): a box that
+  served a job between two ticks was handed work and waits anew, however often a tick finds it between two jobs, and a
+  queue that turns over each tick, every job fed within one, is not waste.
 
 A tick is the lines logged up to its ``tick done`` line; a tick without it (a fatal one) is dropped, never graded.
 A streak breaks at a tick that does not meet the condition, or at a gap over :data:`MAX_GAP` between ticks (a stopped
 scaler is not starvation). UNMEASURED when the newest tick is older than that gap; UNKNOWN when the log cannot be
 read, a known line does not parse, or a configured gate kind is not in the newest tick (a renamed kind is not a
-healthy lane); NA without ``check_platform.gate_starvation``. The log is read from its end over the last
+healthy lane, and the busy row's count lacks its queue too, so both rows read it); NA without
+``check_platform.gate_starvation``. The log is read from its end over the last
 :data:`TAIL_BYTES`.
 """
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 from collections.abc import Callable
@@ -60,6 +63,7 @@ SOURCE = "read the CI scaler's tick log"
 
 _STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) hcloud-ci-scaler: (.*)$")
 _PHASE = re.compile(r"^box (\S+): phase=([a-z-]+) ")
+_SERVED = re.compile(r"^box \S+: phase=[a-z-]+ jobs_served=(\d+) ")
 _KIND = re.compile(r"^kind (\S+): demand (\d+), booting \[(.*?)\], awaiting a config \[(.*?)\] \(reusable \d+\), "
                    r"unservable \[(.*?)\], held for a busy fixed runner \[(.*?)\], held for a pool guest slot "
                    r"\[(.*?)\]; deficit (\d+)\s*$")
@@ -94,6 +98,7 @@ class Tick:
 
     at: datetime | None = None
     phases: dict[str, str] = field(default_factory=dict)
+    served: dict[str, int] = field(default_factory=dict)  #: box name to the jobs it had served when probed
     idle: set[str] = field(default_factory=set)
     kinds: dict[str, KindLine] = field(default_factory=dict)
 
@@ -129,18 +134,31 @@ def _names(listed: str) -> frozenset[str]:
     return frozenset(name.strip().strip("'\"") for name in listed.split(",") if name.strip())
 
 
+def _job_count(listed: str, line: str) -> int:
+    """How many jobs a held-job list names. The scaler prints a Python list of job NAMES: two jobs may share one,
+    and a name may hold a comma (a matrix job), so the entries are counted, never the distinct comma pieces."""
+    try:
+        jobs = ast.literal_eval(f"[{listed}]")
+    except (SyntaxError, ValueError) as exc:
+        raise MeasureError(SOURCE, f"a held-job list [{listed[:120]}] does not parse ({exc}): {line[:300]}") from exc
+    return len(jobs)
+
+
 def _kind_line(tick: Tick, body: str, line: str) -> None:
     found = _KIND.match(body)
     if found is None:
         raise MeasureError(SOURCE, f"a 'kind <k>: demand ...' line does not parse: {line[:300]}")
-    held = sum(len(_names(found.group(i))) for i in (5, 6, 7))
+    held = sum(_job_count(found.group(i), line) for i in (5, 6, 7))
     tick.kinds[found.group(1)] = KindLine(int(found.group(2)), _names(found.group(3)), _names(found.group(4)), held,
                                           int(found.group(8)))
 
 
 def _fold(tick: Tick, body: str, line: str) -> None:
     if (phase := _PHASE.match(body)) is not None:
+        if (served := _SERVED.match(body)) is None:
+            raise MeasureError(SOURCE, f"a 'box <name>: phase=...' line carries no jobs_served count: {line[:300]}")
         tick.phases[phase.group(1)] = phase.group(2)
+        tick.served[phase.group(1)] = int(served.group(1))
     elif body.startswith("kind ") and ": demand " in body:
         _kind_line(tick, body, line)
     elif (supply := _SUPPLY.match(body)) is not None:
@@ -185,13 +203,14 @@ def _at(tick: Tick) -> datetime:
 
 
 def longest_wait(ticks: list[Tick]) -> tuple[str, str, Streak] | None:
-    """The box (name, kind, streak) awaiting a config longest, unbroken up to the newest tick, beside queued jobs."""
+    """The box (name, kind, streak) awaiting a config longest, unbroken up to the newest tick, beside queued jobs. A
+    box whose served count moved took a job since the tick before: its wait starts again at this one."""
     since: dict[str, datetime] = {}
     previous: Tick | None = None
     for tick in ticks:
-        joined = previous is not None and _at(tick) - _at(previous) <= MAX_GAP
-        stuck = tick.stuck_candidates()
-        since = {box: since[box] if joined and box in since else _at(tick) for box in stuck}
+        counts = previous.served if previous is not None and _at(tick) - _at(previous) <= MAX_GAP else None
+        since = {box: since[box] if counts is not None and box in since and counts.get(box) == tick.served.get(box)
+                 else _at(tick) for box in tick.stuck_candidates()}
         previous = tick
     if not since:
         return None
@@ -214,10 +233,17 @@ def _tail(path: Path) -> tuple[list[str], bool]:
 
 
 def read(cfg: GateStarvation, now: datetime, home: Path) -> tuple[Path, list[Tick]]:
-    """The scaler log's complete ticks up to ``now``, oldest first; an unreadable file raises naming it."""
+    """The scaler log's complete ticks up to ``now``, oldest first; an unreadable file raises naming it, and
+    so does a newest tick, when fresh, without a configured gate kind (a stale one is the rows' UNMEASURED)."""
     path = expand(cfg.scaler_log, home)
     lines, cut = _tail(path)
-    return path, [tick for tick in parse_ticks(lines, cut=cut) if _at(tick) <= now]
+    ticks = [tick for tick in parse_ticks(lines, cut=cut) if _at(tick) <= now]
+    if ticks and now - _at(ticks[-1]) <= MAX_GAP:
+        absent = [kind for kind in cfg.gate_kinds if kind not in ticks[-1].kinds]
+        if absent:
+            raise MeasureError(SOURCE, f"gate kind(s) {absent} not in the newest tick's kind lines "
+                                       f"{sorted(ticks[-1].kinds)}: fix check_platform.gate_starvation.gate_kinds")
+    return path, ticks
 
 
 def _minutes(span: timedelta) -> str:
@@ -243,10 +269,6 @@ def gate_row(cfg: GateStarvation, now: datetime, when: Callable[[datetime], str]
     if (stale := _stale(now, when, path, ticks, GATE_ROW, TARGET_GATE)) is not None:
         return stale
     newest = ticks[-1]
-    absent = [kind for kind in cfg.gate_kinds if kind not in newest.kinds]
-    if absent:
-        raise MeasureError(SOURCE, f"gate kind(s) {absent} not in the newest tick's kind lines "
-                                   f"{sorted(newest.kinds)}: fix check_platform.gate_starvation.gate_kinds")
     held = {kind: s for kind in cfg.gate_kinds if (s := newest_streak(ticks, _starved(kind))) is not None}
     if not held:
         return Row(GATE_ROW, SECTION, Status.PASS, f"no gate kind starved at {when(_at(newest))}", TARGET_GATE,

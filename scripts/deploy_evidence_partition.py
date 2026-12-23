@@ -71,6 +71,7 @@ class _Shard(Protocol):
     name: str
     assignment: str | None
     complete: bool
+    other_set: bool
 
 
 S = TypeVar("S", bound=_Shard)
@@ -157,11 +158,11 @@ def by_assignment(  # noqa: UP047 -- a TypeVar, not PEP 695 syntax, which a pre-
 ) -> list[S]:
     """The jobs of a run on other partition code, judged by assignment: a job proves (``counts``) only when it
     recorded the target's digest for its shard, and the run may define the shard set (``complete``) only when its
-    shards are exactly the target's declared ones."""
+    shards are exactly the target's declared ones; a whole run on any other set is marked ``other_set``."""
     declared = {name for name in digests if name.startswith(lanes)}
     same_set = {job.name for job in jobs} == declared
     _name_rejected(jobs, digests, head)
-    return [replace(job, complete=job.complete and same_set,
+    return [replace(job, complete=job.complete and same_set, other_set=job.complete and not same_set,
                     counts=job.assignment is not None and digests.get(job.name) == job.assignment) for job in jobs]
 
 

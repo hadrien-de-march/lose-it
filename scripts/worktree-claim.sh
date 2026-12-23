@@ -47,7 +47,7 @@
 #                                  configured. Set HSTACK_WORKTREE_AGENTS
 #                                  or populate agents in .hstack.yaml."
 #   * worktree-claim-clean.sh    — clean.
-#   * worktree-claim-release.sh  — release.
+#   * worktree-claim-release.sh  — release; worktree-claim-release-split.sh — what it does before the mutex.
 #   * worktree-claim-sweep.sh    — sweep-orphans.
 #   * worktree-claim-preserve.sh — preserve-then-release of stale slots for prune / clean --auto-safe.
 
@@ -75,6 +75,7 @@ done
 _wc_dir="$(cd -P "$(dirname "$_wc_source")" >/dev/null && pwd)"
 # shellcheck source=worktree-claim-repo.sh
 source "$_wc_dir/worktree-claim-repo.sh"
+_claim_help_and_exit "${1:-}"
 
 repo_env_prefix_for_repo() {
   local repo_root="$1"
@@ -341,9 +342,8 @@ _claim_repo_guard "$@" || exit "$?"   # a <PREFIX>_REPO naming another repositor
 _owned_require_explicit_token "$@" || exit 1
 # ``clean`` surveys WITHOUT the host mutex and takes it per slot, only around the removal (hstack#2970: one
 # sweep held it for 56 minutes and starved every claim). Every other subcommand, and a ``clean`` started
-# inside a caller's transaction, is one transaction as before. Top-level prune/reclaim/prune-branches and
-# sweep-orphans similarly survey unlocked and take a bounded per-candidate transaction; status/list serialize only
-# an owned heartbeat.
+# inside a caller's transaction, is one transaction as before. Top-level prune/reclaim/prune-branches, sweep-orphans
+# and release likewise survey unlocked, then take bounded transactions; status/list serialize only an owned heartbeat.
 if _clean_surveys_unlocked "$@"; then
   _clean_single_flight "$@"   # one top-level sweep per repository: a second exits at once, naming the first
   CLEAN_PER_SLOT_MUTEX=1
@@ -362,21 +362,22 @@ elif _claim_surveys_unlocked "$@"; then
   _claim_refusal_eval_line "$claim_rc"
   exit "$claim_rc"
 elif _read_only_surveys_unlocked "$@"; then
-  READ_ONLY_WORKTREE_SCAN=1
-else
+  READ_ONLY_WORKTREE_SCAN=1 READ_ONLY_COMMAND=1
+elif ! _release_starts_unlocked "$@"; then  # a top-level release checks first (worktree-claim-release-split.sh)
   _worktree_mutation_start "$@" || exit 1
 fi
 # Owned operations authenticate before any claim mutation, including heartbeat. The locked maintenance step
 # writes nothing but its one candidate: the sweep that started it already refreshed the caller's heartbeat.
 case "${1:-}" in
   release-owned|checkout-owned|heartbeat-owned|maintenance-locked-slot|sweep-orphan-locked|prune-branch-locked|claim-split-locked) ;;
-  *) _auto_heartbeat ;;
+  *) [[ "$RELEASE_PHASE" == survey ]] || _auto_heartbeat ;;  # a release's locked step refreshes it
 esac
 
-case "${1:-help}" in
+case "$1" in
   # ``(exit ...)``, not ``exit``: a transaction may SOURCE this script, and its shell must go on after the claim.
   claim) shift; claim_rc=0; { _claim_budget_gate "$@" && cmd_claim "$@"; } || claim_rc=$?; _claim_refusal_eval_line "$claim_rc"; (exit "$claim_rc") ;;
   release) shift; cmd_release "$@" ;;
+  release-locked) shift; cmd_release_locked "$@" ;;
   release-owned|checkout-owned) cmd_owned "$@" ;;
   list) shift; cmd_list "$@" ;;
   touch-heartbeat) shift; cmd_touch_heartbeat "$@" ;;
@@ -394,5 +395,5 @@ case "${1:-help}" in
   status) shift; cmd_status "$@" ;;
   incidents) shift; cmd_incidents "$@" ;;
   sidecar-migrate-stale) shift; cmd_sidecar_migrate_stale "$@" ;;
-  *) echo "Usage: $0 {claim|release|list|prune|prune-branches|clean|reclaim-unused|sweep-orphans|status|incidents|sidecar-migrate-stale} [args]" >&2; exit 1 ;;
+  *) _claim_usage >&2; exit 1 ;;
 esac

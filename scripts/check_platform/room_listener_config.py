@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 #: A room or member name as the hub accepts it; the same pattern the policy reader checks.
 NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
@@ -33,16 +34,27 @@ class RoomListener:
 TELEGRAM_MODES = ("here", "elsewhere", "none")
 
 
+def _is_hub(value: object) -> bool:
+    """Whether ``value`` is ``http(s)://<host>[:<port>]``: the characters alone let a missing host or port 65536 by."""
+    if not isinstance(value, str) or not _HUB_RE.fullmatch(value):
+        return False
+    try:
+        parts = urlsplit(value)
+        return bool(parts.hostname) and not parts.netloc.endswith(":") and parts.port != 0
+    except ValueError:  # an unclosed IPv6 bracket, a port that is no number or is past 65535
+        return False
+
+
 def _listener(item: object, path: Path, error: type[Exception]) -> RoomListener:
     room = item.get("room") if isinstance(item, dict) else None
     member = item.get("member") if isinstance(item, dict) else None
     hub = item.get("hub") if isinstance(item, dict) else None
     telegram = item.get("telegram", TELEGRAM_MODES[0]) if isinstance(item, dict) else None
     if not (isinstance(room, str) and NAME_RE.fullmatch(room) and isinstance(member, str)
-            and NAME_RE.fullmatch(member) and isinstance(hub, str) and _HUB_RE.fullmatch(hub)
+            and NAME_RE.fullmatch(member) and isinstance(hub, str) and _is_hub(hub)
             and telegram in TELEGRAM_MODES):
         raise error(f"{path}: a 'room_listeners' entry needs a 'room' and a 'member' matching {NAME_RE.pattern!r}, "
-                    f"an http(s) 'hub' URL and an optional 'telegram' of {TELEGRAM_MODES}; got {item!r}. "
+                    f"an http(s) 'hub' URL with a host and a valid port, and an optional 'telegram' of {TELEGRAM_MODES}; got {item!r}. "
                     "Re-run `hstack sync`.")
     return RoomListener(room, member, hub, str(telegram))
 

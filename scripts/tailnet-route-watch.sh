@@ -10,11 +10,13 @@
 #
 # Every tick: when Tailscale is set to run, each probe address must route through a utun interface. When one does
 # not, the watchdog logs BROKEN, re-applies the config ONCE (never twice inside the cooldown), checks again, logs the
-# outcome and alerts the configured room. Tailscale set NOT to run is a skip, never a repair.
+# outcome and alerts the configured room. Tailscale set NOT to run is a skip, never a repair; a route query that fails
+# is UNKNOWN, never a repair either.
 #
 # Usage:
 #   bash tailnet-route-watch.sh [tick]   # the launchd job: check and repair
-#   bash tailnet-route-watch.sh check    # report only: prints OK, SKIP or BROKEN; exit 0 OK/SKIP, 1 BROKEN, 2 unknown
+#   bash tailnet-route-watch.sh check    # report only: prints OK, SKIP, BROKEN or UNKNOWN; never repairs
+# Exit: 0 OK, SKIP or repaired; 1 broken, or a repair that failed; 2 unknown; 3 repaired, but the alert was not sent.
 #
 # Knobs (environment; the launchd installer bakes them from `.hstack.yaml` `host:` through `hstack.host_knobs`):
 #   TAILNET_WATCH_ALERT_ROOM      room the alerts go to (empty: no alert, logged loudly as `WARN no alert room`)
@@ -43,6 +45,8 @@ TS=""
 
 paris_now() { TZ=Europe/Paris date '+%Y-%m-%d %H:%M:%S'; }
 log() { printf '%s %s\n' "$(paris_now)" "$*" >> "${LOG}"; }
+# Every tick that fails says why on stderr too, for whoever runs it by hand.
+complain() { log "$1"; echo "tailnet-route-watch: $1" >&2; }
 epoch_now() { printf '%s' "${TAILNET_WATCH_NOW:-$(date +%s)}"; }
 host_name() { if command -v scutil >/dev/null; then scutil --get ComputerName; else hostname; fi; }
 pause() { perl -e "select(undef,undef,undef,$1)"; }
@@ -57,17 +61,27 @@ find_tailscale() {
   return 1
 }
 
-# The interface `route -n get` names for one address; empty when route answers nothing.
-route_iface() { route -n get "$1" 2>>"${LOG}" | awk '/interface:/ {print $2; exit}'; }
+# Prints the interface `route -n get` names for one address, `none` when the routing table holds no route to it.
+# Returns 2, printing the reason, when the query itself failed: macOS `route` exits 0 on "not in table", so that
+# message is the only empty answer that measures anything.
+route_iface() {
+  local out iface status=0
+  out="$(route -n get "$1" 2>&1)" || status=$?
+  iface="$(printf '%s\n' "${out}" | awk '/interface:/ {print $2}')"
+  if [ "${status}" -eq 0 ] && [ -n "${iface}" ]; then printf '%s' "${iface}"; return 0; fi
+  case "${status}:${out}" in 0:*"not in table"*) printf 'none'; return 0 ;; esac
+  printf 'route query for %s failed (exit %s): %s' "$1" "${status}" "${out:-no output}"
+  return 2
+}
 
-# Silent on success; on failure prints which probe left utun and through what.
+# 0, silent: every probe is on utun. 1: prints which probe left utun and through what. 2: prints why it is unknown.
 routes_ok() {
   local probe iface
   for probe in ${PROBES}; do
-    iface="$(route_iface "${probe}")"
+    iface="$(route_iface "${probe}")" || { printf '%s' "${iface}"; return 2; }
     case "${iface}" in
       utun*) ;;
-      *) printf '%s via %s' "${probe}" "${iface:-none}"; return 1 ;;
+      *) printf '%s via %s' "${probe}" "${iface}"; return 1 ;;
     esac
   done
 }
@@ -88,15 +102,18 @@ alert_cli() {
   command -v hstack
 }
 
+alert_failed() { complain "ERROR $1"; return 3; }
+
+# 0: sent, or no room is configured (a choice, logged). 3: the configured room did not get the alert.
 alert() {
   local cli
   if [ -z "${ALERT_ROOM}" ]; then
     log "WARN no alert room configured (host.tailnet_watch_alert_room); this alert was not sent: $1"
     return 0
   fi
-  cli="$(alert_cli)" || { log "WARN no hstack CLI found for the alert to room ${ALERT_ROOM}"; return 0; }
+  cli="$(alert_cli)" || { alert_failed "no hstack CLI found for the alert to room ${ALERT_ROOM}"; return 3; }
   "${cli}" room post "${ALERT_ROOM}" --as "${ALERT_MEMBER}" "$2" >> "${LOG}" 2>&1 \
-    || log "WARN the alert to room ${ALERT_ROOM} failed (exit $?)"
+    || alert_failed "the alert to room ${ALERT_ROOM} failed (exit $?), see ${LOG}"
 }
 
 # 0 when a repair may run now; logs and returns 1 inside the cooldown.
@@ -107,17 +124,22 @@ repair_allowed() {
   case "${last}" in ''|*[!0-9]*) log "WARN unreadable repair stamp '${last}', treated as no repair"; last=0 ;; esac
   now="$(epoch_now)"
   if [ $(( now - last )) -lt "${COOLDOWN}" ]; then
-    log "repair skipped: the last repair ran $(( now - last )) s ago, under the ${COOLDOWN} s cooldown"
+    complain "repair skipped: the last repair ran $(( now - last )) s ago, under the ${COOLDOWN} s cooldown"
     return 1
   fi
-  epoch_now > "${STAMP}"
+  epoch_now > "${STAMP}" || { complain "ERROR cannot write the repair stamp ${STAMP}: no repair without it"; return 1; }
 }
 
+# Always runs both steps: DNS must be asked back on whatever the first step did. Returns 1 when either step failed.
 reapply_config() {
-  "${TS}" set --accept-dns=false >> "${LOG}" 2>&1 || log "WARN tailscale set --accept-dns=false exited $?"
+  local failed=0
+  "${TS}" set --accept-dns=false >> "${LOG}" 2>&1 \
+    || { log "ERROR tailscale set --accept-dns=false exited $?"; failed=1; }
   pause "${SETTLE}"
-  "${TS}" set --accept-dns=true >> "${LOG}" 2>&1 || log "WARN tailscale set --accept-dns=true exited $?"
+  "${TS}" set --accept-dns=true >> "${LOG}" 2>&1 \
+    || { log "ERROR tailscale set --accept-dns=true exited $?"; failed=1; }
   pause "$(( SETTLE * 2 ))"
+  return "${failed}"
 }
 
 repaired_text() {
@@ -134,37 +156,70 @@ broken_text() {
   printf '👉 Fix on %s: Tailscale menu, Disconnect then Connect.\n\n⏱ %s Paris' "$1" "$(paris_now)"
 }
 
+incomplete_text() {
+  printf '🔴 **Tailscale repair incomplete on %s**\n\n' "$1"
+  printf 'Tailnet traffic was leaving through the LAN instead of Tailscale (%s). %s\n\n' "$2" "$3"
+  printf '👉 Check on %s: run `tailscale set --accept-dns=true`, then `route -n get 100.64.0.1` must name a utun ' "$1"
+  printf 'interface. If not: Tailscale menu, Disconnect then Connect.\n\n⏱ %s Paris' "$(paris_now)"
+}
+
 repair() {
-  local why="$1" after host
+  local why="$1" after host status=0
   repair_allowed || return 1
-  reapply_config
   host="$(host_name)"
-  if after="$(routes_ok)"; then
+  if ! reapply_config; then
+    complain "ERROR re-applying the Tailscale config failed, MagicDNS may be off, see ${LOG}"
+    alert "config not re-applied (${why})" \
+      "$(incomplete_text "${host}" "${why}" 'Re-applying the config failed, so MagicDNS may be off.')"
+    return 1
+  fi
+  after="$(routes_ok)" || status=$?
+  if [ "${status}" -eq 0 ]; then
     log "REPAIRED routes back on utun"
     alert "repaired (${why})" "$(repaired_text "${host}" "${why}")"
-    return 0
+    return
   fi
-  log "STILL BROKEN after repair: ${after}"
+  if [ "${status}" -eq 2 ]; then
+    complain "ERROR cannot verify the repair: ${after}"
+    alert "repair not verified (${after})" \
+      "$(incomplete_text "${host}" "${why}" 'The config was re-applied, but the routes could not be read back.')"
+    return 2
+  fi
+  complain "STILL BROKEN after repair: ${after}"
   alert "still broken (${after})" "$(broken_text "${host}" "${after}")"
   return 1
 }
 
-# Prints the verdict for `check`; the tick only logs. Exit 0 OK or SKIP, 1 BROKEN, 2 unknown.
-run() {
-  local mode="$1" why running=0
-  find_tailscale || { log "ERROR no tailscale CLI found"; echo "UNKNOWN no tailscale CLI found"; return 2; }
+# Prints one verdict line and logs everything but OK. Returns 0 OK or SKIP, 1 BROKEN, 2 UNKNOWN. Changes nothing.
+measure() {
+  local why running=0 routes=0
   wants_running || running=$?
   case "${running}" in
-    1) log "skip: Tailscale is not set to run"; [ "${mode}" = check ] && echo "SKIP Tailscale is not set to run"; return 0 ;;
-    2) [ "${mode}" = check ] && echo "UNKNOWN cannot read the Tailscale prefs (see ${LOG})"; return 2 ;;
+    1) log "skip: Tailscale is not set to run"; echo "SKIP Tailscale is not set to run"; return 0 ;;
+    2) echo "UNKNOWN cannot read the Tailscale prefs (see ${LOG})"; return 2 ;;
   esac
-  if why="$(routes_ok)"; then
-    [ "${mode}" = check ] && echo "OK tailnet routes on utun"
-    return 0
+  why="$(routes_ok)" || routes=$?
+  case "${routes}" in
+    0) echo "OK tailnet routes on utun" ;;
+    1) log "BROKEN ${why}"; echo "BROKEN ${why}" ;;
+    *) log "ERROR ${why}"; echo "UNKNOWN ${why}" ;;
+  esac
+  return "${routes}"
+}
+
+# `check` prints the verdict and stops; the tick repairs on BROKEN and on nothing else. Exit codes: see the header.
+run() {
+  local mode="$1" verdict state=0
+  if find_tailscale; then
+    verdict="$(measure)" || state=$?
+  else
+    log "ERROR no tailscale CLI found"
+    verdict="UNKNOWN no tailscale CLI found" state=2
   fi
-  log "BROKEN ${why}"
-  [ "${mode}" = check ] && { echo "BROKEN ${why}"; return 1; }
-  repair "${why}"
+  if [ "${mode}" = check ]; then echo "${verdict}"; return "${state}"; fi
+  if [ "${state}" -eq 2 ]; then echo "tailnet-route-watch: ${verdict}" >&2; fi
+  if [ "${state}" -ne 1 ]; then return "${state}"; fi
+  repair "${verdict#BROKEN }"
 }
 
 main() {

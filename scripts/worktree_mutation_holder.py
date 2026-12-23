@@ -30,6 +30,8 @@ from collections.abc import Callable
 
 WAIT_ENV = "HSTACK_WORKTREE_MUTATION_WAIT_LOG_SECONDS"
 REPEAT_ENV = "HSTACK_WORKTREE_MUTATION_WAIT_REPEAT_SECONDS"
+MAX_WAIT_ENV = "HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS"
+WAIT_EXPIRED_EXIT = 75  # EX_TEMPFAIL: the mutex was never held and the command never started
 PID_ENV = "HSTACK_WORKTREE_MUTATION_PID"
 DEFAULT_WAIT_SECONDS = 30.0
 DEFAULT_REPEAT_SECONDS = 60.0
@@ -37,6 +39,10 @@ POLL_SECONDS = 0.1
 WAITS_LOG_NAME = "mutex-waits.jsonl"
 COMMAND_LIMIT = 400
 _SECRET_FLAG = re.compile(r"(?i)(--?[\w-]*(?:token|secret|password|passwd|credential|key)[\w-]*)(=\S*)?$")
+
+
+class WaitExpired(RuntimeError):
+    """The mutex stayed held past the caller's own bound (MAX_WAIT_ENV); nothing ran."""
 
 
 def redact(argv: list[str]) -> str:
@@ -194,14 +200,21 @@ def _log_wait(waited: float, record: dict[str, object] | None, age: float | None
 
 def acquire_waiting(fd: int, mutex: str, say: Callable[[str], None],
                     clock: Callable[[], float] = time.monotonic) -> None:
-    """Take the exclusive flock on `fd`, naming the holder once past the threshold and again every period."""
+    """Take the exclusive flock on `fd`, naming the holder once past the threshold and again every period.
+
+    Waits without end unless the caller set MAX_WAIT_ENV; past that many seconds raises WaitExpired, even when the
+    mutex came free meanwhile: the caller was told that nothing starts after its bound."""
     first, period = _seconds(WAIT_ENV, DEFAULT_WAIT_SECONDS), _seconds(REPEAT_ENV, DEFAULT_REPEAT_SECONDS)
     started = clock()
     next_report = started + first
-    while True:
+    longest = _seconds(MAX_WAIT_ENV, float("inf"))
+    while clock() - started < longest:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
+            if clock() - started < longest:
+                return
+            fcntl.flock(fd, fcntl.LOCK_UN)  # a busy host stopped this process past its bound, between check and try
+            break
         except BlockingIOError:
             pass
         now = clock()
@@ -211,5 +224,7 @@ def acquire_waiting(fd: int, mutex: str, say: Callable[[str], None],
             say(f"worktree-mutation: still waiting for kernel mutex {mutex} after {now - started:.0f}s; {sentence}")
             _log_wait(now - started, record, age)
             next_report = now + period
-        time.sleep(POLL_SECONDS)
+        time.sleep(max(0.0, min(POLL_SECONDS, started + longest - clock())))
+    raise WaitExpired(f"not obtained within {longest:g}s ({MAX_WAIT_ENV}); "
+                      f"{describe(read(mutex), time.time())[0]}; nothing was run")
 

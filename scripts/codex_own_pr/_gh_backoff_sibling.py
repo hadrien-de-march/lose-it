@@ -37,9 +37,14 @@ def gh_backoff() -> ModuleType:
     sys.modules[MODULE_NAME] = module
     try:
         spec.loader.exec_module(module)
-    except BaseException:
+    except BaseException as exc:
         sys.modules.pop(MODULE_NAME, None)
-        raise
+        if not isinstance(exc, Exception):
+            raise  # an interrupt or an exit is not a broken sibling
+        raise ImportError(
+            f"codex_own_pr cannot load the synced sibling {SIBLING}: {type(exc).__name__}: {exc}; "
+            "run `hstack sync` to restore it"
+        ) from exc
     return module
 
 

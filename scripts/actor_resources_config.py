@@ -37,6 +37,7 @@ RUNTIMES = ("claude", "codex", "grok")
 DEFAULT_POOLS: dict[str, tuple[str, ...]] = {
     "claude": ("~/ClaudeWorktrees",), "codex": ("~/CodexWorktrees",), "grok": ("~/GrokWorktrees",),
 }
+CONFIG_NAME = ".hstack.yaml"
 DEFAULT_LAUNCH_AGENTS = "~/Library/LaunchAgents"
 _KEYS = ("repos", "worktree_pools", "cache_roots", "runtime_process_names", "research_floor", "launch_agents_dir",
          "disk_cache")
@@ -105,6 +106,15 @@ def repo_named(layout: Layout, name: str) -> str | None:
     return found[0] if found else None
 
 
+def default_config() -> Path:
+    """The nearest ``.hstack.yaml`` above this script AS INVOKED (a symlinked copy reads its own repository's)."""
+    invoked = Path(__file__).absolute()
+    for parent in invoked.parents:
+        if (parent / CONFIG_NAME).is_file():
+            return parent / CONFIG_NAME
+    return invoked.parent.parent / CONFIG_NAME
+
+
 def _read_regular(path: Path) -> str:
     """The text of ``path``, refused unless the OPENED descriptor is a regular file. The open is non-blocking, so a
     FIFO with no writer returns at once instead of blocking forever, and the check is on the descriptor itself, so a
@@ -119,11 +129,38 @@ def _read_regular(path: Path) -> str:
         os.close(descriptor)
 
 
+#: A tab (libyaml takes one after a colon, the Python parser refuses it) and a byte order mark (libyaml skips one at
+#: the start of any line, the Python parser reads it as text).
+_PYTHON_ONLY = ("\t", "\ufeff")
+
+
+def _parsed(text: str, path: Path) -> object:
+    """``text`` as ``yaml.safe_load`` reads it, by libyaml's parser when PyYAML was built with it: the same
+    constructors for a tenth of the CPU (the agent gate reads every repo's config on each launch). A text libyaml
+    refuses, or one holding a mark the two parsers read differently (``_PYTHON_ONLY``), is judged by the Python
+    parser alone, so the refusals and their messages stay the same; a text libyaml alone refuses (``{b:}``) is
+    named on stderr, since ``path`` then costs the slow read each time. One spelling only libyaml reads is left: a
+    ``?`` inside an unquoted scalar of a flow collection, ``{a?: 1}``, read as the text it is."""
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", None)
+    if loader is not None and not any(mark in text for mark in _PYTHON_ONLY):
+        try:
+            found: object = yaml.load(text, Loader=loader)
+            return found
+        except yaml.YAMLError as error:
+            accepted: object = yaml.safe_load(text)  # raises its own error when it refuses the text too
+            print(f"{path}: read by PyYAML's slower Python parser, libyaml refuses it ({type(error).__name__}: "
+                  f"{' '.join(str(error).split())})", file=sys.stderr)  # its text spans several lines
+            return accepted
+    return yaml.safe_load(text)
+
+
 def _load_yaml(path: Path) -> dict[object, object]:
     import yaml
 
     try:
-        raw: object = yaml.safe_load(_read_regular(path))
+        raw = _parsed(_read_regular(path), path)
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"{path}: could not be read: {exc}") from exc
     except yaml.YAMLError as exc:

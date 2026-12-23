@@ -16,8 +16,8 @@ The rules, for each open PR:
 * due at the earliest ``QUOTA-REFUSED ... resets at <ISO time>`` the verdict names that this head was not
   already re-run for, once per (head, reset); a verdict that names no reset, or only resets this head was
   already re-run for, is due ``backoff_minutes`` after it was posted, once per verdict;
-* a verdict whose diagnostics name a TRANSIENT rung failure (a rung that timed out, or failed its liveness
-  probe for a reason that is not a quota, a login, a spent balance or an unprovable headroom) is due at the
+* a verdict whose diagnostics name a TRANSIENT rung failure (a rung that timed out, or whose liveness probe hung
+  or exited non-zero, and not for a quota, a login, a spent balance or an unprovable headroom) is due at the
   EARLIER of its backoff and its earliest unused reset: another rung's quota reset hours away no longer
   holds back a re-run the timed-out rung can answer now (Datasight#370: grok timed out at 600 s, claude was
   QUOTA-REFUSED for two days, and a by-hand re-run five minutes later passed). A diagnostic the janitor does
@@ -71,16 +71,21 @@ _RUN = re.compile(r"^\*\*Run:\*\*\s*\S*/actions/runs/(\d+)(?:/job/(\d+))?", re.M
 _ISO = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
 _RESET = re.compile(rf"QUOTA-REFUSED.*?resets at ({_ISO})")
 _DIAGNOSTICS = "### Reviewer Diagnostics"
-#: A rung diagnostic naming a failure a re-run soon can clear: a stage timeout, a liveness probe failure, a hung
-#: probe (``healthcheck_cli``'s exit-124 line) or a stage killed under a clamped cascade budget
-#: (``record_cascade_detail`` in agent-review.sh). Any other CLI failure is not transient (hstack#6456).
+#: A rung diagnostic naming a failure a re-run soon can clear: a stage timeout, a hung probe
+#: (``healthcheck_cli``'s exit-124 line) or a ping that exited non-zero with no known cause, each alone or behind
+#: the pre-stage probe's wrapper, or a stage killed under a clamped cascade budget (``record_cascade_detail`` in
+#: agent-review.sh). Any other probe or CLI failure (a billing envelope, a refused model) is not (hstack#6456).
 _TRANSIENT = re.compile(
-    r"^(?:[\w.-]+: (?:timed out after \d+s|pre-stage CLI liveness probe failed:|"
-    r"did not respond within \d+s \(likely hung\b)|"
+    r"^(?:[\w.-]+: (?:timed out after \d+s|(?:pre-stage CLI liveness probe failed: )?"
+    r"(?:did not respond within \d+s \(likely hung\b|"
+    r"[\w.-]+ CLI exited non-zero on the healthcheck ping \(rc=\d+\)))|"
     r"reviewer '[\w.-]+' timed out under a clamped \d+s cascade-budget limit\.)"
 )
 #: Words that make a diagnostic durable whatever its shape: a quota, a login, a spent balance, unprovable headroom.
-_DURABLE = re.compile(r"QUOTA-REFUSED|logged out|not logged in|EXHAUSTED|UNPROVABLE|CLAUDE-REVIEW-APPROVAL-")
+_DURABLE = re.compile(
+    r"QUOTA-REFUSED|logged out|not logged in|EXHAUSTED|HTTP 402|UNPROVABLE|CLAUDE-REVIEW-APPROVAL-")
+#: Where a diagnostic starts quoting the reviewer's own output (``summarize_reviewer_failure``'s two labels).
+_SAMPLE = re.compile(r" Sample (?:output|stderr): ")
 #: A Claude rung the approval gate skipped because no approval has reviews left (agent-review.sh, hstack#6573).
 _APPROVAL_NEEDED = re.compile(r"^[\w.-]+: CLAUDE-REVIEW-APPROVAL-NEEDED\b")
 _USED = re.compile(r"^\*\*Used reviewer:\*\*[ \t]*`([^`\r\n]*)`", re.MULTILINE)
@@ -184,9 +189,16 @@ def diagnostics(body: str) -> list[str]:
     return found
 
 
+def _own_words(line: str) -> str:
+    """The runner's own part of ``line``: what it quotes of the reviewer's output says nothing about the rung."""
+    return _SAMPLE.split(line, maxsplit=1)[0]
+
+
 def is_transient(diagnostic: str) -> bool:
-    """Whether one rung diagnostic names a failure a re-run after the backoff can clear; unknown text is not."""
-    return _TRANSIENT.match(diagnostic) is not None and _DURABLE.search(diagnostic) is None
+    """Whether one rung diagnostic names a failure a re-run after the backoff can clear; unknown text is not. Only the
+    runner's own words are read: a durable marker the reviewer merely quoted (a review of this file) says nothing."""
+    cause = _own_words(diagnostic)
+    return _TRANSIENT.match(cause) is not None and _DURABLE.search(cause) is None
 
 
 def parse_verdict(comment: Comment) -> Verdict | None:
@@ -205,7 +217,8 @@ def parse_verdict(comment: Comment) -> Verdict | None:
         created_at=comment.created_at,
         run_id=int(run.group(1)) if run else None,
         job_id=int(run.group(2)) if run and run.group(2) else None,
-        resets=tuple(sorted(parse_time(found) for found in _RESET.findall(comment.body))),
+        resets=tuple(sorted(parse_time(found) for line in comment.body.splitlines()
+                            for found in _RESET.findall(_own_words(line)))),
         transient=any(map(is_transient, found)),
         used=used.group(1).strip() if used else "",
         approval_waiting=any(_APPROVAL_NEEDED.match(line) for line in found),

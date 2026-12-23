@@ -1213,7 +1213,7 @@ pr_view_json_read() {
   python3 "$helper" "$PR" --repo "$REPO" --json "$1"
 }
 pr_view_err="$(mktemp)"
-if ! pr_json="$(pr_view_json_read headRefName,headRefOid,statusCheckRollup,state,labels,title,files,baseRefName,closingIssuesReferences,mergeable,mergeStateStatus 2>"$pr_view_err")"; then
+if ! pr_json="$(pr_view_json_read headRefName,headRefOid,statusCheckRollup,state,labels,title,body,files,baseRefName,closingIssuesReferences,mergeable,mergeStateStatus 2>"$pr_view_err")"; then
   echo "pr-merge-preflight: failed to fetch PR #$PR — $(cat "$pr_view_err")" >&2
   rm -f "$pr_view_err"
   exit 1

@@ -13,7 +13,7 @@ pass:
 3. collects the slots free now (unlisted, or occupied by a holder whose release is proven: a stale reservation);
 4. creates a slot only when no live waiter is ahead of it, or waits.
 
-It waits until the start deadline or its owner's dispatch cutoff, whichever is first; each command of a pass is
+It waits until its slot deadline or its owner's dispatch cutoff, whichever is first; each command of a pass is
 capped by the time left (``until_deadline``), and the refusal names who holds the slots.
 
 It leaves the queue on every exit path; a waiter killed outright is skipped once stale. A request
@@ -94,12 +94,12 @@ def join_queue(lane: Lane, owner: Owner, scan: Lane | None = None,
     past the last entry listed for its second: a request that starts joining after another one joined is behind it
     (hstack#6891). Two joins that overlap may share a turn; neither asked first, and the request id orders them the
     same way for every waiter. ``scan`` is the deadline-capped lane of the listing; the create keeps ``lane``'s own
-    timeout, like a slot's, and never starts once ``remaining`` (seconds to the start deadline) is spent."""
+    timeout, like a slot's, and never starts once ``remaining`` (seconds to the slot deadline) is spent."""
     second = f"{QUEUE_REF_PREFIX}{int(owner.created):010d}-"
     turns = [queue_turn(ref) for ref in listed_refs(scan or lane) if ref.startswith(second)]
     mine = queue_ref(owner, max(turns, default=-1) + 1)
     if remaining() <= 0:
-        raise RemoteRefusal(f"the start deadline passed before the queue entry {mine} was created in {lane.repo}; "
+        raise RemoteRefusal(f"the slot deadline passed before the queue entry {mine} was created in {lane.repo}; "
                             "not dispatched")
     if not try_create(lane, mine, owner.oid):
         raise RemoteRefusal(f"the queue entry {mine} already exists; not dispatched")
@@ -150,7 +150,7 @@ def leftover_of(owner: Owner, listed: set[str]) -> str | None:
 def waiters_ahead(lane: Lane, refs: frozenset[str], mine: str, holding: frozenset[str] = frozenset(),
                   remaining: Callable[[], float] = lambda: 1.0) -> int:
     """How many live waiters asked before ``mine``; stale entries are never counted, and each is deleted only while
-    ``remaining`` (seconds to the start deadline) is left: a waiter past its deadline sends no DELETE. An entry whose
+    ``remaining`` (seconds to the slot deadline) is left: a waiter past its deadline sends no DELETE. An entry whose
     request held a slot in this pass's listing (``holding``: its request ids) is a leftover of a failed own-entry
     delete, not a waiter: it is skipped, and reaped like any other entry once stale."""
     live: list[str] = []
@@ -173,7 +173,7 @@ def occupant(lane: Lane, ref: str, holding: set[str] | None = None, listed: set[
     on proof). A slot whose state cannot be proven stays occupied, and the cause is said. ``holding`` collects the
     request ids that held a slot in this pass, released ones included: a finished request is no waiter. The
     holder's leftover queue entry (in ``listed``) is deleted BEFORE its slot is released, and the slot is kept
-    while that delete fails or the start deadline (``remaining``) has passed, so a leftover never outlives its slot
+    while that delete fails or the slot deadline (``remaining``) has passed, so a leftover never outlives its slot
     (DatasightCatalog#448). That entry leaves ``listed`` either way: the slot it rides on is held or reclaimed
     here, so the pass never counts it nor deletes it twice."""
     owner: Owner | None = None
@@ -208,15 +208,30 @@ def still_ahead(lane: Lane, queue: frozenset[str], mine: str, holding: frozenset
     return waiters_ahead(lane, queue & listed_refs(lane), mine, holding, lambda: 0.0)
 
 
+def recount(lane: Lane, queue: frozenset[str], mine: str, holding: frozenset[str], first: int,
+            remaining: Callable[[], float]) -> tuple[int, str]:
+    """``still_ahead`` and an empty note; when the deadline cut that listing, the pass's ``first`` count and a note
+    saying so, so the holders and waiters this pass did read are still reported (#7062). A listing that fails with
+    time left refuses."""
+    try:
+        return still_ahead(lane, queue, mine, holding), ""
+    except CommandFailed as exc:
+        if remaining() > 0:
+            raise
+        say(f"the slot deadline passed during the second count of the waiters ({exc})")
+        return first, "the waiters are this pass's first count: the deadline cut the second one"
+
+
 @dataclass
 class Pass:
     """One look at the slots: the reservation taken, or the holders of the slots and the waiters ahead. ``note`` says
-    which part of it this look did not read itself."""
+    which part of it this look did not read itself; ``slots_read`` that every slot was, so no holder means none held."""
 
     held: Reservation | None
     holders: list[str]
     ahead: int
     note: str = ""
+    slots_read: bool = False
 
 
 def claim_one(lane: Lane, owner: Owner, free: list[str], remaining: Callable[[], float]) -> Reservation | None:
@@ -246,7 +261,7 @@ def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] 
     holding: set[str] = set()
     for n in range(1, lane.slots + 1):
         if remaining() <= 0:
-            say(f"the start deadline passed during the pass: slots {n}..{lane.slots} not read")
+            say(f"the slot deadline passed during the pass: slots {n}..{lane.slots} not read")
             return Pass(None, holders, waiters_ahead(scan, frozenset(queue), mine, frozenset(holding), remaining))
         ref = f"{SLOT_REF_PREFIX}{n}"
         holder = occupant(scan, ref, holding, queue, remaining) if ref in refs else None
@@ -254,17 +269,17 @@ def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] 
             free.append(ref)
         else:
             holders.append(f"slot {n}: {holder}")
-    ahead = waiters_ahead(scan, frozenset(queue), mine, frozenset(holding), remaining)
+    ahead, note = waiters_ahead(scan, frozenset(queue), mine, frozenset(holding), remaining), ""
     if ahead and free and remaining() > 0:
-        ahead = still_ahead(scan, frozenset(queue), mine, frozenset(holding))
+        ahead, note = recount(scan, frozenset(queue), mine, frozenset(holding), ahead, remaining)
     if ahead:
-        return Pass(None, holders, ahead)
-    return Pass(claim_one(lane, owner, free, remaining), holders, ahead)
+        return Pass(None, holders, ahead, note, slots_read=True)
+    return Pass(claim_one(lane, owner, free, remaining), holders, ahead, slots_read=True)
 
 
 @dataclass(frozen=True)
 class Wait:
-    """The waiter's clocks: ``left`` gives the seconds of start deadline left, ``sleep`` pauses."""
+    """The waiter's clocks: ``left`` gives the seconds of slot deadline left, ``sleep`` pauses."""
 
     left: Callable[[], float]
     sleep: Callable[[float], None]
@@ -293,12 +308,12 @@ def _pass_or_last(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], f
     except CommandFailed as exc:
         if remaining() > 0:
             raise
-        say(f"the start deadline passed during the pass ({exc})")
+        say(f"the slot deadline passed during the pass ({exc})")
         return replace(last, note=last.note or "holders and waiters as the previous pass saw them, possibly stale: "
                                                "the deadline cut the last listing")
     if look.held is None and remaining() <= 0 and last.holders and look.holders != last.holders:
-        return replace(look, note="the deadline passed during this pass; the previous pass saw, possibly stale: "
-                                  + "; ".join(last.holders))
+        previous = "the deadline passed during this pass; the previous pass saw, possibly stale: "
+        return replace(look, note="; ".join(filter(None, (look.note, previous + "; ".join(last.holders)))))
     return look
 
 
@@ -320,8 +335,9 @@ def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
             say(f"all {lane.slots} agent-pytest slots are taken or promised to the {last.ahead} waiter(s) ahead "
                 f"({'; '.join(last.holders) or 'none held'}); waiting up to {SLOT_POLL_SECONDS} s")
             wait.sleep(max(0.0, min(SLOT_POLL_SECONDS, remaining())))
-        raise RemoteRefusal(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s start "
-                            f"deadline (holders: {'; '.join(last.holders) or 'unread'}; {last.ahead} waiter(s) "
+        holders = "; ".join(last.holders) or ("none held" if last.slots_read else "unread")
+        raise RemoteRefusal(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s slot "
+                            f"wait (holders: {holders}; {last.ahead} waiter(s) "
                             f"ahead{'; ' + last.note if last.note else ''}); not dispatched")
     finally:
         leave_queue(lane, mine, last.held, sys.exception())

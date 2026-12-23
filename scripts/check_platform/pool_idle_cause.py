@@ -57,35 +57,41 @@ class Tick:
     idle: dict[str, int] | None
 
 
-def _tick(node: object, where: str) -> Tick:
+def _tick(node: object) -> Tick:
     if not isinstance(node, dict) or node.get("v") != METRICS_VERSION:
-        raise ValueError(f"{where}: expected a version-{METRICS_VERSION} row, got {str(node)[:200]}")
+        raise ValueError(f"expected a version-{METRICS_VERSION} row, got {str(node)[:200]}")
     idle = node["idle"]
     if idle is not None and (not isinstance(idle, dict) or set(idle) != set(CAUSES)
                              or not all(isinstance(idle[c], int) and not isinstance(idle[c], bool) for c in CAUSES)):
-        raise ValueError(f"{where}: idle must be null or carry the integer counts {list(CAUSES)}, got {idle!r}"[:300])
+        raise ValueError(f"idle must be null or carry the integer counts {list(CAUSES)}, got {idle!r}"[:300])
     failures = node["box_failures"]
     if isinstance(failures, bool) or not isinstance(failures, int):
-        raise ValueError(f"{where}: box_failures must be an integer, got {failures!r}")
+        raise ValueError(f"box_failures must be an integer, got {failures!r}")
     fatal, outcome = node["fatal"], node["outcome"]
     if outcome not in OUTCOMES:
-        raise ValueError(f"{where}: unknown tick outcome {outcome!r} (known {list(OUTCOMES)})"[:300])
+        raise ValueError(f"unknown tick outcome {outcome!r} (known {list(OUTCOMES)})"[:300])
     return Tick(parse_instant(str(node["at"])), str(outcome), None if fatal is None else str(fatal),
                 failures, None if idle is None else {cause: int(idle[cause]) for cause in CAUSES})
 
 
 def read_ticks(path: Path) -> list[Tick]:
-    """Every row of ``path`` and of its rotated ``.1``, oldest first; an unreadable line raises naming it."""
+    """Every row of ``path`` and of its rotated ``.1``, oldest first; an unreadable line raises naming its
+    file and line number, whatever is wrong with it."""
     ticks: list[Tick] = []
     for part in (path.with_name(path.name + ".1"), path):
         if not part.exists():
             continue
         try:
-            for number, line in enumerate(part.read_text(encoding="utf-8").splitlines(), start=1):
-                if line.strip():
-                    ticks.append(_tick(json.loads(line), f"{part}:{number}"))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            rows = part.read_bytes().splitlines()
+        except OSError as exc:
             raise MeasureError(f"read {part}", f"{type(exc).__name__}: {exc}") from exc
+        for number, row in enumerate(rows, start=1):
+            if not row.strip():
+                continue
+            try:
+                ticks.append(_tick(json.loads(row.decode("utf-8"))))
+            except (ValueError, KeyError, TypeError) as exc:
+                raise MeasureError(f"read {part}:{number}", f"{type(exc).__name__}: {exc}") from exc
     return sorted(ticks, key=lambda tick: tick.at)
 
 

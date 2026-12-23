@@ -13,12 +13,19 @@ dispatch whole shards on a pushed branch, it runs the given argv alone and pushe
    one of the repository's ``--max-concurrent`` reservation slots (``agent_pytest_slots``, ``agent_pytest_queue``;
    N is ``agent_pytest.max_concurrent`` in ``.hstack.yaml``, rendered into ``gated-pytest.sh``), and the default
    branch's ``.github/workflows/agent-pytest.yml`` is dispatched with the SHA, the nonce and the argv;
-4. the run is read through GraphQL until it completes: still queued at the start deadline (which the slot wait is
-   charged to: no slot free by then exits 75 naming who holds them), or not finished at the finish deadline, it is
-   cancelled (after ONE final read) and the command exits 75;
+   No slot free within SLOT_WAIT_SECONDS of the tag push exits 75, naming who holds them;
+4. the run is read through GraphQL until it completes (``agent_pytest_wait``): still queued at the start deadline,
+   counted from the DISPATCH, or not finished at the finish deadline, counted from its start, it is cancelled (after
+   ONE final read) and the command exits 75. A status that cannot be read never cancels the run;
 5. the result is read from the run's artifact, which must name this SHA and match the seal the run's trusted
-   recorder job printed on its own check run (hstack#6124); the scratch tag is deleted on every path, and the slot
-   is given back once the run read ``completed`` (or when nothing was dispatched).
+   recorder job printed on its own check run (hstack#6124); the scratch tag is deleted unless the run may still be
+   alive, and the slot is given back once the run read ``completed`` (or when nothing was dispatched);
+6. after the result is printed, the tags leaked by requests that died are swept (``agent_pytest_sweep``), at most once
+   an hour per host, unless ``--no-sweep`` (``agent_pytest.sweep_scratch_tags: false``).
+
+PREREQUISITE: the default branch's ``agent-pytest.yml`` must be the synced one, with its separate recorder job
+(``agent_pytest_record.RECORDER_JOB``). An older or repository-owned workflow whose tested job is its only job seals
+nothing, so every run of it is refused after it ran; a repository with its own workflow keeps its own client.
 
 Exit status: pytest's own status from the runner (0-5); 75 when the route refused or could not prove a result
 (nothing to trust: retry later); 76 when the result is GREEN but the scratch tag or the slot could not be removed
@@ -40,7 +47,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent_pytest_argv import ArgvRefused, to_repo_relative  # noqa: E402
 from agent_pytest_github import (  # noqa: E402
-    QUEUED_STATES,
     TAG_PREFIX,
     CommandFailed,
     RemoteRefusal,
@@ -70,110 +76,27 @@ from agent_pytest_slots import (  # noqa: E402
     iso,
     make_owner,
 )
+from agent_pytest_sweep import sweep_after_request  # noqa: E402
+from agent_pytest_wait import RunCancelled, RunMayLive, Watch, recover_run, wait_run  # noqa: E402
 
 EXIT_REFUSED = 75
 EXIT_RESULT_OK_CLEANUP_FAILED = 76
 EXIT_USAGE = 2
 #: PROVENANCE (reference consumer, 2026-11-24): a queued job lets a CI scaler buy a box past its free-first grace
 #: (~2 min) and boot it (~3 min); 15 min covers grace, create and one slow-box retry.
-START_DEADLINE_SECONDS = DISPATCH_CUTOFF_SECONDS
+#: Counted from the dispatch. ``agent_pytest.start_deadline_minutes`` in ``.hstack.yaml`` sets it.
+START_DEADLINE_SECONDS = 900
+#: How long after its tag push a request may wait for a slot. Never above the dispatch cutoff: an acquirer frees the
+#: slot of a request past it.
+SLOT_WAIT_SECONDS = DISPATCH_CUTOFF_SECONDS
 #: The workflow's default ``timeout-minutes: 30``, plus setup and the artifact upload.
 FINISH_DEADLINE_SECONDS = 40 * 60
-#: PROVENANCE (reference consumer, 2026-11-26): eight runs polling every 15 s drew ~2,000 calls/h; a run lasts
-#: 3-10 min, so 45 s adds ~22 s mean latency. A queued run is read every 30 s.
-RUN_POLL_SECONDS = 45
-QUEUED_POLL_SECONDS = 30
-#: PROVENANCE (reference consumer, run 45376755244): a fresh run id can read not-found; it is retried after 15 s,
-#: and this many consecutive unreadable reads cancel the run.
-STATE_RETRY_SECONDS = 15
-MAX_STATE_MISSES = 4
-#: What a state read may raise and still be retried: an unparsable answer, or the ``gh`` call itself failing (a fresh
-#: run id read as not-found, a network error: hstack#6156). An identity refusal (another run, another title) is not.
-TRANSIENT_READ_ERRORS = (ValueError, KeyError, CommandFailed)
 #: The title of the error annotation the tested job writes when it refuses to run beside its own recorder
 #: (templates/ci/workflows/agent-pytest.yml.j2, hstack#6139 section #6157). Only a diagnostic, never a result.
 OVERLAP_TITLE = "agent-pytest recorder overlap"
 OVERLAP_KNOB = "agent_pytest.recorder_runner_labels"
 #: The tested job's name in templates/ci/workflows/agent-pytest.yml.j2: only its annotation is read.
 TESTED_JOB = "agent pytest (tested commit)"
-
-
-@dataclass
-class Watch:
-    """One dispatched run being waited on: how to read and cancel it, and the clock that judges it."""
-
-    read: Callable[[], str]
-    cancel: Callable[[], None]
-    sleep: Callable[[float], None]
-    clock: Callable[[], float]
-    started: float
-    start_deadline: float
-    finish_deadline: float
-    dispatch_offset: float = 0.0  # seconds from `started` to the dispatch: the finish window counts from there
-
-    def sleep_limit(self, queued: bool) -> float:
-        """The elapsed time no sleep may cross: the finish deadline, and for a queued run the start deadline too."""
-        finish_limit = self.dispatch_offset + self.finish_deadline
-        return min(self.start_deadline, finish_limit) if queued else finish_limit
-
-    def sleep_within(self, queued: bool, pause: float) -> None:
-        """Sleep ``pause`` at most, and never past the limit: the clock is read AFTER the status read, whose own time
-        is spent, and a fractional rest is not rounded up (hstack#5796, #6294). Nothing left: no sleep."""
-        remaining = self.sleep_limit(queued) - (self.clock() - self.started)
-        if remaining > 0:
-            self.sleep(min(pause, remaining))
-
-
-def _final(watch: Watch, why: str, still: Callable[[str], bool]) -> str:
-    """ONE final read at an expired deadline: a run that moved on proceeds; one that did not is cancelled."""
-    try:
-        status = watch.read()
-    except TRANSIENT_READ_ERRORS as exc:
-        status = f"unreadable ({exc})"  # never a state: only a read that succeeded can show the run moved on
-    else:
-        if status == "completed" or not still(status):
-            return status
-    try:
-        watch.cancel()
-    except RemoteRefusal as exc:
-        raise RemoteRefusal(f"{why} (last read: {status}); cancellation could not be confirmed, the run may still "
-                            f"be live: {exc}; no result") from exc
-    raise RemoteRefusal(f"{why} (last read: {status}); cancellation was requested (the run may still be "
-                        "finishing), no result")
-
-
-def wait_run(watch: Watch) -> None:
-    """Return once the run reads ``completed``; raise RemoteRefusal (after cancelling) when a deadline passes.
-
-    ``queued`` is the last SUCCESSFUL read's classification (a dispatched run starts queued): a failed read keeps
-    it, so a run last seen queued still meets its start deadline when the read at that deadline fails
-    (hstack#6139 section #6157); ``_final`` then takes the one confirming read."""
-    misses, queued = 0, True
-    while True:
-        elapsed = watch.clock() - watch.started
-        try:
-            status = watch.read()
-            misses, queued = 0, status in QUEUED_STATES
-        except TRANSIENT_READ_ERRORS as exc:
-            misses += 1
-            say(f"WARNING: reading the run's state failed (miss {misses} of {MAX_STATE_MISSES} in a row): {exc}")
-            if misses >= MAX_STATE_MISSES:  # _final returns only for a run that completed after all
-                _final(watch, f"the run's state was unreadable {misses} times in a row: {exc}", lambda _s: True)
-                return
-            status = ""
-        if status == "completed":
-            return
-        if queued and elapsed >= watch.start_deadline:
-            status = _final(watch, f"no runner started the run within {watch.start_deadline:.0f} s",
-                            lambda s: s in QUEUED_STATES)
-        elif elapsed - watch.dispatch_offset >= watch.finish_deadline:
-            status = _final(watch, f"the run did not finish within {watch.finish_deadline:.0f} s",
-                            lambda s: s != "completed")
-        if status == "completed":
-            return
-        queued = status in QUEUED_STATES if status else queued
-        pause = (QUEUED_POLL_SECONDS if queued else RUN_POLL_SECONDS) if status else STATE_RETRY_SECONDS
-        watch.sleep_within(queued, pause)
 
 
 def require_exact_head(run: Runner, root: Path, paths: list[str]) -> str:
@@ -196,24 +119,32 @@ class Clock:
     finish_deadline: float = FINISH_DEADLINE_SECONDS
     wall: Callable[[], float] = time.time
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
+    slot_wait: float = SLOT_WAIT_SECONDS
 
 
 def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str],
                          clock: Clock) -> tuple[Result, list[str]]:
-    """Push the tag, hold a slot, dispatch, wait and collect; the result and what the cleanup could not remove."""
+    """Push the tag, hold a slot, dispatch, wait and collect; the result and what the cleanup could not remove. The
+    tag stays on GitHub only while the run may still need it (``RunMayLive``); the sweep removes it later."""
     repo, ref = gh_repo(run, root)
     request_id = secrets.token_hex(6)
     tag = f"{TAG_PREFIX}/{sha[:7]}-{request_id}"
+    may_live = False
     try:
         push_tag(run, root, sha, tag)
-        # The deadlines time the RUN, so they start once the tag is up: a push that queued behind the host's other
-        # scratch pushes must not spend the run's start deadline (scratch-push-queue-and-verdict-cache).
+        # The slot wait starts once the tag is up: a push that queued behind the host's other scratch pushes must not
+        # spend it (scratch-push-queue-and-verdict-cache).
         started = clock.monotonic()
         lane = Lane(run, root, repo, clock.wall, clock.max_concurrent)
         result, unreleased = reserved_run(lane, ref, make_owner(lane, request_id, sha), argv, clock, started)
         require_tested_head(result, sha)
+    except RunMayLive:
+        may_live = True
+        say(f"the scratch tag {tag} stays on GitHub: a run that may still be alive needs it "
+            "(scripts/agent_pytest_sweep.py deletes it once no run does)")
+        raise
     finally:
-        leftovers = delete_tag(run, root, tag)
+        leftovers = delete_tag(run, root, tag, on_github=not may_live)
         for leftover in leftovers:
             say(f"ERROR: scratch tag cleanup failed: {leftover}")
     return result, leftovers + unreleased
@@ -256,50 +187,67 @@ def require_tested_head(result: Result, head: str) -> None:
                             "is not reported")
 
 
+def _dispatched(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clock) -> int:
+    """Dispatch the run ONCE; its id, looked up by request id when the dispatch's answer names none (GitHub may have
+    accepted a request that timed out)."""
+    inputs = {"sha": owner.sha, "request_id": owner.request_id, "pytest_args": json.dumps(argv)}
+    try:
+        return dispatch(lane.run, lane.root, lane.repo, ref, inputs)
+    except RemoteRefusal as missing:
+        return recover_run(lane, owner, missing, clock.sleep, clock.monotonic)
+
+
 def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clock,
                  started: float) -> tuple[Result, list[str]]:
     """Wait for a slot, then dispatch and watch the run under it; the slot is given back once the run read
-    ``completed`` or when nothing went out. Returns the result and the slot's release failure, if any."""
+    ``completed`` or when nothing went out. Returns the result and the slot's release failure, if any. The slot wait
+    counts from ``started``, the start deadline from the dispatch. A refusal that leaves the run neither finished nor
+    cancelled is a ``RunMayLive``."""
     def left() -> float:
-        return clock.start_deadline - (clock.monotonic() - started)
+        return clock.slot_wait - (clock.monotonic() - started)
 
-    held = await_slot(lane, owner, Wait(left, clock.sleep, clock.start_deadline))
+    held = await_slot(lane, owner, Wait(left, clock.sleep, clock.slot_wait))
     try:
         if left() <= 0 or lane.wall() >= owner.dispatch_cutoff():
-            raise RemoteRefusal(f"the {clock.start_deadline:.0f} s start deadline or the slot's dispatch cutoff "
+            raise RemoteRefusal(f"the {clock.slot_wait:.0f} s slot wait or the slot's dispatch cutoff "
                                 f"{iso(owner.dispatch_cutoff())} passed before the dispatch; not dispatched")
-        # Watch's clock started before the slot wait: add that wait so the finish window counts from the dispatch.
-        dispatch_offset = clock.monotonic() - started
         held.sent = True
-        sha, request_id = owner.sha, owner.request_id
-        run_id = dispatch(lane.run, lane.root, lane.repo, ref,
-                          {"sha": sha, "request_id": request_id, "pytest_args": json.dumps(argv)})
+        sha, request_id, dispatched_at = owner.sha, owner.request_id, clock.monotonic()
+        run_id = _dispatched(lane, ref, owner, argv, clock)
         say(f"testing {sha} remotely: https://github.com/{lane.repo}/actions/runs/{run_id} (argv {argv})")
         wait_run(Watch(read=lambda: run_status_of(checked(lane.run, state_argv(lane.repo, run_id), lane.root,
                                                           f"reading run {run_id}"), run_id, request_id, sha),
                        cancel=lambda: cancel(lane.run, lane.root, lane.repo, run_id), sleep=clock.sleep,
-                       clock=clock.monotonic, started=started, start_deadline=clock.start_deadline,
-                       finish_deadline=clock.finish_deadline, dispatch_offset=dispatch_offset))
+                       clock=clock.monotonic, since=dispatched_at, start_deadline=clock.start_deadline,
+                       finish_deadline=clock.finish_deadline))
         held.terminal = True
         result = _collect(lane, run_id, request_id, sha)
+    except RemoteRefusal as exc:
+        if held.sent and not held.terminal and not isinstance(exc, RunCancelled):
+            raise RunMayLive(str(exc)) from exc
+        raise
     finally:
         unreleased = give_back(lane, held)
     return result, [unreleased] if unreleased else []
 
 
-def run_remote(args: list[str], cwd: Path, run: CappedRunner = run_cmd, clock: Clock | None = None) -> int:
-    """The whole route; returns its exit status (module docstring)."""
+def run_remote(args: list[str], cwd: Path, run: CappedRunner = run_cmd, clock: Clock | None = None,
+               sweep: bool = False) -> int:
+    """The whole route; returns its exit status (module docstring). ``sweep``: remove leaked scratch tags afterwards."""
+    clock = clock or Clock()
     try:
         root = Path(checked(run, ["git", "rev-parse", "--show-toplevel"], cwd, "finding the repository").strip())
         argv, paths = to_repo_relative(args, cwd, root)
         sha = require_exact_head(run, root, paths)
-        result, leftovers = dispatch_and_collect(run, root, sha, argv, clock or Clock())
+        result, leftovers = dispatch_and_collect(run, root, sha, argv, clock)
     except (RemoteRefusal, ArgvRefused) as exc:
         say(f"REFUSED (exit {EXIT_REFUSED}): {exc}. NO result for this run; retry later.")
         return EXIT_REFUSED
     sys.stderr.write(result.tail)
     say(f"RESULT for {result.sha} (the requested head: tested SHA verified equal) on runner {result.runner}: "
         f"{result.summary} (pytest exit {result.rc})")
+    if sweep:
+        sweep_after_request(run, root, clock.wall)
     if leftovers and result.rc == 0:
         say(f"ERROR (exit {EXIT_RESULT_OK_CLEANUP_FAILED}): the tests passed, but the scratch tag or the slot was not "
             "removed")
@@ -312,15 +260,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start-deadline-seconds", type=float, default=START_DEADLINE_SECONDS)
     parser.add_argument("--finish-deadline-seconds", type=float, default=FINISH_DEADLINE_SECONDS)
     parser.add_argument("--max-concurrent", type=int, default=DEFAULT_MAX_CONCURRENT)
+    parser.add_argument("--no-sweep", action="store_true", help="leave the scratch tags leaked by dead requests")
     known, rest = parser.parse_known_args(argv)
     args = rest[1:] if rest[:1] == ["--"] else rest
     if not args or min(known.start_deadline_seconds, known.finish_deadline_seconds, known.max_concurrent) <= 0:
         say("usage: agent_pytest_remote.py [--start-deadline-seconds S] [--finish-deadline-seconds S] "
-            "[--max-concurrent N] -- <pytest args>")
+            "[--max-concurrent N] [--no-sweep] -- <pytest args>")
         return EXIT_USAGE
     clock = Clock(start_deadline=known.start_deadline_seconds, finish_deadline=known.finish_deadline_seconds,
                   max_concurrent=known.max_concurrent)
-    return run_remote(args, Path.cwd(), run_cmd, clock)
+    return run_remote(args, Path.cwd(), run_cmd, clock, sweep=not known.no_sweep)
 
 
 if __name__ == "__main__":

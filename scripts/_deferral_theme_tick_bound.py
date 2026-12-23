@@ -25,13 +25,12 @@ graded RESOLVED in its ``### Deferred originals`` section, and no time is compar
 
 A verdict that cannot be mapped (no verdict by the Actions bot on the merged head, or no complete ``### Deferred
 originals`` section) raises naming the PR: the tick is a failed step, never a silent no-op (QTP #23391 MEDIUM).
-
-Stdlib only, like its siblings: the watchdog loads it from ``scripts/``.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
@@ -43,7 +42,7 @@ from _deferral_theme_sections import (
     counted_sections,
     is_theme_tracker,
 )
-from _theme_void_bodies import void_checked_bodies, void_checked_section_state
+from _theme_void_bodies import void_checked_bodies, void_checked_section_state, void_checked_theme_body
 
 #: The first line of an Agent Review VERDICT (a healthcheck or INFRASTRUCTURE comment grades nothing).
 VERDICT_RE = re.compile(r"^## Agent Review — (?:PASS|FAIL)\b")
@@ -96,6 +95,22 @@ def original_grades(verdict: str, *, pr_number: int) -> dict[str, bool]:
     return {ident: grade in TICKABLE for ident, grade in graded_rows(verdict, pr_number=pr_number).items()}
 
 
+def _grade_evidence(verdict: str) -> list[str]:
+    """What tells one unmappable verdict from another (hstack#5681): its originals heading, its INCOMPLETE rows, and
+    each graded row's status and identifier (never its free text), so an identifier graded twice shows twice."""
+    evidence: list[str] = []
+    inside = False
+    for line in unfenced_lines(verdict):
+        heading = _HEADING_RE.match(line) is not None
+        inside = heading or (inside and not line.startswith("#"))
+        row = _GRADE_RE.match(line) if inside else None
+        if row is not None:
+            evidence.append(row.group(0).strip())
+        elif heading or line.lstrip("- ").startswith("INCOMPLETE"):
+            evidence.append(line.strip())
+    return evidence
+
+
 def graded_rows(verdict: str, *, pr_number: int) -> dict[str, str]:
     """Each graded identifier of the verdict's ONE complete ``### Deferred originals`` section and its grade. A
     missing, repeated or incomplete section refuses naming the PR (an unmappable verdict)."""
@@ -105,9 +120,7 @@ def graded_rows(verdict: str, *, pr_number: int) -> dict[str, str]:
     # row; hstack#5679): a second rule here let a `graded 1 of 2` verdict or an INCOMPLETE row tick.
     found = parse_original_grades(verdict)
     if not found.present:
-        # The verdict's own heading and INCOMPLETE rows are the evidence that tells the failures apart (hstack#5681).
-        evidence = [line.strip() for line in unfenced_lines(verdict)
-                    if _HEADING_RE.match(line) is not None or line.lstrip("- ").startswith("INCOMPLETE")]
+        evidence = _grade_evidence(verdict)
         raise ThemeSectionError(f"PR #{pr_number}: its verdict carries no complete `### Deferred originals` section "
                                 f"({found.graded} graded; {' | '.join(evidence) or 'no originals heading'}), so its "
                                 "grades cannot be mapped to theme sections; nothing ticked")
@@ -119,6 +132,20 @@ def graded_rows(verdict: str, *, pr_number: int) -> dict[str, str]:
         if row is not None:
             grades[row.group(2)] = row.group(1)
     return grades
+
+
+def gh_pr_diff(repo: str, pr: int) -> str:
+    """``gh pr diff`` byte for byte, for the gate and the watchdog: text mode makes a bare CR a line end, so ONE added
+    line could forge a ledger line (#5906). A failed read raises naming the PR."""
+    from gh_backoff import bytes_call, run_with_backoff  # noqa: PLC0415 -- only a dismissal reads a diff
+    call = bytes_call(["gh", "pr", "diff", str(pr), "--repo", repo], 120)
+    try:
+        done = run_with_backoff(call, "gh pr diff", timeouts=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr}: {exc}") from exc
+    if done.returncode != 0:
+        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr} (rc={done.returncode}): {done.stderr.strip()}")
+    return done.stdout
 
 
 def reviewed_dismissals(verdict: str, pr_body: str, read_diff: Callable[[], str],
@@ -160,14 +187,15 @@ def graded_heading(verdict: str) -> tuple[str, tuple[str, ...]]:
 
 
 def graded_material(issue: Mapping[str, object], permission_for: Callable[[str], str], *, tracker: str,
-                    parents: frozenset[int], upto: int, folded: frozenset[tuple[int, str]],
+                    parents: frozenset[int], upto: int, folded: Callable[[str], frozenset[tuple[int, str]]],
                     run_gh: Callable[[Sequence[str]], str]) -> str:
     """Tracker ``tracker``'s digest material as the review hashed it, rebuilt from ``issue`` (``gh issue view``) now:
     a per-parent tracker's body whole; a theme tracker's ``tracker_material`` of its first ``upto`` counted sections
     (the highest ordinal the verdict graded on it), read as the reviewer read them (``void_checked_bodies``: writer
     checked, past a partial's void seal, whose PR ``run_gh`` reads). Sections are append-only, so one appended after
     the review is past ``upto``; an edit inside it changes the material. A verdict digested before the reviewer read
-    past a void seal graded only sections before it, whose ordinals are unchanged, so it still matches."""
+    past a void seal graded only sections before it, whose ordinals are unchanged, so it still matches. ``folded``
+    answers the sections moved off the tracker from its WHOLE body: a moved section may sit past ``upto``."""
     from _own_pr_review_state_manifest import ManifestError, theme_tracker_body  # noqa: PLC0415 -- the writer
     from _theme_inventory_scope import tracker_material  # noqa: PLC0415 -- the reviewer's own material
 
@@ -182,7 +210,8 @@ def graded_material(issue: Mapping[str, object], permission_for: Callable[[str],
         comments, permission_for, run_gh=run_gh, repo=tracker.rsplit("#", 1)[0], tracker=_number(tracker)))
     try:
         prefix = theme_tracker_body([section.body for section in counted[:upto]], limit=None, lenient=True)
-        return tracker_material(prefix, theme=True, parents=parents, folded=folded)
+        whole = theme_tracker_body([section.body for section in counted], limit=None, lenient=True)
+        return tracker_material(prefix, theme=True, parents=parents, folded=folded(whole))
     except (ManifestError, ValueError) as exc:
         raise ThemeSectionError(f"theme tracker {tracker}: its graded sections cannot be rebuilt: {exc}") from exc
 
@@ -196,15 +225,16 @@ def require_graded_inventory(verdict: str, grades: Mapping[str, bool], pr_body: 
     reader of a login's permission on that repository, ``run_gh`` a sealer PR; ``pr_body`` carries the ``Sections:``
     and fold lines the scope reads."""
     from _own_pr_review_state_followup import inventory_digest  # noqa: PLC0415 -- the classifier's digest
-    from _theme_inventory_scope import pr_body_folded, pr_body_sections, sealed_section_counts  # noqa: PLC0415
+    from _theme_inventory_scope import pr_body_sections, sealed_section_counts, verified_folded  # noqa: PLC0415
 
     graded, trackers = graded_heading(verdict)
     parents, upto = pr_body_sections(pr_body), sealed_section_counts(grades)
     if parents is None:
         raise ThemeSectionError(f"PR #{pr_number}: its body names no `Sections:`; nothing ticked")
     rows = [(name, graded_material(read(name), permissions(name.rsplit("#", 1)[0]), tracker=name, parents=parents,
-                                   upto=upto.get(name, 0), folded=pr_body_folded(pr_body, _number(name)),
-                                   run_gh=run_gh))
+                                   upto=upto.get(name, 0), run_gh=run_gh, folded=lambda whole: verified_folded(
+                                       pr_body, _number(name), whole,
+                                       _destination_reader(name.rsplit("#", 1)[0], read, permissions, run_gh))))
             for name in trackers]
     now = inventory_digest(rows)
     if now != graded:
@@ -213,6 +243,24 @@ def require_graded_inventory(verdict: str, grades: Mapping[str, bool], pr_body: 
             f"PR #{pr_number}: the sections of {named} on {', '.join(trackers)} changed after its review graded them "
             f"(a section edited, or one added before the graded ones): the verdict graded inventory {graded}, the "
             f"trackers hash to {now} now; nothing ticked, a new review must grade them (hstack#5712)")
+
+
+def _destination_reader(repo: str, read: Callable[[str], Mapping[str, object]],
+                        permissions: Callable[[str], Callable[[str], str]],
+                        run_gh: Callable[[Sequence[str]], str]) -> Callable[[int], str]:
+    """A fold line's destination ``repo#number`` as the review read it (``void_checked_theme_body``)."""
+
+    def body(number: int) -> str:
+        name = f"{repo}#{number}"
+        comments = read(name).get("comments")
+        if not isinstance(comments, list):
+            raise ThemeSectionError(f"fold destination {name}: `gh issue view` returned no comment list")
+        try:
+            return void_checked_theme_body(comments, permissions(repo), run_gh=run_gh, repo=repo, tracker=number)
+        except ValueError as exc:  # ThemeSectionError and ManifestError are both one
+            raise ThemeSectionError(f"fold destination {name}: {exc}") from exc
+
+    return body
 
 
 def _number(tracker: str) -> int:

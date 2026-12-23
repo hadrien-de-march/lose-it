@@ -9,9 +9,11 @@ that clears the check (QTP #24819, check ``seed-rows-valid``).
 
 Two subcommands:
 
-* ``record``: called by the merge gate when a check refuses. Stores the check's
-  name, its refusal line, the head it refused, and the tracked paths its report
-  names, in ``<git-common-dir>/hstack-premerge-refusals/pr-<N>.json``.
+* ``record``: called by the merge gate when a check refuses. Revokes the same head's
+  earlier record first, whatever the new diagnostic says, then stores the check's
+  name, its refusal line, the head it refused, and the paths of THAT head's tree its
+  report names (never the recording checkout's index: it may sit on the base), in
+  ``<git-common-dir>/hstack-premerge-refusals/pr-<N>.json``.
 * ``clear``: called by the merge gate when the checks pass on the same head; it deletes that head's record.
 * ``check``: called by the pre-push hook. Exit 0 only when the recorded refusal
   is on the head being pushed over AND the pushed diff touches only paths the
@@ -45,6 +47,26 @@ def _store(repo: Path) -> Path:
     if not common.is_absolute():
         common = repo / common
     return common / "hstack-premerge-refusals"
+
+
+def _fetch_if_missing(repo: Path, head: str) -> None:
+    """Fetch ``head`` from ``origin`` when git says this clone lacks it; any other failed read raises git's words."""
+    target = f"{head}^{{commit}}"
+    probe = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objecttype)"], input=f"{target}\n",
+                           capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        raise RuntimeError(f"git cat-file of {head} failed (rc={probe.returncode}): {probe.stderr.strip()}")
+    answer = probe.stdout.strip()
+    if answer == f"{target} missing":
+        _git(repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", head)
+    elif answer != "commit":
+        raise RuntimeError(f"git cat-file of {head} answered {answer!r}, not a commit: {probe.stderr.strip()}")
+
+
+def head_paths(repo: Path, head: str) -> set[str]:
+    """Every path in the tree of ``head``, the reviewed commit, fetched from ``origin`` when this clone lacks it."""
+    _fetch_if_missing(repo, head)
+    return {path for path in _git(repo, "ls-tree", "-r", "-z", "--name-only", head).split("\0") if path}
 
 
 def named_paths(report: str, tracked: set[str]) -> list[str]:
@@ -82,21 +104,25 @@ def parse_refusal(report: str) -> tuple[str, str, int, str] | None:
 
 
 def cmd_record(args: argparse.Namespace) -> int:
+    # The newest attempt on a head supersedes its earlier refusal even when it names no check (hstack#6890): a stale
+    # record would keep allowing a push. A failed revocation says so itself; a refusal parsed below replaces the file.
+    revoked = cmd_clear(args) == 0
     repo = Path(args.repo_root)
     report = Path(args.diag_file).read_text(encoding="utf-8", errors="replace")
     parsed = parse_refusal(report)
     if parsed is None:
-        sys.stderr.write("pre_merge_refusal: no 'REFUSED: pre-merge check' line in the diagnostic; nothing recorded\n")
+        kept = "" if revoked else " and the earlier record could NOT be revoked"
+        sys.stderr.write("pre_merge_refusal: no 'REFUSED: pre-merge check' line in the diagnostic; nothing recorded"
+                         f"{kept}\n")
         return 1
     name, line, rc, check_report = parsed
-    tracked = set(_git(repo, "ls-files").splitlines())
     record = {
         "pr": args.pr,
         "head": args.head,
         "check": name,
         "exit_code": rc,
         "refusal_line": line,
-        "paths": named_paths(check_report, tracked),
+        "paths": named_paths(check_report, head_paths(repo, args.head)),
         "recorded_at": datetime.now(UTC).isoformat(),
     }
     store = _store(repo)
@@ -135,7 +161,7 @@ def _covering_record(repo: Path, args: argparse.Namespace) -> tuple[Path, dict[s
         raise Denied(f"the recorded refusal is on head {record.get('head')}, not the reviewed head {args.old}")
     if not record.get("paths"):
         raise Denied(f"check {record.get('check')} refused but its report names no tracked path")
-    changed = [p for p in _git(repo, "diff", "--no-renames", "--name-only", args.old, args.new).splitlines() if p]
+    changed = [p for p in _git(repo, "diff", "--no-renames", "--name-only", "-z", args.old, args.new).split("\0") if p]
     return store, record, changed
 
 
@@ -196,7 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--new", required=True)
     chk.set_defaults(func=cmd_check)
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except RuntimeError as exc:  # a git read failed: nothing is recorded, cleared or allowed on a guess
+        sys.stderr.write(f"pre_merge_refusal: {args.cmd} for {args.pr} failed, nothing was written: {exc}\n")
+        return 1
 
 
 if __name__ == "__main__":

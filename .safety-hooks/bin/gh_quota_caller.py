@@ -18,6 +18,9 @@ gh's own vocabulary only, never by a repository or script name, so the same rule
   a script's own subcommand (``run``, ``status``) is often a gh group too.
 
 Only the membership of those words in gh's vocabulary is tested; no argument is ever returned or written.
+:func:`script_behind` names who runs an INLINE program (``python3 -c``, ``python3 -``, ``perl -e``): the nearest
+ancestor that runs a script file or a module. On 2026-12-22 inline programs were 30 % of a day's counted calls on the
+user's bucket, and most were a ``perl -e`` time limit inside a scheduled script and the merge gate's own ``python3 -``.
 A walk that cannot go on (the parent is gone, ``ps`` fails, ``MAX_LAYERS`` layers deep) names the nearest layer as
 the caller, which is what the ledger wrote before this module existed, so a failure never loses a call.
 """
@@ -25,14 +28,35 @@ the caller, which is what the ledger wrote before this module existed, so a fail
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import sys
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
 #: The most gh layers walked past: a shim, a ledger shim and a wrapper are three; more is a loop or a misreading.
 MAX_LAYERS = 4
+#: The most processes :func:`script_behind` climbs: a subshell or two and a time-limit wrapper stay well under it.
+MAX_ANCESTORS = 8
 GH_NAME = "gh"
 API = "api"
+MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "env", "python", "uv", "node", "perl", "ruby"})
+#: Interpreters whose inline program is a step INSIDE a script (a heredoc, a time limit), so the script is named. A
+#: shell is not one: an agent's ``zsh -c`` is a caller of its own, told apart by its session.
+INLINE_PROGRAMS = frozenset({"python", "perl", "node", "ruby"})
+#: Python switches that take no value: the word after them is still the script (``-X``, ``-W``, ``-c``, ``-m`` are not).
+PYTHON_SWITCHES = re.compile(r"-[bBdEiIOPqRsSuvx]+")
+#: Each interpreter's word that announces inline code (``-``: stdin), alone or after its valueless switches (``-uc``,
+#: ``-we``), the code in the next word or attached. The letters are its own: ``-E`` runs code in Perl and names an
+#: encoding in Ruby.
+INLINE_CODE = {
+    "python": re.compile(r"-|-[bBdEiIOPqRsSuvx]*c.*", re.DOTALL),
+    "perl": re.compile(r"-|-[acnplswW]*[eE].*", re.DOTALL),
+    "node": re.compile(r"-|-e|-p|-pe|--(?:eval|print)(?:=.*)?", re.DOTALL),
+    "ruby": re.compile(r"-|-[acnplsw]*e.*", re.DOTALL),
+}
+NO_SCRIPT = "(no script file)"
 
 Words = Sequence[str]
 
@@ -41,6 +65,68 @@ def on_path(name: str) -> bool:
     """Whether a bare name is an executable on PATH (``shutil`` is 12 ms of imports for this one question)."""
     return "/" not in name and any(os.path.isfile(path) and os.access(path, os.X_OK)
                                    for path in (os.path.join(folder, name) for folder in os.get_exec_path()))
+
+
+def family(word: str) -> str:
+    """``python`` for ``python3.14`` and for the macOS framework's ``Python``."""
+    return Path(word).name.lower().rstrip("0123456789.")
+
+
+def interpreter(word: str) -> bool:
+    """``bash``, ``python3.14``, the macOS framework's ``Python``: a program that runs the NEXT word."""
+    return family(word) in INTERPRETERS
+
+
+def _program(word: str) -> str | None:
+    """``word`` when it names an executable (a file, or a name on PATH; a login shell's ``-zsh`` counts), else None."""
+    name = word.lstrip("-")
+    return name if name and (os.path.isfile(name) or on_path(name)) else None
+
+
+def script_name(words: Sequence[str]) -> str:
+    """What the parent runs, NEVER an argument of it (#4186 review: any argument can carry a credential).
+
+    Two exact invocation forms, and no scan of the arguments (operator, 2026-11-11, after round 4 found a scan that
+    read past ``bash -c``): ``<interpreter> <existing file>`` names the file, and ``python -m <module>`` the module.
+    Python's first form may carry switches from the closed set that takes no value (``python3 -u <file>``), so the
+    word named is still the script Python runs. A program that is not an interpreter is named itself. Everything else
+    (inline code, stdin, a shell's options, ``env VAR=x ...``) reads ``<interpreter> (no script file)``.
+    """
+    if not words:
+        return "unattributed (empty command line)"
+    program = _program(words[0])
+    if program is None:
+        return "unattributed (argv[0] names no executable)"
+    name = Path(program).name
+    if not interpreter(program):
+        return program
+    if len(words) > 1 and not words[1].startswith("-") and os.path.isfile(words[1]):
+        return words[1]
+    if family(name) == "python":
+        if len(words) > 2 and words[1] == "-m" and MODULE_NAME.fullmatch(words[2]):
+            return f"{name} -m {words[2]}"
+        script = next((word for word in words[1:] if not PYTHON_SWITCHES.fullmatch(word)), "")
+        if script and not script.startswith("-") and os.path.isfile(script):
+            return script
+    return f"{name} {NO_SCRIPT}"
+
+
+def runs_script(words: Sequence[str]) -> bool:
+    """Whether ``script_name`` names a file or a module that an interpreter runs."""
+    return bool(words) and interpreter(words[0]) and not script_name(words).endswith(")")
+
+
+def inline_program(words: Words) -> bool:
+    """Whether ``words`` runs code given inline or on stdin (``INLINE_PROGRAMS``), the only caller that is replaced by
+    the script it runs in. A module behind a switch (``python3 -u -m tool``) or an option not known here keeps its own
+    name. Reads up to the first word that is not a valueless Python switch, never past it."""
+    program = family(words[0]) if words else ""
+    if program not in INLINE_PROGRAMS:
+        return False
+    arguments = iter(words)
+    next(arguments)  # the program; the rest is read one word at a time, up to the option that decides
+    option = next((word for word in arguments if program != "python" or not PYTHON_SWITCHES.fullmatch(word)), "-")
+    return INLINE_CODE[program].fullmatch(option) is not None
 
 
 def is_gh_layer(words: Words, groups: Collection[str], verbs: Collection[str],
@@ -98,7 +184,7 @@ def past_gh_layers(pid: int, words_of: Callable[[int], list[str]], is_layer: Cal
                    parent_of: Callable[[int], int] = ppid_of) -> tuple[list[str], list[str]]:
     """``(caller words, nearest layer words)`` for the process ``pid``; the layer is ``[]`` when ``pid`` is no gh
     layer. A failed read of ``pid`` itself raises (the ledger says it and records the call as unattributed); a walk
-    that cannot go further names the nearest layer as the caller, with no ``via``."""
+    that cannot go further names the nearest layer as the caller, with no ``via``, and says a failed read on stderr."""
     words = words_of(pid)
     if not is_layer(words):
         return words, []
@@ -107,10 +193,38 @@ def past_gh_layers(pid: int, words_of: Callable[[int], list[str]], is_layer: Cal
         try:
             pid = parent_of(pid)
             words = words_of(pid) if pid > 1 else []
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+            print(f"hstack/gh: call ledger could not read who runs a gh shim, at process {pid} "
+                  f"({type(exc).__name__}: {exc}); recording the nearest shim as the caller", file=sys.stderr)
             return layer, []
         if not words:
             return layer, []
         if not is_layer(words):
             return words, layer
     return layer, []
+
+
+def script_behind(pid: int, words_of: Callable[[int], list[str]], is_layer: Callable[[Words], bool],
+                  parent_of: Callable[[int], int] = ppid_of) -> list[str]:
+    """The command line of the nearest ancestor of ``pid`` that runs a script (``runs_script``), else ``[]``.
+
+    gh layers, unnamed shells and inline programs are climbed past. Any other program ends the walk (a terminal, an
+    agent's own binary, launchd, a module behind a switch), as does a failed read, said on stderr: the caller then
+    keeps the name it had."""
+    for _ in range(MAX_ANCESTORS):
+        try:
+            pid = parent_of(pid)
+            words = words_of(pid) if pid > 1 else []
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+            print(f"hstack/gh: call ledger could not read the ancestor of an inline caller at process {pid} "
+                  f"({type(exc).__name__}: {exc}); the call keeps the inline program's own name", file=sys.stderr)
+            return []
+        if is_layer(words):
+            continue
+        if not words or not interpreter(words[0]):
+            return []
+        if runs_script(words):
+            return words
+        if family(words[0]) in INLINE_PROGRAMS and not inline_program(words):
+            return []
+    return []

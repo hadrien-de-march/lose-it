@@ -105,6 +105,7 @@ class BoardConfig:
     host_pool_min_reserve_cpu: int | None = None
     #: The labels review and static-quality jobs ask for; empty (a config rendered before this key has none): no row.
     review_listener_labels: tuple[str, ...] = ()
+    review_listener_name_patterns: tuple[str, ...] = ()  #: the only runners that row counts, by name; empty: any name
     #: The universal pool scaler's served ledger (hstack#3839 phase 5); ``None`` (unset, or a config rendered before
     #: this key): the queue-wait row is NA.
     pool_served_ledger: str | None = None
@@ -323,8 +324,8 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         "consumers": _consumers(payload, path),
         "innovation_globs": _names(payload, "innovation_globs", path)
         if "innovation_globs" in payload else DEFAULT_INNOVATION_GLOBS,
-        "innovation_exclude": _names(payload, "innovation_exclude", path) if "innovation_exclude" in payload else (),
-        "kept_retired": _names(payload, "kept_retired", path) if "kept_retired" in payload else (),
+        **{key: _names(payload, key, path) if key in payload else () for key in (
+            "innovation_exclude", "kept_retired", "review_listener_labels", "review_listener_name_patterns")},
         "daemons": _daemons(payload, path), "room_listeners": read_room_listeners(payload, path, BoardConfigError),
         "programme_ping_owners": read_owner_members(payload, path, BoardConfigError),
         "gate_starvation": read_gate_starvation(payload, path, BoardConfigError),
@@ -390,8 +391,6 @@ def load(path: Path = CONFIG_PATH) -> BoardConfig:
         quality_commit_limit=numbers["quality_commit_limit"],
         control_checks=_names(payload, "control_checks", path), fleet_command=_names(payload, "fleet_command", path),
         host_pool_min_reserve_cpu=_reserve_floor(payload, path),
-        review_listener_labels=_names(payload, "review_listener_labels", path)
-        if "review_listener_labels" in payload else (),
         pool_served_ledger=_optional_text(payload, "pool_served_ledger", path)
         if "pool_served_ledger" in payload else None,
         pool_queue_wait_warn_seconds=_positive_int(payload, "pool_queue_wait_warn_seconds", path),

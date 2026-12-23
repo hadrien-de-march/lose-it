@@ -334,7 +334,7 @@ def _theme_finding_text(text: str) -> str:
             if kind is False:
                 if low_level is None:
                     kept.append(line)  # close the preceding record before dropping this block
-                low_level = level
+                low_level = level if low_level is None else min(low_level, level)  # a nested one keeps the outer
             elif low_level is not None and (kind is True or level <= low_level):
                 low_level = None
         if low_level is None:

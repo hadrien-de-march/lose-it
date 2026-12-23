@@ -36,6 +36,7 @@ from pathlib import Path
 from agent_pytest_record import (
     CREDIT_MESSAGE,
     CREDIT_TITLE,
+    PYTEST_EXIT_CODES,
     RECORDER_JOB,
     SEAL_MESSAGE,
     SEAL_TITLE,
@@ -47,7 +48,8 @@ from agent_pytest_record import (
 WORKFLOW = "agent-pytest.yml"
 TAG_PREFIX = "agent-pytest"
 #: The workflow's ``name:``: GitHub shows it as a fresh run's title before it renders the run-name (seen by the
-#: reference consumer on 2026-11-30, ~15 s after a dispatch). Accepted only beside a queued status.
+#: reference consumer on 2026-11-30, ~15 s after a dispatch). Accepted only beside a queued status; beside a later one
+#: the read is retried (a warm runner took the run before the title was rendered, #6006).
 PLACEHOLDER_TITLE = "Agent pytest"
 TITLE_WORD = "agent-pytest"
 QUEUED_STATES = frozenset({"queued", "waiting", "requested", "pending"})
@@ -58,8 +60,6 @@ RUN_QUERY = ("query($url: URI!) { resource(url: $url) { __typename "
 SEAL_QUERY = ("query($url: URI!) { resource(url: $url) { __typename ... on WorkflowRun { databaseId checkSuite { "
               "checkRuns(first: 50) { nodes { name conclusion annotations(first: 50) { nodes { title message } } } } "
               "} } } }")
-#: pytest's documented exit statuses; anything else from the runner is not a test result.
-PYTEST_EXIT_CODES = frozenset({"0", "1", "2", "3", "4", "5"})
 #: The tail of the run's output shown to the caller (the reference consumer measured ~2,000 chars per failure).
 OUTPUT_TAIL_CHARS = 24000
 FIELD_FILES = ("sha.txt", "rc.txt", "summary.txt", "runner.txt")
@@ -221,15 +221,15 @@ def push_tag(run: Runner, root: Path, sha: str, tag: str) -> None:
         checked(run, ["git", "push", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], root, what)
 
 
-def delete_tag(run: Runner, root: Path, tag: str) -> list[str]:
-    """Remove the scratch tag on GitHub (when it is there) and locally; returns what could NOT be removed. The remote
-    removal is a push, queued on the creation's host lock; the probes and the local delete are not."""
+def delete_tag(run: Runner, root: Path, tag: str, on_github: bool = True) -> list[str]:
+    """Remove the scratch tag ``on_github`` (when it is there) and locally; returns what could NOT be removed. The
+    remote removal is a push, queued on the creation's host lock; the probes and the local delete are not."""
     failures: list[str] = []
     steps = (
         (["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], ["git", "push", "origin", f":refs/tags/{tag}"]),
         (["git", "tag", "--list", tag], ["git", "tag", "-d", tag]),
     )
-    for probe, remove in steps:
+    for probe, remove in steps if on_github else steps[1:]:
         try:
             if checked(run, probe, root, f"looking for the scratch tag {tag}").strip():
                 with push_slot(f"deleting the scratch tag {tag}") if remove[1] == "push" else nullcontext(0.0):
@@ -275,7 +275,7 @@ def _node(out: str, run_id: int) -> dict[str, object]:
 
 def run_status_of(out: str, run_id: int, request_id: str, sha: str) -> str:
     """The run's status in REST's words (``queued``, ``in_progress``, ``completed``...), proven to be this request's
-    run; ValueError when unreadable, RemoteRefusal when the answer is another run's."""
+    run; ValueError when unreadable or not titled yet, RemoteRefusal when the answer is another run's."""
     node = _node(out, run_id)
     if node.get("databaseId") != run_id:
         raise RemoteRefusal(f"run {run_id}'s page resolved to run {node.get('databaseId')!r}; its status is not read")
@@ -287,6 +287,8 @@ def run_status_of(out: str, run_id: int, request_id: str, sha: str) -> str:
     title = str(node.get("displayTitle") or "")
     if title.split() == [TITLE_WORD, request_id, sha] or (title == PLACEHOLDER_TITLE and status in QUEUED_STATES):
         return status
+    if title == PLACEHOLDER_TITLE:
+        raise ValueError(f"run {run_id} is {status} but still titled {title!r}: not proven this request's run yet")
     raise RemoteRefusal(f"run {run_id} is titled {title!r}, not '{TITLE_WORD} {request_id} {sha}': it is not proven "
                         "this request's run")
 
@@ -381,15 +383,16 @@ def recorded_selection(out: str, run_id: int) -> tuple[str, ...] | None:
 
 
 def collect(run: Runner, cwd: Path, repo: str, run_id: int, request_id: str, sha: str) -> Result:
-    """The run's result, read from its artifact and accepted only when the artifact matches the recorder's seal."""
+    """The run's result, read from its artifact only once the artifact matches the recorder's seal, so no refusal
+    ever quotes files the recorder did not vouch for (#6130)."""
     with tempfile.TemporaryDirectory(prefix="agent-pytest-") as tmp:
         checked(run, ["gh", "run", "download", str(run_id), "-R", repo, "-n", f"agent-pytest-{request_id}",
                       "-D", tmp], cwd, f"collecting run {run_id}'s result artifact")
-        result = read_result(Path(tmp), run_id, sha)
         answer = checked(run, seal_argv(repo, run_id), cwd, f"reading run {run_id}'s result seal")
         sealed = recorded_seal(answer, run_id)
-        if seal_of(Path(tmp)) != sealed:
+        actual = seal_of(Path(tmp))
+        if actual != sealed:
             raise RemoteRefusal(f"run {run_id}'s artifact is not the result its recorder job sealed (seal "
-                                f"{sealed[:12]}..., artifact {seal_of(Path(tmp))[:12]}...); not a result")
-        return replace(result, selection=recorded_selection(answer, run_id),
+                                f"{sealed[:12]}..., artifact {actual[:12]}...); not a result")
+        return replace(read_result(Path(tmp), run_id, sha), selection=recorded_selection(answer, run_id),
                        whole_file_credit=recorded_credit(answer, run_id))

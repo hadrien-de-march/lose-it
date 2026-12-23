@@ -14,7 +14,8 @@ of the board's other reads, whatever a token file holds. REST only, no GraphQL.
 
 Which grants are read in full (claims, approval): every open grant and every grant touched in the last
 :data:`READ_DAYS` days, so a closed, fully spent grant older than that costs no call. Its slot labels are read
-with the others, so a slot over its size still shows.
+with the others, so a slot over its size still shows. Its claims are not read, and ``Ledger.skipped_grants`` says so:
+a claim updates its grant, so only claims older than the last :data:`READ_DAYS` days can be missing.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import claude_review_grants_flows as flows
 import claude_review_grants_ops as ops
@@ -86,6 +88,8 @@ class Ledger:
     requests: tuple[RequestReading, ...]
     #: The creation time of the oldest grant issue; ``""`` when the ledger holds none.
     first_grant_at: str
+    #: Closed grants whose claims were not read (untouched for :data:`READ_DAYS` days); 0: every claim was read.
+    skipped_grants: int = 0
 
 
 def _default_api(ctx: Context, ledger: str) -> Api:
@@ -109,8 +113,16 @@ def _default_api(ctx: Context, ledger: str) -> Api:
 API_FACTORY: Callable[[Context, str], Api] = _default_api
 
 
+def _block(path: Path, name: str, value: object) -> dict[object, object]:
+    """``value`` as a mapping; anything else is :class:`MeasureError`, never "not configured"."""
+    if not isinstance(value, dict):
+        raise MeasureError(f"read {path}", f"{name} must be a mapping, got {type(value).__name__}")
+    return value
+
+
 def ledger_repo(ctx: Context) -> str:
-    """``review.claude_grants.ledger_repo`` of ``.hstack.yaml``; this repository when absent."""
+    """``review.claude_grants.ledger_repo`` of ``.hstack.yaml``; this repository when absent. A malformed block is
+    :class:`MeasureError`: read as absent, it graded the wrong ledger green."""
     path = ctx.repo_root / CONFIG_NAME
     if not path.is_file():
         return ctx.repo
@@ -120,11 +132,13 @@ def ledger_repo(ctx: Context) -> str:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise MeasureError(f"read {path}", f"not readable YAML ({type(exc).__name__})") from None
-    review = doc.get("review") if isinstance(doc, dict) else None
-    block = review.get("claude_grants") if isinstance(review, dict) else None
-    named = block.get("ledger_repo") if isinstance(block, dict) else None
-    if named is None:
+    # The config loader's rules: `review:` with nothing under it is absent, any other present block is a mapping.
+    raw = _block(path, "the file", doc).get("review")
+    review = {} if raw is None else _block(path, "review", raw)
+    block = _block(path, "review.claude_grants", review.get("claude_grants", {}))
+    if "ledger_repo" not in block:
         return ctx.repo
+    named = block["ledger_repo"]
     if not isinstance(named, str) or not valid_repo(named):
         raise MeasureError(f"read {path}", f"review.claude_grants.ledger_repo is {named!r}, not owner/name")
     return named
@@ -188,14 +202,16 @@ def read_ledger(api: Api, ledger: str, now: datetime) -> Ledger:
     copies = _copies(issues)
     readings: list[GrantReading] = []
     claims: list[Claim] = []
+    skipped = 0
     for grant in rules.grants(issues):
         issue = created[grant.issue]
         full = issue.state == "open" or grant.issue in recent
+        skipped += int(not full)
         reading, found = _grant_reading(api, ledger, grant, issue.created_at, labels, full)
         readings.append(replace(reading, copies=copies.get(grant.approval, ())))
         claims += found
     first = min((issue.created_at for issue in issues), key=rules.parse_time, default="")
-    return Ledger(ledger, now, tuple(readings), tuple(claims), _requests(api, ledger), first)
+    return Ledger(ledger, now, tuple(readings), tuple(claims), _requests(api, ledger), first, skipped)
 
 
 def read(ctx: Context) -> Ledger:

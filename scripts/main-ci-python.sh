@@ -9,7 +9,8 @@
 # PyYAML or can build a venv (imports ensurepip): the candidate order of the control workflows' resolver,
 # templates/ci/workflows/control-python.partial.j2. A consumer's Linux control boxes ship only python3 3.14, so a
 # bare python3.12 default failed there (hstack#5886). None qualifies: it refuses, naming each candidate and what it
-# said. The partial is inline workflow bash that this script cannot include, and this script runs from the checked
+# said. A candidate whose PyYAML is there but does not import is not passed over: the helper refuses at once, with its
+# traceback. The partial is inline workflow bash that this script cannot include, and this script runs from the checked
 # out commit, which a workflow template cannot read: so each keeps its own loop, and
 # tests/test_main_ci_python_helper.py pins the order and the refusal wording of both.
 #
@@ -49,12 +50,22 @@ python_version() {
   found_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 }
 
-# Succeed when interpreter $2 (named $1, at version $3) imports PyYAML or can build a venv to install it into.
+# Fail the job on interpreter $1, whose PyYAML import failed with $2 for another reason than yaml being absent.
+refuse_broken_yaml() {
+  echo "::error title=Main CI refused::$1 has PyYAML but cannot import it; the traceback follows." >&2
+  printf '%s\n' "$2" >&2
+  exit 1
+}
+
+# Succeed when interpreter $2 (named $1, at version $3) imports PyYAML or can build a venv to install it into. A
+# PyYAML that is there but broken ends the whole resolution (default_python runs in a command substitution, whose
+# exit status set -e propagates): a later candidate would hide the traceback.
 python_usable() {
   local name="$1" path="$2" version="$3" yaml_said pip_said
   if yaml_said="$("${path}" -c 'import yaml' 2>&1)"; then
     return 0
   fi
+  [[ "${yaml_said}" == *"No module named 'yaml'"* ]] || refuse_broken_yaml "${path}" "${yaml_said}"
   if pip_said="$("${path}" -c 'import ensurepip' 2>&1)"; then
     return 0
   fi
@@ -96,11 +107,7 @@ if probe="$("${resolved}" -c 'import yaml' 2>&1)"; then
   printf '%s\n' "${resolved}"
   exit 0
 fi
-if [[ "${probe}" != *"No module named 'yaml'"* ]]; then
-  echo "::error title=Main CI refused::${resolved} has PyYAML but cannot import it; the traceback follows." >&2
-  printf '%s\n' "${probe}" >&2
-  exit 1
-fi
+[[ "${probe}" == *"No module named 'yaml'"* ]] || refuse_broken_yaml "${resolved}" "${probe}"
 venv="${RUNNER_TEMP:?is unset; scripts/main-ci-python.sh runs inside a GitHub Actions job}/main-ci-selector-python"
 if [[ ! -x "${venv}/bin/python" ]]; then
   echo "::notice::${resolved} has no PyYAML; the Main CI selector runs from ${venv}, a venv with PyYAML only (hstack#3376)." >&2

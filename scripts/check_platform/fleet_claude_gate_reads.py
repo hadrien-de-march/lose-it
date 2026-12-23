@@ -33,6 +33,8 @@ ROTATION_VARIABLE = "AGENT_REVIEW_REVIEWERS"
 #: Where a review job stages its review script and policy from, in the review workflow's lookup order.
 REVIEW_DIRS = (".github", "scripts")
 REVIEW_SCRIPT = "agent-review.sh"
+#: Commits before the head read for a status while the head's own check still runs (:func:`adoption`).
+LOOKBACK = 10
 POLICY_FILE = "agent-review-policy.sh"
 _POLICY_LINE = re.compile(r'^AGENT_REVIEW_REVIEWERS="([^"]*)"', re.MULTILINE)
 _STATUS_JQ = (f'{{sha: .sha, statuses: [.statuses[] | select(.context == "{ADOPTION_CONTEXT}") '
@@ -64,6 +66,10 @@ class Adoption:
     blob: str
     #: ``{"state", "description"}`` of the newest ``claude-review-gate-adoption`` status; ``None``: none set.
     status: Mapping[str, str] | None
+    #: The commit that status is on: the head, or an earlier one; ``""`` when there is none.
+    status_at: str = ""
+    #: What else was looked at when there is none, for the message.
+    looked: str = ""
 
 
 def grants_block(text: str, where: str) -> Mapping[str, object]:
@@ -174,22 +180,47 @@ def _script_blob(ctx: Context, repo: str, head: str, runner: GhRunner | None) ->
     return "", ""
 
 
-def adoption(ctx: Context, repo: str, runner: GhRunner | None) -> Adoption:
-    """The adoption evidence on the default-branch head; ``script`` is ``""`` when no review script is there."""
+def _status_on(ctx: Context, repo: str, ref: str, runner: GhRunner | None) -> tuple[str, Mapping[str, str] | None]:
+    """The sha ``ref`` names and the newest adoption status on it."""
+    path = f"repos/{repo}/commits/{ref}/status"
+    combined = owner_json(ctx, path, jq=_STATUS_JQ, ttl=TTL_LIVE_SECONDS, runner=runner)
+    if not isinstance(combined, dict) or not isinstance(combined.get("sha"), str):
+        raise MeasureError(f"gh api {path}", f"expected a head sha, got {combined!r}")
+    statuses = combined.get("statuses")
+    if not isinstance(statuses, list):
+        raise MeasureError(f"gh api {path}", f"expected statuses, got {statuses!r}")
+    newest = statuses[0] if statuses and isinstance(statuses[0], dict) else None
+    return combined["sha"], {key: str(newest.get(key) or "") for key in ("state", "description")} if newest else None
+
+
+def _earlier_status(ctx: Context, repo: str, head: str, runner: GhRunner | None, lookback: int) -> tuple[
+        str, Mapping[str, str] | None]:
+    """The newest status, pass or fail, on the ``lookback`` commits before ``head``, and its commit."""
+    path = f"repos/{repo}/commits?sha={head}&per_page={lookback + 1}"
+    shas = owner_json(ctx, path, jq="[.[].sha]", ttl=TTL_LIVE_SECONDS, runner=runner)
+    if not isinstance(shas, list) or not all(isinstance(sha, str) for sha in shas):
+        raise MeasureError(f"gh api {path}", f"expected a list of shas, got {shas!r}")
+    for sha in shas[1:]:
+        _, status = _status_on(ctx, repo, sha, runner)
+        if status is not None:
+            return sha, status
+    return "", None
+
+
+def adoption(ctx: Context, repo: str, runner: GhRunner | None, lookback: int = 0) -> Adoption:
+    """The adoption evidence on the default-branch head; ``script`` is ``""`` when no review script is there.
+
+    With ``lookback``, a head that carries no status YET is judged on the newest one within that many commits before
+    it: the check needs a minute or two after every push, and a status binds the BYTES of the script it checked, so it
+    proves the head exactly while the head's script is the same blob (the caller compares them)."""
     answer = owner_json(ctx, f"repos/{repo}", jq="{default_branch: .default_branch}", ttl=TTL_LIVE_SECONDS,
                         runner=runner)
     branch = answer.get("default_branch") if isinstance(answer, dict) else None
     if not isinstance(branch, str) or not branch:
         raise MeasureError(f"gh api repos/{repo}", f"expected its default branch, got {answer!r}")
-    combined = owner_json(ctx, f"repos/{repo}/commits/{branch}/status", jq=_STATUS_JQ, ttl=TTL_LIVE_SECONDS,
-                          runner=runner)
-    if not isinstance(combined, dict) or not isinstance(combined.get("sha"), str):
-        raise MeasureError(f"gh api repos/{repo}/commits/{branch}/status", f"expected a head sha, got {combined!r}")
-    statuses = combined.get("statuses")
-    if not isinstance(statuses, list):
-        raise MeasureError(f"gh api repos/{repo}/commits/{branch}/status", f"expected statuses, got {statuses!r}")
-    head = combined["sha"]
+    head, status = _status_on(ctx, repo, branch, runner)
     script, blob = _script_blob(ctx, repo, head, runner)
-    newest = statuses[0] if statuses and isinstance(statuses[0], dict) else None
-    status = {key: str(newest.get(key) or "") for key in ("state", "description")} if newest else None
-    return Adoption(head, script, blob, status)
+    at = head if status is not None else ""
+    if status is None and script and lookback:
+        at, status = _earlier_status(ctx, repo, head, runner, lookback)
+    return Adoption(head, script, blob, status, at, f" nor on the {lookback} commits before it" if lookback else "")

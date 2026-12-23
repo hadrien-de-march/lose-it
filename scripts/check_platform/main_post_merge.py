@@ -15,7 +15,8 @@ refreshers set from the verdict (each exits non-zero on a red or an unreadable r
 * A job CANCELLED or SKIPPED never reached its verdict: skipped and counted. A passing verdict read past one is a
   WARN, never a PASS (the refresher is not finishing its ticks); none graded among :data:`SCAN_RUNS` is a WARN.
 * A FAILED job grades FAIL with its verdict line; a success older than ``max_age_hours`` is a WARN.
-* A graded job that printed no verdict line is UNKNOWN.
+* A graded job that printed no verdict line is UNKNOWN, and so is a failed one whose verdict line starts
+  :data:`UNREADABLE`: the refresher could not read GitHub, so it says nothing about main's shards.
 
 Reads (REST only): one run listing, one job listing per run scanned, one log of the graded job (cached settled).
 """
@@ -38,6 +39,8 @@ JOBS_JQ: Final = "[.jobs[]|{id,name,conclusion}]"
 #: Completed runs scanned for one whose job reached a result; a push burst supersedes a few queued ticks.
 SCAN_RUNS: Final = 20
 UNGRADED: Final = frozenset({"cancelled", "skipped"})
+#: How a refresher's verdict line starts when its evidence could not be read (``deploy_proof_refresher``).
+UNREADABLE: Final = "UNREADABLE:"
 
 
 @dataclass(frozen=True)
@@ -117,9 +120,15 @@ def build(ctx: Context, refresher: PostMerge) -> Row:
     run, job = found.found
     created = parse_instant(str(run.get("created_at")))
     passed = job.get("conclusion") == "success"
-    value = (f"{'GREEN' if passed else str(job.get('conclusion')).upper()} at {ctx.when(created)}: "
-             f"{_verdict(ctx, refresher, run, job)[:260]}{found.note(refresher.job)}")
+    verdict = _verdict(ctx, refresher, run, job)
+    unread = not passed and verdict.startswith(UNREADABLE)
+    grade = "GREEN" if passed else "NOT GRADED" if unread else str(job.get("conclusion")).upper()
+    value = f"{grade} at {ctx.when(created)}: {verdict[:400 if unread else 260]}{found.note(refresher.job)}"
     evidence = (str(run.get("html_url")),)
+    if unread:
+        return Row(ROW, SECTION, Status.UNKNOWN, value, TARGET, evidence,
+                   f"main's shards are not known red: `gh workflow run {refresher.workflow}`, and if it is unreadable "
+                   f"again read `gh run view {run.get('id')} --log` for the read that failed")
     if not passed:
         return Row(ROW, SECTION, Status.FAIL, value, TARGET, evidence,
                    f"read `gh run view {run.get('id')} --log` (its verdict line names each red shard), then fix the "

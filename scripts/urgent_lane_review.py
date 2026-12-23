@@ -243,10 +243,12 @@ class Tick:
     def handle(self, merge: LaneMerge) -> None:
         """Act on the verdict on the PR; the dispatch retry runs apart (:func:`_tick_all`), so it never blocks this.
 
-        Its parts fail apart, raised together at the end: an unreadable newer verdict (a malformed one, a failed
-        permission lookup) still leaves the recorded one acted on, and a failed decision never skips the follow-up.
+        Its parts fail apart, raised together at the end: unreadable comments or an unreadable newer verdict (malformed,
+        a failed permission lookup) still leave the recorded one acted on, and a failed decision never skips the
+        follow-up. With no comments read the lane never reopens: no ``DECIDED:`` was seen.
         """
-        comments, permission, failures = pr_comments(merge.repo, merge.pr), self.permission(merge.repo), list[str]()
+        permission, failures = self.permission(merge.repo), list[str]()
+        comments = _attempt(failures, "the PR's comments", functools.partial(pr_comments, merge.repo, merge.pr)) or []
         fresh = _attempt(failures, "the verdict on the PR", functools.partial(head_verdict, comments, merge.head,
                                                                                permission))
         recorded = merge.verdict()

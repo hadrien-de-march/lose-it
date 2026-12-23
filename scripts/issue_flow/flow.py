@@ -6,7 +6,7 @@ An issue no source claims counts in a row of its own, :data:`UNREGISTERED`, so n
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from statistics import median
@@ -111,14 +111,26 @@ class BoardRow:
         return found
 
 
-def board_rows(open_now: list[Issue], sources: tuple[Source, ...], now: datetime) -> list[BoardRow]:
-    """One row per declared source: its stock, the age of its oldest issue, and its duplicated keys."""
+def board_rows(open_now: Sequence[Issue], sources: tuple[Source, ...], now: datetime,
+               sealed: frozenset[int] = frozenset()) -> list[BoardRow]:
+    """One row per declared source: its stock, the age of its oldest issue, and its duplicated keys. A ``sealed``
+    theme tracker counts in the stock and duplicates nothing: its successor carries the same key."""
     rows = []
     for source in sources:
         mine = [issue for issue in open_now if classify(issue, sources) is source]
         oldest = max(((now - issue.created_at).total_seconds() / 86400 for issue in mine), default=None)
-        rows.append(BoardRow(source, len(mine), oldest, _twins(mine, source.key_of)))
+        rows.append(BoardRow(source, len(mine), oldest,
+                             _twins([issue for issue in mine if issue.number not in sealed], source.key_of)))
     return rows
+
+
+def board_twins(open_now: Sequence[Issue], sources: tuple[Source, ...]) -> frozenset[int]:
+    """Every open issue that shares its key with another one of its source."""
+    found: set[int] = set()
+    for source in sources:
+        mine = [issue for issue in open_now if classify(issue, sources) is source]
+        found.update(*_twins(mine, source.key_of).values())
+    return frozenset(found)
 
 
 def _twins(issues: list[Issue], key_of: Callable[[Issue], str | None]) -> dict[str, list[int]]:

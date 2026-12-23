@@ -35,7 +35,7 @@ from deploy_evidence_config import EvidenceConfig
 from deploy_evidence_gh import GhCredentialError, credential_hint, gh
 
 from check_platform.config import BoardConfig
-from check_platform.rows import BOARD_COMMAND, MeasureError, Row, raise_for_gh_failure, unknown_row
+from check_platform.rows import BOARD_COMMAND, MeasureError, OfflineMiss, Row, raise_for_gh_failure, unknown_row
 
 #: A listing that changes with every push or merge.
 TTL_LIVE_SECONDS = 300
@@ -194,7 +194,7 @@ class GhReader:
         if entry is not None and (self._offline or self._now - float(str(entry["at"])) <= ttl):
             return entry["data"], True
         if self._offline:
-            raise MeasureError(f"{BOARD_COMMAND} --offline", f"no cached answer for {key}; rerun without --offline")
+            raise OfflineMiss(f"{BOARD_COMMAND} --offline", f"no cached answer for {key}; rerun without --offline")
         if self.refusal:
             # Enforced HERE, before any producer runs: a reused helper shells out to gh itself and
             # would otherwise read as the ambient account, behind the refusing runner's back.

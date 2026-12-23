@@ -75,8 +75,11 @@ reviews. Before a Claude rung's probe, the cascade asks the sibling
 helper) for this run's slot. With no approval left, the rung is skipped as
 `CLAUDE-REVIEW-APPROVAL-NEEDED`, the review is listed on the request, and when
 no other rung answered the verdict is INFRASTRUCTURE, "waiting for approval",
-naming the request: the founders' approval or another reviewer answering
-again re-runs it. An unreadable ledger skips the rung as
+naming the request. This gate only skips; two separately installed services
+re-run the review: the approval relay (`hstack review-grant relay`) after the
+founders' approval, and the re-run janitor once another reviewer answers
+again. Where neither runs, re-run the job by hand once a grant is available.
+An unreadable ledger skips the rung as
 `CLAUDE-REVIEW-APPROVAL-UNPROVABLE` (fail closed). No variable turns the gate
 off. The ledger is `review.claude_grants.ledger_repo` (rendered as
 `AGENT_REVIEW_CLAUDE_GRANT_LEDGER_REPO`; empty = the repository itself); its
@@ -126,6 +129,20 @@ lever, because identical code at another path can still hide a removed
 safeguard. A large sync may come out bigger; the size bounds report that
 honestly.
 
+**The consumer's own lines a render overwrites.** A stub says what a file
+became, not what it lost. For every stubbed file that loses lines, the runner
+rebuilds the previous version from the diff (proven by the blob ids the diff
+names), renders the previous pin with the merge base's `.hstack.yaml`, and
+lists beside the stubs the removed lines that render did not have (hstack#6128).
+A clean re-render lists nothing and its input does not change. When the
+previous render cannot be proven, the block says why; it then lists a file's
+removed lines as `UNCLASSIFIED`, except a file whose previous bytes equal the
+hash the merge base's ledger records. The whole block takes at most 60,000 bytes,
+and less (never under 2,000) when the review request would otherwise pass the
+single-call bound; every cut is counted in it. When the runner cannot read what
+the stubs would hide, it stubs nothing. While it lists lines, the `hstack-sync` label cannot turn
+an oversize sync into a PASS without a review.
+
 **Structured verdict, not prose.** The reviewer is required to return JSON
 matching a fixed schema with `additionalProperties: false` at every level: a
 top-level `verdict`, a `findings` array, and an optional `redirect_to_hstack`
@@ -149,6 +166,11 @@ turns live in `.hstack.yaml`, not in the workflow or script:
 - `review.medium_blocks_merge` (default `true`) — whether a MEDIUM finding
   blocks merge the same as a HIGH, or is advisory (see
   `docs/pr-authoring.md` / CLAUDE.md "Agent PR Review").
+- `review.medium_classes` (a default list of 12) — the ids and definitions a
+  MEDIUM finding is classed by. The verdict comment prints them in one line
+  above its sections, `**MEDIUM classes:** <id>, <id>, ...`, in the order of the
+  `### MEDIUM` section: `unlabelled` for a MEDIUM with no class or an id outside
+  the list, `_none_` when the verdict has no MEDIUM.
 - `ci_review_runner_labels` — which self-hosted runner pool the `agent-review`
   job asks for (kept separate from the heavier test-lane pool so review
   throughput is never starved by test-lane contention).

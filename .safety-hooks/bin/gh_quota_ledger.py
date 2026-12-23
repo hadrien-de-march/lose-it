@@ -11,8 +11,8 @@ A caller is named by ``HSTACK_GH_CALLER`` when set, else the launchd job (``XPC_
 parent process runs.
 
 What it sees: every call through ``.safety-hooks/gh-only/gh`` (the daemons' entry point, every class), plus the calls
-the ``gh`` wrapper hands to the floor (the REST groups, including class ``critical``). It cannot see a caller
-running the real ``gh`` by path or talking to the API without ``gh``.
+the ``gh`` wrapper hands to the floor (every command that can send a request, of every class; hstack#6506). It cannot
+see a caller running the real ``gh`` by path or talking to the API without ``gh``.
 A paginated read is one line though it sends one request per page; the report counts those apart.
 
 What a line holds is an ALLOWLIST, so no caller-supplied text can reach it (operator, 2026-11-11, after four
@@ -32,9 +32,10 @@ What a line holds is an ALLOWLIST, so no caller-supplied text can reach it (oper
 - ``credential``: ``user``, ``app_installation`` or ``unknown`` (a call that can reach a host other than github.com),
   from the token's documented prefix only (``gh_quota_credential``, hstack#5526); a line without it reads ``unknown``;
 - of the calling process, the executable itself, or for an interpreter only the exact forms
-  ``<interpreter> <existing file>`` and ``python -m <module>`` (``script_of``), never a scan of its arguments. The
-  calling process is the parent, or past a gh shim the first process that is no shim; ``via`` names the nearest
-  shim passed (``gh_quota_caller``, hstack#6796).
+  ``<interpreter> <existing file>`` (for Python also after switches that take no value, ``-u``, ``-I -B``) and
+  ``python -m <module>`` (``script_of``), never a scan of its arguments. The calling process is the parent, or past a
+  gh shim the first process that is no shim (``gh_quota_caller``, hstack#6796); for an inline Python, perl, node or
+  ruby program it is the nearest ancestor that runs a script. ``via`` names the shim or the inline program passed.
 Anything else reads ``(unrecognised)``, ``{}`` or ``(no script file)``. A header, a field, a body, any flag value,
 any owner, repo, id or ref, any part of a query and any other argument are never written.
 ``HSTACK_GH_LEDGER=0`` turns the record off; files older than ``KEEP_HOURS`` go when a new hour's file starts.
@@ -53,7 +54,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_quota_argv import BYPASS_CAUSES, CREDENTIAL_CLASSES, call_shape  # noqa: E402 - the sibling file
-from gh_quota_caller import is_gh_layer, on_path, parent_words, past_gh_layers  # noqa: E402 - ditto
+from gh_quota_caller import (  # noqa: E402 - ditto
+    NO_SCRIPT,
+    inline_program,
+    is_gh_layer,
+    parent_words,
+    past_gh_layers,
+    script_behind,
+    script_name,
+)
+from gh_quota_caller import interpreter as _interpreter  # noqa: E402 - ditto
 from gh_quota_credential import credential_class  # noqa: E402 - ditto
 
 KEEP_HOURS = 48
@@ -71,7 +81,6 @@ SECRET_ASSIGNMENT = re.compile(
     r"\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASS|KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|SESSION|SIGNATURE)[A-Za-z0-9_]*)=.*",
     re.IGNORECASE | re.DOTALL)
 URL_CREDENTIALS = re.compile(r"(//)[^/@\s]+@")
-MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 #: gh's command groups and verbs: a word in that position that is not one of them (a positional argument, a typo)
 #: is left out, so an argument can never pass for a command word.
 GH_GROUPS = frozenset(
@@ -99,7 +108,6 @@ REST_PATH_WORDS = frozenset(
 REST_NAMESPACES = frozenset({"actions", "git", "search", "user", "dependabot", "code-scanning", "secret-scanning"})
 #: Leading words and how many values follow them (``repos/{owner}/{repo}``).
 REST_PREFIX_VALUES = {"repos": 2, "orgs": 1, "users": 1, "enterprises": 1}
-INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "env", "python", "uv", "node", "perl", "ruby"})
 HIDDEN = "…"
 #: Where a session or agent names itself, first match wins; only an id-shaped value is written (hstack#4872).
 SESSION_ENV = ("HSTACK_GH_SESSION", "HSTACK_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID")
@@ -166,48 +174,27 @@ def query_present(endpoint: str) -> bool:
     return bool(endpoint.partition("?")[2])
 
 
-def _interpreter(word: str) -> bool:
-    """``bash``, ``python3.14``, the macOS framework's ``Python``: a program that runs the NEXT word."""
-    return Path(word).name.lower().rstrip("0123456789.") in INTERPRETERS
-
-
-def _program(word: str) -> str | None:
-    """``word`` when it names an executable (a file, or a name on PATH; a login shell's ``-zsh`` counts), else None."""
-    name = word.lstrip("-")
-    return name if name and (os.path.isfile(name) or on_path(name)) else None
-
-
 def script_of(words: Sequence[str]) -> str:
-    """What the parent runs, NEVER an argument of it (#4186 review: any argument can carry a credential).
-
-    Two exact invocation forms, and no scan of the arguments (operator, 2026-11-11, after round 4 found a scan that
-    read past ``bash -c``): ``<interpreter> <existing file>`` names the file, and ``python -m <module>`` the module.
-    A program that is not an interpreter is named itself. Everything else (inline code, stdin, options before the
-    script, ``env VAR=x ...``) reads ``<interpreter> (no script file)``.
-    """
-    if not words:
-        return "unattributed (empty command line)"
-    program = _program(words[0])
-    if program is None:
-        return "unattributed (argv[0] names no executable)"
-    name = Path(program).name
-    if not _interpreter(program):
-        return scrub(program)
-    if len(words) > 1 and not words[1].startswith("-") and os.path.isfile(words[1]):
-        return scrub(words[1])
-    is_python = name.lower().rstrip("0123456789.") == "python"
-    if is_python and len(words) > 2 and words[1] == "-m" and MODULE_NAME.fullmatch(words[2]):
-        return scrub(f"{name} -m {words[2]}")
-    return f"{name} (no script file)"
+    """:func:`gh_quota_caller.script_name` (what the parent runs, never an argument of it), scrubbed."""
+    return scrub(script_name(words))
 
 
 def parent_script(pid: int) -> tuple[str, str]:
     """``(script_of`` the caller, the label of the nearest gh shim passed or ``"")``: the caller is ``pid``, or past a
-    gh shim the first process that is none; a failed read is said on stderr and recorded as ``unattributed (<why>)``."""
+    gh shim the first process that is none; an inline program (``inline_program``) gives its place to the script it
+    runs in, and is the label when no shim was passed. A failed read is said on stderr and recorded as
+    ``unattributed (<why>)``."""
+    def is_layer(seen: Sequence[str]) -> bool:
+        return is_gh_layer(seen, GH_GROUPS, GH_VERBS, _interpreter)
+
     try:
-        words, layer = past_gh_layers(pid, parent_words, lambda seen: is_gh_layer(seen, GH_GROUPS, GH_VERBS,
-                                                                                    _interpreter))
-        return script_of(words), caller_label({}, script_of(layer)) if layer else ""
+        words, layer = past_gh_layers(pid, parent_words, is_layer)
+        script, via = script_of(words), caller_label({}, script_of(layer)) if layer else ""
+        if script.endswith(NO_SCRIPT) and inline_program(words):
+            owner = script_behind(pid, parent_words, is_layer)
+            if owner:
+                return script_of(owner), via or script
+        return script, via
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"hstack/gh: call ledger could not read parent process {pid} ({type(exc).__name__}: {exc}); "
               "recording the call as unattributed", file=sys.stderr)
@@ -234,8 +221,8 @@ def ledger_path(root: Path, now: float) -> Path:
 
 def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, env: Mapping[str, str],
                now: float, parent: str, cache: str = "bypass", cache_cause: str = "", bypass_cause: str = "",
-               cache_log_error: str = "", remaining: int | None = None, revalidated_304: bool = False,
-               credential: str = "unknown", via: str = "", http_status: int | None = None) -> bytes:
+               cache_log_error: str = "", remaining: int | None = None, revalidated_304: bool = False, via: str = "",
+               credential: str = "unknown", http_status: int | None = None, stopped_mid_run: bool = False) -> bytes:
     """One call as one JSON line of allowlisted fields; each free field is capped, so the line stays atomic."""
     shape = call_shape(argv)
     entry: dict[str, object] = {
@@ -249,8 +236,9 @@ def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: boo
     }
     if isinstance(remaining, int) and not isinstance(remaining, bool) and remaining >= 0:
         entry["remaining"] = remaining
-    if revalidated_304:
-        entry["revalidated_304"] = True
+    # A read stopped mid-run was sent, then the floor stopped it: not `refused`, which never reached GitHub.
+    flags = (("revalidated_304", revalidated_304), ("stopped_mid_run", stopped_mid_run))
+    entry.update({name: True for name, on in flags if on})
     if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
         entry["http_status"] = http_status
     if via:
@@ -267,7 +255,8 @@ def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: boo
 def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, root: Path,
            env: Mapping[str, str], now: float | None = None, parent_pid: int | None = None, cache: str = "bypass",
            cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
-           revalidated_304: bool = False, real_gh: str = "", http_status: int | None = None) -> None:
+           revalidated_304: bool = False, real_gh: str = "", http_status: int | None = None,
+           stopped_mid_run: bool = False) -> None:
     """Append one call to its hourly file in one O_APPEND write; ``real_gh`` answers ``credential_class``."""
     if env.get("HSTACK_GH_LEDGER", "").strip() == "0":
         return
@@ -276,7 +265,7 @@ def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, r
     line = entry_line(argv, klass=klass, rest_read=rest_read, refused=refused, env=env, now=now, parent=parent,
                       cache=cache, cache_cause=cache_cause, cache_log_error=cache_log_error, remaining=remaining,
                       revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv),
-                      bypass_cause=bypass_cause, via=via, http_status=http_status)
+                      bypass_cause=bypass_cause, via=via, http_status=http_status, stopped_mid_run=stopped_mid_run)
     path = ledger_path(root, now)
     fresh = not path.exists()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)

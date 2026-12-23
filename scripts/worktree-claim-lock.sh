@@ -58,7 +58,9 @@ _claim_try_slot_finish_steps() {
   _claim_require_checkout_mode || return 0
   _claim_stage_publish || return 0  # the slot path appears only now, ready
   _claim_stamp_session || return 1
-  _claim_split_clear_populating || { __r__claim_try_slot=1; return 0; }
+  # Under the mutex: a claim admitting itself there read the free space before it scans the reservations, so one
+  # retired in between would be counted in neither.
+  _claim_split_locked _claim_split_clear_populating || { __r__claim_try_slot=1; return 0; }
 
   _claim_print_exports
   { __r__claim_try_slot=0; return 0; }

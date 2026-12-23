@@ -7,8 +7,9 @@ PASS with no open request. WARN, each finding naming what to do:
   ``/approve-claude-reviews`` on it. More than one unapproved request open is its own finding (the relay merges
   them into the lowest-numbered one);
 * an approved request whose reconciliation is not finished 30 minutes after the approval. With no relay record on it
-  the relay is down, and the jobs not yet recorded are named; with records on it the relay is running and a job still
-  without one is pending verification (the job's verdict is not yet there);
+  the relay is down, and the jobs not yet recorded are named; with records on it the relay is running and every job
+  still without one is pending verification (the job's verdict is not yet there), whenever it asked: the 30 minutes
+  run from the approval only;
 * a notice-uncertain record: the room was unreadable when the founders were to be told.
 
 The records are the relay's (row 6): a waiting record is ``hstack-claude-review-waiting`` (a review job asking), a
@@ -99,21 +100,19 @@ def _approved(request: RequestReading, ledger: Ledger, ctx: Context) -> list[Fin
     if approval is None or ledger.now - rules.parse_time(approval.created_at) <= timedelta(minutes=RECONCILE_MINUTES):
         return []
     done = _recorded(request.comments)
-    missing = [(fields, c) for fields, c in waiting(request.comments)
+    missing = [fields for fields, _ in waiting(request.comments)
                if (fields["repo"], fields["run"], fields["job"]) not in done]
     number, at = request.issue.number, ctx.when(rules.parse_time(approval.created_at))
     if not done:
-        names = "; ".join(_job(fields) for fields, _ in missing) or "no waiting job listed"
+        names = "; ".join(_job(fields) for fields in missing) or "no waiting job listed"
         return [Finding(f"request #{number} approved at {at} and the relay has recorded nothing on it; jobs not yet "
                         f"recorded: {names}",
                         "run the relay of the Claude review grants on the development host "
                         "(`hstack review-grant relay --once`) and read why it did not")]
-    late = [fields for fields, c in missing if ledger.now - rules.parse_time(c.created_at)
-            > timedelta(minutes=RECONCILE_MINUTES)]
-    if not late:
+    if not missing:
         return []
-    return [Finding(f"request #{number}: {len(late)} jobs pending verification over {RECONCILE_MINUTES} minutes: "
-                    + "; ".join(_job(fields) for fields in late),
+    return [Finding(f"request #{number} approved at {at}: {len(missing)} jobs pending verification: "
+                    + "; ".join(_job(fields) for fields in missing),
                     "read each job's verdict on its PR: the relay re-runs a job only after its INFRASTRUCTURE "
                     "verdict naming the approval is there; a job that stays pending 2 hours is recorded refused")]
 

@@ -12,10 +12,12 @@ closes it (``Fixes #N``, a one-shot close: OPERATOR RULING
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
 
-from _deferral_theme_close import section_state, trusted_comment_bodies
+from _deferral_theme_close import section_state
 from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission
+from _theme_void_bodies import void_trusted_bodies
 from reconcile_tracker_classify import parse_tracker_findings
 
 #: ``(gh args, what) -> parsed JSON``; raises the reconciler's own refusal.
@@ -26,7 +28,8 @@ COMMENTS_KEY = "theme_comment_bodies"
 
 def attach_theme_comments(repo: str, rows: list[dict[str, object]], gh_json: GhJson) -> list[dict[str, object]]:
     """Each THEME tracker row with its TRUSTED comment bodies (sections and seals by writers, the watchdog's
-    ticks only; ``trusted_comment_bodies``); a per-parent row unchanged (no ``gh`` call)."""
+    ticks only), read past a partial's void seal like every other reader (``void_trusted_bodies``: before, a section
+    after one was never judged); a per-parent row unchanged (no ``gh`` call)."""
     permission_for = repo_permission(repo)  # each author asked once per run
     for row in rows:
         if not is_theme_tracker(str(row.get("title") or ""), str(row.get("body") or "")):
@@ -36,8 +39,13 @@ def attach_theme_comments(repo: str, rows: list[dict[str, object]], gh_json: GhJ
         comments = raw.get("comments") if isinstance(raw, dict) else None
         if not isinstance(comments, list):
             raise ValueError(f"{what}: `gh issue view` returned no comment list ({raw!r:.120})")
+
+        def sealer(args: Sequence[str], what: str = what) -> str:
+            return json.dumps(gh_json(list(args), what))
+
         try:
-            row[COMMENTS_KEY] = trusted_comment_bodies(comments, permission_for)
+            row[COMMENTS_KEY] = void_trusted_bodies(comments, permission_for, run_gh=sealer, repo=repo,
+                                                    tracker=int(str(row.get("number"))))
         except ThemeSectionError as exc:
             raise ValueError(f"{what}: {exc}") from exc
     return rows

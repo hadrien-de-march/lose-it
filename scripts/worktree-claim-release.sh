@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # shellcheck source=worktree-claim-ownership.sh
 source "${BASH_SOURCE[0]%/*}/worktree-claim-ownership.sh"
+# shellcheck source=worktree-claim-release-split.sh
+source "${BASH_SOURCE[0]%/*}/worktree-claim-release-split.sh"  # what runs before the host mutex
 # worktree-claim helpers: the ``release`` subcommand and its parts. Sourced by
 # worktree-claim.sh (split out of worktree-claim-status.sh for the size cap, #1489).
 
@@ -64,8 +66,8 @@ cmd_release() {
   local -a unreadable_slots=()
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
     [[ -d "$slot_dir" ]] || continue
-    local wt_path sname
-    sname="$(_slot_from_lock_dir "$slot_dir")"
+    local wt_path sname="${slot_dir##*/}"  # no process per lock folder: a host holds a hundred of them
+    sname="${sname#"${LOCK_PREFIX##*/}-"}" sname="${sname%.lock}"
     _release_read_candidate_path
     # Exact match, OR descendant boundary (``$wt_path/`` prefix) —
     # NOT a plain ``$wt_path*`` prefix, which was matching sibling
@@ -100,18 +102,14 @@ _release_check_intent() {
   return 0
 }
 
-# Read a candidate slot quietly: an unreadable worktree_path is remembered in unreadable_slots and read as
-# empty
-# Split out of cmd_release for the size cap (#1489) and called in place, so it runs in cmd_release's scope.
+# In cmd_release's scope: read a candidate slot quietly. An unreadable worktree_path reads as empty and is remembered.
 _release_read_candidate_path() {
   # Quiet read: siblings iterated before the target can have
   # corrupt metadata without killing the whole release.
-  if [[ -e "$slot_dir/worktree_path" ]] \
-       && ! wt_path=$(cat "$slot_dir/worktree_path" 2>/dev/null); then
-    wt_path=""
+  wt_path=""
+  if [[ -e "$slot_dir/worktree_path" ]] && ! _read_lock_field wt_path "$slot_dir/worktree_path" 2>/dev/null; then
     unreadable_slots+=("$slot_dir")
   fi
-  [[ -n "${wt_path+x}" ]] || wt_path=""
   return 0
 }
 
@@ -204,7 +202,11 @@ _release_matched_slot() {
   local expected_slot_root
   _release_check_slot_ownership
   [[ -z "$__r__release_matched_slot" ]] || return 0
+  _release_compare_facts
+  [[ -z "$__r__release_matched_slot" ]] || return 0
   _release_guard_local_work
+  [[ -z "$__r__release_matched_slot" ]] || return 0
+  _release_hand_over  # the unlocked survey ends here: the locked step it runs removes the worktree
   [[ -z "$__r__release_matched_slot" ]] || return 0
   _release_remove_worktree
   [[ -z "$__r__release_matched_slot" ]] || return 0
@@ -307,13 +309,14 @@ _release_check_nested_and_untracked() {
     echo "ERROR: release nested-git probe of '$wt_path' failed: ${WORKTREE_NESTED_GIT_ERROR:-unknown probe error}. Refusing to remove the worktree." >&2
     { __r__release_matched_slot=1; return 0; }
   fi
+  [[ "$RELEASE_PHASE" != survey ]] || return 0  # listed once, under the mutex: a file made during the wait is named
   local untracked_only_paths
   if ! untracked_only_paths="$(_worktree_cleanable_paths "$wt_path")"; then
     echo "ERROR: could not confirm whether worktree '$wt_path' has only untracked local files." >&2
     { __r__release_matched_slot=1; return 0; }
   fi
   if [[ -n "$untracked_only_paths" ]]; then
-    echo "NOTE: release is dropping untracked-only files in '$wt_path' (tracked/staged diff and unpublished-commit checks are clean)." >&2
+    _release_note_dropped_files "$untracked_only_paths"
   fi
   return 0
 }
@@ -323,14 +326,14 @@ _release_check_nested_and_untracked() {
 # _release_guard_local_work's scope.
 _release_check_unpublished_commits() {
   local unpublished_status
+  if [[ "$RELEASE_PHASE" == locked ]]; then
+    _release_apply_survey_answer
+    return 0
+  fi
   if _worktree_has_unpublished_commits "$wt_path"; then
     if (( effective_quarantine == 1 )); then
-      echo "NOTE: release would refuse on unpublished commits in '$wt_path'; quarantining to incidents sidecar (operator recovery via 'incidents' subcommand)." >&2
-      if _migrate_slot_to_incident "$slot_dir" "$wt_path" "release_refused_unpublished_commits" "$wt_path"; then
-        { __r__release_matched_slot=0; return 0; }
-      fi
-      echo "ERROR: quarantine-on-refusal migration failed for '$wt_path'; original lock preserved." >&2
-      { __r__release_matched_slot=1; return 0; }
+      _release_quarantine "unpublished commits" release_refused_unpublished_commits
+      return 0
     fi
     echo "ERROR: release would remove worktree '$wt_path' with unpublished commits; pass --quarantine-on-refusal to migrate the work to the incidents sidecar, or --destroy to wipe it (irreversible). Merged-PR proof: ${WORKTREE_MERGED_PR_PROOF_NOTE:-not attempted}." >&2
     { __r__release_matched_slot=1; return 0; }
@@ -351,12 +354,8 @@ _release_check_tracked_changes() {
   local tracked_status
   if _worktree_has_tracked_or_staged_changes "$wt_path"; then
     if (( effective_quarantine == 1 )); then
-      echo "NOTE: release would refuse on uncommitted local changes in '$wt_path'; quarantining to incidents sidecar (operator recovery via 'incidents' subcommand)." >&2
-      if _migrate_slot_to_incident "$slot_dir" "$wt_path" "release_refused_uncommitted_changes" "$wt_path"; then
-        { __r__release_matched_slot=0; return 0; }
-      fi
-      echo "ERROR: quarantine-on-refusal migration failed for '$wt_path'; original lock preserved." >&2
-      { __r__release_matched_slot=1; return 0; }
+      _release_quarantine "uncommitted local changes" release_refused_uncommitted_changes
+      return 0
     fi
     echo "ERROR: release would remove worktree '$wt_path' with local changes (tracked or staged diff is non-empty); pass --quarantine-on-refusal to migrate the work to the incidents sidecar, or --destroy to wipe it (irreversible)." >&2
     { __r__release_matched_slot=1; return 0; }
@@ -377,6 +376,7 @@ _release_check_tracked_changes() {
 _release_slot_with_lost_metadata() {
   if [[ "$release_wt_read_err" -ne 0 ]]; then
     if (( force == 1 )); then
+      ! _release_settles_lost_metadata || return 0
       local degraded_release_context="release --force slot '$sname'"
       local -a degraded_release_args=()
       if (( destroy == 1 )); then

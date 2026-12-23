@@ -928,6 +928,15 @@ probe_remote_base_branch() {
   printf '%s\n%s' "$verdict" "$err"
 }
 
+# What git printed during probe_remote_base_branch, from its answer $1 (every line
+# after the verdict): a quiet probe reads "<none captured>", never the verdict,
+# although $(...) strips the newline that would have ended an empty line 2.
+probe_diagnostic() {
+  local rest="${1#"${1%%$'\n'*}"}"
+  rest="${rest#$'\n'}"
+  printf '%s' "${rest:-<none captured>}"
+}
+
 # A FAILED base refresh (hstack#1407) resolves the gate before ANY ref is read
 # (hstack#5709, section #5932): a private ref left by an earlier fetch is not
 # provably current, so its tree never decides the policy. ls-remote
@@ -939,10 +948,10 @@ resolve_after_failed_base_fetch() {
   local repo_root="$1" base_ref="$2" read_ref="$3" fetch_err="$4" lsr_rc probe probe_err kind
   probe="$(probe_remote_base_branch "$repo_root" "$base_ref")"
   lsr_rc="${probe%%$'\n'*}"
-  probe_err="${probe#*$'\n'}"
+  probe_err="$(probe_diagnostic "$probe")"
   if [[ "$lsr_rc" -eq 2 ]]; then
     printf 'guarded-gh-pr-merge: git fetch of origin/%s in %s failed (%s); ls-remote confirmed the branch is absent, so the strict default applies (probe stderr: %s)\n' \
-      "$base_ref" "$repo_root" "${fetch_err:-<none captured>}" "${probe_err:-<none captured>}" >&2
+      "$base_ref" "$repo_root" "${fetch_err:-<none captured>}" "$probe_err" >&2
     printf '1'
     return 0
   fi
@@ -950,7 +959,7 @@ resolve_after_failed_base_fetch() {
   if git -C "$repo_root" rev-parse --verify --quiet "${read_ref}^{commit}" >/dev/null 2>&1; then
     kind="base-ref-stale"
   fi
-  printf 'INVALID:%s:origin/%s could not be refreshed before reading review.medium_blocks_merge (git fetch failed: %s; ls-remote rc=%s: %s); refusing to resolve the base-owned gate from a possibly-stale or missing ref' "$kind" "$base_ref" "${fetch_err:-<none captured>}" "$lsr_rc" "${probe_err:-<none captured>}"
+  printf 'INVALID:%s:origin/%s could not be refreshed before reading review.medium_blocks_merge (git fetch failed: %s; ls-remote rc=%s: %s); refusing to resolve the base-owned gate from a possibly-stale or missing ref' "$kind" "$base_ref" "${fetch_err:-<none captured>}" "$lsr_rc" "$probe_err"
 }
 
 # The ref every base-owned reader reads <base> from: the private ref the refresh
@@ -990,7 +999,7 @@ resolve_medium_blocks_merge() {
   # turns INVALID into a LOUD merge refusal so the gate can never silently
   # disagree with the authoritative PyYAML ``load_config`` (which raises on a
   # non-bool) nor silently drop an opted-in base value — hstack#1331/#1357.
-  local repo_root base_ref base_config lsr_rc show_err fetch_err fetch_rc tree_names tree_rc read_ref
+  local repo_root base_ref base_config probe lsr_rc show_err fetch_err fetch_rc tree_names tree_rc read_ref
   fetch_err=""
   fetch_rc=0
   repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
@@ -1076,13 +1085,13 @@ resolve_medium_blocks_merge() {
       printf '1'
       return 0
     fi
-    lsr_rc="$(probe_remote_base_branch "$repo_root" "$base_ref")"
-    lsr_rc="${lsr_rc%%$'\n'*}"
+    probe="$(probe_remote_base_branch "$repo_root" "$base_ref")"
+    lsr_rc="${probe%%$'\n'*}"
     if [[ "$lsr_rc" -eq 2 ]]; then
       printf '1'
       return 0
     fi
-    printf 'INVALID:base-ref-unreadable:origin/%s could not be fetched or read (ls-remote rc=%s: the branch exists on the remote or the probe failed on network/auth; fetch stderr: %s); refusing to guess the base-owned review.medium_blocks_merge policy' "$base_ref" "$lsr_rc" "${fetch_err:-<none captured>}"
+    printf 'INVALID:base-ref-unreadable:origin/%s could not be read in %s (ls-remote rc=%s: the branch exists on the remote or the probe failed on network/auth; probe stderr: %s); refusing to guess the base-owned review.medium_blocks_merge policy' "$base_ref" "$repo_root" "$lsr_rc" "$(probe_diagnostic "$probe")"
     return 0
   fi
   # ``base_config`` is present and TRUSTED: it came from ``git show
@@ -2199,6 +2208,57 @@ raise SystemExit(7)
 '
 }
 
+# The stderr of a read that worked is dropped by its caller; a read that fell
+# back says so.
+relay_paged_rows_note() {
+  [[ "$1" != *"guarded-gh-pr-merge: NOTE "* ]] || printf '%s\n' "$1" >&2
+}
+
+# Every row of the REST list ``$1`` as JSON on stdout, for the three PR lists this
+# gate reads at its start and again at its boundary. ``gh api --paginate`` pays
+# for every page of every read, changed or not (1,893 reads on the user's bucket
+# in the 24 h to 2026-12-22 21:50 Paris). _gh_rest_etag_cache.get_all asks GitHub
+# for each page with the ETag of the copy it holds and uses that copy only
+# when GitHub answers THIS request 304, which costs no quota: the rows are what
+# GitHub serves now, never a guess from age. A rate-limit refusal fails, as the
+# paged command would. Anything else REST cannot answer, or a copy of this gate
+# without the module beside it (a partial sync), is named on stderr and read with
+# the paged command, whose exit status is then the answer.
+# HSTACK_PR_VIEW_TRANSPORT=graphql, this gate's one switch back to its reads
+# before the ETag cache (pr_view_json_read), restores the paged command too.
+paged_rows_read() {
+  local here rc=0 rows=""
+  if [[ "${HSTACK_PR_VIEW_TRANSPORT:-}" == graphql ]]; then
+    gh api --paginate --slurp "$1?per_page=100"
+    return
+  fi
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  if [[ -f "$here/_gh_rest_etag_cache.py" ]]; then
+    rows="$("$OPERATOR_SIGNOFF_PYTHON" -I -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import _gh_rest_etag_cache as rest
+try:
+    rows = rest.get_all(sys.argv[2])
+except rest.RestRateLimited as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(4)
+except rest.RestUnavailable as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(3)
+print(json.dumps(rows))' "$here" "$1")" || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      printf '%s' "$rows"
+      return 0
+    fi
+    [[ "$rc" != 4 ]] || return 4
+    echo "guarded-gh-pr-merge: NOTE the conditional read of $1 failed (exit=${rc}); reading it with gh api --paginate" >&2
+  else
+    echo "guarded-gh-pr-merge: NOTE ${here}/_gh_rest_etag_cache.py is missing (re-run hstack sync); reading $1 with gh api --paginate" >&2
+  fi
+  gh api --paginate --slurp "$1?per_page=100"
+}
+
 fetch_issue_comments_json() {
   local repo_full_name="$1"
   local pr_number="$2"
@@ -2214,7 +2274,7 @@ fetch_issue_comments_json() {
   # current head SHA cannot disappear behind >100 newer comments on a
   # busy PR. ``--slurp`` yields a JSON array of pages, which we
   # normalize into one flat array for the Python validator below.
-  if raw_pages="$(gh api --paginate --slurp "repos/${repo_full_name}/issues/${pr_number}/comments?per_page=100" 2>"$tmp_stderr")"; then
+  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/issues/${pr_number}/comments" 2>"$tmp_stderr")"; then
     gh_rc=0
   else
     gh_rc=$?
@@ -2226,6 +2286,7 @@ fetch_issue_comments_json() {
     trap - RETURN EXIT
     exit 1
   fi
+  relay_paged_rows_note "$gh_stderr"
   if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
     py_rc=0
   else
@@ -2259,7 +2320,7 @@ fetch_pr_reviews_json() {
   }
   trap cleanup_pr_reviews_stderr RETURN EXIT
 
-  if raw_pages="$(gh api --paginate --slurp "repos/${repo_full_name}/pulls/${pr_number}/reviews?per_page=100" 2>"$tmp_stderr")"; then
+  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/pulls/${pr_number}/reviews" 2>"$tmp_stderr")"; then
     gh_rc=0
   else
     gh_rc=$?
@@ -2271,6 +2332,7 @@ fetch_pr_reviews_json() {
     trap - RETURN EXIT
     exit 1
   fi
+  relay_paged_rows_note "$gh_stderr"
   if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
     py_rc=0
   else
@@ -2296,7 +2358,7 @@ fetch_pr_review_comments_json() {
   local raw_pages normalized_json gh_rc gh_stderr py_rc py_stderr tmp_stderr
 
   tmp_stderr="$(mktemp)"
-  if raw_pages="$(gh api --paginate --slurp "repos/${repo_full_name}/pulls/${pr_number}/comments?per_page=100" 2>"$tmp_stderr")"; then
+  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/pulls/${pr_number}/comments" 2>"$tmp_stderr")"; then
     gh_rc=0
   else
     gh_rc=$?
@@ -2307,6 +2369,7 @@ fetch_pr_review_comments_json() {
     echo "ERROR: failed to fetch inline review comments for PR #${pr_number} via gh api --paginate (exit=$gh_rc): ${gh_stderr:-no stderr}" >&2
     return 1
   fi
+  relay_paged_rows_note "$gh_stderr"
   if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
     py_rc=0
   else
@@ -4281,9 +4344,10 @@ urgent_lane_default_branch_check() {
 # so a refused lane costs no gate work.
 urgent_lane_admit() {
   local pr_number="$1" repo_full_name="$2" base_ref_name="$3" base_sha="$4" pr_json="$5" comments_json="$6"
-  local check_only="$7" comments_file diagnostic="" rc=0
+  local check_only="$7" reviews_json="$8" comments_file diagnostic="" rc=0
   comments_file="$(mktemp)"
-  printf '%s' "$comments_json" >"$comments_file"
+  # A verdict is an issue comment or a PR review object (hstack#651): the lane reads both lists.
+  printf '[%s,%s]' "$comments_json" "$reviews_json" >"$comments_file"
   # The lane's own words (the clause it refused on) are captured, replayed on
   # stderr and carried into the --check-only blocker (review MEDIUM on #6657).
   diagnostic="$({ urgent_lane_default_branch_check "$repo_full_name" "$base_ref_name" \
@@ -4304,25 +4368,27 @@ urgent_lane_admit() {
   exit 1
 }
 
-# The lane's slot, taken right before gh pr merge from a FRESH read of the PR and
-# its comments: a base branch or base commit other than admitted, an operator
+# The lane's slot, taken right before gh pr merge from a FRESH read of the PR, its
+# comments and its PR reviews: a base branch or base commit other than admitted, an operator
 # hold, a moved head, a red mandatory check, a review that completed or an
 # edited Danger: line refuses with no ledger entry, and a verdict published while
 # the verifier ran sends the PR back to the normal gate. Prints the reservation
 # id; refuses the merge (exit 1) otherwise.
 urgent_lane_reserve() {
   local pr_number="$1" repo_full_name="$2" base_ref_name="$3" base_sha="$4" pr_json="$5"
-  local comments_file fresh_file fresh_pr_json="" reservation="" rc=0
+  local comments_file fresh_file fresh_pr_json="" comments_json="" reviews_json="" reservation="" rc=0
   comments_file="$(mktemp)"
   fresh_file="$(mktemp)"
   if ! fresh_pr_json="$(fetch_pr_json "$pr_number" "$repo_full_name")" \
-    || ! fetch_issue_comments_json "$repo_full_name" "$pr_number" >"$comments_file"; then
+    || ! comments_json="$(fetch_issue_comments_json "$repo_full_name" "$pr_number")" \
+    || ! reviews_json="$(fetch_pr_reviews_json "$repo_full_name" "$pr_number")"; then
     rm -f "$comments_file" "$fresh_file"
-    printf 'REFUSED: PR #%s: the urgent lane cannot re-read the PR and its comments before its reservation. Nothing merged. (danger plan row H2)\n' \
+    printf 'REFUSED: PR #%s: the urgent lane cannot re-read the PR, its comments and its reviews before its reservation. Nothing merged. (danger plan row H2)\n' \
       "$pr_number" >&2
     exit 1
   fi
   printf '%s' "$fresh_pr_json" >"$fresh_file"
+  printf '[%s,%s]' "$comments_json" "$reviews_json" >"$comments_file"
   reservation="$(urgent_lane_run reserve "$pr_number" "$repo_full_name" "$base_ref_name" "$base_sha" "$pr_json" \
     --comments-json "$comments_file" --fresh-pr-json "$fresh_file")" || rc=$?
   rm -f "$comments_file" "$fresh_file"
@@ -4653,7 +4719,7 @@ print(name+"|"+oid)' 2>"$base_identity_stderr")"; then
   local urgent_lane_accepted=0
   if [[ "$urgent_lane_mode" == "1" ]]; then
     urgent_lane_admit "$pr_number" "$repo_full_name" "$base_ref_name" "$base_ref_oid" "$pr_json" \
-      "$issue_comments_json" "$check_only_mode"
+      "$issue_comments_json" "$check_only_mode" "$pr_reviews_json"
     urgent_lane_accepted=1
   fi
 
@@ -6418,6 +6484,12 @@ def _hstack_issue_body(number: int, pr_url: str) -> tuple[Optional[list[str]], O
             issue_view_argv, check=False, capture_output=True, text=True, timeout=30, env=verify_env
         ),
         f"gh issue view {HSTACK_REPO}#{number}",
+        # The quota of the account that made the read, never the merge account's (hstack#6676 review).
+        probe=lambda: _ghb.graphql_bucket(
+            lambda argv: subprocess.run(
+                argv, check=False, capture_output=True, text=True, timeout=30, env=verify_env
+            )
+        ),
     )
     if result.returncode != 0:
         stderr = (result.stderr or "").strip() or "no stderr"
@@ -6646,7 +6718,7 @@ _selected_review_attempt_run_id = (
 # completed_at and runner_name (measured on run 35992660962: attempt-1 job
 # 107611868563 and attempt-2 job 107621676119 are one execution). The verdict
 # comment names the job that actually RAN, so binding it to the carried id
-# alone refuses a genuine verdict forever. The helpers below walk the earlier
+# alone refuses a genuine verdict forever. The resolver walks the earlier
 # attempts of the run back to the attempt that executed the selected job. A job
 # that genuinely re-ran has new timestamps, matches nothing earlier, and still
 # binds to its own id only. The same rule is mirrored in pr-merge-preflight.sh
@@ -6654,86 +6726,8 @@ _selected_review_attempt_run_id = (
 # comment job id already differs from the selected one.
 # No apostrophes or backticks in this section - see the quote-balance warning
 # above the hstack#593 block.
-_EXECUTION_FINGERPRINT_FIELDS = ("name", "started_at", "completed_at", "runner_name")
-
-
-def _job_execution_fingerprint(job):
-    """The fields that stay identical when GitHub carries a finished job over."""
-    if not isinstance(job, dict) or job.get("status") != "completed":
-        return None
-    values = tuple(job.get(field) for field in _EXECUTION_FINGERPRINT_FIELDS)
-    if not all(isinstance(value, str) and value for value in values):
-        return None
-    return values
-
-
-def _gh_api_json(endpoint, paginate=False):
-    """(payload, diagnostic) for one gh api read; diagnostic is empty on success."""
-    argv = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else []) + [endpoint]
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"gh api {endpoint} failed: {exc}"
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:200]
-        return None, f"gh api {endpoint} exited {proc.returncode}: {detail}"
-    try:
-        return json.loads(proc.stdout or "null"), ""
-    except ValueError as exc:
-        return None, f"gh api {endpoint} returned unparseable JSON: {exc}"
-
-
-def _attempt_jobs_with_fingerprint(repo, run_id, attempt, fingerprint):
-    """(ids of the jobs of one run attempt that carry the fingerprint, diagnostic)."""
-    endpoint = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-    pages, diagnostic = _gh_api_json(endpoint, paginate=True)
-    if diagnostic:
-        return [], diagnostic
-    if not isinstance(pages, list):
-        return [], f"gh api {endpoint} did not return a page list"
-    return [
-        str(job.get("id"))
-        for page in pages
-        if isinstance(page, dict)
-        for job in page.get("jobs") or []
-        if _job_execution_fingerprint(job) == fingerprint
-    ], ""
-
-
-def resolve_carried_over_origin_job_id(repo, job_id):
-    """(job id of the attempt that EXECUTED job_id, diagnostic) - hstack#2025.
-
-    An EMPTY diagnostic means the answer was proven: either the returned id is
-    the originating job, or job_id itself ran (attempt 1 always executes, and an
-    earlier attempt with no matching job means this one ran again). Every
-    UNDECIDED case - a read failure, a job payload that cannot be fingerprinted,
-    several matching jobs in one attempt - returns job_id with a non-empty
-    diagnostic, so it keeps the strict binding and is never reported as proven.
-    """
-    job, diagnostic = _gh_api_json(f"repos/{repo}/actions/jobs/{job_id}")
-    if diagnostic:
-        return job_id, diagnostic
-    if not isinstance(job, dict):
-        return job_id, f"gh api repos/{repo}/actions/jobs/{job_id} did not return a job object"
-    fingerprint = _job_execution_fingerprint(job)
-    attempt = job.get("run_attempt")
-    if fingerprint is None or isinstance(attempt, bool) or not isinstance(attempt, int):
-        return job_id, (
-            f"job {job_id} is not a completed job with a run_attempt and a non-empty "
-            + ", ".join(_EXECUTION_FINGERPRINT_FIELDS)
-        )
-    origin = job_id
-    for earlier in range(attempt - 1, 0, -1):
-        ids, diagnostic = _attempt_jobs_with_fingerprint(repo, job.get("run_id"), earlier, fingerprint)
-        if diagnostic:
-            return job_id, diagnostic
-        if len(ids) > 1:
-            matched = ",".join(ids)
-            return job_id, f"several jobs of attempt {earlier} match job {job_id} ({matched})"
-        if not ids:
-            break
-        origin = ids[0]
-    return origin, ""
+# The resolver lives in _deferral_anchor.py, which the merge janitor reads too.
+resolve_carried_over_origin_job_id = _dan.resolve_carried_over_origin_job_id
 
 
 def _carried_over_origin_note(selected_job_id, origin):
@@ -6988,6 +6982,8 @@ def _latest_finding_verdict(reviews):
 # DESIGN_CONFLICT, the newest such verdict governs instead: its findings need
 # the discharge they always needed (a fix push, a validated MEDIUM deferral,
 # ultramerge, or a signed DESIGN_CONFLICT decision).
+# The newest SURVIVING one: each verdict is judged against the PASS, so a finding
+# on body B never hides an earlier one on the very body the PASS re-read (#6126).
 #
 # Except when the PR BODY changed: the reviewer reads the body too, so a clean
 # re-review whose ``**Body SHA256:**`` differs from the finding verdict's judged
@@ -7004,18 +7000,19 @@ def _latest_finding_verdict(reviews):
 # every exact-head verdict for the same reason: an edit of any copy of the
 # governing findings keeps the strict anchor. A later FAIL still supersedes an
 # earlier FAIL exactly as before; an INFRASTRUCTURE verdict establishes nothing.
-_established_verdict = _latest_finding_verdict(every_same_sha_review)
+_established_verdict = None
 if (
     matching_review_body is not None
     and _verdict_blocking_counts(matching_review_body) == (0, 0, 0)
-    and _established_verdict is not None
-    and _vfr.same_head_findings_survive(
-        matching_review_body,
-        (_matching_review_created_at, _matching_review_source_index),
-        _established_verdict[2],
-        (_established_verdict[0], _established_verdict[1]),
-    )
 ):
+    _clean_key = (_matching_review_created_at, _matching_review_source_index)
+    _established_verdict = _latest_finding_verdict([
+        review for review in every_same_sha_review
+        if _vfr.same_head_findings_survive(
+            matching_review_body, _clean_key, review[2], (review[0], review[1])
+        )
+    ])
+if _established_verdict is not None:
     print(
         "NOTE (hstack#1798): the newest Agent Review bound to the authoritative "
         f"attempt on head {head_sha[:8]} is a clean PASS, but an earlier review of "

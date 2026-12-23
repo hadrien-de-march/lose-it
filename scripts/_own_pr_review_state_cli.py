@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from _own_pr_review_state_ci_route import CI_RED_CAUSES
-from _own_pr_review_state_dirty import DIRTY_STATE, annotate_conflicting_files
+from _own_pr_review_state_dirty import DIRTY_STATE, annotate_conflicting_files, is_dirty
 from _own_pr_review_state_parse import JsonObject
 from _own_pr_review_state_policy import ReviewKnobError, git_cwd
 from _own_pr_review_state_round_cap import DEFAULT_ROUND_CAP, operator_logins_matter, post_escalation
@@ -98,8 +98,11 @@ def _classification(
     The operator logins are read from the base of the PR's own repository, on
     the host its ``url`` names (OPERATOR RULING 2026-11-30, option A, DECIDED
     on hstack#5515), and only when they can change the result
-    (:func:`operator_logins_matter`): the first pass classifies without them.
+    (:func:`operator_logins_matter`): the first pass classifies without them. A head that conflicts with its base is
+    classified on that alone (``dirty_no_runs``), so no knob is read for it and an unreadable one cannot hide it.
     """
+    if is_dirty(pr_data):
+        return classify(pr_data, medium_blocks_merge=True, fix_mediums_with_high=True, ci_red_cause=args.ci_red_cause)
     read_medium_blocks_merge, read_fix_mediums_with_high, read_round_cap, read_operator_logins = readers
     base_ref = pr_data.get("baseRefName") or "main"
     knobs = functools.partial(
@@ -118,7 +121,13 @@ def _classification(
 
 
 def _post_and_emit(args: argparse.Namespace, classification: JsonObject) -> int:
-    """Post the round cap escalation when asked, then print *classification*; 2 when the post failed."""
+    """Post the round cap escalation when asked, then print *classification*; 2 when the post failed. Conflicting
+    files that could not be listed are said on stderr: the bare output carries the state alone."""
+    if classification.get("conflicting_files_unavailable"):
+        sys.stderr.write(f"own_pr_review_state: {args.repo or 'this repository'} PR #{args.pr}: the conflicting files "
+                         f"of base {classification.get('base_ref')} ({classification.get('base_sha') or 'tip unread'}) "
+                         f"and head {classification.get('head_sha')} are not listed: "
+                         f"{classification['conflicting_files_unavailable']}\n")
     if args.post_escalation and not _post(args, classification):
         return 2
     return _emit(args, classification)

@@ -44,11 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if args.scan_recent_merged is not None and args.scan_recent_merged <= 0:
-        parser.error("--scan-recent-merged must be a positive integer")
-    if args.scan_open_stale is not None and args.scan_open_stale <= 0:
-        parser.error("--scan-open-stale must be a positive integer")
-
+    _refuse_bad_flags(parser, args)
     repo_root = os.path.abspath(args.repo_root)
     run_gh = _seam()._default_run_gh
     # Target resolution is inside the handler: a sweep that cannot enumerate
@@ -59,6 +55,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo = args.repo or _resolve_repo(run_gh)
         if args.tick_theme_sections:
             return _tick_theme_sections(run_gh, repo=repo, pr_number=args.pr)
+        if args.close_done_theme_trackers:
+            return _close_done_trackers(run_gh, repo=repo, apply=not args.dry_run)
         if args.scan_open_stale is not None:
             return _run_open_stale_sweep(run_gh, repo=repo, limit=args.scan_open_stale)
         if args.scan_recent_merged is not None:
@@ -92,12 +90,10 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--repo", help="owner/repo (autodetected via gh if omitted)")
-    parser.add_argument(
-        "--repo-root", default=".",
-        help="consumer repo root used to resolve the daemon owner slug",
-    )
+    parser.add_argument("--repo-root", default=".", help="consumer repo root used to resolve the daemon owner slug")
     _add_tick_flag(parser)
     target = parser.add_mutually_exclusive_group(required=True)
+    _add_close_done_flags(parser, target)
     target.add_argument("--pr", type=int, help="a single merged PR to reconcile")
     target.add_argument(
         "--scan-recent-merged", type=int, metavar="N",
@@ -113,12 +109,40 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_close_done_flags(parser: argparse.ArgumentParser, target: argparse._MutuallyExclusiveGroup) -> None:
+    target.add_argument(
+        "--close-done-theme-trackers", action="store_true",
+        help="close every open theme tracker whose counted sections are all ticked done (cron safety net)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="with --close-done-theme-trackers: report what it would close, change nothing",
+    )
+
+
 def _add_tick_flag(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--tick-theme-sections", action="store_true",
         help="with --pr: theme mode only, tick the merged follow-up's `Sections:` done on the theme trackers it "
         "references (theme-medium-trackers PR 3); a no-op in per_parent mode",
     )
+
+
+def _refuse_bad_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Exit 2 on a flag value or a combination no mode takes."""
+    if args.scan_recent_merged is not None and args.scan_recent_merged <= 0:
+        parser.error("--scan-recent-merged must be a positive integer")
+    if args.scan_open_stale is not None and args.scan_open_stale <= 0:
+        parser.error("--scan-open-stale must be a positive integer")
+    if args.dry_run and not args.close_done_theme_trackers:
+        parser.error("--dry-run applies to --close-done-theme-trackers only")
+
+
+def _close_done_trackers(run_gh: GhRunner, *, repo: str, apply: bool) -> int:
+    """``--close-done-theme-trackers``: the repair pass's exit code."""
+    from codex_own_pr._mdw_theme_close import run_pass  # noqa: PLC0415 — only this mode needs it
+
+    return run_pass(run_gh, repo=repo, apply=apply)
 
 
 def _tick_theme_sections(run_gh: GhRunner, *, repo: str, pr_number: int | None) -> int:

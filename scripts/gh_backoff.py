@@ -2,11 +2,9 @@
 """Bounded retry of one ``gh`` call GitHub throttled or that timed out: the ONE helper every gh reader shares
 (hstack#6433, hstack#6502 item 3).
 
-BEFORE: on 2026-12-14 the push hooks (the pre-push MEDIUM-defer gate, the PR writer lease) refused pushes for minutes
-on ``GraphQL: API rate limit already exceeded for user ID <id>`` while ``gh api rate_limit`` read 3,891 of 5,000
-points left: GitHub's SECONDARY limit, which uses the primary limit's words. On 2026-12-17 ~23:58 Paris one 30 s
-``gh issue view`` of the sync redirect tracker timed out in a GitHub slowdown and stopped a consumer sync, though the
-same read took 2.6 s ten minutes later. Only ``check_platform/gh_throttle.py`` retried, and only for the board.
+BEFORE: on 2026-12-14 the push hooks refused pushes for minutes on ``GraphQL: API rate limit already exceeded`` while
+``gh api rate_limit`` read 3,891 of 5,000 points left: GitHub's SECONDARY limit, in the primary limit's words. On
+2026-12-17 one ``gh issue view`` timed out in a GitHub slowdown and stopped a consumer sync; 10 min later it took 2.6 s.
 
 NOW one decision table, shared by the push hooks, the writer lease, the REST readers and the merge gate. It reads
 the answer's STDERR and, for a ``gh api --include`` answer, the HTTP header block at the head of its stdout; never the
@@ -19,19 +17,18 @@ copy of :data:`SECONDARY_MARKERS` and :data:`TRANSIENT_MARKERS`; a test holds th
   :data:`SECONDARY_BACKOFF_SECONDS` (20 s, 60 s, 120 s), each default wait stretched by up to :data:`JITTER` and all
   the waits summing to at most :data:`MAX_TOTAL_WAIT_SECONDS`. Out of retries the answer is still a refusal, and its
   stderr ends with a line that says ``GitHub secondary rate limit; the account is busy; retry in a few minutes``.
-* ``primary`` (those words with the GraphQL ``rateLimit`` bucket at 0, or ``x-ratelimit-remaining: 0``): NEVER
-  retried. The refusal names the bucket's reset time (Paris) and the call. ``gh api rate_limit`` is not read: it
-  reported 4,400 left while the GraphQL bucket read 0 (hstack#6502).
+* ``primary`` (those words with the GraphQL ``rateLimit`` bucket at 0, ``x-ratelimit-remaining: 0``, or the primary
+  limit's own words ``API rate limit exceeded`` on stderr: a call without ``--include`` shows no header): NEVER
+  retried. The refusal names the reset time (Paris) when known. ``gh api rate_limit`` is not read: it lied (#6502).
 * ``transient`` (a timeout of the call itself, a transport failure before GitHub answered: TLS handshake timeout,
   connection reset or refused, EOF; or HTTP 502/503/504): retried after :data:`TRANSIENT_BACKOFF_SECONDS` (2 s, 5 s,
   15 s), then a loud failure naming the call and the attempts (hstack#6720). A GraphQL error (a ``GraphQL:`` line) or
-  a 4xx is NEVER transient, whatever else its text says.
+  a 4xx is NEVER transient, whatever else its text says; a 5xx with ``Retry-After`` is never ``secondary``.
 * anything else (404, auth, a GraphQL error, any other 5xx, success) is returned untouched, at once.
 
 Every refused attempt is appended, with its time, to ``refusals.jsonl`` in ``$HSTACK_GH_BACKOFF_LOG_DIR`` (default
-``~/.hstack/gh-backoff``) so the board can count the bursts. A log that cannot be written is named on stderr and
-never changes the answer. ``$HSTACK_GH_BACKOFF_SCHEDULE`` (comma-separated seconds, e.g. ``0,0,0``) replaces both
-waiting schedules, for a test or a host that wants no waits; a malformed value refuses.
+``~/.hstack/gh-backoff``) for the board; a failed log write is named on stderr and never changes the answer.
+``$HSTACK_GH_BACKOFF_SCHEDULE`` (seconds, e.g. ``0,0,0``) replaces both schedules; a malformed value refuses.
 
 CLI: ``python3 gh_backoff.py [--what TEXT] [--timeout S] -- gh <args>`` runs ``gh`` with that retry, passing its
 stdout byte for byte, its stderr (plus this helper's own lines) and its exit status through (a signal death reads
@@ -58,9 +55,9 @@ from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple  # no
 
 #: What a secondary-limit answer carries, matched case-insensitively against its stderr and HTTP headers.
 SECONDARY_MARKERS = ("secondary rate limit", "http 429")
-#: The words GitHub's GraphQL answers use for BOTH limits; the GraphQL bucket tells them apart. A REST answer's
-#: ``API rate limit exceeded`` is the primary limit's and carries ``x-ratelimit-remaining: 0``, read as such below.
+#: The words GitHub's GraphQL answers use for BOTH limits (the GraphQL bucket tells them apart), and the primary's own.
 AMBIGUOUS_MARKERS = ("api rate limit already exceeded",)
+PRIMARY_MARKERS = ("api rate limit exceeded",)
 #: What a call that failed before GitHub answered carries (gh's Go HTTP client).
 TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
 #: Waits before each retry of a secondary-limited call (issue #6433), about four minutes in all.
@@ -93,6 +90,7 @@ LOG_DIR_ENV = "HSTACK_GH_BACKOFF_LOG_DIR"
 SECONDARY_SUMMARY = "GitHub secondary rate limit; the account is busy; retry in a few minutes"
 _REFUSAL_PREFIXES = ("gh-backoff: GitHub secondary rate limit", "gh-backoff: GitHub primary rate limit")
 _RATE_LIMIT_QUERY = "{rateLimit{remaining resetAt}}"
+_STATUS_RE = re.compile(r"\AHTTP/\S+[ \t]+(\d{3})\b")
 _RETRY_AFTER_RE = re.compile(r"^retry-after:\s*(\d+)", re.I | re.M)
 _REMAINING_ZERO_RE = re.compile(r"^x-ratelimit-remaining:\s*0\s*$", re.I | re.M)
 _RESET_EPOCH_RE = re.compile(r"^x-ratelimit-reset:\s*(\d+)", re.I | re.M)
@@ -128,20 +126,23 @@ def transient_cause(proc: "subprocess.CompletedProcess[str]") -> Optional[str]:
     text = _text(proc).lower()
     if proc.returncode == 0 or _NOT_TRANSPORT_RE.search(text):
         return None
-    found = next((m for m in TRANSIENT_MARKERS if m in text), None)
-    matches = (re.search(pattern, text, re.M) for pattern in TRANSPORT_PATTERNS)
-    return found or next((m.group(0).strip(": \t\r\n") for m in matches if m), None)
+    matches = (re.search(pattern, text, re.M) for pattern in (*map(re.escape, TRANSIENT_MARKERS), *TRANSPORT_PATTERNS))
+    return next((m.group(0).strip(": \t\r\n") for m in matches if m), None)
 
 
 def graphql_bucket(run: Optional[Runner] = None) -> Optional[Tuple[int, str]]:
-    """``(remaining, resetAt)`` of the GraphQL bucket, from the ``rateLimit`` query, or ``None`` when unreadable."""
+    """``(remaining, resetAt)`` of the GraphQL bucket, from the ``rateLimit`` query; unread: ``None``, said on stderr."""
     argv = ["gh", "api", "graphql", "-f", f"query={_RATE_LIMIT_QUERY}"]
     try:
         done = run(argv) if run else subprocess.run(argv, capture_output=True, text=True, check=False, timeout=30)
-        node = json.loads(done.stdout)["data"]["rateLimit"]
-        return int(node["remaining"]), str(node["resetAt"])
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return None
+        if done.returncode == 0:
+            node = json.loads(done.stdout)["data"]["rateLimit"]
+            return int(node["remaining"]), str(node["resetAt"])
+        cause = f"exited {done.returncode}: {' '.join((done.stderr or '').split())[:200] or 'no stderr'}"
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+        cause = f"unreadable: {exc!r}"
+    print(f"gh-backoff: GraphQL rateLimit probe {cause}; the refusal is read as a secondary limit", file=sys.stderr)
+    return None
 
 
 def _paris(moment: datetime) -> str:
@@ -168,13 +169,17 @@ def classify(proc: "subprocess.CompletedProcess[str]", probe: Optional[Probe] = 
         return "ok", ""
     text = _text(proc)
     reset = _RESET_EPOCH_RE.search(text)
+    refills = _paris(datetime.fromtimestamp(int(reset.group(1)), timezone.utc)) if reset else "unknown"
     if _REMAINING_ZERO_RE.search(text):
-        return "primary", _paris(datetime.fromtimestamp(int(reset.group(1)), timezone.utc)) if reset else "unknown"
-    if is_secondary_marked(proc) or retry_after_seconds(proc) is not None:
+        return "primary", refills
+    code = next(iter(_STATUS_RE.findall(text)), None)
+    if is_secondary_marked(proc) or code == "429" or (code in (None, "403") and retry_after_seconds(proc) is not None):
         return "secondary", ""
     if any(marker in text.lower() for marker in AMBIGUOUS_MARKERS):
         bucket = (probe or graphql_bucket)()
         return ("primary", _bucket_reset(bucket[1])) if bucket is not None and bucket[0] <= 0 else ("secondary", "")
+    if any(marker in text.lower() for marker in PRIMARY_MARKERS):
+        return "primary", refills
     cause = transient_cause(proc)
     return ("transient", cause) if cause else ("other", "")
 
@@ -246,10 +251,7 @@ def gave_up_line(proc: "subprocess.CompletedProcess[str]") -> Optional[str]:
 
 def refusal_line(proc: "subprocess.CompletedProcess[str]") -> Optional[str]:
     """The closing line :func:`run_with_backoff` put on a rate-limit refusal's stderr, else ``None``."""
-    for line in (proc.stderr or "").splitlines():
-        if line.startswith(_REFUSAL_PREFIXES):
-            return line
-    return None
+    return next((line for line in (proc.stderr or "").splitlines() if line.startswith(_REFUSAL_PREFIXES)), None)
 
 
 def run_with_backoff(call: Call, what: str, *, sleep: Optional[Callable[[float], None]] = None,
@@ -358,9 +360,8 @@ def _decode(raw: Optional[bytes]) -> str:
     return (raw or b"").decode("utf-8", "surrogateescape")
 
 
-def _bytes_call(command: List[str], timeout: Optional[float]) -> Call:
-    """One attempt of *command* in binary mode, decoded by :func:`_decode`, so the CLI writes it back byte for byte
-    (``text=True`` would decode by the locale and rewrite CRLF line ends)."""
+def bytes_call(command: List[str], timeout: Optional[float]) -> Call:
+    """One attempt of *command*, decoded by :func:`_decode` (``text=True`` turns CRLF and a bare CR into line ends)."""
     def call() -> "subprocess.CompletedProcess[str]":
         done = subprocess.run(command, capture_output=True, check=False, stdin=subprocess.DEVNULL, timeout=timeout)
         return subprocess.CompletedProcess(done.args, done.returncode, _decode(done.stdout), _decode(done.stderr))
@@ -382,7 +383,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not command:
         parser.error("no command: pass it after --")
     try:
-        done = run_with_backoff(_bytes_call(command, args.timeout), args.what or " ".join(command[:3]))
+        done = run_with_backoff(bytes_call(command, args.timeout), args.what or " ".join(command[:3]))
     except FileNotFoundError as exc:
         print(f"gh-backoff: {command[0]} not found on PATH: {exc}", file=sys.stderr)
         return 127

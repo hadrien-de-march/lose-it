@@ -15,7 +15,9 @@ consumer sync appends its section to the single open issue titled :data:`TRACKER
   ``codex_own_pr.deferral_theme_tracker`` because a ci-only consumer ships this filer without the
   ``codex_own_pr`` package (``engine_groups.py``).
 * A rerun posts nothing already on ANY tracker of the title, open or closed (closed ones are listed
-  by :data:`TRACKER_LABEL`), so a section is never filed twice when the tracker closed meanwhile.
+  by :data:`TRACKER_LABEL`), so a section is never filed twice when the tracker closed meanwhile. An open
+  tracker found by its title without that label gets it back before anything is posted, so that it is still
+  listed once closed: listing every closed issue instead costs one request per 100 of them, at each read.
 
 The section format is the one ``sync_review_feedback_release.section_comments`` writes: consumer gates
 (``redirect_entry_ingest.issue_entry_blocks``) read its marker-led blocks unchanged.
@@ -25,7 +27,8 @@ CLI (the move of an existing section, e.g. off a retired per-release issue)::
     python3 sync_redirect_tracker.py --source-issue owner/repo#N --comment-id ID [--note TEXT ...] [--dry-run]
 
 copies that issue comment VERBATIM onto the open tracker, followed by a footer naming its source and
-one ``NOTE:`` line per ``--note``; a rerun posts nothing. It prints the resolution as JSON.
+one ``NOTE:`` line per ``--note``; a rerun posts nothing, and is refused when the copy it finds differs from the
+one it would post. Its stdout is the resolution as one JSON document; everything else it says is on stderr.
 """
 
 from __future__ import annotations
@@ -96,6 +99,23 @@ def issue_rows(gh: Gh, repo: str, query: str) -> list[dict[str, object]]:
         if "pull_request" not in item:
             rows.append(item)
     return rows
+
+
+def has_tracker_label(row: dict[str, object]) -> bool:
+    """Whether an issue of the REST listing carries :data:`TRACKER_LABEL`."""
+    labels = row.get("labels")
+    return isinstance(labels, list) and any(
+        isinstance(label, dict) and label.get("name") == TRACKER_LABEL for label in labels
+    )
+
+
+def relabel_open_trackers(gh: Gh, repo: str) -> None:
+    """Give each open tracker of the title :data:`TRACKER_LABEL` when it lost it: closed, it is listed by it alone."""
+    for row in issue_rows(gh, repo, "state=open"):
+        if row["title"] == TRACKER_TITLE and not has_tracker_label(row):
+            ensure_label(gh, repo)
+            gh.text(["issue", "edit", str(row["number"]), "--repo", repo, "--add-label", TRACKER_LABEL])
+            print(f"Labelled {repo}#{row['number']} {TRACKER_LABEL} again", file=sys.stderr)
 
 
 def tracker_numbers(gh: Gh, repo: str) -> tuple[list[int], list[int]]:
@@ -175,22 +195,26 @@ def settle_tracker(gh: Gh, repo: str) -> tuple[int, str]:
 def file_sections(gh: Gh, repo: str, comments: Sequence[str], *, lock_root: Path | None = None) -> list[int]:
     """Post each of ``comments`` not already on a tracker of the title (open or closed) to the open tracker.
 
-    Returns every tracker that now holds one of them, in order: the audit comment cites them all, and a
+    Returns every tracker that now holds one of them, once each, in order: the audit comment cites them all, and a
     section already on a CLOSED tracker is cited there. No tracker is filed when nothing is left to post.
     """
     with tracker_lock(repo, root=lock_root):
-        holder = {body.rstrip("\r\n"): number for number, body, _url in every_tracker_comment(gh, repo)}
+        relabel_open_trackers(gh, repo)
+        holders: dict[str, list[int]] = {}
+        for number, body, _url in every_tracker_comment(gh, repo):
+            holders.setdefault(body.rstrip("\r\n"), []).append(number)
         cited: list[int] = []
         for comment in comments:
-            number = holder.get(comment.rstrip("\r\n"))
-            if number is not None:
-                print(f"Section already on {repo}#{number}: {comment.split(chr(10), 1)[0]}")
+            numbers = holders.setdefault(comment.rstrip("\r\n"), [])
+            title = comment.split("\n", 1)[0]
+            if numbers:
+                print(f"Section already on {', '.join(f'{repo}#{number}' for number in numbers)}: {title}")
             else:
-                number = settle_tracker(gh, repo)[0]
-                gh.with_body(["issue", "comment", str(number), "--repo", repo], comment)
-                print(f"Appended {comment.split(chr(10), 1)[0]} to {repo}#{number}")
-            cited += [] if number in cited else [number]
-        return cited
+                numbers.append(settle_tracker(gh, repo)[0])
+                gh.with_body(["issue", "comment", str(numbers[0]), "--repo", repo], comment)
+                print(f"Appended {title} to {repo}#{numbers[0]}")
+            cited += numbers
+        return list(dict.fromkeys(cited))
 
 
 def moved_marker(source_repo: str, issue: int, comment_id: int) -> str:
@@ -226,6 +250,22 @@ def source_comment(gh: Gh, source_repo: str, issue: int, comment_id: int) -> tup
     return str(row["body"]), str(row["html_url"])
 
 
+def posted_copy(
+    comments: Sequence[tuple[int, str, str]], moved: str, marker: str, repo: str
+) -> tuple[int, str] | None:
+    """``(tracker, url)`` of the comment that IS ``moved``. The marker alone proves nothing: a comment that carries it
+    with any other text (it quotes the marker, or it is an edited copy) is refused, naming it."""
+    for number, body, url in comments:
+        if body.rstrip("\r\n") == moved.rstrip("\r\n"):
+            return number, url
+    for number, body, url in comments:
+        if marker in body.splitlines():
+            raise RuntimeError(f"{url} on {repo}#{number} carries the marker of this move, {marker}, but is not the "
+                               "copy this run would post (other text, an edited source or other notes); nothing is "
+                               "posted: compare the two, then remove that marker line or keep that copy")
+    return None
+
+
 def move_comment(
     gh: Gh, repo: str, *, source: str, comment_id: int, notes: Sequence[str], dry_run: bool,
     lock_root: Path | None = None,
@@ -237,9 +277,11 @@ def move_comment(
     marker = moved_marker(source_repo, issue, comment_id)
     resolution: dict[str, object] = {"source": source, "comment_id": comment_id, "characters": len(moved)}
     with tracker_lock(repo, root=lock_root):
-        for number, existing, existing_url in every_tracker_comment(gh, repo):
-            if marker in existing.splitlines():
-                return {**resolution, "tracker": number, "posted": False, "url": existing_url}
+        if not dry_run:
+            relabel_open_trackers(gh, repo)
+        copy = posted_copy(every_tracker_comment(gh, repo), moved, marker, repo)
+        if copy is not None:
+            return {**resolution, "tracker": copy[0], "posted": False, "url": copy[1]}
         if dry_run:
             return {**resolution, "tracker": None, "posted": False, "url": None}
         number, _tracker_url = settle_tracker(gh, repo)
@@ -282,8 +324,9 @@ def main(argv: Sequence[str] | None = None, *, make_gh: Callable[[str, str], Gh]
     hstack_repo = args.hstack_repo or DEFAULT_HSTACK_REPO
     try:
         source_repo, _issue = parse_source_issue(args.source_issue)
-        resolution = move_comment(make_gh(source_repo, hstack_repo), hstack_repo, source=args.source_issue,
-                                  comment_id=args.comment_id, notes=args.note, dry_run=args.dry_run)
+        with contextlib.redirect_stdout(sys.stderr):  # the settle lines; stdout is the JSON alone
+            resolution = move_comment(make_gh(source_repo, hstack_repo), hstack_repo, source=args.source_issue,
+                                      comment_id=args.comment_id, notes=args.note, dry_run=args.dry_run)
     except (RuntimeError, OSError, json.JSONDecodeError) as exc:
         print(f"sync_redirect_tracker: {exc}", file=sys.stderr)
         return 1

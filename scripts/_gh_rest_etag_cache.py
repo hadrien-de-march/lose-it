@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List  # noqa: UP035 -- the runtime aliases below must load on Python 3.8
 
-from gh_backoff import refusal_line, run_with_backoff
+from gh_backoff import TIMEOUT_RC, refusal_line, run_with_backoff
 
 #: Overrides the cache directory (tests, or a host that keeps state elsewhere).
 CACHE_DIR_ENV = "HSTACK_GH_ETAG_CACHE_DIR"
@@ -73,13 +73,15 @@ class RestRateLimited(RestUnavailable):
 
 
 def run_gh(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """``gh`` with captured text output; a missing binary or a timeout is :class:`RestUnavailable`."""
+    """``gh`` with captured text output; a missing binary is :class:`RestUnavailable`. A timeout is an ANSWER (exit
+    :data:`gh_backoff.TIMEOUT_RC`), so :func:`gh_backoff.run_with_backoff` reads the call again: raised as
+    ``RestUnavailable`` here, it skipped every retry (hstack#6676 review)."""
     try:
         return subprocess.run(argv, capture_output=True, text=True, check=False, timeout=GH_TIMEOUT_SECONDS)
     except FileNotFoundError as exc:
         raise RestUnavailable("gh CLI not found on PATH") from exc
     except subprocess.TimeoutExpired as exc:
-        raise RestUnavailable(f"gh api timed out after {GH_TIMEOUT_SECONDS}s") from exc
+        return subprocess.CompletedProcess(argv, TIMEOUT_RC, "", f"gh api timed out after {exc.timeout}s; i/o timeout")
 
 
 def cache_dir() -> Path:
@@ -249,10 +251,14 @@ def get_page(endpoint: str, run: Runner = run_gh, *, since: str | None = None,
     cached = read_record(key)
 
     def read(retrying: bool) -> subprocess.CompletedProcess[str]:
-        # After a rate-limit wait the date validator is dropped: the base the caller checked may have moved meanwhile
-        # (hstack#6897), so the retry is the plain ETag read.
-        argv = _conditional_argv(cached, None if retrying else since)
-        return run_with_backoff(lambda: run([*argv, endpoint]), f"gh api {endpoint}")
+        # The date validator is offered on the FIRST attempt only: after a rate-limit wait, a backoff or a timeout the
+        # base the caller checked may have moved (hstack#6897), so every later attempt is the plain ETag read.
+        dates = [] if retrying else [since]
+
+        def attempt() -> subprocess.CompletedProcess[str]:
+            return run([*_conditional_argv(cached, dates.pop() if dates else None), endpoint])
+
+        return run_with_backoff(attempt, f"gh api {endpoint}")
 
     done = _read_through_reset(read, endpoint)
     limited = refusal_line(done)

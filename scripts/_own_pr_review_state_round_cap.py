@@ -142,11 +142,9 @@ def round_cap_operators(pr_data: JsonObject, extra_logins: frozenset[str] = froz
 def operator_logins_matter(result: JsonObject, pr_data: JsonObject) -> bool:
     """Whether ``review.round_cap_operator_logins`` can change *result*, the classification read without them.
 
-    Only a fix-round state (or its cap) with a ``DECIDED:`` posted after the
-    LATEST round cap escalation is decided by who wrote it; every other state
-    is left alone by :func:`apply_round_cap`, and an escalation still awaiting
-    its first reply clears for no one. So the API read, and a refusal when it
-    fails, happen only there (hstack#5515 round 2).
+    Only a fix-round state (or its cap) with a ``DECIDED:`` after the LATEST round cap escalation is decided by who
+    wrote it. A bot's or a reviewer's clears under no list, and one after the owner's own changes nothing (the FIRST
+    clearing reply counts): neither causes the API read, nor a refusal when it fails (hstack#5515 round 2).
     """
     if result.get("state") not in CAPPED_STATES | {ROUND_CAP_STATE}:
         return False
@@ -155,9 +153,12 @@ def operator_logins_matter(result: JsonObject, pr_data: JsonObject) -> bool:
     escalations = [_publication_created_at(c) for c in comments if _is_escalation(c)]
     if not escalations:
         return False
-    latest = max(escalations)
+    owner_at = clearing_decision_at(comments, round_cap_operators(pr_data))
     return any(
-        _body(c).lstrip().startswith(_DECIDED_PREFIX) and _publication_created_at(c) > latest for c in comments
+        _body(c).lstrip().startswith(_DECIDED_PREFIX) and _publication_created_at(c) > max(escalations)
+        and (owner_at is None or _publication_created_at(c) < owner_at)
+        and _operator_authored(c, frozenset({_login(c)}))
+        for c in comments
     )
 
 
@@ -189,8 +190,10 @@ def pr_config_source(pr_url: str | None, run: Runner = run_command) -> BaseConfi
 def checkout_config_source(run: Runner = run_command) -> BaseConfigSource:
     """``origin/<base>:.hstack.yaml`` of the checkout (``review.round_cap``, like every other base knob here)."""
     def read(ref: str) -> str | Unreadable:
-        text = _stdout(run(_git_show_call(ref)))
-        return text if text is not None else Unreadable(_git_base_failure(ref, run))
+        show = run(["git", "show", f"origin/{ref}:.hstack.yaml"])
+        if not isinstance(show, str) and show.returncode == 0:
+            return show.stdout
+        return Unreadable(_git_base_failure(ref, run, show))
 
     return BaseConfigSource("origin/{ref}", read)
 
@@ -214,20 +217,12 @@ def _read_base_config(base_ref: str, knob: str, source: BaseConfigSource) -> str
     return answer
 
 
-def _stdout(done: subprocess.CompletedProcess[str] | str) -> str | None:
-    return done.stdout if not isinstance(done, str) and done.returncode == 0 else None
-
-
 def _stderr(done: subprocess.CompletedProcess[str]) -> str:
     return (done.stderr or "").strip() or "no stderr"
 
 
-def _git_show_call(base_ref: str) -> list[str]:
-    return ["git", "show", f"origin/{base_ref}:.hstack.yaml"]
-
-
-def _git_base_failure(base_ref: str, run: Runner) -> str:
-    """Why ``origin/<base>:.hstack.yaml`` is unreadable: a missing ref, a missing file, or a Git failure."""
+def _git_base_failure(base_ref: str, run: Runner, show: subprocess.CompletedProcess[str] | str) -> str:
+    """Why ``origin/<base>:.hstack.yaml`` is unreadable: a missing ref, a missing file, or *show*'s own failure."""
     ref = run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base_ref}^{{commit}}"])
     if isinstance(ref, str):
         return ref
@@ -242,7 +237,6 @@ def _git_base_failure(base_ref: str, run: Runner) -> str:
         return f"git ls-tree failed (exit {tree.returncode}): {_stderr(tree)}"
     if not tree.stdout.strip():
         return f"origin/{base_ref} has no .hstack.yaml (the base-owned config is missing)"
-    show = run(_git_show_call(base_ref))
     return show if isinstance(show, str) else f"git show failed (exit {show.returncode}): {_stderr(show)}"
 
 
@@ -252,10 +246,12 @@ def _gh_get(run: Runner, host: str, endpoint: str, *, raw: bool = False) -> _Htt
     done = run(["gh", "api", "--hostname", host, "--include", *accept, endpoint])
     if isinstance(done, str):
         return _HttpAnswer(None, "", done)
-    head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
+    head, blank, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
     status = _HTTP_STATUS_LINE.match(head)
     code = int(status.group(1)) if status else None
     failure = f"gh api {endpoint} answered HTTP {code}" if code else f"gh api {endpoint} exited {done.returncode}"
+    if code == 200 and (done.returncode != 0 or not blank):  # the body may be cut short: never read it as an answer
+        return _HttpAnswer(None, "", f"{failure} but was cut short (exit {done.returncode}): {_stderr(done)}")
     return _HttpAnswer(code, body, f"{failure}: {_stderr(done)}")
 
 
@@ -361,16 +357,19 @@ def escalation_posted(comments: list[JsonObject], head_sha: str) -> bool:
 
 def _operator_authored(comment: JsonObject, operators: frozenset[str]) -> bool:
     """Whether *comment* was written by a human operator account: one of *operators*, never a bot or a reviewer."""
-    actor = comment.get("author") or comment.get("user")
-    if not isinstance(actor, dict):
+    actor, login = comment.get("author") or comment.get("user"), _login(comment).casefold()
+    if not isinstance(actor, dict) or not login:
         return False
-    login = str(actor.get("login") or "").casefold()
-    is_bot = login.endswith("[bot]") or str(actor.get("type") or "") == "Bot" or actor.get("is_bot") is True
-    if not login or is_bot:
+    if login.endswith("[bot]") or str(actor.get("type") or "") == "Bot" or actor.get("is_bot") is True:
         return False
     # GitHub logins are case-insensitive: both sides are compared casefolded (hstack#5482).
     reviewers = {reviewer.casefold() for reviewer in _TRUSTED_AGENT_REVIEW_LOGINS}
     return login in {operator.casefold() for operator in operators} and login not in reviewers
+
+
+def _login(comment: JsonObject) -> str:
+    actor = comment.get("author") or comment.get("user")
+    return str(actor.get("login") or "") if isinstance(actor, dict) else ""
 
 
 def _is_escalation(comment: JsonObject) -> bool:

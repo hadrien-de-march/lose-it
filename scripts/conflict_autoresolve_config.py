@@ -85,13 +85,12 @@ def parse_entry(where: str, item: object) -> EntrySpec:
 
 
 def _versions_dir(label: str, config: Mapping[object, object]) -> str:
-    """The migrations directory of the ``alembic`` template group, required once ``alembic_check`` is on: the group
-    renders the graph reader the check runs (``alembic_union_graph.py``), and its own loader and that reader judge
-    the directory's shape."""
+    """The migrations directory of the ``alembic`` template group, required once ``alembic_check`` is on: the
+    group's own loader and the graph reader (``alembic_union_graph.py``) judge the directory's shape."""
     templates = config.get("templates")
     if not isinstance(templates, dict) or templates.get("alembic") is not True:
         raise RegistryError(f"{label}: `{SECTION}.{ALEMBIC_CHECK_KEY}: true` needs the alembic template group "
-                            f"(`templates.alembic: true`), whose alembic_union_graph.py reads the chain")
+                            f"(`templates.alembic: true`), whose `alembic.versions_dir` names the chain")
     block = config.get("alembic")
     value = block.get("versions_dir") if isinstance(block, dict) else None
     if not isinstance(value, str) or not value:

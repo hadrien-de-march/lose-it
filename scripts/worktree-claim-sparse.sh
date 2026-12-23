@@ -197,6 +197,30 @@ _sparse_apply_claim_request() {
   SPARSE_ADD_FLAG="--no-checkout"
 }
 
+# 0 when this claim may finish its slot outside the mutation mutex (_claim_split_eligible): always for a full one, and
+# for a sparse one only when git keeps the cone in the slot's own config.worktree. With extensions.worktreeConfig off in
+# the repository's config, `git sparse-checkout set` first turns it on there, in the file every worktree shares, which
+# needs the mutex. Read with --local: git takes a repository extension from no other file. A failed read is said.
+_sparse_may_split() {
+  [[ "${SPARSE_ENABLED:-0}" -eq 1 ]] || return 0
+  local own="" rc=0
+  own="$(git -C "$REPO" config --local --type=bool --get extensions.worktreeConfig)" || rc=$?
+  [[ "$rc" -le 1 ]] || echo "WARNING: worktree-claim: extensions.worktreeConfig of '${REPO}' cannot be read (git exited ${rc}, above); this sparse claim is finished under the mutex." >&2
+  [[ "$rc" -eq 0 && "$own" == true ]]
+}
+
+# In _claim_split_take_estimate's scope: turn the estimate of a sparse claim (mode `sparse`, its cone in `source`) into
+# the plain checkout it is. Returns 1 when the estimate and this claim differ in mode or cone (the .hstack.yaml
+# changed in between), so the claim is never charged for another tree than the one it writes.
+_sparse_take_estimate_mode() {
+  if [[ "${SPARSE_ENABLED:-0}" -eq 0 ]]; then
+    [[ "$mode" != sparse ]]
+    return
+  fi
+  [[ "$mode" == sparse && "$source" == "${SPARSE_DIRS[*]}" ]] || return 1
+  mode=checkout source=""
+}
+
 # The checkout mode the slot at $1 HAS: sparse when core.sparseCheckout is true, else full. Read back, not
 # assumed: a session that claims a slot it already holds keeps its tree as it is (its work is never reset).
 _sparse_slot_mode() {

@@ -49,7 +49,7 @@ FABLE_CAP_PATTERNS = (
 )
 GENERAL_CAP_PATTERN = re.compile(_PERCENT + r"(?:general\s+|global\s+)?weekly\s+limit\b", re.I)
 SKIP = "names no subagent id, so it resumes no subagent of this session: the Fable cap is not checked"
-HANDOFF = ("Use opus (high for reviewed code); for a Fable subagent's remaining work, launch an opus agent handed off "
+HANDOFF = ("Use opus (medium; hard rows high); for a Fable subagent's remaining work, launch an opus agent handed off "
            "from its PROGRESS.md and commits instead of resuming it.")
 
 

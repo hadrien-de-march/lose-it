@@ -2036,6 +2036,9 @@ jobs:
         # The sixth call is the RUNNER-TARGETS guard (hstack#4715, P2): once the BASE ``.hstack.yaml`` carries
         # ``runner_targets`` (the repo moved off the Macs), a macOS label in the head's label knobs or in any
         # workflow ``runs-on`` fails the step. A base without the block makes it a one-line no-op.
+        # The seventh call is the ALEMBIC check: a change that adds or edits a migration declares its class and
+        # leaves the graph at one head. A repository with no alembic environment prints nothing. The ``alembic``
+        # block's ``migration_classes: false`` and ``single_head: false`` at the base relax it.
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -2044,7 +2047,7 @@ jobs:
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
         run: |
           set -euo pipefail
-          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py ratchet_inherited_failures.py ratchet_base_record.py; do
+          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py check_alembic_migrations.py ratchet_inherited_failures.py ratchet_base_record.py; do
             if [ ! -f "scripts/${gate}" ]; then
               echo "Expected scripts/${gate} when templates.scripts is enabled."
               exit 1
@@ -2078,6 +2081,29 @@ jobs:
           python3.12 scripts/check_doc_citations.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_followup_closes_tracker.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_runner_targets.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
+          python3.12 scripts/check_alembic_migrations.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Record-coupled guard tests
+        # The guard tests ``quality.record_coupled_tests`` of ``.hstack.yaml`` couples to the files this PR changes: a
+        # guard compares a committed record (a JSON, a list, a census of a tree) with files that are mostly not
+        # Python, and under ``fast_platform`` no pytest lane runs it before the merge. The list is read from the base
+        # AND the head, so a PR cannot drop a coupling and break its record at once. No coupling is declared by
+        # default: one line of output, no test process. At most 12 test files and 120 s. Its own step because it
+        # runs this repository's tests: no token is in its environment. It needs the interpreter the block names
+        # (default ``.venv-ci/bin/python`` below ``workdir``) and fails naming it when a guard is selected without
+        # one. A failed PyYAML install fails the step, as above.
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/record_coupled_tests.py ]; then
+            echo "Expected scripts/record_coupled_tests.py when templates.scripts is enabled."
+            exit 1
+          fi
+          if ! python3.12 -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("yaml") else 1)'; then
+            record_deps="${RUNNER_TEMP}/hstack-record-coupled-deps-${{ github.run_id }}-${{ github.run_attempt }}"
+            python3.12 -m pip install --quiet --target "$record_deps" pyyaml
+            export PYTHONPATH="${record_deps}${PYTHONPATH:+:$PYTHONPATH}"
+          fi
+          python3.12 scripts/record_coupled_tests.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
 
 
       - name: Fail-fast — cancel run on failure to free sibling runners
@@ -2103,26 +2129,33 @@ jobs:
         # waited for exact-job reruns (hstack: 8 of the 43 slowest first verdicts
         # over 7 days, 175 of their 758 min, measured 2026-12-06). Declared PR
         # lanes run under the rule too, so a render that has them keeps the cancel.
+        # An empty output (the reader failed, or was skipped outside a PR) cancels
+        # too, and a warning names how the reader ended.
         if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
           FAST_PLATFORM: ${{ needs.focus-review-gate.outputs.fast_platform }}
+          FOCUS_REVIEW_GATE_RESULT: ${{ needs.focus-review-gate.result }}
           DECLARED_PR_LANES: "false"
         run: |
           lane="quality"
+          if [ -z "$FAST_PLATFORM" ]; then
+            echo "::warning title=Fail-fast read no base rule::focus-review-gate ended '${FOCUS_REVIEW_GATE_RESULT}' with no fast_platform output, so fail-fast requests a cancel, as without the rule."
+            printf '**Fail-fast read no base `fast_platform` rule:** `focus-review-gate` ended `%s` with no output, so fail-fast requests a cancel, as without the rule.\n\n' "$FOCUS_REVIEW_GATE_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$FAST_PLATFORM" = "true" ] && [ "$DECLARED_PR_LANES" = "false" ]; then
-            echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. The run is NOT cancelled: under the base fast_platform rule no PR test lane runs, so a cancel would only kill the Agent Review. Its verdict arrives with this failure: fix both in one push. Open the '${lane}' log."
-            printf '## CI failed in the `%s` lane\n\nThe run was **not** cancelled: under the base `fast_platform` rule no PR test lane runs, so a cancel would only kill Agent Review. Its verdict arrives with this failure; fix both in one push. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. The run is NOT cancelled: under the base fast_platform rule no PR test lane runs, so there is no test lane to free. If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. Open the '${lane}' log."
+            printf '## CI failed in the `%s` lane\n\nThe run was **not** cancelled: under the base `fast_platform` rule no PR test lane runs, so there is no test lane to free. If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. Cancelling the run to free sibling self-hosted runners (fleet-wide fail-fast), so the OTHER lanes will show 'cancelled' as a SIDE EFFECT — they did not independently fail. The real failure is in '${lane}' — open its log."
-          printf '## CI failed in the `%s` lane\n\nThe run is being cancelled to free sibling self-hosted runners (fail-fast). Other lanes show **cancelled** as a side effect of that cancel — they did **not** independently fail. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. Requesting a cancel of the run to free sibling self-hosted runners (fleet-wide fail-fast). If GitHub accepts it, the OTHER lanes show 'cancelled' as a SIDE EFFECT — they did not independently fail. The real failure is in '${lane}' — open its log."
+          printf '## CI failed in the `%s` lane\n\nFail-fast requests a cancel of the run to free sibling self-hosted runners. If GitHub accepts it, the other lanes show **cancelled** as a side effect — they did **not** independently fail. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
           cancel_rc=0
           gh run cancel "${{ github.run_id }}" --repo "${{ github.repository }}" || cancel_rc=$?
           if [ "$cancel_rc" -ne 0 ]; then
             echo "::error title=Fail-fast cancel request failed::gh run cancel for ${{ github.repository }} run ${{ github.run_id }} exited ${cancel_rc} (its diagnostic is above): the sibling lanes were NOT cancelled and keep running. The real failure is still in '${lane}'."
-            printf '\n**The cancel request failed** (gh exited %s): the sibling lanes were **not** cancelled. **The real failure is still in `%s`.**\n' "$cancel_rc" "$lane" >> "$GITHUB_STEP_SUMMARY"
+            printf '\n**The cancel request failed** for `%s` run `%s` (gh exited %s): the sibling lanes were **not** cancelled. **The real failure is still in `%s`.**\n' "${{ github.repository }}" "${{ github.run_id }}" "$cancel_rc" "$lane" >> "$GITHUB_STEP_SUMMARY"
             exit "$cancel_rc"
           fi
 
@@ -4030,7 +4063,7 @@ jobs:
           # _theme_inventory_scope.theme_scope and their import closure), staged from TRUSTED MAIN's scripts/ like the helper above, never from the
           # PR head. A main without them leaves none: a theme tracker is then an INCOMPLETE row, so its
           # follow-up cannot defer (fail closed).
-          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_original_main_fix _own_pr_review_state_followup; do
+          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_ledger_lines _deferral_original_main_fix _own_pr_review_state_followup; do
             if [[ -f "_reviewer_main/scripts/${reviewer_module}.py" ]]; then
               cp "_reviewer_main/scripts/${reviewer_module}.py" ".hstack-reviewer/${reviewer_module}.py"
             else
