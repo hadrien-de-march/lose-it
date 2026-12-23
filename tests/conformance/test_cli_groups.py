@@ -9,6 +9,7 @@ import subprocess
 import sys
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ import typer
 
 # Entry point first: it is what fixes the order the groups register their commands in.
 from lose_it import cli
+from lose_it.client import LoseIt
 
 COMMANDS = [
     "search",
@@ -63,19 +65,19 @@ def test_group_opens_the_client_through_the_replaceable_name(group: str) -> None
     assert import_module(f"lose_it._cli_{group}")._open_loseit is session.open_client
 
 
-def test_open_client_looks_the_name_up_when_called(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A copy taken at import time would open the real account although the name was replaced."""
-    opened: list[object] = []
+def test_open_client_forwards_the_account_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The options given before the command decide which account a command group opens."""
+    opened: list[dict[str, object]] = []
     client = object()
 
-    def replacement(ctx: object) -> object:
-        opened.append(ctx)
+    def from_env(**overrides: object) -> object:
+        opened.append(overrides)
         return client
 
-    monkeypatch.setattr(cli, "_open_loseit", replacement)
-    context: Any = object()
+    monkeypatch.setattr(LoseIt, "from_env", from_env)
+    context: Any = SimpleNamespace(obj={"config_overrides": {"user_id": "test"}})
     assert import_module("lose_it._cli_session").open_client(context) is client
-    assert opened == [context]
+    assert opened == [{"user_id": "test"}]
 
 
 @pytest.mark.parametrize("module", MODULES)
