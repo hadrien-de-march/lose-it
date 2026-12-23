@@ -29,26 +29,30 @@ stderr warning per failed operation after gh's own stderr.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import BinaryIO
-from urllib.parse import urlsplit
 
 from gh_etag_response import copy_remaining, read_response
 from gh_etag_store import MAX_ENTRY_BYTES, CacheEvents, failure_cause, load, save
 from gh_quota_argv import BYPASS_FLAGS, _normal_host, call_shape, destination_hosts
+from gh_quota_credential import (
+    auth_token,
+    bucket_host,  # noqa: E402
+)
 from gh_quota_ledger import TOKEN_SHAPES
 from gh_quota_seen import reading_digest, record, seen_path, token_identity
 from gh_quota_status import StatusRead, wants_status
+
+TYPE_CHECKING = False  # what only a cacheable GET needs is imported there: this file loads with every gh call
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 #: A GET's query fields: gh adds them to the URL (a field without ``-X GET`` makes gh send a POST, never cached).
 _FIELD_FLAGS = {"-f": "-f", "--raw-field": "-f", "-F": "-F", "--field": "-F"}
@@ -225,8 +229,7 @@ def _url(endpoint: str, host: str) -> str:
 
 def _credential(real_gh: str, env: Mapping[str, str], host: str, events: CacheEvents) -> str:
     try:
-        done = subprocess.run([real_gh, "auth", "token", "--hostname", host], env=dict(env),
-                              capture_output=True, text=True, timeout=10, check=False)
+        done = auth_token(real_gh, env, host, timeout=10)
         token = done.stdout.strip() if done.returncode == 0 else ""
         if token:
             return token
@@ -259,6 +262,8 @@ def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, str
         return "host"
     host = _normal_host(hosts[0] or "github.com")
     url = _url(shape["endpoint"], host)
+    from urllib.parse import urlsplit
+
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -285,6 +290,8 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     token = _credential(real_gh, env, host, events)
     if not token:
         return None
+    import hashlib
+
     identity = hashlib.sha256(token.encode()).hexdigest()
     # A projection, query fields and keyed switches extend the key, so a plain read keeps the key it had before
     # each was admitted (hstack#5395).
@@ -293,7 +300,7 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     pinned = dict(env)
     pinned["GH_TOKEN" if host == "github.com" or host.endswith(".ghe.com") else "GH_ENTERPRISE_TOKEN"] = token
     # The response's real quota lands beside the floor's reading of this credential and host (2026-12-19).
-    seen = seen_path(root / f"{reading_digest(token_identity(token), floor_host)}.json")
+    seen = seen_path(root / f"{reading_digest(token_identity(token), bucket_host(floor_host, env))}.json")
     return CachedRequest(argv, pinned, root / "etag-cache", key, token, events, filtered=bool(eligible.jq), seen=seen)
 
 
@@ -310,6 +317,8 @@ class CachedRequest:
         self.cached = load(root, key, events)
         conditional = ["-H", f"If-None-Match: {self.cached.etag}"] if self.cached else []
         self.argv = [*argv, "--include", *conditional]
+        import tempfile
+
         self.stdout = tempfile.TemporaryFile(mode="w+b")
 
     @property

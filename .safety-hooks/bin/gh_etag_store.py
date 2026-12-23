@@ -3,20 +3,16 @@
 
 from __future__ import annotations
 
-import base64
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import re
 import stat
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 from gh_quota_ledger import CACHE_CAUSES, TOKEN_SHAPES
@@ -30,7 +26,6 @@ MAX_DIAGNOSTIC_LINES = 1000
 _DIAGNOSTIC_FILES = {"diagnostics.log", ".diagnostics.lock"}
 
 
-@dataclass(frozen=True)
 class StoredEntry:
     """A verified entry and ``confirmed_at``, the mtime of the very file its bytes were read from (hstack#4989).
 
@@ -38,9 +33,10 @@ class StoredEntry:
     confirmed THESE bytes. A later stat of the path can name a newer entry a concurrent poller saved since.
     """
 
-    etag: str
-    body: bytes
-    confirmed_at: float
+    __slots__ = ("etag", "body", "confirmed_at")
+
+    def __init__(self, etag: str, body: bytes, confirmed_at: float) -> None:
+        self.etag, self.body, self.confirmed_at = etag, body, confirmed_at
 
 
 class DamagedEntry(ValueError):
@@ -185,6 +181,8 @@ def _sweep(root: Path, now: float, events: CacheEvents) -> None:
 
 
 def _entry_key(path: Path) -> str:
+    import hashlib  # this file loads with every gh call, and most calls never touch the store
+
     return path.stem if re.fullmatch(r"[0-9a-f]{64}", path.stem) else hashlib.sha256(path.name.encode()).hexdigest()
 
 
@@ -197,10 +195,14 @@ def _eviction_cause(info: os.stat_result, now: float) -> str:
 
 
 def _checksum(etag: str, body: bytes) -> str:
+    import hashlib
+
     return hashlib.sha256(etag.encode() + b"\0" + body).hexdigest()
 
 
 def _read(path: Path) -> StoredEntry:
+    import base64
+
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
@@ -241,6 +243,8 @@ def load(root: Path, key: str, events: CacheEvents | None = None) -> StoredEntry
 
 
 def _atomic_write(path: Path, payload: bytes) -> None:
+    import tempfile
+
     fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     temporary = Path(name)
     try:
@@ -255,6 +259,8 @@ def save(root: Path, key: str, etag: str, body: bytes, events: CacheEvents | Non
     """Atomically save a bounded entry, then evict oldest entries under the same host-local lock."""
     if not _ETAG.fullmatch(etag) or len(body) > MAX_ENTRY_BYTES:
         return
+    import base64
+
     payload = json.dumps({"etag": etag, "body": base64.b64encode(body).decode(),
                           "sha256": _checksum(etag, body)}).encode()
     if len(payload) > min(MAX_ENTRY_BYTES, MAX_BYTES):
@@ -273,11 +279,11 @@ def save(root: Path, key: str, etag: str, body: bytes, events: CacheEvents | Non
         events.fail("store-error", operation, "" if operation == "evict" else key, failure_cause(exc), exc)
 
 
-@dataclass(frozen=True)
 class FileOperations:
     """Filesystem boundaries injectable per call; failure tests need no private-function replacement."""
 
-    read: Callable[[Path], StoredEntry] = _read
-    write: Callable[[Path, bytes], None] = _atomic_write
-    sweep: Callable[[Path, float, CacheEvents], None] = _sweep
-    diagnostic: Callable[[Path, dict[str, object]], None] = _diagnostic
+    def __init__(self, read: Callable[[Path], StoredEntry] = _read,
+                 write: Callable[[Path, bytes], None] = _atomic_write,
+                 sweep: Callable[[Path, float, CacheEvents], None] = _sweep,
+                 diagnostic: Callable[[Path, dict[str, object]], None] = _diagnostic) -> None:
+        self.read, self.write, self.sweep, self.diagnostic = read, write, sweep, diagnostic

@@ -5338,28 +5338,42 @@ def uncarried(item, prev_sha):
             "snippet": None, "options": None, "proposal_confidence": "low"}
 
 
-def located(item, evidence, spans, prev_sha):
+def location_citation(entries):
+    """The reviewer's own citation of where a previous item is now: the raw text of its single ``unresolved`` grade,
+    else empty. Never the grader's evidence, whose rejection messages quote the finding's OLD location, and never a
+    ``resolved`` citation, which names where a fix was claimed (hstack#6835)."""
+    raw = entries[0].get("citation") if len(entries) == 1 and entries[0].get("status") == "unresolved" else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def located(item, citation, spans, prev_sha):
     """Where an unresolved previous item is at THIS head (hstack#4806): the delta's mapping of its line, else the
-    reviewer's citation when it is a head-side line of this diff, else its previous location; with the note naming
-    the original location and SHA whenever it moved or could not be re-located."""
+    reviewer's citation when it is a head-side line of this diff, else its previous file with NO line; with the note
+    naming the original location and SHA whenever it moved or could not be re-located. A previous line number is
+    never passed off as a line of this head: the canonical redirect reads it against this head's managed-block
+    ranges, so a stale one could retire a consumer finding (hstack#6835). A finding with no line regains one only
+    from a citation in its own file, never from another file's line."""
     was, now = f"{item['file']}:{item['line']}" if item["line"] else str(item["file"]), item.get("now")
-    tokens, reason = citations(evidence, set(spans))
-    if item["file"] is None or now == [item["file"], item["line"]]:
+    tokens, reason = citations(citation, set(spans))
+    if item["file"] is None or (item["line"] is not None and now == [item["file"], item["line"]]):
         return item["file"], item["line"], ""
-    if now is not None:
+    if now is not None and now[1] is not None:
         return now[0], now[1], f"; reported at {was} on {prev_sha[:12]}"
+    home = now[0] if now is not None else item["file"]
     found = [(t[1], line) for t in tokens if not t[0] and not reason for lo, hi in t[2] for line in range(lo, hi + 1)
-             if inside(spans, t[1], line)]
+             if inside(spans, t[1], line) and (item["line"] is not None or t[1] == norm(home))]
     if found:
         return found[0][0], found[0][1], f"; reported at {was} on {prev_sha[:12]}, found here by the reviewer"
-    return item["file"], item["line"], f"; location as of {prev_sha[:12]}, not re-located at this head"
+    if now is not None:  # a finding on the file as a whole, still there
+        return home, None, "" if home == item["file"] else f"; reported at {was} on {prev_sha[:12]}"
+    return item["file"], None, f"; location as of {prev_sha[:12]}: {was}, not re-located at this head"
 
 
-def reposted(item, evidence, spans, prev_sha):
+def reposted(item, evidence, spans, prev_sha, citation):
     """An unresolved previous item at its ORIGINAL severity and its CURRENT-head location, with its ORIGINAL fix
     proposal (snippet, options and their costs) carried verbatim (hstack#4743 round 3)."""
     carried = item.get("fix_proposal")
-    path, line, note = located(item, evidence, spans, prev_sha)
+    path, line, note = located(item, citation, spans, prev_sha)
     # REPOST_MARK is reserved: escaped in the round's own commentary, spelled with ANY whitespace since the
     # renderer collapses runs of it, so the next round splits on the one this line appends and reads the
     # original back whole (hstack#5159).
@@ -5472,7 +5486,8 @@ def apply():
              "body_changed": isinstance(digest, str) and bool(digest) and digest != body_sha}
     rows = [{"item": i["item"], "severity": i["severity"], **dict(zip(("status", "evidence"), grade(i, entries.get(i["item"], []), proof)))}
             for i in prev["items"]]
-    extra = [reposted(i, r["evidence"], spans, prev["sha"]) for i, r in zip(prev["items"], rows) if r["status"] == "unresolved"]
+    extra = [reposted(i, r["evidence"], spans, prev["sha"], location_citation(entries.get(i["item"], [])))
+             for i, r in zip(prev["items"], rows) if r["status"] == "unresolved"]
     verdict["findings"] = [*findings, *extra]
     retired = []
     verdict["redirect_to_hstack"] = carried_redirects(prev, verdict.get("redirect_to_hstack"), retired)
@@ -5524,8 +5539,23 @@ grade_prior_round_findings() {
 redirect_carried_canonical_findings() {
   local before="${VERDICT_JSON:-}" section="${AGENT_REVIEW_PRIOR_ROUND_SECTION_FILE:-}"
   [[ -n "$section" && -s "$section" && -n "$before" && -f "$before" ]] || return 0
-  # Round 1, or a full review: the grade writes ``null`` or no rows, so nothing was carried.
-  "$AGENT_REVIEW_PYTHON" -I -c 'import json, sys; s = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(s, dict) and s.get("rows") else 1)' "$section" || return 0
+  # Round 1, or a full review: the grade writes ``null`` or no rows, so nothing was carried (exit 3). Any other
+  # failure is a section nobody could read, never "nothing was carried" (hstack#6835).
+  local probe_rc=0
+  "$AGENT_REVIEW_PYTHON" -I -c '
+import json, sys
+section = json.load(open(sys.argv[1], encoding="utf-8"))
+if section is None:
+    sys.exit(3)
+if not isinstance(section, dict) or not isinstance(section.get("rows"), list):
+    sys.exit("expected null or a grade object with a rows array")
+sys.exit(0 if section["rows"] else 3)
+' "$section" || probe_rc=$?
+  case "$probe_rc" in
+    0) ;;
+    3) return 0 ;;
+    *) die "delta review: cannot read the previous-round rows in $section (exit $probe_rc, reason above); refusing to publish carried findings the canonical redirect never saw. Rerun the Agent Review job." ;;
+  esac
   apply_canonical_redirect .carried
   [[ "$VERDICT_JSON" != "$before" ]] || return 0
   if ! mark_redirected_prior_rows "$before" "$VERDICT_JSON" "$section"; then
@@ -5551,6 +5581,8 @@ if not isinstance(section, dict):
 # The prefix grade_prior_round_verdict's ``reposted`` writes, and its REPOST_MARK (kept identical to PYPRIORGRADE).
 carried_re = re.compile(r"\APrevious-round (HIGH|DESIGN_CONFLICT|MEDIUM) (\d+) \(verdict on ")
 REPOST_MARK = " -- the original finding: "
+# The notice apply_canonical_redirect puts before a DESIGN_CONFLICT it moves (kept identical to it).
+DECISION_NOTICE = "USER DECISION REQUIRED: DESIGN_CONFLICT on canonical managed-block text. "
 kept = [f for f in after.get("findings") or [] if isinstance(f, dict)]
 
 
@@ -5571,9 +5603,10 @@ for row in section.get("rows") or []:
     row["evidence"] = (f"this round scopes {finding.get('file')} as a verified-canonical managed path, so the "
                        "finding moved to REDIRECT_TO_HSTACK instead of blocking (hstack#5523)")
     original = flat(finding.get("description")).split(flat(REPOST_MARK), 1)[-1].strip()
+    notice = DECISION_NOTICE if str(finding.get("severity", "")).upper() == "DESIGN_CONFLICT" else ""
     for entry in after.get("redirect_to_hstack") or []:
-        if isinstance(entry, dict) and entry.get("rationale") == flat(finding.get("description"))[:500]:
-            entry["rationale"] = (f"Previous-round {row.get('severity')} {row.get('item')} on a verified-canonical "
+        if isinstance(entry, dict) and entry.get("rationale") == (notice + flat(finding.get("description")))[:500]:
+            entry["rationale"] = (f"{notice}Previous-round {row.get('severity')} {row.get('item')} on a verified-canonical "
                                   f"managed path, redirected by this round (hstack#5523): {original}")[:500]
     print(f"delta review: previous-round item {row.get('item')} on {finding.get('file')} redirected to hstack "
           "(a verified-canonical managed path this round, hstack#5523)", file=sys.stderr)
@@ -8995,11 +9028,25 @@ reuse_render_blind_verdict_or_continue() {
 #: canonical scoping came from. The verdict records it and the deferred reuse
 #: compares it, so a render-blind verdict is never re-posted for a run whose
 #: scoping privileges differ (the tag probe withdrew the missing-tag fallback).
+#: The render diagnostic names files under this attempt's own $WORKDIR, a fresh
+#: path every time: it is hashed as <review-workdir>, so two attempts scoped the
+#: same way compare equal (hstack#6835).
 #: Empty on any other render state. Dies, naming the file, when it cannot hash.
 export_render_scope_sha() {
   AGENT_REVIEW_RENDER_SCOPE_SHA=""
   if [[ "${AGENT_REVIEW_TRUSTED_RENDER_STATE:-}" == "unavailable" ]]; then
-    AGENT_REVIEW_RENDER_SCOPE_SHA="$("$AGENT_REVIEW_PYTHON" -I -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "${HSTACK_REVIEW_CONTEXT_FILE:-}")" \
+    AGENT_REVIEW_RENDER_SCOPE_SHA="$("$AGENT_REVIEW_PYTHON" -I -c '
+import hashlib, os, pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_bytes().split(b"\n")
+# The resolved spelling first: on macOS it holds the plain one (/private/var/... against /var/...).
+workdirs = [os.fsencode(d) for d in (os.path.realpath(sys.argv[2]), sys.argv[2])] if sys.argv[2] else []
+for i, line in enumerate(lines):
+    if line.startswith(b"CANONICAL_RENDER_ERROR: "):
+        for workdir in workdirs:
+            line = line.replace(workdir, b"<review-workdir>")
+        lines[i] = line
+print(hashlib.sha256(b"\n".join(lines)).hexdigest())
+' "${HSTACK_REVIEW_CONTEXT_FILE:-}" "${WORKDIR:-}")" \
       || die "cannot hash the review scope '${HSTACK_REVIEW_CONTEXT_FILE:-<unset>}' for the render-blind verdict reuse (hstack#5523); refusing to reuse or record a verdict without it."
     [[ "$AGENT_REVIEW_RENDER_SCOPE_SHA" =~ ^[0-9a-f]{64}$ ]] \
       || die "hashing the review scope '${HSTACK_REVIEW_CONTEXT_FILE:-<unset>}' printed '${AGENT_REVIEW_RENDER_SCOPE_SHA}', not a SHA-256 (hstack#5523)."
@@ -11620,6 +11667,15 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/install-reviewer-token.sh",
   "scripts/install-runner-self-heal-launchd.sh",
   "scripts/install-tailnet-route-watch-launchd.sh",
+  "scripts/issue_flow/__init__.py",
+  "scripts/issue_flow/__main__.py",
+  "scripts/issue_flow/cli.py",
+  "scripts/issue_flow/config.py",
+  "scripts/issue_flow/flow.py",
+  "scripts/issue_flow/gh_read.py",
+  "scripts/issue_flow/model.py",
+  "scripts/issue_flow/render.py",
+  "scripts/issue_flow/scope.py",
   "scripts/kpi_evolution.py",
   "scripts/lane-run-liveness.sh",
   "scripts/launchd/retrospective-weekly.plist.template",
@@ -12274,10 +12330,12 @@ fi
 #: hstack#5523: the trusted-render state of this run, recorded on the verdict as
 #: ``**Trusted render:**`` and compared by the verdict reuse: ``unavailable``
 #: when the render was needed but failed or was skipped (render-blind: its
-#: reason is in EXPECTED_HASH_ERROR_FILE), ``loaded`` when it ran, and
+#: reason is in EXPECTED_HASH_ERROR_FILE, except for lean mode on a non-sync PR,
+#: which writes none so the classifier is unchanged), ``loaded`` when it ran, and
 #: ``not-needed`` when the PR touches no managed or manifest path.
 trusted_render_state() {
-  if [[ -s "$EXPECTED_HASH_ERROR_FILE" ]]; then
+  if [[ -s "$EXPECTED_HASH_ERROR_FILE" ]] \
+    || [[ "$RENDER_REQUIRED_BY_PATHS" == "true" && "$NEEDS_TRUSTED_RENDER" != "true" ]]; then
     printf 'unavailable\n'
   elif [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
     printf 'loaded\n'
@@ -12292,19 +12350,28 @@ trusted_render_state() {
 #: file holds the runner's own messages and the stderr of venv, pip, git, gh
 #: and oras, none of which print a credential (oras reads its token on stdin),
 #: and it already reaches the reviewer as CANONICAL_RENDER_ERROR; anything shaped
-#: like a GitHub token or a URL credential is still masked before it is printed.
+#: like a GitHub token or a URL credential is still masked before it is printed,
+#: in the headline as in the tail. A file it cannot read or mask stops the job
+#: naming that file, with nothing of it printed (hstack#6835).
 log_trusted_render_error() {
-  log "$(head -n1 "$1")"
-  log "trusted render error file (last 40 lines, credentials masked):"
-  local line
-  while IFS= read -r line; do
-    log "  | $line"
-  done < <("$AGENT_REVIEW_PYTHON" -I -c '
+  local output line
+  output="$("$AGENT_REVIEW_PYTHON" -I -c '
 import re, sys
-for line in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()[-40:]:
+def masked(line):
     line = re.sub(r"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+", r"\1***", line)
-    print(re.sub(r"(://)[^/@\s]+@", r"\1***@", line))
-' "$1")
+    return re.sub(r"(://)[^/@\s]+@", r"\1***@", line)
+sys.stdout.reconfigure(encoding="utf-8")
+lines = [masked(line) for line in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()]
+if not lines:
+    sys.exit("the file is empty")
+print(lines[0])
+print("trusted render error file (last 40 lines, credentials masked):")
+for line in lines[-40:]:
+    print("  | " + line)
+' "$1")" || die "cannot read and mask the trusted-render diagnostics in '$1' (reason above); nothing of it was logged."
+  while IFS= read -r line; do
+    log "$line"
+  done <<< "$output"
 }
 
 DRIFT_LIST_FILE="$WORKDIR/drifted-paths.txt"
@@ -12509,6 +12576,17 @@ sys.exit(0 if isinstance(ledger, dict) and modified.intersection(ledger) else 1)
 ' "$ledger" "$1"
 }
 
+# Whether the changed paths call for a trusted render, decided before lean mode
+# clears the candidates: trusted_render_state records a lean run that skipped a
+# needed render as ``unavailable``, never as ``not-needed`` (hstack#6835).
+RENDER_REQUIRED_BY_PATHS=false
+if [[ -s "$POTENTIAL_MANAGED_PATHS_FILE" ]] \
+  || grep -Fxq -- "$HSTACK_MANIFEST_PATH" "$MODIFIED_PATHS_FILE" \
+  || grep -Fxq -- "$HSTACK_CONFIG_PATH" "$MODIFIED_PATHS_FILE" \
+  || managed_block_files_modified "$MODIFIED_PATHS_FILE"; then
+  RENDER_REQUIRED_BY_PATHS=true
+fi
+
 NEEDS_TRUSTED_RENDER=false
 if [[ "$AGENT_REVIEW_TRUSTED_RENDER" == "0" ]]; then
   # Lean mode: drop any managed-path candidates so downstream classification
@@ -12532,10 +12610,7 @@ if [[ "$AGENT_REVIEW_TRUSTED_RENDER" == "0" ]]; then
     printf '%s\n' "trusted hstack render not performed: AGENT_REVIEW_TRUSTED_RENDER=0 (lean mode); managed-path drift is enforced independently by the managed-drift-guard CI gate, so no expected hashes are available for sync-PR manifest scoping (hstack#1128)." > "$EXPECTED_HASH_ERROR_FILE"
     log "AGENT_REVIEW_TRUSTED_RENDER=0 on a sync-titled PR: emitting render-blind sentinel so new-canonical manifest entries are not mis-flagged as MANIFEST_TAMPERED (hstack#1128)."
   fi
-elif [[ -s "$POTENTIAL_MANAGED_PATHS_FILE" ]] \
-  || grep -Fxq -- "$HSTACK_MANIFEST_PATH" "$MODIFIED_PATHS_FILE" \
-  || grep -Fxq -- "$HSTACK_CONFIG_PATH" "$MODIFIED_PATHS_FILE" \
-  || managed_block_files_modified "$MODIFIED_PATHS_FILE"; then
+elif [[ "$RENDER_REQUIRED_BY_PATHS" == "true" ]]; then
   NEEDS_TRUSTED_RENDER=true
 fi
 
@@ -17517,7 +17592,8 @@ PY
   then
     VERDICT_JSON="$REDIRECTED_VERDICT_JSON"
   else
-    log "hstack-sync manifest redirect normalizer failed to run; using the unnormalized verdict (fail open)"
+    # Never fail open: the unnormalized verdict still blocks on findings this round scopes as canonical (hstack#6835).
+    die "canonical redirect failed for the verdict $VERDICT_JSON with the review context $HSTACK_REVIEW_CONTEXT_FILE (reason above); refusing to publish the unnormalized verdict. Rerun the Agent Review job."
   fi
 }
 apply_canonical_redirect

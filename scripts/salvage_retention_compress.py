@@ -5,9 +5,10 @@ its sha256 must equal the original's, the original must be unchanged since it wa
 process may hold it open (``lsof`` on THAT file only, before the read and again before the swap; never a whole-tree
 ``lsof +D``, which times out at load). Only then is ``<name>.gz`` linked in (refused when it exists), given the
 original's mode and times, and the original removed. Any failure removes the temp and leaves the original untouched.
-Every read and write loop, and the last ``lsof``, run against the tick's deadline (``seconds_left``): past it
-DeadlineReachedError stops the file before its swap, the temp is removed and the original stays, so a slow disk never
-holds the retention lock past ``--max-seconds`` (the caller's throughput estimate only decides what is started).
+The tick's deadline (``seconds_left``) is checked before each chunk is read, before the last ``lsof`` (whose timeout is
+at most the time left) and right before the swap: past it DeadlineReachedError stops the file, the temp is removed and
+the original stays. The checks are cooperative: a read, write or ``fsync`` already in progress is never interrupted, so
+a stalled disk can hold the retention lock past ``--max-seconds`` until that call returns.
 The entry's ``SALVAGE-RETENTION.json`` records each file compressed, its sha256 and how to get the name back: one
 ``gunzip -k --`` naming exactly the files this tool compressed, never a ``*.gz`` wildcard (that would also unpack the
 preserve writer's own ``worktree.tar.gz``), because the entry's own restore steps name the uncompressed file.
@@ -116,6 +117,7 @@ def _swap(src: Path, tmp: Path, gz: Path, before: os.stat_result, lsof: str, sec
         raise
     if held:
         raise LookFailedError(f"{src} was opened while it was compressed; left as it is")
+    _time_left(src, seconds_left)  # the lsof may have used the last seconds: nothing is published past the deadline
     os.link(tmp, gz)  # FileExistsError when a .gz is already there: never overwritten
     os.chmod(gz, before.st_mode & 0o7777)
     os.utime(gz, ns=(before.st_atime_ns, before.st_mtime_ns))

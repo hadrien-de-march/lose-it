@@ -14,7 +14,8 @@ THE RULE. The failing tests of a guard's run are INHERITED when all of these hol
 2. every red is a ``FAILED`` entry: an ``ERROR`` (setup, teardown, collection) always refuses;
 3. the diff touches neither a failing test's file, nor a path the guard selects, nor a ``conftest.py``, nor pytest
    configuration, nor an ``inputs`` prefix the guard declares;
-4. the probe at the merge base fails the same test ids (a probe with no result, or a pass, refuses).
+4. the probe at the merge base fails the same test ids, read from a complete short summary like HEAD's (a probe with
+   no result, a clipped summary, or a pass, refuses).
 Anything unreadable refuses, naming it: fail closed. The WARN names the base run.
 """
 
@@ -32,7 +33,9 @@ if TYPE_CHECKING:
 
 TESTS_FAILED: Final = 1
 PYTEST_CONFIG: Final = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")
-_ENTRY = re.compile(r"^(FAILED|ERROR) (\S+)")
+#: `<FAILED|ERROR> <node id>[ - <message>]`. A parametrized id may hold spaces inside its brackets; an id whose
+#: bracket never closes is taken with the rest of the line, so it names no real test and nothing is waived on it.
+_ENTRY = re.compile(r"^(FAILED|ERROR) ((?:(?! -(?: |$))[^\[])+(?:\[.*?\])?(?= -(?: |$)|$)|.+)")
 _SUMMARY_HEADING = re.compile(r"^=+ short test summary info =+\s*$", re.MULTILINE)
 
 
@@ -93,39 +96,39 @@ def touched_by_diff(guard: PrePushGuard, failed: set[str], changed: tuple[str, .
     return None
 
 
-def _head_reds(head: Run) -> tuple[set[str], str]:
-    """The FAILED ids of HEAD's run, or why the run cannot be judged inheritable (the id set is then empty)."""
-    where = f"(run {head.url or head.runner})"
-    heading = _SUMMARY_HEADING.search(head.tail)
+def _reds(run: Run) -> tuple[set[str], str]:
+    """The FAILED ids of a red run (HEAD's or the base's), or why it proves no inheritance (then no id)."""
+    where = f"(run {run.url or run.runner})"
+    heading = _SUMMARY_HEADING.search(run.tail)
     if heading is None:  # the route keeps a bounded tail: without the heading an earlier failure may be clipped
         return set(), f"the complete pytest short summary is unavailable {where}"
-    failed, errors = red_entries(head.tail[heading.end():])
+    failed, errors = red_entries(run.tail[heading.end():])
     if errors:
         return set(), f"an ERROR entry is among the reds {where}"
-    if head.rc != TESTS_FAILED:
-        return set(), f"pytest exit {head.rc}, not a plain test failure {where}"
+    if run.rc != TESTS_FAILED:
+        return set(), f"pytest exit {run.rc}, not a plain test failure {where}"
     return failed, "" if failed else f"no FAILED id in the output {where}"
 
 
 def _base_verdict(failed: set[str], probe: Run, origin: str) -> Judgement:
-    """Inherited only when the base probe failed exactly the same ids and reported no error."""
-    base_failed, base_errors = red_entries(probe.tail)
+    """Inherited only when the base probe's complete summary lists exactly the same FAILED ids and no error."""
     run = probe.url or probe.runner
-    if base_errors:
-        return Judgement(False, f"the base probe at {origin[:7]} reported ERROR for {sorted(base_errors)} "
-                                f"(run {run}); not inherited")
-    if probe.rc == TESTS_FAILED and failed == base_failed:
+    if probe.rc == 0:
+        return Judgement(False, f"the base probe at {origin[:7]} (run {run}) passed, so the red is not inherited")
+    base_failed, why = _reds(probe)
+    if why:
+        return Judgement(False, f"the base probe at {origin[:7]}: {why}; not inherited")
+    if failed == base_failed:
         return Judgement(True, f"red INHERITED from the base: {len(failed)} test(s) fail at HEAD and at the merge base "
                                f"{origin[:7]} (base run {run}); the push goes on")
-    outcome = "passed" if probe.rc == 0 else f"exited {probe.rc}"
-    return Judgement(False, f"the base probe at {origin[:7]} (run {run}) {outcome} or failed other tests, so the red "
-                            "is not inherited")
+    return Judgement(False, f"the base probe at {origin[:7]} (run {run}) failed other tests, so the red is not "
+                            "inherited")
 
 
 def judge_red(guard: PrePushGuard, head: Run, changed: tuple[str, ...], repo_root: Path, base: str,
               dispatch: Dispatch) -> Judgement:
     """Inherited (WARN) or the diff's own (FAIL) for a guard whose run at HEAD exited non-zero."""
-    failed, why = _head_reds(head)
+    failed, why = _reds(head)
     if why:
         return Judgement(False, f"RED at {head.sha[:7]}: {why}; not judged inheritable")
     own = touched_by_diff(guard, failed, changed)

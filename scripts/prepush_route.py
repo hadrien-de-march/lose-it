@@ -127,6 +127,54 @@ def sources_not_at_head(repo_root: Path, push_args: list[str]) -> str | None:
     return None
 
 
+def checked_out_branch(repo_root: Path) -> str:
+    """The checked-out branch, or an empty string on a detached HEAD; any other git failure is a ``ValueError``."""
+    proc = subprocess.run(["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "--short", "HEAD"],
+                          capture_output=True, text=True, check=False)
+    if proc.returncode not in (0, 1):  # 1 is `--quiet`'s answer for a detached HEAD
+        raise ValueError(f"git symbolic-ref HEAD exited {proc.returncode} in {repo_root}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def destination_branch(repo_root: Path, push_args: list[str]) -> str:
+    """The one remote branch the push updates, whose PR base judges it; ``ValueError`` when it names several.
+
+    ``HEAD:topic`` is ``topic`` whatever is checked out; a bare ``HEAD`` (or no branch refspec) is the checked-out
+    branch. Deletions and tags move no branch, so they name no destination."""
+    from pr_push_static_preflight import _refspec_is_tag_or_delete, read_shape  # lazy, as in sources_not_at_head
+
+    names: set[str] = set()
+    for spec in read_shape(push_args)[1][1:]:
+        if _refspec_is_tag_or_delete(repo_root, spec):
+            continue
+        source, _, explicit = spec.lstrip("+").partition(":")
+        target = explicit or source
+        if target.startswith("refs/") and not target.startswith("refs/heads/"):
+            continue  # judged before the prefix goes: `refs/heads/refs/b` is the branch `refs/b`
+        name = target.removeprefix("refs/heads/")
+        if not explicit and name in ("HEAD", "@"):
+            name = checked_out_branch(repo_root)
+        if not name:
+            raise ValueError(f"the push refspec {spec!r} names no single branch; push one branch at a time")
+        names.add(name)
+    if len(names) > 1:
+        raise ValueError(f"the push updates several branches ({', '.join(sorted(names))}), which may have different PR "
+                         "bases; push one branch at a time")
+    name = names.pop() if names else checked_out_branch(repo_root)
+    if not name:
+        raise ValueError(f"the push names no destination branch and HEAD is on none in {repo_root}")
+    return name
+
+
+def destination_refusal(repo_root: Path, push_args: list[str]) -> str | None:
+    """Why the push has no single destination branch to judge it against, or None when it has one."""
+    try:
+        destination_branch(repo_root, push_args)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def retry_line(push_args: list[str]) -> str:
     return ("no CI runner gave the guard set a result, so nothing was pushed; retry: "
             + shlex.join(["bash", "scripts/pr-push.sh", *push_args]))

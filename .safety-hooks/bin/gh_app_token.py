@@ -31,7 +31,6 @@ path); no token, JWT or key byte is ever printed, logged or put in an error. Doc
 
 from __future__ import annotations
 
-import base64
 import fcntl
 import json
 import os
@@ -39,12 +38,9 @@ import stat
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_quota_argv as rules  # noqa: E402 - the sibling file
@@ -76,6 +72,10 @@ SEGMENT_PERMISSIONS = {"": "metadata", "actions": "actions", "issues": "issues",
 COMMIT_CHILD_PERMISSIONS = {"check-runs": "checks", "check-suites": "checks", "status": "statuses",
                             "statuses": "statuses", "pulls": "pull_requests"}
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from urllib.error import HTTPError
+
 Signer = Callable[[bytes], bytes]
 Post = Callable[[str, Mapping[str, str]], bytes]
 
@@ -84,8 +84,7 @@ class AppTokenError(RuntimeError):
     """The App identity cannot be used. The message never carries the key, the JWT or a token."""
 
 
-@dataclass(frozen=True)
-class AppConfig:
+class AppConfig(NamedTuple):
     app_id: int
     installation_id: int
     private_key_path: Path
@@ -93,8 +92,7 @@ class AppConfig:
     callers: frozenset[str]  #: caller labels as the call ledger writes them
 
 
-@dataclass(frozen=True)
-class AppToken:
+class AppToken(NamedTuple):
     token: str
     expires_at: float  #: seconds since the epoch
     permissions: Mapping[str, str]  #: what GitHub granted the installation, e.g. {"issues": "write"}
@@ -180,6 +178,8 @@ def check_key(path: Path) -> None:
 
 
 def _b64url(raw: bytes) -> str:
+    import base64
+
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
@@ -210,6 +210,9 @@ def encode_jwt(app_id: int, now: float, sign: Signer) -> str:
 
 def http_post(url: str, headers: Mapping[str, str]) -> bytes:
     """One empty-body POST to GitHub; a refusal or an unreachable host is an :class:`AppTokenError`."""
+    import urllib.error  # only a mint, once an hour, needs them: this file loads with every REST read
+    import urllib.request
+
     request = urllib.request.Request(url, data=b"", headers=dict(headers), method="POST")  # noqa: S310 - fixed https
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:  # noqa: S310 - fixed https URL
@@ -221,7 +224,7 @@ def http_post(url: str, headers: Mapping[str, str]) -> bytes:
         raise AppTokenError(f"GitHub could not be reached for the installation token ({type(exc).__name__})") from exc
 
 
-def _refusal(exc: urllib.error.HTTPError) -> str:
+def _refusal(exc: HTTPError) -> str:
     """GitHub's own sentence for a refused request (``Bad credentials``, ``Integration not found``), if readable."""
     try:
         node = json.loads(exc.read().decode("utf-8", errors="replace"))
@@ -233,6 +236,8 @@ def _refusal(exc: urllib.error.HTTPError) -> str:
 
 def parse_token(raw: bytes) -> AppToken:
     """GitHub's answer: the token, its expiry and the granted permissions; any other shape is an error."""
+    from datetime import datetime
+
     try:
         node = json.loads(raw)
         token, permissions = node["token"], node.get("permissions", {})

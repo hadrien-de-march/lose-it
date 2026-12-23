@@ -1,4 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/bash
+# /bin/bash by path, not the first bash on PATH: on a Mac that is Homebrew's, whose start alone cost 15 ms of CPU
+# against 3 ms (2026-12-22). So this file must stay valid for macOS's bash 3.2, as it already was in every launchd job.
+#
 # Safety wrapper for gh — guard PR merge and PR-state mutation paths.
 #
 # A direct ``gh pr merge`` (bare / --admin / --squash / --merge / --rebase,
@@ -128,7 +131,7 @@ case "${BASH_SOURCE[0]}" in
   *) _self_dir="." ;;
 esac
 
-# Echo the path to the real gh (first PATH entry outside .safety-hooks/bin).
+# Set REAL_GH to the real gh (first PATH entry outside .safety-hooks/bin), without a subshell.
 # A full-path invocation of the real gh bypasses this wrapper by design.
 _find_real_gh() {
   local IFS=:
@@ -139,15 +142,15 @@ _find_real_gh() {
       .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
     esac
     if [ -x "$p/gh" ]; then
-      printf '%s\n' "$p/gh"
+      REAL_GH="$p/gh"
       return 0
     fi
   done
   return 1
 }
 
-REAL_GH="$(_find_real_gh || true)"
-if [ -z "$REAL_GH" ]; then
+REAL_GH=""
+if ! _find_real_gh; then
   echo "hstack/gh: could not find real gh on PATH." >&2
   exit 127
 fi
@@ -161,6 +164,121 @@ fi
 if [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]; then
   exec "$REAL_GH" "$@"
 fi
+# Replace this shell by the metered call: the quota floor, the call ledger and the ETag cache, then gh. Returns when
+# python3 or the helper is missing (a checkout synced before it existed has no floor).
+_gh_cache_heal="$_self_dir/gh_cache_heal.py"
+_quota_floor="$_self_dir/gh_quota_floor.py"
+_exec_metered() {
+  # The poll floor (hstack#4872): an identical GET GitHub answered under this many seconds ago is served from the ETag
+  # cache with no request; `.hstack.yaml` `gh_quota.poll_floor_seconds` sets it, the caller's environment overrides it.
+  export HSTACK_GH_POLL_FLOOR_SECONDS="${HSTACK_GH_POLL_FLOOR_SECONDS:-60}"
+  [ -f "$_quota_floor" ] && command -v python3 >/dev/null 2>&1 || return 0
+  # One Python watches gh's stderr and runs the floor, where _exec_gh starts mktemp, tee and rm beside it.
+  # -S: the helpers import the standard library only, and reading site-packages is half of a Python start.
+  if [ -f "$_gh_cache_heal" ]; then
+    exec python3 -S "$_gh_cache_heal" run-floor "$REAL_GH" "$@"
+  fi
+  exec python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
+}
+
+# True when no alias can change what this call runs, read with shell builtins only: every call used to start a second gh,
+# python3, mktemp twice, cat and rm for this one question, and on a loaded host each of them queues for a CPU
+# (2026-12-21: a wrapped call took 5.2 s where the bare gh took 0.6 s). gh reads its aliases from one file, config.yml;
+# this answers yes only when every line of it is blank, a comment, a plain `key: value` pair or gh's own stock alias
+# (`co: pr checkout`, which leads to no guarded verb). Anything else, a missing file included, is left to the full probe
+# below. So is a gh that is a script: it may delegate back through PATH, which only that probe detects.
+_only_stock_aliases() {
+  local _magic="" _config _line _in_aliases=0
+  local LC_ALL=C # every pattern below compares bytes: no letter range widens with the caller's locale
+  IFS= read -r -n 4 _magic < "$REAL_GH" || return 1
+  case "$_magic" in
+    $'\x7fELF'|$'\xcf\xfa\xed\xfe') : ;;
+    *) return 1 ;;
+  esac
+  if [ -n "${GH_CONFIG_DIR:-}" ]; then
+    _config="$GH_CONFIG_DIR/config.yml"
+  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    _config="$XDG_CONFIG_HOME/gh/config.yml"
+  else
+    _config="${HOME:-}/.config/gh/config.yml"
+  fi
+  [ -f "$_config" ] && [ -r "$_config" ] || return 1
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in
+      '') : ;;
+      # YAML also ends a line at CR, NEL, LS and PS, so a comment holding one can carry an alias mapping after it.
+      '#'*[![:print:]]*) return 1 ;;
+      '#'*) : ;;
+      'aliases:') _in_aliases=1 ;;
+      '    co: pr checkout') [ "$_in_aliases" = "1" ] || return 1 ;;
+      [!a-z]*|*[!A-Za-z0-9_:\ ./=-]*|*[Aa][Ll][Ii][Aa][Ss]*) return 1 ;;
+      *:*) _in_aliases=0 ;;
+      *) return 1 ;;
+    esac
+  done < "$_config"
+}
+
+# ---------------------------------------------------------------------------
+# Fast path for plain reads: no subshell and no child process before the metered call, and bash never reads the rest
+# of this file (measured 2026-12-22: about 9,600 metered calls an hour on the shared dev host, 0 % idle).
+#
+# It may only ever SKIP checks whose outcome is already known. It decides with bash built-ins that no rule below
+# refuses this call, and returns non-zero for everything else, which then takes the full path unchanged:
+#   - the first two words are a read this wrapper has no rule for, or `api` with nothing but options known here, no
+#     method but GET, no field, no body and one endpoint;
+#   - no argument anywhere holds a word a rule looks for in the whole argv: a workflow dispatch, a reopen mutation, a
+#     GraphQL call, a state field;
+#   - no alias can change what runs (_only_stock_aliases, the full path's own test, so gh is a native binary too).
+# The quota floor, the account it judges and the call ledger are the same: both paths end in _exec_metered.
+# ---------------------------------------------------------------------------
+_api_args_only_read() {
+  local _endpoint=""
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -i|--include|--paginate|--slurp|--silent|--allow-escape-sequences|-XGET|--method=GET) shift ;;
+      -X|--method)
+        [ "${2:-}" = "GET" ] || return 1
+        shift 2
+        ;;
+      -H|--header|-q|--jq|--hostname|--cache)
+        case "${2:-}" in ''|-*) return 1 ;; esac
+        shift 2
+        ;;
+      --header=?*|--jq=?*|--hostname=?*|--cache=?*) shift ;;
+      ''|-*) return 1 ;;
+      *)
+        [ -z "$_endpoint" ] || return 1
+        _endpoint="$1"
+        shift
+        ;;
+    esac
+  done
+  [ -n "$_endpoint" ]
+}
+
+_is_plain_read() {
+  local _a
+  for _a in "$@"; do
+    case "$_a" in
+      workflow|state=*|*[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh]*|*[Gg][Rr][Aa][Pp][Hh][Qq][Ll]*|*[Rr]eopen*) return 1 ;;
+    esac
+  done
+  case "${1:-} ${2:-}" in
+    "auth token"|"cache list"|"pr checks"|"pr diff"|"pr list"|"pr status"|"pr view"|"release list"|"release view"|\
+    "run download"|"run list"|"run view"|"run watch"|"variable get"|"variable list") return 0 ;;
+  esac
+  [ "${1:-}" = "api" ] && _api_args_only_read "$@"
+}
+
+if _is_plain_read "$@" && _only_stock_aliases; then
+  # `auth token` reads the local login and sends nothing: no floor, no ledger line and no rate-limit answer to heal.
+  if [ "$1" = "auth" ]; then
+    exec "$REAL_GH" "$@"
+  fi
+  _exec_metered "$@"
+fi
+
 guarded_merge=0
 if [ "${!GUARDED_VAR:-0}" = "1" ] || [ "${GUARDED_PR_MERGE:-0}" = "1" ]; then
   guarded_merge=1
@@ -1033,43 +1151,6 @@ _refuse_reentered_alias_probe() {
   exit 127
 }
 
-# True when no alias can change what this call runs, read with shell builtins only: every call used to start a second gh,
-# python3, mktemp twice, cat and rm for this one question, and on a loaded host each of them queues for a CPU
-# (2026-12-21: a wrapped call took 5.2 s where the bare gh took 0.6 s). gh reads its aliases from one file, config.yml;
-# this answers yes only when every line of it is blank, a comment, a plain `key: value` pair or gh's own stock alias
-# (`co: pr checkout`, which leads to no guarded verb). Anything else, a missing file included, is left to the full probe
-# below. So is a gh that is a script: it may delegate back through PATH, which only that probe detects.
-_only_stock_aliases() {
-  local _magic="" _config _line _in_aliases=0
-  local LC_ALL=C # every pattern below compares bytes: no letter range widens with the caller's locale
-  IFS= read -r -n 4 _magic < "$REAL_GH" || return 1
-  case "$_magic" in
-    $'\x7fELF'|$'\xcf\xfa\xed\xfe') : ;;
-    *) return 1 ;;
-  esac
-  if [ -n "${GH_CONFIG_DIR:-}" ]; then
-    _config="$GH_CONFIG_DIR/config.yml"
-  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
-    _config="$XDG_CONFIG_HOME/gh/config.yml"
-  else
-    _config="${HOME:-}/.config/gh/config.yml"
-  fi
-  [ -f "$_config" ] && [ -r "$_config" ] || return 1
-  while IFS= read -r _line || [ -n "$_line" ]; do
-    case "$_line" in
-      '') : ;;
-      # YAML also ends a line at CR, NEL, LS and PS, so a comment holding one can carry an alias mapping after it.
-      '#'*[![:print:]]*) return 1 ;;
-      '#'*) : ;;
-      'aliases:') _in_aliases=1 ;;
-      '    co: pr checkout') [ "$_in_aliases" = "1" ] || return 1 ;;
-      [!a-z]*|*[!A-Za-z0-9_:\ ./=-]*|*[Aa][Ll][Ii][Aa][Ss]*) return 1 ;;
-      *:*) _in_aliases=0 ;;
-      *) return 1 ;;
-    esac
-  done < "$_config"
-}
-
 _guard_alias_expansion() {
   [ -n "$pos1" ] || return 0
   _only_stock_aliases && return 0
@@ -1533,7 +1614,6 @@ _guard_alias_expansion "$@"
 # watcher; when gh wrote anything there, gh_cache_heal.py judges it and, on a rate-limit report, deletes only the cache
 # entries that hold a cached rate-limit error. A terminal keeps gh's own stderr: the cache is shared, so the next
 # automated failure heals it for everyone. HSTACK_GH_CACHE_HEAL=0 turns the watcher off.
-_gh_cache_heal="$_self_dir/gh_cache_heal.py"
 _gh_stderr_watch() {
   trap '' INT TERM HUP
   exec 1>&2
@@ -1573,23 +1653,13 @@ _exec_gh() {
 # starts with a flag (`gh --repo o/r run list`) goes to the helper too, which
 # finds its command words the way gh does. The `pr` group enters only for the
 # call ledger (hstack#4879): it is no core read, so the floor never judges it.
-_quota_floor="$_self_dir/gh_quota_floor.py"
-# The poll floor (hstack#4872): an identical GET GitHub answered under this many seconds ago is served from the ETag
-# cache with no request; `.hstack.yaml` `gh_quota.poll_floor_seconds` sets it, the caller's environment overrides it.
-export HSTACK_GH_POLL_FLOOR_SECONDS="${HSTACK_GH_POLL_FLOOR_SECONDS:-60}"
 case "${1:-}" in
   api|pr|run|workflow|release|cache|variable) _quota_candidate=1 ;;
   -?*) _quota_candidate=1 ;;
   *) _quota_candidate=0 ;;
 esac
-if [ "$_quota_candidate" = "1" ] \
-  && [ -f "$_quota_floor" ] && command -v python3 >/dev/null 2>&1; then
-  # One Python watches gh's stderr and runs the floor, where _exec_gh starts mktemp, tee and rm beside it.
-  # -S: the helpers import the standard library only, and reading site-packages is half of a Python start.
-  if [ -f "$_gh_cache_heal" ]; then
-    exec python3 -S "$_gh_cache_heal" run-floor "$REAL_GH" "$@"
-  fi
-  exec python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
+if [ "$_quota_candidate" = "1" ]; then
+  _exec_metered "$@"
 fi
 
 _exec_gh "$REAL_GH" "$@"

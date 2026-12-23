@@ -42,11 +42,9 @@ any owner, repo, id or ref, any part of a query and any other argument are never
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -55,7 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gh_quota_argv import BYPASS_CAUSES, CREDENTIAL_CLASSES, call_shape  # noqa: E402 - the sibling file
-from gh_quota_caller import is_gh_layer, parent_words, past_gh_layers  # noqa: E402 - ditto
+from gh_quota_caller import is_gh_layer, on_path, parent_words, past_gh_layers  # noqa: E402 - ditto
 from gh_quota_credential import credential_class  # noqa: E402 - ditto
 
 KEEP_HOURS = 48
@@ -176,7 +174,7 @@ def _interpreter(word: str) -> bool:
 def _program(word: str) -> str | None:
     """``word`` when it names an executable (a file, or a name on PATH; a login shell's ``-zsh`` counts), else None."""
     name = word.lstrip("-")
-    return name if name and (os.path.isfile(name) or shutil.which(name)) else None
+    return name if name and (os.path.isfile(name) or on_path(name)) else None
 
 
 def script_of(words: Sequence[str]) -> str:
@@ -374,6 +372,8 @@ def default_root(env: Mapping[str, str]) -> Path:
 def main(argv: Sequence[str]) -> int:
     """``report [--hours N] [--dir DIR] [--json]``: who made the recorded gh calls; 1 when a ledger line is damaged
     (the totals are then incomplete), 2 on a usage error."""
+    import argparse
+
     parser = argparse.ArgumentParser(prog="gh_quota_ledger.py")
     sub = parser.add_subparsers(dest="command", required=True)
     report = sub.add_parser("report", help="sum the recorded calls by caller and class")

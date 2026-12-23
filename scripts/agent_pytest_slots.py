@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 
 from agent_pytest_github import WORKFLOW, RemoteRefusal, Runner, checked, say
 
@@ -58,6 +59,13 @@ EXISTS = "Reference already exists"
 #: trail the REST create for a moment (the reverse of hstack#6320's lag).
 CLAIM_READS = 3
 CLAIM_READ_PAUSE_SECONDS = 2.0
+
+
+class CappedRunner(Protocol):
+    """A ``Runner`` whose caller may shorten a command's own timeout (the slot scan's deadline)."""
+
+    def __call__(self, argv: list[str], cwd: Path, timeout: float | None = None,
+                 ) -> subprocess.CompletedProcess[str]: ...
 
 
 def _call(run: Runner, argv: list[str], cwd: Path, what: str) -> subprocess.CompletedProcess[str]:
@@ -112,7 +120,7 @@ class Reservation:
 class Lane:
     """Where the reservations live: the runner, the checkout, the GitHub repo, the wall clock and N."""
 
-    run: Runner
+    run: CappedRunner
     root: Path
     repo: str
     wall: Callable[[], float]

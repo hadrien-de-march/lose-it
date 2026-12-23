@@ -102,7 +102,8 @@ if [ ! -f "${script_dir}/push_lane_settings.py" ]; then
   exit 2
 fi
 # The marker name and the mode come from the repository config (<repo.env_var_prefix>_PUSH_LANE_MEMBER,
-# `pr_push.lane`); an unreadable config refuses here (exit 2) unless PR_PUSH_STATIC_PREFLIGHT=off.
+# `pr_push.lane`); an unreadable config refuses here (exit 2) unless PR_PUSH_STATIC_PREFLIGHT=off, and
+# a value that was read and is invalid (`lane_max: 0`) refuses under either setting.
 lane_settings="$(python3 "$lane" settings --repo-root "$repo_root")" || {
   echo "pr-push: REFUSED - invalid preflight, lane or pre-push guard configuration (cause above); nothing was pushed." >&2
   exit 2
@@ -111,10 +112,18 @@ read -r _ lane_mode guards_mode <<<"$lane_settings"
 # No marker is exported here: `push_lane.py run` sets it on the slotted command only (hstack#6393), so a NESTED
 # pr-push.sh under a slot takes no second one while the pushes of an unslotted phase still queue.
 # Only a push that moves a branch queues; the classifier's `skip` (tags only, a deletion, a dry run) holds no slot.
-# An unclassifiable push (the preflight missing, or switched off) reads as a branch push: it queues.
+# The classifier answers whether or not the static preflight is switched off. An unclassifiable push (the classifier
+# missing, or failing under the `off` override) reads as a branch push: it queues and its guards run.
 lane_kind=run
-if [ -f "$preflight" ] && [ -z "${PR_PUSH_STATIC_PREFLIGHT:-}" ]; then
-  lane_kind="$(python3 "$preflight" classify --repo-root "$repo_root" -- "$@")"
+if [ -f "$preflight" ]; then
+  lane_kind="$(python3 "$preflight" classify --repo-root "$repo_root" -- "$@")" || {
+    if [ "${PR_PUSH_STATIC_PREFLIGHT:-}" != off ]; then
+      echo "pr-push: REFUSED - the push classifier in $preflight failed (cause above); nothing was pushed." >&2
+      exit 2
+    fi
+    echo "pr-push: WARNING: the push classifier in $preflight failed (cause above); reading this as a branch push" >&2
+    lane_kind=run
+  }
 fi
 in_lane() {  # <phase> <command...>: the command inside a lane slot, unless the push moves no branch
   local phase="$1"
@@ -138,8 +147,7 @@ case "${PR_PUSH_STATIC_PREFLIGHT:-}" in
       echo "pr-push: REFUSED - the static preflight is missing at $preflight; it cannot be read, so it does not pass. Sync it, or push with PR_PUSH_STATIC_PREFLIGHT=off." >&2
       exit 2
     fi
-    push_kind="$(python3 "$preflight" classify --repo-root "$repo_root" -- "$@")"
-    case "$push_kind" in
+    case "$lane_kind" in
       run)
         preflight_status=0
         in_lane preflight python3 "$preflight" run --repo-root "$repo_root" >&2 || preflight_status=$?
@@ -156,10 +164,10 @@ case "${PR_PUSH_STATIC_PREFLIGHT:-}" in
         fi
         ;;
       skip\ *)
-        echo "pr-push: static preflight not run: ${push_kind#skip }" >&2
+        echo "pr-push: static preflight not run: ${lane_kind#skip }" >&2
         ;;
       *)
-        echo "pr-push: REFUSED - the static preflight classifier answered '$push_kind' (expected 'run' or 'skip <reason>')." >&2
+        echo "pr-push: REFUSED - the static preflight classifier answered '$lane_kind' (expected 'run' or 'skip <reason>')." >&2
         exit 2
         ;;
     esac

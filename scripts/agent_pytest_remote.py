@@ -64,6 +64,7 @@ from agent_pytest_record import RECORDER_JOB  # noqa: E402
 from agent_pytest_slots import (  # noqa: E402
     DEFAULT_MAX_CONCURRENT,
     DISPATCH_CUTOFF_SECONDS,
+    CappedRunner,
     Lane,
     Owner,
     iso,
@@ -197,7 +198,8 @@ class Clock:
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
 
 
-def dispatch_and_collect(run: Runner, root: Path, sha: str, argv: list[str], clock: Clock) -> tuple[Result, list[str]]:
+def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str],
+                         clock: Clock) -> tuple[Result, list[str]]:
     """Push the tag, hold a slot, dispatch, wait and collect; the result and what the cleanup could not remove."""
     repo, ref = gh_repo(run, root)
     request_id = secrets.token_hex(6)
@@ -285,7 +287,7 @@ def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clo
     return result, [unreleased] if unreleased else []
 
 
-def run_remote(args: list[str], cwd: Path, run: Runner = run_cmd, clock: Clock | None = None) -> int:
+def run_remote(args: list[str], cwd: Path, run: CappedRunner = run_cmd, clock: Clock | None = None) -> int:
     """The whole route; returns its exit status (module docstring)."""
     try:
         root = Path(checked(run, ["git", "rev-parse", "--show-toplevel"], cwd, "finding the repository").strip())

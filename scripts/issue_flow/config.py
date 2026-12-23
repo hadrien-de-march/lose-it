@@ -1,0 +1,204 @@
+"""The ``issue_flow`` block of ``.hstack.yaml``: every source that opens issues in the repository.
+
+Absent, the repository has not turned the issue flow on: every command says so and exits 0. Present, anything
+malformed raises :class:`IssueFlowConfigError` naming the file and the key; ``hstack`` runs this same parser when it
+loads the config, so a typo stops the sync::
+
+    issue_flow:
+      window_days: 7                  # calendar days `flow` counts, today included (default 7)
+      remaining_scope_days: 7         # past this age a task or finding states its remaining scope (default 7)
+      timezone: Europe/Paris          # what a person reads; stored data stays UTC (default Europe/Paris)
+      sources:                        # the first source an issue matches owns it, so order matters
+        - id: alarm-main-red          # lower-case words joined by dashes, unique
+          kind: alarm                 # alarm | outage | tracker | finding | task
+          owner: platform
+          match:                      # the marker alone matches; else every other field given must hold
+            marker: "<!-- main-red"   # what the body opens with
+            title: "main red: "       # regular expression, from the start of the title
+            labels: [main-red]        # all of them on the issue
+            authors: [github-actions]
+            not_authors: [some-login]
+          dedup: "<!-- main-red:(.+) -->"  # optional: group 1 is the key, one open issue per key
+          openers: [scripts/x.py]     # optional: the files that open these issues
+          # channel_self_close | ledger_auto | ledger_verified | followup_fixes | ledger_manual
+          close: ledger_manual
+          condition: "the shard is green on main again"
+          cap: 1                      # required; null when no bound is ruled
+          basis: "one rolling issue"  # required: where the cap, or its absence, comes from
+          ruling: "..."               # optional
+
+The repository read is ``repo.github``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Final, TypeVar
+from zoneinfo import ZoneInfo
+
+from .model import ClosePath, Kind, Match, Source
+
+SECTION: Final = "issue_flow"
+KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "sources"})
+SOURCE_REQUIRED: Final = frozenset({"id", "kind", "owner", "match", "close", "condition", "cap", "basis"})
+SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling"}
+MATCH_KEYS: Final = frozenset({"marker", "title", "labels", "authors", "not_authors"})
+DEFAULT_DAYS: Final = 7
+DEFAULT_TIMEZONE: Final = "Europe/Paris"
+_ID: Final = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_REPO: Final = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+Choice = TypeVar("Choice", bound=Enum)
+
+
+class IssueFlowConfigError(ValueError):
+    """`.hstack.yaml` cannot give the issue flow its settings; the message names the file and the key."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    sources: tuple[Source, ...]
+    window_days: int
+    remaining_scope_days: int
+    timezone: ZoneInfo
+
+
+def _mapping(where: str, raw: object, allowed: frozenset[str],
+             required: frozenset[str] = frozenset()) -> Mapping[object, object]:
+    if not isinstance(raw, dict):
+        raise IssueFlowConfigError(f"{where} must be a mapping, got {raw!r}")
+    unknown = sorted(str(key) for key in raw if key not in allowed)
+    if unknown:
+        raise IssueFlowConfigError(f"{where} has unknown keys {unknown}; allowed: {sorted(allowed)}")
+    missing = sorted(required - {str(key) for key in raw})
+    if missing:
+        raise IssueFlowConfigError(f"{where} lacks the required keys {missing}")
+    return raw
+
+
+def _text(where: str, raw: object) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise IssueFlowConfigError(f"{where} must be a non-empty string, got {raw!r}")
+    return raw
+
+
+def _texts(where: str, raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise IssueFlowConfigError(f"{where} must be a non-empty list of strings, got {raw!r}")
+    return tuple(_text(f"{where}[{index}]", item) for index, item in enumerate(raw))
+
+
+def _count(where: str, raw: object) -> int:
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 1:
+        raise IssueFlowConfigError(f"{where} must be a whole number >= 1, got {raw!r}")
+    return raw
+
+
+def _choice(where: str, raw: object, options: type[Choice]) -> Choice:
+    for option in options:
+        if raw == option.value:
+            return option
+    raise IssueFlowConfigError(f"{where} must be one of {[option.value for option in options]}, got {raw!r}")
+
+
+def _pattern(where: str, raw: object, *, groups: int = 0) -> re.Pattern[str]:
+    try:
+        pattern = re.compile(_text(where, raw), re.MULTILINE)
+    except re.error as exc:
+        raise IssueFlowConfigError(f"{where}: {raw!r} is not a regular expression: {exc}") from exc
+    if pattern.groups < groups:
+        raise IssueFlowConfigError(f"{where}: {raw!r} needs a group: group 1 is the dedup key")
+    return pattern
+
+
+def _match(where: str, raw: object) -> Match:
+    section = _mapping(where, raw, MATCH_KEYS)
+    if not section:
+        raise IssueFlowConfigError(f"{where} declares nothing: such a source would claim no issue")
+    title = _pattern(f"{where}.title", section["title"]) if "title" in section else None
+    if title is not None and title.match(""):
+        raise IssueFlowConfigError(f"{where}.title: {title.pattern!r} matches every title, so no issue could ever "
+                                   "read as unregistered")
+    names = {key: frozenset(_texts(f"{where}.{key}", section[key]))
+             for key in ("labels", "authors", "not_authors") if key in section}
+    return Match(marker=_text(f"{where}.marker", section["marker"]) if "marker" in section else None, title=title,
+                 labels=names.get("labels", frozenset()), authors=names.get("authors", frozenset()),
+                 not_authors=names.get("not_authors", frozenset()))
+
+
+def _source(where: str, raw: object) -> Source:
+    row = _mapping(where, raw, SOURCE_KEYS, SOURCE_REQUIRED)
+    identifier = _text(f"{where}.id", row["id"])
+    if not _ID.fullmatch(identifier):
+        raise IssueFlowConfigError(f"{where}.id: {identifier!r} is not lower-case words joined by dashes")
+    where = f"{where} (`{identifier}`)"
+    return Source(
+        id=identifier, kind=_choice(f"{where}.kind", row["kind"], Kind), owner=_text(f"{where}.owner", row["owner"]),
+        match=_match(f"{where}.match", row["match"]), close=_choice(f"{where}.close", row["close"], ClosePath),
+        condition=_text(f"{where}.condition", row["condition"]),
+        cap=None if row["cap"] is None else _count(f"{where}.cap", row["cap"]),
+        basis=_text(f"{where}.basis", row["basis"]),
+        dedup=_pattern(f"{where}.dedup", row["dedup"], groups=1) if "dedup" in row else None,
+        openers=_texts(f"{where}.openers", row["openers"]) if "openers" in row else (),
+        ruling=_text(f"{where}.ruling", row["ruling"]) if "ruling" in row else "",
+    )
+
+
+def _sources(where: str, raw: object) -> tuple[Source, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise IssueFlowConfigError(f"{where} must be a non-empty list of sources, got {raw!r}")
+    sources = tuple(_source(f"{where}[{index}]", item) for index, item in enumerate(raw))
+    ids = [source.id for source in sources]
+    twins = sorted({name for name in ids if ids.count(name) > 1})
+    if twins:
+        raise IssueFlowConfigError(f"{where}: two sources share the id {twins}")
+    return sources
+
+
+def _timezone(where: str, raw: object) -> ZoneInfo:
+    name = _text(where, raw)
+    try:
+        return ZoneInfo(name)
+    except (OSError, ValueError) as exc:  # ZoneInfoNotFoundError is a KeyError, caught below
+        raise IssueFlowConfigError(f"{where}: {name!r} is not a time zone: {exc}") from exc
+    except KeyError as exc:
+        raise IssueFlowConfigError(f"{where}: {name!r} is not a known time zone") from exc
+
+
+def parse(path: str, config: Mapping[object, object]) -> Settings | None:
+    """The settings a parsed ``.hstack.yaml`` declares, or ``None`` without the block; ``path`` names every error."""
+    if SECTION not in config:
+        return None
+    where = f"{path}: {SECTION}"
+    block = _mapping(where, config[SECTION], KEYS, frozenset({"sources"}))
+    return Settings(
+        sources=_sources(f"{where}.sources", block["sources"]),
+        window_days=_count(f"{where}.window_days", block.get("window_days", DEFAULT_DAYS)),
+        remaining_scope_days=_count(f"{where}.remaining_scope_days", block.get("remaining_scope_days", DEFAULT_DAYS)),
+        timezone=_timezone(f"{where}.timezone", block.get("timezone", DEFAULT_TIMEZONE)),
+    )
+
+
+def repo_of(path: str, config: Mapping[object, object]) -> str:
+    """``repo.github`` as ``owner/name``: the repository whose issues are read."""
+    repo = config.get("repo")
+    github = repo.get("github") if isinstance(repo, dict) else None
+    if not isinstance(github, str) or not _REPO.fullmatch(github):
+        raise IssueFlowConfigError(f"{path}: repo.github must be `owner/name`, got {github!r}")
+    return github
+
+
+def read(path: Path) -> Mapping[object, object]:
+    """The ``.hstack.yaml`` at ``path`` as a mapping; a missing or unreadable file raises, naming it."""
+    try:
+        import yaml
+
+        config: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # PyYAML missing, the file missing or bad YAML: one answer, with the cause named
+        raise IssueFlowConfigError(f"{path}: cannot be read: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(config, dict):
+        raise IssueFlowConfigError(f"{path}: is not a mapping")
+    return config

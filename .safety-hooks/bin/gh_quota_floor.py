@@ -21,8 +21,9 @@ is judged on every host it can reach; a caller the host's GitHub App names reads
 
 One invocation is not one request (``--paginate`` sends one per page, ``gh run watch`` polls), so an admitted read
 runs as this helper's child and the reading is taken again every ``POLL_SECONDS``; at the floor the child is stopped
-and the command exits 75, overshooting by at most one poll interval. Completion invalidates every affected reading
-under its lock: a fast paginated read can spend many requests before the first poll, so admission must refresh it.
+and the command exits 75, overshooting by at most one poll interval. Completion of a read that may have sent several
+requests (``one_request`` is false) invalidates every affected reading under its lock, so the next admission refreshes
+it: a fast paginated read can spend many requests before the first poll. A single request was counted when admitted.
 
 A refusal exits 75 and names the class, floor, remaining calls and reset; otherwise the exit code is ``gh``'s own. On
 its own failure (an unreadable quota, an internal error) the helper admits the call and says so on stderr.
@@ -41,7 +42,6 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TextIO
 
 #: The fraction of the token's limit each class keeps in reserve.
 FLOOR_FRACTIONS = {"bulk": 0.30, "default": 0.10, "critical": 0.0}
@@ -54,8 +54,9 @@ EXIT_REFUSED = 75
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
-    from gh_quota_argv import credential_identity, destination_hosts, is_core_read, load_reading, refusal  # noqa: E402
-    from gh_quota_seen import lowest, reading_digest  # noqa: E402 - the real response headers (2026-12-19)
+    from gh_quota_argv import credential_identity, destination_hosts, is_core_read, one_request, refusal  # noqa: E402
+    from gh_quota_credential import bucket_host, one_call  # noqa: E402
+    from gh_quota_seen import load_reading, lowest, reading_digest, store_reading  # noqa: E402
 except ImportError as _missing:
     ARGV_HELPER_ERROR: ImportError | None = _missing
 else:
@@ -118,13 +119,6 @@ def read_core(real_gh: str, env: Mapping[str, str], host: str = "") -> dict[str,
     return {key: int(core[key]) for key in ("remaining", "limit", "reset")}
 
 
-def _store(handle: TextIO, data: Mapping[str, float]) -> None:
-    handle.seek(0)
-    handle.truncate()
-    handle.write(json.dumps(data))
-    handle.flush()
-
-
 def unknown_quota(klass: str, host: str, *, mid_run: bool) -> tuple[bool, str]:
     """No reading of ``host``'s quota: a bulk read is refused before it is sent; every other call goes through.
 
@@ -156,9 +150,10 @@ def _judge(real_gh: str, env: Mapping[str, str], klass: str, now: float, *,
         floor = int(data["limit"] * FLOOR_FRACTIONS[klass])
         judged, real = lowest(data, path, now)  # rate_limit can under-report a spent bucket (2026-12-19)
         if judged["remaining"] <= floor:
-            _store(handle, data)
+            store_reading(handle, data)
             return False, refusal(klass, floor, judged, now, mid_run=mid_run, host=host) + real
-        _store(handle, {**data, "remaining": data["remaining"] - spend})
+        # The balance it was admitted on, so the next read of this shared reading starts one call lower.
+        store_reading(handle, {**judged, "remaining": judged["remaining"] - spend})
     return True, ""
 
 
@@ -178,7 +173,7 @@ def admit(real_gh: str, argv: Sequence[str], env: Mapping[str, str], now: float,
 
 def reading_paths(real_gh: str, env: Mapping[str, str], hosts: Sequence[str]) -> dict[str, Path]:
     """Each host's reading, for the credential gh selects there."""
-    return {host: reading_path(env, host, credential_identity(real_gh, env, host)) for host in hosts}
+    return {host: reading_path(env, bucket_host(host, env), credential_identity(real_gh, env, host)) for host in hosts}
 
 
 def poll_seconds(env: Mapping[str, str]) -> float:
@@ -222,7 +217,7 @@ def invalidate_readings(paths: Mapping[str, Path]) -> None:
         try:
             with open(path, "a+", encoding="utf-8") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX)
-                _store(handle, {})
+                store_reading(handle, {})
         except OSError as exc:
             print(f"hstack/gh: quota cache invalidation failed for {host or 'the default host'} "
                   f"at {path} ({exc}); its cached balance may be stale until refresh", file=sys.stderr)
@@ -256,7 +251,8 @@ def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: 
                 print(message, file=sys.stderr)
                 return EXIT_REFUSED
     finally:
-        invalidate_readings(paths)
+        if not one_request(argv):
+            invalidate_readings(paths)
 
 
 def _wait_child(child: subprocess.Popen[bytes], output: StreamingOutput | subprocess.Popen[bytes],
@@ -390,9 +386,10 @@ def main(argv: Sequence[str]) -> int:
         print(f"hstack/gh: quota floor failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         unknown_quota("default", "", mid_run=False)  # unclassified, so never refused: said on stderr
         return _run_admitted(real_gh, gh_args, klass, rest_read, False, settled=True)
-    if rest_read and adopt_app is not None:
-        adopt_app(os.environ, gh_args, quota_root(os.environ))
-    return _run_admitted(real_gh, gh_args, klass, rest_read, rest_read and klass != "critical")
+    with one_call():
+        if rest_read and adopt_app is not None:
+            adopt_app(os.environ, gh_args, quota_root(os.environ))
+        return _run_admitted(real_gh, gh_args, klass, rest_read, rest_read and klass != "critical")
 
 
 if __name__ == "__main__":

@@ -24,10 +24,13 @@ import os
 import re
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from typing import BinaryIO
 
 from gh_etag_store import CacheEvents
 from gh_quota_argv import _API_VALUE_FLAGS, is_core_read
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 #: The ETag cache's bypass causes under which stdout is a terminal, the cache is off, or the call is no ``gh api``.
 UNTOUCHED_CAUSES = frozenset({"not-api", "disabled", "terminal"})

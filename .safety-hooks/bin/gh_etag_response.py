@@ -9,9 +9,12 @@ Oversized HTTP headers are stripped but never retained as cache metadata.
 from __future__ import annotations
 
 import re
-from typing import BinaryIO
 
 from gh_etag_store import MAX_ENTRY_BYTES
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 CHUNK_BYTES = 65536
 MAX_HEADER_BYTES = 65536

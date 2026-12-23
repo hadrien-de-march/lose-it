@@ -1,5 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -S
 """Quota-only gh entry point for daemon PATHs; other commands keep their normal resolution.
+
+Started with ``-S``: the helpers import the standard library only, and site-packages is 15 ms of CPU per call
+(2026-12-22), most of the metered calls of a host whose CI scalers run on this shim.
 
 The real ``gh`` is ``HSTACK_REAL_GH`` when set, else the first NATIVE executable named ``gh`` on PATH: every
 script wrapper (a file starting with ``#!``, or carrying the ``hstack-gh-wrapper`` marker) is skipped, so a

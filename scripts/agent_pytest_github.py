@@ -107,9 +107,11 @@ class Result:
     whole_file_credit: bool = False
 
 
-def run_cmd(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    timeout = PUSH_TIMEOUT_SECONDS if argv[:2] == ["git", "push"] else GH_TIMEOUT_SECONDS
-    return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, check=False, timeout=timeout)
+def run_cmd(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` within its own time budget, or within ``timeout`` when that is shorter."""
+    own = PUSH_TIMEOUT_SECONDS if argv[:2] == ["git", "push"] else GH_TIMEOUT_SECONDS
+    limit = own if timeout is None else min(own, timeout)
+    return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, check=False, timeout=limit)
 
 
 def checked(run: Runner, argv: list[str], cwd: Path, what: str) -> str:

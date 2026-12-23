@@ -4,7 +4,8 @@
 ``agent_pytest_remote.dispatch_and_collect`` (loseit-reference-2026-12/b8a) pushes a scratch tag for ``sha``, holds a
 reservation slot, dispatches ``agent-pytest.yml`` and reads the sealed result. This adapter turns its outcome into a
 ``Probe`` that also names the run's URL (read from the dispatch call's own answer, so concurrent guards each name
-their own run), and turns every refusal into ``NoResult`` (exit 75: retry later, nothing was judged).
+their own run), and turns every refusal into ``NoResult`` (exit 75: retry later, nothing was judged). Green tests
+whose scratch tag or slot could not be removed are a ``NoResult`` naming the leftover; a red keeps its result.
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ def make_dispatch(root: Path, run: Runner = run_cmd, clock: Clock | None = None)
             raise NoResult(f"{type(exc).__name__}: {exc}") from exc
         for leftover in leftovers:
             print(f"prepush-guards: WARNING the run's scratch state was not removed: {leftover}", file=sys.stderr)
+        if leftovers and result.rc == 0:  # as `agent_pytest_remote.run_remote`: green tests, but not a clean pass
+            raise NoResult(f"the tests passed at {sha[:7]} (run {recorder.url or result.runner}), but the run's "
+                           f"scratch state was not removed: {'; '.join(leftovers)}")
         return Probe(result.rc, result.sha, result.runner, recorder.url, result.tail, result.summary)
     return dispatch_at
 
