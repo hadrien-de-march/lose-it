@@ -85,16 +85,25 @@ def _row_base(row: object) -> str:
     return ref
 
 
-def base_branch(repo_root: Path, branch: str) -> str:
-    """The base branch name of `branch`'s PR: the open PR's, else the declared one, else `main`."""
+def base_branch(repo_root: Path, branch: str, local: str = "") -> str:
+    """The base branch name of `branch`'s PR: the open PR's, else the declared one, else `main`.
+
+    `local` is the checked-out branch when the push sends it under another name: its declaration counts after
+    `branch`'s own."""
     bases = sorted({_row_base(row) for row in open_pulls(repo_root, branch)})
     if len(bases) > 1:
         raise BaseUnreadable(f"branch {branch!r} has open PRs with different bases {bases}")
     if bases:
         return bases[0]
-    probe = subprocess.run(["git", "config", "--get", f"branch.{branch}.{DECLARED_BASE_KEY}"], cwd=str(repo_root),
-                           capture_output=True, text=True, check=False)
-    return probe.stdout.strip() or FALLBACK_BRANCH
+    for name in filter(None, (branch, local)):
+        probe = subprocess.run(["git", "config", "--get", f"branch.{name}.{DECLARED_BASE_KEY}"], cwd=str(repo_root),
+                               capture_output=True, text=True, check=False)
+        if probe.returncode not in (0, 1):  # 1 is git's answer for a key that is not set
+            raise BaseUnreadable(f"`git config --get branch.{name}.{DECLARED_BASE_KEY}` exited {probe.returncode} in "
+                                 f"{repo_root}: {probe.stderr.strip()}")
+        if probe.stdout.strip():
+            return probe.stdout.strip()
+    return FALLBACK_BRANCH
 
 
 def fetch_base(repo_root: Path, base: str) -> str:

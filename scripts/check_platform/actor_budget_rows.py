@@ -21,8 +21,7 @@ does in ``actor_budgets.py report``. The readings are the lines ``actor_budgets.
 * ``host_actor_budget_history``: the history's freshness: WARN past :data:`STALE_WARN` (the recorder runs hourly),
   FAIL past :data:`STALE_FAIL`, UNKNOWN when a line is unreadable (naming the file and the line numbers).
 
-A host whose config has no ``actor_budgets:`` block, or a checkout that does not ship the ``scripts`` group's
-``actor_budgets*.py``, reads one NA row naming what is missing.
+A host with no ``actor_budgets:`` block, or a checkout without ``actor_budgets*.py``, reads one NA row naming it.
 """
 
 from __future__ import annotations
@@ -57,6 +56,7 @@ STALE_FAIL = timedelta(hours=24)
 #: The measures before the newest that give each cell its peak and p90 (the report's default window).
 WINDOW = timedelta(hours=24)
 WINDOW_TEXT = "24h"
+BOARD_RUN = timedelta(minutes=45)  # a measure dated this little after the board time was taken while the board ran
 #: The resources whose budget sum must fit what the research floor leaves; CPUs are caps (see the docstring).
 HARD_SUMS = ("ram_gib", "disk_gib")
 MODULES = ("actor_budgets", "actor_budgets_history", "actor_budgets_report", "actor_resources_config")
@@ -138,9 +138,10 @@ def read(mods: Mapping[str, ModuleType], ctx: Context, config: Path) -> Readings
     log = history.history_path(budgets.history.path, os.environ, ctx.home)
     lines, unreadable = history.scan(log)
     newest = history.parse_time(lines[-1].get("taken_at")) if lines else None
-    if newest is not None and newest > ctx.now:
+    if newest is not None and newest > ctx.now + BOARD_RUN:
         raise report.ReportError(f"{log}: the newest measure {newest.isoformat()} is after the board time "
                                  f"{ctx.now.isoformat()}")
+    lines = [line for line in lines if (history.parse_time(line.get("taken_at")) or ctx.now) <= ctx.now]
     document = report.build(_window(lines, history.parse_time), budgets, WINDOW_TEXT, ctx.now, layout.floor)
     return Readings(config, log, lines, unreadable, document, _keys(lines[-1] if lines else None), report.LABELS,
                     report.used)

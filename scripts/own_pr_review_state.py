@@ -15,11 +15,11 @@ Output contract:
   / ``prior_deferral_issues`` (so a REPEAT ``medium_only_defer`` on the same
   parent is recognised as a RE-STAMP round rather than a clean first-round
   deferral, and the caller is handed the tracker to re-stamp — gate on round
-  count, not the binary HIGH=0), ``deferral_stale`` (hstack#1573 — a deferral exists but every
-  cross-link names an EARLIER head, so ``guarded-gh-pr-merge.sh`` refuses the
-  merge while ``medium_only_defer`` reads as "deferral applied"; re-stamp the
-  tracker and cross-link at the current head before merging),
-  ``deferral_names_current_head`` (hstack#5542: head deferred) and ``medium_citations`` / ``low_citations`` (the cited
+  count, not the binary HIGH=0), ``deferral_names_current_head`` (hstack#5542 — the NEWEST eligible cross-link's
+  Source SHA names the current head), ``deferral_stale`` (hstack#1573 — the newest one does not; both are false
+  with no eligible cross-link. ``deferral_stale_blocks_merge`` says when ``guarded-gh-pr-merge.sh`` refuses it:
+  re-stamp the tracker and cross-link at the current head first. The merge gate, not this reader, checks the
+  tracker's open state and label) and ``medium_citations`` / ``low_citations`` (the cited
   ``file:line`` of each finding, so the caller can diff them against
   ``origin/main...HEAD`` to tell parent-own-code from main-resident findings).
   On ``medium_only_defer`` it also carries ``ci_tests_green`` /

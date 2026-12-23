@@ -90,13 +90,13 @@ class Ticket:
 
 
 def load_config(env: dict[str, str], start: Path | None = None) -> Config:
-    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad override is a LaneError."""
+    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad value is a LaneError."""
     try:
         names, mode, (slots, max_wait, stale) = read_settings(start or find_root())
     except ConfigUnavailableError as exc:
-        if env.get(OFF_ENV) != "off":
+        if exc.invalid_value or env.get(OFF_ENV) != "off":
             raise LaneError(f"push-lane: the lane config cannot be read: {exc}") from exc
-        # PR_PUSH_STATIC_PREFLIGHT=off is the documented escape hatch for an unreadable .hstack.yaml: push anyway.
+        # PR_PUSH_STATIC_PREFLIGHT=off is the escape hatch for an unreadable .hstack.yaml, never for a bad value.
         print(f"push-lane: WARNING the lane config cannot be read ({exc}); using {DEFAULTS} under {OFF_ENV}=off",
               file=sys.stderr)
         names, mode, (slots, max_wait, stale) = Names(), "canonical", DEFAULTS

@@ -23,6 +23,15 @@ _SLUG_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 class ConfigUnavailableError(Exception):
     """`.hstack.yaml` exists but the lane settings cannot be read from it; the message names the file and the cause."""
 
+    #: True when the file was read and one of its `pr_push` values is wrong: no override accepts that.
+    invalid_value = False
+
+
+class InvalidSettingError(ConfigUnavailableError):
+    """`.hstack.yaml` was read, but a `pr_push` lane or guard value is refused; the message names the key."""
+
+    invalid_value = True
+
 
 @dataclass(frozen=True)
 class Names:
@@ -93,6 +102,16 @@ def _names(path: Path | str, data: dict[str, object]) -> Names:
     return Names(prefix=prefix, slug=slug)
 
 
+def _pr_push(path: Path, data: dict[str, object]) -> dict[object, object]:
+    """The `pr_push` block; absent (or left empty in the YAML) means the defaults, any other non-mapping is refused."""
+    block = data.get("pr_push")
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        raise InvalidSettingError(f"{path}: `pr_push` must be a mapping; got {block!r}")
+    return block
+
+
 def _mode(block: dict[object, object], key: str) -> object:
     """The mode value of `key`: a bare YAML `off` is the boolean False, which means the mode "off"."""
     value = block.get(key, "canonical")
@@ -102,7 +121,7 @@ def _mode(block: dict[object, object], key: str) -> object:
 def _knob(path: Path, block: dict[object, object], key: str, default: int) -> int:
     value = block.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ConfigUnavailableError(f"{path}: `pr_push.{key}` must be a positive integer; got {value!r}")
+        raise InvalidSettingError(f"{path}: `pr_push.{key}` must be a positive integer; got {value!r}")
     return value
 
 
@@ -112,12 +131,10 @@ def read_settings(root: Path) -> tuple[Names, str, tuple[int, int, int]]:
     if not path.is_file():
         return Names(), "canonical", DEFAULTS
     data = _load_yaml(path)
-    block = data.get("pr_push") or {}
-    if not isinstance(block, dict):
-        raise ConfigUnavailableError(f"{path}: `pr_push` must be a mapping; got {block!r}")
+    block = _pr_push(path, data)
     mode = _mode(block, "lane")
     if mode not in MODES:
-        raise ConfigUnavailableError(f"{path}: `pr_push.lane` must be one of {', '.join(MODES)}; got {mode!r}")
+        raise InvalidSettingError(f"{path}: `pr_push.lane` must be one of {', '.join(MODES)}; got {mode!r}")
     knobs = ("lane_max", "lane_max_wait_seconds", "lane_stale_admitted_seconds")
     slots, max_wait, stale = (_knob(path, block, key, default) for key, default in zip(knobs, DEFAULTS, strict=True))
     return _names(path, data), str(mode), (slots, max_wait, stale)
@@ -129,9 +146,8 @@ def read_guards_settings(root: Path) -> tuple[Names, str]:
     if not path.is_file():
         return Names(), "canonical"
     data = _load_yaml(path)
-    block = data.get("pr_push") or {}
-    mode = _mode(block, "prepush_guards_mode") if isinstance(block, dict) else "canonical"
+    mode = _mode(_pr_push(path, data), "prepush_guards_mode")
     if mode not in MODES:
-        raise ConfigUnavailableError(
+        raise InvalidSettingError(
             f"{path}: `pr_push.prepush_guards_mode` must be one of {', '.join(MODES)}; got {mode!r}")
     return _names(path, data), str(mode)

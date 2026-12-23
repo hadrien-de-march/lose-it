@@ -15,13 +15,15 @@ next read then sees the bucket again. The file holds three numbers, never a toke
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sys
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+
+TYPE_CHECKING = False  # typing's own name for it costs an import on every gh call
+if TYPE_CHECKING:
+    from typing import TextIO
 
 #: How long a response's real reading counts; older, it is ignored and ``rate_limit`` alone decides.
 SEEN_FRESH_SECONDS = 60.0
@@ -30,12 +32,35 @@ _FIELDS = ("remaining", "reset", "seen_at")
 
 def reading_digest(identity: str, host: str) -> str:
     """The name the floor gives one credential's reading on one host; the real reading sits beside it."""
+    import hashlib
+
     return hashlib.sha256(f"{identity}|host:{host}".encode()).hexdigest()[:16]
 
 
 def token_identity(token: str) -> str:
     """The credential digest gh_quota_argv.credential_identity gives a token gh selects."""
+    import hashlib
+
     return hashlib.sha256(("token:" + token).encode()).hexdigest()
+
+
+def load_reading(handle: TextIO) -> dict[str, float]:
+    """Read locked quota state, naming damaged JSON before the floor refreshes it."""
+    handle.seek(0)
+    try:
+        data = json.loads(handle.read() or "{}")
+    except json.JSONDecodeError as exc:
+        print(f"hstack/gh: quota reading at {handle.name} has invalid JSON ({exc}); refreshing", file=sys.stderr)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def store_reading(handle: TextIO, data: Mapping[str, float]) -> None:
+    """Replace the locked quota state; the inode other callers wait on stays."""
+    handle.seek(0)
+    handle.truncate()
+    handle.write(json.dumps(data))
+    handle.flush()
 
 
 def seen_path(reading: Path) -> Path:
@@ -58,6 +83,8 @@ def record(path: Path, headers: Mapping[bytes, bytes], now: float) -> None:
     reading = header_reading(headers)
     if reading is None:
         return
+    import tempfile
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".seen-", suffix=".tmp")

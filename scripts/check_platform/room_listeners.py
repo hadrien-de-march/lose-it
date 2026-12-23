@@ -166,6 +166,12 @@ def _listener(item: RoomListener, argvs: list[list[str]], ctx: Context,
     return "listener up, heartbeat fresh", None
 
 
+def _whole_minute_after(instant: datetime) -> datetime:
+    """``instant`` rounded UP to the minute ``ctx.when`` shows, so a deadline is never shown before it passes."""
+    minute = instant.replace(second=0, microsecond=0)
+    return minute if minute == instant else minute + timedelta(minutes=1)
+
+
 def _restart_wait(item: RoomListener, ctx: Context, duties: reads.Json | None) -> str | None:
     """The action while the room hub or a host agent will restart the member's dead detached listener (its first 5
     min dead): wait for that automatic restart, by its ETA, and start no second listener by hand; ``None`` outside
@@ -176,7 +182,7 @@ def _restart_wait(item: RoomListener, ctx: Context, duties: reads.Json | None) -
     pid, until, who = grace
     return (f"wait for {who}'s automatic restart of detached pid {pid} at its next sweep (ETA "
             f"{ctx.when(ctx.now + watchdog.SWEEP)}); start no second listener; re-arm by hand only if "
-            f"the row still shows it dead after {ctx.when(until)}")
+            f"the row still shows it dead after {ctx.when(_whole_minute_after(until))}")
 
 
 def _driven(item: RoomListener, driver: str, ctx: Context) -> tuple[str, str | None]:

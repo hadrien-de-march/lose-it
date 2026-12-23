@@ -8,15 +8,12 @@ hosts it can reach; ``refusal`` words a refused read. A separate file, so each s
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TextIO
 
 
 def credential_identity(real_gh: str, env: Mapping[str, str], host: str = "") -> str:
@@ -24,11 +21,14 @@ def credential_identity(real_gh: str, env: Mapping[str, str], host: str = "") ->
 
     ``gh auth token`` is asked rather than predicted: it applies gh's own rule (``GH_TOKEN``/``GITHUB_TOKEN`` for
     github.com, ``GH_ENTERPRISE_TOKEN``/``GITHUB_ENTERPRISE_TOKEN`` for a server, else the host's ACTIVE account),
-    so two credentials on one host never share a reading. A local read, no request.
+    so two credentials on one host never share a reading. A local read, no request (``auth_token``).
     """
-    probe = [real_gh, "auth", "token", *(["--hostname", host] if host else [])]
+    import hashlib
+
+    from gh_quota_credential import auth_token  # it imports this file
+
     try:
-        done = subprocess.run(probe, capture_output=True, text=True, timeout=10, env=dict(env), check=False)
+        done = auth_token(real_gh, env, host, timeout=10)
         token = done.stdout.strip() if done.returncode == 0 else ""
         if not token:
             detail = done.stderr.strip()[:200] if done.returncode else "no credential returned"
@@ -54,15 +54,6 @@ def token_class(token: str) -> str:
         "user" if token.startswith(USER_TOKEN_PREFIXES) else "unknown")
 
 
-def load_reading(handle: TextIO) -> dict[str, float]:
-    """Read locked quota state, naming damaged JSON before the floor refreshes it."""
-    handle.seek(0)
-    try:
-        data = json.loads(handle.read() or "{}")
-    except json.JSONDecodeError as exc:
-        print(f"hstack/gh: quota reading at {handle.name} has invalid JSON ({exc}); refreshing", file=sys.stderr)
-        return {}
-    return data if isinstance(data, dict) else {}
 
 #: The ``gh`` groups whose calls GitHub serves from the REST core bucket, each with its WRITE verbs (and their
 #: built-in aliases). Every other verb of these groups is judged as a read: an allowlist of reads missed gh's own
@@ -197,6 +188,11 @@ def is_core_read(argv: Sequence[str]) -> bool:
         return _api_is_core_read([*argv[:group_index], *argv[group_index + 1:]])
     writes = REST_WRITE_VERBS.get(group)
     return writes is not None and len(words) > 1 and words[1][1] not in writes
+
+
+def one_request(argv: Sequence[str]) -> bool:
+    """Whether the call sends one request: ``gh api`` without ``--paginate`` (a gh command may send several)."""
+    return argv[:1] == ["api"] and not any(arg.startswith("--paginate") for arg in argv)
 
 
 def call_shape(argv: Sequence[str]) -> dict[str, str]:
@@ -370,7 +366,9 @@ def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | No
     reachable = None if logged_in is None else logged_in | {"github.com", defaults[0].lower()}
     alias = {defaults[0].lower() or "github.com": defaults[0]}
     hosts = list(defaults)
-    for host in _remote_hosts(env, cwd):
+    from gh_quota_credential import once  # it imports this file
+
+    for host in once(("remote-hosts", cwd or os.getcwd()), lambda: _remote_hosts(env, cwd)):
         if (reachable is None or host in reachable) and alias.get(host, host) not in hosts:
             hosts.append(alias.get(host, host))
     return hosts

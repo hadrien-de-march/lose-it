@@ -21,19 +21,14 @@ after recovery heals. Each removal is said on stderr, naming the cache key, neve
 
 from __future__ import annotations
 
-import gzip
-import http.client
 import io
-import json
 import os
 import re
 import signal
-import socket
 import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import cast
 
 #: What gh prints when GitHub refused a call for the rate limit (``GraphQL: API rate limit already exceeded ...``).
 RATE_LIMIT_STDERR = re.compile(r"\bAPI rate limit (?:already )?exceeded\b", re.IGNORECASE)
@@ -81,6 +76,11 @@ class _CachedBytes:
 
 def response_body(raw: bytes) -> bytes | None:
     """The decoded body of a cached HTTP response (gh stores ``http.Response.Write`` output); None if unparsable."""
+    import gzip  # these four only when gh reported a rate limit: this file starts with every gh call
+    import http.client
+    import socket
+    from typing import cast
+
     response = http.client.HTTPResponse(cast(socket.socket, _CachedBytes(raw)))
     try:
         response.begin()
@@ -96,6 +96,8 @@ def is_rate_limit_body(body: bytes) -> bool:
     """True when a JSON body carries a GraphQL error object of type ``RATE_LIMITED`` or code ``graphql_rate_limit``."""
     if b"RATE_LIMITED" not in body and b"graphql_rate_limit" not in body:
         return False
+    import json
+
     try:
         document = json.loads(body)
     except ValueError:

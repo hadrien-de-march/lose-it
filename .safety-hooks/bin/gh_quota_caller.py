@@ -24,6 +24,7 @@ the caller, which is what the ledger wrote before this module existed, so a fail
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
@@ -34,6 +35,12 @@ GH_NAME = "gh"
 API = "api"
 
 Words = Sequence[str]
+
+
+def on_path(name: str) -> bool:
+    """Whether a bare name is an executable on PATH (``shutil`` is 12 ms of imports for this one question)."""
+    return "/" not in name and any(os.path.isfile(path) and os.access(path, os.X_OK)
+                                   for path in (os.path.join(folder, name) for folder in os.get_exec_path()))
 
 
 def is_gh_layer(words: Words, groups: Collection[str], verbs: Collection[str],
@@ -52,14 +59,22 @@ def is_gh_layer(words: Words, groups: Collection[str], verbs: Collection[str],
     return len(words) > 3 and words[2] in groups and words[3] in verbs
 
 
+def _ps(column: str, pid: int) -> subprocess.CompletedProcess[str]:
+    """One column of ``pid``, asked once per gh call: the App identity and the ledger both name the caller."""
+    from gh_quota_credential import once  # beside this file
+
+    return once(("ps", column, str(pid)),
+                lambda: subprocess.run(["ps", "-ww", "-o", column, "-p", str(pid)], capture_output=True, text=True,
+                                       timeout=5, check=False))
+
+
 def parent_words(pid: int) -> list[str]:
     """Process ``pid``'s command line as words (``/proc`` on Linux, ``ps`` elsewhere); OSError names a failed read.
     Moved here from ``gh_quota_ledger`` (hstack#6796), which still imports it under this name."""
     proc = Path(f"/proc/{pid}/cmdline")
     if proc.exists():
         return [word.decode("utf-8", "replace") for word in proc.read_bytes().split(b"\0") if word]
-    done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
-                          check=False)
+    done = _ps("command=", pid)
     if done.returncode != 0 or not done.stdout.strip():
         raise OSError(f"ps -ww -o command= -p {pid} exited {done.returncode}: "
                       f"{done.stderr.strip()[:120] or 'no output (the process is gone)'}")
@@ -72,8 +87,7 @@ def ppid_of(pid: int) -> int:
     if stat.exists():
         # "<pid> (<comm>) <state> <ppid> ...": the comm may hold spaces and parentheses, so split after the LAST ")".
         return int(stat.read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[1])
-    done = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
-                          check=False)
+    done = _ps("ppid=", pid)
     if done.returncode != 0 or not done.stdout.strip():
         raise OSError(f"ps -o ppid= -p {pid} exited {done.returncode}: "
                       f"{done.stderr.strip()[:120] or 'no output (the process is gone)'}")

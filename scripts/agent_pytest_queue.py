@@ -2,17 +2,21 @@
 """The FIFO wait for a reservation slot of ``gated-pytest.sh --remote`` (``agent_pytest_slots``).
 
 loseit-reference-2026-12/b8b, part 1. The reference consumer's waiters raced for a free slot on every poll; here they
-take slots in the order they asked. A waiter joins a queue ref ``refs/tags/agent-pytest-queue/<created>-<request>``
-(``created`` is its owner object's GitHub timestamp, so every host orders by the same clock) and, on each pass:
+take slots in the order they asked. A waiter joins a queue ref
+``refs/tags/agent-pytest-queue/<created>-g<turn>-<request>`` (``created`` is its owner object's GitHub timestamp, so
+every host orders by the same clock; ``turn`` orders the requests of one second, see ``join_queue``) and, on each
+pass:
 
 1. lists the slot and queue refs in ONE ``git/matching-refs`` read (``agent_pytest_slots.LISTING``);
 2. counts the live waiters ahead of it: a queue ref older than the dispatch cutoff plus the skew is STALE (its
    waiter stopped waiting at that cutoff, or died) and is ignored and deleted;
 3. collects the slots free now (unlisted, or occupied by a holder whose release is proven: a stale reservation);
-4. creates the slot at its own position among them, or waits when every free slot belongs to a waiter ahead.
+4. creates a slot only when no live waiter is ahead of it, or waits.
 
-It waits until the start deadline or its owner's dispatch cutoff, whichever is first, and the refusal names who
-holds the slots. It leaves the queue on every exit path; a waiter killed outright is skipped once stale. A request
+It waits until the start deadline or its owner's dispatch cutoff, whichever is first; each command of a pass is
+capped by the time left (``until_deadline``), and the refusal names who holds the slots.
+
+It leaves the queue on every exit path; a waiter killed outright is skipped once stale. A request
 whose own entry could not be deleted keeps its slot until that entry is gone (``give_back``, ``occupant``), so a
 leftover entry always belongs to a request holding a slot, and waiters skip it (DatasightCatalog#448).
 
@@ -25,9 +29,10 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
-from agent_pytest_github import RemoteRefusal, checked, say
+from agent_pytest_github import CommandFailed, RemoteRefusal, checked, say
 from agent_pytest_slots import (
     DISPATCH_CUTOFF_SECONDS,
     LISTING,
@@ -69,12 +74,40 @@ def listed_refs(lane: Lane) -> frozenset[str]:
     return refs
 
 
-def queue_ref(owner: Owner) -> str:
-    return f"{QUEUE_REF_PREFIX}{int(owner.created):010d}-{owner.request_id}"
+def queue_ref(owner: Owner, turn: int = 0) -> str:
+    """The entry's name; every waiter, on any checkout, orders the queue by these raw names. A checkout older than
+    hstack#6891 writes ``<seconds>-<request>`` with a hexadecimal request id: ``g`` sorts after all of those, so an
+    older checkout's entry already listed stays ahead of a request that joins later in its second."""
+    return f"{QUEUE_REF_PREFIX}{int(owner.created):010d}-g{turn:04d}-{owner.request_id}"
+
+
+def queue_turn(ref: str) -> int:
+    """The turn a queue ref's name carries; 0 for a name without one (a checkout older than hstack#6891)."""
+    parts = ref.removeprefix(QUEUE_REF_PREFIX).split("-")
+    turn = parts[1].removeprefix("g") if len(parts) == 3 else ""
+    return int(turn) if turn.isdigit() else 0
+
+
+def join_queue(lane: Lane, owner: Owner, scan: Lane | None = None,
+               remaining: Callable[[], float] = lambda: 1.0) -> str:
+    """Create this request's queue entry and return its ref. GitHub stamps whole seconds, so the entry's turn is one
+    past the last entry listed for its second: a request that starts joining after another one joined is behind it
+    (hstack#6891). Two joins that overlap may share a turn; neither asked first, and the request id orders them the
+    same way for every waiter. ``scan`` is the deadline-capped lane of the listing; the create keeps ``lane``'s own
+    timeout, like a slot's, and never starts once ``remaining`` (seconds to the start deadline) is spent."""
+    second = f"{QUEUE_REF_PREFIX}{int(owner.created):010d}-"
+    turns = [queue_turn(ref) for ref in listed_refs(scan or lane) if ref.startswith(second)]
+    mine = queue_ref(owner, max(turns, default=-1) + 1)
+    if remaining() <= 0:
+        raise RemoteRefusal(f"the start deadline passed before the queue entry {mine} was created in {lane.repo}; "
+                            "not dispatched")
+    if not try_create(lane, mine, owner.oid):
+        raise RemoteRefusal(f"the queue entry {mine} already exists; not dispatched")
+    return mine
 
 
 def queue_created(ref: str) -> float | None:
-    """The creation time a queue ref's name carries, None when the name is not ``<seconds>-<request>``."""
+    """The creation time a queue ref's name carries, None when the name is not ``<seconds>-...``."""
     stamp, _, request = ref.removeprefix(QUEUE_REF_PREFIX).partition("-")
     return float(stamp) if stamp.isdigit() and request else None
 
@@ -104,8 +137,14 @@ def drop_ref(lane: Lane, ref: str, own: bool = False) -> bool:
 
 
 def queue_request(ref: str) -> str:
-    """The request id a queue ref's name carries (``<seconds>-<request>``)."""
-    return ref.removeprefix(QUEUE_REF_PREFIX).partition("-")[2]
+    """The request id a queue ref's name ends with (``<seconds>-g<turn>-<request>``)."""
+    return ref.removeprefix(QUEUE_REF_PREFIX).rpartition("-")[2]
+
+
+def leftover_of(owner: Owner, listed: set[str]) -> str | None:
+    """The queue entry ``owner``'s request left among the ``listed`` refs, whatever its turn."""
+    return next((ref for ref in sorted(listed)
+                 if ref.startswith(QUEUE_REF_PREFIX) and queue_request(ref) == owner.request_id), None)
 
 
 def waiters_ahead(lane: Lane, refs: frozenset[str], mine: str, holding: frozenset[str] = frozenset(),
@@ -137,6 +176,7 @@ def occupant(lane: Lane, ref: str, holding: set[str] | None = None, listed: set[
     while that delete fails or the start deadline (``remaining``) has passed, so a leftover never outlives its slot
     (DatasightCatalog#448). That entry leaves ``listed`` either way: the slot it rides on is held or reclaimed
     here, so the pass never counts it nor deletes it twice."""
+    owner: Owner | None = None
     try:
         owner = read_owner(lane, ref)
         if owner is None:
@@ -146,15 +186,15 @@ def occupant(lane: Lane, ref: str, holding: set[str] | None = None, listed: set[
         proof = release_proof(lane, owner)
         if proof is None:
             return owner.describe()
-        entry = queue_ref(owner)
-        if listed is not None and entry in listed:
+        entry = leftover_of(owner, listed) if listed is not None else None
+        if listed is not None and entry is not None:
             listed.discard(entry)  # handled here: the pass neither counts it nor sends it a second DELETE
             if remaining() <= 0 or not drop_ref(lane, entry):
                 return f"{owner.describe()}, kept until its leftover queue entry {entry} is deleted"
         freed = release(lane, ref, owner)
     except (RemoteRefusal, ValueError, KeyError, TypeError) as exc:
         say(f"{ref} stays reserved: its release could not be proven ({exc})")
-        return f"a holder whose release could not be proven ({exc})"
+        return f"{owner.describe() if owner else 'a holder'} whose release could not be proven ({exc})"
     say(f"{ref} released for request {owner.request_id}: {proof}" if freed else
         f"{ref} was re-created or deleted by another request meanwhile; no create this pass")
     return None if freed else "another request (it changed during this pass)"
@@ -170,17 +210,36 @@ def still_ahead(lane: Lane, queue: frozenset[str], mine: str, holding: frozenset
 
 @dataclass
 class Pass:
-    """One look at the slots: the reservation taken, or the holders of the slots and the waiters ahead."""
+    """One look at the slots: the reservation taken, or the holders of the slots and the waiters ahead. ``note`` says
+    which part of it this look did not read itself."""
 
     held: Reservation | None
     holders: list[str]
     ahead: int
+    note: str = ""
 
 
-def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] = lambda: 1.0) -> Pass:
+def claim_one(lane: Lane, owner: Owner, free: list[str], remaining: Callable[[], float]) -> Reservation | None:
+    """The first of the ``free`` slots this request creates and proves its own; None once the deadline passed or
+    every one was taken meanwhile."""
+    for ref in free:
+        if remaining() <= 0:
+            return None
+        if try_create(lane, ref, owner.oid):
+            confirm_claim(lane, ref, owner)  # keyed on (request id, head SHA): never another request's slot
+            say(f"reserved {ref} for request {owner.request_id} (commit {owner.sha[:12]})")
+            return Reservation(ref, owner)
+    return None
+
+
+def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] = lambda: 1.0,
+            scan: Lane | None = None) -> Pass:
     """One pass: only the head of the queue creates a slot (strict FIFO), reclaiming stale slots on the way. The
-    pass stops reading slots once ``remaining`` (seconds to the deadline) is spent."""
-    refs = listed_refs(lane)
+    pass stops reading slots once ``remaining`` (seconds to the deadline) is spent. ``scan`` is the lane it reads and
+    reclaims with (``until_deadline``); the claim itself keeps ``lane``'s own timeouts, because a create cut short may
+    still have landed on GitHub and would leave a slot nobody knows it holds."""
+    scan = scan or lane
+    refs = listed_refs(scan)
     queue = set(refs)  # the listing, less the leftover entries ``occupant`` deletes during this pass
     free: list[str] = []
     holders: list[str] = []
@@ -188,26 +247,19 @@ def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] 
     for n in range(1, lane.slots + 1):
         if remaining() <= 0:
             say(f"the start deadline passed during the pass: slots {n}..{lane.slots} not read")
-            return Pass(None, holders, waiters_ahead(lane, frozenset(queue), mine, frozenset(holding), remaining))
+            return Pass(None, holders, waiters_ahead(scan, frozenset(queue), mine, frozenset(holding), remaining))
         ref = f"{SLOT_REF_PREFIX}{n}"
-        holder = occupant(lane, ref, holding, queue, remaining) if ref in refs else None
+        holder = occupant(scan, ref, holding, queue, remaining) if ref in refs else None
         if holder is None:
             free.append(ref)
         else:
             holders.append(f"slot {n}: {holder}")
-    ahead = waiters_ahead(lane, frozenset(queue), mine, frozenset(holding), remaining)
+    ahead = waiters_ahead(scan, frozenset(queue), mine, frozenset(holding), remaining)
     if ahead and free and remaining() > 0:
-        ahead = still_ahead(lane, frozenset(queue), mine, frozenset(holding))
+        ahead = still_ahead(scan, frozenset(queue), mine, frozenset(holding))
     if ahead:
         return Pass(None, holders, ahead)
-    for ref in free:
-        if remaining() <= 0:
-            break
-        if try_create(lane, ref, owner.oid):
-            confirm_claim(lane, ref, owner)  # keyed on (request id, head SHA): never another request's slot
-            say(f"reserved {ref} for request {owner.request_id} (commit {owner.sha[:12]})")
-            return Pass(Reservation(ref, owner), holders, ahead)
-    return Pass(None, holders, ahead)
+    return Pass(claim_one(lane, owner, free, remaining), holders, ahead)
 
 
 @dataclass(frozen=True)
@@ -219,27 +271,58 @@ class Wait:
     deadline: float
 
 
+def until_deadline(lane: Lane, remaining: Callable[[], float]) -> Lane:
+    """``lane`` with every command capped by ``remaining``: a pass makes several calls per slot, each with its own
+    timeout, so unbounded ones could hold the caller minutes past its deadline (hstack#6891). With no time left the
+    command is not started and reads as timed out."""
+    def run(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+        left = remaining()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, 0)
+        return lane.run(argv, cwd, left if timeout is None else min(left, timeout))
+
+    return replace(lane, run=run)
+
+
+def _pass_or_last(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float], last: Pass) -> Pass:
+    """One deadline-bounded pass. One that the deadline cut short saw only some of the holders: it keeps those, and
+    its note adds what ``last``, the pass before it, saw, never as current. A listing the deadline cut leaves
+    ``last``, noted as such; one that failed with time left refuses."""
+    try:
+        look = acquire(lane, owner, mine, remaining, until_deadline(lane, remaining))
+    except CommandFailed as exc:
+        if remaining() > 0:
+            raise
+        say(f"the start deadline passed during the pass ({exc})")
+        return replace(last, note=last.note or "holders and waiters as the previous pass saw them, possibly stale: "
+                                               "the deadline cut the last listing")
+    if look.held is None and remaining() <= 0 and last.holders and look.holders != last.holders:
+        return replace(look, note="the deadline passed during this pass; the previous pass saw, possibly stale: "
+                                  + "; ".join(last.holders))
+    return look
+
+
 def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
     """Hold the request until it holds a slot, in FIFO order; RemoteRefusal naming the holders at the deadline."""
-    mine = queue_ref(owner)
-    if not try_create(lane, mine, owner.oid):
-        raise RemoteRefusal(f"the queue entry {mine} already exists; not dispatched")
-    last = Pass(None, [], 0)
+    last = Pass(None, [], 0, "no pass read the slots before the deadline")
 
     def remaining() -> float:
         return min(wait.left(), owner.dispatch_cutoff() - lane.wall())
 
+    mine = join_queue(lane, owner, until_deadline(lane, remaining), remaining)
     try:
         while remaining() > 0:
-            last = acquire(lane, owner, mine, remaining)
+            last = _pass_or_last(lane, owner, mine, remaining, last)
             if last.held is not None:
                 return last.held
+            if remaining() <= 0:
+                break
             say(f"all {lane.slots} agent-pytest slots are taken or promised to the {last.ahead} waiter(s) ahead "
                 f"({'; '.join(last.holders) or 'none held'}); waiting up to {SLOT_POLL_SECONDS} s")
-            wait.sleep(max(1.0, min(SLOT_POLL_SECONDS, wait.left(), owner.dispatch_cutoff() - lane.wall())))
+            wait.sleep(max(0.0, min(SLOT_POLL_SECONDS, remaining())))
         raise RemoteRefusal(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s start "
                             f"deadline (holders: {'; '.join(last.holders) or 'unread'}; {last.ahead} waiter(s) "
-                            "ahead); not dispatched")
+                            f"ahead{'; ' + last.note if last.note else ''}); not dispatched")
     finally:
         leave_queue(lane, mine, last.held, sys.exception())
 

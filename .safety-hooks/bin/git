@@ -1,4 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/bash
+# /bin/bash by path, not the first bash on PATH: on a Mac that is Homebrew's, whose start alone cost 15 ms of CPU
+# against 3 ms (2026-12-22). So this file must stay valid for macOS's bash 3.2.
+#
 # Safety wrapper for git.
 #
 # Blocks:
@@ -1824,7 +1827,8 @@ if [ -n "$matched_prefix" ]; then
       checkout_args=("${args[@]:$((idx + 1))}")
       saw_separator=0
       checkout_treeish=""
-      for a in "${checkout_args[@]}"; do
+      # Empty for a bare "git checkout": bash 3.2 calls a plain "${x[@]}" of an empty array unbound.
+      for a in ${checkout_args[@]+"${checkout_args[@]}"}; do
         case "$a" in
           --)
             saw_separator=1

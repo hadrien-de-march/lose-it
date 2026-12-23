@@ -7,7 +7,8 @@ which were its own guard list in code. Here the list is declared in ``.hstack.ya
 (``agent_pytest_remote.py``) runs on a runner against the pushed HEAD. This host runs no test, ever.
 
 * **Selection.** A guard with ``when_changed`` runs only when ``<PR base>...HEAD`` touches one of its prefixes;
-  every other guard always runs. The base is the pushed branch's PR base (``pr_push_base_ref``).
+  every other guard always runs. The base is the PR base of the DESTINATION branch
+  (``origin HEAD:topic`` reads ``topic``'s PR, whatever is checked out; ``pr_push_base_ref``).
 * **Parallel groups.** Guards of one ``group`` run at once, one runner job each; groups run in ascending order, and a
   red group stops the later ones (they are named NOT RUN).
 * **Skip rulings** (``prepush_route``): ``HSTACK_PREPUSH_GUARDS=skip:<reason>`` skips only an approved waiver of the
@@ -42,6 +43,9 @@ from prepush_route import (  # noqa: E402
     SKIP_ENV,
     Ruling,
     SkipValueError,
+    checked_out_branch,
+    destination_branch,
+    destination_refusal,
     retry_line,
     skip_reason,
     skip_ruling,
@@ -88,15 +92,17 @@ class Verdict:
     detail: str
 
 
-def guard_base(root: Path) -> str:
-    """The freshly fetched PR base, or ``NoResult``: unlike the static preflight there is no `origin/main` fallback,
-    because selection, waivers and the inherited-red probe must all read the real base.
+def guard_base(root: Path, push_args: list[str]) -> str:
+    """The freshly fetched PR base of the branch the push updates, or ``NoResult``.
+
+    Unlike the static preflight there is no `origin/main` fallback, because selection, waivers and the inherited-red
+    probe must all read the real base.
 
     ``pr_push_base_ref`` is imported here, so a render without it fails only a guard that needs the base, loudly."""
-    from pr_push_base_ref import BaseUnreadable, base_branch, current_branch, fetch_base
+    from pr_push_base_ref import BaseUnreadable, base_branch, fetch_base
 
     try:
-        return fetch_base(root, base_branch(root, current_branch(root)))
+        return fetch_base(root, base_branch(root, destination_branch(root, push_args), checked_out_branch(root)))
     except (BaseUnreadable, ValueError, OSError) as exc:
         raise NoResult(f"cannot establish the PR base for {root}: {exc}") from exc
 
@@ -107,7 +113,7 @@ class Backend:
 
     dispatch: Dispatch
     head: Callable[[list[str]], str]
-    base: Callable[[Path], str] = guard_base
+    base: Callable[[Path], str]
 
 
 def say(line: str) -> None:
@@ -248,7 +254,7 @@ def run_all(repo_root: Path, push_args: list[str], backend: Backend, skip_value:
     if not guards:
         say("no guard declared (pr_push.prepush_guards in .hstack.yaml is empty): nothing to run")
         return 0
-    refusal = sources_not_at_head(repo_root, push_args)
+    refusal = sources_not_at_head(repo_root, push_args) or destination_refusal(repo_root, push_args)
     if refusal:
         say(f"REFUSED: {refusal}")
         return EXIT_USAGE
@@ -278,8 +284,9 @@ def judge(repo_root: Path, guards: tuple[PrePushGuard, ...], rulings_path: str, 
     return verdicts, verdict_exit(verdicts)
 
 
-def lazy_backend(root: Path) -> Backend:
-    """The runner route, imported when a guard first needs it: a repository declaring no guard never loads it."""
+def lazy_backend(root: Path, push_args: list[str]) -> Backend:
+    """The runner route and the push's base, both imported when a guard first needs them: a repository declaring no
+    guard never loads them."""
     def dispatch(sha: str, argv: list[str]) -> Run:
         from prepush_remote import make_dispatch
 
@@ -290,7 +297,7 @@ def lazy_backend(root: Path) -> Backend:
 
         return head_sha(root, argv)
 
-    return Backend(dispatch=dispatch, head=head)
+    return Backend(dispatch=dispatch, head=head, base=lambda repo_root: guard_base(repo_root, push_args))
 
 
 def guards_env(root: Path, backend: Backend | None = None) -> tuple[str, str]:
@@ -319,9 +326,10 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     known, rest = parser.parse_known_args(argv)
+    push_args = rest[1:] if rest[:1] == ["--"] else rest
     started = time.monotonic()
     try:
-        code = run_cli(known.repo_root, rest[1:] if rest[:1] == ["--"] else rest, lazy_backend(known.repo_root))
+        code = run_cli(known.repo_root, push_args, lazy_backend(known.repo_root, push_args))
     except SkipValueError as exc:
         say(f"REFUSED: {exc}")
         return EXIT_USAGE

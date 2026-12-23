@@ -75,6 +75,9 @@ PROPOSAL_START_RE = re.compile(r"(?m)^[ \t]*(?:<details|" + _PLAIN_PROPOSAL + ")
 #: What ends a numbered item's statement: a sub-bullet (its fix steps), a heading, or a fix proposal.
 _STATEMENT_END_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]|#{1,6}[ \t]|<details|" + _PLAIN_PROPOSAL + ")")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+#: A line that only OPENS a code fence, so it ends a numbered statement. A backtick fence's info string holds no
+#: backtick (CommonMark): a line starting with an inline triple-backtick span is still the finding's text.
+_FENCE_OPENER_RE = re.compile(r"^ {0,3}(?:`{3,}[^`]*|~{3,}.*)$")
 #: A code fence line at any indent: a fix proposal's fence sits under its bullet (the manifest's own ``_FENCE_RE``).
 _ANY_FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 
@@ -155,25 +158,28 @@ def _item_citation(first_line: str, path_only: bool) -> Tuple[str, Optional[int]
 def numbered_records(text: str, *, path_only: bool = False) -> List[NumberedRecord]:  # noqa: UP006
     """Each top-level numbered item of *text* (outside code fences) as ``(file, line, statement)``: the first
     ``path:line`` its first line cites (with *path_only*, else its first backticked file, line ``None``), and its
-    first line with its continuation up to a blank line, a sub-bullet, a heading, a fix proposal or the next item.
+    first line with its continuation up to a blank line, a sub-bullet, a heading, a code fence, a fix proposal or
+    the next item.
     ``[]`` when *text* has no numbered item; ``ValueError`` naming the item when one cites nothing, so an original is
     never silently dropped."""
     records: List[NumberedRecord] = []  # noqa: UP006
     open_item: Optional[List[str]] = None  # noqa: UP006, UP045
     fence = ""
     for line in text.split("\n"):
+        opens_fence = not fence and _FENCE_OPENER_RE.match(line) is not None
         item = None if fence else _NUMBERED_RE.match(line)
         if item is not None:
             path, number = _item_citation(item.group(1), path_only)
             open_item = [item.group(1)]
             records.append((path, number, ""))
-        elif fence or not line.strip() or _STATEMENT_END_RE.match(line):
+        elif fence or not line.strip() or opens_fence or _STATEMENT_END_RE.match(line):
             open_item = None
         elif open_item is not None:
             open_item.append(line)
         if open_item is not None:
             records[-1] = (records[-1][0], records[-1][1], " ".join(" ".join(open_item).split()))
-        fence = _fence_after(line, fence)
+        if fence or opens_fence:  # an inline triple-backtick span opens none: the next items are still read
+            fence = _fence_after(line, fence)
     return records
 
 
