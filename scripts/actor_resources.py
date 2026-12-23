@@ -50,10 +50,9 @@ import actor_resources_jobs as job_reader
 import actor_resources_meters as meter_reader
 import actor_resources_procs as proc_reader
 import actor_resources_table as table
-from actor_resources_config import ConfigError, Layout, load_layout
+from actor_resources_config import ConfigError, Layout, default_config, load_layout
 from actor_resources_disk import read_disk
 
-CONFIG_NAME = ".hstack.yaml"
 SCHEMA = 1
 #: The transcript scan took 52-56 s for a 1 h window on the loaded Mac this was written on (2026-12-01), so a
 #: 40 s deadline read the Claude cells UNMEASURED there; 120 s measures them with room (hstack#5602).
@@ -68,15 +67,6 @@ PROCESS_RESOURCES = ("ram_gib", "cpus")
 JOB_ATTRIBUTION = "job_attribution"
 DiskByActor = dict[tuple[str, str], disk_reader.DiskUsage]
 NetByActor = dict[tuple[str, str], tuple[float | None, int]]
-
-
-def default_config() -> Path:
-    """The nearest ``.hstack.yaml`` above this script AS INVOKED (a symlinked copy reads its own repository's)."""
-    invoked = Path(__file__).absolute()
-    for parent in invoked.parents:
-        if (parent / CONFIG_NAME).is_file():
-            return parent / CONFIG_NAME
-    return invoked.parent.parent / CONFIG_NAME
 
 
 def build_roots(layout: Layout) -> list[tuple[str, str]]:

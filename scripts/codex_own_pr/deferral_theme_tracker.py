@@ -16,18 +16,20 @@ supersedes "a theme keeps ONE open tracker, whatever its size" (hstack#5669, hst
 section joins the NEWEST open, unsealed tracker whose open sections plus it stay within ``BODY_BYTE_LIMIT``, else a
 new tracker is filed, so a theme may hold N open trackers; one over the limit alone is a tracker of its own (the
 review limit still refuses a section whose OWN review material exceeds it, and a parent scope that would). A tracker
-already past the cap takes no new section; only ``deferral_theme_split.py`` splits it (DECIDED c7666578944). A closing link counts as a seal only where the seal
-order allows it (``_deferral_theme_sections.link_seals``, hstack#5572). Open trackers come from a REST listing
-(:func:`open_numbers`), never the lagging search index (hstack#5721).
+already past the cap takes no new section; only ``deferral_theme_split.py`` splits it (DECIDED c7666578944).
+Any closing link counts as a seal (``link_seals``): the trackers of a theme seal in any order (founders' decision,
+2026-12-22, hstack#5728). Open trackers come from REST (:func:`open_numbers`), never the search index (hstack#5721).
 
-Bounded reads (hstack#6659): the pick reads the newest ``PICK_READS`` open trackers and finds a posted round with ONE
-read of the parent's timeline; :func:`plan_append` reads before the lock, the locked pass re-reads only its choice.
+Bounded reads (hstack#6659): the pick reads past sealed trackers until ``PICK_READS`` full ones or ``PICK_LISTED`` in
+all; ONE read of the parent's timeline finds a posted round; :func:`plan_append` reads before the lock, the locked pass
+re-reads only its choice, or a bounded list once a tracker was filed since (``lock_candidates``).
 After the post, :func:`run` ticks the earlier sections it supersedes (``_theme_supersede``, medium-followups row 2).
 
 Every post is read back: the section must be COUNTED (before any seal, with this Source SHA) on the tracker the
-caller cross-links; one that landed after a seal, or on a tracker closed or linked to an allowed closing PR
-meanwhile, is retried on another tracker; after ``MAX_ATTEMPTS`` the CLI refuses. A round counted on ANY tracker of
-the title, open or closed, is not posted twice, and must record the same findings (hstack#5481, QTP #23009, #23018).
+caller cross-links; one SEEN after a seal, or on a tracker closed or linked to a closing PR meanwhile, is
+retried on another tracker, ``MAX_ATTEMPTS`` times; one no read shows is refused, never re-posted, and a re-run on
+this host reads that tracker before any post (``PostRecord``). A round counted on ANY tracker of the title is not
+posted twice and must record the same findings (hstack#5481).
 
 CLI (``PYTHONPATH=scripts python3 -m codex_own_pr.deferral_theme_tracker``) prints ``{"number": N, "created": bool,
 "theme": "<theme>", "posted": bool}``; exit 3: ``per_parent`` mode at the base (file with ``deferral_tracker_key``).
@@ -45,9 +47,7 @@ from pathlib import Path
 from _deferral_theme_map import ThemeMapError, TrackerPolicy, read_policy, theme_of
 from _deferral_theme_sections import (
     ThemeSectionError,
-    closing_prs,
     counted_sections,
-    open_titled_numbers,
     render_header,
     render_section,
     theme_title,
@@ -57,7 +57,6 @@ from _deferral_theme_sections import (
 )
 from _own_pr_review_state_chain import repo_permission
 from _own_pr_review_state_manifest import BODY_BYTE_LIMIT, ManifestError
-from _theme_inventory_scope import void_reader
 from _theme_void_bodies import void_checked_bodies
 
 from codex_own_pr import deferral_tracker_key as dtk
@@ -65,13 +64,27 @@ from codex_own_pr._closing_refs_row import view_issue_with_closing_refs
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
 from codex_own_pr._theme_description_fixed import checked_lines as checked_lines  # re-export: the other writers
 from codex_own_pr._theme_supersede import supersede_after_append
-from codex_own_pr._theme_tracker_checks import LOCK_ROOT, ThemeResolution, changed_files, theme_lock
+from codex_own_pr._theme_tracker_checks import LOCK_ROOT, PostRecord, ThemeResolution, changed_files, shown, theme_lock
+from codex_own_pr._theme_tracker_checks import argument_parser as _parser
 from codex_own_pr._theme_tracker_checks import counted_round as _counted
 from codex_own_pr._theme_tracker_checks import has_room as _has_room
 from codex_own_pr._theme_tracker_checks import is_sealed as is_sealed  # re-export: the split and fold tools
 from codex_own_pr._theme_tracker_checks import prove_parent_scope as _prove_parent_scope
 from codex_own_pr._theme_tracker_checks import prove_readable as _prove_readable
-from codex_own_pr._theme_tracker_pick import PICK_READS, REPICK, AppendPlan, any_older_sealed, holder_numbers
+from codex_own_pr._theme_tracker_checks import reuse_counted_round as reuse_counted_round  # re-export: the re-stamp
+from codex_own_pr._theme_tracker_checks import take as _take
+from codex_own_pr._theme_tracker_pick import (
+    PICK_LISTED,
+    PICK_READS,
+    REPICK,
+    AppendPlan,
+    closed_to_sections,
+    holder_numbers,
+    lock_candidates,
+    refuse_other_choice,
+    refuse_unread,
+)
+from codex_own_pr._theme_tracker_pick import open_numbers as open_numbers  # re-export: the split and fold tools
 
 GhRunner = Callable[[Sequence[str]], str]
 #: ``login`` -> that author's permission on the tracker's repository (``repo_permission(repo)``).
@@ -100,46 +113,30 @@ def _comment_bodies(
         raise OrchestrateDeferError(f"theme tracker {repo}#{number}: {exc}") from exc
 
 
-def _closed_to_sections(
-    run_gh: GhRunner, *, repo: str, title: str, number: int, row: Mapping[str, object], permission_for: PermissionFor
-) -> bool:
-    """Closed, or linked to a closing PR the one-successor rule allows (``link_seals``, hstack#5572): the older
-    trackers are read oldest first, only until a sealed one (``any_older_sealed``, hstack#6659)."""
-    try:
-        links = closing_prs(row, f"theme tracker {repo}#{number}")
-        return row.get("state") != "OPEN" or (bool(links) and not any_older_sealed(
-            run_gh, repo=repo, title=title, tracker=number, permission_for=permission_for,
-            void_of=void_reader(run_gh, repo)))
-    except ThemeSectionError as exc:
-        raise OrchestrateDeferError(str(exc)) from exc
-
-
-def open_numbers(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:
-    """Every OPEN labelled tracker titled ``title``, oldest first, by REST (hstack#5721); unreadable refuses."""
-    try:
-        return open_titled_numbers(run_gh, repo=repo, title=title)
-    except ThemeSectionError as exc:
-        raise OrchestrateDeferError(f"cannot list the open '{title}' trackers, so none is filed: {exc}") from exc
-
-
 def _destination(
     run_gh: GhRunner, *, repo: str, title: str, parent: int, source_sha: str, section: str,
     permission_for: PermissionFor, numbers: Sequence[int] | None = None, held_search: bool = True,
-    reads: dict[int, Mapping[str, object]] | None = None,
+    reads: dict[int, Mapping[str, object]] | None = None, retry: bool = False,
 ) -> tuple[int, bool] | None:
     """The OPEN tracker (labelled) holding this round already (``True``), else the NEWEST open, unsealed one with room
-    for it under the cap (``_has_room``) among the newest ``PICK_READS`` (hstack#6659); ``None`` files one. A round
-    held on an older open tracker is found by ONE timeline read (*held_search*; made already by the append path); the
-    chosen one must read as one manifest (#5519 round 1). *numbers* is a listing made already, *reads* rows read."""
+    for it under the cap (``_has_room``); ``None`` files one, after ``PICK_READS`` full trackers or ``PICK_LISTED`` read
+    in all (hstack#6659); a sealed one never counts as full. A round held on an older open tracker is found by ONE
+    timeline read (*held_search*; the append path made it already); the chosen one must read as one manifest (#5519
+    round 1). *numbers* is a listing made already, *reads* rows read."""
     listed = sorted(open_numbers(run_gh, repo=repo, title=title) if numbers is None else numbers, reverse=True)
     held = [n for n in holder_numbers(run_gh, repo=repo, title=title, parent=parent) if n in listed] \
         if held_search else []
     pick = _Pick(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
-                 permission_for=permission_for)
-    for number in [*held, *(n for n in listed[:PICK_READS] if n not in held)]:
-        found = pick.taken(number, (reads or {}).pop(number, None) or _view(run_gh, repo=repo, number=number))
-        if found is not None:
-            return found
+                 permission_for=permission_for, retry=retry)
+    full = 0
+    for number in [*held, *(n for n in listed[:PICK_LISTED] if n not in held)]:
+        row = (reads or {}).pop(number, None) or _view(run_gh, repo=repo, number=number)
+        state, bodies = pick.verdict(number, row)
+        if state in ("held", "room"):
+            return pick.take(number, row, state, bodies)
+        full += state == "full" and number not in held
+        if full == PICK_READS:
+            break
     return None
 
 
@@ -154,28 +151,33 @@ class _Pick:
     source_sha: str
     section: str
     permission_for: PermissionFor
+    retry: bool = False  #: a post of this append did not count: a tracker a closing link took never holds it
+    only: int | None = None  #: the one tracker the caller takes: any other choice refuses before a write
 
     def verdict(self, number: int, row: Mapping[str, object]) -> tuple[str, list[str]]:
         """Tracker *number* for this round, with its writer-checked bodies: ``skip`` (retitled, closed or sealed by a
-        closing link), ``held`` (it counts the round), ``sealed``, ``room`` or ``full`` (``_has_room``)."""
+        closing link), ``held`` (counts it; linked but OPEN too, unless *retry*), ``sealed``, ``room``, ``full``."""
         if row.get("title") != self.title:
             return "skip", []
         bodies = _comment_bodies(row, repo=self.repo, number=number, run_gh=self.run_gh,
                                  permission_for=self.permission_for)
-        if _closed_to_sections(self.run_gh, repo=self.repo, title=self.title, number=number, row=row,
-                               permission_for=self.permission_for):
-            return "skip", bodies
-        if _counted(bodies, parent=self.parent, source_sha=self.source_sha, tracker=number, expected=self.section):
+        closed = closed_to_sections(repo=self.repo, number=number, row=row)
+        if (not closed or (row.get("state") == "OPEN" and not self.retry)) and _counted(
+                bodies, parent=self.parent, source_sha=self.source_sha, tracker=number, expected=self.section):
             return "held", bodies
+        if closed:
+            return "skip", bodies
         if counted_sections(bodies)[1] is not None:
             return "sealed", bodies
-        return ("room" if _has_room(row, number, self.section) else "full"), bodies
+        return ("room" if _has_room(row, bodies, number, self.section) else "full"), bodies
 
-    def taken(self, number: int, row: Mapping[str, object]) -> tuple[int, bool] | None:
-        """Tracker *number* taken (``_take``) when it holds the round or has room for it, else ``None``."""
+    def taken(self, number: int, row: Mapping[str, object], *, held_only: bool = False) -> tuple[int, bool] | None:
+        """Tracker *number* taken (``_take``) when it holds the round or (not *held_only*) has room, else ``None``."""
         state, bodies = self.verdict(number, row)
-        if state not in ("held", "room"):
-            return None
+        return None if state != "held" and (held_only or state != "room") else self.take(number, row, state, bodies)
+
+    def take(self, number: int, row: Mapping[str, object], state: str, bodies: list[str]) -> tuple[int, bool]:
+        """Tracker *number*, ``held`` or with ``room`` by its :meth:`verdict`, taken for this round."""
         return _take(self.run_gh, repo=self.repo, number=number, row=row, bodies=bodies, parent=self.parent,
                      added=None if state == "held" else self.section)
 
@@ -185,37 +187,30 @@ def _locked_destination(
     permission_for: PermissionFor, plan: AppendPlan,
 ) -> tuple[int, bool] | None:
     """Under the theme lock: ONE listing, then the *plan*'s choice re-read alone while no newer tracker was filed
-    since the plan; a choice that changed (closed, sealed, full) or a newer tracker picks again (hstack#6659)."""
+    since the plan (hstack#6659). Else the ``lock_candidates`` are first asked whether they HOLD the round, which a
+    roomy newer one never hides (hstack#6660); with some left unread it refuses, else it picks again."""
     numbers = open_numbers(run_gh, repo=repo, title=title)
-
-    def again(reads: dict[int, Mapping[str, object]] | None = None) -> tuple[int, bool] | None:
-        return _destination(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
-                            permission_for=permission_for, numbers=numbers, held_search=False, reads=reads)
-
-    if max(numbers, default=None) != plan.newest or (plan.chosen is not None and plan.chosen not in numbers):
-        return again()
-    if plan.chosen is None:
+    if plan.chosen is None and max(numbers, default=None) == plan.newest:
         return None
-    row = _view(run_gh, repo=repo, number=plan.chosen)
-    found = _Pick(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
-                  permission_for=permission_for).taken(plan.chosen, row)
-    return found if found is not None else again({plan.chosen: row})
-
-
-def _take(run_gh: GhRunner, *, repo: str, number: int, row: Mapping[str, object], bodies: Sequence[str], parent: int,
-          added: str | None) -> tuple[int, bool]:
-    """Tracker *number* as this round's destination, once readable, its parent scope reviewable with *added* (the
-    section to post; ``None`` when it holds the round already, proven too: a retry of a refused deferral must refuse
-    again while the scope is oversized) and labelled."""
-    _prove_readable(bodies, where=f"theme tracker {repo}#{number}")
-    _prove_parent_scope(bodies if added is None else [*bodies, added], parent=parent, where=f"{repo}#{number}")
-    dtk._ensure_reused_tracker_labelled(run_gh, repo=repo, row=dict(row))
-    return number, added is None
+    pick = _Pick(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
+                 permission_for=permission_for, retry=plan is REPICK)
+    asked, unread = lock_candidates(run_gh, repo=repo, title=title, parent=parent, numbers=numbers, plan=plan)
+    since = any(plan.newest is None or n > plan.newest for n in numbers)
+    reads: dict[int, Mapping[str, object]] = {}
+    for number in asked:
+        reads[number] = _view(run_gh, repo=repo, number=number)
+        found = pick.taken(number, reads[number], held_only=since)
+        if found is not None:
+            return found
+    refuse_unread(unread, repo=repo, title=title, parent=parent)
+    return _destination(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
+                        permission_for=permission_for, numbers=numbers, held_search=False, reads=reads,
+                        retry=plan is REPICK)
 
 
 def recorded_tracker(
     run_gh: GhRunner, *, repo: str, title: str, parent: int, source_sha: str, section: str,
-    permission_for: PermissionFor, open_only: bool = False,
+    permission_for: PermissionFor, open_only: bool = False, holder_limit: int | None = None,
 ) -> int | None:
     """The newest exact-title tracker, OPEN or CLOSED, sealed or not, that already COUNTS this round's section.
 
@@ -225,8 +220,9 @@ def recorded_tracker(
     on an open tracker, never the closed one again (hstack#5712, from QTP #23225 and hstack#5572). Only the trackers
     ONE read of the parent's timeline names as holding a section of this parent are read (``holder_numbers``), never
     every tracker of the title (hstack#6659); the newest-first pick re-reads its choice, which covers a round whose
-    reference GitHub has not recorded yet on that tracker."""
-    for number in holder_numbers(run_gh, repo=repo, title=title, parent=parent):
+    reference GitHub has not recorded yet on that tracker. *holder_limit* bounds them (:func:`refuse_unread`)."""
+    holders = holder_numbers(run_gh, repo=repo, title=title, parent=parent)
+    for number in holders[:holder_limit]:
         row = _view(run_gh, repo=repo, number=number)
         if row.get("title") != title or (open_only and row.get("state") != "OPEN"):
             continue
@@ -234,35 +230,24 @@ def recorded_tracker(
         if reuse_counted_round(run_gh, repo=repo, number=number, row=row, bodies=bodies, parent=parent,
                                source_sha=source_sha, section=section):
             return number
+    refuse_unread(len(holders) - (holder_limit or len(holders)), repo=repo, title=title, parent=parent)
     return None
-
-
-def reuse_counted_round(
-    run_gh: GhRunner, *, repo: str, number: int, row: Mapping[str, object], bodies: Sequence[str], parent: int,
-    source_sha: str, section: str,
-) -> bool:
-    """True when tracker *number* already counts this round with *section*'s findings; it is then proven readable
-    (never cross-link an unreadable tracker) and labelled (the gate refuses an unlabelled one) for reuse (#5519)."""
-    if not _counted(bodies, parent=parent, source_sha=source_sha, tracker=number, expected=section):
-        return False
-    _prove_readable(bodies, where=f"theme tracker {repo}#{number}")
-    _prove_parent_scope(bodies, parent=parent, where=f"{repo}#{number}")
-    dtk._ensure_reused_tracker_labelled(run_gh, repo=repo, row=dict(row))
-    return True
 
 
 def plan_append(
     run_gh: GhRunner, *, repo: str, theme: str, parent: int, source_sha: str, section: str,
-    permission_for: PermissionFor | None = None, open_only: bool = False,
+    permission_for: PermissionFor | None = None, open_only: bool = False, under_lock: bool = False,
 ) -> AppendPlan:
     """Every read of an append but the re-read of its chosen tracker, made BEFORE the theme lock (hstack#6659): the
     round already counted under the title (:func:`recorded_tracker`, one timeline read), else the newest-first pick
-    (:func:`_destination`) and the newest open tracker listed, which :func:`append_section` re-checks under the lock."""
+    (:func:`_destination`) and the newest open tracker listed, which :func:`append_section` re-checks under the lock.
+    *under_lock*: made under the lock after all (:func:`append_section`), its holder reads are bounded."""
     title = theme_title(theme)
     permission_for = permission_for or repo_permission(repo)
     _prove_readable([section], where=f"the section for parent #{parent}, alone,", limit=BODY_BYTE_LIMIT)
     recorded = recorded_tracker(run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha,
-                                section=section, permission_for=permission_for, open_only=open_only)
+                                section=section, permission_for=permission_for, open_only=open_only,
+                                holder_limit=PICK_READS if under_lock else None)
     if recorded is not None:
         return AppendPlan(recorded=recorded, chosen=None, newest=None)
     numbers = open_numbers(run_gh, repo=repo, title=title)
@@ -276,77 +261,89 @@ def plan_append(
 def append_section(
     run_gh: GhRunner, *, repo: str, theme: str, parent: int, source_sha: str, section: str,
     permission_for: PermissionFor | None = None, open_only: bool = False, plan: AppendPlan | None = None,
+    lock_root: Path | None = None, only: int | None = None,
 ) -> ThemeResolution:
     """Post ``section`` on the theme's newest open unsealed tracker with room for it (filed if none) and prove it
     counts there, readable; every tracker read is writer-checked with *permission_for* (else
     ``repo_permission(repo)``, one per append). A round already counted anywhere under the title is reused, or
     with ``open_only`` only on an OPEN tracker (:func:`recorded_tracker`). *plan* is :func:`plan_append`'s, made
-    before the caller took the theme lock: only its chosen tracker is re-read here. Without one, it is made here."""
+    before the caller took the theme lock: only its chosen tracker is re-read here. Without one, it is made here.
+    *lock_root* is the root of the caller's theme lock (default :data:`LOCK_ROOT`), where the post is recorded.
+    *only* is the one tracker the caller takes: another choice refuses before anything is filed or posted."""
     permission_for = permission_for or repo_permission(repo)
+    pick = _Pick(run_gh, repo=repo, title=theme_title(theme), parent=parent, source_sha=source_sha, section=section,
+                 permission_for=permission_for, only=only)
+    record = PostRecord.of(lock_root or LOCK_ROOT, repo=repo, theme=theme, parent=parent, sha=source_sha)
     fresh = plan is None  # made under the caller's lock: its choice stands without a re-read
     if plan is None:
         plan = plan_append(run_gh, repo=repo, theme=theme, parent=parent, source_sha=source_sha, section=section,
-                           permission_for=permission_for, open_only=open_only)
-    if plan.recorded is not None:
-        return ThemeResolution(number=plan.recorded, created=False, theme=theme, posted=False)
+                           permission_for=permission_for, open_only=open_only, under_lock=True)
+    held, plan = _held_round(pick, record, plan=plan, open_only=open_only)
+    if held is not None:
+        return ThemeResolution(number=held, created=False, theme=theme, posted=False)
     for _attempt in range(MAX_ATTEMPTS):
-        number, how = _tracker_for_round(run_gh, repo=repo, theme=theme, parent=parent, source_sha=source_sha,
-                                         section=section, permission_for=permission_for, plan=plan, fresh=fresh)
+        number, how = _tracker_for_round(pick, theme=theme, plan=plan, fresh=fresh)
         if how == "held":  # another host posted this round since the plan
             return ThemeResolution(number=number, created=False, theme=theme, posted=False)
         run_gh(["issue", "comment", str(number), "--repo", repo, "--body", section])
-        if _counted_after_post(run_gh, repo=repo, title=theme_title(theme), number=number, parent=parent,
-                               source_sha=source_sha, section=section, permission_for=permission_for):
+        record.write(number)
+        if record.settle(number, lambda: _counted_after_post(pick, number)):
             return ThemeResolution(number=number, created=how == "filed", theme=theme, posted=True)
-        plan, fresh = REPICK, False
+        plan = REPICK
     raise OrchestrateDeferError(
-        f"the section for parent #{parent} (Source SHA {source_sha[:12]}) did not count on any "
-        f"'{theme_title(theme)}' tracker after {MAX_ATTEMPTS} posts (each tracker was sealed, closed or linked to a "
-        "closing PR before it landed); cross-link nothing and re-run"
-    )
+        f"the section for parent #{parent} (Source SHA {source_sha[:12]}) did not count on any '{pick.title}' tracker "
+        f"after {MAX_ATTEMPTS} posts (each tracker was sealed, closed or linked to a closing PR before it landed); "
+        "cross-link nothing and re-run")
 
 
-def _tracker_for_round(
-    run_gh: GhRunner, *, repo: str, theme: str, parent: int, source_sha: str, section: str,
-    permission_for: PermissionFor, plan: AppendPlan, fresh: bool,
-) -> tuple[int, str]:
+def _tracker_for_round(pick: _Pick, *, theme: str, plan: AppendPlan, fresh: bool) -> tuple[int, str]:
     """This attempt's tracker and how it was found: ``held`` (it counts the round already), ``open`` or ``filed``. A
-    *fresh* plan's choice stands as read; any other is re-checked under the lock (:func:`_locked_destination`)."""
-    title = theme_title(theme)
-    found = (None if plan.chosen is None else (plan.chosen, False)) if fresh else _locked_destination(
-        run_gh, repo=repo, title=title, parent=parent, source_sha=source_sha, section=section,
-        permission_for=permission_for, plan=plan)
+    *fresh* plan's choice stands as read; any other, and :data:`REPICK` always, is re-checked under the lock
+    (:func:`_locked_destination`)."""
+    stands = fresh and plan is not REPICK
+    found = (None if plan.chosen is None else (plan.chosen, False)) if stands else _locked_destination(
+        pick.run_gh, repo=pick.repo, title=pick.title, parent=pick.parent, source_sha=pick.source_sha,
+        section=pick.section, permission_for=pick.permission_for, plan=plan)
+    refuse_other_choice(pick.only, None if found is None else found[0], repo=pick.repo, parent=pick.parent)
     if found is None:
-        return dtk.create_tracker_issue(run_gh, repo=repo, title=title, body=render_header(theme)), "filed"
+        return dtk.create_tracker_issue(pick.run_gh, repo=pick.repo, title=pick.title,
+                                        body=render_header(theme)), "filed"
     return found[0], "held" if found[1] else "open"
 
 
-def _counted_after_post(
-    run_gh: GhRunner, *, repo: str, title: str, number: int, parent: int, source_sha: str, section: str,
-    permission_for: PermissionFor,
-) -> bool:
-    """The read-back of a post: ``False`` (retry on another tracker) when the tracker was closed or a closing PR was
-    linked meanwhile (QTP #23009 MEDIUM 2) or a seal landed before the section; a section that counts must read."""
+def _held_round(pick: _Pick, record: PostRecord, *, plan: AppendPlan, open_only: bool) -> tuple[int | None, AppendPlan]:
+    """The tracker already holding this round, with the plan to go on with: the *plan*'s, else the one an earlier run
+    posted to and no read had shown yet (*record*), which answers before any post."""
+    pending = record.pending()
+    if plan.recorded is not None:
+        if pending == plan.recorded:
+            record.clear()
+        return plan.recorded, plan
+    if pending is None:
+        return None, plan
+    counted = record.settle(pending, lambda: _counted_after_post(pick, pending, reuse_open_only=open_only))
+    return (pending if counted else None), REPICK
+
+
+def _counted_after_post(pick: _Pick, number: int, *, reuse_open_only: bool | None = None) -> bool | None:
+    """One read-back of a post: ``False`` (retry on another tracker) when it was closed or linked to a closing PR
+    (QTP #23009 MEDIUM 2) or shows the section after a seal; ``None`` when it does not show the post at all. For an
+    earlier run's post, *reuse_open_only* is the append's ``open_only``: a round counted there is reused as
+    :func:`recorded_tracker` reuses it, on a tracker sealed or closed since too unless only an open one will do."""
+    run_gh, repo, parent, sha = pick.run_gh, pick.repo, pick.parent, pick.source_sha
     row = _view(run_gh, repo=repo, number=number)
-    after = _comment_bodies(row, repo=repo, number=number, run_gh=run_gh, permission_for=permission_for)
-    if _closed_to_sections(run_gh, repo=repo, title=title, number=number, row=row, permission_for=permission_for):
+    after = _comment_bodies(row, repo=repo, number=number, run_gh=run_gh, permission_for=pick.permission_for)
+    if reuse_open_only is not None and (row.get("state") == "OPEN" or not reuse_open_only) and reuse_counted_round(
+            run_gh, repo=repo, number=number, row=row, bodies=after, parent=parent, source_sha=sha,
+            section=pick.section):
+        return True
+    if closed_to_sections(repo=repo, number=number, row=row):
         return False
-    if not _counted(after, parent=parent, source_sha=source_sha, tracker=number, expected=section):
-        return False
+    if not _counted(after, parent=parent, source_sha=sha, tracker=number, expected=pick.section):
+        return False if shown(after, pick.section) else None
     _prove_readable(after, where=f"theme tracker {repo}#{number}, holding the section just posted,")
     _prove_parent_scope(after, parent=parent, where=f"{repo}#{number} (a concurrent round of the parent landed)")
     return True
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--repo", required=True, help="owner/repo")
-    parser.add_argument("--parent", required=True, type=int, help="the MEDIUM-deferred parent PR number")
-    parser.add_argument("--base-ref", required=True, help="the parent's baseRefName, whose .hstack.yaml is read")
-    parser.add_argument("--owner", required=True, help="who owns the follow-up (the section's owner: line)")
-    parser.add_argument("--source-sha", required=True, help="the parent head the findings were captured on")
-    parser.add_argument("--verdict-file", required=True, help="the parent's current-head Agent Review comment body")
-    return parser
 
 
 def run(
@@ -364,7 +361,7 @@ def run(
                        permission_for=permission_for)  # every read but the chosen tracker's, BEFORE the lock
     with theme_lock(repo, theme, root=lock_root):
         resolution = append_section(run_gh, repo=repo, theme=theme, parent=parent, source_sha=sha, section=section,
-                                    permission_for=permission_for, plan=plan)
+                                    permission_for=permission_for, plan=plan, lock_root=lock_root)
         supersede_after_append(run_gh, repo=repo, theme=theme, parent=parent, source_sha=sha,
                                number=resolution.number, verdict=verdict, permission_for=permission_for)
         return resolution

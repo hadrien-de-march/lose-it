@@ -46,7 +46,7 @@ from pathlib import Path
 import actor_budgets_history as history
 from actor_budgets_config import OTHER_REPO, RESOURCES, Budget, Budgets
 from actor_budgets_credit import freed_since, layout_name, of_actor
-from actor_resources import build_roots
+from actor_budgets_newest import Newest, newest_due
 from actor_resources_config import ConfigError, Layout
 from actor_resources_procs import repo_of_path
 from worktree_events import log_path as events_log
@@ -100,6 +100,8 @@ def resolve_repo(layout: Layout, repo: str, cwd: str) -> tuple[str, str]:
             return known, f"--repo {repo}"
         return repo, f"--repo {repo}, a name the layout does not know (only `default` can budget it)"
     if cwd:
+        from actor_resources import build_roots  # here: the measuring modules are half the import cost of a check that names its repo
+
         found = repo_of_path(os.path.realpath(cwd), build_roots(layout))
         if found is not None:
             return found, f"the root holding {cwd}"
@@ -180,7 +182,7 @@ class Sources:
 
     budgets: Budgets
     layout: Layout
-    lines: Callable[[], tuple[list[history.Line], int]]
+    newest: Callable[[datetime.datetime], Newest]
     #: (events in log order, unreadable lines), as ``worktree_events_net.read_events`` answers.
     events: Callable[[], tuple[list[dict[str, object]], int]]
     measure_now: Callable[[], history.Line] | None
@@ -189,10 +191,7 @@ class Sources:
 def _measure_line(check: Check, sources: Sources, max_age_hours: float,
                   now: datetime.datetime) -> history.Line | None:
     """The newest usable history line, or one measured now when it is stale and measuring is allowed."""
-    lines, unreadable = sources.lines()
-    if unreadable:
-        check.notes.append(f"the measure history holds {unreadable} unreadable line(s), skipped")
-    newest = _newest_due(check, lines, now)
+    newest = _newest(check, sources.newest(now), now)
     when = history.parse_time(newest.get("taken_at")) if newest is not None else None
     age = (now - when).total_seconds() / 3600 if when is not None else None
     if age is not None and 0 <= age <= max_age_hours:
@@ -212,18 +211,16 @@ def _measure_line(check: Check, sources: Sources, max_age_hours: float,
     return line
 
 
-def _newest_due(check: Check, lines: Sequence[history.Line], now: datetime.datetime) -> history.Line | None:
-    """The newest line not dated after ``now``; each line dated in the future is skipped and named, on stderr too.
-    With only future lines, the newest of them, which the caller reads as stale (never fresh)."""
-    for line in reversed(lines):
-        stamp = history.parse_time(line.get("taken_at"))
-        if stamp is None or stamp <= now:
-            return line
-        warning = (f"skipped a measure dated in the future ({line.get('taken_at')}, check time "
+def _newest(check: Check, found: Newest, now: datetime.datetime) -> history.Line | None:
+    """The line ``newest_due`` chose; the lines it could not read are noted, each future one named, on stderr too."""
+    if found.unreadable:
+        check.notes.append(f"the measure history holds at least {found.unreadable} unreadable line(s), skipped")
+    for taken_at in found.future:
+        warning = (f"skipped a measure dated in the future ({taken_at}, check time "
                    f"{now.isoformat(timespec='seconds')})")
         check.notes.append(warning)
         print(f"actor_budgets check: {warning}", file=sys.stderr)
-    return lines[-1] if lines else None
+    return found.line
 
 
 def _unplaced(events: Sequence[Mapping[str, object]], layout: Layout, actor: tuple[str, str]) -> str:
@@ -348,7 +345,7 @@ def history_log(args: argparse.Namespace, budgets: Budgets) -> Path:
 def _sources(args: argparse.Namespace, layout: Layout, budgets: Budgets, config: Path,
              measure: Callable[[Path, Path, float], history.Line]) -> Sources:
     log = history_log(args, budgets)
-    return Sources(budgets, layout, lambda: history.read(log), lambda: read_events(events_log()),
+    return Sources(budgets, layout, lambda now: newest_due(log, now), lambda: read_events(events_log()),
                    None if args.no_measure else lambda: measure(config, log, budgets.history.horizon_days))
 
 

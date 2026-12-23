@@ -35,10 +35,12 @@ from deploy_evidence_api import (  # noqa: E402
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
 from deploy_evidence_shards import ShardJob  # noqa: E402
 
-#: GitHub re-runs a workflow run up to 30 days after its dispatch, and the new attempt's result then lands inside
-#: the proof window however old the dispatch is: the listing reaches this far back before the window and keeps the
-#: runs whose last update falls inside it (``deploy_evidence_agent_pytest._runs_on``).
+#: GitHub re-runs a workflow run up to 30 days after its dispatch, and lets that attempt queue and execute for up to
+#: 35 more days (the workflow run limit) before its result lands: the listing reaches the sum back before the proof
+#: window and keeps the runs whose last update falls inside it (``deploy_evidence_agent_pytest._runs_on``).
 RERUN_DAYS = 30
+MAX_RUN_DAYS = 35
+LOOKBACK_DAYS = RERUN_DAYS + MAX_RUN_DAYS
 
 
 @dataclass(frozen=True)

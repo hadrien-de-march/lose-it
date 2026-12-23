@@ -137,18 +137,13 @@ def live_run(gh: Gh, repo: str, run_id: int, head: str) -> str | None:
 
 def act(gh: Gh, repo: str, pr: rules.PullRequest, decision: rules.Decision, policy: rules.Policy, *,
         dry_run: bool) -> str:
-    """Refuse a live run, else record the attempt and re-run the decided job; returns the line to print.
+    """Record the attempt and re-run the decided job; returns the line to print. ``tick`` has checked no run is live.
 
-    A dry run takes the same live-run check and stops just before the first write, so it decides as a live
-    tick would on the same state. The record goes first on purpose. A record whose re-run then fails costs one
-    of ``max_attempts`` and leaves the verdict to the backoff step; a re-run whose record failed would be
-    repeated on every tick.
+    A dry run stops just before the first write, so it decides as a live tick would on the same state. The record
+    goes first on purpose. A record whose re-run then fails costs one of ``max_attempts`` and leaves the verdict to
+    the backoff step; a re-run whose record failed would be repeated on every tick.
     """
     rerun = rules.rerun_args(repo, decision)
-    # rerun_args refused a decision without a run id; the argv itself carries only the job id (hstack#6259).
-    live = live_run(gh, repo, int(str(decision.run_id)), pr.head)
-    if live is not None:
-        return f"{_LOG} #{pr.number} skip: {live}; that run posts the fresh verdict"
     if dry_run:
         return (f"{_LOG} #{pr.number} would re-run job {decision.job_id} of run {decision.run_id} (dry run): "
                 f"{decision.reason}")
@@ -172,14 +167,25 @@ def read_pulls(gh: Gh, repo: str) -> tuple[list[rules.PullRequest], int]:
     return pulls, failed
 
 
+def decided_live_run(gh: Gh, repo: str, pr: rules.PullRequest, decision: rules.Decision) -> str | None:
+    """:func:`live_run` for a decision to re-run; ``None``, with no ``gh`` call, for any other decision."""
+    if decision.action != rules.RERUN:
+        return None
+    rules.rerun_args(repo, decision)  # refuses a decision without a run id; its argv has the job id only (hstack#6259)
+    return live_run(gh, repo, int(str(decision.run_id)), pr.head)
+
+
 def step(gh: Gh, repo: str, pr: rules.PullRequest, decision: rules.Decision, policy: rules.Policy, *,
-         dry_run: bool, over_cap: bool) -> str:
-    """The line one decision prints, acting on a re-run; a recovery past the tick's cap waits for the next tick."""
+         dry_run: bool, over_cap: bool, live: str | None) -> str:
+    """The line one decision prints, acting on a re-run; a recovery past the tick's cap waits for the next tick, and
+    a run still *live* is left to post the fresh verdict."""
     if decision.action != rules.RERUN:
         return f"{_LOG} #{pr.number} {decision.action}: {decision.reason}"
     if over_cap:
         return (f"{_LOG} #{pr.number} {rules.WAIT}: {decision.reason}; this tick already acted on "
                 f"{rules.RECOVERY_RERUNS_PER_TICK} recovery re-runs, the next tick takes it")
+    if live is not None:
+        return f"{_LOG} #{pr.number} skip: {live}; that run posts the fresh verdict"
     return act(gh, repo, pr, decision, policy, dry_run=dry_run)
 
 
@@ -196,9 +202,11 @@ def tick(gh: Gh, repo: str, policy: rules.Policy, now: datetime, dry_run: bool) 
         try:
             decision = rules.decide(pr, policy, now, rules.proof_for(proofs, pr.number))
             recovery = decision.action == rules.RERUN and decision.key.startswith(rules.RECOVERY)
-            recoveries += int(recovery)  # counted before acting: a recovery that then fails still used its turn
-            over_cap = recovery and recoveries > rules.RECOVERY_RERUNS_PER_TICK
-            print(step(gh, repo, pr, decision, policy, dry_run=dry_run, over_cap=over_cap))
+            over_cap = recovery and recoveries >= rules.RECOVERY_RERUNS_PER_TICK
+            live = None if over_cap else decided_live_run(gh, repo, pr, decision)
+            # Counted before acting: a recovery that then fails used its turn; one left to a live run did not.
+            recoveries += int(recovery and not over_cap and live is None)
+            print(step(gh, repo, pr, decision, policy, dry_run=dry_run, over_cap=over_cap, live=live))
         except (GhError, KeyError, TypeError, ValueError) as error:
             failed += 1
             print(f"::error::{_LOG} PR #{pr.number}: {error}", file=sys.stderr)

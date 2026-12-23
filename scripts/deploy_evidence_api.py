@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from deploy_evidence_config import DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS, EvidenceConfig
-from deploy_evidence_deadline import pause
+from deploy_evidence_deadline import CallStalled, ask_twice, pause
 from deploy_evidence_etag import CachedResponse, EtagCache, Response, parse_response, valid_etag
 from deploy_evidence_gh import gh, token_identity
 from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, RateLimitRefused, is_rate_limited, plan_wait
@@ -143,7 +143,10 @@ def gh_api(
     cached = cache.lookup(path) if cache is not None else None
     failures = limited = 0
     while True:
-        proc = gh(_request(path, cached), login=login)
+        try:
+            proc = ask_twice(lambda: gh(_request(path, cached), login=login))
+        except CallStalled as exc:
+            raise EvidenceUnavailableError(str(exc)) from exc
         response = parse_response(proc.stdout)
         if response is not None and response.status == 304:
             return _replay(path, cached)

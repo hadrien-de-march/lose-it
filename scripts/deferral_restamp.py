@@ -194,8 +194,7 @@ def fetch_issue(*, repo: str, number: int) -> TrackerIssue:
 def fetch_pr_data(*, repo: str, parent_pr: int) -> dict[str, object]:
     """The parent's review payload, head AND verdict in ONE ``gh pr view``, so both describe one moment (two
     calls could prove a head, then read a verdict published for the next one). The fields and parsers come
-    from ``deferral_restamp_verdict``, which takes them from ``own_pr_review_state.py``, the round's router.
-    """
+    from ``deferral_restamp_verdict``, which takes them from ``own_pr_review_state.py``, the round's router."""
     raw = run_gh(
         ["pr", "view", str(parent_pr), "--repo", repo, "--json", PR_DATA_FIELDS]
     )
@@ -311,8 +310,7 @@ def _theme_policy(issue: TrackerIssue, *, pr_data: dict[str, object], parent_pr:
     """The base's tracker policy when a THEME prior tracker meets a base in mode ``theme`` (PR 4), else ``None``.
 
     ``None`` runs the per-parent re-stamp unchanged: a per-parent prior tracker (legacy ones drain as before) or a
-    ``per_parent`` base (whose gates refuse a theme tracker as before). Reads only; nothing is written here.
-    """
+    ``per_parent`` base (whose gates refuse a theme tracker as before). Reads only; nothing is written here."""
     if not is_theme_tracker(issue.title, issue.body):
         return None
     try:
@@ -348,8 +346,10 @@ def _theme_restamp(
                                    source_sha=head, section=section):  # even sealed since (hstack#5481 MEDIUM 3)
             return issue.number
         theme = theme_of(dtt.changed_files(gh, repo=repo, parent=parent_pr), policy)
+        plan = dtt.plan_append(gh, repo=repo, theme=theme, parent=parent_pr, source_sha=head, section=section)
         with dtt.theme_lock(repo, theme, root=dtt.LOCK_ROOT):
-            done = dtt.append_section(gh, repo=repo, theme=theme, parent=parent_pr, source_sha=head, section=section)
+            done = dtt.append_section(gh, repo=repo, theme=theme, parent=parent_pr, source_sha=head, section=section,
+                                      plan=plan)
     except (ThemeMapError, ThemeSectionError, dtt.OrchestrateDeferError) as exc:
         raise RestampError(f"theme re-stamp of PR #{parent_pr} (prior tracker #{issue.number}): {exc}") from exc
     return int(done.number)

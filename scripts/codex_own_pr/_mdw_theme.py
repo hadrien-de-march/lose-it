@@ -57,10 +57,7 @@ from _tracker_commit_close import CommitCloseError, commit_closing_prs
 from deferral_theme_split import split_discharges
 
 from codex_own_pr import deferral_theme_tracker as dtt
-from codex_own_pr._daemon_orchestrate_defer import (
-    OrchestrateDeferError,
-    build_defer_comment_body,
-)
+from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError, build_defer_comment_body
 from codex_own_pr._mdw_config import _WATCHDOG_DEFERRER_PHRASE, GhRunner, WatchdogResult, _gh_json
 from codex_own_pr._mdw_records import _premerge_base_sha
 from codex_own_pr._theme_supersede import append_and_supersede
@@ -340,8 +337,8 @@ def _verdict_grades(pr: Mapping[str, object], *, repo: str, pr_number: int, run_
         body = str(pr.get("body") or "")
         bound.require_graded_inventory(verdict, grades, body, view, permissions, pr_number=pr_number, run_gh=run_gh)
         dismissed, refusals = bound.checked_dismissals(
-            verdict, grades, body, lambda: run_gh(["pr", "diff", str(pr_number), "--repo", repo]), gh_comment_reader,
-            permissions, pr_number=pr_number)
+            verdict, grades, body, lambda: bound.gh_pr_diff(repo, pr_number), gh_comment_reader, permissions,
+            pr_number=pr_number)
     except ThemeSectionError as exc:
         raise OrchestrateDeferError(str(exc)) from exc
     return _Grades(grades, dismissed, refusals)

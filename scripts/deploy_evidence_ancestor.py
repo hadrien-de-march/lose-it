@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol, TypeVar
 
-from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_text, gh_api
+from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_int, field_text, gh_api
 from deploy_evidence_config import EvidenceConfig
 
 #: The ONLY paths that cannot change what a test sees. Every other changed path voids an ancestor's proof: which
@@ -33,6 +34,8 @@ CompareCache = dict[str, dict[str, object]]
 #: ``credit(ancestor, changed)``: ``""`` when other evidence on the target covers ``changed``, else why
 #: not (``deploy_evidence_agent_pytest.Credit``, loseit-reference-2026-12/b8b).
 AncestorCredit = Callable[[str, tuple[str, ...]], str]
+#: The name of the diagnostic row :func:`fenced_row` builds: never a shard's.
+FENCED_RUN = "<full run refused by the partition fence>"
 _RED = frozenset({"failure", "timed_out"})
 _CONTAINED = frozenset({"ahead", "identical"})
 
@@ -49,6 +52,24 @@ def contains(config: EvidenceConfig, head: str, sha: str, cache: CompareCache) -
     """Whether ``sha`` contains ``head`` (GitHub's compare: ``ahead`` or ``identical``)."""
     body = compare(config, head, sha, cache)
     return field_text(body, "status", f"compare {head}...{sha}") in _CONTAINED
+
+
+def newest_tip(config: EvidenceConfig, sha: str) -> str:
+    """The live tip of ``branch`` when it contains ``sha``, else ``sha`` (a branch read that lags the push, or a
+    force push). The two SHAs are compared with each other, never with the moving branch, so a stale read
+    answers ``sha`` itself, never an older commit."""
+    path = f"repos/{config.repo}/branches/{config.branch}"
+    commit = as_mapping(as_mapping(gh_api(path, login=config.github_login), path).get("commit"), f"{path} .commit")
+    tip = str(field_text(commit, "sha", f"{path} .commit"))
+    if tip == sha:
+        return sha
+    if not contains(config, sha, tip, {}):
+        print(f"ensure-exact-quality: the tip read for {config.branch} of {config.repo} is {tip}, which does not contain "
+              f"the pushed {sha} (a late branch read, or a force push); checking {sha}", file=sys.stderr)
+        return sha
+    print(f"ensure-exact-quality: {sha} is no longer the tip of {config.branch}; checking {tip}, which contains it",
+          file=sys.stderr)
+    return tip
 
 
 def covered_changes(head: str, sha: str, body: dict[str, object]) -> tuple[str, ...]:
@@ -99,7 +120,7 @@ def ancestor_rejection(config: EvidenceConfig, head: str, sha: str, cache: Compa
 
 
 class _Job(Protocol):
-    """What this module reads of a shard job (``deploy_evidence_shards.ShardJob`` is the one implementation)."""
+    """What this module reads of a shard job (:class:`ShardJob` is the one implementation)."""
 
     @property
     def name(self) -> str: ...
@@ -107,6 +128,8 @@ class _Job(Protocol):
     def run_id(self) -> int: ...
     @property
     def complete(self) -> bool: ...
+    @property
+    def other_set(self) -> bool: ...
     @property
     def conclusion(self) -> str | None: ...
     @property
@@ -122,6 +145,52 @@ class _Job(Protocol):
 
 
 _J = TypeVar("_J", bound=_Job)
+
+
+@dataclass(frozen=True)
+class ShardJob:
+    """One shard-lane job of one producer run whose head the target contains."""
+
+    name: str
+    run_id: int
+    #: The run ran the WHOLE matrix (see the module docstring).
+    complete: bool
+    run_created_at: datetime
+    conclusion: str | None
+    completed_at: datetime | None
+    url: str
+    #: The digest the job recorded, if any, and False when its run's other partition code assigned it otherwise.
+    assignment: str | None = None
+    counts: bool = True
+    #: The run's head, and why an ancestor's run was rejected (hstack#6236).
+    head_sha: str = ""
+    stale: str = ""
+    covered_diff: bool = False
+    #: The run ran its whole matrix, but over another set of shards than the target's (a re-partition since).
+    other_set: bool = False
+
+    def rejected(self, note: str, *, covered: bool) -> ShardJob:
+        return replace(self, counts=False, stale=note, covered_diff=covered)
+
+
+def fenced_note(config: EvidenceConfig, head: str, sha: str, cache: CompareCache) -> str:
+    """Why a full run on ``head`` that the partition fence refused proves nothing (hstack#6890). A diagnostic only: an
+    unreadable diff is named in the note and never changes the verdict."""
+    try:
+        note = ancestor_rejection(config, head, sha, cache)
+    except EvidenceUnavailableError as exc:
+        note = f"the full run on ancestor {head} is rejected (its diff is unreadable: {exc})"
+    return f"{note or f'the full run on ancestor {head} is rejected'}; it ran under another partition contract"
+
+
+def fenced_row(config: EvidenceConfig, run: dict[str, object], sha: str, cache: CompareCache) -> ShardJob:
+    """A row that only names ``run`` in a MISSING message: not complete, not counted, no conclusion, so it can neither
+    define the shard set nor prove a shard, and it never reaches :func:`apply` (no credit can lift it)."""
+    head = str(field_text(run, "head_sha", "a producer run"))
+    created = datetime.fromisoformat(str(field_text(run, "created_at", "a producer run")).replace("Z", "+00:00"))
+    run_id = field_int(run, "id", "a producer run")
+    return ShardJob(FENCED_RUN, run_id, False, created, None, None, "", counts=False, head_sha=head,
+                    stale=f"run {run_id}: {fenced_note(config, head, sha, cache)}", covered_diff=True)
 
 
 def apply(  # noqa: UP047 (a 3.12-only type-parameter list would break the group on older hosts)
@@ -167,14 +236,26 @@ def proof_floor(found: Sequence[_Job], sha: str, cache: CompareCache) -> datetim
 
 
 def raise_floor(floor: datetime, found: Sequence[_Job], sha: str, cache: CompareCache) -> datetime:
-    """``floor`` (the oldest run creation the walk still reads) raised to :func:`proof_floor` when that is later,
+    """``floor`` (the run creation :func:`behind_floor` compares with) raised to :func:`proof_floor` when that is later,
     saying so on stderr."""
     candidate = proof_floor(found, sha, cache)
     if candidate is None or candidate <= floor:
         return floor
     print(f"deploy-evidence: run {found[0].run_id} on ancestor {found[0].head_sha[:12]} is rejected for its diff; "
-          f"runs created before {candidate:%Y-%m-%dT%H:%M:%SZ} tested older heads and are not read", file=sys.stderr)
+          f"runs created before {candidate:%Y-%m-%dT%H:%M:%SZ} tested older heads and are skipped once a "
+          "complete run is read", file=sys.stderr)
     return candidate
+
+
+def behind_floor(run: dict[str, object], created: datetime, floor: datetime, sha: str, jobs: Sequence[_Job]) -> bool:
+    """Whether the walk skips ``run``, created before ``floor`` (:func:`raise_floor`): never a run on ``sha`` itself,
+    since the floor is a committer date, which the committing machine's clock may set later than the push; and none
+    until ``jobs`` hold a COMPLETE run, since only that one defines the shard set and a targeted run never does (the
+    owed shards would go unnamed). After a re-partition (``other_set``) no older run can define the target's set
+    either, so the first whole run on another set ends that search too (hstack#6569: it read the whole 192 h window). A
+    skipped run on another head could only refuse, never accept."""
+    return (created < floor and field_text(run, "head_sha", "a producer run") != sha
+            and any(job.complete or job.other_set for job in jobs))
 
 
 def rejected_notes(jobs: Sequence[_Job], owed: Collection[str]) -> str:

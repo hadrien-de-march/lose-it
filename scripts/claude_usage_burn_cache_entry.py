@@ -56,7 +56,8 @@ def entry_out(entry: Entry) -> bytes:
 
 
 def entry_in(data: bytes) -> Entry:
-    """An entry file read back, its digest and EVERY field checked; a ``ValueError`` names what does not check out."""
+    """An entry file read back, its digest and EVERY field checked; a ``ValueError`` names what does not check out (an
+    mtime too large for a float is ``float``'s own ``OverflowError``)."""
     digest, _, body = data.partition(b"\n")
     if blake2b(body).hexdigest().encode() != digest:
         raise ValueError("its digest does not match its body")

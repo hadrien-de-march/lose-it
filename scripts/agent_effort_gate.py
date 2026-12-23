@@ -70,7 +70,8 @@ POLICY = (
     f"Ceilings: {TIERS}. Mechanical is polling, CI watching, reruns, PR mechanics, data staging and "
     "fixed queries; investigation is read-only research, audit, census or measurement; critical is "
     "code on the repository's critical path, an operator-ruling change, or anything reviewed before "
-    "merge (the strongest model, high effort). Batch a mechanical chore into ONE cheap runbook agent "
+    "merge (Opus, medium effort to start; high for code that can move money or break a deploy, for the "
+    "merge path and for a round after a HIGH). Batch a mechanical chore into ONE cheap runbook agent "
     "instead of doing it call by call. Announce the launch with its model, its effort and the "
     "session's measured burn. Over the long-term budget, lower the model or effort of new launches "
     "and say so, and hold launches only as a last resort; never lower effort silently. A Fable launch "
@@ -262,7 +263,7 @@ def fable_verdict(tool_name: str, tool_input: object, transcript: object) -> tup
         verdict: tuple[str | None, str] = module.refusal(tool_name, tool_input, transcript, time.time(), os.environ)
     except Exception as error:  # noqa: BLE001 -- fails CLOSED, whatever stops the check
         return (f"{PREFIX}: {tool_name} refused: its Fable cap check {here}/{FABLE_MODULE}.py could not be loaded "
-                f"or run ({type(error).__name__}: {error}). Use opus (high for reviewed code)."), ""
+                f"or run ({type(error).__name__}: {error}). Use opus (medium; hard rows high)."), ""
     return verdict
 
 
@@ -281,7 +282,7 @@ def launch_verdict(fields: dict[str, object], session: object, transcript: objec
         verdict: tuple[str | None, str] = budget.verdict(transcript, fable, gated)
     except Exception as error:  # noqa: BLE001 -- fails CLOSED, whatever stops the check
         return (f"{PREFIX}: {GATED_TOOL} refused: its budget checks {here}/{BUDGET_MODULE}.py could not be loaded or "
-                f"run ({type(error).__name__}: {error}). Use opus (high for reviewed code)."), ""
+                f"run ({type(error).__name__}: {error}). Use opus (medium; hard rows high)."), ""
     return verdict
 
 
@@ -323,12 +324,12 @@ def split_warning(fields: dict[str, object], session: object, audit: Path) -> tu
 
 
 def resume_outcome(tool_input: object, session: object, transcript: object, audit: Path) -> tuple[int, str, str]:
-    """A SendMessage's ``(code, message, stderr note)``: the Fable cap check, then the runway guard. The runway's note
-    is shown in the message only, never on stderr."""
+    """A SendMessage's ``(code, message, stderr note)``: the Fable cap check, then the runway guard. An allowed resume
+    puts both notes in the message and on stderr."""
     refusal, fable_note = fable_verdict(RESUME_TOOL, tool_input, transcript)
     refusal, more = (refusal, "") if refusal else runway_verdict(RESUME_TOOL, tool_input, session, transcript, audit)
     shown = " ".join(part for part in (fable_note, more) if part)
-    return (REFUSE, f"{refusal} {shown}".strip(), "") if refusal else (ALLOW, shown, fable_note)
+    return (REFUSE, f"{refusal} {shown}".strip(), "") if refusal else (ALLOW, shown, shown)
 
 
 def gate_outcome(raw: str, override_log: Path | None = None, audit: Path | None = None) -> tuple[int, str, str]:
@@ -361,7 +362,7 @@ def gate_outcome(raw: str, override_log: Path | None = None, audit: Path | None 
         return REFUSE, f"{refusal} {fable_note}".strip(), ""
     warning, note = split_warning(fields, session, directory)
     return ALLOW, " ".join(part for part in (message, fable_note, actor_note, runway_note, held_note, warning)
-                           if part), "\n".join(part for part in (note, fable_note, actor_note, held_note) if part)
+                           if part), "\n".join(part for part in (note, fable_note, actor_note, runway_note, held_note) if part)
 
 
 def decide(raw: str, override_log: Path | None = None, audit: Path | None = None,

@@ -1,8 +1,12 @@
 """A bounded file cache for GitHub answers that can never change, shared by every reader of a board batch (row b16).
 
 WHAT may be stored: only an answer that cannot change, under a key that names everything it depends on. The CALLER
-owns that judgement; this module never decides it. The board's one caller is the pool-tier job pages: the jobs of ONE
-ATTEMPT of a run the listing returned as ``status=completed`` (a rerun is another attempt, so another key).
+owns that judgement; this module never decides it. The board has two callers:
+
+- the pool-tier job pages: the jobs of ONE ATTEMPT of a run the listing returned as ``status=completed`` (a rerun is
+  another attempt, so another key);
+- the reviews section's records: one merged PR reduced to its verdicts, keyed by the PR's ``updatedAt`` (an update is
+  another key), in their own ``reviews`` folder (hstack#6447).
 
 SHARED: one directory per host (:func:`default_root`), so every reader of a batch (the board's reader, an owner's
 runner, a second board run an hour later, a replay) answers the same pages from one place and a cache hit spends no
@@ -14,8 +18,8 @@ fetched again and stored afresh. It is never returned. A write that fails is nam
 read it follows: the cache only ever saves calls. :meth:`ImmutableCache.get` itself raises :class:`ImmutableCacheError`
 so a caller that wants the failure sees it.
 
-BOUNDED: at most ``MAX_ENTRIES`` entries; a write that finds more removes the oldest (by modification time) down to
-``PRUNE_TO``. Writes are atomic (a temporary file in the same directory, then ``os.replace``).
+BOUNDED: at most ``MAX_ENTRIES`` entries per folder; a write that finds more removes the oldest (by modification
+time) down to ``PRUNE_TO``. Writes are atomic (a temporary file in the same directory, then ``os.replace``).
 
 WHERE: ``$HSTACK_GH_IMMUTABLE_CACHE`` (an absolute directory; tests point it at a temporary one), else
 ``gh-immutable`` under the tool folder of ``$XDG_CACHE_HOME`` (else ``~/.cache``), created 0700.
@@ -38,7 +42,7 @@ from typing import Final
 CACHE_ENV: Final = "HSTACK_GH_IMMUTABLE_CACHE"
 CACHE_DIRS: Final = ("hstack", "gh-immutable")
 # UNVALIDATED: board budget choice. A job page is a few KB; 4,096 entries hold more than a week of sampled runs and
-# keep the directory in the low tens of MiB.
+# keep the directory in the low tens of MiB. A review record is under 1 KB per verdict.
 MAX_ENTRIES: Final = 4096
 PRUNE_TO: Final = 3072
 SCHEMA: Final = 1
@@ -147,9 +151,11 @@ class ImmutableCache:
 _SHARED: dict[Path, ImmutableCache] = {}
 
 
-def shared() -> ImmutableCache:
-    """The one :class:`ImmutableCache` of this process for :func:`default_root`."""
-    return _SHARED.setdefault(default_root(), ImmutableCache(default_root()))
+def shared(family: str = "") -> ImmutableCache:
+    """The one :class:`ImmutableCache` of this process for :func:`default_root`, or for its ``family`` folder: each
+    folder holds its own bound, so one family's writes never evict another's entries."""
+    root = default_root() / family
+    return _SHARED.setdefault(root, ImmutableCache(root))
 
 
 def immutable_pages(fetch: Callable[[str], object], *, scope: str,

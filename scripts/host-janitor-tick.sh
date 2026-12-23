@@ -168,12 +168,13 @@ export HSTACK_GH_CLASS="${HSTACK_GH_CLASS:-default}"
 # and on 2026-12-08 it took the sweep-5 ownership marker (written once) while the
 # busy streak files stayed, so every tick refused its own directory for 3 h. The
 # old TMPDIR path is handed to the sweeps as the LEGACY dir, adopted once if it
-# holds only sweep-5 shape; an operator override disables that adoption.
+# holds only sweep-5 shape; an operator override disables that adoption,
+# whatever path it names, the default one included.
 _ov_slot_state="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_SLOT_STATE_DIR"
 SLOT_STATE_DEFAULT_DIR="${HOME:-/tmp}/.hstack/ci-janitor/${HOST_CI_SLUG}-host-janitor-slots"
 SLOT_STATE_LEGACY_DIR="${TMPDIR:-/tmp}/${HOST_CI_SLUG}-host-janitor-slots"
 SLOT_STATE_DIR="${!_ov_slot_state:-${SLOT_STATE_DEFAULT_DIR}}"
-[[ "${SLOT_STATE_DIR}" == "${SLOT_STATE_DEFAULT_DIR}" ]] || SLOT_STATE_LEGACY_DIR=""
+[[ -z "${!_ov_slot_state:-}" ]] || SLOT_STATE_LEGACY_DIR=""
 SLOT_RECLAIM_DIR="${SLOT_STATE_DIR}/reclaim"
 # The leak sweep is ONE protocol across TWO scripts, so its opt-out is read by
 # BOTH halves off the SAME variable name. CI_JANITOR_SLOT_LEAK_DISABLED makes the

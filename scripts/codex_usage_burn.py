@@ -28,6 +28,9 @@ from codex_usage_burn_report import build_report, render_text
 
 DEFAULT_CONFIG = "~/.config/hstack/codex-usage-sources.json"
 READER = Path(__file__).with_name("codex_usage_burn_remote.py")
+# Under the launch gate's 18 s for the whole goal-cap command. Starting `codex app-server` took over 3 s in each of
+# 6 readings on a loaded host (2026-12-23), and a goal nobody could read refuses the launch.
+GOAL_READ_SECONDS = 14.0
 
 
 def positive(value: str) -> float:
@@ -265,7 +268,8 @@ def read_goal_cap(args: argparse.Namespace) -> int:
     from codex_launch_admission import native_general_goal_cap
 
     profile = str(Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser())
-    response = app_server_read(profile, args.codex_bin, 3.0, "thread/goal/get", {"threadId": args.session})
+    response = app_server_read(profile, args.codex_bin, GOAL_READ_SECONDS, "thread/goal/get",
+                               {"threadId": args.session})
     if not isinstance(response, dict) or "goal" not in response:
         raise BurnError("Codex did not return a goal observation")
     goal = response["goal"]

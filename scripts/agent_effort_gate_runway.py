@@ -34,7 +34,7 @@ RESUME_TOOL = "SendMessage"
 FABLE = "fable"
 WINDOW_HOURS = 3.0  # the gauge's default window, over which the account rate is measured
 OVERRIDE_FIELDS = ("prompt", "description", "message")  # a launch's two, and a resume's
-ALTERNATIVE = ("Run the same task on opus (high for reviewed code); for a Fable subagent's remaining work, launch an "
+ALTERNATIVE = ("Run the same task on opus (medium; hard rows high); for a Fable subagent's remaining work, launch an "
                "opus agent handed off from its PROGRESS.md and commits instead of resuming it. A task that must run "
                f"on Fable adds a line `{BUDGET_KEY} <reason>`, which is logged.")
 

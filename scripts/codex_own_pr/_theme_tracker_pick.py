@@ -12,12 +12,14 @@ This module keeps those reads bounded, whatever the number of trackers:
   filtered here. It replaces the full read of every tracker of the title, and GitHub's issue search, whose
   30-a-minute limit starved every deferral of a consumer on 2026-12-19. The newest-first pick then re-reads the
   chosen tracker, which covers a round whose reference GitHub has not recorded yet.
-* :data:`PICK_READS` bounds the newest-first pick: the section joins the newest open, unsealed tracker with room
-  among the newest few. When none of them has room, a new tracker is filed, as the 16 KB cap rules.
-* :func:`any_older_sealed` answers ``link_seals``'s one question, "is any older open tracker sealed?". It reads the
-  older trackers oldest first, where the seal order puts a seal, and stops at the first sealed one.
+* :data:`PICK_READS` bounds the newest-first pick: the section joins the newest open, unsealed tracker with room, and
+  the pick stops after that many FULL ones: a new tracker is then filed, as the 16 KB cap rules. A sealed tracker, or
+  one a closing PR is linked to, does not count among them: the trackers of a theme seal in any order (founders'
+  decision, 2026-12-22, hstack#5728), so several of the newest can be sealed at once while an older one has room.
+  :data:`PICK_LISTED` bounds the trackers read in all.
+* :func:`closed_to_sections` judges a tracker from its own row alone; no other tracker is read for it.
 * :class:`AppendPlan` carries the reads made BEFORE the theme lock, so the locked pass re-reads only the chosen
-  tracker.
+  tracker while none was filed since, else a bounded list of candidates (:func:`lock_candidates`).
 
 Stdlib only, like its siblings.
 """
@@ -27,17 +29,21 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from _deferral_theme_sections import open_titled_numbers, tracker_sealers
+from _deferral_theme_sections import ThemeSectionError, closing_prs, link_seals, open_titled_numbers
 
+from codex_own_pr._closing_refs_row import view_issue_with_closing_refs
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
 from codex_own_pr._tracker_listing import parent_references, refusals_as
 
 GhRunner = Callable[[Sequence[str]], str]
 
-#: How many open trackers the newest-first pick reads at most, newest first. A theme past the 16 KB cap rolls to a
-#: new tracker, so the newest few are the only ones that can still have room; reading all of them was the 20-minute
-#: hold of hstack#6659.
+#: How many FULL trackers the newest-first pick reads before it files a new one. A theme past the 16 KB cap rolls to a
+#: new tracker, so an older one rarely has room; reading all of them was the 20-minute hold of hstack#6659.
 PICK_READS = 4
+#: How many trackers that pick reads in all, sealed ones included: the bound of one deferral.
+PICK_LISTED = 16
+
+
 @dataclass(frozen=True)
 class AppendPlan:
     """What the reads before the theme lock found: the round already *recorded* on a tracker, else the tracker
@@ -51,6 +57,14 @@ class AppendPlan:
 
 #: A plan no listing matches: the locked pass picks again, newest first (after a post that did not count).
 REPICK = AppendPlan(recorded=None, chosen=None, newest=-1)
+
+
+def open_numbers(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:
+    """Every OPEN tracker titled ``title``, oldest first, by REST (hstack#5721); unreadable refuses."""
+    try:
+        return open_titled_numbers(run_gh, repo=repo, title=title)
+    except ThemeSectionError as exc:
+        raise OrchestrateDeferError(f"cannot list the open '{title}' trackers, so none is filed: {exc}") from exc
 
 
 def holder_rows(run_gh: GhRunner, *, repo: str, title: str, parent: int) -> list[tuple[int, str]]:
@@ -68,16 +82,61 @@ def holder_numbers(run_gh: GhRunner, *, repo: str, title: str, parent: int) -> l
     return [number for number, _state in holder_rows(run_gh, repo=repo, title=title, parent=parent)]
 
 
-def any_older_sealed(
-    run_gh: GhRunner, *, repo: str, title: str, tracker: int, permission_for: Callable[[str], str],
-    void_of: Callable[[int, Sequence[Mapping[str, object]]], frozenset[int]],
-) -> bool:
-    """Whether an OPEN tracker titled *title* older than *tracker* is sealed: ``link_seals``'s question
-    (``successor_holders(older_sealed(...))`` is not empty), read oldest first and stopping at the first sealed one,
-    since seals land oldest first. The answer is the same; only the number of trackers read changes."""
-    for number in open_titled_numbers(run_gh, repo=repo, title=title):
-        if number >= tracker:
-            return False
-        if tracker_sealers(run_gh, repo=repo, number=number, permission_for=permission_for, void_of=void_of):
-            return True
-    return False
+def lock_candidates(
+    run_gh: GhRunner, *, repo: str, title: str, parent: int, numbers: Sequence[int], plan: AppendPlan
+) -> tuple[list[int], int]:
+    """The trackers the locked pass asks whether they HOLD the round, in reading order, and how many it leaves unread.
+
+    The *plan*'s choice alone while no newer tracker was filed since. Else also the newest filed since and, past
+    those, the ones the parent's timeline names, :data:`PICK_READS` of each at most; then the :data:`PICK_LISTED`
+    newest of the plan's own listing: a writer ahead in the queue whose choice a closing link took away landed on one
+    of them, past any number of sealed ones, because its own pick reads no further (hstack#6660, hstack#7179)."""
+    chosen = [n for n in numbers if n == plan.chosen]
+    filed = sorted((n for n in numbers if plan.newest is None or n > plan.newest), reverse=True)
+    if not filed:
+        return chosen, 0
+    known = sorted((n for n in numbers if n not in filed), reverse=True)
+    late = [] if len(filed) <= PICK_READS else [
+        n for n in holder_numbers(run_gh, repo=repo, title=title, parent=parent) if n in filed[PICK_READS:]]
+    asked = [*chosen, *filed[:PICK_READS], *late[:PICK_READS], *known[:PICK_LISTED]]
+    return list(dict.fromkeys(asked)), max(0, len(late) - PICK_READS)
+
+
+def closed_to_sections(*, repo: str, number: int, row: Mapping[str, object]) -> bool:
+    """Whether tracker *number* (its *row*) takes no section: closed, or linked to a closing PR (``link_seals``). The
+    follow-up behind that link names the sections open when it was written, and its merge closes the tracker."""
+    try:
+        links = closing_prs(row, f"theme tracker {repo}#{number}")
+    except ThemeSectionError as exc:
+        raise OrchestrateDeferError(str(exc)) from exc
+    return row.get("state") != "OPEN" or link_seals({}, links)
+
+
+def refuse_closed_since(run_gh: GhRunner, *, repo: str, title: str, parent: int, plan: AppendPlan) -> None:
+    """Under the theme lock: refuse a *plan* whose recorded tracker is no longer an OPEN one titled *title*. For a
+    caller that lands its round on an open tracker only; a re-run plans again, and finds or files one."""
+    if plan.recorded is None:
+        return
+    row = view_issue_with_closing_refs(run_gh, repo=repo, number=plan.recorded)
+    if row.get("state") != "OPEN" or row.get("title") != title:
+        raise OrchestrateDeferError(
+            f"{repo} parent #{parent}: tracker #{plan.recorded} held this round, open, before the lock and is now "
+            f"{row.get('state')}, titled {row.get('title')!r}; nothing was posted, re-run")
+
+
+def refuse_other_choice(only: int | None, found: int | None, *, repo: str, parent: int) -> None:
+    """Before anything is filed or posted: refuse the tracker *found* for the round (``None``: a new one) when the
+    caller takes *only* one, which it checked before the theme lock."""
+    if only is not None and found != only:
+        raise OrchestrateDeferError(
+            f"{repo} parent #{parent}: destination #{only} no longer takes this section, the writer's choice is now "
+            f"{'a new tracker' if found is None else f'#{found}'}; nothing was posted there, re-run")
+
+
+def refuse_unread(unread: int, *, repo: str, title: str, parent: int) -> None:
+    """Refuse when *unread* trackers that may hold the parent's round were left out by a bound of the locked reads:
+    "not read" is never "not posted", which would post the round twice."""
+    if unread > 0:
+        raise OrchestrateDeferError(
+            f"{repo} parent #{parent}: {unread} more tracker(s) {title!r} may hold this round, so nothing was posted; "
+            "re-run with its reads made before the theme lock (plan_append)")

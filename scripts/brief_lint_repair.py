@@ -7,7 +7,9 @@ here, returns the launch ALLOWED with the corrected brief as the PreToolUse ``up
 ``hookSpecificOutput``, which replaces the whole tool input), and prints one stderr line naming what it repaired.
 
 Only those lines change: a missing line is appended at the end, a malformed, doubled or over-cap line is replaced in
-place by the canonical one (its doubles dropped), and every other byte of the brief is kept. The content lines
+place by the canonical one (its doubles dropped), and every other byte of the brief is kept. A ``Changes:`` line that
+declares ``docs`` or ``none`` is a choice, not wording: it is never rewritten to ``code``, so the lint refuses the
+critical brief that carries it. The content lines
 (``Task class``, ``Scope``, ``Failure modes``, ``Owns PR``, ``Runbook``) cannot be invented and still refuse.
 """
 
@@ -25,6 +27,10 @@ DEFAULT_FOLDER = "the session scratchpad"
 #: The folder an existing ``Handoff:`` names; else the first scratch path the brief mentions.
 HANDOFF_FOLDER = re.compile(r".*PROGRESS\.md in (?P<folder>\S.*?)\s*")
 SCRATCH_PATH = re.compile(r"(?P<path>/[^\s`'\"<>]*scratch[^\s`'\"<>,;)]*)")
+#: A line that declares no code diff, well formed or not: a list mark, quotes, Markdown marks or brackets may stand
+#: before the key and around the key, the colon and the word. A mention later in a sentence is no declaration.
+NOT_CODE = re.compile(
+    r"[\W_]*(?:[0-9]+[.)][\W_]*)?Changes(?:[^\w:]|_)*:[\W_]*(?:docs|none)(?![^\W_])", re.IGNORECASE)
 Parse = Callable[[str], tuple[dict[str, str], list[str]]]
 
 
@@ -65,7 +71,7 @@ def repair_brief(text: str, parse: Parse) -> tuple[str, list[str]]:
     lines, repaired = text.split("\n"), []
     for key in keys:
         rows = key_rows(lines, key)
-        if not needs_repair(key, values, rows):
+        if not needs_repair(key, values, rows) or (key == "Changes" and any(map(NOT_CODE.match, lines))):
             continue
         canonical = {"Waits": WAITS, "Changes": CHANGES}.get(key) or handoff_line(text, lines, rows)
         if not rows and lines and lines[-1] == "":

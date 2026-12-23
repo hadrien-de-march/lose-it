@@ -39,9 +39,12 @@ Eight knobs, all optional:
   test (``check_hot_test_modules.py``); ``run_static_gates.py`` runs that check when the base sets it. Unset by
   default: nothing is checked (hstack#4669).
 
+``quality.record_coupled_tests`` is only accepted here as a key: ``record_coupled_config.py`` validates it, and
+``record_coupled_tests.py`` reads it from the base AND the head of the change.
+
 Both gates read this block from the BASE revision of the diff they judge,
 never from the change itself, so a PR cannot relax its own gate. Each gate
-validates the whole block, so a malformed knob fails both alike. The
+validates the knobs listed above, so a malformed one fails both alike. The
 validation here mirrors ``hstack.quality_knobs`` (load time);
 ``tests/test_quality_knobs.py`` feeds both the same inputs and requires the
 same verdicts, so the two cannot drift apart.
@@ -73,6 +76,7 @@ QUALITY_KEYS = (
     "private_patch_exempt_paths",
     "static_gates",
     "hot_test_modules_ledger",
+    "record_coupled_tests",
 )
 
 

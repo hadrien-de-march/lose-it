@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_pytest_argv import ArgvRefused, to_repo_relative  # noqa: E402
 from agent_pytest_github import CommandFailed, RemoteRefusal, Runner, run_cmd  # noqa: E402
 from agent_pytest_remote import Clock, dispatch_and_collect, require_exact_head  # noqa: E402
+from agent_pytest_slots import CappedRunner  # noqa: E402
 from prepush_inherited_red import Dispatch, NoResult  # noqa: E402
 
 _DISPATCH_PATH = re.compile(r"repos/([^/]+/[^/]+)/actions/workflows/")
@@ -40,13 +41,15 @@ class Probe:
 
 
 class _Recording:
-    """A ``Runner`` that remembers the run a dispatch call created (this one call chain only: thread-safe)."""
+    """A ``CappedRunner`` that remembers the run a dispatch call created (this one call chain only: thread-safe)."""
 
-    def __init__(self, run: Runner) -> None:
+    def __init__(self, run: CappedRunner) -> None:
         self.run, self.url = run, ""
 
-    def __call__(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-        proc = self.run(argv, cwd)
+    def __call__(self, argv: list[str], cwd: Path,
+                 timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+        # The slot scan caps its commands (``agent_pytest_queue.until_deadline``); an uncapped call passes no timeout.
+        proc = self.run(argv, cwd) if timeout is None else self.run(argv, cwd, timeout)
         found = next((m for a in argv if (m := _DISPATCH_PATH.search(a))), None)
         if found and proc.returncode == 0:
             try:
@@ -56,7 +59,7 @@ class _Recording:
         return proc
 
 
-def make_dispatch(root: Path, run: Runner = run_cmd, clock: Clock | None = None) -> Dispatch:
+def make_dispatch(root: Path, run: CappedRunner = run_cmd, clock: Clock | None = None) -> Dispatch:
     """``(sha, pytest argv) -> Probe`` through the exact-commit route; ``NoResult`` when it proves nothing."""
     def dispatch_at(sha: str, argv: list[str]) -> Probe:
         recorder = _Recording(run)

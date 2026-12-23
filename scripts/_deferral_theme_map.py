@@ -79,10 +79,11 @@ def _globs(theme: str, value: object, where: str) -> tuple[str, ...]:
 
 
 def parse_policy(review: Mapping[object, object], where: str = KEY) -> TrackerPolicy:
-    """The policy from the base ``review`` mapping; absent means per-parent trackers."""
-    block = review.get("medium_trackers")
-    if block is None:
+    """The policy from the base ``review`` mapping; absent means per-parent trackers. A key written with no value
+    (an explicit null) is refused, never read as absent: it would file every parent where nobody looks (#5475)."""
+    if "medium_trackers" not in review:
         return TrackerPolicy()
+    block = review["medium_trackers"]
     if not isinstance(block, dict):
         raise ThemeMapError(f"{where} must be a mapping when present; got {block!r}")
     unknown = sorted(str(key) for key in block if key not in _KEYS)
@@ -93,8 +94,6 @@ def parse_policy(review: Mapping[object, object], where: str = KEY) -> TrackerPo
         raise ThemeMapError(f"{where}.mode must be one of {list(MODES)}; got {mode!r}")
     default_theme = _name(block.get("default_theme", "other"), f"{where}.default_theme")
     raw_themes = block.get("themes", {})
-    if raw_themes is None:
-        raw_themes = {}
     if not isinstance(raw_themes, dict):
         raise ThemeMapError(f"{where}.themes must be a mapping of theme name to globs; got {raw_themes!r}")
     themes = tuple(

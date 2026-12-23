@@ -14,35 +14,30 @@ Two subcommands, both read-only and network-free:
   (``--repo``, ``--dry``, ``-o``) is ``run``, so a misreading costs a needless
   preflight, never a skipped one.
 * ``run --repo-root <dir>`` runs the configured checks against the worktree's
-  ``HEAD`` and ``origin/main`` and prints one ``PASS``/``SKIP``/``FAIL`` line per
-  check. A FAIL carries the checker's output and the exact command to reproduce
-  it. Exit 0 when no check failed, 1 when any did.
+  ``HEAD`` and ``origin/main`` and prints one ``PASS``/``SKIP``/``FAIL``/``NO-ANSWER`` line per check. A FAIL carries
+  the checker's output and the command to reproduce it. Exit 0 when no check failed, 1 when any did or gave no answer.
 
-WHICH CHECKS: ``pr_push.static_preflight`` in `.hstack.yaml`, a list of names
-from ``CHECKS`` below (default: all of them; ``[]`` switches the preflight off
-for the repository). The per-push override is ``PR_PUSH_STATIC_PREFLIGHT=off``,
-read by ``pr-push.sh``, which says so loudly when it fires.
+WHICH CHECKS: ``pr_push.static_preflight`` in `.hstack.yaml`, a list of names from ``CHECKS`` below (default: all of
+them; ``[]`` switches the preflight off for the repository). The per-push override is
+``PR_PUSH_STATIC_PREFLIGHT=off``, read by ``pr-push.sh``, which says so loudly when it fires.
 
-WHAT A CHECK MAY DO, in three distinct outcomes:
+WHAT A CHECK MAY DO, in four distinct outcomes:
 
 * PASS: the checker ran and exited 0.
-* SKIP: its script is not in this repository. Consumers ship different subsets
-  of hstack's scripts, so an absent script is not a failure, but it is named on
-  the SKIP line and never counted as a pass.
-* FAIL: it exited non-zero, timed out, or could not be started (the interpreter
-  or the script is unreadable). A check that cannot run refuses the push.
+* SKIP: its script is not in this repository. Consumers ship different subsets of hstack's scripts, so an absent
+  script is not a failure, but it is named on the SKIP line and never counted as a pass.
+* FAIL: it exited non-zero, or could not be started; it refuses the push.
+* NO-ANSWER: not finished in ``CHECK_TIMEOUT_SECONDS``: never called failed, and it refuses the push too.
 
 STRICT AS CI (hstack#4356, #4357): an unreadable ``pr_push.static_preflight`` refuses the push;
 ``full_tree_size_cap`` follows ``ratchet_inherited_failures.py`` (inherited units warn, introduced ones fail).
 SPARSE (hstack#4490): ``Check.reads`` names what a check reads from disk; in a sparse worktree whose cone
 lacks one, no check runs and the refusal names the directory and the fixes (``pr_push_sparse_cone.py``).
 
-The checks run in parallel; they take about ten seconds in total on hstack. The size
-caps and the ratchet measure against the PR's own base, fetched into a per-worktree ref
-(``pr_push_base_ref.py``; ``origin/main`` with a WARNING when it cannot be read). The
-working tree is read as the local checkout holds it, which must match
-``HEAD`` (see ``tree_matches_head``). CI remains the gate; this only moves its
-cheapest failures in front of the push.
+The checks run in parallel; they take about ten seconds in total on hstack. The size caps and the ratchet measure
+against the PR's own base, fetched into a per-worktree ref (``pr_push_base_ref.py``; ``origin/main`` with a WARNING
+when it cannot be read). The working tree is read as the local checkout holds it, which must match ``HEAD`` (see
+``tree_matches_head``). CI remains the gate; this only moves its cheapest failures in front of the push.
 """
 
 from __future__ import annotations
@@ -63,8 +58,8 @@ from pr_push_config import ConfigUnavailableError, configured_static_preflight  
 from pr_push_preflight_ratchet import base_ref_of, run_ratchet  # noqa: E402
 from pr_push_sparse_cone import refuse_outside_cone  # noqa: E402
 
-#: Seconds one check may run before it counts as unable to run.
-CHECK_TIMEOUT_SECONDS = 120
+#: Seconds one check may run before it gave no answer (120 s was too short on 2026-12-22, at load 440-570).
+CHECK_TIMEOUT_SECONDS = 600
 #: Output lines of a failing check shown in the refusal (the rest is one rerun away).
 OUTPUT_LINES_SHOWN = 12
 _BASE_ARGS = ("--base", DEFAULT_BASE, "--head", "HEAD", "--repo-root", ".")
@@ -251,7 +246,7 @@ DEFAULT_CHECK_NAMES = tuple(CHECKS)
 @dataclass(frozen=True)
 class Outcome:
     name: str
-    status: str  # PASS | SKIP | FAIL
+    status: str  # PASS | SKIP | FAIL | NO-ANSWER
     seconds: float
     detail: str = ""
 
@@ -291,7 +286,12 @@ def run_check(repo_root: Path, check: Check) -> Outcome:
     try:
         proc = subprocess.run(check.argv(), cwd=str(repo_root), capture_output=True, text=True,
                               check=False, timeout=CHECK_TIMEOUT_SECONDS)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:  # it carries bytes, even for a text-mode run
+        printed = b"\n".join(part for part in (exc.stdout, exc.stderr) if part).decode(errors="replace")
+        return Outcome(check.name, "NO-ANSWER", time.monotonic() - started,
+                       f"no answer in {CHECK_TIMEOUT_SECONDS} s: it did not finish, so its result is unknown (busy host?)\n"
+                       f"{output_excerpt(printed)}\n      reproduce: {reproduce_command(repo_root, check)}")
+    except OSError as exc:
         reason = f"could not run: {type(exc).__name__}: {exc}"
         return Outcome(check.name, "FAIL", time.monotonic() - started, _failure(repo_root, check, reason, ""))
     seconds = time.monotonic() - started
@@ -301,8 +301,7 @@ def run_check(repo_root: Path, check: Check) -> Outcome:
         inherited = _inherited_outcome(repo_root, check, seconds)
         if inherited is not None:
             return inherited
-    reason = f"exit {proc.returncode}"
-    return Outcome(check.name, "FAIL", seconds, _failure(repo_root, check, reason, proc.stdout + "\n" + proc.stderr))
+    return Outcome(check.name, "FAIL", seconds, _failure(repo_root, check, f"exit {proc.returncode}", proc.stdout + "\n" + proc.stderr))
 
 
 def _inherited_outcome(repo_root: Path, check: Check, seconds: float) -> Outcome | None:
@@ -371,14 +370,15 @@ def run_all(repo_root: Path) -> int:
         results.extend(pool.map(lambda name: run_named(repo_root, name, base), names))
     for outcome in results:
         print_outcome(outcome)
-    failed = [o.name for o in results if o.status == "FAIL"]
+    failed, silent, skipped = ([o.name for o in results if o.status == s] for s in ("FAIL", "NO-ANSWER", "SKIP"))
     ran = sum(1 for o in results[1:] if o.status == "PASS")
-    skipped = [o.name for o in results if o.status == "SKIP"]
-    if not failed and ran == 0:
+    if not failed and not silent and ran == 0:
         print("static-preflight: WARNING no check ran: every configured check was skipped, so nothing was judged")
     verdict = f"FAILED check(s): {', '.join(failed)}" if failed else f"no check failed ({ran} passed, {len(skipped)} skipped)"
+    if silent:
+        verdict += f"; no answer in {CHECK_TIMEOUT_SECONDS} s from {', '.join(silent)}: push refused"
     print(f"static-preflight: {verdict} ({time.monotonic() - started:.1f} s)")
-    return 1 if failed else 0
+    return 1 if failed or silent else 0
 
 
 def main(argv: list[str]) -> int:

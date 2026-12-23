@@ -14,6 +14,10 @@ reference consumer's ``pytest_offload.py``):
 * an ``@argfile``: its lines are read on this machine;
 * an option this module does not know, followed by a token: that token may be its value, a local path;
 * a path outside the repository: the runner checks out the repository and nothing else.
+
+``--deselect`` travels UNCHANGED. pytest matches its value as a prefix of the node ids, which are relative to pytest's
+rootdir (the directory of its ini file), never to the caller's directory; both sides find the same rootdir, so the value
+that works on the caller's machine is the value that works on the runner (#6006).
 """
 
 from __future__ import annotations

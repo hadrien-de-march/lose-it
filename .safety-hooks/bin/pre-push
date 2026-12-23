@@ -149,7 +149,10 @@ _push_is_tags_only() {
   # record down to nothing before any field check could see it. The sentinel
   # makes the check positive: a command substitution strips a trailing newline
   # and drops a NUL, so an empty capture cannot prove the last byte was one.
-  last="$(tail -c 1 "$tmp_input" && printf .)" || return 1
+  last="$(tail -c 1 "$tmp_input" && printf .)" || {
+    echo "hstack/pre-push: note - could not check the last byte of the buffered ref list $tmp_input (tail exited $?); running the full push checks, branch guards included." >&2
+    return 1
+  }
   [ "$last" = $'\n.' ] || return 1
   while read -r _ _ remote_ref remote_sha extra; do
     if [ -z "$remote_sha" ] || [ -n "$extra" ]; then
@@ -959,32 +962,47 @@ if [ -f "$isolation_guard" ] && [ ! -L "$isolation_guard" ]; then
     [ -z "$ISOLATION_CAPTURE_OUT" ]
   }
 
-  # NOTHING NEW LEAVES. When every SHA this push sends is itself one the remote
-  # advertises, git uploads no object: the remote has each of them and, as a
-  # ref tip, everything behind it. There is no commit to enumerate or scan, so
-  # the missing-tip fetch, the rev-list and the content scan are skipped. The
+  # NOTHING NEW IS PUBLISHED. When every SHA this push sends is itself one the
+  # remote advertises, the remote already publishes each of them and, as a ref
+  # tip, everything behind it. There is no commit to enumerate or scan, so the
+  # missing-tip fetch, the rev-list and the content scan are skipped. This is
+  # about what is PUBLISHED, not what is transferred: git may still resend
+  # objects the remote has (a commit it advertises only as the peeled target
+  # of an annotated tag this clone lacks is no pack boundary for git). The
   # fleet's scratch tag on main's tip is this shape, and paid a 42.7 s fetch
   # plus 13 s of enumeration for nothing (a fleet consumer, 2026-12-07, load 86). Only an
   # EXACT advertisement counts: "reachable from an advertised tip" would need
-  # objects this clone may lack. Anything else, and any failure here (no temp
-  # file, a parse error), takes the full path; an unreadable listing has
-  # already refused the push in isolation_list_once (hstack#6425).
+  # objects this clone may lack. Anything else takes the full path, and so does
+  # any failure here (no temp file, a failed write or comparison), which is
+  # said, since the push then pays for a scan it did not need; an unreadable
+  # listing has already refused the push in isolation_list_once (hstack#6425).
   isolation_sends_nothing_new() {
-    local check_file="" verdict="" rc=0
+    local check_file="" verdict="" step="write" rc=0
     [ "$isolation_pushed_odd" = "0" ] && [ -n "$isolation_pushed_shas" ] || return 1
     isolation_list_once
     [ -n "$isolation_advertised" ] || return 1
-    check_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-pushed.XXXXXX")" || return 1
+    check_file="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-pushed.XXXXXX")" || {
+      echo "hstack/pre-push: note - could not create a temp file in ${TMPDIR:-/tmp} to compare the pushed commits with ${isolation_remote_shown}'s advertised tips (mktemp exited $?); running the full isolation scan." >&2
+      return 1
+    }
     # The listing, a separator no SHA can equal, then the pushed SHAs: one file
     # on stdin (see isolation_first_fields for why never an operand).
-    { printf '%s\n' "$isolation_advertised" '--'; printf '%s\n' $isolation_pushed_shas; } > "$check_file" || rc=$?
-    [ "$rc" -ne 0 ] || verdict="$(awk '
-      !sep { if ($0 == "--") sep = 1; else if (NF) advertised[$1] = 1; next }
-      NF && !($1 in advertised) { new++ }
-      END { print (sep && !new) ? "none" : "some" }
-    ' < "$check_file")" || rc=$?
+    # ``&&``: the first failed write is the status, not the last command's.
+    { printf '%s\n' "$isolation_advertised" '--' && printf '%s\n' $isolation_pushed_shas; } > "$check_file" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      step="awk comparison"
+      verdict="$(awk '
+        !sep { if ($0 == "--") sep = 1; else if (NF) advertised[$1] = 1; next }
+        NF && !($1 in advertised) { new++ }
+        END { print (sep && !new) ? "none" : "some" }
+      ' < "$check_file")" || rc=$?
+    fi
     rm -f "$check_file"
-    [ "$rc" -eq 0 ] && [ "$verdict" = "none" ]
+    if [ "$rc" -ne 0 ]; then
+      echo "hstack/pre-push: note - could not compare the pushed commits with ${isolation_remote_shown}'s advertised tips (step: ${step} on ${check_file}, exit $rc); running the full isolation scan." >&2
+      return 1
+    fi
+    [ "$verdict" = "none" ]
   }
 
   # NEGOTIATE FROM THE PUSHED COMMITS ONLY. A fetch by SHA still runs git's
@@ -993,23 +1011,32 @@ if [ -f "$isolation_guard" ] && [ ! -L "$isolation_guard" ]; then
   # and that walk was 42.7 s of a 61.2 s traced tag push. The tips fetched here
   # are boundaries near what is pushed, so the pushed commits are the useful
   # "haves". What the fetch brings in (the requested SHAs) is the same either
-  # way; only the pack may be larger. ``--negotiation-tip`` exists from git
-  # 2.19; a git reporting an older or unreadable version gets the ``skipping``
-  # negotiator instead, which bounds the walk without naming tips. Sets
+  # way; only the pack may be larger. ``--negotiation-tip`` and the ``skipping``
+  # negotiator (which bounds the walk without naming tips) both exist from git
+  # 2.19. A git KNOWN to be older has neither, and ignores the unknown setting
+  # in silence: it gets no option, and the unbounded walk is said. An
+  # unreadable version, or no pushed commit to name, gets ``skipping``. Sets
   # `isolation_fetch_config` (before ``fetch``) and
   # `isolation_fetch_negotiation` (after it), once per push.
   isolation_fetch_args() {
     [ "$isolation_fetch_args_set" = "1" ] && return 0
     isolation_fetch_args_set=1
-    local version major minor sha
+    local version major minor sha known=1
     isolation_capture git version
     version="${ISOLATION_CAPTURE_OUT#git version }"
+    if [ "$ISOLATION_CAPTURE_RC" -ne 0 ]; then
+      # Nothing a failed probe printed is a version: unknown, and said.
+      version=""
+      echo "hstack/pre-push: note - could not read git's version (git version exited ${ISOLATION_CAPTURE_RC}: $(_redact_userinfo "${ISOLATION_CAPTURE_ERR:-no output}")); fetching from ${isolation_remote_shown} with fetch.negotiationAlgorithm=skipping." >&2
+    fi
     major="${version%%.*}"
     minor="${version#*.}"
     minor="${minor%%.*}"
-    case "$major" in ''|*[!0-9]*) major=0 ;; esac
-    case "$minor" in ''|*[!0-9]*) minor=0 ;; esac
-    if [ -n "$isolation_pushed_shas" ] && { [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 19 ]; }; }; then
+    case "$major" in ''|*[!0-9]*) known=0 ;; esac
+    case "$minor" in ''|*[!0-9]*) known=0 ;; esac
+    if [ "$known" = "1" ] && { [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 19 ]; }; }; then
+      echo "hstack/pre-push: note - git ${major}.${minor} is older than 2.19 and cannot bound a fetch's negotiation, so fetching from ${isolation_remote_shown} may walk every local ref and be slow; the scan is unchanged." >&2
+    elif [ "$known" = "1" ] && [ -n "$isolation_pushed_shas" ]; then
       for sha in $isolation_pushed_shas; do
         isolation_fetch_negotiation="${isolation_fetch_negotiation} --negotiation-tip=${sha}"
       done
@@ -1417,6 +1444,18 @@ _hstack_diagnose_medium_scope() {
   fi
 }
 
+# hstack#6890: the named-check and declared-gate exemptions leave the loop before
+# the conflict/repeat-defer reports below, so each says here which probe gave no
+# usable answer. A note only: an unreadable probe never allows a push.
+_hstack_unusable_probe_notes() {
+  if [ -z "$conflict_state" ]; then
+    echo "hstack/pre-push: NOTE the conflict probe returned NO usable answer - ${conflict_probe_facts}. It is not what authorized this push; fix your gh/auth state rather than leaving a broken probe unreported." >&2
+  fi
+  if [ -z "$defer_round_state" ]; then
+    echo "hstack/pre-push: NOTE the repeat-defer probe returned NO usable answer - ${repeat_probe_facts}. It is not what authorized this push; re-run 'python3 ${classifier} ${pr_number} --json' before deciding to defer again." >&2
+  fi
+}
+
 # hstack#6398: with scripts/declared_merge_gates.py missing, decide whether the
 # BASE declares pr_push.merge_gates, read exactly where the helper reads it
 # (refs/remotes/origin/<base>:.hstack.yaml), never the pusher's working tree: a
@@ -1512,6 +1551,13 @@ _hstack_pr_view_json() {
   python3 "$helper" "$1" --json "$2"
 }
 
+# Show what a SUCCESSFUL read left on stderr (file $1): a REST read that fell
+# back to GraphQL, a GitHub throttle it waited out. The classifier's own
+# "# rationale:" line is dropped: it comes with every classification.
+_hstack_show_read_notes() {
+  sed '/^# rationale: /d' "$1" >&2
+}
+
 # A tag-only push skips this gate: it reads refs/heads/* lines only (see the
 # fast path at the top of this hook).
 if [ "$_allow_medium_push" != "1" ] \
@@ -1533,6 +1579,7 @@ if [ "$_allow_medium_push" != "1" ] \
     # than ``2>/dev/null || true`` it away (hstack#1145 review MEDIUM).
     gh_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-gh.XXXXXX")"
     if pr_number="$(_hstack_open_pr_number "$branch" 2>"$gh_err")"; then
+      _hstack_show_read_notes "$gh_err"
       rm -f "$gh_err"
     else
       gh_rc=$?
@@ -1552,6 +1599,7 @@ if [ "$_allow_medium_push" != "1" ] \
     # MEDIUM). stderr is captured separately so stdout stays the bare token.
     classifier_err="$(mktemp "${TMPDIR:-/tmp}/hstack-pre-push-cls.XXXXXX")"
     if state="$(python3 "$classifier" "$pr_number" 2>"$classifier_err")"; then
+      _hstack_show_read_notes "$classifier_err"
       rm -f "$classifier_err"
     else
       classifier_rc=$?
@@ -1767,6 +1815,9 @@ else:
           cred_classifier_json_rc=0
           cred_classifier_json="$(python3 "$classifier" "$pr_number" --json 2>"$cred_json_err")" || cred_classifier_json_rc=$?
           cred_json_probe_error="$(cat "$cred_json_err")"
+          if [ "$cred_classifier_json_rc" -eq 0 ]; then
+            _hstack_show_read_notes "$cred_json_err"
+          fi
           rm -f "$cred_json_err"
           # hstack#1951 round-2 LOW: the ci-red-cause exception is scoped to
           # MEDIUM findings only - CLAUDE.md's exception text and the
@@ -1835,6 +1886,9 @@ else:
                 # one.
                 cred_comments_json="$(_hstack_gh api --paginate "repos/{owner}/{repo}/issues/${pr_number}/comments" 2>"$cred_disc_err")" || cred_disc_rc=$?
                 cred_disc_probe_error="$(cat "$cred_disc_err")"
+                if [ "$cred_disc_rc" -eq 0 ]; then
+                  _hstack_show_read_notes "$cred_disc_err"
+                fi
                 rm -f "$cred_disc_err"
                 if [ "$cred_disc_rc" -ne 0 ]; then
                   cred_reason="condition (3) could not be checked - 'gh api repos/{owner}/{repo}/issues/${pr_number}/comments' exited ${cred_disc_rc}: ${cred_disc_probe_error:-no stderr was captured}"
@@ -2561,6 +2615,7 @@ except Exception as exc:
       fi
       if [ "$allow_named" = 1 ]; then
         echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT the merge gate's latest attempt on the reviewed head ${remote_sha} was REFUSED by a named pre-merge check, and this push touches only what it named (hstack#6181): ${named_check_note}" >&2
+        _hstack_unusable_probe_notes
         echo "hstack/pre-push: push ONLY the fix for that check - do NOT amend-fix the deferred MEDIUM in this parent. The new head voids the verdict and the deferral Source SHA: re-stamp the deferral once it is reviewed." >&2
         continue
       fi
@@ -2603,6 +2658,7 @@ except Exception as exc:
       if [ "$allow_declared" = 1 ]; then
         echo "hstack/pre-push: ALLOWED - PR #${pr_number} is medium_only_defer BUT a merge gate this repository declares (pr_push.merge_gates, read from the base) REFUSES the reviewed head ${remote_sha}, so the deferral cannot be consummated as it stands (hstack#6394):" >&2
         printf '%s\n' "$declared_gate_note" | sed 's/^/hstack\/pre-push:   /' >&2
+        _hstack_unusable_probe_notes
         echo "hstack/pre-push: CONSTRAINT - push ONLY what clears the refusal the gate named above. Do NOT fold the deferred MEDIUM fix into this push: a MEDIUM fixed in the parent re-triggers review on the new head and returns NEW findings, which is the treadmill this gate exists to stop. The new head voids the verdict and the deferral Source SHA: REBUILD both deferral artifacts (the 'deferred-medium' issue and the PR cross-link comment) against the new head once it is reviewed." >&2
         continue
       fi

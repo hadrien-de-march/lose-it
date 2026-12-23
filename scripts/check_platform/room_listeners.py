@@ -86,6 +86,11 @@ class RoomState:
     duties: dict[str, reads.Json] = field(default_factory=dict)
 
 
+#: One room's reads of this board run, or why they failed: a hub that is down is asked once per room, not per row.
+RoomRead = RoomState | reads.HubUnreachable | reads.HubRefused | MeasureError
+Rooms = dict[tuple[str, str], RoomRead]
+
+
 def _objects(payload: reads.Json, key: str, url: str) -> list[reads.Json]:
     value = payload.get(key)
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
@@ -94,7 +99,7 @@ def _objects(payload: reads.Json, key: str, url: str) -> list[reads.Json]:
 
 
 def read_room(hub: str, room: str) -> RoomState:
-    """The three reads a room's rows share; the hub's refusals and silences propagate to the caller."""
+    """The reads a room's rows share (no messages at deadline ``off``); the hub's refusals and silences propagate."""
     members_url, settings_url = reads.room_url(hub, room, "members"), reads.room_url(hub, room, "settings")
     messages_url = reads.room_url(hub, room, "messages?after=0&wait=0")
     members = _objects(reads.hub_get(members_url), "members", members_url)
@@ -104,8 +109,23 @@ def read_room(hub: str, room: str) -> RoomState:
     settings = reads.hub_get(settings_url).get("settings")
     if not isinstance(settings, dict):
         raise MeasureError(f"GET {settings_url}", "expected 'settings' as an object; check the hub version")
-    messages = _objects(reads.hub_get(messages_url), "messages", messages_url)
-    return RoomState(drivers, reads.deadline_of(settings), messages, typing, duties)
+    deadline = reads.deadline_of(settings)
+    messages = [] if deadline is None else _objects(reads.hub_get(messages_url), "messages", messages_url)
+    return RoomState(drivers, deadline, messages, typing, duties)
+
+
+def shared_room(item: RoomListener, rooms: Rooms) -> RoomState:
+    """The room of ``item``, read at most once per ``rooms``; a read that failed raises the same error again."""
+    key = (item.hub, item.room)
+    if key not in rooms:
+        try:
+            rooms[key] = read_room(item.hub, item.room)
+        except (reads.HubUnreachable, reads.HubRefused, MeasureError) as exc:
+            rooms[key] = exc
+    found = rooms[key]
+    if isinstance(found, RoomState):
+        return found
+    raise found
 
 
 # `hstack.agent_room.typing_report.TYPING_FAILURE`: the board runs without the hstack package on its path.
@@ -316,6 +336,8 @@ def _hub_down(item: RoomListener, detail: str, argvs: Callable[[], list[list[str
         driven = (beat is not None and beat.get("driver") == reads.RUN_DRIVERS
                   and reads.beat_hub(beat) == item.hub.rstrip("/"))  # another hub's runner beat is no evidence here
         local, fix = _driven(item, reads.RUN_DRIVERS, ctx) if driven else _listener(item, argvs(), ctx, None)
+    except reads.HublessBeat as exc:
+        return _hubless(item, exc, hub)
     except MeasureError as exc:  # the local check failed too: UNKNOWN, naming both causes and both actions
         value = f"{hub.value}; the local check `{exc.command}` failed too: {exc.detail}"
         return Row(_row_id(item), SECTION, Status.UNKNOWN, value[:VALUE_CHARS], TARGET, (item.hub, exc.command),
@@ -330,14 +352,16 @@ def _hub_down(item: RoomListener, detail: str, argvs: Callable[[], list[list[str
 HUBLESS_ACTION = "restart the room runner (heartbeat written before the hub field)"
 
 
-def _hubless(item: RoomListener, exc: reads.HublessBeat) -> Row:
-    """UNKNOWN: an old runner's beat proves no hub, not even the loopback one (DECIDED on #5975, option A)."""
-    return Row(_row_id(item), SECTION, Status.UNKNOWN, f"{exc}; the hub it drives on is unknown"[:VALUE_CHARS],
-               TARGET, (str(reads.ROOM_ROOT / item.room / f"listen-{item.member}.beat"),),
-               action=f"{HUBLESS_ACTION}: the room runner service of {item.room} on {item.hub}")
+def _hubless(item: RoomListener, exc: reads.HublessBeat, outage: Row | None = None) -> Row:
+    """UNKNOWN: an old runner's beat proves no hub (DECIDED on #5975, option A); ``outage``: a down hub's row, kept."""
+    value = f"{exc}; the hub it drives on is unknown" + (f"; {outage.value}" if outage else "")
+    evidence = (str(reads.ROOM_ROOT / item.room / f"listen-{item.member}.beat"), *(outage.evidence if outage else ()))
+    action = f"{HUBLESS_ACTION}: the room runner service of {item.room} on {item.hub}"
+    return Row(_row_id(item), SECTION, Status.UNKNOWN, value[:VALUE_CHARS], TARGET, evidence,
+               action=action + (f"; and {outage.action}" if outage else ""))
 
 
-def _row(ctx: Context, item: RoomListener, rooms: dict[tuple[str, str], RoomState],
+def _row(ctx: Context, item: RoomListener, rooms: Rooms,
          argvs: Callable[[], list[list[str]]]) -> Row:
     try:
         return _graded_row(ctx, item, rooms, argvs)
@@ -345,27 +369,25 @@ def _row(ctx: Context, item: RoomListener, rooms: dict[tuple[str, str], RoomStat
         return _hubless(item, exc)
 
 
-def _graded_row(ctx: Context, item: RoomListener, rooms: dict[tuple[str, str], RoomState],
+def _graded_row(ctx: Context, item: RoomListener, rooms: Rooms,
                 argvs: Callable[[], list[list[str]]]) -> Row:
-    key = (item.hub, item.room)
     try:
-        if key not in rooms:
-            rooms[key] = read_room(item.hub, item.room)
+        state = shared_room(item, rooms)
     except reads.HubUnreachable as exc:
         return _hub_down(item, str(exc), argvs, ctx)
     except reads.HubRefused as exc:
         if exc.status == 404:
             return _wrong_declaration(item, f"the hub at {item.hub} has no room {item.room}: {exc}")
         raise MeasureError(f"GET {item.hub}", str(exc)) from exc
-    return grade(item, rooms[key], argvs, ctx)
+    return grade(item, state, argvs, ctx)
 
 
-def collect(ctx: Context, shared: dict[tuple[str, str], RoomState] | None = None) -> list[Row]:
+def collect(ctx: Context, shared: Rooms | None = None) -> list[Row]:
     """The rows; ``shared`` is the hub reads this board run keeps for the rows that grade the same rooms."""
     if not ctx.board.room_listeners:
         return [Row(NONE_ROW, SECTION, Status.NA, "no room listener declared (check_platform.room_listeners)",
                     "no target")]
-    rooms: dict[tuple[str, str], RoomState] = {} if shared is None else shared
+    rooms: Rooms = {} if shared is None else shared
     listing: list[list[list[str]]] = []
 
     def argvs() -> list[list[str]]:

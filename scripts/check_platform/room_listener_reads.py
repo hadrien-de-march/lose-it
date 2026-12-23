@@ -29,8 +29,6 @@ OPERATOR, SYSTEM, REACTION = "operator", "room", "reaction"
 DEFAULT_DEADLINE = "15m"
 #: Operator messages older than this are not graded: the row is about a listener that is down NOW.
 LOOKBACK = timedelta(hours=24)
-#: A reply chain longer than this is not walked further (a malformed log cannot loop the board).
-MAX_CHAIN = 200
 
 #: The subcommands a listener runs: ``listen`` (the sanctioned one, it writes a heartbeat) and the older ``wait``.
 LISTENER_COMMANDS = ("listen", "wait")
@@ -39,6 +37,10 @@ LISTENER_COMMANDS = ("listen", "wait")
 PROGRAM, SHIM_DIR = "hstack", "~/.local/bin"
 #: What a session runs to listen: the stable shim, never a build path (``docs/agent-room.md``).
 LISTEN_COMMAND = f"{SHIM_DIR}/{PROGRAM} room listen"
+#: An interpreter's file name (``python3.14``, macOS's ``Python``), and its option words: the flags before the first one
+#: that takes a value (``-c``, ``-m``, ``-W``, ``-X``), that letter, and the value when it is in the same word.
+PYTHON_NAME = re.compile(r"python(?:w|\d+(?:\.\d+)*t?)?", re.IGNORECASE)
+PYTHON_OPTION = re.compile(r"-[A-Za-z]*?([cmWX])(.*)", re.DOTALL)
 #: The options of those subcommands that take no value.
 FLAGS = frozenset({"--all"})
 #: Where ``hstack room listen`` writes ``<room>/listen-<member>.beat`` (``hstack.agent_room.listen.Beat``: a JSON
@@ -168,15 +170,22 @@ def room_url(hub: str, room: str, tail: str) -> str:
     return f"{hub.rstrip('/')}/rooms/{quote(room)}/{tail}"
 
 
-def is_hstack_word(argv: Sequence[str], index: int) -> bool:
-    """Whether word ``index`` is the program itself: the ``hstack`` executable, or the script or ``-m`` module an
-    interpreter runs. A ``grep``, an editor or a shell whose ARGUMENTS name ``hstack`` is not a listener."""
-    if os.path.basename(argv[index]) != "hstack":
-        return False
-    if index == 0:
-        return True
-    before = argv[index - 1]
-    return before == "-m" or os.path.basename(before).lower().startswith("python")
+def program_index(argv: Sequence[str]) -> int | None:
+    """The word that names the program ``argv`` runs: word 0, or, when word 0 is a Python interpreter, its script or
+    ``-m`` module, found past the interpreter's own options; ``None`` when it runs neither (``-c`` code, stdin). A
+    ``grep``, an editor or a shell whose ARGUMENTS name ``hstack`` runs ``grep``, the editor or the shell."""
+    if not PYTHON_NAME.fullmatch(os.path.basename(argv[0])):
+        return 0
+    index = 1
+    while index < len(argv) and argv[index].startswith("-"):
+        option = PYTHON_OPTION.fullmatch(argv[index])
+        letter, value = option.groups() if option else ("", "")
+        if letter == "c" or argv[index] == "-":
+            return None
+        if letter == "m" or argv[index] == "--":
+            return index + 1
+        index += 2 if letter and not value else 1
+    return index
 
 
 def _wait_args(words: Sequence[str]) -> tuple[str | None, str | None]:
@@ -200,10 +209,11 @@ def _wait_args(words: Sequence[str]) -> tuple[str | None, str | None]:
 def is_listener(argv: Sequence[str], room: str, member: str) -> bool:
     """Whether ``argv`` is ``hstack room listen|wait <room> --for <member>`` (options in any order), matched word by
     word, never by a substring of the command line."""
-    for index in range(len(argv) - 2):
-        if is_hstack_word(argv, index) and argv[index + 1] == "room" and argv[index + 2] in LISTENER_COMMANDS:
-            return _wait_args(argv[index + 3:]) == (room, member)
-    return False
+    index = program_index(argv)
+    if index is None or index + 2 >= len(argv) or os.path.basename(argv[index]) != PROGRAM:
+        return False
+    return (argv[index + 1] == "room" and argv[index + 2] in LISTENER_COMMANDS
+            and _wait_args(argv[index + 3:]) == (room, member))
 
 
 def deadline_of(settings: Mapping[str, object]) -> timedelta | None:
@@ -218,16 +228,17 @@ def deadline_of(settings: Mapping[str, object]) -> timedelta | None:
 
 
 def _answered(messages: Sequence[Json]) -> set[int]:
-    """Ids every member message replies to, directly or up its reply chain (a route by the room included)."""
+    """Ids every member message replies to, directly or up its reply chain (a route by the room included). Each id is
+    walked once, however long the chain, so a malformed log that loops ends the walk too."""
     by_id = {int(str(m["id"])): m for m in messages}
     answered: set[int] = set()
     for message in messages:
         if message.get("sender") in (OPERATOR, SYSTEM):
             continue
-        parent, steps = message.get("in_reply_to"), 0
-        while isinstance(parent, int) and parent not in answered and steps < MAX_CHAIN:
+        parent = message.get("in_reply_to")
+        while isinstance(parent, int) and parent not in answered:
             answered.add(parent)
-            parent, steps = by_id.get(parent, {}).get("in_reply_to"), steps + 1
+            parent = by_id.get(parent, {}).get("in_reply_to")
     return answered
 
 

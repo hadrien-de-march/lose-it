@@ -17,7 +17,9 @@ consumer AND one for the board's own repository. Readiness, judged as if Claude 
   release carrying the gate; unset: nobody is ready by version) AND its review script is not in ``sync_exclude``;
   OR its default-branch head carries a passing ``claude-review-gate-adoption`` status whose script blob is the
   blob of the review script at that head (a changed script makes it stale) and whose ledger is the fleet ledger.
-  The board's own repository is judged on that status only: it is never exempt.
+  The board's own repository is judged on that status only: it is never exempt. While its head carries none yet (the
+  check runs for a minute or two after each push), the newest status of the :data:`~.fleet_claude_gate_reads.LOOKBACK`
+  commits before it is judged by the same rule: it holds only for the same script blob, and a failed one still fails.
 
 Grades: Claude in rotation and ready PASS; Claude in rotation and not ready FAIL; no Claude and ready PASS ("Claude
 may be restored"); no Claude and not ready WARN ("safe now, NOT ready"); any failed read UNKNOWN, never safe nor
@@ -128,10 +130,10 @@ def adoption_fault(evidence: reads.Adoption, fleet_: Fleet) -> tuple[str, str] |
     if not evidence.script:
         return f"no {reads.REVIEW_SCRIPT} in {' or '.join(reads.REVIEW_DIRS)} at its head {head}", ADOPT_ACTION
     if evidence.status is None:
-        return f"no {reads.ADOPTION_CONTEXT} status on its default-branch head {head}", ADOPT_ACTION
+        return f"no {reads.ADOPTION_CONTEXT} status on its default-branch head {head}{evidence.looked}", ADOPT_ACTION
     found = _PASS.fullmatch(evidence.status["description"])
     if evidence.status["state"] != "success" or found is None:
-        return (f"its {reads.ADOPTION_CONTEXT} status at {head} is {evidence.status['state']}: "
+        return (f"its {reads.ADOPTION_CONTEXT} status at {evidence.status_at[:9]} is {evidence.status['state']}: "
                 f"{evidence.status['description'][:120]}", f"fix what the status names, then {ADOPT_ACTION}")
     if found["blob"] != evidence.blob:
         return (f"its adoption status is stale: it names script blob {found['blob'][:9]}, {evidence.script} at {head} "
@@ -150,7 +152,7 @@ def readiness(ledger: tuple[str, str] | None, version: tuple[str, str] | None,
     if version is not None:
         evidence = read_adoption()
         found = adoption_fault(evidence, fleet_)
-        basis = f"a current adoption status at {evidence.head[:9]} binds {evidence.script} {evidence.blob[:9]}"
+        basis = f"a current adoption status at {evidence.status_at[:9]} binds {evidence.script} {evidence.blob[:9]}"
         faults += [version, found] if found else []
     return Readiness(not faults, "" if faults else basis, tuple(faults))
 
@@ -186,7 +188,8 @@ OWN_SCRIPT = ("its review script is the board repository's own (judged on its ad
 def _own(ctx: Context) -> FleetGateRow:
     repo, fleet_ = ctx.repo, fleet(ctx)
     config = reads.own_config(ctx.repo_root)
-    ready = readiness(ledger_fault(repo, config, fleet_), OWN_SCRIPT, lambda: reads.adoption(ctx, repo, None), fleet_)
+    ready = readiness(ledger_fault(repo, config, fleet_), OWN_SCRIPT, lambda: reads.adoption(ctx, repo, None, reads.LOOKBACK),
+                      fleet_)
     return grade(repo.rsplit("/", 1)[-1], reads.rotation(ctx, repo, None), ready)
 
 

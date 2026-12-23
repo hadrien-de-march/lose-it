@@ -20,6 +20,7 @@ starts a fixer, a DESIGN_CONFLICT closes the lane for the incident.
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,10 +108,13 @@ class ReviewDispatch:
 
     def _recorded(self) -> dict[str, object] | None:
         """The dispatch already recorded for this merge; ``None`` when the ledger cannot be read, so a broken ledger
-        never stops the review: a duplicate review costs less than none, and settle names the ledger failure itself."""
+        never stops the review: a duplicate review costs less than none. The failed read is said on stderr here, since
+        settle's own earlier read may have succeeded."""
         try:
             return dispatched(self.ledger, str(self.fields.get("id")))
-        except (ledger.LedgerError, OSError):
+        except (ledger.LedgerError, OSError) as exc:
+            sys.stderr.write(f"urgent lane: cannot tell from {self.ledger} whether merge {self.fields.get('id')} already "
+                             f"has its review ({type(exc).__name__}: {exc}); dispatching it, possibly a second time\n")
             return None
 
     def _dispatch(self) -> None:

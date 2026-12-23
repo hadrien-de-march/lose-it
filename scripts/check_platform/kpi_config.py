@@ -25,6 +25,11 @@ _NUMBERS = ("interval_minutes", "run_allowance_minutes", "readings")
 #: Keys a render written before the scheduled archiver lacks; absent, each keeps its default.
 _LATER = ("quota_floor_percent", "quiet_windows", "schedule_label", "weekly_max_age_days")
 _WINDOW_RE = re.compile(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)")
+#: The texts ``hstack sync`` accepts (``hstack.check_platform_kpi``; a test pins each pair equal): this reader may run
+#: where the hstack package is not installed, so it carries its own copy.
+_SCHEDULE_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}")
+_ROW_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:<>-]*")
+_LABEL_RE = re.compile(r"[^\s|\x00-\x1f\x7f](?:[^|\x00-\x1f\x7f]*[^\s|\x00-\x1f\x7f])?")
 
 
 @dataclass(frozen=True)
@@ -55,12 +60,28 @@ def _number(block: dict[str, object], key: str, path: Path) -> int:
 def _goal_rows(block: dict[str, object], path: Path) -> tuple[tuple[str, str], ...]:
     raw = block.get("goal_rows")
     items: list[object] = list(raw) if isinstance(raw, list) else []
-    rows = [(item.get("label"), item.get("row")) for item in items if isinstance(item, dict)]
+    rows = [(item["label"], item["row"]) for item in items if isinstance(item, dict) and set(item) == {"label", "row"}]
     valid = bool(rows) and len(rows) == len(items) and all(
-        isinstance(label, str) and label and isinstance(row, str) and row for label, row in rows)
+        isinstance(label, str) and _LABEL_RE.fullmatch(label) and isinstance(row, str) and _ROW_RE.fullmatch(row)
+        for label, row in rows)
     if not valid:
-        raise BoardConfigError(f"{path}: {KEY}.goal_rows must be a non-empty list of {{label, row}} texts, got {raw!r}")
+        raise BoardConfigError(f"{path}: {KEY}.goal_rows must be a non-empty list of {{label, row}} objects, the label "
+                               f"printable text without `|`, the row a board row id, got {raw!r}")
+    if len({row for _, row in rows}) != len(rows):
+        raise BoardConfigError(f"{path}: {KEY}.goal_rows names a board row twice, got {raw!r}")
     return tuple((str(label), str(row)) for label, row in rows)
+
+
+def _quiet_windows(block: dict[str, object], path: Path) -> tuple[str, ...]:
+    raw = block.get("quiet_windows", [])
+    items: list[object] = list(raw) if isinstance(raw, list) else []
+    windows = tuple(item for item in items if isinstance(item, str))
+    valid = isinstance(raw, list) and len(windows) == len(items) == len(set(windows)) and all(
+        _WINDOW_RE.fullmatch(item) and item[:5] != item[6:] for item in windows)
+    if not valid:
+        raise BoardConfigError(f"{path}: {KEY}.quiet_windows must be a list of distinct HH:MM-HH:MM texts whose start "
+                               f"and end differ, got {raw!r}")
+    return windows
 
 
 def _with_later_knobs(base: KpiSettings, block: dict[str, object], path: Path) -> KpiSettings:
@@ -69,23 +90,20 @@ def _with_later_knobs(base: KpiSettings, block: dict[str, object], path: Path) -
     if floor > 100:
         raise BoardConfigError(f"{path}: {KEY}.quota_floor_percent must be 1 to 100, got {floor!r}")
     days = _number(block, "weekly_max_age_days", path) if "weekly_max_age_days" in block else base.weekly_max_age_days
-    raw = block.get("quiet_windows", [])
-    windows: list[object] = list(raw) if isinstance(raw, list) else []
-    if not isinstance(raw, list) or not all(isinstance(item, str) and _WINDOW_RE.fullmatch(item) for item in windows):
-        raise BoardConfigError(f"{path}: {KEY}.quiet_windows must be a list of HH:MM-HH:MM texts, got {raw!r}")
     label = block.get("schedule_label")
-    if label is not None and (not isinstance(label, str) or not label):
-        raise BoardConfigError(f"{path}: {KEY}.schedule_label must be a text or null, got {label!r}")
+    if label is not None and (not isinstance(label, str) or not _SCHEDULE_LABEL_RE.fullmatch(label)):
+        raise BoardConfigError(f"{path}: {KEY}.schedule_label must be a launchd label matching "
+                               f"{_SCHEDULE_LABEL_RE.pattern!r} or null, got {label!r}")
     return replace(base, quota_floor_percent=floor, weekly_max_age_days=days,
-                   quiet_windows=tuple(str(item) for item in windows),
+                   quiet_windows=_quiet_windows(block, path),
                    schedule_label=label if isinstance(label, str) else None)
 
 
 def read_kpi(payload: dict[str, object], path: Path) -> KpiSettings:
-    """The settings of a parsed render; no ``kpi`` object is every default."""
-    block = payload.get(KEY)
-    if block is None:
+    """The settings of a parsed render; an absent ``kpi`` key is every default, a present ``null`` is malformed."""
+    if KEY not in payload:
         return KpiSettings()
+    block = payload[KEY]
     if not isinstance(block, dict) or not {*_NUMBERS, "goal_rows"} <= set(block) <= {*_NUMBERS, "goal_rows", *_LATER}:
         raise BoardConfigError(f"{path}: {KEY} must be an object with {[*_NUMBERS, 'goal_rows']} and optionally "
                                f"{list(_LATER)}, got {block!r}")

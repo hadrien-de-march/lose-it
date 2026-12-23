@@ -5,14 +5,15 @@
 theme lock, right after ``append_section``. It reads the parent's sections on every open tracker of the theme that
 ONE read of the parent's timeline names as holding them (``holder_numbers``) plus the destination, through the
 writer check, and posts one ``**Sections superseded by:**`` tick per tracker holding a superseded section. It is
-idempotent: a section already ticked is no longer open, so a retry of the same round posts nothing. A section it
-cannot read is never superseded (it stays open), and an earlier section whose reference GitHub has not recorded yet
-stays open too: both are the "both stay open" side of the rule, never a lost original.
+idempotent: a section already ticked is no longer open, so a retry of the same round posts nothing. A section of the
+parent it cannot read refuses the whole step before any tick, naming the comment (``originals_reader``): what the
+section holds, and so what a later one carries, is unknown. An earlier section whose reference GitHub has not recorded
+yet stays open: the "both stay open" side of the rule, never a lost original.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from _deferral_theme_carry import Placed, may_supersede, prior_grades, render_supersede, superseded_by
 from _deferral_theme_sections import ACTIONS_BOT_LOGINS, Section, ThemeSectionError, theme_title
@@ -22,27 +23,39 @@ from _theme_void_bodies import void_checked_section_state
 from codex_own_pr._closing_refs_row import view_issue_with_closing_refs
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
 from codex_own_pr._theme_tracker_checks import ThemeResolution
-from codex_own_pr._theme_tracker_pick import holder_numbers
+from codex_own_pr._theme_tracker_pick import holder_numbers, refuse_closed_since
 
 GhRunner = Callable[[Sequence[str]], str]
 PermissionFor = Callable[[str], str]
 
 
 def originals_reader() -> Callable[[Section], list[tuple[str, int | None, str]]]:
-    """``section`` -> its originals as ``(file, line, text)``, read once per section; an unreadable one reads as
-    holding none, so it is never superseded and nothing carries into it."""
-    seen: dict[tuple[int, str], list[tuple[str, int | None, str]]] = {}
+    """``section`` -> its originals as ``(file, line, text)``, read once per section; an unreadable one raises
+    ``OrchestrateDeferError`` naming its parent, Source SHA and comment, never read as holding none."""
+    seen: dict[tuple[int, int, str], list[tuple[str, int | None, str]]] = {}
 
     def read(section: Section) -> list[tuple[str, int | None, str]]:
-        key = (section.index, section.source_sha)
+        key = (section.parent, section.index, section.source_sha)
         if key not in seen:
             try:
                 seen[key] = [(o["file"], o["line"], o["text"]) for o in section_originals(section, 1)]
-            except ManifestError:
-                seen[key] = []
+            except ManifestError as exc:
+                raise OrchestrateDeferError(
+                    f"supersede: the originals of parent #{section.parent}'s section at {section.source_sha} (comment "
+                    f"{section.index} of its tracker) cannot be read, so nothing was ticked: {exc}") from exc
         return seen[key]
 
     return read
+
+
+def in_posting_order(found: Iterable[tuple[Placed, Sequence[Mapping[str, object]]]]) -> list[Placed]:
+    """Sections of several trackers, each with its tracker's comment rows, in the order they were POSTED. A tracker's
+    number says nothing about that order: a tracker freed of open bytes takes sections again after a newer one was
+    filed (``_deferral_theme_cap``). Equal instants keep the tracker's, then the comment's order."""
+    # A section's index counts its tracker's rows sorted by createdAt, as the writer check read them.
+    keyed = [(sorted(str(row["createdAt"]) for row in rows)[p.section.index], p.tracker, p.section.index, p)
+             for p, rows in found]
+    return [p for *_key, p in sorted(keyed, key=lambda row: row[:3])]
 
 
 def _with_actions_bot(permission_for: PermissionFor) -> PermissionFor:
@@ -53,9 +66,10 @@ def _with_actions_bot(permission_for: PermissionFor) -> PermissionFor:
 
 def parent_sections(run_gh: GhRunner, *, repo: str, title: str, trackers: Sequence[int], parent: int,
                     permission_for: PermissionFor) -> list[Placed]:
-    """The parent's counted sections on the OPEN trackers titled *title* among *trackers*, oldest first, read past a
-    partial's void seal like the append path that placed them (lose-it#26798)."""
-    placed: list[Placed] = []
+    """The parent's counted sections on the OPEN trackers titled *title* among *trackers*, in posting order
+    (:func:`in_posting_order`), past a partial's void seal like the append path that placed them
+    (lose-it#26798)."""
+    found: list[tuple[Placed, Sequence[Mapping[str, object]]]] = []
     writer = _with_actions_bot(permission_for)
     for number in sorted(set(trackers)):
         row = view_issue_with_closing_refs(run_gh, repo=repo, number=number)
@@ -66,9 +80,9 @@ def parent_sections(run_gh: GhRunner, *, repo: str, title: str, trackers: Sequen
             state = void_checked_section_state(comments, writer, run_gh=run_gh, repo=repo, tracker=number)
         except ThemeSectionError as exc:
             raise OrchestrateDeferError(f"supersede: theme tracker {repo}#{number}: {exc}") from exc
-        placed += [Placed(number, s, (s.parent, s.index) not in state.covered)
-                   for s in state.counted if s.parent == parent]
-    return placed
+        found += [(Placed(number, s, (s.parent, s.index) not in state.covered), comments)
+                  for s in state.counted if s.parent == parent]
+    return in_posting_order(found)
 
 
 def supersede_after_append(
@@ -101,12 +115,16 @@ def append_and_supersede(
     permission_for: PermissionFor,
 ) -> ThemeResolution:
     """The watchdog's recovery append: under the theme lock, ``append_section`` on an OPEN tracker only (its
-    ``open_only``, hstack#5712), then :func:`supersede_after_append`."""
+    ``open_only``, hstack#5712), then :func:`supersede_after_append`. A round the plan found on an open tracker that
+    closed while this waited for the lock is refused (``refuse_closed_since``), never taken as landed."""
     from codex_own_pr import deferral_theme_tracker as dtt  # here, not at import: that module imports this one
 
+    plan = dtt.plan_append(run_gh, repo=repo, theme=theme, parent=parent, source_sha=source_sha, section=section,
+                           permission_for=permission_for, open_only=True)  # every holder read, BEFORE the lock
     with dtt.theme_lock(repo, theme):
+        refuse_closed_since(run_gh, repo=repo, title=theme_title(theme), parent=parent, plan=plan)
         resolution = dtt.append_section(run_gh, repo=repo, theme=theme, parent=parent, source_sha=source_sha,
-                                        section=section, permission_for=permission_for, open_only=True)
+                                        section=section, permission_for=permission_for, open_only=True, plan=plan)
         supersede_after_append(run_gh, repo=repo, theme=theme, parent=parent, source_sha=source_sha,
                                number=resolution.number, verdict=verdict, permission_for=permission_for)
     return resolution

@@ -21,7 +21,7 @@ The rule (a slim port of the reference consumer's windowed verifier, as hstack's
   and unioned across runs, so a targeted re-proof completes an earlier run.
   A proof is VALID UNTIL EXPIRY (OPERATOR RULING 2026-11-13 "Valid until
   expiry", ported from the reference consumer, #19474 there): test files edited
-  after the green job do not void it, only the TTL and the partition fence do;
+  after the green job do not void it, only the TTL, the partition fence and the ancestor rule (hstack#6236) do;
 * no full run in the window -> MISSING with nothing to name; an unreadable
   answer -> UNKNOWN, never MISSING.
 
@@ -44,7 +44,7 @@ from __future__ import annotations
 import heapq
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import IntEnum
 from pathlib import Path
@@ -52,15 +52,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from deploy_evidence_ancestor import (  # noqa: E402
+    FENCED_RUN,
     AncestorCredit,
     CompareCache,
     apply,
+    behind_floor,
     contains,
+    fenced_row,
     no_eligible_run,
     proof_heads,
     raise_floor,
     rejected_notes,
 )
+from deploy_evidence_ancestor import ShardJob as ShardJob  # noqa: E402  (re-exported for its readers)
 from deploy_evidence_api import (  # noqa: E402
     EvidenceUnavailableError,
     field_int,
@@ -73,10 +77,11 @@ from deploy_evidence_api import (  # noqa: E402
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
 from deploy_evidence_jobs_cache import CACHE_DIR_NAME, cached_jobs  # noqa: E402
 from deploy_evidence_partition import PartitionFence, by_assignment, recorded_assignment  # noqa: E402
+from deploy_evidence_walk import COMPLETE_EVENTS as COMPLETE_EVENTS  # noqa: E402  (re-exported)
+from deploy_evidence_walk import TARGETED_RUN_MARK as TARGETED_RUN_MARK  # noqa: E402  (re-exported)
+from deploy_evidence_walk import accept_at_ttl, note_read, older_partition, quality_only, whole_matrix  # noqa: E402
+from deploy_evidence_walk import parse_time as _parse_time  # noqa: E402
 
-#: The run-name mark of a targeted producer dispatch (see the module docstring).
-TARGETED_RUN_MARK = " — shards "
-COMPLETE_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 #: Conclusions of a shard job that actually RAN (a skip or a cancel never did).
 RAN_CONCLUSIONS = frozenset({"success", "failure", "timed_out"})
 #: Newest runs of a ``shard_callers`` workflow either reader looks at. Main CI runs on every merge (89 runs in
@@ -88,30 +93,6 @@ class Verdict(IntEnum):
     SATISFIED = 0
     MISSING = 1
     UNKNOWN = 3
-
-
-@dataclass(frozen=True)
-class ShardJob:
-    """One shard-lane job of one producer run whose head the target contains."""
-
-    name: str
-    run_id: int
-    #: The run ran the WHOLE matrix (see the module docstring).
-    complete: bool
-    run_created_at: datetime
-    conclusion: str | None
-    completed_at: datetime | None
-    url: str
-    #: The digest the job recorded, if any, and False when its run's other partition code assigned it otherwise.
-    assignment: str | None = None
-    counts: bool = True
-    #: The run's head, and why an ancestor's run was rejected (hstack#6236).
-    head_sha: str = ""
-    stale: str = ""
-    covered_diff: bool = False
-
-    def rejected(self, note: str, *, covered: bool) -> ShardJob:
-        return replace(self, counts=False, stale=note, covered_diff=covered)
 
 
 @dataclass(frozen=True)
@@ -135,10 +116,6 @@ class HistoryTruncatedError(EvidenceUnavailableError):
     """The red guard's walk would need more than a caller's newest :data:`MAX_CALLER_RUNS` runs."""
 
 
-def _parse_time(text: str | None) -> datetime | None:
-    return None if text is None else datetime.fromisoformat(text.replace("Z", "+00:00"))
-
-
 def judge(jobs: tuple[ShardJob, ...], now: datetime, ttl_hours: int) -> ShardProof:
     """PURE: per-shard TTL rule over contained, partition-compatible producer jobs."""
 
@@ -149,7 +126,8 @@ def judge(jobs: tuple[ShardJob, ...], now: datetime, ttl_hours: int) -> ShardPro
             per_run.setdefault(job.run_id, set()).add(job.name)
     if not per_run:
         return ShardProof(Verdict.MISSING, f"no COMPLETE producer run on the SHA or an ancestor within {ttl_hours} "
-                          "h: nothing defines the shard set (a targeted re-proof never does)", {}, ())
+                          "h: nothing defines the shard set (a targeted re-proof never does)"
+                          f"{rejected_notes(jobs, (FENCED_RUN,))}", {}, ())
     newest = max(per_run)
     expected = sorted(per_run[newest])
     proven: dict[str, str] = {}
@@ -165,14 +143,6 @@ def judge(jobs: tuple[ShardJob, ...], now: datetime, ttl_hours: int) -> ShardPro
         return ShardProof(Verdict.MISSING, reason, proven, ())
     return ShardProof(Verdict.SATISFIED, f"all {len(expected)} shards green within {ttl_hours} h (full run "
                       f"{newest}; proof ran on {proof_heads(jobs, proven)})", proven, ())
-
-
-def _whole_matrix(run: dict[str, object]) -> bool:
-    """Whether the run's kind and state let it run the WHOLE matrix (not yet whether every job ran)."""
-    event = str(field_text(run, "event", "a producer run"))
-    title = str(field_text(run, "display_title", "a producer run"))
-    finished = field_text(run, "status", "a producer run") == "completed"
-    return finished and event in COMPLETE_EVENTS and TARGETED_RUN_MARK not in title
 
 
 def _sources(config: EvidenceConfig) -> tuple[_Source, ...]:
@@ -194,7 +164,7 @@ def _tests_its_head(run: dict[str, object], source: _Source, config: EvidenceCon
     head = str(field_text(run, "head_sha", f"a {source.workflow} run"))
     title = str(field_text(run, "display_title", f"a {source.workflow} run", optional=True) or "")
     if source.job_prefix:
-        return title.endswith(f" on {head}")
+        return title.endswith(f" on {head}") and not (config and quality_only(config, source.workflow, run, head))
     return (config is None or source.workflow != config.quality_workflow or run.get("event") != "workflow_dispatch"
             or title == config.quality_run_title.format(sha=head))
 
@@ -215,9 +185,10 @@ def _shard_jobs(config: EvidenceConfig, run: dict[str, object], job_prefix: str 
                          _parse_time(field_text(job, "completed_at", name, optional=True)),
                          str(field_text(job, "html_url", name, optional=True) or ""), recorded_assignment(job)))
     # A caller has no targeted mode and may run on any event (a push-triggered Main CI): finishing is enough.
-    whole = field_text(run, "status", "a caller run") == "completed" if job_prefix else _whole_matrix(run)
+    whole = field_text(run, "status", "a caller run") == "completed" if job_prefix else whole_matrix(run)
     complete = bool(rows) and whole and all(row[1] in RAN_CONCLUSIONS for row in rows)
     head = str(field_text(run, "head_sha", "a producer run"))
+    note_read(run_id, created, {row[0] for row in rows})
     return [ShardJob(name, run_id, complete, created, end, done, url, sha, head_sha=head)
             for name, end, done, url, sha in rows]
 
@@ -236,14 +207,28 @@ def _runs(config: EvidenceConfig, source: _Source, query: str) -> Iterator[dict[
     return iter(workflow_runs(config.repo, source.workflow, query, login=config.github_login))
 
 
-def _read_run(config: EvidenceConfig, run: dict[str, object], source: _Source, sha: str,
-              cache: CompareCache, fence: PartitionFence, base: PartitionFence) -> tuple[list[ShardJob], bool]:
+def _ran_whole(config: EvidenceConfig, run: dict[str, object], jobs: list[ShardJob]) -> bool:
+    """Whether a refused run (``jobs``: a caller's) ran its whole matrix; an unreadable answer is said, never raised."""
+    try:
+        rows = jobs or (_shard_jobs(config, run) if whole_matrix(run) else [])
+    except EvidenceUnavailableError as exc:
+        print(f"deploy-evidence: run {run.get('id')} on {run.get('head_sha')}, which the partition fence refused, is not "
+              f"named: {exc}", file=sys.stderr)
+        return False
+    return bool(rows) and rows[0].complete
+
+
+def _read_run(config: EvidenceConfig, run: dict[str, object], source: _Source, sha: str, cache: CompareCache,
+              fence: PartitionFence, base: PartitionFence,
+              fenced: list[ShardJob] | None = None) -> tuple[list[ShardJob], bool]:
     """``run``'s shard jobs when ``sha`` contains its head under the same partition contract (or by assignment),
     else none; and whether the run is on an OLDER partition: ``sha`` contains its head and an input of ``base`` (the
     producer's fence, which every caller's extends) differs. A caller's own workflow file differing alone
     does not count, since older producer runs may still match the tip.
 
-    A caller run's jobs are read FIRST: most carry none, and then neither the compare nor the tree is read for it.
+    A caller run's jobs are read FIRST (none at all when its name says quality only): with no shard job, neither the
+    compare nor the tree is read for it.
+    ``fenced`` collects a diagnostic row (``fenced_row``) naming the first full run the fence refuses.
     """
     head = str(field_text(run, "head_sha", f"a {source.workflow} run"))
     if not _tests_its_head(run, source, config) or not is_on_branch(config.branch, run):
@@ -256,19 +241,25 @@ def _read_run(config: EvidenceConfig, run: dict[str, object], source: _Source, s
     if fence.compatible(head):
         return (jobs if source.job_prefix else _shard_jobs(config, run)), False
     if (digests := fence.assignment_for(head)) is None:
+        if fenced is not None and not fenced and _ran_whole(config, run, jobs):
+            fenced.append(fenced_row(config, run, sha, cache))
         return [], not base.compatible(head)
     found = by_assignment(jobs if source.job_prefix else _shard_jobs(config, run), digests, config.shard_lanes, head)
     return found, not base.compatible(head)
 
 
-def live_caller_banks(config: EvidenceConfig, workflow: str, job: str, run: dict[str, object]) -> bool:
-    """Whether a LIVE caller run will bank shard proofs: it tests its own head and already carries shard jobs.
+def live_producer_tests_head(config: EvidenceConfig, run: dict[str, object]) -> bool:
+    """Whether a live producer run tests the commit it reports as its head, by the rule the proof reader applies."""
+    return _tests_its_head(run, _Source(config.producer_workflow), config)
 
-    A quality-only run, a run testing another SHA, or one whose fan-out has not
-    been planned yet carries none, and must not stand in for a producer dispatch.
-    """
+
+def live_caller_banks(config: EvidenceConfig, workflow: str, job: str, run: dict[str, object]) -> bool:
+    """Whether a LIVE caller run will bank shard proofs: it tests its own head and already carries shard jobs,
+    none of them skipped or cancelled (its matrix can then never be whole). A quality-only run, a run testing another
+    SHA, or one whose fan-out is not planned yet carries none, and must not stand in for a producer dispatch."""
     source = _Source(workflow, f"{job} / ")
-    return _tests_its_head(run, source) and bool(_shard_jobs(config, run, source.job_prefix))
+    jobs = _shard_jobs(config, run, source.job_prefix) if _tests_its_head(run, source) else []
+    return bool(jobs) and all(job.conclusion is None or job.conclusion in RAN_CONCLUSIONS for job in jobs)
 
 
 def _proof_runs(config: EvidenceConfig, source: _Source, query: str) -> Iterator[tuple[dict[str, object], _Source]]:
@@ -282,9 +273,8 @@ def read_producer_jobs(config: EvidenceConfig, sha: str, now: datetime, *, satis
     """Shard-lane jobs of the producer (and caller) runs within the TTL whose head ``sha`` contains, newest first.
 
     With ``satisfied_at`` (the instant the caller will :func:`judge` at), the walk STOPS once the jobs read satisfy
-    the rule there (hstack#4147); without it, or while a shard is owed, it reads on, but never a run created before
-    the newest ancestor rejected for its diff (``deploy_evidence_ancestor.raise_floor``). ``credit`` goes to
-    ``apply``: agent-pytest evidence on ``sha`` that may cover an ancestor's diff.
+    the rule there (hstack#4147); without it, or while a shard is owed, it reads on, but no run that a rejected
+    ancestor puts ``behind_floor``. ``credit`` goes to ``apply``: agent-pytest evidence that may cover its diff.
     """
     since = now - timedelta(hours=config.proof_ttl_hours)
     query = f"branch={config.branch}&created=>={since:%Y-%m-%dT%H:%M:%SZ}"
@@ -292,35 +282,27 @@ def read_producer_jobs(config: EvidenceConfig, sha: str, now: datetime, *, satis
     sources = _sources(config)
     fences = {source: _fence(config, sha, source, subtractive=True) for source in sources}
     jobs: list[ShardJob] = []
+    fenced: list[ShardJob] = []
     red: set[str] = set()
     floor = since
     for run, source in heapq.merge(*(_proof_runs(config, source, query) for source in sources), key=_newest_first):
         created = _parse_time(field_text(run, "created_at", "a producer run"))
-        if created is None or created < floor:
+        if created is None or created < since or behind_floor(run, created, floor, sha, jobs):
             continue
-        found = _read_run(config, run, source, sha, cache, fences[source], fences[source])[0]
+        found = _read_run(config, run, source, sha, cache, fences[source], fences[source], fenced)[0]
         found = apply(config, found, sha, cache, red, credit)
         floor = raise_floor(floor, found, sha, cache)
         jobs.extend(found)
         if found and satisfied_at is not None and (
                 judge(tuple(jobs), satisfied_at, config.proof_ttl_hours).verdict is Verdict.SATISFIED):
             break
-    return tuple(jobs)
+    return tuple(jobs) if any(job.complete for job in jobs) else (*jobs, *fenced)
 
 
 def _walk(config: EvidenceConfig, source: _Source, query: str) -> Iterator[tuple[dict[str, object], _Source]]:
     """``source``'s runs, lazily, page by page, each tagged with ITS source; :func:`read_newest_per_shard` caps."""
     for run in iter_workflow_runs(config.repo, source.workflow, query, login=config.github_login):
         yield run, source
-
-
-def _boundary(base: PartitionFence, run: dict[str, object], source: _Source) -> str:
-    """The evidence that ``run`` is on an older partition: its id, head and the shared inputs that differ."""
-    head = str(field_text(run, "head_sha", f"a {source.workflow} run"))
-    theirs = base.cache.get(head)
-    differs = ("a partition input is missing there" if theirs is None else
-               "differs in " + ", ".join(sorted({path for path, _ in set(theirs) ^ set(base.target)})))
-    return f"{source.workflow} run {field_int(run, 'id', 'a run')} (head {head[:12]}; {differs})"
 
 
 def _newest_first(item: tuple[dict[str, object], _Source]) -> int:
@@ -340,11 +322,27 @@ def _past_cap(seen: dict[_Source, int], source: _Source) -> bool:
     return bool(source.job_prefix) and seen[source] > MAX_CALLER_RUNS
 
 
-def _accept_at_ttl(capped: _Source, boundary: str, since: datetime, held: int) -> None:
-    print(f"deploy-evidence: red guard: {_truncated(capped.workflow)}. ACCEPTED, not refused: {boundary} is on an "
-          f"older partition, and every run created since {since:%Y-%m-%dT%H:%M:%SZ} (the proof TTL) was read, "
-          "so no red newer than a job any proof can use is hidden; the guard judges the newest job of the "
-          f"{held} shard(s) read", file=sys.stderr)
+def _adds_nothing(config: EvidenceConfig, run: dict[str, object], source: _Source, fence: PartitionFence,
+                  newest: dict[str, ShardJob], boundary: str) -> bool:
+    """Whether the red guard learns nothing from ``run``, told WITHOUT its compare, the largest read of a run (3 MB):
+    it tested another commit, or (past a ``boundary`` only: proving one needs the compare) it ran other partition code
+    and no job of it recorded the target's assignment for a shard not yet held."""
+    if not _tests_its_head(run, source, config):
+        return True
+    if not boundary:
+        return False
+    head = str(field_text(run, "head_sha", f"a {source.workflow} run"))
+    jobs = _shard_jobs(config, run, source.job_prefix) if source.job_prefix else []
+    if source.job_prefix and not jobs:
+        return True
+    if fence.compatible(head):
+        return False
+    if (digests := fence.assignment_for(head)) is None:
+        return True
+    jobs = jobs or _shard_jobs(config, run)
+    if jobs and jobs[0].complete and all(job.name in newest for job in jobs):
+        return False  # it may end the walk
+    return not any(job.assignment and digests.get(job.name) == job.assignment and job.name not in newest for job in jobs)
 
 
 def read_newest_per_shard(config: EvidenceConfig, sha: str, now: datetime) -> tuple[ShardJob, ...]:
@@ -387,11 +385,13 @@ def read_newest_per_shard(config: EvidenceConfig, sha: str, now: datetime) -> tu
                 raise HistoryTruncatedError(_truncated(source.workflow))
             capped = source
         if capped is not None and _created(run, source) < since:
-            _accept_at_ttl(capped, boundary, since, len(newest))
+            accept_at_ttl(_truncated(capped.workflow), boundary, since, len(newest))
             break
+        if _adds_nothing(config, run, source, fences[source], newest, boundary):
+            continue
         jobs, older = _read_run(config, run, source, sha, cache, fences[source], base)
         if older and not boundary:
-            boundary = _boundary(base, run, source)
+            boundary = older_partition(base, run, source.workflow)
         for job in (job for job in jobs if job.counts):  # a job assigned otherwise is no evidence either way
             newest.setdefault(job.name, job)
         if jobs and jobs[0].complete and all(job.name in newest for job in jobs):  # a job assigned otherwise reads on

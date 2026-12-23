@@ -47,8 +47,7 @@ import actor_budgets_history as history
 import actor_budgets_report as report
 import actor_budgets_storage as storage
 from actor_budgets_config import RESOURCES, Budget, Budgets, load_budgets
-from actor_resources import CONFIG_NAME, default_config
-from actor_resources_config import ConfigError, Layout, load_layout, normal
+from actor_resources_config import CONFIG_NAME, ConfigError, Layout, default_config, load_layout, normal
 
 MEASURE = Path(__file__).absolute().with_name("actor_resources.py")
 MEASURE_TOTAL_SECONDS = 1620.0  # the measure's own ``--total-seconds``: every phase shares it

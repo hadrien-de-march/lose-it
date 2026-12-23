@@ -66,7 +66,8 @@ def meter(session, args, timeout):
             proc.communicate()
             raise ValueError(f"{args[0]} observation timed out")
     if not output.strip():
-        raise ValueError(f"{args[0]} observation failed: {errors.strip().splitlines()[-1:]}")
+        # Every line: an app-server refusal is followed by that server's own stderr, so the last line is not the reason.
+        raise ValueError(f"{args[0]} observation failed: {' '.join(errors.split()) or 'no output'}")
     result = json.loads(output)
     if not isinstance(result, dict) or result.get("session") != session:
         raise ValueError(f"{args[0]} returned no observation for the requesting session")

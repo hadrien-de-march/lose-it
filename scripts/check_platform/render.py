@@ -49,8 +49,10 @@ def render_table(ctx: Context, sections: dict[str, list[Row]]) -> str:
     out.append(totals_line("TOTAL", every))
     out.append(f"GitHub calls this run: {ctx.gh.calls} counted + ~{ctx.gh.helper_calls} inside reused helpers "
                "(cached answers cost none)")
-    out.append(f"exit {exit_code(every)} (0 no DANGER/FAIL/UNKNOWN, 1 any DANGER or FAIL, "
-               "2 UNKNOWN without DANGER or FAIL, or empty board)")
+    legend = "0 no FAIL/UNKNOWN, 1 any FAIL, 2 any UNKNOWN without FAIL"
+    if "DANGER" in counts(every):  # named only on a board that carries it, as in its totals line
+        legend = "0 no DANGER/FAIL/UNKNOWN, 1 any DANGER or FAIL, 2 UNKNOWN without DANGER or FAIL, or empty board"
+    out.append(f"exit {exit_code(every)} ({legend})")
     return "\n".join(out)
 
 

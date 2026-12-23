@@ -19,8 +19,9 @@ One row per room of ``check_platform.room_listeners`` (and per relay of that roo
 - WARN when a send of the last hour needed more than :data:`MANY_ATTEMPTS` Bot API attempts, or the relay reported
   no line yet;
 - NA when no relay of the room reported to the hub (``room_telegram/<room>`` FAILs for it); UNKNOWN when the hub does
-  not answer or refuses, and for one relay whose lines cannot be graded (it reports its log unreadable, no cursor):
-  the room's other relays are still graded.
+  not answer or refuses, and for one relay whose lines cannot be graded (it reports its log unreadable, no cursor, or
+  its last report is older than :data:`room_telegram.STALE`, so its lines say nothing about now): the room's other
+  relays are still graded.
 """
 
 from __future__ import annotations
@@ -121,14 +122,19 @@ def _load(room: str, directory: Path) -> Mirror:
     return Mirror(room, directory.name, where, lines)
 
 
-def reported(room: str, bot: str, report: Json, url: str) -> Mirror:
-    """One relay from the report its hub holds; an error it reports, or lines that cannot be graded, are kept as
-    the relay's own error."""
+def reported(room: str, bot: str, report: Json, url: str, now: datetime) -> Mirror:
+    """One relay from the report its hub holds; an error it reports, a report too old to speak for ``now``, or lines
+    that cannot be graded, are kept as the relay's own error."""
     where = f"{url} (relay {bot})"
     lines, error = report.get("sends"), report.get("error")
     try:
         if error is not None:
             raise MeasureError(f"read the send log of relay {bot}", f"the relay reports: {error}")
+        silent = room_telegram.age(report, now)
+        if silent > room_telegram.STALE:
+            raise MeasureError(f"GET {url}", f"relay {bot} last reported {int(silent.total_seconds() // 60)} min ago "
+                               f"(it reports every minute): its held lines do not show what was delivered since; "
+                               f"room_telegram/{room} grades the relay")
         if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
             raise MeasureError(f"GET {url}", f"relay {bot}: 'sends' is not a list of objects")
         covered_from(lines, where)
@@ -223,7 +229,7 @@ def _room_rows(ctx: Context, hub: str, room: str) -> list[Row]:
     except (reads.HubUnreachable, reads.HubRefused) as exc:
         return [room_telegram.hub_unknown(f"{ROW_PREFIX}{room}", TARGET, hub, reads.room_url(hub, room, "relays"),
                                           exc)]
-    found = [reported(room, bot, report, relays_url) for bot, report in sorted(relays.items())]
+    found = [reported(room, bot, report, relays_url, ctx.now) for bot, report in sorted(relays.items())]
     if not found:
         return [Row(f"{ROW_PREFIX}{room}", SECTION, Status.NA,
                     f"no relay of room {room} reported to the hub {hub} (room_telegram/{room} grades that)",

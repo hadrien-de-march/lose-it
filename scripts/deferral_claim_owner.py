@@ -130,10 +130,11 @@ def owner_digest(token: str) -> str:
 
 
 def validate_owner_token(token: str) -> str:
-    """``token`` when it is a usable owner identity, else refuse naming it."""
+    """``token`` when it is a usable owner identity, else refuse with its length only: the token is a credential."""
     if not token or len(token) > _TOKEN_MAX_CHARS or not token.isprintable() or any(c.isspace() for c in token):
         raise ClaimStoreError(
-            f"owner token {token!r} must be 1..{_TOKEN_MAX_CHARS} printable characters without whitespace"
+            f"owner token must be 1..{_TOKEN_MAX_CHARS} printable characters without whitespace; got {len(token)} "
+            "characters (the value is not shown: it is the credential a heartbeat is proven by)"
         )
     return token
 
@@ -250,8 +251,15 @@ def heartbeat_expired(claim: Path, holder: Mapping[str, object]) -> bool:
     """Whether a token claim's newest beat (the claim time counts) is older than its recorded TTL."""
     ttl = validate_heartbeat_ttl(holder.get("owner_heartbeat_ttl_s"), f"claim {claim}")
     now = time.time()
-    beats = (usable_timestamp(holder.get("claimed_at")), _beat_at(claim, holder.get("token")))
-    credible = [beat for beat in beats if beat is not None and beat <= now + _FUTURE_SKEW_S]
+    beats = {"claimed_at": usable_timestamp(holder.get("claimed_at")),
+             "heartbeat": _beat_at(claim, holder.get("token"))}
+    credible: list[float] = []
+    for name, beat in beats.items():
+        if beat is not None and beat > now + _FUTURE_SKEW_S:
+            print(f"deferral-claim: ignoring the {name} time of claim {claim}: {beat:.0f} is {beat - now:.0f} s ahead "
+                  f"of this host's clock ({now:.0f}), past the {_FUTURE_SKEW_S:.0f} s skew allowed", file=sys.stderr)
+        elif beat is not None:
+            credible.append(beat)
     if not credible:
         return True
     return now - max(credible) > ttl

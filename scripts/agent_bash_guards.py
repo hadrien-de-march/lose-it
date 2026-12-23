@@ -43,12 +43,24 @@ from typing import TextIO
 
 sys.path.append(str(Path(__file__).resolve().parent))
 
-import agent_bash_guards_pgrep as PGREP  # noqa: E402 -- the sibling directory is appended above
-import agent_bash_guards_rerun as RERUN  # noqa: E402
-import agent_bash_guards_search as SEARCH  # noqa: E402
-import agent_bash_guards_secrets as SECRETS  # noqa: E402
-import agent_bash_guards_stash as STASH  # noqa: E402
-from agent_bash_guards_shell import ShellReadError, Simple, resolve_dir, simple_commands  # noqa: E402
+try:
+    import agent_bash_guards_pgrep as PGREP  # the sibling directory is appended above
+    import agent_bash_guards_rerun as RERUN
+    import agent_bash_guards_search as SEARCH
+    import agent_bash_guards_secrets as SECRETS
+    import agent_bash_guards_stash as STASH
+    from agent_bash_guards_shell import ShellReadError, Simple, resolve_dir, simple_commands
+except ModuleNotFoundError as _absent:
+    # A half-synced repository. The hook is registered with ``onFailure: block``, so the exit 1 of an uncaught import
+    # error would refuse EVERY Bash call, the one that restores the file included. The call goes on, as it did before
+    # that field, and the session is told. Any other failure keeps its exit code and is refused.
+    if __name__ != "__main__" or not str(_absent.name).startswith("agent_bash_guards"):
+        raise
+    _NOTE = (f"hstack/agent-bash-guards: scripts/{_absent.name}.py is missing in this repository, so this command was "
+             "NOT inspected; run hstack sync to restore it")
+    print(_NOTE, file=sys.stderr)
+    print(json.dumps({"systemMessage": _NOTE}))
+    sys.exit(0)
 
 PREFIX = "hstack/agent-bash-guards"
 ALLOW = 0

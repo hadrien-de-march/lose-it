@@ -26,6 +26,7 @@ the watchdog could close a tracker whose section after the void seal was still o
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 
@@ -63,12 +64,11 @@ def tracker_void(
     comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str], *,
     run_gh: Callable[[Sequence[str]], str], repo: str, tracker: int,
 ) -> frozenset[int]:
-    """The void sealers of theme tracker ``repo#tracker`` (``void_seals``). The writer check runs FIRST, so a
-    read-only author's section or seal is refused before any sealer PR is read, and a stream with no seal makes
-    no ``gh`` call; an unreadable sealer refuses (``ThemeSectionError``), never reads as void or as a seal."""
-    if counted_sections(writer_checked_bodies(comments, permission_for))[1] is None:
-        return frozenset()
-    return void_seals(lambda args: run_gh(args), repo=repo, tracker=tracker, comments=comments)
+    """The void sealers of theme tracker ``repo#tracker`` before its first genuine seal (``void_seals``): a read-only
+    author's section or seal there is refused before its PR is read, nothing after the genuine seal is looked up, and
+    a stream with no seal makes no ``gh`` call; an unreadable sealer refuses (``ThemeSectionError``)."""
+    return void_seals(lambda args: run_gh(args), repo=repo, tracker=tracker, comments=comments,
+                      permission_for=permission_for)
 
 
 def void_checked_bodies(
@@ -94,6 +94,37 @@ def void_checked_theme_body(
 
     void = tracker_void(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     return theme_comments_body(comments, permission_for, void)
+
+
+def theme_body_reader(
+    repo: str, permission_for: Callable[[str], str], run_gh: Callable[[Sequence[str]], str]
+) -> Callable[[int], str]:
+    """``number`` -> theme tracker ``repo#number``'s :func:`void_checked_theme_body`, read live: how the reviewer's
+    render step reads a fold line's destination (``_theme_inventory_scope.verified_folded``). A failed read, another
+    issue's answer or a comment list that is not one is a ``ThemeSectionError`` naming the destination."""
+
+    def read(number: int) -> str:
+        where = f"fold destination {repo}#{number}"
+        try:
+            raw = run_gh(["issue", "view", str(number), "--repo", repo, "--json", "number,url,comments"])
+        except ThemeSectionError as exc:
+            raise ThemeSectionError(f"{where}: {exc}") from exc
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ThemeSectionError(f"{where}: unreadable `gh` answer {raw[:160]!r}") from exc
+        url = str(row.get("url") or "") if isinstance(row, dict) else ""
+        if not url.lower().endswith(f"/{repo.lower()}/issues/{number}") or row.get("number") != number:
+            raise ThemeSectionError(f"{where}: `gh` answered another issue {raw[:160]!r}")
+        comments = row.get("comments")
+        if not isinstance(comments, list):
+            raise ThemeSectionError(f"{where}: gh returned {type(comments).__name__} for comments, not a list")
+        try:
+            return void_checked_theme_body(comments, permission_for, run_gh=run_gh, repo=repo, tracker=number)
+        except ValueError as exc:  # ThemeSectionError and ManifestError are both one
+            raise ThemeSectionError(f"{where}: {exc}") from exc
+
+    return read
 
 
 def void_trusted_bodies(
@@ -130,5 +161,5 @@ def void_checked_section_state(
     state = checked_section_state(comments, permission_for, tracker=tracker)
     if state.sealed_by is None:
         return state
-    void = void_seals(run_gh, repo=repo, tracker=tracker, comments=comments)
+    void = void_seals(run_gh, repo=repo, tracker=tracker, comments=comments, permission_for=permission_for)
     return checked_section_state(comments, permission_for, tracker=tracker, void=void)

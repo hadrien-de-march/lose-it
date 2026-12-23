@@ -64,10 +64,11 @@ def _reviewed_closed_tracker(
     run_gh: GhRunner, spec: _TrackerAcceptance, *, candidates: _TrackerCandidates, blocking: tuple[str, ...]
 ) -> tuple[int, str] | None:
     """The lowest CLOSED tracker whose live body omits only LOW records and whose closure is proven."""
-    # Identity from the discovered snapshot keeps the re-reads to the few trackers that record this head.
-    identified = {n: row for row in candidates.rows if (n := _tracker_row_identity(row)) is not None}
+    # Identity from the discovered snapshots keeps the re-reads to the few trackers that record this head; one issue
+    # may have several snapshots (hstack#6760 review), and any of them that matches earns the live re-read.
     provisional = {
-        n for n, row in identified.items() if _omits_only_advisory(row, number=n, spec=spec, blocking=blocking)
+        n for row in candidates.rows if (n := _tracker_row_identity(row)) is not None
+        and _omits_only_advisory(row, number=n, spec=spec, blocking=blocking)
     }
     for number in sorted(provisional):
         live = _reread_issue_row(run_gh, repo=spec.repo, number=number)

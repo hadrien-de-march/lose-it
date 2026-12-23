@@ -44,7 +44,9 @@ from _gh_rest_etag_cache import (
     run_gh,
     write_record,
 )
+from _own_pr_review_state_dirty import is_dirty
 from _own_pr_review_state_parse import JsonObject
+from gh_backoff import graphql_bucket, refusal_line, run_with_backoff
 
 T = TypeVar("T")
 
@@ -192,9 +194,11 @@ def read_pull(pr: int, repo: str | None, run: Runner = run_gh) -> JsonObject:
     key = cache_key(endpoint)
     cached = read_record(key, quiet=True)  # the get_json below names an unreadable entry, once
     prior = _cached_pull(cached)
+    if prior is not None and is_dirty(_pull_fields(prior)):  # its tip is optional: rest_pr_view reads it last
+        prior = None
     tip = _base_tip(prior, pr, run) if prior is not None else None
     pull = get_json(endpoint, run, since=_since(cached, prior, tip), extra=_tip_fields(tip))
-    if prior is None:
+    if prior is None and not is_dirty(_pull_fields(pull)):  # a conflict is known: a throttled tip must not hide it
         _stamp_tip(key, pull, pr, run)
     return pull
 
@@ -247,6 +251,18 @@ def _base_tip(pull: JsonObject, pr: int, run: Runner) -> BaseTip | None:
     return ref, sha, moved_at
 
 
+def _conflicting_tip(pull: JsonObject, pr: int, run: Runner) -> str | None:
+    """The base branch's tip now, which GitHub merges the head of a conflicting PR against. The PR's own
+    ``base.sha`` (``baseRefOid``) is not it: it keeps the tip of the PR's last push while the branch moves on. ``None``,
+    named on stderr, when it cannot be read: the conflict itself is known, only its files are not."""
+    try:
+        tip = _base_tip(pull, pr, run)
+    except RestRateLimited as exc:
+        print(f"own_pr_review_state: base tip of conflicting PR #{pr} not read ({exc})", file=sys.stderr)
+        return None
+    return tip[1] if tip is not None else None
+
+
 def _since(cached: Record | None, prior: JsonObject | None, tip: BaseTip | None) -> str | None:
     """The cached ``Last-Modified`` when a date revalidation cannot hide a change the classifier reads, else ``None``.
 
@@ -296,6 +312,8 @@ def rest_pr_view(pr: int, repo: str | None, run: Runner = run_gh) -> JsonObject:
     statuses = _dicts(get_all(f"repos/{full}/commits/{sha}/status", "statuses", run)) if sha else []
     payload["statusCheckRollup"] = [check_run_row(r) for r in checks] + [status_row(r) for r in statuses]
     payload["closingIssuesReferences"] = closing_refs(full, pr, str(pull.get("updated_at") or ""), sha, run)
+    if is_dirty(payload):  # last: optional, so a throttle here costs no required read
+        payload["baseTipOid"] = _conflicting_tip(pull, pr, run)
     return payload
 
 
@@ -315,9 +333,16 @@ def closing_refs(repo: str, pr: int, updated_at: str, head: str, run: Runner = r
 
 
 def _query_closing_refs(repo: str, pr: int, run: Runner) -> list[object]:
+    """The query under the shared backoff; a throttle is :class:`RestRateLimited`, so no caller answers it with one
+    more GraphQL read of the same limited account (hstack#6676 review)."""
     owner, name = repo.split("/", 1)
-    done = run(["gh", "api", "graphql", "-f", f"query={_CLOSING_REFS_QUERY}", "-f", f"owner={owner}",
-                "-f", f"name={name}", "-F", f"number={pr}"])
+    argv = ["gh", "api", "graphql", "-f", f"query={_CLOSING_REFS_QUERY}", "-f", f"owner={owner}",
+            "-f", f"name={name}", "-F", f"number={pr}"]
+    done = run_with_backoff(lambda: run(argv), f"gh api graphql closingIssuesReferences of {repo}#{pr}",
+                            probe=lambda: graphql_bucket(run))
+    limited = refusal_line(done)
+    if limited is not None:
+        raise RestRateLimited(f"closingIssuesReferences of {repo}#{pr}: {limited}")
     if done.returncode != 0:
         raise RestUnavailable(f"closingIssuesReferences of {repo}#{pr}: gh api graphql exited {done.returncode}: "
                               f"{(done.stderr or '').strip()[:200]}")

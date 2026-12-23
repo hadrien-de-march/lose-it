@@ -14,8 +14,8 @@ the design; this module is the ONE place its shapes are written and read.
   seal never count, and the next deferral of the theme opens a new tracker. Only the follow-up that closes the
   tracker seals it; a partial never does (hstack#5594). A tracker takes new sections only while its OPEN sections
   stay within the 16 KB cap (OPERATOR RULING 2026-12-13, DECIDED c7666382663;
-  ``_deferral_theme_cap``), so a theme may hold N open trackers; they seal oldest first
-  (``_deferral_pickup_partial.successor_refusal``).
+  ``_deferral_theme_cap``), so a theme may hold N open trackers; they seal and close in ANY order (founders'
+  decision, 2026-12-22, hstack#5728 comment 7970965156).
 * Open trackers are found by :func:`open_titled_numbers`, a REST listing, never the lagging search index.
 * Comments are open to anyone who can comment, so a section or seal counts only from an author with
   write, maintain or admin permission on the repository: every reader that trusts sections reads the
@@ -27,15 +27,12 @@ Stdlib only: the merge gate loads this file by path, never from ``sys.path``.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
-import sys
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-#: The label every tracker is filed with (``deferral_tracker_key.create_tracker_issue``); the open listing keys on it.
-TRACKER_LABEL = "deferred-medium"
 THEME_TITLE_PREFIX = "Deferred MEDIUM findings, theme "
 THEME_NAME_PATTERN = r"[a-z0-9][a-z0-9-]*"
 THEME_TITLE_RE = re.compile(r"^Deferred MEDIUM findings, theme (" + THEME_NAME_PATTERN + r")$")
@@ -87,14 +84,15 @@ def tracker_theme(title: str, body: str) -> str | None:
 
 
 def open_titled_numbers(run_gh: Callable[[list[str]], str], *, repo: str, title: str) -> list[int]:
-    """Every OPEN ``deferred-medium`` issue of *repo* titled exactly *title*, oldest first.
+    """Every OPEN issue of *repo* titled exactly *title*, whatever its labels, oldest first.
 
     Listed through the REST issues endpoint, every page, never the search API: its index lags, and on hstack
-    2026-12-02 a deferral filed #5721 ~2.5 min after #5720 because a search hid the open #5720. An empty or
-    unparseable answer is a :class:`ThemeSectionError`: "could not list" never reads as "no tracker", which files
-    a duplicate."""
-    where = f"the REST listing of open {TRACKER_LABEL} issues of {repo}"
-    raw = run_gh(["api", f"repos/{repo}/issues?labels={TRACKER_LABEL}&state=open&per_page=100", "--paginate"])
+    2026-12-02 a deferral filed #5721 ~2.5 min after #5720 because a search hid the open #5720. Never by label
+    either: a tracker that lost its label was not listed, so the next parent filed a second one beside
+    it (#5728); the append path labels again the tracker it takes. An empty or unparseable answer is a
+    :class:`ThemeSectionError`: "could not list" never reads as "no tracker", which files a duplicate."""
+    where = f"the REST listing of open issues of {repo}"
+    raw = run_gh(["api", f"repos/{repo}/issues?state=open&per_page=100", "--paginate"])
     numbers = [_listed_number(row, title, where) for page in _json_pages(raw, where) for row in page]
     return sorted(number for number in numbers if number is not None)
 
@@ -219,30 +217,31 @@ _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9]+)?")
 
 
 def repo_permission(repo: str) -> Callable[[str], str]:
-    """THE one permission lookup: *repo*'s reader ``login`` -> GitHub's collaborator ``permission``, each asked once.
+    """THE one permission lookup: ``login`` -> its GitHub ``permission`` on *repo*, each asked once, failed or not.
 
     The Actions bot (:data:`ACTIONS_BOT_LOGINS`) is ``write`` without a call. Any other login that is not one, or a
     failed ``gh api`` read, is a :class:`ThemeSectionError` naming the author and the repository: never read as
     "no permission", which would hide a broken lookup behind a refusal.
     """
-    seen: dict[str, str] = {login: "write" for login in ACTIONS_BOT_LOGINS}
+    seen: dict[str, str | ThemeSectionError] = {login: "write" for login in ACTIONS_BOT_LOGINS}
+    lock = threading.Lock()
 
     def permission(login: str) -> str:
-        if login not in seen:
-            if _LOGIN_RE.fullmatch(login) is None:
-                raise ThemeSectionError(
-                    f"author {login!r} is not a GitHub login, so its permission on {repo} is unknown"
-                )
-            cmd = ["gh", "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission"]
-            try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise ThemeSectionError(f"cannot read {login!r}'s permission on {repo}: {exc}") from exc
-            if result.returncode != 0:
-                raise ThemeSectionError(f"cannot read {login!r}'s permission on {repo} (rc={result.returncode}): "
-                                        f"{result.stderr.strip()}")
-            seen[login] = result.stdout.strip()
-        return seen[login]
+        if login not in seen and _LOGIN_RE.fullmatch(login) is None:
+            raise ThemeSectionError(f"author {login!r} is not a GitHub login, so its permission on {repo} is unknown")
+        with lock:  # one lookup per login, failed or not, whichever thread asks first
+            if login not in seen:
+                cmd = ["gh", "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission"]
+                try:
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    seen[login] = ThemeSectionError(f"cannot read {login!r}'s permission on {repo}: {exc}")
+                else:
+                    seen[login] = result.stdout.strip() if (rc := result.returncode) == 0 else ThemeSectionError(
+                        f"cannot read {login!r}'s permission on {repo} (rc={rc}): {result.stderr.strip()}")
+            if isinstance(answer := seen[login], ThemeSectionError):
+                raise ThemeSectionError(str(answer))
+            return answer
 
     return permission
 
@@ -280,8 +279,9 @@ def writer_checked_bodies(
                 f"comment {position} has no string body or no createdAt: its text or order is unknown"
             )
     ordered = sorted(enumerate(comments), key=lambda pair: (str(pair[1]["createdAt"]), pair[0]))
+    voided = frozenset(void)  # read once per row: a one-shot iterable would be spent on the first
     for position, row in ordered:
-        sections, seal = counted_sections([str(row["body"])], void)
+        sections, seal = counted_sections([str(row["body"])], voided)
         if sections or seal is not None:
             _check_writer(position, row, permission_for)
         if seal is not None:
@@ -293,11 +293,17 @@ def _sha_matches(a: str, b: str) -> bool:
     return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
 
 
+def same_round(sections: Sequence[Section], *, parent: int, source_sha: str) -> list[Section]:
+    """The *sections* of *parent* at ``source_sha``, in order."""
+    return [section for section in sections
+            if section.parent == parent and _sha_matches(section.source_sha, source_sha.lower())]
+
+
 def parent_section(comment_bodies: Sequence[str], *, parent: int, source_sha: str, tracker: int) -> Section:
     """The parent's OWN counted section whose Source SHA is ``source_sha``; refuses naming what it found."""
     sections, sealed_by = counted_sections(comment_bodies)
     own = [section for section in sections if section.parent == parent]
-    matching = [section for section in own if _sha_matches(section.source_sha, source_sha.lower())]
+    matching = same_round(own, parent=parent, source_sha=source_sha)
     if matching:
         return matching[-1]
     found = ", ".join(f"#{s.parent}@{s.source_sha[:8]}" for s in sections) or "none"
@@ -307,11 +313,6 @@ def parent_section(comment_bodies: Sequence[str], *, parent: int, source_sha: st
         f"theme tracker #{tracker} has no counted section for parent #{parent} with Source SHA "
         f"{source_sha[:12] or 'MISSING'} (this parent's sections: {own_shas}; all counted sections: {found}{sealed})"
     )
-
-
-# The seal order (OPERATOR RULING 2026-12-01, hstack#5572; N open trackers per theme since the 16 KB cap, OPERATOR
-# RULING 2026-12-13, DECIDED c7666382663), read by the pickup's seal, the close check
-# and the append path alike.
 
 
 def closing_prs(row: Mapping[str, object], where: str) -> frozenset[int]:
@@ -325,70 +326,23 @@ def closing_prs(row: Mapping[str, object], where: str) -> frozenset[int]:
     return frozenset(n for n in numbers if isinstance(n, int))
 
 
-def tracker_sealers(
-    run_gh: Callable[[list[str]], str], *, repo: str, number: int, permission_for: Callable[[str], str],
-    void_of: Callable[[int, Sequence[Mapping[str, object]]], frozenset[int]],  # _theme_inventory_scope.void_reader
-) -> frozenset[int]:
-    """The PRs sealing tracker ``repo#number``: its writer-checked ``**Sealed by:**``, else its closing PRs. A
-    partial's seal is void (hstack#5756), so it holds no successor (``older_sealed``, ``link_seals``)."""
-    where = f"theme tracker {repo}#{number}"
-    row = _json_object(run_gh(["issue", "view", str(number), "--repo", repo, "--json", "comments"]), where)
-    comments = row.get("comments")
-    if not isinstance(comments, list):
-        raise ThemeSectionError(f"{where}: `gh issue view` returned no comment list: {str(row)[:160]!r}")
-    sealed_by = counted_sections(writer_checked_bodies(comments, permission_for))[1]
-    if sealed_by is not None:
-        void = void_of(number, comments)
-        sealed_by = counted_sections(writer_checked_bodies(comments, permission_for, void), void)[1]
-    return frozenset({sealed_by}) if sealed_by is not None else _closing_links(run_gh, repo=repo, number=number)
-
-
-def _closing_links(run_gh: Callable[[list[str]], str], *, repo: str, number: int) -> frozenset[int]:
-    """Issue ``repo#number``'s closing PRs, read through GraphQL (``gh issue view --json`` on the CI runners' gh
-    does not know the field, hstack#5728, hstack#6193); unreadable or truncated is refused."""
-    scripts_dir = os.path.dirname(os.path.abspath(__file__))  # the merge gate loads this file by path
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from _closing_refs_graphql import ClosingRefsError, closing_refs
-
-    try:
-        refs = closing_refs(run_gh, repo=repo, number=number)
-    except ClosingRefsError as exc:
-        raise ThemeSectionError(str(exc)) from exc
-    return closing_prs({"closedByPullRequestsReferences": refs}, f"the closing links of {repo}#{number}")
-
-
-def _json_object(raw: str, where: str) -> dict[str, object]:
-    """``gh``'s JSON object answer; anything else is refused naming *where*."""
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ThemeSectionError(f"{where}: unreadable `gh` answer: {raw[:160]!r}") from exc
-    if not isinstance(parsed, dict):
-        raise ThemeSectionError(f"{where}: `gh` answered no JSON object: {raw[:160]!r}")
-    return parsed
-
-
-def older_sealed(
-    run_gh: Callable[[list[str]], str], *, repo: str, title: str, tracker: int, permission_for: Callable[[str], str],
-    void_of: Callable[[int, Sequence[Mapping[str, object]]], frozenset[int]],  # _theme_inventory_scope.void_reader
-) -> dict[int, frozenset[int]]:
-    """The OPEN trackers titled *title* older than *tracker* (REST listing), each with the PRs sealing it."""
-    older = [n for n in open_titled_numbers(run_gh, repo=repo, title=title) if n < tracker]
-    sealers = {n: tracker_sealers(run_gh, repo=repo, number=n, permission_for=permission_for, void_of=void_of)
-               for n in older}
-    return {n: prs for n, prs in sealers.items() if prs}
-
-
-def successor_holders(older: Mapping[int, frozenset[int]]) -> dict[int, frozenset[int]]:
-    """THE rule: the older sealed trackers (:func:`older_sealed`) every seal or closing link on the newer tracker must
-    wait for, whichever PR asks, a PR sealing the older tracker too included (DECIDED on hstack#5728, option 1,
-    comment 7360652028), so seals and closes land oldest first. The 16 KB cap lets a theme hold N open trackers
-    (OPERATOR RULING 2026-12-13, DECIDED c7666382663); only this order stays."""
-    return {n: prs for n, prs in older.items() if prs}
+def local_closes(nodes: Sequence[object], repo: str) -> list[int]:
+    """The issues of *repo* among a PR's ``closingIssuesReferences`` *nodes*: an issue of another repository closes
+    nothing here, whatever its number. A node naming no number or no repository is refused, never read as foreign."""
+    found: list[int] = []
+    for node in nodes:
+        home = node.get("repository") if isinstance(node, Mapping) else None
+        name = home.get("nameWithOwner") if isinstance(home, Mapping) else None
+        number = node.get("number") if isinstance(node, Mapping) else None
+        if not isinstance(name, str) or not name or not isinstance(number, int) or isinstance(number, bool):
+            raise ThemeSectionError(f"closingIssuesReferences holds {node!r:.160}, no issue number and repository")
+        if name.casefold() == repo.casefold():
+            found.append(number)
+    return found
 
 
 def link_seals(older: Mapping[int, frozenset[int]], links: frozenset[int]) -> bool:
-    """Whether a tracker's closing links seal it: only where the rule holds nothing; a held link the close check
-    refuses, so the tracker keeps taking sections while it has room under the 16 KB cap."""
-    return bool(links) and not successor_holders(older)
+    """Whether a tracker's closing *links* seal it: any link does, whatever its siblings of the theme are (founders'
+    decision, 2026-12-22, hstack#5728 comment 7970965156). *older*, the older sealed trackers, no longer matters; it
+    stays in the signature because a consumer's own board reader passes it."""
+    return bool(links)

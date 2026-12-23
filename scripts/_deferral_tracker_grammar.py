@@ -45,12 +45,14 @@ PER_PARENT_OWNER_RE = re.compile(r"^owner: (.+)$")
 PER_PARENT_SHA_RE = re.compile(r"^\*\*Source SHA:\*\* `([0-9a-fA-F]{7,40})`[ \t]*$")
 #: A heading that opens (or reopens) a block of originals: its text starts with MEDIUM or HIGH.
 ORIGINALS_HEADING_RE = re.compile(r"\A(?:(?:source|deferred)\s+)?(?:MEDIUM|HIGH)S?\b", re.IGNORECASE)
-#: A heading that opens a block of non-originals. ``LOW`` is upper case only ("why it is low risk" is prose);
+#: A heading that opens a block of non-originals. Inside a longer title ``LOW`` is upper case only ("why it is low
+#: risk" is prose); a title that is nothing but the severity and its count (``Low (1)``) counts in any case;
 #: "advisory" / "also carried" only as the heading's title ("postgres advisory lock" is neutral: fail closed);
 #: "fixed in the description" heads the description-only MEDIUMs a writer posts ticked (medium-followups row 6,
 #: ``codex_own_pr._theme_description_fixed``): their claim is gone from the PR description, so nothing grades them.
 NON_ORIGINALS_HEADING_RE = re.compile(
-    r"\bLOW\b|(?i:\A[\W_]*(?:advisory|also\s+carried|fixed\s+in\s+the\s+description)\b)")
+    r"\bLOW\b|(?i:\A[\W_]*low[\W_]*(?:\d+[\W_]*)?\Z)"
+    r"|(?i:\A[\W_]*(?:advisory|also\s+carried|fixed\s+in\s+the\s+description)\b)")
 #: A top-level numbered item (at most three spaces of indent), its number and its first line.
 _NUMBERED_RE = re.compile(r"^ {0,3}\d{1,4}[.)][ \t]+(\S.*)$")
 #: The first ``path:line`` a numbered item's first line cites: the path holds a ``/`` or a ``.``.

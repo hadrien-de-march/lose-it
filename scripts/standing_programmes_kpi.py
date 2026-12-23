@@ -94,7 +94,8 @@ class ProgrammeVerdict:
     owner: str | None = None
     #: The plan's own state (``open``, ``done``, ``paused-by-operator``); ``None`` when its header cannot be read.
     status: str | None = None
-    #: Planned PRs merged, planned PRs in all, and the first one not yet merged or dropped as ``(key, title)``.
+    #: Planned PRs merged (recorded, or proved by a merged PR), planned PRs in all, and the first one not yet merged or
+    #: dropped as ``(key, title)``.
     merged: int = 0
     total: int = 0
     upcoming: tuple[str, str] | None = None
@@ -161,7 +162,7 @@ def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
     reported = {found for found, _ in lines}
     level = next((severity for severity in ("FAIL", "WARN") if severity in reported), lines[0][0])
     reasons = tuple(reason for _, reason in lines)
-    shape = _shape(programme)
+    shape = _shape(programme, merged)
     if not any(reason.startswith(STALLED) for reason in reasons):
         return ProgrammeVerdict(rel, programme.ident, level, reasons, owner=owner, **shape)
     unbuilt = _next_unbuilt(programme, merged)
@@ -170,17 +171,24 @@ def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
                             others, owner, **shape)
 
 
+def _built_rows(programme: Programme, merged: Mapping[int, str] | None) -> frozenset[str]:
+    """The keys of the todo/building rows a merged PR built, whatever the plan still says."""
+    named = merged_rows(merged, programme.ident) if merged is not None else {}
+    return frozenset(pr.key for pr in programme.prs if pr.state in UNBUILT and pr.key in named)
+
+
 def _next_unbuilt(programme: Programme, merged: Mapping[int, str] | None) -> PlannedPr:
     """The first row the stall waits on: unbuilt or operational, and not a todo/building row a merged PR built."""
-    built = merged_rows(merged, programme.ident) if merged is not None else {}
-    return next(pr for pr in programme.prs if pr.state in UNBUILT | {"operational"}
-                and not (pr.state in UNBUILT and pr.key in built))
+    built = _built_rows(programme, merged)
+    return next(pr for pr in programme.prs if pr.state in UNBUILT | {"operational"} and pr.key not in built)
 
 
-def _shape(programme: Programme) -> dict[str, object]:
-    """The plan's status, merged/total count and next unfinished row, for the board's one row per programme."""
-    upcoming = next((pr for pr in programme.prs if pr.state not in ("merged", "dropped")), None)
-    return {"status": programme.status, "merged": sum(pr.state == "merged" for pr in programme.prs),
+def _shape(programme: Programme, merged: Mapping[int, str] | None) -> dict[str, object]:
+    """The plan's status, merged/total count and next unfinished row, for the board's one row per programme. A row a
+    merged PR built counts as merged, so the board agrees with the verdict."""
+    built = _built_rows(programme, merged)
+    upcoming = next((pr for pr in programme.prs if pr.state not in ("merged", "dropped") and pr.key not in built), None)
+    return {"status": programme.status, "merged": sum(pr.state == "merged" or pr.key in built for pr in programme.prs),
             "total": len(programme.prs), "upcoming": None if upcoming is None else (upcoming.key, upcoming.title)}
 
 

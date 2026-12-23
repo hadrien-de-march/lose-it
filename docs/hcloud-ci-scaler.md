@@ -28,7 +28,7 @@ defaults to that file and overrides it.
 | --- | --- |
 | `provider` | `hetzner`, or `none` (the CLI logs and exits 0, touching nothing) |
 | `location`, `server_type` | the placement the box is created in |
-| `fallback_locations` | optional, none when absent: provider locations tried, in order, after `location` when it refuses a create (`resource_unavailable`). Rendered as `locations: [<location>, <fallbacks>...]`, the ladder `hcloud_ci_scaler_create.py` already walks for every kind, at the same server types and prices. A non-empty list, no location twice and not `location` itself, else the config load fails naming the key |
+| `fallback_locations` | optional, none when absent: provider locations tried, in order, after `location` when it refuses a create (`resource_unavailable`). Rendered as `locations: [<location>, <fallbacks>...]`, the ladder `hcloud_ci_scaler_create.py` already walks for every kind, with the same server types. The scaler knows ONE hourly price per server type, whatever the location: where a type's rate differs between them, set its `price_table_eur_per_hour` entry to the highest rate on the ladder, or the spend ceiling understates the spend. A non-empty list, no location twice and not `location` itself, else the config load fails naming the key |
 | `pool_label` | the demand label of the default (single) kind |
 | `max_ephemeral` | hard cap on live throwaway boxes, shared by every kind |
 | `spend_ceiling_eur_per_day` | rendered as the per-hour ceiling `/ 24` |
@@ -98,7 +98,8 @@ declare a kind for it BEFORE the shard kind, built from the same recipe so its w
 The scaler then buys deploy boxes first under the same count cap and EUR/h ceiling, measures the deploy demand apart
 from the scheduled shard demand, and keeps a deploy box past its billing edge only for deploy work. Only the
 workflow side chooses the label: route the shard jobs of a deploy dispatch to it, and keep the scheduled run on the
-shard label. Nothing changes until a kind is declared, and a declared kind with nothing queued changes no tick. Kinds
+shard label. Nothing changes until a kind is declared, and a declared kind with no job queued and no box of its own
+changes no tick (an idle deploy box is still handed back at its billing edge). Kinds
 stay isolated: a freed shard box never takes a deploy job (operator decision of 2026-11-28, "Keep kinds isolated",
 hstack#5288), where the reference consumer lets one register for it. Rejecting a slow box is the separate
 `box_speed_gate` above.
@@ -180,10 +181,10 @@ decision derives from live listings, so two ticks converge.
    An idle repository costs one run listing instead of five: after a full read
    that found no active run, the tick reads only the newest page of runs, and
    while that page is unchanged it reads no further. The record (`idle-*.json`
-   in the state directory's `github-http-cache`) stands for 5 minutes at most,
-   then the next tick reads in full. So a new run, or a re-run of a run on that
+   in the state directory's `github-http-cache`) stands for under 5 minutes:
+   the first tick from 5 minutes after the full read reads in full again. So a new run, or a re-run of a run on that
    page (the newest 100), is seen on the next tick as before; only a re-run of
-   an older run can wait, up to those 5 minutes. A missing or damaged record
+   an older run can wait, until that tick. A missing or damaged record
    means a full read.
 4. **Probe** every running box with a public IPv4 over SSH for its
    between-jobs phase (see [Box reuse](#box-reuse)). A failed probe is data,
@@ -342,7 +343,7 @@ boxes listen, still holding the tick lock, the tick re-probes the boxes it read
 mid-job (`running` with a busy registration, or `cleaning`) every 5 s for
 `--follow-seconds` (default 45, `0` turns it off), and hands each one that now
 reads `awaiting-config` its config at once, exactly where the idle-box pass
-would (`hcloud_ci_scaler_follow.py`). A box gets at most one config per tick:
+would (`hcloud_ci_scaler_follow.py`). A box gets at most one config from this loop:
 one handed a config, or whose delivery is uncertain, leaves the watch; a box the
 tick already handed one, re-aimed or left awaiting is never watched. A box past
 its retain minute or under the memory floor is left to the next tick. The loop
@@ -358,17 +359,30 @@ the queued jobs and the runners (two GitHub reads a pass, at most four a minute)
 (`plan.measure`, then `reuse_candidates`: kinds apart, the per-kind reusable limit, a still-listed previous
 registration skips the box) and mints and delivers one single-job config per chosen box through the tick's own
 delivery (`hcloud_ci_scaler_refeed.py`). It buys and deletes no box and raises no cap: `max_ephemeral`, the
-spend ceiling and every per-kind limit stay the tick's. A box is fed at most once a tick; a box the tick served,
-a busy, cleaning or exiting box and a box near its billing edge are never candidates. A failed read or feed
+spend ceiling and every per-kind limit stay the tick's. A busy, cleaning or exiting box and a box near its billing
+edge are never candidates. A failed read or feed
 backs off exponentially (15 s x 2^failures, capped at 120 s), a delivery that provably did not land keeps the
 box (the tick releases the unused registration), and an exhausted mint drops the box for the tick. The tick
 summary lists the boxes it served in `refed` (they are also in `reused`: each took a queued job).
 The two loops share ONE window: the follow loop runs a due re-feed pass between its own polls, so a box that stays
-busy all window never starves the re-feed, and the window ends at once when no box is left to feed. Its second
+busy all window never starves the re-feed, and the window ends at once when no box is left to feed. Each box's retain deadline stays the one of the billing hour the tick read it in. A config that
+provably did not land gives its queued job back at once, so another box can take it at the next pass. Its second
 queue read keeps the tick's own: in a pool it is `PooledGithub.refresh_queued_jobs`, which keeps the tick's claims
 and mint times (the served ledger and the charge record read them) and never offers a job a mint already took;
 with no such read wired the loop stays off. A failed read is a handoff failure of the tick (its exit shows it),
 and an unreadable probe is that box's failure, reported once per box per tick across both loops.
+
+**A box is served as often as it comes back, for as long as there is work.** Most jobs end in under a minute, so a
+box served early in the window used to stand idle until the next tick. A box handed a config, by the tick or by
+either loop, is a candidate again once that config is proven spent: the box awaits a config, its own count of jobs
+served moved since the hand-out, and its registration left GitHub's list. So a box never holds two pending configs.
+A box whose delivery is uncertain leaves the loop for the next tick. In a pool the window also grows, slot by slot,
+up to `--refeed-max-seconds` (default 180, `--refeed-seconds` or less = never) while the last queue read left jobs
+a box of the loop could take: the rest of a tick serves no box, so 45 s of service left the pool idle most of the
+time. Those jobs are handed out from that read for 120 s before the queue is read again, since a read of 14
+members takes 20 to 40 s and no box is served meanwhile. An empty queue ends the window as before, with no further
+read. The window never grows past the first retain deadline of a box this tick has not judged, so a tick always
+judges a box before its paid hour ends (`hcloud_ci_scaler_refeed_window.py`).
 
 **Each box's failure is that box's (hstack#5753).** Every JIT mint goes through
 `hcloud_ci_scaler_box_jit.RetryingMints`: a transient HTTP 500/502/503/504 is
@@ -786,7 +800,10 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    log; a deletion or a listing that fails is journaled and logged, never fails the build, and leaves a recorded
    leftover named for the next build.
    `python3 scripts/hstack_pool_mirror_image_prune.py [--dry-run]` runs the same step by hand on the scaler host:
-   the dry run prints what would be deleted and deletes nothing.
+   the dry run prints what would be deleted and deletes nothing. A run that is not dry holds the build lock
+   (`hstack-pool-mirror-build.lock`; it is refused while a build holds it) and appends its deletions to the build
+   record's `pruned`, with the leftovers still to delete, or, with no build record, to
+   `~/.<slug>/hstack-pool-mirror-image-prune.json`.
 
 Both boxes are deleted whatever happens, by the server id their create returned, and their pinned host keys
 forgotten. Each box name ends in the build's random run id, also in the box's `<slug>-pool-mirror-run` label,
@@ -894,7 +911,7 @@ The installer records the current `PATH` and the token file's path, never its
 contents, in the user's LaunchAgent. It refuses an absent or unreadable token
 reference. Every tick resolves the configured GitHub account independently of
 ambient tokens and runs the sibling scaler once. launchd serializes ticks and
-runs one at load, then every configured interval (minimum 15 seconds; default 60). The log
+runs one at load, then every configured interval (minimum 10 seconds; default 60). The log
 is `~/Library/Logs/<slug>-hcloud-ci-scaler-launchd.log`.
 
 The box cap and hourly share of `spend_ceiling_eur_per_day` remain the scaler's
@@ -1082,6 +1099,7 @@ failure (the reason is on stderr), `2` a usage error, `3` a BLIND tick: the GitH
 | `--grace-minutes` | 10 |
 | `--billing-retain-minute` | 55 |
 | `--follow-seconds` | 45 (0 = no follow loop; hstack#5753) |
+| `--refeed-max-seconds` | 180 (the re-feed window's longest, while queued jobs a present box could take are left) |
 | `--locations`, `--server-types` | the configured placement |
 | `--price TYPE=EUR` | `price_table_eur_per_hour`; repeatable |
 | `--settings` | `scripts/lib/hcloud_ci_scaler_config.json` |

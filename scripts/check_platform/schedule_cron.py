@@ -5,20 +5,23 @@ that fires unevenly (``0 9 * * 1-5``: five fires, then a 66 h weekend) is judged
 is never owed sooner than the next fire. Standard library only; a malformed cron raises :class:`CronError` naming
 the expression, never a default interval.
 
-The gap is measured over one fixed leap year (2024), so a monthly, yearly or 29 February cron is covered; a cron
-with fewer than two fires in that year reads as one year. Day-of-month and day-of-week follow POSIX: both
-restricted means either may match.
+The gap is measured over one whole Gregorian cycle (400 years, after which dates and weekdays repeat), its closing
+boundary included, so a seasonal cron counts the months it skips and a 29 February one the 8 years around a century
+that is no leap year. A cron no calendar day matches (30 February) is refused. Day-of-month and day-of-week follow
+POSIX: both restricted means either may match.
 """
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, timedelta
+from functools import cache
 from typing import Final
 
 MINUTES_PER_DAY: Final = 1440
-#: A leap year, so ``0 0 29 2 *`` has a fire in the measured window.
-WINDOW_START: Final = date(2024, 1, 1)
-WINDOW_DAYS: Final = 366
+#: Any 400 consecutive years hold the whole calendar: 146,097 days, a whole number of weeks.
+CYCLE_YEARS: Final = range(2000, 2400)
+CYCLE_DAYS: Final = 146_097
 _NAMES: Final = {
     "month": {name: index + 1 for index, name in enumerate(
         ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))},
@@ -71,16 +74,20 @@ def _field(text: str, field: str, cron: str) -> tuple[set[int], bool]:
     return values, text.split("/", 1)[0] != "*" and values != full
 
 
-def _matching_days(cron: str, dom: tuple[set[int], bool], month: set[int], dow: tuple[set[int], bool]) -> list[int]:
+@cache
+def _widest_day_gap(dom: frozenset[int], months: frozenset[int], dow: frozenset[int], either: bool) -> int:
+    """The most days between two consecutive matching days of the cycle; 0 when no day matches. ``either``: a day
+    matches on its day of month OR its weekday (both fields restricted). Cached: most crons share one day pattern."""
     days: list[int] = []
-    for offset in range(WINDOW_DAYS):
-        day = WINDOW_START + timedelta(days=offset)
-        if day.month not in month:
-            continue
-        by_dom, by_dow = day.day in dom[0], (day.isoweekday() % 7) in dow[0]
-        if (by_dom or by_dow) if dom[1] and dow[1] else (by_dom and by_dow):
-            days.append(offset)
-    return days
+    for year in CYCLE_YEARS:
+        for month in sorted(months):
+            before = date(year, month, 1).toordinal() - 1
+            for day in range(1, monthrange(year, month)[1] + 1):
+                by_dom, by_dow = day in dom, (before + day) % 7 in dow  # ordinal 1 was a Monday
+                if (by_dom or by_dow) if either else (by_dom and by_dow):
+                    days.append(before + day)
+    following = [*days[1:], *(day + CYCLE_DAYS for day in days[:1])]
+    return max((later - earlier for earlier, later in zip(days, following, strict=True)), default=0)
 
 
 def max_gap(cron: str) -> timedelta:
@@ -92,9 +99,8 @@ def max_gap(cron: str) -> timedelta:
     dom, month = _field(fields[2], "dom", cron), _field(fields[3], "month", cron)[0]
     dow = _field(fields[4], "dow", cron)
     slots = sorted(h * 60 + m for h in hour for m in minute)
-    days = _matching_days(cron, dom, month, dow)
-    if not days or (len(days) * len(slots)) < 2:
-        return timedelta(days=WINDOW_DAYS)
-    gaps = [b - a for a, b in zip(slots, slots[1:], strict=False)] if len(slots) > 1 else []
-    gaps += [(later - earlier) * MINUTES_PER_DAY + slots[0] - slots[-1] for earlier, later in zip(days, days[1:])]
-    return timedelta(minutes=max(gaps)) if gaps else timedelta(days=WINDOW_DAYS)
+    days = _widest_day_gap(frozenset(dom[0]), frozenset(month), frozenset(dow[0]), dom[1] and dow[1])
+    if not days:
+        raise CronError(f"cron {cron!r}: no calendar day matches, so it never fires")
+    within_a_day = [later - earlier for earlier, later in zip(slots, slots[1:], strict=False)]
+    return timedelta(minutes=max([days * MINUTES_PER_DAY + slots[0] - slots[-1], *within_a_day]))

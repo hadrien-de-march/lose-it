@@ -168,12 +168,14 @@ class _TrackerCandidates:
 def _tracker_candidate_rows(
     run_gh: GhRunner, *, repo: str, title: str, current_head: str
 ) -> _TrackerCandidates:
-    """Every issue that could be the tracker for this head, de-duplicated.
+    """Every issue that could be the tracker for this head, once per SNAPSHOT (number, body, labels).
 
+    Two cached pages may hold one issue before and after a re-stamp, and either may be the older: dropping the second
+    by number alone lost the row that names this head, and with it the live re-read (hstack#6760 review).
     Acceptance is unchanged and still happens in the caller: label, bounded SHA
     match, finding records. Widening the candidate set cannot widen that.
     """
-    seen: set[int] = set()
+    seen: set[tuple[int, str]] = set()
     rows: list[dict[str, object]] = []
     saturated: list[tuple[str, ...]] = []
     pages = [_LabelScanPage(rows=_listed_candidates(run_gh, repo=repo, title=title, current_head=current_head),
@@ -187,9 +189,10 @@ def _tracker_candidate_rows(
         for row in page.rows:
             number = row.get("number")
             if isinstance(number, int) and not isinstance(number, bool):
-                if number in seen:
+                snapshot = (number, repr((row.get("body"), row.get("labels"))))
+                if snapshot in seen:
                     continue
-                seen.add(number)
+                seen.add(snapshot)
             rows.append(row)
     return _TrackerCandidates(rows=rows, saturated_queries=saturated)
 

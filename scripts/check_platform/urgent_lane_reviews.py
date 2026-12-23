@@ -18,6 +18,7 @@ board that never used the lane prints what it always printed; an enabled lane wi
 
 from __future__ import annotations
 
+import itertools
 from datetime import timedelta
 from typing import Final
 
@@ -35,9 +36,11 @@ DANGER_AFTER: Final = timedelta(hours=6)
 TICK: Final = "python3 scripts/urgent_lane_review.py tick"
 TARGET: Final = ("every urgent-lane merge reviewed within 2 h (FAIL after, DANGER after 6 h); each HIGH or MEDIUM a "
                  "follow-up and a fixer; each DESIGN_CONFLICT closes the lane until DECIDED")
-#: The verdict comments of a PR, projected to what :func:`urgent_lane_review.head_verdict` reads.
-VERDICT_JQ: Final = ('[.[] | select((.body // "") | test("^\\\\s*## Agent Review")) '
-                     '| {body, html_url, created_at, author_association, user: {login: .user.login}}]')
+PAGE_SIZE: Final = 100
+#: One page of a PR's comments: each verdict projected to what :func:`urgent_lane_review.head_verdict` reads, any other
+#: comment a ``null`` it skips, so the answer keeps the page's length and a full page is seen as full.
+VERDICT_JQ: Final = ('[.[] | if ((.body // "") | test("^\\\\s*## Agent Review")) '
+                     'then {body, html_url, created_at, author_association, user: {login: .user.login}} else null end]')
 
 
 def collect(ctx: Context) -> list[Row]:
@@ -63,10 +66,21 @@ def _verdict(ctx: Context, merge: review.LaneMerge) -> review.Verdict | None:
     one: a review dispatched again supersedes the first, as in ``urgent_lane_review.Tick.handle``."""
     recorded = merge.verdict()
     since = (merge.merged_at - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    comments = ctx.gh.json(f"repos/{merge.repo}/issues/{merge.pr}/comments?per_page=100&since={since}", jq=VERDICT_JQ)
-    if not isinstance(comments, list):
-        raise ValueError(f"the comments of PR #{merge.pr} are not a list")
-    return review.head_verdict(comments, merge.head, _permission(ctx, merge.repo)) or recorded
+    return review.head_verdict(_comments(ctx, merge, since), merge.head, _permission(ctx, merge.repo)) or recorded
+
+
+def _comments(ctx: Context, merge: review.LaneMerge, since: str) -> list[object]:
+    """Every page of the PR's comments updated since ``since``, oldest first: the newest verdict is on the last one."""
+    comments: list[object] = []
+    path = f"repos/{merge.repo}/issues/{merge.pr}/comments?per_page={PAGE_SIZE}&since={since}"
+    for number in itertools.count(1):
+        page = ctx.gh.json(f"{path}&page={number}", jq=VERDICT_JQ)
+        if not isinstance(page, list):
+            raise ValueError(f"page {number} of the comments of PR #{merge.pr} is not a list")
+        comments += page
+        if len(page) < PAGE_SIZE:
+            break
+    return comments
 
 
 def _permission(ctx: Context, repo: str) -> review.Permission:

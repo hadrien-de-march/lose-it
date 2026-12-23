@@ -82,7 +82,7 @@ Founders' decisions, 2026-12-16 (hstack#6573): every Claude rung (`claude`, `cla
 
 | Line in the verdict's diagnostics | What happened | What to do |
 | --- | --- | --- |
-| `<rung>: CLAUDE-REVIEW-APPROVAL-NEEDED (skipped; the rung was not invoked): no approval has reviews left; request <url>` | No approval has a slot left. The helper listed this review on the open request. When no other rung answered, the verdict is INFRASTRUCTURE and opens with "waiting for approval". No runner is held. | Nothing on the runner. The founders' `/approve-claude-reviews` comment on the request re-runs it (the relay), and so does Codex or Grok answering again on another PR (the re-run janitor). An agent never approves. |
+| `<rung>: CLAUDE-REVIEW-APPROVAL-NEEDED (skipped; the rung was not invoked): no approval has reviews left; request <url>` | No approval has a slot left. The helper listed this review on the open request. When no other rung answered, the verdict is INFRASTRUCTURE and opens with "waiting for approval". No runner is held. | Nothing on the runner. Where the approval relay (`hstack review-grant relay`) is installed and running, the founders' `/approve-claude-reviews` comment on the request re-runs it; where the re-run janitor is, so does Codex or Grok answering again on another PR. Where neither runs, re-run the job by hand once a grant is available. An agent never approves. |
 | `<rung>: CLAUDE-REVIEW-APPROVAL-UNPROVABLE (skipped, fail closed; the rung was not invoked): <cause> [<code>]` | The slot could not be proven. Every later Claude rung of the run is skipped the same way, without another ledger call. | Fix the cause the code names (below), then re-run the job. Codex and Grok are unaffected. |
 
 UNPROVABLE causes, and what each needs:

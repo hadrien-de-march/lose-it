@@ -54,10 +54,10 @@ from _own_pr_review_state_parse import JsonObject, _review_counts
 from _own_pr_review_state_rest import rest_issue_view, rest_or_legacy
 from _theme_inventory_scope import (
     partial_tracker_numbers,
-    pr_body_folded,
     pr_body_sections,
     tracker_material,
     verdict_sealed_counts,
+    verified_folded,
 )
 from _theme_void_bodies import gh_cli, void_checked_theme_body
 from gh_backoff import run_with_backoff
@@ -323,8 +323,8 @@ def _scoped_digest(
     sealed = verdict_sealed_counts(verdict) if parents is None else {}
     rows = [
         (str(ref), tracker_material(fetch_body(ref), theme=is_theme_title(title), parents=parents,
-                                    upto=sealed.get(str(ref)), folded=pr_body_folded(pr_data.get("body"), ref.number),
-                                    ))
+                                    upto=sealed.get(str(ref)), folded=verified_folded(
+            pr_data.get("body"), ref.number, fetch_body(ref), lambda n: fetch_body(TrackerRef.of(ref.repo, n)))))
         for ref, title in trackers if str(ref) not in unmanifested
     ]
     return inventory_digest(rows)
@@ -333,13 +333,13 @@ def _scoped_digest(
 def _body_reader(
     trackers: list[Tracker], fetch_body: Callable[[TrackerRef], str], fetch_theme_body: Callable[[TrackerRef], str],
 ) -> tuple[Callable[[TrackerRef], str], dict[TrackerRef, str]]:
-    """A reader of each tracker's body, once, and the bodies it read: a theme tracker's via *fetch_theme_body*."""
-    themes = {ref for ref, title in trackers if is_theme_title(title)}
+    """A reader of each tracker's body, once, and the bodies it read: *fetch_theme_body* but for a per-parent one."""
+    legacy = {ref for ref, title in trackers if not is_theme_title(title)}  # any other ref is a fold's destination
     bodies: dict[TrackerRef, str] = {}
 
     def fetch(ref: TrackerRef) -> str:
         if ref not in bodies:
-            bodies[ref] = (fetch_theme_body if ref in themes else fetch_body)(ref)
+            bodies[ref] = (fetch_body if ref in legacy else fetch_theme_body)(ref)
         return bodies[ref]
 
     return fetch, bodies

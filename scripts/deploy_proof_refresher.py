@@ -18,11 +18,14 @@ the rule a FORWARD question: would every shard still be proven
   it: a red is a defect to fix, never re-dispatched to launder a green. When
   every red is proven on the tip's OWN head and other shards are owed, only the
   red ones are skipped: the producer is dispatched for the others alone
-  (``shards=<numbers>``) and the red stays named in the output;
+  (``shards=<numbers>``, read from this checkout's matrix, so a checkout that is
+  not the tip, or has tracked changes, is exit 3, and so is a branch that moved
+  since the proofs were read) and the red stays named in the output;
 * otherwise (a shard owed, or the newest complete run ages out within the
   margin) -> dispatch ``producer_workflow`` on ``branch`` WITHOUT waiting,
   unless a producer run is already queued or in progress (exit 0);
-* GitHub unreadable -> exit 3; the dispatch itself refused -> exit 4.
+* GitHub unreadable -> exit 3, UNKNOWN and never red: its line starts ``UNREADABLE:`` and says what WAS read; the
+  dispatch itself refused -> exit 4.
 
 ``--dry-run`` decides and prints, dispatching nothing.
 """
@@ -38,17 +41,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import deploy_evidence_shards as shards  # noqa: E402
-from deploy_candidate_still_red import shard_numbers  # noqa: E402
+from deploy_candidate_still_red import require_checkout_at, shard_numbers  # noqa: E402
 from deploy_evidence_api import (  # noqa: E402
     EvidenceUnavailableError,
-    as_mapping,
     configure_reads_from,
-    field_text,
-    gh_api,
 )
 from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
 from deploy_evidence_deadline import DeadlineExpired, budget  # noqa: E402
-from deploy_evidence_gate import bank_owed  # noqa: E402
+from deploy_evidence_gate import bank_owed, branch_tip  # noqa: E402
+from deploy_evidence_walk import tracking  # noqa: E402
 
 RED = frozenset({"failure", "timed_out"})
 DEFAULT_REFRESH_BEFORE_HOURS = 24
@@ -109,12 +110,6 @@ def plan(jobs: tuple[shards.ShardJob, ...], newest: tuple[shards.ShardJob, ...],
                 ahead)
 
 
-def branch_tip(config: EvidenceConfig) -> str:
-    path = f"repos/{config.repo}/branches/{config.branch}"
-    commit = as_mapping(as_mapping(gh_api(path, login=config.github_login), path).get("commit"), path)
-    return str(field_text(commit, "sha", path))
-
-
 def _say(text: str) -> None:
     print(f"deploy-proof-refresher: {text}", flush=True)
 
@@ -123,7 +118,7 @@ def _read(config: EvidenceConfig, margin_hours: int, now: datetime, read_budget_
     """The tip and this tick's plan, every read bounded; a phase line precedes each so a kill names where it stopped."""
     phase = "reading the branch tip"
     try:
-        with budget(read_budget_seconds):
+        with tracking() as log, budget(read_budget_seconds):
             _say(f"phase 1/3: {phase}")
             tip = branch_tip(config)
             phase = f"reading the {config.branch} producer jobs within the TTL"
@@ -135,17 +130,25 @@ def _read(config: EvidenceConfig, margin_hours: int, now: datetime, read_budget_
             newest = shards.read_newest_per_shard(config, tip, now)
     except DeadlineExpired as exc:
         raise EvidenceUnavailableError(
-            f"the {read_budget_seconds:g} s read budget ran out while {phase}: {exc}") from exc
+            f"the {read_budget_seconds:g} s read budget ran out while {phase}: {exc}; {log.summary()}") from exc
     return tip, plan(jobs, newest, now, config.proof_ttl_hours, margin_hours, tip)
 
 
-def _bank(config: EvidenceConfig, decided: Plan) -> str:
-    """Dispatch the producer: whole, or for the owed non-red shards alone when a red is skipped."""
+def _bank(config: EvidenceConfig, decided: Plan, tip: str) -> str:
+    """Dispatch the producer: whole, or for the owed non-red shards alone when a red is skipped (their numbers come
+    from this checkout's matrix, so it must be ``tip`` itself, and ``tip`` must still be the branch's: the workflow
+    runs on the branch, where a newer matrix may give the red shard's number to a shard dispatched here)."""
 
     assert decided.proof is not None
     if not decided.skip:
         return bank_owed(config, decided.proof, dispatch=True)
-    return bank_owed(config, decided.proof, dispatch=True, shards_input=shard_numbers(decided.proof.owed))
+    require_checkout_at(tip)
+    numbers = shard_numbers(decided.proof.owed)
+    current = branch_tip(config)
+    if current != tip:
+        raise EvidenceUnavailableError(f"{config.branch} moved from {tip} to {current} after its proofs were read: the "
+                                       "shard numbers may name other shards there; nothing dispatched")
+    return bank_owed(config, decided.proof, dispatch=True, shards_input=numbers)
 
 
 def run(config: EvidenceConfig, *, margin_hours: int, dry_run: bool, now: datetime,
@@ -159,7 +162,7 @@ def run(config: EvidenceConfig, *, margin_hours: int, dry_run: bool, now: dateti
         if dry_run:
             print(f"deploy-proof-refresher: dry run: would dispatch {config.producer_workflow} on {config.branch}")
             return 0
-        outcome = _bank(config, decided)
+        outcome = _bank(config, decided, tip)
     except EvidenceUnavailableError as exc:
         print(f"deploy-proof-refresher: UNREADABLE: {exc}", file=sys.stderr)
         return 3

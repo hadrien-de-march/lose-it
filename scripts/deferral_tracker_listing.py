@@ -230,7 +230,7 @@ def theme_state(repo: str, number: int, permission_for: Callable[[str], str] | N
     else from ``gh issue view --json comments``. *permission_for* is the caller's writer lookup, shared across one
     listing so each author is asked once per run. A seal by a partial follow-up is void and read past
     (``_theme_inventory_scope.void_seals``; OPERATOR RULING 2026-12-01, hstack#5756), so ``--seal-pr`` seals such a
-    tracker for a real closer and the one-successor rule never waits on it.
+    tracker for a real closer.
     """
     where = f"comments of theme tracker {repo}#{number}"
     try:

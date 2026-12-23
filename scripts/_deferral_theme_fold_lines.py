@@ -12,8 +12,9 @@ verbatim on an open tracker of the theme with room, then a docs-ledger PR carrie
 and ``Closes #<src>``. The close check (``_deferral_theme_close.follow_up_refusal``, through
 :func:`fold_problems`) passes that PR only when every open section of the source has a line and each line names a
 counted section of the destination with the same parent, Source SHA and findings; a missing or altered line is
-refused, naming it. The originals grader scopes the source by the same lines (:func:`folded_sections`), so a moved
-section is never graded on the ledger PR, and a section with no valid line stays in scope.
+refused, naming it. The originals grader scopes the source by the same lines, each verified against its
+destination (``_theme_inventory_scope.verified_folded``), so a moved section is never graded on the ledger PR, and a
+section with no valid line, or one its destination does not hold, stays in scope.
 
 A legacy PER-PARENT tracker (``Deferred MEDIUM findings from #<parent>``, the ``per_parent`` mode's issue) folds
 the same way once the base runs theme mode (hstack#5474): its whole body is ONE section of its parent at its
@@ -81,8 +82,9 @@ def _same_section(a: Section, b: Section) -> bool:
 
 
 def _line_problem(line: FoldLine, open_sections: Sequence[Section], counted_for: CountedFor) -> str | None:
-    """Why one fold line of a source does not verify: it names no open section there, or its destination counts
-    no section with that section's parent, Source SHA and findings (a section is moved verbatim, never edited)."""
+    """Why one fold line of a source does not verify: it names no open section there, or its destination does not
+    count EVERY section it names (same parent, Source SHA and findings: a section is moved verbatim, never edited).
+    Two source comments may share a parent and SHA with different findings: one of them held never covers both."""
     named = [s for s in open_sections if _names(line, s)]
     if not named:
         return (f"the fold line `{line.render()}` names no open section of theme tracker #{line.source} (no open "
@@ -91,9 +93,11 @@ def _line_problem(line: FoldLine, open_sections: Sequence[Section], counted_for:
         held = counted_for(line.destination)
     except ThemeSectionError as error:
         return f"the fold line `{line.render()}`: its destination cannot be read: {error}"
-    if not any(_same_section(s, d) for s in named for d in held):
+    lost = [s.index for s in named if not any(_same_section(s, d) for d in held)]
+    if lost:
         return (f"the fold line `{line.render()}`: theme tracker #{line.destination} counts no section of "
-                f"#{line.parent} at that SHA with the same findings; run deferral_theme_fold.py first")
+                f"#{line.parent} at that SHA with the findings of source comment(s) "
+                f"{', '.join(map(str, lost))}; run deferral_theme_fold.py first")
     return None
 
 
@@ -117,8 +121,8 @@ def fold_problems(
 
 
 def folded_sections(prose: str, tracker: int) -> frozenset[tuple[int, str]]:
-    """``(parent, sha)`` of every fold line of *prose* whose source is *tracker*: the sections the originals grader
-    leaves out of that tracker's scope (``_theme_inventory_scope.scoped_sections``)."""
+    """``(parent, sha)`` of every fold line of *prose* whose source is *tracker*: what the lines CLAIM, unverified. The
+    grader's scope drops only what ``_theme_inventory_scope.verified_folded`` finds on the destination."""
     return frozenset((line.parent, line.source_sha) for line in fold_lines(prose) if line.source == tracker)
 
 
@@ -232,7 +236,7 @@ def ledger_problems(
 
 def unclosed(lines: Sequence[FoldLine], closing: frozenset[int]) -> list[str]:
     """A fold line whose source this PR does not close is refused: only a closed source may drop its sections from
-    the originals grader's scope (``folded_sections``), so a partial can never hide an original with one."""
+    the originals grader's scope (``verified_folded``), so a partial can never hide an original with one."""
     return [f"the fold line `{line.render()}` names source #{line.source}, which this PR does not close (a fold "
             f"ledger PR carries `Closes #{line.source}`)" for line in lines if line.source not in closing]
 

@@ -7,7 +7,8 @@ writes. A ``gh issue create --title "Deferred MEDIUM findings from #<pr>"`` file
 consumer on 2026-11-30), so the gh wrapper calls this helper on every ``gh issue create``:
 
 * exit 0: allowed (another title, ``per_parent`` mode, no knob, or a base config it cannot read, which it says);
-* exit 1: refused, with a message naming the module to use instead.
+* exit 1: refused, with a message naming the module to use instead, or the git read that gave no answer within
+  :data:`GIT_TIMEOUT_S` (a busy host is no proof that the base allows it).
 
 The mode is read from the BASE branch (``origin/<default>:.hstack.yaml``), the reading the merge gate uses, so a
 branch cannot switch the guard off for itself. The reader is stdlib only: the wrapper runs under whichever
@@ -22,6 +23,8 @@ import sys
 from collections.abc import Sequence
 
 PER_PARENT_PREFIX = "deferred medium findings from #"
+# How long one local git read may take. On a loaded host a plain ``git symbolic-ref`` took over 20 s (2026-12-23).
+GIT_TIMEOUT_S = 120
 THEME_MODULE = "PYTHONPATH=scripts python3 -m codex_own_pr.deferral_theme_tracker"
 # ``gh issue create`` flags that take a value as the next token; every other flag is a switch.
 _VALUE_FLAGS = frozenset(
@@ -32,6 +35,10 @@ _VALUE_FLAGS = frozenset(
 
 class UnreadableBase(Exception):
     """The base ``.hstack.yaml`` cannot be read; the message names the cause."""
+
+
+class GitTimeout(Exception):
+    """A git read gave no answer in :data:`GIT_TIMEOUT_S`; the message names the command and the seconds."""
 
 
 def _flag_title(token: str, following: str | None) -> tuple[str | None, int]:
@@ -71,7 +78,12 @@ def is_per_parent_title(title: str) -> bool:
 
 
 def _git(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=20, check=False)
+    """``git <args>``; raises :class:`GitTimeout`, which every caller turns into a refusal, never into a default."""
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise GitTimeout(f"`git {' '.join(args)}` gave no answer in {GIT_TIMEOUT_S} s (busy host?), so the base "
+                         "config was not read; run the command again") from exc
 
 
 def base_ref() -> str:
@@ -85,7 +97,7 @@ def base_config_text(ref: str) -> str:
     """``<ref>:.hstack.yaml``; raises :class:`UnreadableBase` naming git's own words."""
     try:
         done = _git(["show", f"{ref}:.hstack.yaml"])
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise UnreadableBase(f"git show {ref}:.hstack.yaml failed to run: {exc}") from exc
     if done.returncode != 0:
         detail = done.stderr.strip().splitlines()[-1:] or ["no output"]
@@ -161,9 +173,12 @@ def main(argv: Sequence[str]) -> int:
     title = issue_create_title(gh_argv)
     if title is None or not is_per_parent_title(title):
         return 0
-    ref = base_ref()
     try:
+        ref = base_ref()
         mode = tracker_mode(base_config_text(ref))
+    except GitTimeout as exc:
+        print(f"hstack/gh: BLOCKED - {exc} (theme-tracker guard, hstack#5531).", file=sys.stderr)
+        return 1
     except UnreadableBase as exc:
         print(f"hstack/gh: WARNING - cannot read review.medium_trackers at the base ({exc}); "
               "allowing the per-parent tracker, since per_parent is the default (hstack#5531).", file=sys.stderr)

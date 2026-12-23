@@ -184,13 +184,22 @@ def _query_points(argv: Sequence[str]) -> int:
     return UNPROVABLE_POINTS
 
 
-def budgeted_runner(inner: Runner, budget: CallBudget) -> Runner:
-    """``inner`` behind the budget: each call is charged before it is sent, a refused one never reaches ``inner``."""
+def budgeted_runner(inner: Runner, budget: CallBudget, *, on_refusal: Callable[[], None] | None = None) -> Runner:
+    """``inner`` behind the budget: each call is charged before it is sent, a refused one never reaches ``inner``.
+
+    ``on_refusal`` runs before a refusal is raised: a reader that counts a call before handing it to its runner takes
+    the refused one back there, so its counter holds sent calls only.
+    """
 
     def run(argv: Sequence[str]) -> Proc:
         resource, units = cost_of(argv)
         if units:
-            budget.charge(resource, units, f"gh {' '.join(argv)[:160]}")
+            try:
+                budget.charge(resource, units, f"gh {' '.join(argv)[:160]}")
+            except MeasureError:
+                if on_refusal is not None:
+                    on_refusal()
+                raise
         return inner(argv)
 
     return run

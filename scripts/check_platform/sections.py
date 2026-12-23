@@ -30,6 +30,8 @@ from check_platform import (
     gh_callers,
     gh_rest_floor,
     host_pool,
+    issue_flow_rows,
+    launchd_background,
     main_branch,
     merge_flow,
     programmes,
@@ -49,7 +51,7 @@ from check_platform import (
     weekly_freshness,
 )
 from check_platform.context import Context
-from check_platform.room_listeners import RoomState
+from check_platform.room_listeners import Rooms
 from check_platform.rows import Row
 
 Collector = Callable[[Context], list[Row]]
@@ -66,9 +68,9 @@ def _host(ctx: Context) -> list[Row]:
     connected to Telegram at all (its mirror state, chat and process) and whether the agents' questions were
     reported in Telegram (the ask audit and hooks; operator order 2026-12-09), then each gated room member's heavy
     lifts and how often the real-risk verdict was right (room-handler-tiers/4), then whether the voice call
-    bridge's service is up (voice-call PR 6). The room answer latency rows (a13) follow the listener rows and reuse
-    their hub reads."""
-    rooms: dict[tuple[str, str], RoomState] = {}
+    bridge's service is up (voice-call PR 6), then the loaded launchd jobs in the
+    Background class. The room answer latency rows (a13) follow the listener rows and reuse their hub reads."""
+    rooms: Rooms = {}
     return (host_pool.collect(ctx) + disk_runway.collect(ctx) + gh_callers.collect(ctx) + gh_rest_floor.collect(ctx)
             + actor_budget_rows.collect(ctx) + actor_budget_remote_rows.collect(ctx)
             + actor_budget_storage_rows.collect(ctx)
@@ -77,7 +79,7 @@ def _host(ctx: Context) -> list[Row]:
             + room_flood.collect(ctx)
             + room_ask.collect(ctx)
             + room_lifts.collect(ctx)
-            + voice_call_service.collect(ctx))
+            + voice_call_service.collect(ctx) + launchd_background.collect(ctx))
 
 def _ci(ctx: Context) -> list[Row]:
     """The ``ci`` section: the lane, review and pool rows, then the scheduled-workflow cadence rows and the catch-up
@@ -106,4 +108,6 @@ SECTIONS: dict[str, Collector] = {
     "claude_reviews": claude_reviews.collect,
     # claude-review-budget-2026-12/8: each repository's readiness for gated Claude reviews, apart from its rotation.
     "fleet_claude_gate": fleet_claude_gate.collect,
+    # loseit-reference-2026-12/a27: the declared sources of the open issues, apart from ``backlog``'s row per issue.
+    "issues": issue_flow_rows.collect,
 }

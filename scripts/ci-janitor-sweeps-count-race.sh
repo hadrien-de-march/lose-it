@@ -22,6 +22,9 @@ janitor_count_races=0
 #: 1 once this tick could not carry or clear the streak record: the gate then
 #: leaves the record untouched (the fault is already counted), never overwrites it.
 janitor_count_race_streak_unusable=0
+#: The largest streak the record holds, and the largest limit: the nine digits
+#: janitor_count_race_streak_read accepts.
+janitor_count_race_streak_max=999999999
 
 # janitor_is_count_race <diagnostic>
 # — 0 iff the diagnostic is EXACTLY a settled count race and nothing else: no
@@ -71,14 +74,16 @@ janitor_count_race_state_fault() {
 #   to <record>.carried. Only the end-of-tick gate writes a record back, so a
 #   tick that ends early (one of the exit 1 paths of a sweep) leaves the carry
 #   behind and the next open discards it: a tick that never reached the gate
-#   breaks the chain; it is never skipped over as if it had not happened. A dry
-#   run moves nothing.
+#   breaks the chain; it is never skipped over as if it had not happened. A link
+#   or anything else than a regular file at the record is a fault on every tick,
+#   raced or quiet, and stays where it is: the gate then writes and removes
+#   nothing. A dry run moves nothing.
 janitor_count_race_streak_open() {
   local dir="${JANITOR_STATE_DIR:-}" file carried err
   [[ -n "${dir}" && -z "${DRY_RUN}" ]] || return 0
   file="${dir}/count-race-streak"
   carried="${file}.carried"
-  if [[ -e "${carried}" ]]; then
+  if [[ -e "${carried}" || -L "${carried}" ]]; then
     printf 'ci-janitor: the previous tick ended before the count-race streak gate (%s is left over); the consecutive-race count restarts\n' \
       "${carried}" >&2
     if ! err="$(rm -f "${carried}" 2>&1)"; then
@@ -86,36 +91,52 @@ janitor_count_race_streak_open() {
       return 0
     fi
   fi
+  if [[ -L "${file}" || ( -e "${file}" && ! -f "${file}" ) ]]; then
+    janitor_count_race_state_fault "${file}" "is a link or not a regular file; it is left as it is"
+    return 0
+  fi
   if [[ -e "${file}" ]] && ! err="$(mv -f "${file}" "${carried}" 2>&1)"; then
     janitor_count_race_state_fault "${file}" "${err}"
   fi
   return 0
 }
 
+# janitor_count_race_streak_refuse <reason>
+# — say, on one line, why the record cannot be extended.
+janitor_count_race_streak_refuse() {
+  printf 'ci-janitor: cannot extend the count-race streak: %s; the record is kept and this tick exits non-zero\n' \
+    "${1//$'\n'/ }" >&2
+}
+
 # janitor_count_race_streak_read <file> — echo the recorded streak, 0 when absent.
-#   Returns 1, naming the record, when it is unreadable or is not exactly what the
-#   writer writes (a canonical decimal count and ONE newline; the trailing x keeps
+#   Returns 1, naming the record, when it is a link or not a regular file (never
+#   opened: a FIFO would block the tick), when reading or sizing it fails (with the
+#   failed command and its error), or when it is not exactly what the writer writes (a canonical decimal count and ONE newline; the trailing x keeps
 #   command substitution from stripping newlines, and the byte size catches the
 #   NUL bytes it drops): an unknown streak is never restarted from 0.
 janitor_count_race_streak_read() {
   local file="$1" value count size
-  if [[ ! -e "${file}" ]]; then
+  if [[ ! -e "${file}" && ! -L "${file}" ]]; then
     printf '0'
     return 0
   fi
-  if value="$(cat "${file}" 2>&1 && printf x)"; then
-    value="${value%x}"
-  else
-    value="unreadable: ${value}"
+  if [[ -L "${file}" || ! -f "${file}" ]]; then
+    janitor_count_race_streak_refuse "${file} is a link or not a regular file"
+    return 1
   fi
+  if ! value="$(cat "${file}" 2>&1 && printf x)"; then
+    janitor_count_race_streak_refuse "cat ${file} failed: ${value}"
+    return 1
+  fi
+  value="${value%x}"
   count="${value%$'\n'}"
-  if ! size="$(wc -c < "${file}" 2>&1)"; then
-    size="unreadable"
+  if ! size="$(wc -c 2>&1 < "${file}")"; then
+    janitor_count_race_streak_refuse "wc -c on ${file} failed: ${size}"
+    return 1
   fi
   if [[ "${count}"$'\n' != "${value}" || ! "${count}" =~ ^(0|[1-9][0-9]{0,8})$ \
       || "${size//[[:space:]]/}" != "$(( ${#count} + 1 ))" ]]; then
-    printf 'ci-janitor: cannot extend the count-race streak: %s reads %q, not a decimal count; the record is kept and this tick exits non-zero\n' \
-      "${file}" "${value}" >&2
+    janitor_count_race_streak_refuse "$(printf '%s reads %q, not a decimal count' "${file}" "${value}")"
     return 1
   fi
   printf '%s' "${count}"
@@ -170,14 +191,17 @@ janitor_count_race_streak_report() {
 # — at the end of the tick: a tick with a count race extends the streak carried
 #   from the last tick (janitor_count_race_streak_open), a tick without one ends
 #   it. At CI_JANITOR_COUNT_RACE_STREAK_LIMIT consecutive race ticks it is no
-#   longer a race: say so loudly and red the tick.
+#   longer a race: say so loudly and red the tick. The count stops at
+#   janitor_count_race_streak_max, so the reader accepts every count written here
+#   and every accepted limit can be reached.
 #   JANITOR_STATE_DIR is set by the slot-marker part before any sweep runs; a
 #   harness that splices one sweep out may leave it unset, and a tick with no
 #   race then has no record to end. A race with nowhere to count it reds.
 janitor_count_race_streak_gate() {
   local dir="${JANITOR_STATE_DIR:-}" limit="${CI_JANITOR_COUNT_RACE_STREAK_LIMIT:-3}" streak=0 file source
-  if [[ ! "${limit}" =~ ^[1-9][0-9]*$ ]]; then
-    printf 'ci-janitor: FATAL: CI_JANITOR_COUNT_RACE_STREAK_LIMIT=%q is not a positive count\n' "${limit}" >&2
+  if [[ ! "${limit}" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'ci-janitor: FATAL: CI_JANITOR_COUNT_RACE_STREAK_LIMIT=%q is not a count from 1 to %s\n' \
+      "${limit}" "${janitor_count_race_streak_max}" >&2
     exit 1
   fi
   if [[ -z "${dir}" ]]; then
@@ -196,7 +220,7 @@ janitor_count_race_streak_gate() {
       probe_indeterminate=$((probe_indeterminate + 1))
       return 0
     fi
-    streak=$((streak + 1))
+    [[ "${streak}" -ge "${janitor_count_race_streak_max}" ]] || streak=$((streak + 1))
   fi
   janitor_count_race_streak_write "${file}" "${streak}"
   janitor_count_race_streak_report "${streak}" "${limit}"

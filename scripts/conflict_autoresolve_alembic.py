@@ -3,15 +3,15 @@
 Ported from lose-it ``scripts/conflict_autoresolve_git.py`` (``alembic_graph``, ``alembic_refusal``),
 origin/main d793aac (plan row b3c). The donor hardcodes its migrations directory; here the base's `.hstack.yaml`
 opts in with ``conflict_autoresolve.alembic_check: true``, which needs the ``alembic`` template group and its
-``alembic.versions_dir`` (``conflict_autoresolve_config.py``). Off, nothing here runs.
+``alembic.versions_dir`` (``conflict_autoresolve_config.py``). Off, the resolver runs nothing here;
+``check_alembic_migrations.py`` reads version files through :func:`version_files` and :func:`batch_sources`.
 
 Why it exists: two PRs that each add a migration onto the same parent merge without any textual conflict in the
 version files, yet leave alembic with two heads, and ``alembic upgrade head`` then refuses every deploy. A resolver
 that pushes a merge commit must not push that.
 
-The graph is read by the ``alembic`` group's own ``alembic_union_graph.py`` (rendered beside this file when the group
-is on), the static reader the alembic UNION guard uses: ``revision`` / ``down_revision`` come from
-``ast.literal_eval`` and no migration is ever imported (its file is the PR author's). A shape it cannot read
+The graph is read by ``alembic_union_graph.py`` beside this file, the static reader the alembic UNION guard uses:
+``revision`` / ``down_revision`` come from ``ast.literal_eval`` and no migration is ever imported (its file is the PR author's). A shape it cannot read
 statically, or a missing reader, raises :class:`GitUnreadableError` (unknown, exit 2), never clean.
 """
 
@@ -25,18 +25,17 @@ from conflict_autoresolve_git import GitUnreadableError, git
 
 
 def _graph_reader() -> ModuleType:
-    """The ``alembic_union_graph`` module, imported only once the check is on (it ships with the alembic group)."""
+    """The ``alembic_union_graph`` module, imported only once the check is on."""
     try:
         import alembic_union_graph  # type: ignore[import-not-found, unused-ignore]
     except ModuleNotFoundError as exc:
-        raise GitUnreadableError("conflict_autoresolve.alembic_check is on but alembic_union_graph.py (the `alembic` "
-                                 "template group) is not beside conflict_autoresolve.py; enable `templates.alembic` "
-                                 "and re-sync") from exc
+        raise GitUnreadableError("conflict_autoresolve.alembic_check is on but alembic_union_graph.py is "
+                                 "not beside conflict_autoresolve.py; re-run `hstack sync`") from exc
     reader: ModuleType = alembic_union_graph
     return reader
 
 
-def _batch_sources(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def batch_sources(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """``(path, text)`` of every ``(path, blob oid)``, in one ``git cat-file --batch``."""
     stdin = "".join(f"{oid}\n" for _path, oid in entries)
     raw = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input=stdin.encode(), capture_output=True,
@@ -58,7 +57,7 @@ def _batch_sources(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str
     return sources
 
 
-def _version_files(repo: Path, tree: str, versions_dir: str) -> list[tuple[str, str]]:
+def version_files(repo: Path, tree: str, versions_dir: str) -> list[tuple[str, str]]:
     """``(path, blob oid)`` of the ``.py`` version files directly under ``versions_dir`` of ``tree``.
 
     NUL-delimited (``ls-tree -z``): even with ``core.quotePath=false`` git C-quotes a name holding ``"``, ``\\`` or a
@@ -101,7 +100,7 @@ def alembic_refusal(repo: Path, tree: str, versions_dir: str) -> str | None:
         checked: str = reader.checked_versions_dir(versions_dir)
         if not git(repo, "ls-tree", tree, "--", checked).strip():
             return None  # Read, and no alembic chain in this tree: nothing to keep at one head.
-        sources = _batch_sources(repo, _version_files(repo, tree, checked))
+        sources = batch_sources(repo, version_files(repo, tree, checked))
         graph = reader.RevisionGraph(tuple(reader.parse_migration(path, text) for path, text in sources))
     except reader.UnionUnreadableError as exc:
         raise GitUnreadableError(str(exc)) from exc

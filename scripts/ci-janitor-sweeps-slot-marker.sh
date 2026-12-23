@@ -36,7 +36,8 @@ slot_state_marker_repo_is_ours() {
 # be a plain file this user owns whose FIRST line is the exact owner line the
 # writer below stamps and whose SECOND line names this repository; anything else
 # is somebody elses file that merely occupies the name, or another repository
-# state, and the directory around it is then not this sweep janitor state.
+# state, and the directory around it is then not this sweep janitor state. Returns 1 for a marker that is not ours
+# and 2 for one that could not be read, which proves neither.
 slot_state_marker_is_ours() {
   local marker="$1" owner="$2" head_lines first_line repo_line
   if [[ -L "${marker}" || ! -f "${marker}" ]]; then
@@ -52,7 +53,7 @@ slot_state_marker_is_ours() {
   if ! head_lines="$(head -n 2 "${marker}" 2>&1)"; then
     printf 'ci-janitor: sweep-5 cannot READ its state marker %s (%s) — REFUSING, because an unreadable marker proves nothing, and nothing in the directory was read, written or deleted\n' \
       "${marker}" "$(printf '%s' "${head_lines}" | tr '\n' ' ' | cut -c1-120)" >&2
-    return 1
+    return 2
   fi
   first_line="${head_lines%%$'\n'*}"
   # A marker of a single line leaves the remainder equal to the whole, which is

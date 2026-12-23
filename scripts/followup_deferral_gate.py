@@ -38,7 +38,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import typing
 from collections.abc import Callable
@@ -49,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import own_pr_review_state as ors  # noqa: E402
 from _deferral_original_dismissal import gh_comment_reader  # noqa: E402
 from _deferral_theme_sections import ThemeSectionError, repo_permission  # noqa: E402
-from _deferral_theme_tick_bound import reviewed_dismissals  # noqa: E402
+from _deferral_theme_tick_bound import gh_pr_diff, reviewed_dismissals  # noqa: E402
 from _own_pr_review_state_followup import (  # noqa: E402
     ORIGINALS_STALE,
     UNRESOLVED_ORIGINAL,
@@ -84,7 +83,8 @@ def may_be_followup(pr_json: ors.JsonObject) -> bool:
     title and branch rule a follow-up out AND the body names no partial theme tracker
     (``partial_tracker_numbers``, the resolver's own parser): a partial theme follow-up closes nothing yet may
     have graded originals, so its check never hangs on the acceptance line it is there to validate (hstack#6152).
-    An absent or malformed key cannot prove the PR closes nothing, so it reads as "may be a follow-up".
+    An absent or malformed key cannot prove the PR closes nothing, so it reads as "may be a follow-up"; an absent
+    body names no partial tracker, so both gates ask GitHub for ``body`` (a test pins their field lists).
     """
     refs = pr_json.get("closingIssuesReferences")
     if not isinstance(refs, list) or refs:
@@ -112,19 +112,6 @@ def _medium_route_refusal(pr_data: ors.JsonObject) -> str | None:
 #: The live re-check of a verdict's DISMISSED grades (QTP tracker re-grade U1): ``(verdict, PR body)`` -> the
 #: refusal sentence, or ``None`` when every dismissal still stands.
 DismissalCheck = typing.Callable[[str, str], typing.Optional[str]]  # noqa: UP045 -- runtime alias, Python 3.8
-
-
-def gh_pr_diff(repo: str, pr: int) -> str:
-    """``gh pr diff``; a failed read raises naming the PR (the check then refuses)."""
-    cmd = ["gh", "pr", "diff", str(pr), "--repo", repo]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr}: {exc}") from exc
-    if result.returncode != 0:
-        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr} (rc={result.returncode}): "
-                                f"{result.stderr.strip()}")
-    return result.stdout
 
 
 def live_dismissal_check(repo: str, pr: int) -> DismissalCheck:

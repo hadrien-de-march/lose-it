@@ -97,7 +97,7 @@ A skipped claude-api rung leaves one line in the verdict's diagnostics, and clau
 | `claude-api: AGENT_REVIEW_CLAUDE_API_DAILY_REVIEWS='<v>' is not a positive integer ...` | The rendered cap was hand-edited (fail closed). | Run `hstack sync`. |
 | `claude-api: the helper ... is MISSING ...` | `agent-review-claude-api.sh` is not beside the review script on main. | Run `hstack sync`. |
 
-**Turning it on in a repository** is the founders' two actions: add the key as the Actions secret `ANTHROPIC_API_KEY` (`gh secret set ANTHROPIC_API_KEY --repo <owner>/<repo>`, typed by them), then append the rung to the variable: `AGENT_REVIEW_REVIEWERS=codex,grok,claude-api`. **Off, at once:** `AGENT_REVIEW_DISABLED_REVIEWERS=claude-api`, or delete the secret.
+**Turning it on in a repository** needs a review script and a CI workflow that support this rung. hstack's own do; a repository that keeps its own review script (last section) adds the rung to it first, because a script that does not know the name `claude-api` can refuse the whole reviewer list. Then it is the founders' two actions: add the key as the Actions secret `ANTHROPIC_API_KEY` (`gh secret set ANTHROPIC_API_KEY --repo <owner>/<repo>`, typed by them), then append the rung to the variable: `AGENT_REVIEW_REVIEWERS=codex,grok,claude-api`. **Off, at once:** `AGENT_REVIEW_DISABLED_REVIEWERS=claude-api`, or delete the secret.
 
 ## The ledger
 

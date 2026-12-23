@@ -257,8 +257,8 @@ def compact(document: object) -> Line:
     return line
 
 
-def _line_time(raw: bytes) -> datetime.datetime | None:
-    """The time of a READABLE line (an object with a zoned ``taken_at`` and an ``actors`` list), else None.
+def timed_line(raw: bytes) -> tuple[datetime.datetime, Line] | None:
+    """A READABLE line (an object with a zoned ``taken_at`` and an ``actors`` list) with its time, else None.
 
     Reading and pruning share this one test, so a line ``read`` counts as unreadable is never pruned as old.
     """
@@ -268,7 +268,8 @@ def _line_time(raw: bytes) -> datetime.datetime | None:
         return None
     if not isinstance(line, dict) or not isinstance(line.get("actors"), list):
         return None
-    return parse_time(line.get("taken_at"))
+    when = parse_time(line.get("taken_at"))
+    return None if when is None else (when, line)
 
 
 def read_log(log: Path) -> bytes | None:
@@ -315,7 +316,7 @@ def _prune(log: Path, cutoff: datetime.datetime) -> Appended:
     if data is None:  # the append just wrote or found the measure here: a vanished file is a lost record
         raise HistoryError(f"{log}: the measure history disappeared before pruning; the measure may not be recorded")
     lines = [raw for raw in data.splitlines() if raw.strip()]
-    times = [_line_time(raw) for raw in lines]
+    times = [None if (timed := timed_line(raw)) is None else timed[0] for raw in lines]
     kept = [raw for raw, when in zip(lines, times, strict=True) if when is None or when >= cutoff]
     unreadable = sum(1 for when in times if when is None)
     if len(kept) < len(lines):
@@ -371,12 +372,11 @@ def _scan(log: Path) -> tuple[list[tuple[datetime.datetime, Line]], list[int]]:
     for number, raw in enumerate(data.splitlines(), 1):
         if not raw.strip():
             continue
-        when = _line_time(raw)
-        line = json.loads(raw) if when is not None else None
-        if when is None or not isinstance(line, dict):
+        timed = timed_line(raw)
+        if timed is None:
             unreadable.append(number)
         else:
-            found.append((when, line))
+            found.append(timed)
     found.sort(key=lambda item: item[0])
     return found, unreadable
 

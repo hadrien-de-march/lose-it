@@ -8,7 +8,8 @@ fix only changed printed instructions, and the bare dispatch recurred. So the gh
 
 * exit 0: allowed (the workflow is not listed, every required input is given non-empty, the knob is absent, the
   base config cannot be read, which it says, or an override reason is set and logged);
-* exit 1: refused, naming the workflow, the missing inputs, the config key and the hint the config gives.
+* exit 1: refused, naming the workflow, the missing inputs, the config key and the hint the config gives; or naming
+  the git read of the base that gave no answer in time.
 
 The map is read from the BASE branch (``origin/<default>:.hstack.yaml``), so a branch cannot drop it::
 
@@ -42,7 +43,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
-from gh_theme_tracker_guard import UnreadableBase, base_config_text, base_ref, child_block, strip_comment
+from gh_theme_tracker_guard import (
+    GitTimeout,
+    UnreadableBase,
+    base_config_text,
+    base_ref,
+    child_block,
+    strip_comment,
+)
 
 CONFIG_KEY = "gh_wrapper.workflow_required_inputs"
 AUDIT_DIR_ENV = "HSTACK_AGENT_AUDIT_DIR"
@@ -286,9 +294,11 @@ def refusal(dispatch: Dispatch, workflow: str, what: str, ref: str, hint: str, o
 
 def _judge(dispatch: Dispatch, real_gh: str) -> tuple[str, str, Requirement, list[str]] | None:
     """``(ref, workflow, requirement, missing)`` for a dispatch to refuse, ``None`` to allow it."""
-    ref = base_ref()
     try:
+        ref = base_ref()
         text = base_config_text(ref)
+    except GitTimeout as exc:
+        raise GuardError(str(exc)) from exc
     except UnreadableBase as exc:
         print(f"hstack/gh: WARNING - cannot read {CONFIG_KEY} at the base ({exc}); allowing the dispatch "
               "unchecked (workflow dispatch guard, retro F57).", file=sys.stderr)

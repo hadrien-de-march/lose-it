@@ -15,19 +15,17 @@ since the commit (:func:`created_filter`, hstack#3920); no tag is
 created, because Main CI takes the SHA as an input and its quality job proves
 the checked-out tree IS that SHA and that the branch contains it.
 
-Folded in from the reference consumer: a dispatch answered with HTTP 5xx is
-retried after 10 s and 30 s (a transient GitHub error must not cost the
-deploy). Its "refused rerun" and "jobless run grace" fallbacks have no
-equivalent here: nothing is ever rerun, and a live quality-only run of the SHA
-is the very run that will answer (its concurrency group keeps one pending run
-per SHA, so a second dispatch would only evict it), so it is waited on until
-``--wait-seconds``.
+A dispatch answered with HTTP 5xx is retried after 10 s and 30 s (a transient
+GitHub error must not cost the deploy). Nothing is ever rerun: a live
+quality-only run of the SHA is the very run that will answer, so it is waited
+on until ``--wait-seconds``.
 
 ``--dispatch-only`` (hstack#4854) is the mode ``main-ci-tip-quality.yml`` runs on every push
 to the branch: the same decisions, but a run of the SHA that is visibly queued or running ends
 the check with exit 0 instead of being waited on. A red still exits 3 and is never
 re-dispatched; a dispatch that never shows up still times out (7). It reports the job that finished
 LAST and skips the jobs of a run that ended before it (hstack#4928, :func:`_observe_stable`).
+With ``--newest-tip`` it checks the branch's live tip instead of ``--sha`` when that tip contains it.
 
 Exit codes (``ensure_exact_quality_decide.Exit``): 0 green; 2 usage; 3 RED;
 7 TIMEOUT; 8 UNREADABLE; 11 UNEXPECTED CONCLUSION; 12 NOT ON BRANCH (no dispatch
@@ -51,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from deploy_evidence_ancestor import newest_tip  # noqa: E402
 from deploy_evidence_api import (  # noqa: E402
     EvidenceUnavailableError,
     as_mapping,
@@ -79,10 +78,8 @@ POLL_SECONDS = 20.0
 DISPATCH_RETRY_SECONDS: tuple[float, ...] = (10.0, 30.0)
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _HTTP_5XX = re.compile(r"\bHTTP 5\d\d\b")
-#: The quality-only run of the CANONICAL ``main-ci.yml`` (templates/ci/workflows/main-ci.yml.j2 fixes its
-#: job name, run name and dispatch event). ``--dispatch-only`` is the dispatcher rendered beside it, so it
-#: reads exactly that run; a config without a ``deploy_evidence`` block defaults the job to ``quality``,
-#: which matches no job there, so a red was invisible and re-dispatched every push (hstack#4861).
+#: The quality-only run of the CANONICAL ``main-ci.yml`` (its job name, run name and dispatch event).
+#: ``--dispatch-only`` is the dispatcher rendered beside it, so it reads exactly that run (hstack#4861).
 CANONICAL_QUALITY_WORKFLOW = "main-ci.yml"
 CANONICAL_QUALITY_JOB = "Main CI quality"
 CANONICAL_QUALITY_RUN_TITLE = "Main CI — quality on {sha}"
@@ -145,13 +142,10 @@ def _quality_run(config: EvidenceConfig, run: dict[str, object], *, timed: bool 
 def created_filter(repo: str, sha: str, login: str) -> str:
     """The runs-listing filter ``created>=`` the commit's committer date less :data:`COMMIT_CLOCK_SKEW`.
 
-    No run of a commit predates the commit, so the listing holds the runs since it
-    instead of the workflow's whole history: GitHub serves at most 1,000 runs to a
-    filtered listing, and ``workflow_runs`` refuses a truncated one, so an unbounded
-    lookup broke every check once the branch passed 1,000 dispatches (hstack#3920).
-    Read once per commit; the check polls ``observe`` every :data:`POLL_SECONDS`.
+    No run of a commit predates it. GitHub serves at most 1,000 runs to a filtered listing and
+    ``workflow_runs`` refuses a truncated one, so an unbounded lookup broke every check once the
+    branch passed 1,000 dispatches (hstack#3920). Read once per commit, however often it is polled.
     """
-
     path = f"repos/{repo}/commits/{sha}"
     commit = as_mapping(as_mapping(gh_api(path, login=login), path).get("commit"), f"{path} .commit")
     when = field_text(as_mapping(commit.get("committer"), f"{path} .commit.committer"), "date", path)
@@ -349,16 +343,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dispatch-only", action="store_true",
                         help="return 0 once a run of the SHA is live or green instead of waiting for its verdict "
                         "(the push-triggered tip dispatcher, hstack#4854); a red still exits non-zero")
+    parser.add_argument("--newest-tip", action="store_true",
+                        help="with --dispatch-only: check the branch's live tip instead when it contains --sha")
     return parser
 
 
 def dispatch_only_config(config: EvidenceConfig) -> EvidenceConfig:
     """The config ``--dispatch-only`` observes with: the canonical Main CI quality run when it dispatches
-    ``main-ci.yml`` (hstack#4861), the config unchanged otherwise. Ordinary invocations never come here.
-
-    Any configured value it replaces is named on stderr, never swapped silently.
-    """
-
+    ``main-ci.yml`` (hstack#4861), the config unchanged otherwise. Any configured value it replaces is
+    named on stderr, never swapped silently."""
     if config.quality_workflow != CANONICAL_QUALITY_WORKFLOW:
         return config
     canonical = replace(config, quality_job=CANONICAL_QUALITY_JOB, quality_run_title=CANONICAL_QUALITY_RUN_TITLE,
@@ -377,10 +370,17 @@ def main(argv: list[str] | None = None) -> int:
     sha = str(args.sha)
     if not _FULL_SHA.match(sha):
         parser.error(f"--sha must be a full 40-character lowercase hex SHA, got {sha!r}")
+    if args.newest_tip and not args.dispatch_only:
+        parser.error("--newest-tip needs --dispatch-only: a deploy proves the SHA it names, never another one")
     config = load(args.config)
     if args.dispatch_only:
         config = dispatch_only_config(config)
     configure_reads_from(config)
+    try:
+        sha = newest_tip(config, sha) if args.newest_tip else sha
+    except EvidenceUnavailableError as exc:
+        print(f"ensure-exact-quality: UNREADABLE: the live tip of {config.branch}: {exc}", file=sys.stderr)
+        return Exit.UNREADABLE.value
     wait = float(config.phase0_budget_seconds if args.wait_seconds is None else args.wait_seconds)
     started = datetime.now(UTC)
     read_runs = partial(observe, dispatch_only=bool(args.dispatch_only))

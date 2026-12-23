@@ -258,50 +258,28 @@ _touch_heartbeat() {
 }
 
 _auto_heartbeat() {
-  # Iterate EVERY lock dir regardless of whether reading individual
-  # ``worktree_path`` files succeeds — this runs before command
-  # dispatch on every invocation, so a single corrupted sibling
-  # lock must NOT prevent healthy worktrees from refreshing their
-  # heartbeat. Aborting the loop on one unreadable slot caused
-  # live claims to miss their heartbeat refresh and get reclaimed
-  # while still in use (review round 2 HIGH on #208).
+  # Runs before command dispatch, usually under the host mutex, over EVERY lock dir: one unreadable sibling is
+  # logged by slot name and skipped, never the end of the loop (review round 2 HIGH on #208: aborting made live
+  # claims miss their refresh and get reclaimed while in use).
   #
-  # ``_read_slot_worktree_path_loud`` would return 1 with a loud
-  # error on a read failure; in the heartbeat context we want the
-  # quieter fallback so a transient I/O error is just "skip this
-  # sibling, keep going". The explicit ``cat`` + ``|| continue``
-  # keeps the heartbeat for healthy slots working.
-  local cwd="${PWD}" caller_token
+  # No process per folder. With a temp file, a `cat` and an `rm` for each of 101 folders, this loop held the
+  # mutex for minutes on a busy host (0.32 s per folder; the builtin read measured 0.011 s).
+  local caller_token slot_dir wt_path tok
   caller_token="$(_session_token)"
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
-    [[ -d "$slot_dir" ]] || continue
-    local wt_path cat_err
-    # Distinguish "file missing" (nothing to heartbeat for this
-    # slot — skip silently) from "file unreadable" (log a warning
-    # naming the slot so operators can investigate a slot whose
-    # heartbeat is silently stopping, but keep iterating so
-    # healthy siblings still refresh). review round 3 MEDIUM on
-    # #208.
-    if [[ ! -e "$slot_dir/worktree_path" ]]; then
+    # A missing file is nothing to refresh; one that cannot be read is said (review round 3 MEDIUM on #208).
+    [[ -e "$slot_dir/worktree_path" ]] || continue
+    if ! _read_lock_field wt_path "$slot_dir/worktree_path"; then
+      echo "worktree-claim: _auto_heartbeat: skipping slot '$(_slot_from_lock_dir "$slot_dir")' — worktree_path read failed (cause above): $slot_dir/worktree_path" >&2
       continue
     fi
-    cat_err="${TMPDIR:-/tmp}/hstack-wt-hb-$$.err"
-    : >"$cat_err"
-    if ! wt_path="$(cat "$slot_dir/worktree_path" 2>"$cat_err")"; then
-      local hb_sname
-      hb_sname="$(_slot_from_lock_dir "$slot_dir")"
-      echo "worktree-claim: _auto_heartbeat: skipping slot '$hb_sname' — worktree_path read failed:" >&2
-      cat "$cat_err" >&2 || true
-      rm -f "$cat_err"
+    _cwd_is_inside "$wt_path" || continue
+    if ! _read_lock_field tok "$slot_dir/token"; then
+      echo "worktree-claim: _auto_heartbeat: skipping slot '$(_slot_from_lock_dir "$slot_dir")' — token read failed (cause above): $slot_dir/token" >&2
       continue
     fi
-    rm -f "$cat_err"
-    if [[ -n "$wt_path" && "$cwd" == "$wt_path"* ]]; then
-      local tok
-      tok=$(cat "$slot_dir/token" 2>/dev/null || echo "")
-      if [[ "$tok" == "$caller_token" ]]; then
-        _auto_heartbeat_touch "$slot_dir" "$caller_token"
-      fi
+    if [[ "$tok" == "$caller_token" ]]; then
+      _auto_heartbeat_touch "$slot_dir" "$caller_token"
     fi
   done
 }

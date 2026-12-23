@@ -272,8 +272,8 @@ def foreign_repository(ident: str, url: str) -> str:
 
 def reviewed_fingerprint(verdict: str) -> str | None:
     """The fingerprint of the ONE :data:`REVIEWED_RE` line of *verdict* (unfenced); none or several reads ``None``."""
-    found = {m.group(2) for line in unfenced_lines(verdict or "") if (m := REVIEWED_RE.match(line.strip()))}
-    return found.pop() if len(found) == 1 else None
+    found = [m.group(2) for line in unfenced_lines(verdict or "") if (m := REVIEWED_RE.match(line.strip()))]
+    return found[0] if len(found) == 1 else None
 
 
 def _gh_api(args: list[str], what: str) -> subprocess.CompletedProcess[str]:
@@ -393,7 +393,7 @@ def record_context(meta_path: str, diff_path: str, out_path: str) -> str:
     *out_path*, and return :func:`reviewer_block`. A read failure raises (the review refuses to run on a guess)."""
     meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
     body = meta.get("body") if isinstance(meta, dict) else None
-    diff = Path(diff_path).read_text(encoding="utf-8", errors="replace")
+    diff = Path(diff_path).read_bytes().decode("utf-8", "replace")  # read_text would turn a bare CR into a line end
     found = context(body if isinstance(body, str) else "", diff)
     Path(out_path).write_text(json.dumps(found, sort_keys=True), encoding="utf-8")
     return reviewer_block(found)

@@ -192,7 +192,8 @@ _only_stock_aliases() {
   local LC_ALL=C # every pattern below compares bytes: no letter range widens with the caller's locale
   IFS= read -r -n 4 _magic < "$REAL_GH" || return 1
   case "$_magic" in
-    $'\x7fELF'|$'\xcf\xfa\xed\xfe') : ;;
+    # ELF, thin Mach-O, universal Mach-O (32-bit and 64-bit offsets): each a native program, never a script.
+    $'\x7fELF'|$'\xcf\xfa\xed\xfe'|$'\xca\xfe\xba\xbe'|$'\xca\xfe\xba\xbf') : ;;
     *) return 1 ;;
   esac
   if [ -n "${GH_CONFIG_DIR:-}" ]; then
@@ -1647,16 +1648,18 @@ _exec_gh() {
 # mid-run if the bucket crosses the floor (a --paginate read or `run watch`
 # sends many requests). Exit 75 is the refusal; it admits on its own failure.
 # A checkout synced before the helper existed has no floor.
-# Only the groups the helper can judge (the REST_WRITE_VERBS groups plus api) start
-# Python; every other group skips it. Critical calls enter for the ETag cache
+# Every call that can send a request enters, so the call ledger holds one line for
+# each (hstack#6506); only the commands that work on this machine alone skip it, and
+# a new gh group is recorded by default. Critical calls enter for the ETag cache
 # and ledger too; the floor itself never refuses them (#4211). A call that
 # starts with a flag (`gh --repo o/r run list`) goes to the helper too, which
-# finds its command words the way gh does. The `pr` group enters only for the
-# call ledger (hstack#4879): it is no core read, so the floor never judges it.
-case "${1:-}" in
-  api|pr|run|workflow|release|cache|variable) _quota_candidate=1 ;;
-  -?*) _quota_candidate=1 ;;
-  *) _quota_candidate=0 ;;
+# finds its command words the way gh does. The floor judges `api` and the
+# REST_WRITE_VERBS groups alone: `issue`, `label`, `pr`, `repo`, `search` and the
+# rest enter only for the ledger and are never refused (hstack#4879).
+case "${1:-} ${2:-}" in
+  "auth "|"auth token"|"auth logout"|"auth switch"|"auth setup-git") _quota_candidate=0 ;;
+  " "|"alias "*|"completion "*|"config "*|"help "*|"version "*) _quota_candidate=0 ;;
+  *) _quota_candidate=1 ;;
 esac
 if [ "$_quota_candidate" = "1" ]; then
   _exec_metered "$@"

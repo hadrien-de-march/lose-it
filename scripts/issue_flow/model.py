@@ -35,6 +35,26 @@ class ClosePath(str, Enum):
     LEDGER_MANUAL = "ledger_manual"  # evidence and a reviewed PR written by hand
 
 
+#: The close paths a reviewed ledger pull request ends: `open-pr` opens it, and `close --apply` leaves them to it.
+LEDGER_PATHS = frozenset({ClosePath.LEDGER_AUTO, ClosePath.LEDGER_VERIFIED})
+
+
+class Evaluator(str, Enum):
+    """The closing facts the closer can read (``fact_evaluators``): a fixed list, each one a read run again."""
+
+    FIXING_PR_MERGED = "fixing_pr_merged"
+    BOARD_ROW = "board_row"
+    TRACKER_SEALED = "tracker_sealed"
+
+
+@dataclass(frozen=True)
+class Clears:
+    """The fact that closes a source's issues; ``board_row`` names the row its evaluator reads."""
+
+    evaluator: Evaluator
+    board_row: str = ""
+
+
 @dataclass(frozen=True)
 class Comment:
     author: str
@@ -65,6 +85,9 @@ class Issue:
     comments: tuple[Comment, ...] = ()
     #: Every time it closed, oldest first, a reopened issue's earlier closes included.
     close_events: tuple[CloseEvent, ...] = ()
+    is_open: bool = True
+    #: The last edit of its body; ``None``: never edited.
+    edited_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +129,13 @@ class Source:
     #: Repository files that open this source's issues; empty for hand-filed work.
     openers: tuple[str, ...] = ()
     ruling: str = ""
+    #: The fact the closer reads; ``None``: it never evaluates this source.
+    clears: Clears | None = None
+
+    @property
+    def by_ledger(self) -> bool:
+        """Whether its issues close only through a reviewed ledger pull request, never directly."""
+        return self.close in LEDGER_PATHS
 
     def key_of(self, issue: Issue) -> str | None:
         found = self.dedup.search(f"{issue.title}\n{issue.body}") if self.dedup is not None else None

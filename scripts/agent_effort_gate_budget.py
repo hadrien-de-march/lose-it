@@ -46,7 +46,7 @@ FIT_TOLERANCE_PCT = 1e-9
 AT_CAP_REL_TOL = 1e-12
 FABLE, UNNAMED, OTHER = "fable", "unnamed", "other"
 POOLS = (FABLE, OTHER, UNNAMED)
-FIT_HANDOFF = ("Use opus (high for reviewed code), or add a line `Budget override: <reason>` for a task that must "
+FIT_HANDOFF = ("Use opus (medium; hard rows high), or add a line `Budget override: <reason>` for a task that must "
                "run on Fable.")
 #: The overall refusal on an unreadable general cap the Fable check of the same verdict already named, with its
 #: parse error: that error is shown ONCE in the hook output (#5188), never dropped.
@@ -346,7 +346,7 @@ class LaunchBudget:
                                  self.deadline, self.prices.fable)
         except Exception as error:  # noqa: BLE001 -- fails CLOSED, whatever stops the check
             return (f"{PREFIX}: {GATED_TOOL} refused: its Fable cap check {fable.__file__} could not be loaded or run "
-                    f"({type(error).__name__}: {error}). Use opus (high for reviewed code)."), ""
+                    f"({type(error).__name__}: {error}). Use opus (medium; hard rows high)."), ""
 
     def overall(self, transcript: object, shared: Shared) -> tuple[str | None, str]:
         """``(refusal or None, warning)`` of the overall gate for this launch above medium effort; fails CLOSED."""

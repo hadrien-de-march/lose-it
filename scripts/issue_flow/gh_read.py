@@ -19,6 +19,7 @@ from typing import Final
 
 from gh_backoff import run_gh
 
+from .masking import clip
 from .model import CloseEvent, Comment, Issue, IssueReadError
 
 JsonObject = dict[str, object]
@@ -28,6 +29,9 @@ GraphQL = Callable[[str, dict[str, str]], JsonObject]
 PAGE_SIZE: Final = 100
 #: Pages one listing may read; past it the read is refused as partial, never cut.
 MAX_PAGES: Final = 50
+#: Times one listing is read whole. An issue that changes while the pages are read can slip between two of them, so a
+#: listing shorter than GitHub's own count is read again before it is refused.
+LISTING_READS: Final = 3
 #: Newest comments read per issue, and issues per comment query.
 COMMENT_TAIL: Final = 50
 COMMENT_BATCH: Final = 10
@@ -39,7 +43,7 @@ _COMMENT: Final = "createdAt url body author{login}"
 _PAGE_INFO: Final = "pageInfo{hasNextPage endCursor}"
 #: GitHub allows 100 labels on an issue, so ``first:100`` is never a cut list.
 _NODE: Final = (
-    "number title createdAt author{login} labels(first:100){nodes{name}} body comments{totalCount}"
+    "number title state createdAt lastEditedAt author{login} labels(first:100){nodes{name}} body comments{totalCount}"
     f" timelineItems(last:{CLOSE_TAIL},itemTypes:[CLOSED_EVENT]){{totalCount nodes{{... on ClosedEvent{{{_EVENT}}}}}}}"
 )
 _LISTING: Final = (
@@ -48,12 +52,21 @@ _LISTING: Final = (
 )
 OPEN_QUERY: Final = _LISTING % ("", "states:OPEN,orderBy:{field:CREATED_AT,direction:ASC}")
 SINCE_QUERY: Final = _LISTING % (",$since:DateTime!",
-                                 "filterBy:{since:$since},orderBy:{field:UPDATED_AT,direction:DESC}")
+                                 "filterBy:{since:$since},orderBy:{field:CREATED_AT,direction:ASC}")
+ONE_QUERY: Final = ("query($owner:String!,$name:String!){rateLimit{cost} repository(owner:$owner,name:$name){"
+                    f"issue(number:%d){{{_NODE}}}}}}}")
 #: One connection of ONE issue, paged from its first node: (issue number, connection, node fields).
 _ISSUE_PAGES: Final = (
     "query($owner:String!,$name:String!,$cursor:String){rateLimit{cost} repository(owner:$owner,name:$name){"
     f"issue(number:%d){{%s(first:{PAGE_SIZE},after:$cursor%s){{{_PAGE_INFO} nodes{{%s}}}}}}}}}}"
 )
+
+
+def cause(exc: OSError | subprocess.TimeoutExpired) -> str:
+    """Why ``gh`` did not finish, without the query a ``TimeoutExpired`` would print whole."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"timed out after {exc.timeout:g} s"
+    return f"{type(exc).__name__}: {exc}"
 
 
 @dataclass
@@ -68,14 +81,15 @@ class GhGraphQL:
         for name, value in variables.items():
             argv += ["-f", f"{name}={value}"]
         self.calls += 1
+        where = f"{variables.get('owner')}/{variables.get('name')}: `gh api graphql`"
         try:
             done = run_gh(argv, timeout=GH_TIMEOUT_SECONDS, what="gh api graphql (issue flow)")
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise IssueReadError(f"`gh api graphql` did not run to its end: {type(exc).__name__}") from exc
+            raise IssueReadError(f"{where} did not run to its end: {cause(exc)}") from exc
         if done.returncode != 0:
-            raise IssueReadError(f"`gh api graphql` exited {done.returncode}: {done.stderr.strip()[-400:]}")
+            raise IssueReadError(f"{where} exited {done.returncode}: {clip(done.stderr, 400)}")
         data = _data(done.stdout)
-        cost = _object(data.get("rateLimit"), "rateLimit").get("cost")
+        cost = as_object(data.get("rateLimit"), "rateLimit").get("cost")
         self.points += cost if isinstance(cost, int) else 0
         return data
 
@@ -85,37 +99,44 @@ def _data(stdout: str) -> JsonObject:
         answer: object = json.loads(stdout)
     except ValueError as exc:
         raise IssueReadError(f"`gh api graphql` printed no JSON: {stdout[:200]!r}") from exc
+    return data_of(answer)
+
+
+def data_of(answer: object) -> JsonObject:
+    """The ``data`` object of a parsed GraphQL answer; one that carries errors or no data is refused."""
+    if isinstance(answer, dict) and answer.get("errors"):  # named alone: partial data ahead of them can be long
+        raise IssueReadError(f"GraphQL answered with errors: {str(answer['errors'])[:400]}")
     data = answer.get("data") if isinstance(answer, dict) else None
-    if not isinstance(answer, dict) or not isinstance(data, dict) or answer.get("errors"):
+    if not isinstance(data, dict):
         raise IssueReadError(f"GraphQL answered without usable data: {str(answer)[:400]}")
     return data
 
 
-def _object(value: object, what: str) -> JsonObject:
+def as_object(value: object, what: str) -> JsonObject:
     if not isinstance(value, dict):
         raise IssueReadError(f"{what}: expected an object, got {type(value).__name__}")
     return value
 
 
-def _nodes(value: object, what: str) -> list[JsonObject]:
-    nodes = _object(value, what).get("nodes")
+def as_list(value: object, what: str) -> list[JsonObject]:
+    nodes = as_object(value, what).get("nodes")
     if not isinstance(nodes, list):
         raise IssueReadError(f"{what}: `nodes` is {type(nodes).__name__}, not a list")
-    return [_object(node, f"{what} node") for node in nodes]
+    return [as_object(node, f"{what} node") for node in nodes]
 
 
-def _whole(value: object, what: str) -> int:
+def as_whole(value: object, what: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise IssueReadError(f"{what}: expected an integer, got {value!r}")
     return value
 
 
-def _login(value: object) -> str:
+def as_login(value: object) -> str:
     """A deleted account reads ``null``: the empty login, which matches no channel."""
     return str(value.get("login") or "") if isinstance(value, dict) else ""
 
 
-def _instant(value: object, what: str) -> datetime:
+def as_instant(value: object, what: str) -> datetime:
     try:
         instant = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
     except ValueError as exc:
@@ -130,28 +151,28 @@ def _close_event(node: JsonObject, what: str) -> CloseEvent:
     if isinstance(closer, dict):
         kind = closer.get("__typename")
         if kind == "PullRequest":
-            return CloseEvent(_instant(node.get("createdAt"), what), f"pr:{closer.get('title') or ''}")
-    how = "commit" if kind == "Commit" else f"actor:{_login(node.get('actor'))}"
-    return CloseEvent(_instant(node.get("createdAt"), what), how)
+            return CloseEvent(as_instant(node.get("createdAt"), what), f"pr:{closer.get('title') or ''}")
+    how = "commit" if kind == "Commit" else f"actor:{as_login(node.get('actor'))}"
+    return CloseEvent(as_instant(node.get("createdAt"), what), how)
 
 
 def _comment(node: JsonObject, what: str) -> Comment:
-    return Comment(author=_login(node.get("author")), created_at=_instant(node.get("createdAt"), what),
+    return Comment(author=as_login(node.get("author")), created_at=as_instant(node.get("createdAt"), what),
                    body=str(node.get("body") or ""), url=str(node.get("url") or ""))
 
 
-def _repo_vars(repo: str) -> dict[str, str]:
+def repo_vars(repo: str) -> dict[str, str]:
     owner, _, name = repo.partition("/")
     return {"owner": owner, "name": name}
 
 
-def _pages(what: str, read: Callable[[dict[str, str]], object]) -> Iterator[JsonObject]:
+def pages(what: str, read: Callable[[dict[str, str]], object]) -> Iterator[JsonObject]:
     """Each page of one connection, to its last; a page past :data:`MAX_PAGES` or without a cursor is refused."""
     cursor: dict[str, str] = {}
     for _page in range(MAX_PAGES):
-        page = _object(read(cursor), what)
+        page = as_object(read(cursor), what)
         yield page
-        info = _object(page.get("pageInfo"), f"{what} pageInfo")
+        info = as_object(page.get("pageInfo"), f"{what} pageInfo")
         more, after = info.get("hasNextPage"), info.get("endCursor")
         if more is False:
             return
@@ -168,16 +189,16 @@ def _issue_nodes(graphql: GraphQL, repo: str, number: int, connection: str, extr
     query = _ISSUE_PAGES % (number, connection, extra, fields)
 
     def read(cursor: dict[str, str]) -> object:
-        repository = _object(graphql(query, {**_repo_vars(repo), **cursor}).get("repository"), "repository")
-        return _object(repository.get("issue"), f"issue #{number}").get(connection)
+        repository = as_object(graphql(query, {**repo_vars(repo), **cursor}).get("repository"), "repository")
+        return as_object(repository.get("issue"), f"issue #{number}").get(connection)
 
-    return [node for page in _pages(what, read) for node in _nodes(page, what)]
+    return [node for page in pages(what, read) for node in as_list(page, what)]
 
 
 def _close_events(graphql: GraphQL, repo: str, number: int, listing: object) -> tuple[CloseEvent, ...]:
     """Every close event of the issue: the listing's own when it holds them all, else the whole history paged."""
     what = f"issue #{number} close events"
-    nodes, total = _nodes(listing, what), _whole(_object(listing, what).get("totalCount"), f"{what} totalCount")
+    nodes, total = as_list(listing, what), as_whole(as_object(listing, what).get("totalCount"), f"{what} totalCount")
     if total > len(nodes):
         nodes = _issue_nodes(graphql, repo, number, "timelineItems", ",itemTypes:[CLOSED_EVENT]",
                              f"... on ClosedEvent{{{_EVENT}}}")
@@ -187,30 +208,47 @@ def _close_events(graphql: GraphQL, repo: str, number: int, listing: object) -> 
 
 
 def _issue(graphql: GraphQL, repo: str, node: JsonObject) -> Issue:
-    number = _whole(node.get("number"), "issue number")
+    number = as_whole(node.get("number"), "issue number")
     what = f"issue #{number}"
-    comments = _object(node.get("comments"), f"{what} comments")
+    comments, edited = as_object(node.get("comments"), f"{what} comments"), node.get("lastEditedAt")
     return Issue(
-        number=number, title=str(node.get("title") or ""), author=_login(node.get("author")),
-        labels=frozenset(str(row.get("name")) for row in _nodes(node.get("labels"), f"{what} labels")),
-        body=str(node.get("body") or ""), created_at=_instant(node.get("createdAt"), f"{what} createdAt"),
-        comment_count=_whole(comments.get("totalCount"), f"{what} comments totalCount"),
+        number=number, title=str(node.get("title") or ""), author=as_login(node.get("author")),
+        labels=frozenset(str(row.get("name")) for row in as_list(node.get("labels"), f"{what} labels")),
+        body=str(node.get("body") or ""), created_at=as_instant(node.get("createdAt"), f"{what} createdAt"),
+        comment_count=as_whole(comments.get("totalCount"), f"{what} comments totalCount"),
         close_events=_close_events(graphql, repo, number, node.get("timelineItems")),
+        is_open=_is_open(node.get("state"), what), edited_at=None if edited is None else as_instant(edited, what),
     )
 
 
-def _listing(graphql: GraphQL, repo: str, query: str, variables: dict[str, str]) -> tuple[list[Issue], int]:
-    """(the issues, one row per number, and the count GitHub gave with the last page)."""
+def _is_open(state: object, what: str) -> bool:
+    if state not in ("OPEN", "CLOSED"):
+        raise IssueReadError(f"{what}: state {state!r} is neither OPEN nor CLOSED")
+    return state == "OPEN"
+
+
+def _listing(graphql: GraphQL, repo: str, what: str, query: str, variables: dict[str, str]) -> list[Issue]:
+    """Every issue of the listing, one row per number; still fewer than GitHub counts after the re-reads is refused."""
+    for _read in range(LISTING_READS):
+        issues, total = _read_listing(graphql, repo, query, variables)
+        if len(issues) >= total:
+            return issues
+    raise IssueReadError(f"{repo} {what}: {len(issues)} read, GitHub counts {total}, {LISTING_READS} times in a row; "
+                         "refusing a partial list")
+
+
+def _read_listing(graphql: GraphQL, repo: str, query: str, variables: dict[str, str]) -> tuple[list[Issue], int]:
+    """(the issues of one whole pass, and the count GitHub gave with its last page)."""
     found: dict[int, Issue] = {}
     total = 0
 
     def read(cursor: dict[str, str]) -> object:
-        answer = graphql(query, {**_repo_vars(repo), **variables, **cursor})
-        return _object(answer.get("repository"), "repository").get("issues")
+        answer = graphql(query, {**repo_vars(repo), **variables, **cursor})
+        return as_object(answer.get("repository"), "repository").get("issues")
 
-    for page in _pages("issues", read):
-        total = _whole(page.get("totalCount"), "issues totalCount")
-        for node in _nodes(page, "issues"):
+    for page in pages("issues", read):
+        total = as_whole(page.get("totalCount"), "issues totalCount")
+        for node in as_list(page, "issues"):
             issue = _issue(graphql, repo, node)
             found.setdefault(issue.number, issue)
     return list(found.values()), total
@@ -218,15 +256,20 @@ def _listing(graphql: GraphQL, repo: str, query: str, variables: dict[str, str])
 
 def open_issues(repo: str, graphql: GraphQL) -> list[Issue]:
     """Every OPEN issue (never a pull request), oldest first; fewer than GitHub counts is refused as partial."""
-    issues, total = _listing(graphql, repo, OPEN_QUERY, {})
-    if len(issues) < total:
-        raise IssueReadError(f"open issues: {len(issues)} read, GitHub counts {total}; refusing a partial list")
-    return issues
+    return _listing(graphql, repo, "open issues", OPEN_QUERY, {})
 
 
 def issues_touched_since(repo: str, since: datetime, graphql: GraphQL) -> list[Issue]:
-    """Every issue updated at or after ``since``: a superset of those opened or closed since then."""
-    return _listing(graphql, repo, SINCE_QUERY, {"since": since.astimezone(timezone.utc).isoformat()})[0]
+    """Every issue updated at or after ``since``: a superset of those opened or closed since then. Oldest first, so an
+    issue updated while the pages are read keeps its place; fewer than GitHub counts is refused as partial."""
+    start = since.astimezone(timezone.utc).isoformat()
+    return _listing(graphql, repo, f"issues touched since {start}", SINCE_QUERY, {"since": start})
+
+
+def one_issue(repo: str, number: int, graphql: GraphQL) -> Issue:
+    """The issue as it reads now, open or closed."""
+    repository = as_object(graphql(ONE_QUERY % number, repo_vars(repo)).get("repository"), "repository")
+    return _issue(graphql, repo, as_object(repository.get("issue"), f"issue #{number}"))
 
 
 def with_comments(repo: str, issues: Iterable[Issue], graphql: GraphQL) -> list[Issue]:
@@ -240,11 +283,11 @@ def with_comments(repo: str, issues: Iterable[Issue], graphql: GraphQL) -> list[
                           for number in batch)
         query = ("query($owner:String!,$name:String!){rateLimit{cost} repository(owner:$owner,name:$name){"
                  f"{fields}}}}}")
-        repository = _object(graphql(query, _repo_vars(repo)).get("repository"), "repository")
+        repository = as_object(graphql(query, repo_vars(repo)).get("repository"), "repository")
         for number in batch:
             what = f"issue #{number} comments"
-            node = _object(repository.get(f"i{number}"), f"issue #{number}")
-            read[number] = tuple(_comment(row, what) for row in _nodes(node.get("comments"), what))
+            node = as_object(repository.get(f"i{number}"), f"issue #{number}")
+            read[number] = tuple(_comment(row, what) for row in as_list(node.get("comments"), what))
     return [replace(issue, comments=read.get(issue.number, ())) for issue in wanted]
 
 

@@ -136,7 +136,7 @@ claude_api_scrub() {
 }
 
 # ── REPOSITORY LABEL LOCKS (the plan lock and the API admission lock) ───────
-# Atomic create holds a lock ("held since <epoch> by run <id> pid <pid>"; stale past _claude_lock_ttl).
+# Atomic create holds a lock ("held since <epoch> by run <id> pid <pid> ttl <s>"; stale past its OWNER's ttl).
 # Takeover and release run under "<lock>-mutation", re-read the lock, and delete by the node id read. Fail closed.
 CLAUDE_LOCK_GUARD_SECONDS=120 CLAUDE_LOCK_DESC="" CLAUDE_LOCK_WHY="" CLAUDE_LABEL_ID="" CLAUDE_LABEL_DESC=""
 
@@ -181,15 +181,15 @@ _claude_label_delete_id() {
   return 2
 }
 
-# _claude_lock_older <label> <epoch> <seconds> -- 0 when over <seconds> old (node id read); 1 not; 2 unreadable.
+# _claude_lock_older <label> <epoch> <seconds> -- 0 when older than its own ttl, else <seconds>; 1 not; 2 unreadable.
 _claude_lock_older() {
-  local since rc=0
+  local since ttl="$3" rc=0
   _claude_label_read "$1" || rc=$?
   (( rc != 3 )) || return 1
   (( rc == 0 )) || return 2
-  since="${CLAUDE_LABEL_DESC#held since }"
-  since="${since%% *}"
-  [[ "$since" =~ ^[0-9]+$ ]] && (( $2 - since > $3 ))
+  since="${CLAUDE_LABEL_DESC#held since }" since="${since%% *}"
+  [[ ! "$CLAUDE_LABEL_DESC" =~ \ ttl\ ([1-9][0-9]{0,5})$ ]] || ttl="${BASH_REMATCH[1]}"
+  [[ "$since" =~ ^[0-9]+$ ]] && (( $2 - since > ttl ))
 }
 
 # _claude_lock_guarded <lock> <command...> -- run it holding "<lock>-mutation": its status; 1 busy; 2 failed.
@@ -248,13 +248,13 @@ _claude_lock_delete_owned() {
 # _claude_lock_acquire <lock> <epoch> -- 0 held (CLAUDE_LOCK_DESC), 1 another run's, 2 failed (CLAUDE_LOCK_WHY).
 _claude_lock_acquire() {
   local rc=0 orc=0
-  CLAUDE_LOCK_DESC="held since $2 by run ${GITHUB_RUN_ID:-unknown} pid $$"
+  CLAUDE_LOCK_DESC="held since $2 by run ${GITHUB_RUN_ID:-unknown} pid $$ ttl $(_claude_lock_ttl)"
   CLAUDE_LOCK_WHY=""
   _claude_lock_create "$1" "$CLAUDE_LOCK_DESC" || rc=$?
   (( rc == 1 )) || return "$rc"
   _claude_lock_older "$1" "$2" "$(_claude_lock_ttl)" || orc=$?
   (( orc == 0 )) || return "$orc"
-  log "claude lock: '$1' is older than the review budget plus 10 min (a crashed run); taking it over under its guard."
+  log "claude lock: '$1' is older than its owner's review budget plus 10 min (a crashed run); taking it over under its guard."
   rc=0
   _claude_lock_guarded "$1" _claude_lock_replace_stale "$1" "$2" "$CLAUDE_LOCK_DESC" || rc=$?
   return "$rc"
@@ -332,9 +332,8 @@ _claude_plan_gap_holds() {
   desc="$CLAUDE_LABEL_DESC"
   last="${desc#last plan review started }"
   last="${last%% *}"
-  [[ -z "$desc" ]] && return 0
   if [[ ! "$last" =~ ^[0-9]+$ ]]; then
-    CLAUDE_PLAN_WHY="the last plan-login review time ($CLAUDE_PLAN_LAST_LABEL: '$desc') is unreadable (fail closed)"
+    CLAUDE_PLAN_WHY="the last plan-login review time ($CLAUDE_PLAN_LAST_LABEL: '$desc') is unreadable (fail closed; deleting that label resets it)"
     return 1
   fi
   (( $1 - last >= $2 * 60 )) && return 0

@@ -8,7 +8,8 @@ for the last hour.
 
 * NA when the ledger holds no call in 24 h (nothing to grade);
 * UNMEASURED when the host has no ledger at all;
-* PASS when the floor refused nothing;
+* PASS when the floor refused nothing. A refusal is a read refused before it was sent, or one the floor stopped while
+  it ran (``stopped_mid_run``: a paginated read or a watch that reached the floor); the value names how many of those;
 * WARN when it refused a call in the 24 h;
 * FAIL when it refused a ``critical`` call (a merge-gate, CI-capacity or production deploy call), or refused more than
   ``REFUSAL_FAIL`` calls (``HSTACK_GH_FLOOR_FAIL_REFUSALS`` overrides it).
@@ -17,7 +18,8 @@ The value names, for each credential the floor refused calls on (``user`` when i
 ``TOP_CALLERS`` callers of the 24 h by REST calls on THAT credential that could cost quota, with their share, so a
 refusal points at who drained the bucket it was refused on (2026-12-09: ranking every call named the CI scalers, whose
 GitHub App installation token has its own bucket, as the top caller while all ~2,169 refusals were on the user
-token). A call counts when it was SENT (a read the floor refused never reached GitHub: the refusal count holds it, the ranking does not), not answered free (a wrapper replay or a 304,
+token). A call counts when it was SENT (a read refused before it was sent never
+reached GitHub: the refusal count holds it, the ranking does not; one stopped mid-run is in both), not answered free (a wrapper replay or a 304,
 ``served_free``) and not outside REST (GraphQL, ``rate_limit``, a local ``gh auth token``: ``outside_rest``); a
 paginated line counts ``weight`` calls, as in ``host_gh_callers``. The board's own calls are named like any other
 caller here.
@@ -75,12 +77,14 @@ def _spenders(calls: list[dict[str, object]], cred: str, refused: int) -> tuple[
 
 def _grade(calls: list[dict[str, object]], limit: int) -> tuple[Status, str, tuple[str, str]]:
     """``(status, value, (the refused credential, its top REST spender or ""))``."""
-    refused = [call for call in calls if call.get("refused") is True]
+    stopped = [call for call in calls if call.get("stopped_mid_run") is True]
+    refused = [call for call in calls if call.get("refused") is True] + stopped
     critical = [call for call in refused if call.get("class") == CRITICAL]
     by_cred = Counter(credential(call) for call in refused)
     creds = sorted(by_cred, key=lambda name: (-by_cred[name], name)) or [USER]
     parts = [_spenders(calls, cred, by_cred[cred]) for cred in creds]
-    head = f"{len(calls)} gh calls in 24 h, {len(refused)} refused by the floor ({len(critical)} critical); "
+    head = f"{len(calls)} gh calls in 24 h, {len(refused)} refused by the floor ({len(critical)} critical"
+    head += (f", {len(stopped)} stopped mid-run" if stopped else "") + "); "
     value = head + "; ".join(part for part, _ in parts)
     top = (creds[0], parts[0][1])
     if critical or len(refused) > limit:

@@ -14,9 +14,11 @@ on, and the mirror logs each room message it handled in its ``sends.jsonl`` (``r
 
 - FAIL for each ``unresolved`` or ``error`` event; each ``question`` whose room message has no Telegram send in the
   mirror's log :data:`DUE_MINUTES` minutes after it was asked (no line, a line saying why the mirror did not send
-  it, or no mirror of that room on this host); each pending question older than the hook's own timeout whose
-  waiter pid is still alive, and each unreadable pending file past that timeout (a dead pid is not holding the
-  question; ``Pending.count`` uses the same test). Each miss is named with its Paris time, session, room and member;
+  it, or no mirror of that room on this host); each pending question asked in the window and older than the hook's
+  own timeout whose waiter still runs, and each unreadable pending file past that timeout, its miss and stderr naming
+  what could not be read. A dead pid is not holding the question, nor is a pid that now runs a process started after
+  the question (``Pending.count`` uses the same test; the hook closes such a record at the next question, audited
+  ``question_abandoned``). Each miss is named with its Paris time, session, room and member;
 - PASS when every question of the window reached Telegram; UNKNOWN when the audit or a send log cannot be read;
 - a question older than the oldest line a rotated send log still holds is not graded.
 
@@ -29,6 +31,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -51,6 +55,8 @@ DUE_MINUTES = room_delivery.DUE_MINUTES
 #: The hook's own defaults and margin (``hstack.agent_room.ask_settings``): its timeout is the longest wait + margin.
 WAIT_DEFAULTS = {"wait_s": 1800.0, "present_wait_s": 45.0}
 TIMEOUT_MARGIN_S = 60
+#: ``ps`` gives whole seconds: a process this much younger than the record is not the one that wrote it.
+START_SLACK_S = 2.0
 NAMED = 5
 TARGET = (f"every question an agent asked the operator in the last {int(LOOKBACK.total_seconds() // 3600)} h was "
           f"posted in its room and sent to Telegram by the room's mirror within {DUE_MINUTES} min")
@@ -169,38 +175,70 @@ def event_misses(ctx: Context, root: Path, hub: str) -> tuple[list[Miss], int]:
     return misses, asked
 
 
-def _waiter_alive(path: Path) -> bool | None:
-    """True when the hook that opened the question is still running, False when that pid is gone, None when the
-    file does not name a pid. A dead waiter is not holding the question (``Pending.count`` uses the same test)."""
+def _pid_started(pid: int) -> float | None:
+    """When ``pid`` started (``ps -o lstart=``, whole seconds), ``None`` when it ended or its start is not readable."""
+    done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False,
+                          timeout=10, env={**os.environ, "LC_ALL": "C"})
+    text = done.stdout.strip()
+    return datetime.strptime(text, "%a %b %d %H:%M:%S %Y").timestamp() if text else None
+
+
+def _waiter_alive(path: Path) -> bool:
+    """True when the hook that opened the question is still running, False when that pid is gone, or the file is (the
+    question was answered while the board looked). A dead waiter is not holding the question, nor is another process
+    that took its pid since: loseit/execution #6730 read as held for five days (hstack, 2026-12-23). A file that names no
+    pid, or a pid that cannot be probed, raises naming the file and the cause."""
     try:
+        asked = path.stat().st_mtime
         pid = int(json.loads(path.read_text(encoding="utf-8"))["pid"])
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-        return None
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        raise MeasureError(f"read {path}", f"{path.name} names no waiter pid ({type(exc).__name__}: {exc})") from exc
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    except OSError:
-        return None
-    return True
+        pass
+    except (OSError, OverflowError) as exc:
+        raise MeasureError(f"probe pid {pid}", f"{path.name}: waiter pid {pid} cannot be probed "
+                                               f"({type(exc).__name__}: {exc})") from exc
+    try:
+        started = _pid_started(pid)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise MeasureError(f"ps -o lstart= -p {pid}", f"{path.name}: the start of waiter pid {pid} cannot be read "
+                                                      f"({type(exc).__name__}: {exc})") from exc
+    return started is not None and started <= asked + START_SLACK_S
+
+
+def _held_open(path: Path, limit: timedelta) -> str | None:
+    """Why the overdue pending file ``path`` is a miss, or ``None`` when no live waiter holds it. One whose waiter
+    cannot be checked stays a miss and says why, here and on stderr: it is never read as a dead waiter."""
+    why = f"still pending past the hook's {int(limit.total_seconds())} s timeout"
+    try:
+        return why if _waiter_alive(path) else None
+    except MeasureError as exc:
+        print(f"check-platform: overdue pending question {path}: {exc.detail}", file=sys.stderr)
+        return f"{why}, waiter not checked: {exc.detail}"
 
 
 def pending_misses(ctx: Context, root: Path) -> list[Miss]:
-    """Each question a live hook still holds open past its own timeout (``ask-pending/<room>.<member>.<id>.json``)."""
+    """Each question of the window a live hook still holds open past its own timeout
+    (``ask-pending/<room>.<member>.<id>.json``, written when it was asked)."""
     folder, limit = root / PENDING_DIR, hook_timeout(ask_settings(root))
     if not folder.is_dir():
         return []
     misses = []
     for path in sorted(folder.glob("*.json")):
-        if _waiter_alive(path) is False:
-            continue
-        at = datetime.fromtimestamp(path.stat().st_mtime, tz=ctx.now.tzinfo)
-        if ctx.now - at > limit:
+        try:
+            at = datetime.fromtimestamp(path.stat().st_mtime, tz=ctx.now.tzinfo)
+        except FileNotFoundError:
+            continue  # answered, so removed, since the folder was listed
+        why = _held_open(path, limit) if limit < ctx.now - at <= LOOKBACK else None
+        if why is not None:
             room, member, number = (path.stem.split(".") + ["?", "?"])[:3]
-            misses.append(Miss(at, "", f"{room}/{member} #{number}", f"still pending past the hook's "
-                                                                     f"{int(limit.total_seconds())} s timeout"))
+            misses.append(Miss(at, "", f"{room}/{member} #{number}", why))
     return misses
 
 

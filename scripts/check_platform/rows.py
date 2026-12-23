@@ -59,6 +59,10 @@ class GitHubNotFound(MeasureError):
     failure a sampled read may skip; a malformed answer, an authorization or a network error is never one."""
 
 
+class OfflineMiss(MeasureError):
+    """An offline run asked for an answer the cache does not hold: not read, which is no failure of GitHub's."""
+
+
 def raise_for_gh_failure(command: str, detail: str) -> NoReturn:
     """Raise the failure of a ``gh`` call that exited non-zero: :class:`GitHubNotFound` for an HTTP 404."""
     error = GitHubNotFound if "HTTP 404" in detail else MeasureError

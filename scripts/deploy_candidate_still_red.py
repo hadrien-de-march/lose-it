@@ -9,7 +9,7 @@ a fix lands. Every refusal names the shard, its run and how to clear it.
 Exits (the refresher's, so a caller reads one set):
 
 * ``0`` -- no wanted shard is red; the candidate may be dispatched;
-* ``4`` -- at least one wanted shard is red; each is printed with its run URL;
+* ``4`` -- at least one wanted shard is red; each is printed on stderr with its run URL;
 * ``3`` -- the run state is UNREADABLE; it is never read as a pass.
 
 ``--shards`` names EXACT shard job names (comma-separated); empty means every shard the newest runs carry.
@@ -64,6 +64,26 @@ def refusals(reds: tuple[StillRed, ...]) -> list[str]:
     return [f"STILL RED (not dispatched): {red.describe()}; {CLEAR_HINT}" for red in reds]
 
 
+def require_checkout_at(tip: str, root: Path = MATRIX_SCRIPT.parents[1]) -> None:
+    """Raise (UNREADABLE) unless the checkout ``root`` is at commit ``tip`` with no tracked change.
+
+    Shard numbers read from this checkout's matrix are dispatched on the branch, whose own matrix gives them their
+    meaning: at another commit the same number may be another shard, the red one included.
+    """
+    for args, expected in ((("rev-parse", "HEAD"), tip), (("status", "--porcelain", "--untracked-files=no"), "")):
+        command = f"git -C {root} {' '.join(args)}"
+        try:
+            proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+        except OSError as exc:
+            raise EvidenceUnavailableError(f"`{command}` could not start: {exc}") from exc
+        if proc.returncode != 0:
+            raise EvidenceUnavailableError(f"`{command}` exited {proc.returncode}: {proc.stderr.strip()[:300]}")
+        if proc.stdout.strip() != expected:
+            raise EvidenceUnavailableError(
+                f"the shard numbers of {tip} cannot be read from this checkout: `{command}` answered "
+                f"{proc.stdout.strip()[:300]!r}, expected {expected!r}; run it from a clean checkout of that commit")
+
+
 def shard_numbers(names: tuple[str, ...], matrix_script: Path = MATRIX_SCRIPT) -> tuple[int, ...]:
     """The ``shards=`` input numbers of the shard job ``names``, from the repo's own matrix script.
 
@@ -105,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"deploy-candidate-still-red: UNREADABLE, nothing may be dispatched: {exc}", file=sys.stderr)
         return 3
     for line in refusals(reds):
-        print(f"deploy-candidate-still-red: {line}")
+        print(f"deploy-candidate-still-red: {line}", file=sys.stderr)
     if reds:
         return 4
     print("deploy-candidate-still-red: no wanted shard is red; the candidate may be dispatched")

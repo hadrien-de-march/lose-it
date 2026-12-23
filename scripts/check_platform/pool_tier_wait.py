@@ -24,9 +24,11 @@ graded on ``ci_pool_tier_wait_bulk`` against a bound that grows with the run: se
 The GitHub read is a DESIGNED SAMPLE (``pool_tier_github``, ``pool_tier_sample``; hstack#5711): every row says
 ``sampled N of M runs over 7 d``, and only an accidental shortfall (a run whose jobs answer 404, the call budget
 running out, a slice a listing cap cut) makes it truncated and keeps a tier from grading PASS. The bulk row is never
-silently absent: a truncated sample that found no bulk run reads UNMEASURED, a failed read UNKNOWN.
-A listing that changes during pagination is read once more in the same run (the raced pages are evicted
-first); a listing that changes again stays UNKNOWN.
+silently absent: a truncated sample that found no bulk run reads UNMEASURED, a failed read UNKNOWN. It never grades
+PASS while a dispatched run's jobs are unread: the worst bulk run of the window could be that one.
+A listing stops at an instant before the read, so runs that complete meanwhile do not move it. One that changes all the
+same (a deleted run) is read once more in the same run (the raced pages are evicted first); a listing that changes
+again stays UNKNOWN.
 """
 
 from __future__ import annotations
@@ -56,8 +58,8 @@ BULK_ROW = ROW_PREFIX + "bulk"
 _CAPPED_ACTION = ("the sample was truncated (a read error, the GitHub call budget or a listing cap), so a PASS is not "
                   "proven: the next board run reads on from the cache; read the truncation named in the value if it "
                   "stays")
-_COVERAGE_ACTION = ("dispatched runs outside the bulk candidates and the sample were never read, so a bulk run "
-                    "could be among them: read their job counts, or add their workflow to "
+_COVERAGE_ACTION = ("the jobs of some dispatched runs were not read (outside the sample, or a failed read), so a "
+                    "worse bulk run could be among them: read their job counts, or add their workflow to "
                     "pool_tier_sample.BULK_WORKFLOW_FILES")
 #: Live boxes the shard kind may run at once (``.hstack.yaml`` ``linux_runners`` kind ``shard``, ``max_live``; a test
 #: pins it): a bulk run's jobs are served that many at a time.
@@ -256,14 +258,17 @@ def _github_rows(ctx: Context, jobs: list[Tiered], since: datetime, evidence: tu
 
 def _bulk_rows(sample: Sample, evidence: tuple[str, ...], note: str, since: datetime) -> list[Row]:
     """The bulk row: present when a bulk run was measured, or when the sample cannot say none exists (truncated, or
-    dispatched runs it did not read); the unread dispatches are counted on it (hstack#5711)."""
+    dispatched runs it did not read); the unread dispatches are counted on it, and a measured bulk run within its bound
+    then WARNs instead of passing: the row grades the WORST run, which could be unread (hstack#5711, hstack#6877)."""
     capped, unread = bool(sample.truncated), sample.unread_bulk_eligible
     if unread:
-        note += f"; {unread} dispatched run(s) outside bulk coverage (not a bulk candidate, jobs not read)"
+        note += f"; {unread} dispatched run(s) outside bulk coverage (jobs not read)"
         print(f"check-platform: bulk coverage since {since.isoformat()}: {unread} dispatched run(s) unread",
               file=sys.stderr)
     if sample.bulk:
-        return [bulk_row(sample.bulk, evidence, note, capped)]
+        row = bulk_row(sample.bulk, evidence, note, capped)
+        unproven = unread and row.status is Status.PASS
+        return [replace(row, status=Status.WARN, action=_COVERAGE_ACTION) if unproven else row]
     if capped or unread:  # an unread bulk run could be hiding: a missing row must mean a COMPLETE sample found none
         action = _CAPPED_ACTION if capped else _COVERAGE_ACTION
         return [Row(BULK_ROW, SECTION, Status.UNMEASURED, f"no bulk run measured{note}", _bulk_target(), evidence,

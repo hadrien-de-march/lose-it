@@ -45,8 +45,8 @@ OWNER_TAG = "agent-pytest-slot"
 #: PROVENANCE (reference consumer, MAX_RESERVATIONS, 2026-11-30): 67 of 127 capacity refusals were a wait for one of
 #: 3 slots with ~10 builders; six bound the lane. Overridden by ``agent_pytest.max_concurrent``.
 DEFAULT_MAX_CONCURRENT = 6
-#: A holder sends no dispatch after its owner's creation plus this: the route's default start deadline
-#: (``agent_pytest_remote.START_DEADLINE_SECONDS``), so a reclaimer can bound every holder's dispatch window.
+#: A holder sends no dispatch after its owner's creation plus this, so a reclaimer can bound every holder's dispatch
+#: window. It is also the longest slot wait (``agent_pytest_remote.SLOT_WAIT_SECONDS``).
 DISPATCH_CUTOFF_SECONDS = 900
 #: The dispatch request's own timeout (``agent_pytest_github.GH_TIMEOUT_SECONDS``).
 DISPATCH_GRACE_SECONDS = 60

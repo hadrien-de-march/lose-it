@@ -171,10 +171,10 @@ def _latest_review_and_anchor_at_head(
 
     When the latest is a clean verdict but an earlier review of the SAME head
     established a HIGH, MEDIUM or DESIGN_CONFLICT finding, the body is the
-    newest such finding-bearing review instead (hstack#1798), unless the clean
-    re-review records a different ``**Body SHA256:**`` (it judged a changed PR
-    body, so it replaces those findings). The decision is
-    ``same_head_findings_survive``, the function the merge gate calls too.
+    newest such finding-bearing review instead (hstack#1798), leaving out each
+    one whose ``**Body SHA256:**`` differs from the clean re-review's (it judged
+    a changed PR body, so it replaces those findings). The decision, per review,
+    is ``same_head_findings_survive``, the function the merge gate calls too.
 
     ``deferral_anchor`` is the EARLIEST same-head review creation time, and it
     is deliberately NOT an attempt to reproduce the gate's anchor. The gate
@@ -205,8 +205,7 @@ def _latest_review_and_anchor_at_head(
     latest_created = ""
     earliest_created = ""
     latest_key = ("", -1)
-    finding_body: str | None = None
-    finding_key = ("", -1)
+    findings: list[tuple[tuple[str, int], str]] = []
     for position, publication in enumerate(publications):
         parsed = _review_publication_sha(publication)
         if parsed is None:
@@ -217,34 +216,36 @@ def _latest_review_and_anchor_at_head(
         created = _publication_created_at(publication)
         if not earliest_created or created < earliest_created:
             earliest_created = created
-        if _establishes_findings(body) and not (finding_key[0] and created < finding_key[0]):
-            finding_body, finding_key = body, (created, position)
+        if _establishes_findings(body):
+            findings.append(((created, position), body))
         if latest_created and created < latest_created:
             continue
         latest_body, latest_created = body, created
         latest_key = (created, position)
     if latest_body is None:
         return None
-    return _surviving_finding_body(latest_body, latest_key, finding_body, finding_key), earliest_created
+    return _surviving_finding_body(latest_body, latest_key, findings), earliest_created
 
 
 def _surviving_finding_body(
     latest_body: str,
     latest_key: tuple[str, int],
-    finding_body: str | None,
-    finding_key: tuple[str, int],
+    findings: list[tuple[tuple[str, int], str]],
 ) -> str:
     """The latest same-head body, unless it is clean and earlier findings survive it.
 
-    Whether they survive is ``same_head_findings_survive``, the merge gate's
+    Then it is the NEWEST SURVIVING finding-bearing body: a finding on another PR
+    body never hides an earlier one on the body the clean re-review read (#6126).
+    Whether each one survives is ``same_head_findings_survive``, the merge gate's
     own call, so ``clean_pass`` here never routes to a merge the gate refuses
     and the gate never merges a head this reads as still failing.
     """
-    if finding_body is None or _establishes_findings(latest_body):
+    if _establishes_findings(latest_body):
         return latest_body
-    if same_head_findings_survive(latest_body, latest_key, finding_body, finding_key):
-        return finding_body
-    return latest_body
+    surviving = [
+        (key, body) for key, body in findings if same_head_findings_survive(latest_body, latest_key, body, key)
+    ]
+    return max(surviving)[1] if surviving else latest_body
 
 
 def _latest_review_at_head(

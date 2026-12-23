@@ -7,12 +7,12 @@
           {
             "type": "command",
             "command": "root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/codex-shell-guard: git rev-parse --show-toplevel failed; cannot find the repo scripts\" >&2; exit 2; }; exec env -u BASH_ENV -u ENV bash --noprofile --norc \"$root/scripts/claude-block-dangerous.sh\"",
-            "timeout": 5
+            "timeout": 60
           },
           {
             "type": "command",
             "command": "root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/codex-bash-guards: git rev-parse --show-toplevel failed; cannot find the repo scripts\" >&2; exit 2; }; exec python3 -I \"$root/scripts/agent_bash_guards.py\"",
-            "timeout": 10
+            "timeout": 60
           }
         ]
       }
@@ -24,7 +24,7 @@
           {
             "type": "command",
             "command": "root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/codex-edit-lint: git rev-parse --show-toplevel failed; cannot find the repo scripts\" >&2; exit 2; }; exec python3 -I \"$root/scripts/codex_lint_patch.py\"",
-            "timeout": 30
+            "timeout": 60
           }
         ]
       }
@@ -35,7 +35,7 @@
           {
             "type": "command",
             "command": "root=$(git rev-parse --show-toplevel) && test -r \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: missing repository stop handler; child completion is unverified\" >&2; exit 0; }; python3 -I \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: handler failed; child completion is unverified\" >&2; exit 0; }",
-            "timeout": 10
+            "timeout": 60
           }
         ]
       }

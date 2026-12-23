@@ -16,8 +16,8 @@ Phase 0 of a deploy (for hstack itself: of ``release-tag.sh``). In order:
    the SHA still running, or a journaled red gone from the listing, refuses it too
    (``deploy_evidence_agent_journal``). Skipped when
    ``shard_lanes`` is empty. The gate NEVER waits on shards: when some are
-   owed it dispatches ``producer_workflow`` (unless a producer run is already
-   live, or ``--no-dispatch``) to bank proofs for the NEXT attempt, and refuses;
+   owed it dispatches ``producer_workflow`` (unless a producer run that can bank
+   them is already live, or ``--no-dispatch``) to bank proofs for the NEXT attempt, and refuses;
 3. a sealed attestation (``deploy_evidence_attest``) with the check's start,
    end and duration, written whatever the verdict.
 
@@ -47,6 +47,7 @@ from deploy_evidence_api import (  # noqa: E402
     as_list,
     as_mapping,
     configure_reads_from,
+    field_text,
     gh_api,
     workflow_runs,
 )
@@ -95,16 +96,48 @@ def _producer_live(config: EvidenceConfig) -> str:
     return ""
 
 
+def branch_tip(config: EvidenceConfig) -> str:
+    path = f"repos/{config.repo}/branches/{config.branch}"
+    commit = as_mapping(as_mapping(gh_api(path, login=config.github_login), path).get("commit"), path)
+    return str(field_text(commit, "sha", path))
+
+
+def _full_run_live(config: EvidenceConfig, sha: str) -> str:
+    """Why no dispatch is needed when only a FULL run on ``sha`` can answer (hstack#6890), or ``""``.
+
+    A targeted run never defines the shard set, and a run on another commit does not prove this one, so neither
+    suppresses the dispatch. One exception keeps repeated gate calls from piling up runs: a dispatch tests the branch
+    tip, so a full run already live there is not repeated, and the message says it does not prove ``sha``.
+    """
+    producer = config.producer_workflow
+    heads = {str(run.get("head_sha")) for run in _live_runs(config, producer)
+             if run.get("event") in shards.COMPLETE_EVENTS and shards.live_producer_tests_head(config, run)
+             and shards.TARGETED_RUN_MARK not in str(run.get("display_title"))}
+    if sha in heads:
+        return f"a full {producer} run on {sha} is already live; it will bank the proofs"
+    for workflow, job in config.shard_callers:
+        if any(run.get("head_sha") == sha and shards.live_caller_banks(config, workflow, job, run)
+               for run in _live_runs(config, workflow)):
+            return f"a {workflow} run on {sha} is already live; it will bank the proofs"
+    if heads and (tip := branch_tip(config)) in heads:
+        return (f"not dispatched: a full {producer} run on the {config.branch} tip {tip} is already live and a "
+                f"dispatch would repeat it; it does NOT prove {sha}")
+    return ""
+
+
 def bank_owed(config: EvidenceConfig, proof: shards.ShardProof, *, dispatch: bool,
-              shards_input: tuple[int, ...] = ()) -> str:
+              shards_input: tuple[int, ...] = (), full_sha: str = "") -> str:
     """Dispatch the producer for the owed shards WITHOUT waiting; says what it did.
 
-    ``shards_input`` (shard numbers) makes it a targeted run of just those shards; empty is the whole matrix."""
+    ``shards_input`` (shard numbers) makes it a targeted run of just those shards; empty is the whole matrix.
+    ``full_sha``: only a full run on this commit answers, so no other live run suppresses the dispatch."""
 
     if not dispatch:
         return "not dispatched (--no-dispatch)"
-    live = _producer_live(config)
-    if live:
+    if full_sha:
+        if waiting := _full_run_live(config, full_sha):
+            return waiting
+    elif live := _producer_live(config):
         return f"a {live} run is already live; it will bank the proofs"
     selection = ["-f", f"shards={','.join(str(number) for number in shards_input)}"] if shards_input else []
     proc = gh(["workflow", "run", config.producer_workflow, "--repo", config.repo, "--ref", config.branch, *selection],
@@ -114,12 +147,18 @@ def bank_owed(config: EvidenceConfig, proof: shards.ShardProof, *, dispatch: boo
     return f"dispatched {config.producer_workflow} on {config.branch} (not waited on); re-run the gate once it is green"
 
 
-def _banking(config: EvidenceConfig, proof: shards.ShardProof, dispatch: bool, reds: list[str]) -> str:
+def _full_run_needed(jobs: tuple[shards.ShardJob, ...], against: list[str]) -> bool:
+    """Whether only a FULL run on the SHA answers: no complete run read may define the proof, or ``against`` (an
+    unreadable or vanished agent-pytest run) is cleared by nothing else. Otherwise a targeted run can finish it."""
+    return bool(against) or not any(job.complete and not job.covered_diff for job in jobs)
+
+
+def _banking(config: EvidenceConfig, proof: shards.ShardProof, dispatch: bool, reds: list[str], full_sha: str) -> str:
     if reds:
         return "not dispatched: an agent-pytest run on this SHA is red; a full run does not answer it, a newer green " \
                "run of its files does"
     try:
-        return bank_owed(config, proof, dispatch=dispatch)
+        return bank_owed(config, proof, dispatch=dispatch, full_sha=full_sha)
     except EvidenceUnavailableError as exc:
         return f"UNREADABLE producer runs, nothing dispatched: {exc}"
 
@@ -182,7 +221,7 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
     if proof.verdict is not shards.Verdict.SATISFIED:
         # hstack#6236: the proof must be a full run on THIS commit (or an ancestor with no covered diff).
         block["needed_sha"] = sha
-        block["banking"] = _banking(config, proof, dispatch, reds)
+        block["banking"] = _banking(config, proof, dispatch, reds, sha if _full_run_needed(jobs, blind + gone) else "")
     return proof.verdict.name, block
 
 

@@ -6,7 +6,7 @@ per-follow-up review limit (:data:`_deferral_theme_sections.BODY_BYTE_LIMIT`, re
 section over the limit is a tracker of its own, so a theme may hold N open trackers. It supersedes ONE point of the
 2026-12-01 rulings (hstack#5669, hstack#5594; DECIDED c7301654304): "a theme keeps ONE open tracker, whatever its
 size". Everything else stays: sections are comments by a writer, a partial ticks only its sections, and only the
-follow-up naming every open section seals and closes a tracker (oldest first, ``_deferral_theme_sections``).
+follow-up naming every open section seals and closes a tracker, whatever the order.
 
 * **Open bytes** are the UTF-8 bytes of a tracker's open section comments: counted before the first seal, with no
   trusted done tick covering them (``_deferral_theme_close.SectionState.open_sections``). The ruling's basis was
@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from _deferral_theme_close import DONE_RE, SectionState, covered_sections, section_state
-from _deferral_theme_sections import ACTIONS_BOT_LOGINS, BODY_BYTE_LIMIT, counted_sections
+from _deferral_theme_sections import ACTIONS_BOT_LOGINS, BODY_BYTE_LIMIT, ThemeSectionError, counted_sections
 
 #: The citation every reader of the cap names.
 CAP_RULING = "OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666382663)"
@@ -70,9 +70,22 @@ def tick_trusted(comments: Sequence[Mapping[str, object]]) -> tuple[list[Mapping
                      and _login(row) not in ACTIONS_BOT_LOGINS else body for row, body in zip(ordered, bodies)]
 
 
-def rows_take_sections(comments: Sequence[Mapping[str, object]], *, tracker: int, texts: Sequence[str]) -> bool:
-    """:func:`takes_sections` of tracker *tracker*'s writer-checked comment ROWS (:func:`tick_trusted`)."""
-    return takes_sections(section_state(tick_trusted(comments)[1], tracker=tracker), texts)
+def rows_state(comments: Sequence[Mapping[str, object]], checked: Sequence[str], *, tracker: int) -> SectionState:
+    """The section state the cap measures of tracker *tracker*'s comment ROWS (:func:`tick_trusted`), read past its
+    void seals: *checked* is the same rows' bodies as the append path read them (``_theme_void_bodies``'s
+    ``void_checked_bodies``, a void seal blanked in place), and what is blank there is blank here. Before, a partial's
+    void seal ended the count, so the sections after it weighed nothing and the tracker grew past the cap."""
+    bodies = tick_trusted(comments)[1]
+    if len(bodies) != len(checked):  # zip(strict=True) is 3.10+ (hstack#5520)
+        raise ThemeSectionError(f"theme tracker #{tracker}: {len(checked)} checked bodies for {len(bodies)} comment "
+                                "rows; its open bytes cannot be measured")
+    return section_state([body if seen else "" for body, seen in zip(bodies, checked)], tracker=tracker)
+
+
+def rows_take_sections(comments: Sequence[Mapping[str, object]], checked: Sequence[str], *, tracker: int,
+                       texts: Sequence[str]) -> bool:
+    """:func:`takes_sections` of tracker *tracker*'s comment rows and *checked* bodies (:func:`rows_state`)."""
+    return takes_sections(rows_state(comments, checked, tracker=tracker), texts)
 
 
 def cap_breaches(comments: Sequence[Mapping[str, object]], *, since: str = CAP_EFFECTIVE) -> list[str]:

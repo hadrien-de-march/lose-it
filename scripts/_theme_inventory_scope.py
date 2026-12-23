@@ -28,11 +28,12 @@ The functions that parse a tracker's manifest or scan a verdict import it when t
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, FrozenSet, Tuple, TypedDict  # noqa: UP035 -- Folded is evaluated at import (3.8)
+from typing import TYPE_CHECKING, FrozenSet, Tuple, TypedDict  # noqa: UP035 -- aliases run at import (3.8)
 
 from _deferral_theme_close import (
     REFS_RE,
@@ -42,9 +43,9 @@ from _deferral_theme_close import (
     titled_partial_declared,
     unfenced_lines,
 )
-from _deferral_theme_fold_lines import folded_sections
+from _deferral_theme_fold_lines import FoldLine, findings_of, fold_lines, folded_sections
 from _deferral_theme_sections import BODY_BYTE_LIMIT as BODY_BYTE_LIMIT  # public: the cap theme_scope binds
-from _deferral_theme_sections import Section, ThemeSectionError, counted_sections
+from _deferral_theme_sections import Section, ThemeSectionError, counted_sections, local_closes, writer_checked_bodies
 
 if TYPE_CHECKING:
     from _own_pr_review_state_manifest import Original
@@ -58,14 +59,15 @@ SECTION_ROW_RE = re.compile(
     r"^- section ([1-9][0-9]*): parent #([1-9][0-9]*), Source SHA `([0-9a-f]{7,40})`(?: UNREADABLE: (\S.*))?$")
 #: What follows an unreadable section's row (:func:`section_rows`), then its reason on the same line.
 UNREADABLE_MARK = " UNREADABLE: "
+#: A readable section's findings as the fold writer and the close check compare them, hashed (:func:`section_rows`).
+_FINDINGS_ROW_RE = re.compile(r"^- findings ([1-9][0-9]*): sha256 ([0-9a-f]{64})$")
 #: A graded original's identifier in a verdict: ``<owner>/<repo>#<n>.<section>.<k>``.
 _GRADED_ID_RE = re.compile(r"^(.+#[0-9]+)\.([1-9][0-9]*)\.[1-9][0-9]*$")
 #: ``(parent, Source SHA)`` of the sections a docs-ledger PR's fold lines move off one tracker.
 Folded = FrozenSet[Tuple[int, str]]  # noqa: UP006 -- the review runner may run Python 3.8 (hstack#5520)
-#: The opening of a partial theme follow-up's declaration, ``Partially addresses #N (tracker stays open: <what
-#: remains>)``: the remainder is part of the form, so a bare ``Partially addresses #N`` declares nothing
-#: (hstack#5641), and so does an unfinished one (:func:`_declared_partials`, hstack#5642).
-_PARTIALLY_ADDRESSES_RE = re.compile(r"\bpartially\s+addresses\s+#(\d+)\s*\(\s*tracker\s+stays\s+open\s*:", re.I)
+#: The opening of a partial theme follow-up's ``Partially addresses #N (stays open: <what remains>)``, as own-pr.md
+#: writes it, or ``(tracker stays open: ...)``; without a whole remainder it declares nothing (hstack#5641, #5642).
+_PARTIALLY_ADDRESSES_RE = re.compile(r"\bpartially\s+addresses\s+#(\d+)\s*\(\s*(?:tracker\s+)?stays\s+open\s*:", re.I)
 
 
 def pr_body_sections(pr_body: object) -> frozenset[int] | None:
@@ -78,13 +80,68 @@ def pr_body_sections(pr_body: object) -> frozenset[int] | None:
 
 
 def pr_body_folded(pr_body: object, tracker: int) -> Folded:
-    """The sections of theme tracker *tracker* a docs-ledger PR body's PROSE folds away (its fold lines,
-    ``_deferral_theme_fold_lines``): the grader and the classifier both leave them out of that tracker's scope."""
+    """The sections of theme tracker *tracker* a docs-ledger PR body's PROSE CLAIMS to fold away (its fold lines,
+    ``_deferral_theme_fold_lines``), unverified. Every canonical reader scopes by :func:`verified_folded`; this stays
+    for a consumer's own originals writer, whose digest then differs on an unverified line and reads stale."""
     return folded_sections(body_prose(pr_body if isinstance(pr_body, str) else ""), tracker)
 
 
+def _rounds(body: str) -> dict[tuple[int, str], list[tuple[str | None, str]]]:
+    """Each counted section of a ``theme_tracker_body`` by ``(parent, Source SHA)``: the hash of its exact findings, or
+    ``None`` and why it cannot be read. Two sections may share a key, so each keeps its own entry. The text hashed is
+    the close check's (``findings_of``), never the manifest's originals, whose runs of whitespace are collapsed."""
+    lines = body.splitlines()
+    exact = {m[1]: m[2] for m in map(_FINDINGS_ROW_RE.match, lines) if m}
+    found: dict[tuple[int, str], list[tuple[str | None, str]]] = {}
+    for m in filter(None, map(SECTION_ROW_RE.match, lines)):
+        why = m[4] or ("" if m[1] in exact else "its row carries no findings hash (not a whole-tracker read)")
+        found.setdefault((int(m[2]), m[3]), []).append((None if why else exact[m[1]], why))
+    return found
+
+
+def _moved(line: FoldLine, source: Sequence[tuple[str | None, str]], there: Sequence[tuple[str | None, str]]) -> bool:
+    """Whether every *source* section *line* names is held by its destination, whose sections at that key are *there*.
+
+    A destination section at that key that cannot be read is no proof of absence: when one leaves a readable source
+    section unproven, ``ManifestError`` names the destination, the parent, the SHA and the parse failure, so the
+    inventory reads incomplete. An unreadable section the line does not name blocks nothing, and a source section
+    that cannot be read stays in scope, where :func:`scoped_sections` names it."""
+    if any(findings is None for findings, _why in source):
+        return False
+    held = {findings for findings, _why in there if findings is not None}
+    unread = [why for findings, why in there if findings is None]
+    lost = [findings for findings, _why in source if findings not in held]
+    if lost and unread:
+        from _own_pr_review_state_manifest import ManifestError  # the chain, only when refusing
+
+        raise ManifestError(f"fold destination #{line.destination}: its section of parent #{line.parent} at Source SHA "
+                            f"{line.source_sha} cannot be read, so the fold line proves nothing: {'; '.join(unread)}")
+    return not lost
+
+
+def verified_folded(pr_body: object, tracker: int, body: str, destination_body: Callable[[int], str]) -> Folded:
+    """The sections of theme tracker *tracker* (*body*, its ``theme_tracker_body``) that a docs-ledger PR's fold lines
+    move off it AND their destination holds: the only ones the grader, the classifier and the done tick leave out of
+    that tracker's scope.
+
+    A line whose destination lacks any section it names (same parent, Source SHA and findings, all exact) moves nothing:
+    its originals stay in scope, graded on the ledger PR (hstack#5692; before, the line alone hid them).
+    *destination_body* answers another tracker of the same repository as the same ``theme_tracker_body``, and is
+    called only for a line that names a section of *body*; what it raises on an unreadable destination propagates, and
+    an unreadable section it holds for a line raises (:func:`_moved`): an incomplete inventory, never proof. A
+    destination sealed since still holds what it counted before the seal, so the digest does not move with it (the
+    close check refuses such a ledger itself)."""
+    prose = body_prose(pr_body if isinstance(pr_body, str) else "")
+    lines = [line for line in fold_lines(prose) if line.source == tracker != line.destination]
+    source = _rounds(body) if lines else {}
+    lines = [line for line in lines if (line.parent, line.source_sha) in source]
+    held = {number: _rounds(destination_body(number)) for number in sorted({line.destination for line in lines})}
+    keys = [((line.parent, line.source_sha), line) for line in lines]
+    return frozenset(key for key, line in keys if _moved(line, source[key], held[line.destination].get(key, [])))
+
+
 def _declared_partials(prose: str) -> set[int]:
-    """Each ``Partially addresses #N (tracker stays open: <remainder>)`` of *prose* whose parenthesis CLOSES, counted
+    """Each ``Partially addresses #N ([tracker] stays open: <remainder>)`` of *prose* whose parenthesis CLOSES, counted
     with its nesting (an inner ``(CI)`` closes nothing), around a non-blank remainder (hstack#5642, #5647 round 1)."""
     found: set[int] = set()
     for match in _PARTIALLY_ADDRESSES_RE.finditer(prose):
@@ -98,7 +155,7 @@ def _declared_partials(prose: str) -> set[int]:
 
 
 def declared_partials(pr_body: object) -> list[int]:
-    """The trackers a body's PROSE declares partial with ``Partially addresses #N (tracker stays open: <remainder>)``.
+    """The trackers a body's PROSE declares partial with ``Partially addresses #N (stays open: <remainder>)``.
 
     That form carries its own remainder, so the close gate (``check_followup_closes_tracker``) takes it as a
     declared partial, like ``Refs #N`` plus a ``Partial:`` line (QTP #23443, 2026-12-02)."""
@@ -109,7 +166,7 @@ def partial_tracker_numbers(pr_body: object) -> list[int]:
     """THE grammar of a theme PARTIAL (hstack#5641): the trackers its body's PROSE names without closing them.
 
     The prose (outside fences and blockquotes) must carry a ``Sections: #<parent>, ...`` line; then each
-    ``Refs #<n>`` and each ``Partially addresses #<n> (tracker stays open: ...)`` counts, in the PR's own
+    ``Refs #<n>`` and each ``Partially addresses #<n> ([tracker] stays open: ...)`` counts, in the PR's own
     repository. Without a ``Sections:`` line nothing counts. The classifier
     (``_own_pr_review_state_chain.partial_theme_candidates``) and the reviewer (``agent-review.sh``
     ``followup_tracker_refs``) both call this one function, so they never read different trackers (QTP #23402,
@@ -124,7 +181,8 @@ def partial_tracker_numbers(pr_body: object) -> list[int]:
 #: A sealer PR's body and the issues GitHub links it as closing, in one GraphQL read (``gh pr view --json`` on the
 #: CI runners' gh does not know every field, as for ``_deferral_theme_sections._CLOSING_QUERY``).
 _SEALER_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest("
-                 "number:$number){body closingIssuesReferences(first:100){totalCount nodes{number}}}}}")
+                 "number:$number){body closingIssuesReferences(first:100){totalCount nodes{number "
+                 "repository{nameWithOwner}}}}}}")
 
 
 def seal_is_void(sealer_body: object, closes: Iterable[int], tracker: int) -> bool:
@@ -141,27 +199,44 @@ def seal_is_void(sealer_body: object, closes: Iterable[int], tracker: int) -> bo
 
 
 def void_seals(
-    run_gh: Callable[[list[str]], str], *, repo: str, tracker: int, comments: Sequence[object]
+    run_gh: Callable[[list[str]], str], *, repo: str, tracker: int, comments: Sequence[Mapping[str, object]],
+    permission_for: Callable[[str], str],
 ) -> frozenset[int]:
-    """The sealer PRs of theme tracker ``repo#tracker`` whose seal is void (:func:`seal_is_void`), read from every
-    ``**Sealed by:**`` comment of its comment rows; no seal comment makes no ``gh`` call. An unreadable sealer is
-    refused (``ThemeSectionError``), never read as void or as a seal. Callers run the writer check first and call
-    this only once it found a seal, so a read-only author's seal is refused before any sealer is read."""
-    sealers = {seal for row in comments if isinstance(row, Mapping)
-               for seal in [counted_sections([str(row.get("body") or "")])[1]] if seal is not None}
-    return frozenset(n for n in sorted(sealers) if _sealer_void(run_gh, repo=repo, tracker=tracker, sealer=n))
+    """The sealer PRs of theme tracker ``repo#tracker`` whose seal is void (:func:`seal_is_void`), resolved one seal at
+    a time in posting order up to the first genuine one, which ends the count: nothing after it is read.
+
+    Each step runs the writer check past the seals already found void: a read-only author's seal before the cutoff is
+    refused before its PR is looked up, and one after it changes nothing (before, anyone could refuse a whole tracker
+    by naming an unreadable PR after its genuine seal: #6978). No seal makes no ``gh`` call; an unreadable sealer
+    refuses (``ThemeSectionError``), never read as void or as a seal."""
+    void: frozenset[int] = frozenset()
+    while True:
+        try:
+            sealer = counted_sections(writer_checked_bodies(comments, permission_for, void), void)[1]
+        except ThemeSectionError as exc:
+            raise ThemeSectionError(f"theme tracker {repo}#{tracker}: {exc}") from exc
+        if sealer is None or not _sealer_void(run_gh, repo=repo, tracker=tracker, sealer=sealer):
+            return void
+        void |= {sealer}
 
 
-def void_reader(run_gh: Callable[[list[str]], str], repo: str) -> Callable[[int, Sequence[object]], frozenset[int]]:
-    """:func:`void_seals` over *repo*, as ``_deferral_theme_sections.older_sealed`` takes it (``void_of``)."""
-    return lambda tracker, comments: void_seals(run_gh, repo=repo, tracker=tracker, comments=comments)
+def void_reader(
+    run_gh: Callable[[list[str]], str], repo: str, permission_for: Callable[[str], str]
+) -> Callable[[int, Sequence[Mapping[str, object]]], frozenset[int]]:
+    """:func:`void_seals` over *repo*, as ``(tracker, comments) -> void sealers``, for a consumer's board reader."""
+    return lambda tracker, comments: void_seals(run_gh, repo=repo, tracker=tracker, comments=comments,
+                                                permission_for=permission_for)
 
 
 def _sealer_void(run_gh: Callable[[list[str]], str], *, repo: str, tracker: int, sealer: int) -> bool:
-    """:func:`seal_is_void` of PR ``repo#sealer``, read through :data:`_SEALER_QUERY`."""
+    """:func:`seal_is_void` of PR ``repo#sealer``, read through :data:`_SEALER_QUERY`. Whatever *run_gh* raises (each
+    caller's runner has its own error type) becomes a ``ThemeSectionError`` naming the PR, its cause kept."""
     where, (owner, name) = f"sealer PR {repo}#{sealer} of theme tracker #{tracker}", repo.split("/", 1)
-    raw = run_gh(["api", "graphql", "-f", f"query={_SEALER_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
-                  "-F", f"number={sealer}"])
+    try:
+        raw = run_gh(["api", "graphql", "-f", f"query={_SEALER_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+                      "-F", f"number={sealer}"])
+    except Exception as exc:
+        raise ThemeSectionError(f"{where}: {exc}") from exc
     try:
         node: object = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -173,10 +248,10 @@ def _sealer_void(run_gh: Callable[[list[str]], str], *, repo: str, tracker: int,
     body = node.get("body") if isinstance(node, dict) else None
     if not isinstance(body, str) or not isinstance(nodes, list) or refs.get("totalCount") != len(nodes):
         raise ThemeSectionError(f"{where}: no PR body or an unreadable or truncated closing list {raw[:160]!r}")
-    closes = [n.get("number") for n in nodes if isinstance(n, dict)]
-    if len(closes) != len(nodes) or not all(isinstance(n, int) for n in closes):
-        raise ThemeSectionError(f"{where}: unreadable closingIssuesReferences {raw[:160]!r}")
-    return seal_is_void(body, [n for n in closes if isinstance(n, int)], tracker)
+    try:
+        return seal_is_void(body, local_closes(nodes, repo), tracker)
+    except ThemeSectionError as exc:
+        raise ThemeSectionError(f"{where}: {exc}") from exc
 
 
 def tracker_material(body: str, *, theme: bool, parents: frozenset[int] | None, upto: int | None = None,
@@ -189,7 +264,7 @@ def tracker_material(body: str, *, theme: bool, parents: frozenset[int] | None, 
     section comments count, each by an author with write, maintain or admin permission, up to the first
     ``**Sealed by:**`` comment that is not void (:func:`seal_is_void`); cross-links, ``**Sections done by:**`` ticks, discussion and anything after the
     first seal never count. Of those, :func:`theme_scope` keeps the sections *parents* names (else ``1..upto``),
-    less the sections a docs-ledger PR folds away (*folded*, ``_deferral_theme_fold_lines.folded_sections``).
+    less the sections a docs-ledger PR folds away (*folded*, :func:`verified_folded`).
     """
     return theme_scope(body, parents, upto, folded) if theme else body
 
@@ -200,7 +275,9 @@ def section_rows(
     """The rows and originals of a theme tracker body (``theme_tracker_body``), each section read by *read*.
 
     Strict (the writer proving the one section it posts): a section *read* refuses raises. *lenient* (every reader
-    of a whole tracker): it is kept as a row marked :data:`UNREADABLE_MARK` with its reason and no originals, so it
+    of a whole tracker): each readable section's row is followed by the hash of its exact findings, which a fold line
+    is verified by (:func:`_rounds`), left out of the writer's proof so its byte limit measures what it did before;
+    an unreadable one is kept as a row marked :data:`UNREADABLE_MARK` with its reason and no originals, so it
     blocks only a follow-up whose scope holds it (:func:`scoped_sections`), never one that leaves its parent off its
     ``Sections:`` line (QTP #24125: section 3 of #23136 blocked a partial that did not name it). When no section
     reads at all, the first refusal is raised: a tracker with no original to grade is never read as empty."""
@@ -219,6 +296,8 @@ def section_rows(
             print(f"theme tracker: section {n} (parent #{section.parent}, Source SHA {section.source_sha[:12]}) "
                   f"cannot be read and contributes no originals: {exc}", file=sys.stderr)
         rows.append(row)
+        if lenient and UNREADABLE_MARK not in row:
+            rows.append(f"- findings {n}: sha256 {hashlib.sha256(findings_of(section.body).encode()).hexdigest()}")
     if refused and not originals:
         raise refused[0]
     return rows, originals

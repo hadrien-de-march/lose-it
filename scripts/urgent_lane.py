@@ -208,7 +208,7 @@ def evaluate(lane: Lane, pr: dict[str, object], comments: list[object]) -> None:
     if facts.head_verdicts(comments, lane.head):
         raise Refused("verdict: an Agent Review verdict already names this head; the normal gate decides it")
     checks: tuple[Callable[[], str | None], ...] = (
-        lambda: frozen_refusal(lane, facts.changed_paths(lane.repo, lane.pr)),
+        lambda: frozen_refusal(lane, facts.changed_paths(lane.repo, lane.base_sha, lane.head)),
         lambda: ledger.cap_refusal(ledger.read_events(lane.knobs.ledger), lane.incident, now),
         lambda: incident_age_refusal(lane, now))
     for check in checks:
@@ -366,7 +366,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--tree", required=True, help="the trusted base tree the guarded merge extracted")
     parser.add_argument("--base-branch", required=True, help="the admitted PR's base branch")
     parser.add_argument("--base-sha", required=True, help="the admitted base commit the tree came from")
-    parser.add_argument("--comments-json", help="check, reserve: the gate's issue-comment snapshot")
+    parser.add_argument("--comments-json", help="check, reserve: the gate's issue comments and PR reviews")
     parser.add_argument("--fresh-pr-json", help="reserve: the PR re-read right before the reservation")
     parser.add_argument("--reservation", help="settle: the id reserve printed")
     parser.add_argument("--scratch", help="settle: a file the PR comment body is written to")

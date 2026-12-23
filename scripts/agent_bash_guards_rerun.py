@@ -10,11 +10,12 @@ standalone ``&`` and newlines outside quotes) AFTER the segment's leading ``VAR=
 are removed and its quotes are resolved, so a ``-m`` commit message that names a script never matches and
 ``bash "scripts/remote-tests.sh"`` does. A command holding ``<<`` anywhere is in doubt and fails closed: every line is
 ALSO checked with its quotes dropped, so a heredoc body line that reads as a whole run is refused like a command
-(write such text to a file and pass ``-F <file>``, or set the override). A segment whose LEADING assignment words
-carry ``<PREFIX>_FULL_RUN_REASON="<why>"`` (any prefix, e.g. ``HSTACK_FULL_RUN_REASON`` or ``MY_APP_FULL_RUN_REASON``,
-a non-empty reason) passes and the override is logged once; the same text in a comment or an argument authorizes
-nothing. Targeted runs (a file list, ``--fails``, ``--row``) match no rule. The guard never raises: a bad rule is
-skipped with a note.
+(write such text to a file and pass ``-F <file>``, or set the override). A line continued with a backslash is also
+read joined, and a redirection into a process substitution (``&> >(tee run.log)``) is also read removed. A segment
+whose LEADING assignment words carry ``<PREFIX>_FULL_RUN_REASON="<why>"`` (any prefix, e.g. ``HSTACK_FULL_RUN_REASON``
+or ``MY_APP_FULL_RUN_REASON``, a non-empty reason) passes and the override is logged, once per run; the same text in a
+comment or an argument authorizes nothing. Targeted runs (a file list, ``--fails``, ``--row``) match no rule. The guard
+never raises: a bad rule is skipped with a note.
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ _ASSIGNMENTS = re.compile(r"""^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\
 _REDIRECTIONS = re.compile(
     r"""\s*(?:&>>?|\d*[<>]+&?)\s*(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s'"\\<>])+"""
 )
+# A redirection into a process substitution opens a bracket that _without_process_redirects follows to its close; a
+# quoted or escaped part is one token, so a bracket inside it counts for nothing.
+_PROCESS_REDIRECT_PARTS = re.compile(
+    r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*')|(?P<open>(?:&>>?|\d*[<>]+&?)\s*[<>]\()|.""", re.S)
 _SPACE_MARK = "\u2423"  # stands in for a space INSIDE one argument of `gh workflow run`, so a rule reads it as one word
 _SHELL_WORDS = r"(?:(?:time|exec|env|command|bash|sh|zsh)\s+)*"
 DEFAULT_RULES: tuple[tuple[str, str], ...] = (
@@ -78,20 +83,40 @@ def _split(command: str) -> list[str]:
     return parts
 
 
-def _segments(command: str) -> list[str]:
-    """The segments to check, each once: the quote-aware split, plus the doubt split when a ``<<`` appears.
+def _without_process_redirects(command: str) -> str:
+    """``command`` without its redirections into a process substitution, each up to its closing bracket (an unclosed one
+    to the end)."""
+    kept: list[str] = []
+    depth = 0
+    for token in _PROCESS_REDIRECT_PARTS.finditer(command):
+        text = token.group()
+        if depth == 0 and token.group("open") is None:
+            kept.append(text)
+        elif token.group("open") is not None or text == "(":
+            depth += 1
+        elif text == ")":
+            depth -= 1
+    return "".join(kept)
+
+
+def _views(command: str) -> list[list[str]]:
+    """The readings of ``command`` to check, each a list of segments: as written, and with its continued lines joined as
+    the shell joins them; each also without its redirections into a process substitution; and the doubt readings when a
+    ``<<`` appears.
 
     A heredoc body is literal text in which quotes and comments mean nothing, so the quote-aware split can misread
     which lines run (an apostrophe in a body opens a "quote" that swallows a later real command). Telling a body from
     a command means parsing openers and delimiters, which three review rounds showed is a bypass each time. So any
     ``<<`` (quoted or not, here-strings too) is doubt: every line, with its quotes and escapes dropped and broken at
-    each substitution or group bracket, is checked as well. Doubt only ever adds segments, so it refuses more and never
-    less (a false refusal is the safe side); the leading ``<PREFIX>_FULL_RUN_REASON`` override still passes.
+    each substitution or group bracket, is checked as well. A reading only ever adds segments, so it refuses more and
+    never less (a false refusal is the safe side); the leading ``<PREFIX>_FULL_RUN_REASON`` override still passes.
     """
-    found = _split(command)
-    if "<<" in command:
-        found += _split(_DOUBT_BREAKS.sub("\n", _QUOTING.sub("", command)))
-    return list(dict.fromkeys(part.strip() for part in found))
+    texts = [command, command.replace("\\\n", "")]
+    readings = [reading for text in texts for reading in (text, _without_process_redirects(text))]
+    if "<<" in texts[1]:
+        for bare in [_QUOTING.sub("", text) for text in texts]:
+            readings += [_DOUBT_BREAKS.sub("\n", text) for text in (bare, _without_process_redirects(bare))]
+    return [[part.strip() for part in _split(reading)] for reading in dict.fromkeys(readings)]
 
 
 def _keep_arguments_whole(words: list[str]) -> list[str]:
@@ -126,19 +151,27 @@ def _leading_reason(segment: str) -> str | None:
 
 
 def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[str], list[tuple[str, str]]]:
-    """``(refusals, overrides)``: why each unexcused segment is refused, and ``(segment, reason)`` of each override."""
+    """``(refusals, overrides)``: why each unexcused segment is refused, and ``(segment, reason)`` of each override.
+
+    Two authorized runs of one command are two overrides, while several readings of one run are one: a run counts as
+    often as the reading that shows it most. A run is named by the text its rule matched, since what follows it (a
+    redirection's rest, a continued argument) can differ from one reading to the next.
+    """
     refused: list[str] = []
-    overrides: list[tuple[str, str]] = []
-    excused: set[tuple[str, str]] = set()  # (core, reason): a doubt copy of an overridden segment logs it once
-    for segment in _segments(command):
-        core = _core(segment)
-        what = next((w for pattern, w in rules if pattern.match(core)), None)
-        if what is None:
-            continue
-        given = _leading_reason(segment)
-        if given is None:
-            refused.append(f"`{core[:120]}` {what}. {INSTEAD}")
-        elif (core, given) not in excused:
-            excused.add((core, given))
-            overrides.append((segment, given))
-    return refused, overrides
+    overrides: dict[str, list[tuple[str, str]]] = {}
+    for view in _views(command):
+        seen: dict[str, list[tuple[str, str]]] = {}
+        for segment in view:
+            core = _core(segment)
+            hit = next(((found.group(), what) for pattern, what in rules if (found := pattern.match(core))), None)
+            if hit is None:
+                continue
+            given = _leading_reason(segment)
+            if given is None:
+                refused.append(f"`{core[:120]}` {hit[1]}. {INSTEAD}")
+            else:
+                seen.setdefault(" ".join(hit[0].replace(_SPACE_MARK, " ").split()), []).append((segment, given))
+        for run, entries in seen.items():
+            if len(entries) > len(overrides.get(run, [])):
+                overrides[run] = entries
+    return list(dict.fromkeys(refused)), [entry for entries in overrides.values() for entry in entries]

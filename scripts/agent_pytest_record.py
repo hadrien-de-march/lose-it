@@ -15,7 +15,7 @@ A PASS is published only when three things agree, the first two of which the tes
 * ``AGENT_PYTEST_LAUNCHER``: the runner's own report of how the trusted launcher step ended (``success`` only when
   the launcher exited 0, which it does only when the pytest process it started exited 0);
 * ``AGENT_PYTEST_RAW_RC``: the status the launcher wrote as a step output. The tested commit's code shares that job's
-  account and could rewrite it, so it is read as a claim: it must be 0 beside ``success`` and non-zero beside
+  account and could rewrite it, so it is read as a claim: it must be 0 beside ``success`` and 1 to 5 beside
   ``failure``, and anything else is no result.
 
 It writes the folder the caller reads (``sha.txt``, ``rc.txt`` only for a result, ``summary.txt``, ``runner.txt``,
@@ -45,6 +45,9 @@ from pathlib import Path
 
 EXIT_REFUSED = 2
 EXIT_NO_RESULT = 3
+#: pytest's documented exit statuses, for the recorder and the caller alike (#6130); any other status (127, a signal)
+#: means the configured command did not run pytest to its end: no result.
+PYTEST_EXIT_CODES = frozenset({"0", "1", "2", "3", "4", "5"})
 #: The ``name:`` of the recorder job in agent-pytest.yml: the caller reads the seal from the check run of this name.
 RECORDER_JOB = "agent pytest (trusted recorder)"
 #: The title of the notice that carries the seal.
@@ -122,7 +125,7 @@ def decide(want: str, tested: str, launcher: str, raw_rc: str) -> tuple[str | No
         if claimed == "0":
             return "0", ""
         return None, f"the launcher step succeeded but reported pytest status {claimed or '(none)'}"
-    if launcher == "failure" and claimed and int(claimed) != 0:
+    if launcher == "failure" and claimed in PYTEST_EXIT_CODES and claimed != "0":
         return claimed, ""
     ended = launcher if launcher in OUTCOMES else "(not reported)"
     return None, (f"the launcher step ended {ended} and reported pytest status {claimed or '(none)'}: setup failed, "

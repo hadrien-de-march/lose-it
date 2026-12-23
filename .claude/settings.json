@@ -1,4 +1,5 @@
 {
+  "subagentPromptCacheTtl": "1h",
   "hooks": {
     "PreToolUse": [
       {
@@ -6,13 +7,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/claude-hook: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; exec env -u BASH_ENV -u ENV bash --noprofile --norc \"$repo_root/scripts/claude-block-dangerous.sh\"",
-            "timeout": 5
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/claude-hook: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; [ -f \"$repo_root/scripts/claude-block-dangerous.sh\" ] || { echo \"hstack/claude-hook: $repo_root/scripts/claude-block-dangerous.sh is missing, so this command was NOT inspected; run hstack sync to restore it\" >&2; echo '{\"systemMessage\":\"hstack/claude-hook: scripts/claude-block-dangerous.sh is missing in this repository, so this command was NOT inspected; run hstack sync to restore it\"}'; exit 0; }; exec env -u BASH_ENV -u ENV bash --noprofile --norc \"$repo_root/scripts/claude-block-dangerous.sh\"",
+            "timeout": 60,
+            "onFailure": "block"
           },
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/agent-bash-guards: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; exec python3 -I \"$repo_root/scripts/agent_bash_guards.py\"",
-            "timeout": 10
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       },
@@ -22,7 +25,8 @@
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/agent-effort-gate: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; exec python3 -I \"$repo_root/scripts/agent_effort_gate.py\"",
-            "timeout": 30
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       },
@@ -32,7 +36,7 @@
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/brief-lint: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; [ -f \"$repo_root/scripts/brief_lint.py\" ] || { echo \"hstack/brief-lint: $repo_root/scripts/brief_lint.py is missing; the launch goes on\" >&2; exit 1; }; python3 -I \"$repo_root/scripts/brief_lint.py\" --hook; rc=$?; case \"$rc\" in 0|2) exit \"$rc\" ;; *) echo \"hstack/brief-lint: brief_lint.py --hook exited $rc (not 0 or 2); the launch goes on\" >&2; exit 1 ;; esac",
-            "timeout": 5
+            "timeout": 60
           }
         ]
       },
@@ -42,7 +46,8 @@
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/agent-effort-gate: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel\" >&2; exit 2; }; exec python3 -I \"$repo_root/scripts/agent_effort_gate.py\"",
-            "timeout": 30
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       }
@@ -54,7 +59,7 @@
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/checkpoint-nudge: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no nudge\" >&2; exit 1; }; hook=\"$repo_root/scripts/agent_checkpoint_nudge.py\"; [ -f \"$hook\" ] || { echo \"hstack/checkpoint-nudge: $hook is missing; no nudge\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -eq 0 ] || { echo \"hstack/checkpoint-nudge: $hook exited $rc; no nudge\" >&2; exit 1; }",
-            "timeout": 10
+            "timeout": 60
           }
         ]
       }
@@ -65,7 +70,7 @@
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-reader-stop: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; the stop is allowed\" >&2; exit 1; }; hook=\"$repo_root/scripts/room_reader_stop_hook.py\"; [ -f \"$hook\" ] || { echo \"hstack/room-reader-stop: $hook is missing; the stop is allowed\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -ne 2 ] || rc=1; exit \"$rc\"",
-            "timeout": 10
+            "timeout": 60
           }
         ]
       }

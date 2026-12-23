@@ -388,7 +388,7 @@ def main(argv: list[str]) -> int:
         return UNPROVABLE_DRAIN_EXIT
     except (OSError, RuntimeError, ValueError) as exc:
         _diagnostic(f"worktree-mutation: {mutex_path()}: {exc}")
-        return 1
+        return holder.WAIT_EXPIRED_EXIT if isinstance(exc, holder.WaitExpired) else 1
     return 0
 
 

@@ -137,7 +137,8 @@ _gh_note_api_option() {
 # open-PR list on every tick even when no PR had changed (~240 user-token REST calls a day on hstack's own janitor,
 # measured 2026-12-09), while a plain GET is replayed with its ETag and an unchanged list costs a 304 GitHub does
 # not count. A page that came back FULL may have a next one, so the listing is then read again with --paginate:
-# a board of more than one page is still read completely. Returns gh's code on a failed read, 64 on a bad path.
+# a board of more than one page is still read completely. The poll floor is off for that GET: the wrapper would else
+# answer a repeat within its window (60 s by default) from its cache, with the PR heads of the sweep before. Returns gh's code on a failed read, 64 on a bad path.
 janitor_list_lines() {
   local path="$1" jq_expr="$2" out rows=0
   if [[ ! "${path}" =~ [?\&]per_page=([0-9]+)(\&|$) ]]; then
@@ -145,7 +146,7 @@ janitor_list_lines() {
     return 64
   fi
   local per_page="${BASH_REMATCH[1]}"
-  out="$(gh api "${path}" --jq "${jq_expr}")" || return $?
+  out="$(HSTACK_GH_POLL_FLOOR_SECONDS=0 gh api "${path}" --jq "${jq_expr}")" || return $?
   [[ -z "${out}" ]] || rows="$(printf '%s\n' "${out}" | wc -l)"
   if (( rows < per_page )); then
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
