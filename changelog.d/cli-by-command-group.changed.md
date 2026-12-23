@@ -1,0 +1,1 @@
+- `src/lose_it/cli.py` (2,072 lines) is split into one module per command group, `src/lose_it/_cli_*.py`. Commands, options, help texts, exit codes, `python -m lose_it.cli` and the public names importable from `lose_it.cli` are unchanged. Log lines written by a command now name its module, for example `lose_it._cli_food:search` instead of `lose_it.cli:search`.
