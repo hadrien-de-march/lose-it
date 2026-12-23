@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from ._dates import day_number_for
-from ._gateway_write import FEED_MARGIN_MS, latest_in_feed, read_back, send_once
+from ._gateway_write import FEED_MARGIN_MS, latest_in_feed, read_after_ack, read_back, send_once
 from ._gateway_write import now_ms as _now_ms
 from ._http import HttpClient
 from .food_log import (
@@ -176,11 +176,18 @@ def _new_food_rows(
     return [new_food_rows(entries, food, hours_from_gmt=float(hours or 0)) for food in new_foods]
 
 
-def _check_new_foods(http: HttpClient, sent: list[NewFoodRows], since_ms: int) -> None:
-    """Every new food's ``ActiveFoods`` and serving rows must be in the change feed."""
+def _check_new_foods(http: HttpClient, sent: list[NewFoodRows], since_ms: int, *, ids: str) -> None:
+    """Every new food's ``ActiveFoods`` and serving rows must be in the change feed.
+
+    ``ids`` names the entries the rows rode with, for a read that fails.
+    """
     if not sent:
         return
-    missing = missing_food_rows(http, sent, since_ms - FEED_MARGIN_MS)
+    missing = read_after_ack(
+        lambda: missing_food_rows(http, sent, since_ms - FEED_MARGIN_MS),
+        ids=ids,
+        error=FoodLogWriteError,
+    )
     if missing:
         raise FoodLogWriteError(
             f"the entries were stored, but the change feed lacks the food rows of new foods {missing}; "
@@ -244,7 +251,11 @@ def _check_rows(http: HttpClient, rows: list[EntityValue], since_ms: int) -> Non
     """Every section row sent must be in the change feed with its value."""
     if not rows:
         return
-    feed = fetch_changes(http, since_ms - FEED_MARGIN_MS).entity_values()
+    feed = read_after_ack(
+        lambda: fetch_changes(http, since_ms - FEED_MARGIN_MS).entity_values(),
+        ids=", ".join(r.entity_id.hex() for r in rows),
+        error=FoodLogWriteError,
+    )
     stored = {(r.entity_id, r.entity_type, r.name): r.value for r in feed if not r.deleted}
     wrong = [
         r.entity_id.hex()
@@ -289,7 +300,7 @@ def add_food_entries(
     transaction_id, started = _send(http, entries, rows, foods)
     stored = _read_back(http, entries, started)
     _check_rows(http, rows, started)
-    _check_new_foods(http, foods, started)
+    _check_new_foods(http, foods, started, ids=", ".join(_key(e).hex() for e in entries))
     return [FoodEntryWrite(e.context.unique_id.hex(), transaction_id, e) for e in stored]
 
 

@@ -3,8 +3,9 @@
 The fake behaves like the real one where it matters: a transaction needs a
 positive int32 id and ``version = 2``, an applied one is acknowledged in
 response field 1, and its food entries show up in the change feed. Two switches
-model the failures a caller must survive: ``drop`` (no acknowledgement) and
-``hide`` (acknowledged, never in the feed). All values are invented.
+model the failures a caller must survive: ``drop`` (no acknowledgement),
+``hide`` (acknowledged, never in the feed) and ``fail_read`` (the Nth feed read
+after the write times out). All values are invented.
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ class FakeGateway:
         self.hide = False
         self.hide_rows = False
         self.broken = False
+        self.fail_read = 0
+        self.reads_after_write = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         parsed = _fields(request.content)
@@ -59,6 +62,10 @@ class FakeGateway:
                 out += self._apply(tx, now)
         if self.broken and self.writes:
             raise httpx.ReadTimeout("invented timeout", request=request)
+        if self.writes and not any(f == 1 and w == 2 for f, w, _ in parsed):
+            self.reads_after_write += 1
+            if self.reads_after_write == self.fail_read:
+                raise httpx.ReadTimeout("invented read-back timeout", request=request)
         changed = b"".join(_bytes_field(7, r) for r, at in self.entries.values() if at >= token)
         if not self.hide_rows:
             changed += b"".join(_bytes_field(23, row.encode()) for row in self.rows)
@@ -136,6 +143,19 @@ def test_a_section_row_missing_from_the_feed_raises(server, http):
     with pytest.raises(FoodLogWriteError, match="snack section"):
         _add(http, meal=3, section=2)
     assert len(server.writes) == 1
+
+
+@pytest.mark.parametrize("fail_read", [1, 2], ids=["entry read-back", "section row read-back"])
+def test_a_feed_read_failing_after_the_ack_raises_the_writer_error_naming_the_entry(
+    server, http, fail_read
+):
+    server.fail_read = fail_read
+    with pytest.raises(FoodLogWriteError, match="read-back for entries") as caught:
+        _add(http, meal=3, section=1)
+    assert len(server.writes) == 1  # never resent
+    assert server.reads_after_write == fail_read  # the failing read was the last one
+    assert FoodLogEntry.decode(server.writes[0][0]).context.unique_id.hex() in str(caught.value)
+    assert caught.value.__cause__ is not None
 
 
 def test_a_transport_failure_after_sending_raises_and_is_not_retried(server, http):

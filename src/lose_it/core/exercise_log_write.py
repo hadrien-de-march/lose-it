@@ -95,8 +95,10 @@ def new_exercise_entry(
 ) -> ExerciseLogEntry:
     """A new entry, shaped like the app's: a fresh uuid4 id, device ids ``-1``."""
     _check(exercise, category, minutes, calories)
-    if profile.weight <= 0:
-        raise ValueError(f"profile weight must be positive (pounds), got {profile.weight}")
+    if not math.isfinite(profile.weight) or profile.weight <= 0:
+        raise ValueError(
+            f"profile weight must be a finite positive number (pounds), got {profile.weight}"
+        )
     return ExerciseLogEntry(
         unique_id=uuid.uuid4().bytes,
         day_number=day_number_for(day),

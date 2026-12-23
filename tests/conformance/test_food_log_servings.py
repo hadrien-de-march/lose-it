@@ -337,8 +337,18 @@ def test_send_refuses_a_gram_or_deleted_entry(server, http):
     assert server.writes == []
 
 
+def test_add_downloads_the_database_when_none_is_given(server, http, httpx_mock):
+    from lose_it.core._http import DATABASE_URL
+
+    httpx_mock.add_response(method="GET", url=DATABASE_URL, content=_database())
+    result = _add(http, db_bytes=None)
+    assert len(httpx_mock.get_requests(method="GET", url=DATABASE_URL)) == 1
+    assert len(server.writes) == 1
+    assert result.entry.serving.nutrients == {"calories": 85.0}
+
+
 def test_the_module_never_touches_the_gram_writer_units():
     from lose_it.core import food_log_write
 
-    assert MEASURE_SERVING[0] not in food_log_write.UNITS.values()
+    assert MEASURE_SERVING[0] not in {measure[0] for measure in food_log_write.UNITS.values()}
     assert food_log_servings.MEASURE_SERVING == MEASURE_SERVING
