@@ -24,10 +24,10 @@ A workflow is named in the command by its file name, its numeric id or its name;
 GitHub through the real gh, as gh resolves them, and one that cannot be read is refused. Inputs this check cannot
 see are refused for a listed workflow: stdin (``gh workflow run --json``, ``gh api --input -``), an ``--input`` that
 is not a regular file, and a typed ``-F <name>=@<file>`` field (gh reads the file after this check). The override
-log records the workflow, the missing inputs and the reason, never the argv. A deliberate run without them sets
-``<PREFIX>_WORKFLOW_DISPATCH_OVERRIDE='<reason>'``, appended to ``workflow-dispatch-overrides.jsonl`` under
-``$HSTACK_AGENT_AUDIT_DIR`` (default ``~/.hstack/agent-audit``). A scheduled (cron) run never goes through gh, so it
-needs no override.
+log records the workflow, the missing inputs and the reason, never the argv or gh's error text (stderr only). A
+deliberate run without them sets ``<PREFIX>_WORKFLOW_DISPATCH_OVERRIDE='<reason>'``, appended to
+``workflow-dispatch-overrides.jsonl`` under ``$HSTACK_AGENT_AUDIT_DIR`` (default ``~/.hstack/agent-audit``). A
+scheduled (cron) run never goes through gh, so it needs no override.
 """
 
 from __future__ import annotations
@@ -43,14 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
-from gh_theme_tracker_guard import (
-    GitTimeout,
-    UnreadableBase,
-    base_config_text,
-    base_ref,
-    child_block,
-    strip_comment,
-)
+from gh_theme_tracker_guard import GitTimeout, UnreadableBase, base_config_text, base_ref, child_block, strip_comment
 
 CONFIG_KEY = "gh_wrapper.workflow_required_inputs"
 AUDIT_DIR_ENV = "HSTACK_AGENT_AUDIT_DIR"
@@ -64,6 +57,9 @@ _DISPATCH_ENDPOINT = re.compile(
     r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/?#]+)/dispatches/?(?:[?#].*)?$", re.IGNORECASE
 )
 _API_INPUT = re.compile(r"^inputs\[([^\]]+)\]$")
+_API_URL_HOST = re.compile(r"^https?://([^/]+)/", re.IGNORECASE)
+#: GitHub's own API hosts, whose gh host drops ``api.``; an enterprise server's name is kept whole.
+_GITHUB_API_HOST = re.compile(r"^api\.(github\.com|[^.]+\.ghe\.com)$", re.IGNORECASE)
 
 
 class GuardError(Exception):
@@ -78,13 +74,14 @@ class Requirement:
 
 @dataclass
 class Dispatch:
-    """One workflow dispatch: what gh is asked to run and the inputs it carries."""
+    """One workflow dispatch: what gh is asked to run, where (``[HOST/]OWNER/REPO``) and the inputs it carries."""
 
     spelling: str
     workflow: str | None
     repo: str | None
     inputs: dict[str, str] = field(default_factory=dict)
     opaque: str = ""
+    private: bool = False  # ``opaque`` quotes the command or gh, so it is told on stderr and never logged
     body_path: str | None = None
 
 
@@ -114,17 +111,37 @@ def _entry(name: str, inline: str, block: list[str]) -> Requirement:
     return Requirement(_flow_list(values["inputs"], f"{where}.inputs"), values.get("hint", "").strip("'\""))
 
 
+def _depth(row: str) -> int:
+    return len(row) - len(row.lstrip())
+
+
+def _refuse_sequence(row: str) -> None:
+    if row.split()[:1] == ["-"]:
+        raise GuardError(f"{CONFIG_KEY} requires a mapping of workflow files, found sequence entry {row.strip()!r}")
+
+
+def _mapping_block(lines: Sequence[str], key: str) -> list[str]:
+    """:func:`child_block` of ``key``; a sequence is refused, also at the key's own indent, where it reads as empty."""
+    present = [line for line in lines if line.strip()]
+    top = min(map(_depth, present), default=0)
+    for row, after in zip(present, present[1:]):
+        if _depth(row) == top and row.strip().partition(":")[0].strip("'\"") == key:
+            _refuse_sequence(after)
+    return child_block(lines, key)
+
+
 def required_inputs(config_text: str) -> dict[str, Requirement]:
     """``gh_wrapper.workflow_required_inputs`` of ``config_text`` by workflow file; absent means none."""
     lines = [strip_comment(line) for line in config_text.splitlines()]
     try:
-        rows = child_block(child_block(lines, "gh_wrapper"), "workflow_required_inputs")
+        rows = _mapping_block(_mapping_block(lines, "gh_wrapper"), "workflow_required_inputs")
     except UnreadableBase as exc:
         raise GuardError(f"{CONFIG_KEY}: {exc}") from exc
-    indent = min((len(row) - len(row.lstrip()) for row in rows), default=0)
+    indent = min(map(_depth, rows), default=0)
     entries: list[tuple[str, str, list[str]]] = []
     for row in rows:
-        if len(row) - len(row.lstrip()) == indent:
+        if _depth(row) == indent:
+            _refuse_sequence(row)
             name, _, inline = row.strip().partition(":")
             entries.append((name.strip().strip("'\""), inline.strip(), []))
         else:
@@ -169,23 +186,26 @@ def _scan(argv: Sequence[str]) -> tuple[list[str], list[tuple[str, str]], bool]:
     return positionals, flags, stdin_json
 
 
-def _fields(flags: Sequence[tuple[str, str]]) -> dict[str, str]:
+def _fields(flags: Sequence[tuple[str, str]], *, api: bool = False) -> dict[str, str]:
     """``key -> value`` of the field flags, the last one winning as in gh.
 
     A typed field (``-F``/``--field``) whose value starts with ``@`` is read by gh from a file (``@-``: stdin) AFTER
-    this check, so its value is unknown here: it counts as empty, never as proof of a non-blank input."""
+    this check, so its value is unknown here: it counts as empty, never as proof of a non-blank input. So does a
+    typed ``null`` of ``gh api`` (*api*), which gh sends as a JSON null; ``gh workflow run`` sends it as text."""
     fields: dict[str, str] = {}
     for name, argument in flags:
         key, eq, value = argument.partition("=")
         if name in _FIELD_FLAGS and eq:
-            fields[key] = "" if name in ("-F", "--field") and value.startswith("@") else value
+            unseen = value.startswith("@") or (api and value == "null")
+            fields[key] = "" if name in ("-F", "--field") and unseen else value
     return fields
 
 
 def _api_body_inputs(path: str) -> dict[str, str]:
     """The ``inputs`` of a ``gh api --input <file>`` JSON body; raises :class:`GuardError` when unreadable.
 
-    Only a REGULAR file is read: a pipe, a device or a missing path would be consumed or cannot be read twice."""
+    Only a REGULAR file is read: a pipe, a device or a missing path would be consumed or cannot be read twice.
+    ``null``, a list or an object is no value: it is left out, so it never satisfies a required input."""
     if not Path(path).is_file():
         raise GuardError(f"the --input body {path!r} is not a regular file, so its inputs cannot be checked")
     try:
@@ -195,38 +215,46 @@ def _api_body_inputs(path: str) -> dict[str, str]:
     inputs = body.get("inputs", {}) if isinstance(body, dict) else None
     if not isinstance(inputs, dict):
         raise GuardError(f"the --input body {path!r} has no 'inputs' object")
-    return {str(key): str(value) for key, value in inputs.items()}
+    return {str(key): str(value) for key, value in inputs.items() if isinstance(value, (str, int, float))}
+
+
+def _last(flags: Sequence[tuple[str, str]], *names: str) -> str | None:
+    return next((value for name, value in reversed(flags) if name in names), None)
 
 
 def parse_dispatch(argv: Sequence[str]) -> Dispatch | None:
     """The dispatch ``argv`` asks gh for, or ``None`` when it is not one."""
     positionals, flags, stdin_json = _scan(argv)
-    repo = next((value for name, value in reversed(flags) if name in ("-R", "--repo")), os.environ.get("GH_REPO"))
-    repo = "/".join(repo.split("/")[-2:]) if repo else None  # [HOST/]OWNER/REPO, as gh accepts it
     if positionals[:2] == ["workflow", "run"]:
+        given = _last(flags, "-R", "--repo") or os.environ.get("GH_REPO") or ""
+        repo = "/".join(re.sub(r"^https?://", "", given).split("/")[-3:]) or None  # [HOST/]OWNER/REPO, as gh takes it
         workflow = positionals[2] if len(positionals) > 2 else None
         opaque = "gh workflow run --json reads the inputs from stdin" if stdin_json else ""
         return Dispatch("gh workflow run", workflow, repo, _fields(flags), opaque)
     match = _DISPATCH_ENDPOINT.search(positionals[1]) if positionals[:1] == ["api"] and len(positionals) > 1 else None
     if match is None:
         return None
-    dispatch = Dispatch("gh api .../dispatches", unquote(match.group(2)), match.group(1))
-    body = next((value for name, value in reversed(flags) if name == "--input"), None)
+    url = _API_URL_HOST.match(positionals[1])  # an absolute URL names its host, else --hostname does
+    host = _GITHUB_API_HOST.sub(r"\1", url.group(1)) if url else _last(flags, "--hostname")
+    repo = f"{host}/{match.group(1)}" if host else match.group(1)
+    dispatch = Dispatch("gh api .../dispatches", unquote(match.group(2)), repo)
+    body = _last(flags, "--input")
     if body == "-":
         dispatch.opaque = "gh api --input - reads the body from stdin"
     elif body is not None:
         dispatch.body_path = body  # read only once the workflow is known to be listed
     else:
-        fields = _fields(flags)
-        dispatch.inputs = {m.group(1): v for k, v in fields.items() if (m := _API_INPUT.match(k))}
+        dispatch.inputs = {m.group(1): v for k, v in _fields(flags, api=True).items() if (m := _API_INPUT.match(k))}
     return dispatch
 
 
 def _workflow_metadata(real_gh: str, repo: str | None, workflow: str, jq: str) -> str:
-    """``jq`` of the workflow ``workflow`` (file name or id), through the real gh; raises :class:`GuardError`."""
-    route = f"repos/{repo or '{owner}/{repo}'}/actions/workflows/{workflow}"
+    """``jq`` of ``workflow`` (file name or id) in ``[HOST/]OWNER/REPO``, by the real gh; else :class:`GuardError`."""
+    parts = (repo or "{owner}/{repo}").split("/")
+    route = f"repos/{'/'.join(parts[-2:])}/actions/workflows/{workflow}"
+    host = ["--hostname", parts[0]] if len(parts) > 2 else []
     try:
-        done = subprocess.run([real_gh, "api", route, "--jq", jq], capture_output=True, text=True,
+        done = subprocess.run([real_gh, "api", route, "--jq", jq, *host], capture_output=True, text=True,
                               timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GuardError(f"cannot read {jq} of workflow {workflow} ({route}): {exc}") from exc
@@ -265,14 +293,13 @@ def missing_inputs(dispatch: Dispatch, requirement: Requirement) -> list[str]:
 def log_override(reason: str, dispatch: Dispatch, workflow: str, missing: Sequence[str]) -> Path:
     """Append the override to the audit log and return its path; an unwritable log raises :class:`OSError`.
 
-    The record names the workflow, the missing inputs and the reason, never the argv: a header or field value
-    (a token, for one) must not reach the disk."""
+    The record names the workflow, the missing inputs and the reason, and why it was not checked unless that is
+    ``private``: a header or field value (a token, for one), a file name or gh's error text never reaches the disk."""
     log_dir = Path(os.environ.get(AUDIT_DIR_ENV) or Path.home() / ".hstack" / "agent-audit")
     log_dir.mkdir(parents=True, exist_ok=True)
     record = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017 - any python3 (3.9)
-              "cwd": os.getcwd(),
-              "workflow": workflow, "spelling": dispatch.spelling, "missing": list(missing),
-              "opaque": dispatch.opaque, "reason": reason}
+              "cwd": os.getcwd(), "workflow": workflow, "spelling": dispatch.spelling, "missing": list(missing),
+              "reason": reason, "opaque": "(told on stderr only)" if dispatch.private else dispatch.opaque}
     path = log_dir / OVERRIDE_LOG
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
@@ -308,13 +335,17 @@ def _judge(dispatch: Dispatch, real_gh: str) -> tuple[str, str, Requirement, lis
     if workflow is None:
         return None
     if dispatch.body_path is not None:
-        dispatch.inputs = _api_body_inputs(dispatch.body_path)
+        try:
+            dispatch.inputs = _api_body_inputs(dispatch.body_path)
+        except GuardError as exc:  # the workflow is known: an override still records it and the inputs it lacks
+            dispatch.opaque, dispatch.private = str(exc), True
     missing = missing_inputs(dispatch, requirements[workflow])
     return (ref, workflow, requirements[workflow], missing) if missing or dispatch.opaque else None
 
 
 def _overridden(override_var: str, dispatch: Dispatch, workflow: str, missing: Sequence[str]) -> bool:
-    """True when ``override_var`` carries a reason and the override was logged; an unwritable log refuses."""
+    """True when ``override_var`` carries a reason and the override was logged; an unwritable log refuses. The line it
+    prints says why the dispatch could not be checked, when it could not (a git that timed out, a body nobody reads)."""
     reason = os.environ.get(override_var, "").strip()
     if not reason:
         return False
@@ -324,15 +355,16 @@ def _overridden(override_var: str, dispatch: Dispatch, workflow: str, missing: S
         print(f"hstack/gh: BLOCKED - {override_var} is set but the override cannot be logged: {exc}",
               file=sys.stderr)
         return False
+    unchecked = f" (not checked: {dispatch.opaque})" if dispatch.opaque else ""
     print(f"hstack/gh: OVERRIDE - {override_var}={reason!r}: dispatching {workflow} without "
-          f"{', '.join(missing) or 'checked inputs'}; logged to {path}.", file=sys.stderr)
+          f"{', '.join(missing) or 'checked inputs'}{unchecked}; logged to {path}.", file=sys.stderr)
     return True
 
 
 def _refuse_unjudgeable(exc: GuardError, override_var: str) -> int:
-    """A dispatch the guard cannot judge: refused unless an override reason is set (and logged)."""
-    unknown = Dispatch("an unjudged dispatch", None, None, opaque=str(exc))
-    if _overridden(override_var, unknown, "<unjudged>", []):
+    """A dispatch the guard cannot judge: refused unless an override is set (logged; a git time-out with its text)."""
+    told = str(exc), not isinstance(exc.__cause__, GitTimeout)
+    if _overridden(override_var, Dispatch("an unjudged dispatch", None, None, {}, *told), "<unjudged>", []):
         return 0
     print(f"hstack/gh: BLOCKED - {exc} (workflow dispatch guard, retro F57).", file=sys.stderr)
     print(f"hstack/gh: A deliberate dispatch anyway: export {override_var}='<reason>' "

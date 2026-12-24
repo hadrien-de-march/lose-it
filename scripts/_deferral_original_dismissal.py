@@ -38,8 +38,8 @@ Residual risk, named: the API cannot tell the owner typing a comment from an age
 credentials, so this module closes every other path (bots, agent accounts, other writers, edits, deletions, text
 in a body) and leaves that one to the rule that an agent never writes a dismissal acceptance.
 
-Stdlib only (PyYAML read lazily, for ``review.dismissal_owner`` only), Python 3.8 (the review runner's
-interpreter): the runner, the gate and the watchdog load it from ``scripts/``.
+Stdlib only (``review.dismissal_owner`` is read without PyYAML where the interpreter has none), Python 3.8 (the review
+runner's interpreter): the runner, the gate and the watchdog load it from ``scripts/``.
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ from typing import Callable, Mapping, NamedTuple  # noqa: UP035 -- runtime alias
 
 from _deferral_theme_close import body_prose, unfenced_lines
 from _deferral_theme_sections import ACTIONS_BOT_LOGINS, WRITE_PERMISSIONS, ThemeSectionError, repo_permission
+from _deferral_tracker_grammar import review_setting
 
 ACCEPTANCE_RE = re.compile(
     r"^Dismissal acceptance:[ \t]+(https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/(\d{1,20})"
@@ -306,22 +307,13 @@ def gh_comment_reader(repo: str, comment_id: int, gh: GhApi | None = None) -> Ma
     return row
 
 
-def _review_mapping(config_text: str, where: str) -> Mapping[object, object]:
-    """The ``review`` mapping of a ``.hstack.yaml`` text; absent is empty, a malformed file raises naming *where*."""
+def review_text(config_text: str, key: str, where: str) -> Mapping[str, object]:
+    """``{key: value}`` of ``review.<key>`` (``review_setting``, with or without PyYAML), empty when unset; a file that
+    cannot be read raises naming *where*: a guessed owner would accept what nobody accepted."""
     try:
-        import yaml  # noqa: PLC0415 -- only a PR declaring an acceptance reads the owner
-    except ImportError as exc:
-        raise ThemeSectionError(f"{where}: PyYAML is unavailable to read it; refusing to guess the owner") from exc
-    try:
-        data = yaml.safe_load(config_text)
-    except yaml.YAMLError as exc:
-        raise ThemeSectionError(f"{where}: the file is not parseable YAML: {exc}") from exc
-    if data is not None and not isinstance(data, dict):
-        raise ThemeSectionError(f"{where}: the file is not a mapping")
-    review = (data or {}).get("review")
-    if review is not None and not isinstance(review, dict):
-        raise ThemeSectionError(f"{where}: its `review` block is not a mapping")
-    return review or {}
+        return review_setting(config_text, key)
+    except ValueError as exc:
+        raise ThemeSectionError(f"{where}: {exc}") from exc
 
 
 def configured_owner(config_text: str | None, repo: str) -> str:
@@ -329,7 +321,7 @@ def configured_owner(config_text: str | None, repo: str) -> str:
     none), else the owner segment of the *repo* slug. A malformed file or value raises: an unreadable policy
     accepts nothing."""
     where = f"{repo}: review.{OWNER_KEY} of its default-branch .hstack.yaml"
-    review = _review_mapping(config_text, where) if config_text is not None else {}
+    review = review_text(config_text, OWNER_KEY, where) if config_text is not None else {}
     value = review.get(OWNER_KEY, repo.split("/", 1)[0])
     if not isinstance(value, str) or LOGIN_RE.fullmatch(value) is None:
         raise ThemeSectionError(f"{where} must be one GitHub login; got {value!r}")

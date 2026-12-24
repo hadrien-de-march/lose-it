@@ -55,7 +55,6 @@ from agent_pytest_github import (  # noqa: E402
     cancel,
     checked,
     collect,
-    delete_tag,
     dispatch,
     gh_repo,
     push_tag,
@@ -73,6 +72,7 @@ from agent_pytest_slots import (  # noqa: E402
     CappedRunner,
     Lane,
     Owner,
+    delete_tag,
     iso,
     make_owner,
 )

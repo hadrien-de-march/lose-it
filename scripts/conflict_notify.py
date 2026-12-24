@@ -20,6 +20,8 @@ a lost index re-reads the PR's comments, so it can never cause a second notice. 
 ``check_platform.room_listeners`` entry (the programme-stall ping's own poster, ``programme_ping.room_poster``);
 a repository that declares none still gets the comments, marked room ``off``. Every failure (GitHub, git, owner, room,
 a timed-out subprocess) is named and exits 1 after the other PRs; a failed room post stays ``pending`` for next run.
+A call the gh quota floor refuses ends the sweep instead, exit 1, and no run reads GitHub again before the reset that
+refusal names (kept beside the index): every later PR and tick would only add refused calls.
 Exit 2: the settings, the room config or the janitor account are wrong, and nothing was written.
 """
 
@@ -42,7 +44,15 @@ import conflict_notice as cn  # noqa: E402
 import conflict_notify_config as ncfg  # noqa: E402
 import conflict_notify_git as cgit  # noqa: E402
 import conflict_notify_owner as cown  # noqa: E402
-from conflict_notify_gh import PR, GhCall, GhError, find_notice, open_prs, write_comment  # noqa: E402
+from conflict_notify_gh import (  # noqa: E402
+    PR,
+    GhCall,
+    GhError,
+    GhRefused,
+    find_notice,
+    open_prs,
+    write_comment,
+)
 
 EXIT_CONFIG: Final = 2
 Room = Callable[[str, str], None]
@@ -213,13 +223,20 @@ def _grade(run: Pass, pr: PR, fetched: bool) -> None:
 
 
 def sweep(run: Pass, prs: list[PR], *, fetched: bool = True) -> None:
-    """Every open PR; ``fetched`` False: the conflicting refs are stale, so no conflicting PR is graded."""
+    """Every open PR, up to the first call the quota floor refuses.
+
+    ``fetched`` False: the conflicting refs are stale, so no conflicting PR is graded.
+    """
     for gone in sorted(set(run.index) - {str(p.number) for p in prs}):
         run.index.pop(gone)
         run.lines.append(f"PR #{gone}: no longer open; dropped from the index")
-    for pr in prs:
+    for done, pr in enumerate(prs, start=1):
         try:
             _grade(run, pr, fetched)
+        except GhRefused as exc:
+            run.errors.append(f"PR #{pr.number}: {exc}; stopped, {len(prs) - done} more PR(s) not read")
+            _hold(run, exc.reset)
+            return
         except PR_FAILURES as exc:
             run.errors.append(f"PR #{pr.number}: {type(exc).__name__}: {exc}")
 
@@ -240,6 +257,24 @@ def save_index(path: Path, index: Index) -> None:
     tmp.replace(path)
 
 
+def hold_path(state: Path) -> Path:
+    """Beside the index: until when the quota floor refuses this notifier's calls."""
+    return state.with_suffix(".quota.json")
+
+
+def _hold(run: Pass, reset: datetime | None) -> None:
+    """Keep the refusal's reset for the next runs; a refusal that names none, or a dry run, keeps nothing."""
+    if reset is not None and run.state is not None and not run.dry_run:
+        save_index(hold_path(run.state), {"quota": {"reset": reset.isoformat()}})
+
+
+def held_until(state: Path, now: datetime) -> datetime | None:
+    """The reset a refused run kept, while it is still ahead."""
+    kept = load_index(hold_path(state)).get("quota")
+    reset = datetime.fromisoformat(str(kept["reset"])) if kept else None
+    return reset if reset is not None and now < reset else None
+
+
 def _report(run: Pass, conflicting: int, total: int) -> int:
     print(f"conflict-notify: {conflicting} conflicting of {total} open PRs at {run.deps.now.isoformat()}")
     for line in run.lines:
@@ -250,6 +285,11 @@ def _report(run: Pass, conflicting: int, total: int) -> int:
 
 
 def execute(deps: Deps, state: Path, min_age: timedelta, *, dry_run: bool = False) -> int:
+    held = held_until(state, deps.now)
+    if held is not None:
+        print(f"conflict-notify: the gh quota floor refused an earlier run; nothing read before its reset at "
+              f"{held.isoformat()} (delete {hold_path(state)} to run now)")
+        return 0
     run = Pass(deps, load_index(state), min_age, dry_run, state)
     run.login, prs = open_prs(deps.gh, deps.repo, deps.sleep)
     if run.login != deps.login:

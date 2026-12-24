@@ -14,7 +14,8 @@ reconciliation's residual, never a silent gap.
   a split under a link, a mount point or an absent directory yields no source, so no tree is counted twice under an
   alias and no other volume's files count as this one's. Discovery and the top-files read check the deadline between
   entries and at the end of the listing: a split whose listing passed the census budget reads ``incomplete``, naming
-  it (hstack#5768, hstack#5881).
+  it (hstack#5768, hstack#5881). The sources the previous census had under a split whose listing was cut or failed
+  stay sources of this one (:func:`_unlisted`), so their last readings and attempts are carried, never lost.
 - The order is: never attempted, then failed, the oldest attempt first (``attempted_at``), then the oldest attempt
   of a measured one; within a tie, top files first (one directory read each), so a top-files retry that spent the
   last census never starves a tree never attempted (hstack#5881). The census stops walking at
@@ -123,7 +124,7 @@ def _children(host: config.Host, split: str, device: int, deadline: float,
         return [], Candidate(host.display(split), real, "unreadable", note=f"{exc.strerror or exc}")
     found.sort(key=lambda candidate: candidate.name)
     if late:  # A listing that reached its end past the deadline is incomplete too (#5881).
-        note = f"its listing passed the census budget after {len(found)} sources; the rest are unmeasured"
+        note = f"its listing passed the census budget after {len(found)} sources; the rest were not listed"
         return found, Candidate(host.display(split), real, "incomplete", note)
     return found, None
 
@@ -147,6 +148,23 @@ def candidates(host: config.Host, deadline: float = math.inf, clock: Clock = tim
         if failed is None or failed.kind == "incomplete":
             out.append(Candidate(f"{name.rstrip('/')}/{config.TOP_FILES}", real, "top_files"))
         out.extend(children + ([failed] if failed else []))
+    return out
+
+
+def _unlisted(host: config.Host, found: list[Candidate], last: dict[str, Reading], device: int) -> list[Candidate]:
+    """The previous census's sources under a split whose listing was cut or failed, and that it did not list. One that
+    ``lstat`` finds gone, a link or on another device is dropped, as a whole listing would have dropped it."""
+    failed, listed = {c.name for c in found if c.kind in ("unreadable", "incomplete")}, {c.name for c in found}
+    out = []
+    for name in last:
+        child = config.expand(name, host.home)
+        split, leaf = os.path.split(child)
+        if name in listed or child in host.splits or host.display(split) not in failed:
+            continue
+        top = leaf == config.TOP_FILES
+        real = host.real(split if top else child)
+        if _refused(real, device) != "":
+            out.append(Candidate(name, real, "top_files" if top else "walk"))
     return out
 
 
@@ -253,12 +271,13 @@ def census(host: config.Host, last: dict[str, Reading], budget: Budget, now: str
            clock: Clock = time.monotonic) -> dict[str, Reading]:
     """One census of the host: {display path: reading}. ``last`` is the previous census's sources."""
     started, out, walks = clock(), {}, []
-    for candidate in candidates(host, started + budget.total_s, clock):
+    device = os.stat(host.real("/")).st_dev
+    found = candidates(host, started + budget.total_s, clock)
+    for candidate in found + _unlisted(host, found, last, device):
         if candidate.kind in ("unreadable", "incomplete"):
             out[candidate.name] = {"gib": None, "reason": f"{candidate.kind}: {candidate.note}"}
         else:
             walks.append(candidate)
-    device = os.stat(host.real("/")).st_dev
     for candidate in _order(walks, last):
         remaining = started + budget.total_s - clock()
         if remaining <= 0:

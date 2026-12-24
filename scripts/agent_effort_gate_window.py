@@ -314,8 +314,9 @@ def general_fit(state: Path, now: float | None = None) -> Fit:
     it, and the overall gate prices every non-Fable call at it (hstack#4694): one expression for both."""
     from claude_usage_burn_calib import compute_calibration, load_readings
     from claude_usage_burn_model import FITTED_TOKENS_PER_PERCENT, Weights
+    from claude_usage_burn_who import login_account
 
-    calibration = compute_calibration(load_readings(state), Weights(), instant(now))
+    calibration = compute_calibration(load_readings(state), Weights(), instant(now), login_account())
     if calibration.tokens_per_percent:
         return from_week(calibration.tokens_per_percent, f"the general fit of {state} ({calibration.source})",
                          calibration.source)

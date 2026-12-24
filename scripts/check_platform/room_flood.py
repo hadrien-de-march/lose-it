@@ -11,23 +11,21 @@ One row per room of ``check_platform.room_listeners`` (and per mirror of that ro
 - WARN when a digest was sent in the last 24 h, naming each sender and how many posts were folded: a member posts
   too much for the operator and should post less (a scheduler batching its lines, for example);
 - PASS otherwise (also when the mirror runs an hstack older than the fold: it has no ``flood`` state yet);
-- NA when the host holds no mirror state for the room; UNKNOWN when the state cannot be read.
+- NA when the host holds no mirror state for the room; UNKNOWN when the state cannot be read. A cursor file that
+  cannot say which room it serves is one UNKNOWN row named after its directory (``room_inbound.RoomRow``).
 """
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from functools import partial
 from pathlib import Path
 
-from check_platform.context import Context, guarded
-from check_platform.room_delivery import channels_root
-from check_platform.room_inbound import _directories as mirror_directories
-from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
+from check_platform.context import Context
+from check_platform.room_inbound import RoomRow
+from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
-NONE_ROW = "room_flood"
 ROW_PREFIX = "room_flood/"
 CURSOR_FILE = "mirror-cursor.json"
 LOOKBACK = timedelta(hours=24)
@@ -77,24 +75,5 @@ def grade(row_id: str, directory: Path, now: datetime) -> Row:
     return Row(row_id, SECTION, Status.WARN, text[:VALUE_CHARS], TARGET, (where,), action=ACTION)
 
 
-def _room_rows(ctx: Context, hub: str, room: str) -> list[Row]:
-    found = mirror_directories(ctx, hub, room)
-    if not found:
-        return [Row(f"{ROW_PREFIX}{room}", SECTION, Status.NA,
-                    f"no Telegram mirror state for room {room} under {channels_root(ctx)}", "no target")]
-    rows = []
-    for directory in found:
-        row_id = f"{ROW_PREFIX}{room}" + ("" if len(found) == 1 else f"/{directory.name}")
-        try:
-            rows.append(grade(row_id, directory, ctx.now))
-        except MeasureError as exc:  # only this mirror is UNKNOWN; the room's others are still graded
-            rows.append(unknown_row(row_id, SECTION, TARGET, exc))
-    return rows
-
-
 def collect(ctx: Context) -> list[Row]:
-    rooms = sorted({(item.hub, item.room) for item in ctx.board.room_listeners})
-    if not rooms:
-        return [Row(NONE_ROW, SECTION, Status.NA, "no room declared (check_platform.room_listeners)", "no target")]
-    return [row for hub, room in rooms
-            for row in guarded(f"{ROW_PREFIX}{room}", SECTION, TARGET, partial(_room_rows, ctx, hub, room))]
+    return RoomRow(ROW_PREFIX, TARGET, lambda row_id, directory: grade(row_id, directory, ctx.now)).rows(ctx)

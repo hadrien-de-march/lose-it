@@ -27,6 +27,7 @@
 # ``HSTACK_INCIDENTS_GC_MEASURE_BUDGET_SECONDS``), cached in ``<pool>/.gc-size-cache/``
 # by inode + mtime. An unsized entry makes the total only a LOWER BOUND: the size
 # pass removes only while that bound alone exceeds the cap, and the run exits 6.
+# ``preserved/`` is sized next, before any size removal, on the SAME deadline.
 #
 # Stdout (JSON):
 #   {"pool":"...", "ttl_days":N, "max_gb":N, "deleted_by_ttl":N,
@@ -166,11 +167,11 @@ if ! [[ "$measure_budget" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
 fi
 
 dry_run_json=$([ "$dry_run" -eq 1 ] && echo true || echo false)
-# GB of ``<pool>/preserved`` from one budget-bounded ``du``; failed or timed out is an error, never 0.
+# GB of ``<pool>/preserved`` from one ``du`` under the run's deadline; failed or timed out is an error, never 0.
 _preserved_gb() {
   local dir="$pool/$PRESERVED_DIR_NAME" out="" kb=0
   if [[ -d "$dir" ]]; then
-    out="$(python3 "$_mutation_dir/gc_incidents_measure.py" --du-one "$dir" "$measure_budget" 2>&1)" && kb="${out%%[[:space:]]*}" && [[ "$kb" =~ ^[0-9]+$ ]] || {
+    out="$(python3 "$_mutation_dir/gc_incidents_measure.py" --du-one "$dir" "$measure_budget" "$measure_deadline" 2>&1)" && kb="${out%%[[:space:]]*}" && [[ "$kb" =~ ^[0-9]+$ ]] || {
       printf 'gc-stale-incidents: pool %s: du failed for preserved folder %s: %s\n' "$pool" "$dir" "$out" >&2
       return 1
     }
@@ -321,6 +322,7 @@ done <<<"$ttl_listing"
 # The measurer must answer one row per listed entry; a crash or short answer is
 # NOT an empty pool (size pass skipped, exit 6). Its exit 7 = size cache degraded.
 size_listing=""; measured=""; measure_rc=0; cache_degraded=0
+measure_deadline="$(python3 -c 'import sys, time; print(time.monotonic() + float(sys.argv[1]))' "$measure_budget")"
 if (( scan_failed )); then
   : # The TTL pass could not scan the pool: the size pass does not run either.
 elif ! size_listing="$(_list_entries)"; then
@@ -328,7 +330,7 @@ elif ! size_listing="$(_list_entries)"; then
   _scan_failure "the entry listing for the size pass is incomplete"
 elif [[ -n "$size_listing" ]]; then
   measured="$(printf '%s\n' "$size_listing" | python3 "$_mutation_dir/gc_incidents_measure.py" \
-    "$pool" "$pool/$SIZE_CACHE_DIR_NAME" "$measure_budget")" || measure_rc=$?
+    "$pool" "$pool/$SIZE_CACHE_DIR_NAME" "$measure_budget" "$measure_deadline")" || measure_rc=$?
   if (( measure_rc == 7 )); then
     cache_degraded=1
   elif (( measure_rc != 0 )); then
@@ -340,10 +342,9 @@ elif [[ -n "$size_listing" ]]; then
     _scan_failure "gc_incidents_measure.py did not answer one row per listed entry"
   fi
 fi
+preserved_gb="$(_preserved_gb)" || preserved_gb=null  # the summary still prints: entries may be gone already
 
-known_kb=0
-unmeasured=0
-remaining=0
+known_kb=0; unmeasured=0; remaining=0
 m_mtimes=(); m_idents=(); m_kbs=(); m_names=()
 while IFS=$'\t' read -r e_mtime e_ident e_kb e_name; do
   [[ -n "$e_name" ]] || continue
@@ -386,7 +387,6 @@ if (( unmeasured > 0 || scan_failed )); then
   printf 'gc-stale-incidents: pool %s: SIZE NOT PROVEN -- %d entr(ies) could not be measured (budget %ss); %s GB is only a LOWER BOUND and nothing was removed on an unproven size. The size cache fills across runs; a pool that stays unproven needs an operator.\n' \
     "$pool" "$unmeasured" "$measure_budget" "$final_gb" >&2
 fi
-preserved_gb="$(_preserved_gb)" || preserved_gb=null  # the summary still prints: entries may be gone already
 emit_json "$deleted_by_ttl" "$deleted_by_size" "$final_gb" "$size_proven" "$unmeasured" "$skipped_changed" "$preserved_gb"
 
 if (( rm_failures > 0 )) || [[ "$preserved_gb" == null ]]; then exit 5; fi

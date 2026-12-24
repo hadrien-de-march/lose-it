@@ -26,8 +26,9 @@ from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
+from check_platform import backlog_theme_cap
 from check_platform.api_budget import budget_of
-from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list
+from check_platform.context import TTL_LIVE_SECONDS, Context, as_list
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 
 if TYPE_CHECKING:
@@ -140,20 +141,8 @@ def _key(name: str, facts: Iterable[object]) -> str:
 
 
 def _permission_reader(ctx: Context) -> Callable[[str], str]:
-    """``login`` -> its permission on the repository, one cached REST call each; the Actions bot needs none."""
-    from _deferral_theme_sections import ACTIONS_BOT_LOGINS  # noqa: PLC0415
-
-    def permission(login: str) -> str:
-        if login in ACTIONS_BOT_LOGINS:
-            return "write"
-        path = f"repos/{ctx.repo}/collaborators/{login}/permission"
-        answer = ctx.gh.json(path, jq="{permission: .permission}", ttl=TTL_SETTLED_SECONDS)
-        found = answer.get("permission") if isinstance(answer, dict) else None
-        if not isinstance(found, str):
-            raise MeasureError(f"gh api {path}", f"no permission in {answer!r}"[:300])
-        return found
-
-    return permission
+    """The board's one permission lookup, shared with the theme cap rows."""
+    return backlog_theme_cap.permission_reader(ctx.gh, ctx.repo)
 
 
 def _sealed(ctx: Context, sources: tuple[Source, ...], open_now: list[Issue]) -> frozenset[int]:

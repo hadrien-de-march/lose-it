@@ -168,6 +168,23 @@ fi
 # python3 or the helper is missing (a checkout synced before it existed has no floor).
 _gh_cache_heal="$_self_dir/gh_cache_heal.py"
 _quota_floor="$_self_dir/gh_quota_floor.py"
+# On macOS a call someone waits for runs at the priority the system gives applications (`taskpolicy -a`, inherited by
+# gh): at a load of 500 on 16 cores one read took 5.6 s in place of 9.3 s (2026-12-23, medians), for the same CPU. That
+# is the critical class (merge gate, CI capacity) and any call that is neither bulk nor from a launchd job. It never
+# lifts a caller's own throttle: under `taskpolicy -b` or `-c utility` the call stays throttled, and `nice` is kept.
+# HSTACK_GH_FOREGROUND=0 turns it off.
+_taskpolicy=/usr/sbin/taskpolicy
+_foreground_call() {
+  [ "${HSTACK_GH_FOREGROUND:-1}" != "0" ] && [ -x "$_taskpolicy" ] || return 1
+  case "${HSTACK_GH_CLASS:-}" in
+    critical) return 0 ;;
+    bulk) return 1 ;;
+  esac
+  case "${XPC_SERVICE_NAME:-0}" in
+    0|application.*) return 0 ;;
+  esac
+  return 1
+}
 _exec_metered() {
   # The poll floor (hstack#4872): an identical GET GitHub answered under this many seconds ago is served from the ETag
   # cache with no request; `.hstack.yaml` `gh_quota.poll_floor_seconds` sets it, the caller's environment overrides it.
@@ -176,9 +193,12 @@ _exec_metered() {
   # One Python watches gh's stderr and runs the floor, where _exec_gh starts mktemp, tee and rm beside it.
   # -S: the helpers import the standard library only, and reading site-packages is half of a Python start.
   if [ -f "$_gh_cache_heal" ]; then
-    exec python3 -S "$_gh_cache_heal" run-floor "$REAL_GH" "$@"
+    set -- "$_gh_cache_heal" run-floor "$REAL_GH" "$@"
+  else
+    set -- "$_quota_floor" run --gh "$REAL_GH" -- "$@"
   fi
-  exec python3 "$_quota_floor" run --gh "$REAL_GH" -- "$@"
+  if _foreground_call; then exec "$_taskpolicy" -a python3 -S "$@"; fi
+  exec python3 -S "$@"
 }
 
 # True when no alias can change what this call runs, read with shell builtins only: every call used to start a second gh,
@@ -1063,8 +1083,9 @@ fi
 # hstack#5531: where the BASE sets review.medium_trackers.mode: theme, a hand-made
 # per-parent MEDIUM tracker ('Deferred MEDIUM findings from #<pr>') bypasses the
 # theme module. The helper reads the mode from origin/<default>:.hstack.yaml, so a
-# branch cannot turn it off; an unreadable base is reported and allowed (per_parent
-# is the default). Its exit status is the verdict: 0 allows, 1 refuses.
+# branch cannot turn it off, or through the real gh from the repository that -R/--repo
+# or GH_REPO names when it is another one (hstack#5736); an unreadable base is reported
+# and allowed (per_parent is the default). Exit status: 0 allows, 1 refuses.
 _guard_theme_tracker() {
   [ "$_cls_pos1" = "issue" ] || return 0
   case "$_cls_pos2" in create|new) : ;; *) return 0 ;; esac
@@ -1074,7 +1095,7 @@ _guard_theme_tracker() {
     echo "hstack/gh: WARNING - cannot run $_helper (missing file or python3); theme-tracker guard skipped (hstack#5531)." >&2
     return 0
   fi
-  python3 "$_helper" "$ALLOW_DANGEROUS_VAR" -- "$@" || exit 1
+  python3 "$_helper" "$ALLOW_DANGEROUS_VAR" "$REAL_GH" -- "$@" || exit 1
 }
 
 # A consumer's retro F57: a bare ``gh workflow run deploy-candidate.yml`` ran the 336-job FULL suite to re-prove 2

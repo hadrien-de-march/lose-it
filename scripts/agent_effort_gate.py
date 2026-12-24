@@ -390,7 +390,8 @@ def remember_transcripts(audit: Path) -> None:
     try:
         sibling(CACHE_MODULE).install(audit)
     except Exception as error:  # noqa: BLE001 -- the cache only saves time: it never decides a launch
-        print(f"{PREFIX}: WARNING: no transcript cache, every transcript is read in full: {error!r}", file=sys.stderr)
+        print(f"{PREFIX}: WARNING: no transcript cache, every transcript is read in full: {type(error).__name__}: "
+              f"{error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,8 @@ here, returns the launch ALLOWED with the corrected brief as the PreToolUse ``up
 Only those lines change: a missing line is appended at the end, a malformed, doubled or over-cap line is replaced in
 place by the canonical one (its doubles dropped), and every other byte of the brief is kept. A ``Changes:`` line that
 declares ``docs`` or ``none`` is a choice, not wording: it is never rewritten to ``code``, so the lint refuses the
-critical brief that carries it. The content lines
+critical brief that carries it, also when a plain ``Changes: code`` stands beside a decorated ``- Changes: none``
+(:func:`mixed_changes`). The content lines
 (``Task class``, ``Scope``, ``Failure modes``, ``Owns PR``, ``Runbook``) cannot be invented and still refuse.
 """
 
@@ -28,10 +29,28 @@ DEFAULT_FOLDER = "the session scratchpad"
 HANDOFF_FOLDER = re.compile(r".*PROGRESS\.md in (?P<folder>\S.*?)\s*")
 SCRATCH_PATH = re.compile(r"(?P<path>/[^\s`'\"<>]*scratch[^\s`'\"<>,;)]*)")
 #: A line that declares no code diff, well formed or not: a list mark, quotes, Markdown marks or brackets may stand
-#: before the key and around the key, the colon and the word. A mention later in a sentence is no declaration.
+#: before the key and around the key, the colon and the word, and "only" before the word. A mention later in a
+#: sentence is no declaration.
 NOT_CODE = re.compile(
-    r"[\W_]*(?:[0-9]+[.)][\W_]*)?Changes(?:[^\w:]|_)*:[\W_]*(?:docs|none)(?![^\W_])", re.IGNORECASE)
+    r"[\W_]*(?:[0-9]+[.)][\W_]*)?Changes(?:[^\w:]|_)*:[\W_]*(?:only[\W_]+)?(?:docs|none)(?![^\W_])",
+    re.IGNORECASE)
+#: What may follow the word when the whole line is the declaration: "only" (also after a closing mark, as in
+#: ``**docs** only``), marks, a remark in brackets or after a colon.
+DECLARED_ALONE = re.compile(r"(?:[\W_]+only(?![^\W_]))?(?:[\W_]*|[*_`'\"\s]*[(:].*)", re.IGNORECASE)
 Parse = Callable[[str], tuple[dict[str, str], list[str]]]
+
+
+def mixed_changes(text: str, values: dict[str, str]) -> list[str]:
+    """The defect of a critical brief whose parsed ``Changes:`` value is code while another line, which the grammar does
+    not read (a list item, bold or quoted), declares ``docs`` or ``none``. A plain second ``Changes:`` line is the
+    parser's own duplicate, and a line that goes on as a sentence (``- Changes: none to the schema``) is prose."""
+    if values.get("Task class") != "critical" or values.get("Changes", "").split(":", 1)[0] != "code":
+        return []
+    for line in text.split("\n"):
+        found = None if line.startswith("Changes:") else NOT_CODE.match(line)
+        if found is not None and DECLARED_ALONE.fullmatch(line[found.end():]):
+            return [f"the brief states both `Changes: code` and `{line.strip()[:80]}`; keep the one that is true"]
+    return []
 
 
 def key_rows(lines: list[str], key: str) -> list[int]:

@@ -62,7 +62,7 @@ from check_platform.pool_tier_jobs import (
     Unread,
     jobs_path,
     listing_step,
-    new_listing,
+    one_listing,
     read_jobs,
     run_memo,
 )
@@ -244,12 +244,12 @@ def list_runs(ctx: Context, member: str, since: datetime, limit: int) -> tuple[l
     horizon = _horizon(ctx)
     oldest = horizon + timedelta(seconds=LISTING_LAG_SECONDS) - (ctx.now - since)
     whole = f"{_stamp(slice_start(slice_index(oldest)))}..{_stamp(horizon)}"
-    new_listing(ctx, member)
     try:
-        total = _read_listing(ctx, member, whole, LISTING_TTL_SECONDS, limit, sink, stop_over_cap=True)
-        if total >= LISTING_RESULT_CAP:
-            sink.clear()
-            _list_slices(ctx, member, oldest, horizon, limit, sink, notes)
+        with one_listing(ctx, member):
+            total = _read_listing(ctx, member, whole, LISTING_TTL_SECONDS, limit, sink, stop_over_cap=True)
+            if total >= LISTING_RESULT_CAP:
+                sink.clear()
+                _list_slices(ctx, member, oldest, horizon, limit, sink, notes)
     except CallBudgetExhausted:
         notes.append(f"{member}: listing unread past the cap of {MAX_LIVE_CALLS} GitHub calls per board run")
     unique = {run.id: run for run in sink if run.created >= since and run.completed}
@@ -372,7 +372,7 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime, *, limit: int |
     or a malformed timestamp raises a ``MeasureError`` naming it. What the sample could not read is in ``truncated``.
     ``limit`` is an absolute ``ctx.gh.calls`` ceiling. The default is :data:`MAX_LIVE_CALLS` more calls from now; a
     retry passes the ceiling of its first attempt so the two reads share one allowance."""
-    sample = Sample()
+    sample, unread = Sample(), Unread.begin(ctx)  # before any listing record changes: they are replayed together
     if limit is None:
         limit = ctx.gh.calls + MAX_LIVE_CALLS
     strata: dict[tuple[str, int], list[Run]] = {}
@@ -389,11 +389,9 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime, *, limit: int |
     picked, known = set(picks), set(candidates)
     order = [(member, run, (member, run) in picked) for member, run in candidates]
     order += [(member, run, True) for member, run in picks if (member, run) not in known]
-    unread = Unread()
     with _naming_met_errors(sample, unread):
         read = _read_runs(ctx, sample, tier_of, limit, order, unread)
-    if not ctx.offline:
-        unread.keep(ctx.gh)
+    unread.finish(ctx)
     sample.unread_bulk_eligible = sum(1 for item in every if item[1].event in UNREAD_BULK_EVENTS and item not in read)
     weigh(sample, strata)
     return sample

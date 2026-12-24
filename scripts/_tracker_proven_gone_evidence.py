@@ -12,7 +12,7 @@ A finding is :data:`GONE` only when every check below holds. Anything else is :d
 6. each piece WAS inside such a function or class, with one long line at least: a constant, a setting or a line of
    prose that is gone may only have been edited, or moved AND edited when its file was deleted (a changelog fragment
    folded into the changelog), so it stays UNPROVEN;
-7. every file that could hold the code was searched;
+7. every text file of main was searched, whatever its kind: code moves between files and into other languages;
 8. the cited file was not renamed, and one main commit that names its pull request is shown to have removed the code.
 
 A match wrongly found leaves a finding LIVE, never GONE. No model is called: text and git only.
@@ -20,8 +20,11 @@ A match wrongly found leaves a finding LIVE, never GONE. No model is called: tex
 
 from __future__ import annotations
 
+import ast
 import bisect
+import io
 import re
+import tokenize
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -174,17 +177,69 @@ def enclosing(path: str, source: str, line: int) -> tuple[int, str] | None:
     return next((item for item in chain if item[1] not in COMMON_NAMES), chain[0] if chain else None)
 
 
-def _body(source: str, start: int) -> list[str]:
-    """The squashed long lines of the definition opening at index *start*."""
+def _python_body(source: str, start: int) -> list[str]:
+    """The lines of the statements of the Python definition at index *start*, its signature left out (also when the
+    first statement is on the signature's own line); none when Python cannot parse the file."""
+    try:
+        nodes = list(ast.walk(ast.parse(source)))
+    except (SyntaxError, ValueError):
+        return []
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.lineno == start + 1:
+            first, *others = source.splitlines()[node.body[0].lineno - 1: node.end_lineno]
+            return [first.encode()[node.body[0].col_offset:].decode(errors="replace"), *others]  # an offset in bytes
+    return []
+
+
+def _signature_end(lines: Sequence[str], start: int) -> int:
+    """The index of the last line of the signature opening at *start*. A shell one ends on its own line, where a last
+    ``(`` opens the body; Python's tokenizer skips quotes and comments, and raises its own error (``TokenError``,
+    ``SyntaxError``) on a template mark or a quote it cannot read: such a signature has no end."""
+    if _PY_DEF_RE.match(lines[start]) is None:
+        return start
+    for token in tokenize.generate_tokens(io.StringIO("\n".join(lines[start:]) + "\n").readline):
+        if token.type == tokenize.NEWLINE:
+            return start + token.start[0] - 1
+    raise tokenize.TokenError("no line of code ends there")
+
+
+def _unread(path: str, source: str, start: int) -> str | None:
+    """Why the definition at index *start* of *path* cannot be read, in the words of Python's parser (a Python file) or
+    tokenizer (a template's signature); ``None`` when it can."""
+    try:
+        if path.endswith(".py"):
+            ast.parse(source)
+        else:
+            _signature_end(source.splitlines(), start)
+    except tokenize.TokenError as exc:  # its second argument counts lines from the signature, not from the file
+        return f"its signature has no end the sweep can read in `{path}` at the Source SHA (TokenError: {exc.args[0]})"
+    except (SyntaxError, ValueError) as exc:
+        return f"Python does not parse `{path}` at the Source SHA ({type(exc).__name__}: {exc})"
+    return None
+
+
+def _indented_body(source: str, start: int) -> list[str]:
+    """The lines under the definition at index *start* of a shell file or a template, which no parser reads: from the
+    end of its signature to the first line that is not deeper than it; none when that end is not found
+    (:func:`_unread` says why)."""
     lines = source.splitlines()
+    try:
+        end = _signature_end(lines, start)
+    except (tokenize.TokenError, SyntaxError):
+        return []
     indent = len(lines[start]) - len(lines[start].lstrip())
     body: list[str] = []
-    for text in lines[start + 1:]:
+    for text in lines[end + 1:]:
         if text.strip() and len(text) - len(text.lstrip()) <= indent:
             break
-        if len(squash(text)) >= MIN_BODY_CHARS:
-            body.append(squash(text))
+        body.append(text)
     return body
+
+
+def _body(path: str, source: str, start: int) -> list[str]:
+    """The squashed long lines of the definition opening at index *start* of *path*. None: it cannot be recognised."""
+    body = _python_body(source, start) if path.endswith(".py") else _indented_body(source, start)
+    return [squash(text) for text in body if len(squash(text)) >= MIN_BODY_CHARS]
 
 
 def _defined_in(corpus: Corpus, name: str) -> str | None:
@@ -194,13 +249,13 @@ def _defined_in(corpus: Corpus, name: str) -> str | None:
     return next((holder for form in forms if (holder := corpus.holder(form)) is not None), None)
 
 
-def _still_stands(corpus: Corpus, source: str, opener: tuple[int, str]) -> str | None:
+def _still_stands(corpus: Corpus, path: str, source: str, opener: tuple[int, str]) -> str | None:
     """Checks 4 and 5 on one enclosing definition: why it still stands on main."""
     start, name = opener
     holder = _defined_in(corpus, name)
     if holder is not None:
         return f"`{name}`, which held its code, is still defined in `{holder}`"
-    body = _body(source, start)
+    body = _body(path, source, start)
     held = sum(1 for line in body if corpus.holder(line) is not None)
     return f"{held} of the {len(body)} long lines of `{name}` are still on main" if held * 2 >= len(body) > 0 else None
 
@@ -212,7 +267,7 @@ def still_live(corpus: Corpus, path: str, source: str, evidence: Sequence[Eviden
         if holder is not None:
             return f"its code `{one_line(item.raw)}` is still in `{holder}`"
     openers = {opener for item in evidence if (opener := enclosing(path, source, item.line)) is not None}
-    reasons = (_still_stands(corpus, source, opener) for opener in sorted(openers))
+    reasons = (_still_stands(corpus, path, source, opener) for opener in sorted(openers))
     return next((reason for reason in reasons if reason is not None), None)
 
 
@@ -220,14 +275,18 @@ def _undecided(corpus: Corpus, path: str, source: str, evidence: Sequence[Eviden
     """Checks 6 and 7: why code that is not found may still not be gone, or ``None``."""
     if path in corpus.unsearched:
         return f"`{path}` is on main but too large, or not text, to search"
-    skipped = next((other for other in corpus.unsearched if _kind(other) == _kind(path)), None)
-    if skipped is not None:
-        return f"`{skipped}`, a file of the same kind, was not searched: it may hold the code"
+    if corpus.unsearched:
+        return f"`{corpus.unsearched[0]}` was not searched (too large, or not text): it may hold the code"
     openers = [enclosing(path, source, item.line) for item in evidence]
     if None in openers:
         return f"its code in `{path}` was in no function or class the sweep reads, so it may only have been edited"
-    short = next((opener[1] for opener in openers if opener is not None and not _body(source, opener[0])), None)
-    return f"`{short}`, which held its code, is too short to recognise under another name" if short else None
+    short = next((opener for opener in openers if opener is not None and not _body(path, source, opener[0])), None)
+    if short is None:
+        return None
+    start, name = short
+    fault = _unread(path, source, start)
+    return (f"`{name}`, which held its code, is unread: {fault}" if fault else
+            f"`{name}`, which held its code, is too short to recognise under another name")
 
 
 def one_line(text: str, limit: int = 90) -> str:

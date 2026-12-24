@@ -155,11 +155,16 @@ def _ps(column: str, pid: int) -> subprocess.CompletedProcess[str]:
 
 
 def parent_words(pid: int) -> list[str]:
-    """Process ``pid``'s command line as words (``/proc`` on Linux, ``ps`` elsewhere); OSError names a failed read.
-    Moved here from ``gh_quota_ledger`` (hstack#6796), which still imports it under this name."""
+    """Process ``pid``'s command line as words, never none (``/proc`` on Linux, ``ps`` elsewhere); OSError names a
+    failed read, an empty command line included. Moved here from ``gh_quota_ledger`` (hstack#6796), which still
+    imports it under this name."""
     proc = Path(f"/proc/{pid}/cmdline")
     if proc.exists():
-        return [word.decode("utf-8", "replace") for word in proc.read_bytes().split(b"\0") if word]
+        words = [word.decode("utf-8", "replace") for word in proc.read_bytes().split(b"\0") if word]
+        if not words:
+            # No process number here: the ledger writes this text as the caller, one name for all such calls.
+            raise OSError("empty command line, an exited process or a kernel thread")
+        return words
     done = _ps("command=", pid)
     if done.returncode != 0 or not done.stdout.strip():
         raise OSError(f"ps -ww -o command= -p {pid} exited {done.returncode}: "

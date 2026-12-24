@@ -107,8 +107,8 @@ def parse(path: Path, config: Mapping[object, object]) -> Settings:
         _classes(path, block.get("dispatch_classes")), _post_merge(path, block.get("post_merge")))
 
 
-def load(path: Path) -> Settings:
-    """The settings of the `.hstack.yaml` at ``path``; a missing or unreadable file raises, naming it."""
+def _read(path: Path) -> dict[object, object]:
+    """The `.hstack.yaml` at ``path``; a missing or unreadable file raises, naming it."""
     try:
         import yaml
 
@@ -117,4 +117,16 @@ def load(path: Path) -> Settings:
         raise MergeFlowConfigError(f"{path}: cannot be read: {type(exc).__name__}: {exc}") from exc
     if not isinstance(config, dict):
         raise MergeFlowConfigError(f"{path}: is not a mapping")
-    return parse(path, config)
+    return config
+
+
+def load(path: Path) -> Settings:
+    """The settings of the `.hstack.yaml` at ``path``."""
+    return parse(path, _read(path))
+
+
+def declares_producer(path: Path) -> bool:
+    """Whether the `.hstack.yaml` at ``path`` names its own ``deploy_evidence.producer_workflow``; without the key the
+    rendered deploy-evidence config carries hstack's default name."""
+    block = _read(path).get("deploy_evidence")
+    return isinstance(block, dict) and "producer_workflow" in block

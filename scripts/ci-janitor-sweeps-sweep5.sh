@@ -176,11 +176,13 @@ if [[ "${slot_busy_count}" -gt 0 ]]; then
   if ! slot_active_runs="$(gh api "repos/${REPO}/actions/runs?status=in_progress&per_page=100" \
       --paginate --jq '.workflow_runs[] | (.id|tostring)' 2>"${probe_err}")"; then
     echo "ci-janitor: sweep-5 in-progress run probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}")" >&2
-    janitor_is_count_race "$(cat "${probe_err}")" || exit 1
+    slot_diagnostic="$(cat "${probe_err}")" || exit 1  # read once: the race classified is the race recorded
+    janitor_is_count_race "${slot_diagnostic}" || exit 1
     # A settled count race: without the run list no busy runner can be judged
     # by elimination, so every busy runner is left untouched this tick (no
     # streak opened, extended or cleared) and the tick goes on.
-    janitor_note_count_race slot-leak "sweep-5 in-progress run listing (every busy runner left untouched)"
+    janitor_note_count_race slot-leak "sweep-5 in-progress run listing (every busy runner left untouched)" \
+      "${slot_diagnostic}"
     for slot_index in "${!slot_ids[@]}"; do
       if [[ "${slot_busy_flags[${slot_index}]}" == "busy" ]]; then
         slot_indeterminate_ids+="${slot_ids[${slot_index}]} "

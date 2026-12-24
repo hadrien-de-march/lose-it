@@ -287,17 +287,23 @@ def _call_window(summary: Mapping[str, object]) -> tuple[datetime, datetime] | N
     return end - length - CALL_SLACK, end
 
 
+def _call_windows(messages: Sequence[Mapping[str, object]]) -> list[tuple[datetime, datetime]]:
+    """The window of each call whose summary is in ``messages``."""
+    return [window for message in messages if (window := _call_window(message)) is not None]
+
+
+def _inside_call(message: Mapping[str, object], windows: Sequence[tuple[datetime, datetime]]) -> bool:
+    when = datetime.fromisoformat(str(message.get("created_at")))
+    return any(start <= when <= end for start, end in windows)
+
+
 def owed_answer(message: Mapping[str, object], later_messages: Sequence[Mapping[str, object]]) -> bool:
     """Whether ``message`` is owed an answer at all: not a call turn (:func:`is_call_turn`), and not inside the
     window of a call whose summary (``📞 Call HH:MM-HH:MM in <room>: ... (no answer needed)``) is in
     ``later_messages``. Pure. Reads the hub message keys ``text`` and ``created_at`` (ISO time) of ``message``, and
     the same two keys of each summary.
     """
-    if is_call_turn(message):
-        return False
-    when = datetime.fromisoformat(str(message.get("created_at")))
-    windows = (_call_window(later) for later in later_messages)
-    return not any(window and window[0] <= when <= window[1] for window in windows)
+    return not is_call_turn(message) and not _inside_call(message, _call_windows(later_messages))
 
 
 def unanswered(messages: Sequence[Json], member: str, now: datetime,
@@ -311,9 +317,11 @@ def unanswered(messages: Sequence[Json], member: str, now: datetime,
     with no reply link at all, so a chain-only reading flagged 8 answered messages across two rooms.
     """
     chain, newest, late = _answered(messages), _spoke_after(messages), []
+    windows = _call_windows(messages)  # each summary is parsed once, not once per message
     for message in messages:
         if (message.get("sender") != OPERATOR or message.get("kind") == REACTION or message.get("private")
-                or not _for_member(message, member) or not owed_answer(message, messages)):
+                or not _for_member(message, member) or is_call_turn(message)
+                or _inside_call(message, windows)):
             continue
         age = now - datetime.fromisoformat(str(message.get("created_at")))
         if deadline < age <= LOOKBACK and not _heard(message, chain, newest):

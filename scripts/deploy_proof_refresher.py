@@ -131,6 +131,8 @@ def _read(config: EvidenceConfig, margin_hours: int, now: datetime, read_budget_
     except DeadlineExpired as exc:
         raise EvidenceUnavailableError(
             f"the {read_budget_seconds:g} s read budget ran out while {phase}: {exc}; {log.summary()}") from exc
+    except EvidenceUnavailableError as exc:  # one read that failed, or gave no answer twice: the same context
+        raise EvidenceUnavailableError(f"while {phase}: {exc}; {log.summary()}") from exc
     return tip, plan(jobs, newest, now, config.proof_ttl_hours, margin_hours, tip)
 
 

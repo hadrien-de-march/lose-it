@@ -32,6 +32,7 @@ from check_platform import (
     host_pool,
     issue_flow_rows,
     launchd_background,
+    looked_after,
     main_branch,
     merge_flow,
     programmes,
@@ -110,4 +111,6 @@ SECTIONS: dict[str, Collector] = {
     "fleet_claude_gate": fleet_claude_gate.collect,
     # loseit-reference-2026-12/a27: the declared sources of the open issues, apart from ``backlog``'s row per issue.
     "issues": issue_flow_rows.collect,
+    # OPERATOR REQUEST 2026-12-23: the repositories without a session of their own that this one looks after.
+    "looked_after": looked_after.collect,
 }

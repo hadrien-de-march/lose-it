@@ -4,10 +4,11 @@ The file is ``$HSTACK_ACTOR_HISTORY_LOG``, else ``actor_budgets.history.path`` o
 ``~/.hstack/actor-resources/history.jsonl``. A line keeps what a later review of the budgets needs and nothing
 else: when and where the measure was taken, the host totals (capacity and research floor), and per actor the five
 budgeted readings. A reading the measure could not take is ``null``, never 0; a lower bound (a disk sum over part
-of the trees) is listed under ``partial``; ``disk_cached`` names how many trees' sizes came from the disk cache
-and the age in seconds of the oldest. A resource the measure could not read for ANY actor (RAM and CPUs when its
-process listing passed its deadline) is named with its cause under ``unmeasured``: an actor absent from that line
-then has no reading of it either, where it would otherwise read a measured 0.
+of the trees) is listed under ``partial``; an AI rate on a stale weekly reading or an estimated net disk rate is named
+with why under ``reading_notes``; ``disk_cached`` names how many trees' sizes came from the disk cache and the age in
+seconds of the oldest. A resource the measure could not read for ANY actor (RAM and CPUs when its process listing
+passed its deadline) is named with its cause under ``unmeasured``: an actor absent from that line then has no reading
+of it either, where it would otherwise read a measured 0.
 
 Writers serialise on an exclusive ``flock`` of ``<file>.lock``: each appends its line with ONE ``O_APPEND`` write,
 then drops the lines older than the horizon by writing the kept ones beside the file and renaming over it. A
@@ -38,6 +39,7 @@ SCHEMA = 1
 #: The ``schema`` of the measure document this module knows how to read (``actor_resources.SCHEMA``).
 MEASURE_SCHEMA = 1
 _SIZED_DISK = ("measured", "partial", "none")
+_KNOWN_NET = ("measured", "estimated")
 _IDENTITY = ("actor", "kind", "repo", "runtime", "label")
 #: The ``unmeasured`` key of a measure whose ``launchctl list`` passed its deadline (``actor_resources.py``).
 JOB_ATTRIBUTION = "job_attribution"
@@ -129,6 +131,14 @@ def _cell(row: Mapping[str, object], key: str, actor: object) -> Mapping[str, ob
     return cell
 
 
+def _reading_notes(ai: Mapping[str, object], disk: Mapping[str, object]) -> Line:
+    """``reading_notes`` of an entry: why a known reading is weaker than a fresh measured one; no key without any."""
+    notes = {"ai_percent_per_hour": ai.get("note") if ai.get("status") == "measured" and ai.get("stale") else "",
+             "disk_net_gib_per_hour": disk.get("net_note") if disk.get("net_status") == "estimated" else ""}
+    kept = {name: note for name, note in notes.items() if isinstance(note, str) and note}
+    return {"reading_notes": kept} if kept else {}
+
+
 def compact_row(row: object, shared: Collection[str] = ()) -> Line:
     """One actor of a measure as its history entry: identity, the five readings, which are lower bounds, and the
     row's own process cause when it is none of the ``shared`` measure-wide causes."""
@@ -140,12 +150,11 @@ def compact_row(row: object, shared: Collection[str] = ()) -> Line:
         "ram_gib": _reading(row.get("ram_gib")),
         "cpus": _reading(row.get("cpus")),
         "disk_gib": _disk_gib(disk) if disk.get("status") in _SIZED_DISK else None,
-        "disk_net_gib_per_hour": (_reading(disk.get("net_gib_per_h"))
-                                  if disk.get("net_status") == "measured" else None),
-    }
+        "disk_net_gib_per_hour": _reading(disk.get("net_gib_per_h")) if disk.get("net_status") in _KNOWN_NET else None}
     entry: Line = {name: str(row.get(name) or "") for name in _IDENTITY}
     entry.update({name: readings[name] for name in RESOURCES})
     entry["partial"] = ["disk_gib"] if disk.get("status") == "partial" and readings["disk_gib"] is not None else []
+    entry.update(_reading_notes(ai, disk))
     if entry["partial"] and all(type(disk.get(key)) is int for key in ("trees_measured", "trees")):
         entry["disk_coverage"] = [disk["trees_measured"], disk["trees"]]  # how much of a lower bound was read
     if all(type(disk.get(key)) is int for key in ("trees_cached", "cache_oldest_age_seconds")):
@@ -258,10 +267,8 @@ def compact(document: object) -> Line:
 
 
 def timed_line(raw: bytes) -> tuple[datetime.datetime, Line] | None:
-    """A READABLE line (an object with a zoned ``taken_at`` and an ``actors`` list) with its time, else None.
-
-    Reading and pruning share this one test, so a line ``read`` counts as unreadable is never pruned as old.
-    """
+    """A READABLE line (an object with a zoned ``taken_at`` and an ``actors`` list) with its time, else None. Reading
+    and pruning share this one test, so a line ``read`` counts as unreadable is never pruned as old."""
     try:
         line = json.loads(raw)
     except ValueError:
@@ -341,11 +348,9 @@ def _cutoff(log: Path, horizon_days: float, now: datetime.datetime) -> datetime.
 
 
 def append(log: Path, line: Line, horizon_days: float, now: datetime.datetime) -> Appended:
-    """Append ``line`` unless the file already holds it, then prune past the horizon, under the writers' lock.
-
-    A file whose last line has no newline (a writer cut short) gets one before the new line, so the new measure
-    starts on its own line and the cut line stays as it was, counted unreadable when it is.
-    """
+    """Append ``line`` unless the file already holds it, then prune past the horizon, under the writers' lock. A file
+    whose last line has no newline (a writer cut short) gets one before the new line, so the new measure starts on
+    its own line and the cut line stays as it was, counted unreadable when it is."""
     cutoff = _cutoff(log, horizon_days, now)
     data = (json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     log.parent.mkdir(parents=True, exist_ok=True)

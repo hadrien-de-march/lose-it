@@ -14,15 +14,19 @@ So this helper, a drop-in for ``git`` whose subcommand must be ``fetch``:
   ``flock(1)``), so the fetches of one clone's worktrees run one at a time; the wait is bounded by
   ``HSTACK_FETCH_LOCK_WAIT_SECONDS`` (default 300) and a timeout exits 75 naming the lock and holder;
 * retries at most ``MAX_RETRIES`` times, after 0.5-2 s of jitter, ONLY when git's stderr says
-  ``cannot lock ref`` (a fetch from a process that does not take this lock can still race);
+  ``cannot lock ref`` with a reason another process can cause (a fetch that does not take this lock can still
+  race): the ref moved, appeared or vanished, or its lock file is held. Git prints the same words for failures
+  no retry can clear (``refs/remotes/origin/a`` exists, so ``refs/remotes/origin/a/b`` cannot be created; a
+  broken ref; no write permission), so any other reason is not retried;
 * passes every other failure through at once, with git's own exit code and stderr: a deleted branch
   or a network error is never retried into silence.
 
 A read-only gate does not need this lock: it fetches into this worktree's OWN ref with
-:func:`fetch_private_base` (``git fetch --refmap= origin +refs/heads/<b>:refs/worktree/<tool>/<b>``) and
-reads the ref it returns. ``refs/worktree/*`` is private to each worktree (git-worktree(1)) and
-``--refmap=`` stops the opportunistic update of the shared ``refs/remotes/origin/<b>``, so such a fetch
-writes no shared ref.
+:func:`fetch_private_base` (``git fetch --no-write-fetch-head --refmap= origin
++refs/heads/<b>:refs/worktree/<tool>/<b>``) and reads the ref it returns. ``refs/worktree/*`` is private to
+each worktree (git-worktree(1)) and ``--refmap=`` stops the opportunistic update of the shared
+``refs/remotes/origin/<b>``, so such a fetch writes no shared ref. ``--no-write-fetch-head`` keeps it out of
+the worktree's ``FETCH_HEAD``, which another command in the same worktree may be about to read.
 
 Usage: ``git_fetch_locked.py [git global options] fetch [fetch arguments]``
 (shell entry point: ``git-fetch-locked.sh``).
@@ -45,7 +49,9 @@ from typing import TextIO
 LOCK_NAME = "hstack-fetch.lock"
 MAX_RETRIES = 3
 JITTER_SECONDS = (0.5, 2.0)
-RACE_MARKER = "cannot lock ref"
+# The reasons git gives after "cannot lock ref" that another process causes. A reason not listed is not retried.
+_LOST_RACE = re.compile(r"cannot lock ref '.*': (?:is at \S+ but expected |reference is missing but expected |"
+                        r"reference already exists|Unable to create '.*\.lock': File exists)")
 LOCK_WAIT_ENV = "HSTACK_FETCH_LOCK_WAIT_SECONDS"
 DEFAULT_LOCK_WAIT_SECONDS = 300.0
 LOCK_POLL_SECONDS = 0.1
@@ -57,6 +63,15 @@ _VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace
 
 class FetchUsageError(ValueError):
     """The argv is not a fetch this helper can run as asked."""
+
+
+_SUBCOMMAND_NAME = re.compile(r"[a-z][a-z-]{0,31}")
+
+
+def _shown_word(token: str) -> str:
+    """*token* for a usage error, only when it is spelled like a git subcommand. Anything else (a URL, a header
+    whose ``-c`` was forgotten) may carry a credential, and the message reaches the caller's log."""
+    return repr(token) if _SUBCOMMAND_NAME.fullmatch(token) else "a word that is not a subcommand name (not shown)"
 
 
 class RepoLookupError(RuntimeError):
@@ -76,10 +91,10 @@ def split_git_argv(git_argv: Sequence[str]) -> tuple[list[str], list[str]]:
         if token == "fetch":
             return list(git_argv[:index]), list(git_argv[index + 1:])
         if not token.startswith("-"):
-            raise FetchUsageError(f"git_fetch_locked: the git subcommand must be 'fetch', got {token!r} "
-                                  f"in {list(git_argv)!r}")
+            raise FetchUsageError(f"git_fetch_locked: the git subcommand must be 'fetch', got {_shown_word(token)} "
+                                  f"as argument {index + 1}")
         index += 2 if token in _VALUE_OPTIONS else 1
-    raise FetchUsageError(f"git_fetch_locked: no 'fetch' subcommand in {list(git_argv)!r}")
+    raise FetchUsageError(f"git_fetch_locked: no 'fetch' subcommand among the {len(git_argv)} argument(s)")
 
 
 def common_dir(global_opts: Sequence[str]) -> Path:
@@ -188,19 +203,24 @@ def acquire(lock_path: Path, wait_seconds: float, label: str) -> TextIO:
     return handle
 
 
+def lost_race_line(stderr: str) -> str | None:
+    """git's line saying this fetch lost a ref-lock race, or ``None`` when no line gives such a reason."""
+    return next((line.strip() for line in stderr.splitlines() if _LOST_RACE.search(line)), None)
+
+
 def run_with_retry(git_argv: Sequence[str], sleep: Callable[[float], None] = time.sleep,
                    err: TextIO = sys.stderr) -> subprocess.CompletedProcess[str]:
     """Run ``git <git_argv>``; retry only a lost ref-lock race, at most ``MAX_RETRIES`` times."""
     attempt = 0
     while True:
         proc = subprocess.run(["git", *git_argv], capture_output=True, text=True, check=False)
-        if proc.returncode == 0 or RACE_MARKER not in proc.stderr or attempt >= MAX_RETRIES:
+        race_line = lost_race_line(proc.stderr)
+        if proc.returncode == 0 or race_line is None or attempt >= MAX_RETRIES:
             return proc
         attempt += 1
         pause = random.uniform(*JITTER_SECONDS)
-        race_line = next(line for line in proc.stderr.splitlines() if RACE_MARKER in line)
         print(f"git_fetch_locked: retry {attempt}/{MAX_RETRIES} in {pause:.2f} s after a lost ref-lock race "
-              f"(git exited {proc.returncode}: {race_line.strip()})", file=err)
+              f"(git exited {proc.returncode}: {race_line})", file=err)
         sleep(pause)
 
 
@@ -233,8 +253,10 @@ def private_base_fetch_args(branch: str, tool: str) -> list[str]:
 
     ``--refmap=`` is REQUIRED: without it git still updates the shared ``refs/remotes/origin/<branch>`` as a
     side effect, and that is the ref whose lock a sibling worktree's fetch races on (hstack#5742). With it the
-    fetch writes nothing another worktree writes, so it needs neither the host lock nor the race retry."""
-    return ["fetch", "--quiet", "--no-tags", "--refmap=", "origin",
+    fetch writes nothing another worktree writes, so it needs neither the host lock nor the race retry.
+    ``--no-write-fetch-head``: the caller reads the returned ref, and a reader of ``FETCH_HEAD`` in the same
+    worktree (``main_ci_slot_git.fetched_tip``) must not find this base there instead of the branch it fetched."""
+    return ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
             f"+refs/heads/{branch}:{private_base_ref(branch, tool)}"]
 
 

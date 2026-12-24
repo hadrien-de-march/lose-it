@@ -142,9 +142,10 @@ _claim_add_home_worktree() {
       __r__claim_recover_failed_add=0  # stopped, staging removed
     return 0
   fi
-  # A reused home branch was judged movable (_claim_home_branch_reusable); left behind origin/main it would give the
-  # slot an old HEAD under a new index, so the add moves it with -B in the same git operation. A worktree holding it
-  # still fails the add naming that holder, which the recovery reads. With no such branch, the first add's error stands.
+  # A reused home branch was judged movable (_claim_home_branch_reusable, for a slot this session already holds too), so
+  # -B drops no commit; left behind origin/main it would give the slot an old HEAD under a new index, so the add moves
+  # it with -B in the same git operation. A worktree holding it still fails the add naming that holder, which the
+  # recovery reads. With no such branch, the first add's error stands.
   git -C "$REPO" show-ref --verify --quiet "refs/heads/${branch}" || return 1
   git -C "$REPO" worktree add --no-checkout "$wt_path" -B "$branch" "$CLAIM_BASE_COMMIT" >&2 2>>"$wt_add_err" || return 1
   _claim_stage_registered && _claim_stage_checkout "$full" || __r__claim_recover_failed_add=0

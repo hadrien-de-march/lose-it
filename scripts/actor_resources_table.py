@@ -12,7 +12,8 @@ from fractions import Fraction
 
 from actor_resources_ai import ClaudeAi
 from actor_resources_config import RUNTIMES, Floor
-from actor_resources_disk import GIB, MISSING_READER, DiskUsage
+from actor_resources_disk import GIB, MISSING_READER, DiskUsage, NetRate
+from actor_resources_disk_cache import disk_used as disk_used  # re-exported: callers read it here
 from actor_resources_meters import NEVER_SUMMED, STALE_HOURS, Meter, absent_cell
 from actor_resources_procs import OTHER, Actor, Usage
 
@@ -44,7 +45,7 @@ class Readings:
     ai: ClaudeAi
     disk: Mapping[tuple[str, str], DiskUsage]
     disk_reader: bool
-    net: Mapping[tuple[str, str], tuple[float | None, int]]
+    net: Mapping[tuple[str, str], NetRate]
     net_note: str
     #: False when the worktree event log does not exist: silence is then no measure, never a 0 (hstack#5655).
     net_log: bool = True
@@ -68,9 +69,10 @@ def _uncertain_session(actor: Actor, readings: Readings) -> bool:
 
 
 def disk_actor(key: tuple[str, str]) -> Actor:
-    """The row a (repo, runtime) disk or AI reading belongs to."""
+    """The row a (repo, runtime) disk or net reading belongs to. A runtime that is no agent's keeps its own row: the
+    event log writes ``unknown`` for a pool it cannot place, and that is not the repo's no-agent row."""
     repo, runtime = key
-    return Actor("session", repo, runtime) if runtime in RUNTIMES else Actor("repo", repo)
+    return Actor("session", repo, runtime) if runtime in RUNTIMES else Actor("repo", repo, runtime)
 
 
 def _ai_cell(actor: Actor, ai: ClaudeAi, meters: Mapping[str, Meter]) -> Row:
@@ -86,25 +88,27 @@ def _ai_cell(actor: Actor, ai: ClaudeAi, meters: Mapping[str, Meter]) -> Row:
     return {"status": "measured", "percent_per_hour": round(total, 3), "note": ""}
 
 
-def _net_rate(held_rate: tuple[float | None, int] | None, readings: Readings) -> float | None:
+def _net_rate(found: NetRate | None, readings: Readings) -> NetRate:
     """The actor's net GiB/h. An actor with no event in an intact log claimed and freed nothing: a measured 0, not
     a missing reading (the log is the measure). Null without the reader, without the log itself (a missing file is
     not an empty one, hstack#5655), or when its group has no tree size."""
-    if held_rate is not None:
-        return held_rate[0]
-    return 0.0 if readings.disk_reader and readings.net_log else None
+    if found is not None:
+        return NetRate(*found)
+    return NetRate(0.0 if readings.disk_reader and readings.net_log else None, None)
 
 
 def _disk_cell(actor: Actor, readings: Readings) -> Row:
     key = (actor.repo, actor.runtime)
-    held_rate = readings.net.get(key)
-    rate = _net_rate(held_rate, readings)  # measured exactly when known, a known 0 included (hstack#5713)
+    rate, held, estimate = _net_rate(readings.net.get(key), readings)
+    known = "estimated" if estimate else "measured"  # exactly when the rate is known, a 0 included (hstack#5713)
     cell: Row = {"status": "na", "private_gib": None, "private_bytes": None, "trees": 0, "trees_measured": 0,
-                 "note": "", "net_gib_per_h": rate, "held": held_rate[1] if held_rate else None,
-                 "net_status": "measured" if rate is not None else "unmeasured"}
+                 "note": "", "net_gib_per_h": rate, "held": held,
+                 "net_status": known if rate is not None else "unmeasured"}
     if actor.kind not in ("session", "repo"):
         cell.update(net_status="na", net_gib_per_h=None, held=None)
         return cell
+    if cell["net_status"] == "estimated":
+        cell["net_note"] = estimate
     disk = readings.disk.get(key, DiskUsage())
     status = disk.status()
     if status != "none" and not readings.disk_reader:
@@ -113,7 +117,8 @@ def _disk_cell(actor: Actor, readings: Readings) -> Row:
     sized = status in ("measured", "partial", "none")
     cell.update(status=status, trees=disk.trees, trees_measured=disk.measured, note=note if status != "none" else "",
                 private_gib=disk.private_bytes / GIB if sized else None,  # unrounded: budgets compare it (QTP#23379)
-                private_bytes=disk.private_bytes if sized else None, **disk.cache_fields())
+                private_bytes=disk.private_bytes if sized else None, **disk.cache_fields(),
+                **disk.away_fields())
     return cell
 
 
@@ -200,23 +205,9 @@ def measured_any(rows: Sequence[Row]) -> bool:
         if row["ram_gib"] is not None or (isinstance(ai, dict) and ai["status"] == "measured"):
             return True
         if isinstance(disk, dict) and (disk["status"] in ("measured", "partial", "none")
-                                       or disk["net_status"] == "measured"):
+                                       or disk["net_status"] in ("measured", "estimated")):
             return True
     return False
-
-
-def disk_used(rows: Sequence[Row]) -> Row:
-    """The private GiB of every measured tree, with the completeness of that sum: ``measured`` (every tree found
-    was measured), ``partial`` (a lower bound) or ``unmeasured`` (``used`` is null: no tree was measured)."""
-    cells = [row["disk"] for row in rows]
-    sized = [cell for cell in cells if isinstance(cell, dict) and cell["private_bytes"] is not None]
-    found = sum(int(str(cell["trees"])) for cell in cells if isinstance(cell, dict))
-    measured = sum(int(str(cell["trees_measured"])) for cell in sized)
-    status = "measured" if measured >= found else ("partial" if measured else "unmeasured")
-    total = sum(int(str(cell["private_bytes"])) for cell in sized)  # bytes summed BEFORE any rounding
-    used = {"measured": round(total / GIB, 1), "partial": (total * 10 // GIB) / 10}.get(status)  # a bound: floored
-    return {"used": used, "used_bytes": None if used is None else total, "status": status, "trees": found,
-            "trees_measured": measured}
 
 
 def _ai_text(cell: Row) -> str:
@@ -237,8 +228,9 @@ def _disk_text(cell: Row) -> tuple[str, str, str]:
     elif status == "measured":
         size = f"{float(str(cell['private_gib'])):.1f}"
     net = {"na": "n/a", "unmeasured": "UNMEASURED"}.get(str(cell["net_status"]), "")
-    if cell["net_status"] == "measured":
-        net = "null" if cell["net_gib_per_h"] is None else f"{float(str(cell['net_gib_per_h'])):+.2f}"
+    if cell["net_status"] in ("measured", "estimated"):  # ~ marks an estimate, its reason in the notes
+        sign = "~" if cell["net_status"] == "estimated" else ""
+        net = "null" if cell["net_gib_per_h"] is None else f"{sign}{float(str(cell['net_gib_per_h'])):+.2f}"
     return size, trees if status != "na" else "n/a", net
 
 
@@ -293,6 +285,10 @@ def actor_lines(rows: Sequence[Row]) -> list[str]:
 def _disk_used_text(cell: Mapping[str, object]) -> str:
     """A partial sum reads as a lower bound and an unmeasured one as UNMEASURED, never as a whole or a 0."""
     counted = f"{cell['trees_measured']}/{cell['trees']} trees measured"
+    others = cell.get("other_volumes")
+    if isinstance(others, dict):
+        counted += (f"; not counted: {others['private_bytes'] / GIB:.1f} GiB of {others['trees_measured']}/"
+                    f"{others['trees']} trees on other volumes")
     if cell["status"] == "unmeasured":
         return f"UNMEASURED ({counted})"
     return f"{'>=' if cell['status'] == 'partial' else ''}{cell['used']} private ({counted})"
@@ -382,8 +378,8 @@ def _top_commands(row: Row) -> list[dict[str, object]]:
 
 
 def note_lines(rows: Sequence[Row]) -> list[str]:
-    """Each distinct reason a cell of a printed row reads UNMEASURED or PARTIAL, once, with the actors it applies
-    to; an idle declared row is not printed, so its reason is said by the scan-wide or meter line instead."""
+    """Each distinct reason a cell of a printed row reads UNMEASURED, PARTIAL or estimated, once, with the actors it
+    applies to; an idle declared row is not printed, so its reason is said by the scan-wide or meter line instead."""
     reasons: dict[str, list[str]] = {}
     top = [f"{entry['command']} {entry['ram_gib']}" for row in rows for entry in _top_commands(row)]
     largest = [f"- other, largest commands by RAM (GiB): {', '.join(top)}"] if top else []
@@ -392,6 +388,8 @@ def note_lines(rows: Sequence[Row]) -> list[str]:
             reasons.setdefault(f"PROCESSES {_session_note(row)}", []).append(str(row["actor"]))
         for key in ("ai", "disk"):
             cell = row[key]
+            if isinstance(cell, dict) and cell.get("net_note"):
+                reasons.setdefault(f"NET DISK {cell['net_note']}", []).append(str(row["actor"]))
             if isinstance(cell, dict) and cell["note"] and cell["status"] in ("unmeasured", "partial"):
                 reasons.setdefault(f"{key.upper()} {cell['note']}", []).append(str(row["actor"]))
     return largest + [f"- {reason} [{', '.join(actors[:4])}{', ...' if len(actors) > 4 else ''}]"

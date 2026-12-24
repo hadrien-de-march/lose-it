@@ -55,7 +55,7 @@ CLAIM_SPLIT_ARRAYS=(slot_skip_reasons claim_failed_slots)
 CLAIM_SPLIT_RESULT_SCALARS=(__r__claim_try_slot __r__claim_bring_to_origin_main)
 # The only steps `claim-split-locked` runs: a slot's release, quarantine, reservation, or the end of its marker.
 CLAIM_SPLIT_LOCKED_STEPS=" _claim_reserve_full_checkout _clone_abandon_slot _claim_refuse_unlinked_worktree _claim_skip_home_branch \
-_claim_quarantine_failed_integrity _claim_skip_unsafe_preexisting _claim_stamp_unsafe_preexisting \
+_claim_quarantine_failed_integrity _claim_skip_unsafe_preexisting _claim_stamp_unsafe_preexisting _claim_stage_put_back \
 _claim_refuse_unreadable_mode _claim_stage_move_out _claim_stage_move_in _claim_stage_settle _claim_split_clear_populating "
 CLAIM_SPLIT_MARKERS=(state populating_pid populating_pid_start reserved_kib)
 
@@ -345,15 +345,14 @@ _claim_split_walk() {
   while :; do
     rc=0
     : > "$CLAIM_SPLIT_HANDOFF"
+    _claim_stage_note_taking
     _claim_locked_child "$report" "$@" || rc=$?
+    [[ "$rc" -ne 124 ]] || _claim_stage_tidy_killed  # stopped at the hold bound: say it, give back what it took
     [[ "$rc" -eq "$CLAIM_SPLIT_HANDOFF_RC" ]] || break
     rc=0
     _claim_split_finish "$@" || rc=$?
     [[ "$rc" -eq "$CLAIM_SPLIT_NEXT_RC" ]] || break
   done
-  if [[ "$rc" -eq 124 ]]; then
-    echo "ERROR: worktree-claim: the locked step of this claim held the mutex past ${claim_hold_bound_env_var_name}=${CLAIM_HOLD_BOUND_SECONDS} s and was stopped; nothing was exported. A slot it took keeps its lock until it goes stale (hstack#5683)." >&2
-  fi
   return "$rc"
 }
 

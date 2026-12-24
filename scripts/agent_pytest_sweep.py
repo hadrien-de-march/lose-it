@@ -54,7 +54,16 @@ from agent_pytest_github import (  # noqa: E402
     run_cmd,
     say,
 )
-from agent_pytest_slots import CappedRunner, Lane, epoch_of, iso, push_detail  # noqa: E402
+from agent_pytest_slots import (  # noqa: E402
+    CappedRunner,
+    Lane,
+    epoch_of,
+    iso,
+    list_destination,
+    push_destination,
+    push_detail,
+)
+from agent_pytest_url import scrubbed  # noqa: E402
 
 SCRATCH_PREFIX = "refs/tags/agent-pytest/"
 #: The slots and the queue entries: each points at an owner object, whose peeled line (``^{}``) names a commit.
@@ -76,23 +85,25 @@ SWEEP_ERRORS = (RemoteRefusal, OSError, ValueError, KeyError, TypeError)
 
 @dataclass(frozen=True)
 class Listing:
-    """What origin holds now: each scratch tag with the commit it names, and the commits the reservations name."""
+    """What origin's push destination holds now: each scratch tag with the commit it names, and the reserved commits."""
 
     tags: dict[str, str]
     reserved: frozenset[str]
 
 
 def ledger_path(run: CappedRunner, root: Path) -> Path:
-    """This repository's ledger, beside the host's scratch-push lock. It is named by a digest of origin's URL, which may
-    carry a credential."""
-    url = checked(run, ["git", "config", "--get", "remote.origin.url"], root, "reading origin's URL").strip()
+    """This repository's ledger, beside the host's scratch-push lock. It is named by a digest of origin's push URL,
+    where the tags are listed (two repositories may fetch from one mirror), without its credential, which may change or
+    come from a helper instead: no trace of it stays, so both spellings name one ledger."""
+    url = scrubbed(push_destination(run, root, "the scratch-tag sweep's ledger")).replace("[redacted]@", "", 1)
     return push_lock_path().parent / f"agent-pytest-sweep-{hashlib.sha256(url.encode()).hexdigest()[:16]}.json"
 
 
 def list_origin(run: CappedRunner, root: Path) -> Listing:
-    """Every scratch tag and every reserved commit, from ONE ``git ls-remote``; an unreadable line refuses."""
+    """Every scratch tag and every reserved commit, from ONE ``git ls-remote`` where the tags were pushed (a fetch
+    mirror may list neither); an unreadable line refuses."""
     what = "listing the agent-pytest scratch tags and reservations on origin"
-    out = checked(run, ["git", "ls-remote", "origin", f"{SCRATCH_PREFIX}*", *RESERVATION_PATTERNS], root, what)
+    out = list_destination(run, root, f"{SCRATCH_PREFIX}*", *RESERVATION_PATTERNS)
     tags: dict[str, str] = {}
     reserved: set[str] = set()
     for line in out.splitlines():
@@ -104,6 +115,50 @@ def list_origin(run: CappedRunner, root: Path) -> Listing:
         elif not name.endswith("^{}"):
             tags[name] = oid
     return Listing(tags, frozenset(reserved))
+
+
+def ssh_host(run: CappedRunner, root: Path, alias: str) -> str:
+    """The host an ssh URL's ``alias`` (``host``, or ``user@host``: the config may match on the user) stands for in
+    this user's ssh config, which git's own push follows."""
+    what = f"resolving the ssh host {alias}"
+    for line in checked(run, ["ssh", "-G", alias], root, what).splitlines():
+        key, _, host = line.partition(" ")
+        if key.lower() == "hostname" and host.strip():  # GitHub also answers ssh on port 443, under its own name
+            return "github.com" if host.strip().casefold() == "ssh.github.com" else host.strip()
+    raise RemoteRefusal(f"{what}: `ssh -G` names no hostname")
+
+
+def pushed_repo(run: CappedRunner, root: Path, url: str) -> str:
+    """``host/owner/name`` of a push URL in its https, ssh or scp form; empty for one that names no host (a
+    path), or an ssh one with a password."""
+    scheme, mark, rest = url.partition("://")
+    place, _, path = rest.partition("/") if mark else url.partition(":")
+    user, at, address = place.rpartition("@")
+    host = address.partition(":")[0]
+    if not host or "/" in place or host.startswith("-"):
+        return ""
+    if not mark or scheme.lower() == "ssh":
+        if user.startswith("-") or ":" in user:
+            return ""
+        host = ssh_host(run, root, f"{user}{at}{host}")
+    return f"{host}/{path.strip('/').removesuffix('.git')}".casefold()
+
+
+def swept_repo(run: CappedRunner, root: Path) -> str:
+    """The GitHub repository whose live runs decide, once it is proven to be the one origin PUSHES to, where the tags
+    are. ``gh repo view`` picks its repository by its own rules (a fork's parent, the fetch URL), and another
+    repository's runs, one of the same name on another host included, say nothing about these tags. So the API that
+    lists the runs says where its repository is: another host or name than the push URL's refuses."""
+    what = "matching the live runs to the scratch tags"
+    url = push_destination(run, root, what)
+    repo = gh_repo(run, root)[0]
+    answered = checked(run, ["gh", "api", f"repos/{repo}", "--jq", ".html_url"], root, what).strip()
+    pushed = pushed_repo(run, root, url)
+    if not pushed or pushed != answered.partition("://")[2].casefold():
+        raise RemoteRefusal(f"{what}: origin pushes to {scrubbed(url)}, but the runs are those of {answered or repo}, "
+                            "which prove nothing about those tags; point both at one repository (`gh repo "
+                            "set-default`, or the push URL)")
+    return repo
 
 
 def request_of(ref: str) -> str | None:
@@ -218,7 +273,7 @@ def sweep(run: CappedRunner, root: Path, wall: Callable[[], float], *, now_anywa
     candidates = aged(first_seen, listing, now)
     lines = [f"{len(listing.tags)} scratch tags listed, {len(candidates)} past {MIN_AGE_SECONDS} s and not reserved"]
     if candidates:
-        lines += delete_proven(Lane(run, root, gh_repo(run, root)[0], wall), candidates, now, dry_run)
+        lines += delete_proven(Lane(run, root, swept_repo(run, root), wall), candidates, now, dry_run)
     return lines
 
 

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
+from check_platform.consumer_config import Consumer as Consumer
+from check_platform.consumer_config import LookedAfter, read_consumers, read_responsible_for
 from check_platform.gate_starvation_config import GateStarvation, read_gate_starvation
 from check_platform.room_listener_config import RoomListener, read_owner_members, read_room_listeners
 from disk_runway_format import MAX_HOURS
@@ -40,18 +42,6 @@ class BoardConfigError(RuntimeError):
 #: What a render older than hstack#4383 means by "no innovation_globs key".
 DEFAULT_INNOVATION_GLOBS: tuple[str, ...] = ("scripts/*.py", "scripts/*.sh", ".github/workflows/*",
                                              ".claude/commands/*")
-
-
-@dataclass(frozen=True)
-class Consumer:
-    """One consumer the ``consumers`` section grades from this repository (``check_platform.consumers``)."""
-
-    repo: str
-    checkout: str | None = None  #: an environment variable name or an absolute / ``~/`` path; ``None``: no checkout
-    innovation_exclude: tuple[str, ...] = ()  #: globs of domain code left out of this consumer's innovation census
-    #: Exact once-canonical paths this consumer took over and still uses (hstack#4452): kept by declaration.
-    kept_retired: tuple[str, ...] = ()
-    adopted: bool = True  #: ``False``: listed before its adoption PR merges, so both its rows read UNMEASURED
 
 
 #: What a ``daemons`` entry grades (hstack#4408): the merge janitor's ticks, or another unit's exit and result.
@@ -134,6 +124,7 @@ class BoardConfig:
     cost_weekly_publish: str = "issue"
     #: The consumers graded from here (hstack#4383); empty: the board grades only its own repository.
     consumers: tuple[Consumer, ...] = ()
+    responsible_for: tuple[LookedAfter, ...] = ()  #: the repositories this one looks after; empty: one NA row
     #: Consumer-only files whose functions the innovation census counts, and the globs it leaves out.
     innovation_globs: tuple[str, ...] = DEFAULT_INNOVATION_GLOBS
     innovation_exclude: tuple[str, ...] = ()
@@ -257,24 +248,6 @@ def _pr_ci_workflow(payload: dict[str, object], path: Path) -> str:
     return value
 
 
-def _consumers(payload: dict[str, object], path: Path) -> tuple[Consumer, ...]:
-    """``consumers``: a list of ``{repo, checkout, innovation_exclude, kept_retired[, adopted]}``; absent (an older
-    render) is none; no ``kept_retired`` declares none (an entry before hstack#4452); no ``adopted`` is adopted."""
-    raw = payload.get("consumers", [])
-    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
-        raise BoardConfigError(f"{path}: 'consumers' must be a list of objects, got {raw!r}")
-    out: list[Consumer] = []
-    for item in raw:
-        repo, checkout, adopted = item.get("repo"), item.get("checkout"), item.get("adopted", True)
-        if (not isinstance(repo, str) or not repo or not (checkout is None or isinstance(checkout, str))
-                or not isinstance(adopted, bool)):
-            raise BoardConfigError(f"{path}: a 'consumers' entry needs a text 'repo', a text or null 'checkout' and "
-                                   f"a boolean or absent 'adopted', got {item!r}")
-        kept = _names(item, "kept_retired", path) if "kept_retired" in item else ()
-        out.append(Consumer(repo, checkout, _names(item, "innovation_exclude", path), kept, adopted))
-    return tuple(out)
-
-
 def _daemon(item: dict[object, object], path: Path) -> Daemon:
     """One entry of the RENDERED ``daemons`` list, never the ``.hstack.yaml`` knob itself.
 
@@ -321,7 +294,8 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         "pool_app_coverage": payload.get("pool_app_coverage"),
         **{key: _optional_text(payload, key, path) if key in payload else None
            for key in ("pool_mirror_stamp", "pool_mirror_image_record", "pool_member_ledger")},
-        "consumers": _consumers(payload, path),
+        "consumers": read_consumers(payload, path, BoardConfigError),
+        "responsible_for": read_responsible_for(payload, path, BoardConfigError),
         "innovation_globs": _names(payload, "innovation_globs", path)
         if "innovation_globs" in payload else DEFAULT_INNOVATION_GLOBS,
         **{key: _names(payload, key, path) if key in payload else () for key in (

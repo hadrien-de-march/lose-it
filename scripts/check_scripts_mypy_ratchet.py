@@ -14,7 +14,9 @@ THE RULE. Head: run mypy over the ``templates/scripts/*.py`` files the change ad
 their imports). Base: run it over the same files that exist there, plus every file that reported an error
 at the head, so a newly followed import is not blamed on the change for debt it already carried. An error
 is NEW when its (file, message) key occurs more often at the head than at the base. Line numbers are never
-part of the key, so a shifted pre-existing error stays quiet.
+part of the key, so a shifted pre-existing error stays quiet. Errors in a followed ``.pyi`` stub count too.
+An error line the gate cannot parse (no file and line), or a mypy that exits 1 with no parsed error, is a
+mypy failure that prints those lines, never "no new error" (hstack#7275).
 
 STRICTNESS is the consumers': strict, ``disallow_any_explicit``, ``warn_unused_ignores``, Python 3.12, no
 config file; sibling imports resolve through ``MYPYPATH=templates/scripts`` (the scripts bootstrap
@@ -24,7 +26,8 @@ Usage:
     python3 scripts/check_scripts_mypy_ratchet.py --base origin/main      # merge base against HEAD
     python3 scripts/check_scripts_mypy_ratchet.py --merge-commit HEAD     # CI: first parent against HEAD
 
-Exit codes: 0 no new error (or no touched script), 1 new errors, 2 usage / git / mypy failure.
+Exit codes: 0 no new error (or no touched script), 1 new errors, 2 usage / git / mypy failure, or a head with no
+``templates/scripts`` tree (a consumer): nothing was checked there, which must not read as clean.
 """
 
 from __future__ import annotations
@@ -54,7 +57,9 @@ MYPY_FLAGS = [
     "--config-file",
     "",
 ]
-ERROR_LINE = re.compile(r"^(?P<file>[^:\n]+\.py):\d+: error: (?P<message>.*)$")
+ERROR_LINE = re.compile(r"^(?P<file>[^:\n]+\.pyi?):\d+: error: (?P<message>.*)$")
+#: The severity of any mypy line, whatever its location looks like: the first one on the line is its own.
+SEVERITY = re.compile(r"(?:^|: )(?P<severity>error|warning|note): ")
 #: One error key: the file and the message, never the line.
 Key = tuple[str, str]
 
@@ -77,12 +82,36 @@ def touched_scripts(repo: Path, base: str, head: str) -> list[str]:
     return sorted(n for n in names if n.count("/") == SCRIPTS_DIR.count("/") + 1)
 
 
+def require_scripts_tree(repo: Path, head: str) -> None:
+    """Refuse a ``head`` without ``templates/scripts``: its empty diff is not a clean one (WealthVibeManager#183)."""
+    if not _git(repo, "ls-tree", "-d", "--full-tree", "--name-only", head, "--", SCRIPTS_DIR).strip():
+        raise RatchetError(f"{head} in {repo} has no {SCRIPTS_DIR}/ tree, so nothing was checked: this gate reads "
+                           "hstack's own templates; run it in an hstack checkout")
+
+
 def export_revision(repo: Path, rev: str, dest: Path) -> None:
     """Extract ``templates/scripts`` of ``rev`` into ``dest``."""
     archive = _git(repo, "archive", "--format=tar", rev, "--", SCRIPTS_DIR)
     dest.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(dest, filter="data")
+
+
+def count_errors(output: str, returncode: int, *, where: str) -> Counter[Key]:
+    """The errors of mypy's *output* by (file, message); refused when an error line has no file and line to key it
+    by, or when mypy exited nonzero and nothing parsed: either would read a rejected revision as clean."""
+    found: Counter[Key] = Counter()
+    unparsed: list[str] = []
+    for line in output.splitlines():
+        match, severity = ERROR_LINE.match(line), SEVERITY.search(line)
+        if match:
+            found[(match["file"], match["message"])] += 1
+        elif severity is not None and severity["severity"] == "error":
+            unparsed.append(line)
+    if unparsed or (returncode != 0 and not found):
+        shown = "\n".join(unparsed) or output.strip() or "(mypy printed nothing)"
+        raise RatchetError(f"mypy exited {returncode} in {where} with output this gate cannot parse:\n{shown[:2000]}")
+    return found
 
 
 def mypy_errors(root: Path, files: list[str], python: str) -> Counter[Key]:
@@ -98,16 +127,12 @@ def mypy_errors(root: Path, files: list[str], python: str) -> Counter[Key]:
         raise RatchetError(f"cannot run {python} -m mypy in {root}: {exc}") from exc
     if done.returncode not in (0, 1) or (done.returncode == 1 and done.stderr.strip()):
         raise RatchetError(f"mypy exited {done.returncode} in {root}: {(done.stderr or done.stdout).strip()[:2000]}")
-    found: Counter[Key] = Counter()
-    for line in done.stdout.splitlines():
-        match = ERROR_LINE.match(line)
-        if match:
-            found[(match["file"], match["message"])] += 1
-    return found
+    return count_errors(done.stdout, done.returncode, where=str(root))
 
 
 def new_errors(repo: Path, base: str, head: str, python: str) -> list[str]:
     """Rendered new errors of ``head`` over ``base``; empty when nothing touched or nothing added."""
+    require_scripts_tree(repo, head)
     files = touched_scripts(repo, base, head)
     if not files:
         return []

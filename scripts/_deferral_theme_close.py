@@ -63,9 +63,9 @@ _ANY_SECTIONS_LINE_RE = re.compile(r"(?i)^[ \t]*Sections:")
 #: A CommonMark fence line: up to three spaces, then three or more backticks or tildes, then the rest (an info
 #: string on an opener).
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-#: ``Refs #N`` in a PR body: the trackers a partial names without closing them. ONE matcher for the close check
-#: and the watchdog's ticks (hstack#5496), so what one counts as referenced the other ticks.
-REFS_RE = re.compile(r"\brefs?:?\s+#(\d+)", re.IGNORECASE)
+#: ``Refs #N``: the trackers a partial names without closing them, ONE matcher for the close check and the watchdog's
+#: ticks (hstack#5496). ``#900abc`` names none; a wrap may part the two words, a blank line (a removed fence) not.
+REFS_RE = re.compile(r"\brefs?:?(?:[^\S\n]+|[^\S\n]*\n[^\S\n]*)#(\d+)\b", re.IGNORECASE)
 #: ``Partial: <what remains>`` at the start of a line: the other half of a ``Refs #N`` partial (the close check).
 PARTIAL_LINE_RE = re.compile(r"^\s*partial\s*:\s*\S", re.IGNORECASE | re.MULTILINE)
 #: ``login`` -> that author's permission on the tracker's repository (``_deferral_theme_sections.repo_permission``).
@@ -349,9 +349,9 @@ def follow_up_refusal(
     and so does one closing legacy *per_parent* trackers (number -> ``(title, body)``, ``ledger_problems``)."""
     closing = frozenset(closed)
     trackers = sorted(closing | frozenset(referenced))
-    folds = fold_lines(body_prose(body))  # a docs-ledger PR closing a folded tracker (_deferral_theme_fold_lines)
+    folds = fold_lines(prose := body_prose(body))  # a docs-ledger PR's lines (_deferral_theme_fold_lines)
     counted_for = counted_reader(comments_for)  # one snapshot per destination for every line
-    ledger = ledger_problems(folds, closing, per_parent or {}, counted_for)  # a per-parent source needs no seal
+    ledger = ledger_problems(prose, closing, per_parent or {}, counted_for)  # a per-parent source needs no seal
     if not trackers:
         return "\n  ".join([*ledger, *filter(None, [_untracked_sections(body)])]) or None
     try:

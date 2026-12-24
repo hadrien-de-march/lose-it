@@ -30,12 +30,17 @@ _GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--
 # (hstack#5473). The staged patch goes back with --index and the unstaged one on top of it, so the index and the
 # worktree both come back. `git apply` fails on an empty patch and `--allow-empty` needs git 2.35, so each apply runs
 # only when its patch is non-empty (`test ! -s`); the braces keep a failed staged apply from running the next one.
+# `test ! -s` is also true of a MISSING file, so a lost patch or a mistyped <scratch> restored nothing and
+# exited 0. The leading `ls` needs both patches (the save always writes both) before anything is applied, and
+# names the missing one (hstack#5736). The same command is printed by the git wrapper, claude-block-dangerous.sh,
+# own-pr.md and docs/agent-rules/pr-scope-discipline.md; tests/test_agent_bash_guards_pgrep_stash.py holds them equal.
 _DIFF_OPTIONS = ("--binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ "
                  "--dst-prefix=b/")
 SAVE_PATCH = (f"git diff --cached {_DIFF_OPTIONS} -- <paths> > <scratch>.staged.patch && "
               f"git diff {_DIFF_OPTIONS} -- <paths> > <scratch>.unstaged.patch")
 RESTORE = "git restore --source=HEAD --staged --worktree -- <paths>"
-REAPPLY = ("{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && "
+REAPPLY = ("ls <scratch>.staged.patch <scratch>.unstaged.patch > /dev/null && "
+           "{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && "
            "{ test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }")
 SAFE_FORMS = ("commit the work on your worktree's own branch (a WIP commit), or save the staged and the unstaged "
               f"changes as two patches with `{SAVE_PATCH} && {RESTORE}` and later, from the repository root, "

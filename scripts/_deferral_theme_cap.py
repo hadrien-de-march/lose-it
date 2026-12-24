@@ -11,6 +11,8 @@ follow-up naming every open section seals and closes a tracker, whatever the ord
 * **Open bytes** are the UTF-8 bytes of a tracker's open section comments: counted before the first seal, with no
   trusted done tick covering them (``_deferral_theme_close.SectionState.open_sections``). The ruling's basis was
   measured that way (451 sections: median 3,455 B, p90 7,463, max 18,360).
+* **Two measures.** These bytes are the cap; the material a follow-up is reviewed on carries keys of its own and can be
+  larger, so every writer also asks ``codex_own_pr._theme_tracker_checks.scope_fits`` before it adds a section.
 * **New sections only.** The append path never splits a tracker already past the cap: it keeps draining through
   its follow-ups and takes no new section (:func:`takes_sections`); only ``deferral_theme_split.py`` breaks it down
   (OPERATOR RULING 2026-12-13, c7666578944, ``_deferral_theme_split``). :func:`cap_breaches` judges only sections posted at or after
@@ -62,8 +64,8 @@ def _login(row: Mapping[str, object]) -> str:
 def tick_trusted(comments: Sequence[Mapping[str, object]]) -> tuple[list[Mapping[str, object]], list[str]]:
     """The comment rows in posting order (``createdAt``, stable) and their bodies, a done tick blanked unless the
     Actions bot posted it (the watchdog's token, which the one permission lookup answers ``write`` without a call,
-    ``_deferral_theme_sections.repo_permission``). Sections and seals are NOT writer-checked here: the append path
-    and the fold read them through ``writer_checked_bodies`` first; the board does not gate."""
+    ``_deferral_theme_sections.repo_permission``). Sections and seals are NOT writer-checked here: every
+    caller (the append path, the fold, the board) reads them through ``writer_checked_bodies`` first."""
     ordered = [row for _at, row in sorted(enumerate(comments), key=lambda p: (str(p[1].get("createdAt") or ""), p[0]))]
     bodies = [str(row.get("body") or "") for row in ordered]
     return ordered, ["" if DONE_RE.match(body.lstrip("\n").split("\n", 1)[0].strip())

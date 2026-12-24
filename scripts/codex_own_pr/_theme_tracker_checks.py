@@ -4,7 +4,9 @@
 ``deferral_theme_tracker`` re-exports each: ``LOCK_ROOT``, ``ThemeResolution``, ``theme_lock`` and ``changed_files``
 under their names, the checks under their former private names (``_counted``, ``_has_room``, ``_prove_readable``,
 ``_prove_parent_scope``), which ``_deferral_theme_fold_place`` calls. The move keeps that module under its 400-line
-cap while hstack#6659 adds the bounded pick. :class:`PostRecord` and :func:`read_back` keep a post that GitHub's
+cap while hstack#6659 adds the bounded pick. :func:`rows_have_room` is the ONE room measure of the append, the fold
+and the split: the open comment bytes AND the review material of a follow-up naming every open parent, which can be
+the larger of the two. :class:`PostRecord` and :func:`read_back` keep a post that GitHub's
 reads do not show yet from being repeated (hstack#6826).
 """
 
@@ -16,15 +18,17 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from _deferral_theme_cap import rows_take_sections
-from _deferral_theme_sections import ThemeSectionError, counted_sections, same_round
+from _deferral_theme_cap import rows_state, rows_take_sections
+from _deferral_theme_close import SectionState, section_state
+from _deferral_theme_sections import BODY_BYTE_LIMIT, Section, ThemeSectionError, counted_sections, same_round
 from _own_pr_review_state_manifest import ManifestError, theme_tracker_body
-from _theme_inventory_scope import theme_scope
+from _theme_inventory_scope import scope_material, theme_scope
 
 from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
@@ -67,15 +71,89 @@ def changed_files(run_gh: GhRunner, *, repo: str, parent: int) -> list[str]:
     return paths
 
 
-def has_room(row: Mapping[str, object], bodies: Sequence[str], number: int, section: str) -> bool:
-    """Whether tracker *number* takes *section* under the cap (``_deferral_theme_cap.rows_take_sections``); *bodies*
-    are its checked bodies (``deferral_theme_tracker._comment_bodies``), read past a partial's void seal."""
-    comments = row.get("comments")
+def _scope_over(bodies: Sequence[str], parents: frozenset[int]) -> bool:
+    """Whether NO follow-up naming *parents* on the tracker of *bodies* could be reviewed: its material is over the
+    limit, or a section it names cannot be read (the tracker read prints which one and why)."""
     try:
-        return rows_take_sections(comments if isinstance(comments, list) else [], bodies, tracker=number,
-                                  texts=[section])
+        material, _sections = scope_material(theme_tracker_body(bodies, limit=None, lenient=True), parents)
+    except ManifestError:
+        return True
+    return len(material.encode("utf-8")) > BODY_BYTE_LIMIT
+
+
+def _none_readable(bodies: Sequence[str]) -> bool:
+    """Whether the tracker of *bodies* counts sections and not one can be read (:func:`prove_readable` refuses it)."""
+    try:
+        theme_tracker_body(bodies, limit=None, lenient=True)
+    except ManifestError:
+        return True
+    return False
+
+
+def name_unreviewable(moves: Sequence[tuple[Section, str]], *, where: str) -> None:
+    """Name on stderr each of a split's *moves* that no follow-up could review even alone. Such a section was counted
+    before its writer weighed it; the split still moves it, to a tracker of its own, so it blocks no other section."""
+    for section, text in moves:
+        if _scope_over([text], frozenset({section.parent})):
+            print(f"theme split {where}: no follow-up can review the section of #{section.parent} at Source SHA "
+                  f"{section.source_sha[:12]}, even alone: its review material is over the {BODY_BYTE_LIMIT}-byte limit "
+                  "or cannot be read; it gets a tracker of its own", file=sys.stderr)
+
+
+def scope_fits(state: SectionState, bodies: Sequence[str], texts: Sequence[str]) -> bool:
+    """Whether ONE follow-up naming every open parent of a tracker (*state*, its checked *bodies*) can still be reviewed
+    once the section comments *texts* are posted there. The comment bytes do not bound it: the review material carries
+    its own keys, so two sections of 15,904 comment bytes made 16,070 bytes of it."""
+    parents = frozenset(s.parent for s in (*state.open_sections, *counted_sections(texts)[0]))
+    return not _scope_over([*bodies, *texts], parents)
+
+
+def scope_grouping(state: SectionState, bodies: Sequence[str], texts: Sequence[str]
+                   ) -> Callable[[int, Sequence[int], int], bool]:
+    """:func:`scope_fits` as ``_deferral_theme_split.chunks`` asks it for a plan of *texts*: group 0 joins the tracker
+    of *state* and *bodies*, every later one starts on a new tracker."""
+    new = section_state([], tracker=state.tracker)
+
+    def fits(group: int, held: Sequence[int], index: int) -> bool:
+        joined = [texts[i] for i in (*held, index)]
+        return scope_fits(state, bodies, joined) if group == 0 else scope_fits(new, [], joined)
+
+    return fits
+
+
+def rows_have_room(comments: object, bodies: Sequence[str], number: int, texts: Sequence[str]) -> bool:
+    """Whether tracker *number*, whose comment rows are *comments* and checked bodies *bodies*
+    (``deferral_theme_tracker._comment_bodies``, read past a partial's void seal), takes all of *texts* together: under
+    the 16 KB cap (``_deferral_theme_cap.rows_take_sections``) and in one follow-up's review (:func:`scope_fits`).
+
+    A tracker with one open section that cannot be read beside readable ones has no room: a follow-up naming them all
+    is refused. Two cases keep the tracker, so that the caller refuses by name and never hides them by filing another
+    one: a tracker none of whose sections can be read (:func:`prove_readable`), and a parent whose OWN sections there
+    could not be reviewed (:func:`prove_parent_scope`; the round is fixed in the parent)."""
+    rows = comments if isinstance(comments, list) else []
+    try:
+        if not rows_take_sections(rows, bodies, tracker=number, texts=texts):
+            return False
+        if _none_readable(bodies):
+            return True
+        added = {section.parent for section in counted_sections(texts)[0]}
+        return (any(_scope_over([*bodies, *texts], frozenset({parent})) for parent in added)
+                or scope_fits(rows_state(rows, bodies, tracker=number), bodies, texts))
     except ThemeSectionError as exc:
         raise OrchestrateDeferError(str(exc)) from exc
+
+
+def has_room(row: Mapping[str, object], bodies: Sequence[str], number: int, section: str) -> bool:
+    """Whether tracker *number* (its *row*) takes the one *section* (:func:`rows_have_room`)."""
+    return rows_have_room(row.get("comments"), bodies, number, [section])
+
+
+def has_room_to_split(row: Mapping[str, object], bodies: Sequence[str], number: int, section: str) -> bool:
+    """:func:`has_room` for a split, which moves sections already accepted: two rounds of one parent that no review
+    could hold together are moved apart, never refused."""
+    comments = row.get("comments")
+    state = rows_state(comments if isinstance(comments, list) else [], bodies, tracker=number)
+    return has_room(row, bodies, number, section) and scope_fits(state, bodies, [section])
 
 
 def prove_readable(bodies: Sequence[str], *, where: str, limit: int | None = None) -> None:

@@ -22,9 +22,8 @@ as a section comment on ``Deferred MEDIUM findings, theme <theme>``, never as a 
   fails the step naming the PR, nothing ticked. It never reopens the issue: a follow-up that names it with
   ``Fixes #N`` closes it at merge, once, whatever sections are left unticked (OPERATOR RULING 2026-12-01, DECIDED on
   hadrien-de-march/lose-it#18222, hstack#5572), and the watchdog itself closes an open tracker once every
-  counted section reads ticked (founders' decision 2026-12-21). A PASS verdict's ``### Fixed-on-main ledger``
-  ``PROVEN`` rows count as RESOLVED grades (``_deferral_original_main_fix``); a verdict of a reviewer grading no
-  original (hstack's own) ticks by those rows alone.
+  counted section reads ticked (founders' decision 2026-12-21). ``PROVEN`` fixed-on-main ledger rows of a PASS verdict
+  count as RESOLVED grades, and stand alone where the reviewer grades no original (``_deferral_original_main_fix``).
 
 In ``per_parent`` mode neither path runs: recovery is unchanged and the tick step reports a no-op.
 """
@@ -34,6 +33,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+import _deferral_original_main_fix as main_fix
 import _deferral_theme_tick_bound as bound
 from _deferral_original_dismissal import gh_comment_reader
 from _deferral_theme_close import (
@@ -225,9 +225,12 @@ def _named_trackers(pr: Mapping[str, object], *, repo: str, declared: frozenset[
 def _with_closing_refs(run_gh: GhRunner, *, repo: str, pr_number: int, pr: dict[str, object]) -> dict[str, object]:
     """``pr`` plus GitHub's closing references, asked only once a merged theme follow-up has declared sections: a
     per_parent, unmerged or section-less PR never depends on reading linked issues (hstack#5521 round 2)."""
-    answer = _gh_json(run_gh, ["pr", "view", str(pr_number), "--repo", repo, "--json", "closingIssuesReferences"])
+    answer = _gh_json(run_gh, ["pr", "view", str(pr_number), "--repo", repo, "--json", "body,closingIssuesReferences"])
     if not isinstance(answer, dict):
         raise OrchestrateDeferError(f"gh pr view {repo}#{pr_number}: unreadable closing references: {answer!r:.160}")
+    if answer.get("body") != pr.get("body"):  # else sections of one body are ticked on trackers of another
+        raise OrchestrateDeferError(f"gh pr view {repo}#{pr_number}: the PR body changed between two reads (or the "
+                                    "second one is unreadable); nothing ticked, run the watchdog again")
     return {**pr, "closingIssuesReferences": answer.get("closingIssuesReferences")}
 
 
@@ -290,7 +293,7 @@ def _tick_one(run_gh: GhRunner, *, repo: str, tracker: int, state: SectionState,
     if to_tick and not bound.issue_open(dtt._view(run_gh, repo=repo, number=tracker), tracker):  # hstack#6951
         return f"#{tracker}: closed already; nothing ticked (a closed tracker is never touched)"
     if not to_tick:  # a retry after a failed close still closes a tracker whose every section reads ticked
-        closed = bound.close_when_done(run_gh, repo, tracker, state, pr_number, dtt._view, permission_for)
+        closed, _ = bound.close_when_done(run_gh, repo, tracker, state, pr_number, dtt._view, permission_for)
         return f"#{tracker}: nothing graded RESOLVED and open to tick for {sorted(declared)}{closed}"
     run_gh(["issue", "comment", str(tracker), "--repo", repo, "--body", render_done(pr_number, to_tick, dismissed)])
     after = _state(dtt._view(run_gh, repo=repo, number=tracker), tracker, permission_for, run_gh, repo)
@@ -298,8 +301,8 @@ def _tick_one(run_gh: GhRunner, *, repo: str, tracker: int, state: SectionState,
     if not bound.tick_read_back(after, to_tick):
         raise OrchestrateDeferError(f"posted the done comment of #{pr_number} on #{tracker}, but it does not read "
                                     f"back as ticking {named} (was it posted by a token other than the watchdog's?)")
-    left = ", ".join(f"#{p}" for p in after.open_parents) or "none"  # the close re-reads (hstack#6951)
-    closed = bound.close_when_done(run_gh, repo, tracker, after, pr_number, dtt._view, permission_for)
+    closed, last = bound.close_when_done(run_gh, repo, tracker, after, pr_number, dtt._view, permission_for)
+    left = ", ".join(f"#{p}" for p in last.open_parents) or "none"  # of the close's own re-read (hstack#6951)
     return f"#{tracker}: ticked {named}; still open: {left}{closed}"
 
 
@@ -330,7 +333,7 @@ def _verdict_grades(pr: Mapping[str, object], *, repo: str, pr_number: int, run_
                                       else repo_permission(owner_repo))
         proven = bound.ledger_proven(verdict)  # fixed on main, proven by the ledger (founders' decision 2026-12-21)
         bound.require_ledger_digests(proven, view, permissions, pr_number=pr_number, run_gh=run_gh)  # as reviewed
-        if proven and not bound.grades_originals(verdict):  # a reviewer grading no original: the ledger alone
+        if main_fix.ticks_by_ledger_alone(verdict, proven):  # a reviewer grading no original
             return _Grades(dict.fromkeys(proven, True), frozenset(), {})
         grades = bound.original_grades(verdict, pr_number=pr_number)
         grades.update({ident: True for ident in proven if ident not in grades})
@@ -393,4 +396,4 @@ def tick_theme_sections(run_gh: GhRunner, *, repo: str, pr_number: int) -> Watch
         reasons = "; ".join(f"{ident}: {why}" for ident, why in grades.refusals.items())
         raise OrchestrateDeferError(f"PR #{pr_number}: DISMISSED original(s) refused, their sections stay open: "
                                     f"{reasons}. Ticks done: {'; '.join(done)}")
-    return WatchdogResult(pr_number, "ticked", "; ".join(done))
+    return WatchdogResult(pr_number, *main_fix.tick_outcome(pr_number, declared, done, graded=bool(grades.tickable)))

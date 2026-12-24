@@ -5,7 +5,7 @@
 # Safety wrapper for git.
 #
 # Blocks:
-#   - `git reset --hard` (use `git restore -- <file>`, or save the staged and the unstaged changes as two patches with `git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>`, re-applied later from the repository root with `{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }`)
+#   - `git reset --hard` (use `git restore -- <file>`, or save the staged and the unstaged changes as two patches with `git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>`, re-applied later from the repository root with `ls <scratch>.staged.patch <scratch>.unstaged.patch > /dev/null && { test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }`)
 #   - `--allow-empty` on `commit`, `cherry-pick` or `am` (never manufacture a
 #     new SHA to retry CI; rerun the existing Actions run/job with `gh run rerun`)
 #   - `git push --force` / `--force-with-lease` to main/master
@@ -1484,7 +1484,11 @@ _tracking_ref_matches_remote() {
   local remote="$1" branch="$2" tracking="$3"
   shift 3
   local local_sha="" remote_sha="" advertised sha name rc=0
-  local_sha="$(_real_git_bounded "$@" rev-parse --verify --quiet "${tracking}^{commit}")" || local_sha=""
+  local_sha="$(_real_git_bounded "$@" rev-parse --verify --quiet "${tracking}^{commit}")" || rc=$?
+  if [ "$rc" != "0" ] || [ -z "$local_sha" ]; then
+    echo "hstack/git: 'git rev-parse ${tracking}^{commit}' exited ${rc}, so the commit to merge is unknown." >&2
+    return 1
+  fi
   advertised="$(_real_git_bounded "$@" ls-remote --exit-code -- "$remote" "refs/heads/${branch}")" || rc=$?
   if [ "$rc" != "0" ]; then
     echo "hstack/git: 'git ls-remote ${remote} refs/heads/${branch}' exited ${rc}, so '${tracking}' cannot be checked against the remote." >&2
@@ -1493,11 +1497,11 @@ _tracking_ref_matches_remote() {
   while IFS=$'\t' read -r sha name; do
     if [ "$name" = "refs/heads/${branch}" ]; then remote_sha="$sha"; fi
   done < <(printf '%s\n' "$advertised")
-  if [ -n "$local_sha" ] && [ "$remote_sha" = "$local_sha" ]; then
+  if [ "$remote_sha" = "$local_sha" ]; then
     printf '%s' "$local_sha"
     return 0
   fi
-  echo "hstack/git: '${tracking}' is at '${local_sha:-<none>}' but remote '${remote}' has 'refs/heads/${branch}' at '${remote_sha:-<unreadable>}'; run 'git fetch ${remote} ${branch}' and retry." >&2
+  echo "hstack/git: '${tracking}' is at '${local_sha}' but remote '${remote}' has 'refs/heads/${branch}' at '${remote_sha:-<unreadable>}'; run 'git fetch ${remote} ${branch}' and retry." >&2
   return 1
 }
 # The one ref a ``merge`` names, printed, when its arguments are ``--ff-only``
@@ -1776,7 +1780,7 @@ fi
 # the wrapper's own — both handled by the bypass branch above).
 case " $cmd " in
   *" reset "*" --hard"*|*" reset --hard "*)
-    echo "hstack/git: BLOCKED - 'git reset --hard' is forbidden. Use 'git restore -- <file>', or first save the staged and the unstaged changes as two patches with 'git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>', and re-apply them later from the repository root with '{ test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }'." >&2
+    echo "hstack/git: BLOCKED - 'git reset --hard' is forbidden. Use 'git restore -- <file>', or first save the staged and the unstaged changes as two patches with 'git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>', and re-apply them later from the repository root with 'ls <scratch>.staged.patch <scratch>.unstaged.patch > /dev/null && { test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }'." >&2
     if [ -n "$matched_prefix" ]; then
       echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
     else

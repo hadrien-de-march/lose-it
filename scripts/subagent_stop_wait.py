@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
 """SubagentStop hook: a subagent waits on its OWN background work inside its stop, so its parent is never woken.
 
-hstack#5779 (a consumer's retro finding F20261122-90d587; operator 2026-12-03: "Fix it properly").
-A Claude Code subagent that ends its turn while its own background work runs (a ``run_in_background`` Bash
-waiter, an auto-backgrounded command, a ``Monitor``) makes the harness send its parent an interim
-``<task-notification>`` ("... is waiting on its own background work"), and each one wakes the parent's main
-thread. Measured in the consumer on 2026-12-03 00:00-16:05 Paris: 79 interim against 21 final agent
-notifications (3.76 per finished agent, target 0.25), one waiter per phase (test run, push, review gate,
-merge) each followed by an end of turn. Brief text cannot stop it: a phase IS a wait.
+hstack#5779 (a consumer's retro finding F20261122-90d587; operator 2026-12-03: "Fix it properly"). A Claude Code
+subagent that ends its turn while its own background work runs (a ``run_in_background`` Bash waiter, an
+auto-backgrounded command, a ``Monitor``) makes the harness send its parent an interim ``<task-notification>`` ("... is
+waiting on its own background work"), and each one wakes the parent's main thread. Measured in the consumer on
+2026-12-03 00:00-16:05 Paris: 79 interim against 21 final agent notifications (3.76 per finished agent, target 0.25),
+one waiter per phase (test run, push, review gate, merge) each followed by an end of turn, which no brief can stop.
 
-This hook receives ``background_tasks`` (Claude Code 2.1.335) and, when the stopping subagent owns a running
-task (the harness says one of the agent's own Bash or Monitor calls started it; an id its commands merely
-printed, a sibling's in a listing say, is not its own), waits inside the stop for that
-work's first event (a shell task's process exits, a monitor emits a line or reaches its expiry), then
-answers ``decision: block`` with the output tail: the turn never ends, so no interim notice is sent.
+This hook receives ``background_tasks`` (Claude Code 2.1.335) and, when the stopping subagent owns a running task (the
+harness says one of the agent's own Bash or Monitor calls started it; an id its commands merely printed, a sibling's in
+a listing say, is not its own), waits inside the stop for that work's first event (a shell task's process exits, a
+monitor emits a line or reaches its expiry), then answers ``decision: block`` with the output tail: the turn never
+ends, so no interim notice is sent.
 
-Bounds, so it never traps an agent: no own running task allows the stop at once (a final stop is never held).
-One stop waits at most ``HSTACK_SUBAGENT_STOP_WAIT_SECONDS`` (default 540), below the 600 s after which the
-harness kills a helper that makes no progress; work still running then blocks with one short line, and the
-helper ends its turn again to keep waiting, at most ``MAX_WAKES`` times per task, after which the stop is allowed.
-A task with no visible writer is reported at most once per agent. ``HSTACK_SUBAGENT_STOP_WAIT=off`` allows every
-stop. Every decision, and any error (which allows the stop), is appended to
-``$HSTACK_AGENT_AUDIT_DIR/subagent-stop-wait.jsonl``. The harness's own internal agents (prompt suggestions,
-``/btw``) stop through this hook too, with an empty ``agent_type`` and no transcript: logged ``harness_internal``.
-Stdlib only; registered for ``SubagentStop`` only, so a main session's own ``Stop`` is never touched.
+Bounds, so it never traps an agent: no own running task allows the stop at once (a final stop is never held). One stop
+waits at most ``HSTACK_SUBAGENT_STOP_WAIT_SECONDS`` (default 540), below the 600 s after which the harness kills a
+helper that makes no progress; work still running then blocks with one short line, and the helper ends its turn again
+to keep waiting, at most ``MAX_WAKES`` times per task, after which the stop is allowed. A task with no visible writer
+is reported at most once per agent. ``HSTACK_SUBAGENT_STOP_WAIT=off`` allows every stop. Every decision, any error
+(which allows the stop) and any gap in the writer probe is appended to
+``$HSTACK_AGENT_AUDIT_DIR/subagent-stop-wait.jsonl``. The harness's own internal agents (prompt suggestions, ``/btw``)
+stop through this hook too, with an empty ``agent_type`` and no transcript: logged ``harness_internal``. Stdlib only;
+registered for ``SubagentStop`` only, so a main session's own ``Stop`` is never touched.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 # The isolated interpreter (python3 -I) excludes the script directory; the task reader ships beside this hook.
@@ -57,6 +57,8 @@ MAX_WAKES = 12  # wake-ups for one task that is still running: 12 x 540 s = 108 
 TOOL_CALL_EVERY = 7
 POLL_S = 3.0
 TAIL_LINES, TAIL_CHARS = 12, 1500
+VANISHED = (FileNotFoundError, ProcessLookupError)  # a process or descriptor that ended while /proc was read
+TAIL_BYTES = 8192  # read from the output's end: over 4 bytes per kept character, so a cut first one never shows
 
 @dataclass
 class Watch:
@@ -73,25 +75,82 @@ class Watch:
         return self.writer_seen
 
 
+@lru_cache(maxsize=128)
+def probe_warning(path: str, diagnostic: str) -> None:
+    """Say, on stderr and in the log, that ``path``'s writers may not all have been seen: once per hook run for each
+    diagnostic, since the probe repeats every ``POLL_S``. The decision is unchanged."""
+    detail = f"the writer probe of {path} may be incomplete: {diagnostic}"
+    print(f"hstack/subagent-stop-wait: {detail}", file=sys.stderr)
+    log({"warning": detail})
+
+
 def has_writer(path: Path) -> bool:
-    """True when a process holds ``path`` open: the shell task's own command writes its output file."""
+    """True when a process holds ``path`` open for writing, as the shell task's own command does its output file. A
+    descriptor known to be read-only (a ``tail -f`` on the output) does not count; one of unknown mode does."""
     lsof = shutil.which("lsof")
     if lsof is not None:
-        done = subprocess.run([lsof, "-t", "--", str(path)], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run([lsof, "-Fa", "--", str(path)], capture_output=True, text=True, timeout=30, check=False)
+        said = done.stderr.strip()[:300]
         if done.returncode not in (0, 1):
-            raise RuntimeError(f"lsof -t {path} exited {done.returncode}: {done.stderr.strip()[:300]}")
-        return bool(done.stdout.split())
+            raise RuntimeError(f"lsof -Fa {path} exited {done.returncode}: {said}")
+        if said:
+            probe_warning(str(path), said)
+        # One ``a`` line per descriptor: ``ar`` read, ``aw`` write, ``au`` both, ``a`` and a blank when unknown.
+        modes = {line[1:].strip() for line in done.stdout.splitlines() if line.startswith("a")}
+        if unknown := modes - {"r", "w", "u"}:
+            probe_warning(str(path), f"lsof gives an unknown access mode {sorted(unknown)}, taken for a writer")
+        return bool(modes - {"r"})
     proc = Path("/proc")
     if not proc.is_dir():
         raise RuntimeError(f"cannot see the writers of {path}: no lsof on PATH and no /proc")
-    target = str(path.resolve())
-    for fd_dir in proc.glob("[0-9]*/fd"):
+    return proc_writer(proc, str(path.resolve()))
+
+
+def proc_writer(proc: Path, target: str) -> bool:
+    """``has_writer`` read from ``/proc``, where no lsof is installed. A ``/proc`` that cannot be listed raises."""
+    for process in [entry for entry in proc.iterdir() if entry.name.isdecimal()]:
         try:
-            if any(os.readlink(fd) == target for fd in fd_dir.iterdir()):
-                return True
-        except OSError:
-            continue  # a process that exited or is not ours mid-scan holds nothing we can see
+            descriptors = list((process / "fd").iterdir())
+        except OSError as error:
+            _scan_gap(process, target, error)
+            continue
+        if any(_fd_writes(fd, target) for fd in descriptors):
+            return True
     return False
+
+
+def _scan_gap(process: Path, target: str, error: OSError) -> None:
+    """Report a process whose descriptors could not all be read, unless that is normal; the scan goes on."""
+    try:
+        # Linux refuses the descriptors of every process of another user, at every scan: normal, so not a warning.
+        if isinstance(error, VANISHED) or isinstance(error, PermissionError) and process.stat().st_uid != os.geteuid():
+            return
+    except OSError as unread:  # its owner is unknown: the refusal is reported, unless the process has ended
+        if isinstance(unread, VANISHED):
+            return
+    probe_warning(target, f"the descriptors of {process} cannot all be read: {error.strerror or error}")
+
+
+def _fd_writes(fd: Path, target: str) -> bool:
+    """Whether ``/proc/<pid>/fd/<n>`` is ``target`` and not read-only: ``fdinfo``'s octal ``flags`` (proc(5))."""
+    try:
+        if os.readlink(fd) != target:
+            return False
+    except OSError as error:
+        _scan_gap(fd.parent.parent, target, error)
+        return False
+    try:
+        info = (fd.parent.parent / "fdinfo" / fd.name).read_text(encoding="utf-8")
+    except VANISHED:
+        return False  # closed between the two reads
+    except OSError as error:  # open on the target but its mode cannot be read: unknown counts as a writer
+        probe_warning(target, f"the access mode of {fd} cannot be read, taken for a writer: {error}")
+        return True
+    flags = re.search(r"^flags:\s*([0-7]+)", info, re.MULTILINE)
+    if flags is None:
+        probe_warning(target, f"the fdinfo of {fd} gives no flags, taken for a writer")
+        return True
+    return int(flags[1], 8) & (os.O_WRONLY | os.O_RDWR) != 0
 
 
 @dataclass(frozen=True)
@@ -146,8 +205,11 @@ def wait_for_event(owned: list[Task], deadline_s: float, probe: Probe,
 
 
 def _tail(path: Path) -> str:
+    """The last lines of a task's output, from its last ``TAIL_BYTES`` only: an output can be gigabytes long."""
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with path.open("rb") as handle:
+            handle.seek(max(0, handle.seek(0, os.SEEK_END) - TAIL_BYTES))
+            lines = handle.read(TAIL_BYTES).decode("utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return "(no output file yet)"
     return "\n".join(lines[-TAIL_LINES:])[-TAIL_CHARS:] or "(empty)"
@@ -206,9 +268,16 @@ def _state_path(agent_id: str) -> Path:
     return audit_dir() / STATE_DIR / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', agent_id) or 'unknown'}.json"
 
 
+def _state_text(path: Path, absent: str) -> str:
+    """A state file's text, ``absent`` when there is none yet; one that cannot be read raises, never reads as empty."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return absent
+
+
 def load_reported(agent_id: str) -> set[str]:
-    path = _state_path(agent_id)
-    return set(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else set()
+    return set(json.loads(_state_text(_state_path(agent_id), "[]")))
 
 
 def save_reported(agent_id: str, reported: set[str]) -> None:
@@ -223,8 +292,7 @@ def _wakes_path(agent_id: str) -> Path:
 
 def load_wakes(agent_id: str) -> dict[str, int]:
     """How often each of the agent's tasks was still running at the bound of a stop."""
-    path = _wakes_path(agent_id)
-    return {str(k): int(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()} if path.is_file() else {}
+    return {str(k): int(v) for k, v in json.loads(_state_text(_wakes_path(agent_id), "{}")).items()}
 
 
 def save_wakes(agent_id: str, wakes: dict[str, int]) -> None:

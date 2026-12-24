@@ -297,7 +297,7 @@ jobs:
           # _theme_inventory_scope.theme_scope and their import closure), staged from TRUSTED MAIN's scripts/ like the helper above, never from the
           # PR head. A main without them leaves none: a theme tracker is then an INCOMPLETE row, so its
           # follow-up cannot defer (fail closed).
-          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_ledger_lines _deferral_original_main_fix _own_pr_review_state_followup; do
+          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_ledger_lines _deferral_original_main_fix _own_pr_review_state_followup _deferral_theme_tick_bound gh_backoff; do
             if [[ -f "_reviewer_main/scripts/${reviewer_module}.py" ]]; then
               cp "_reviewer_main/scripts/${reviewer_module}.py" ".hstack-reviewer/${reviewer_module}.py"
             else

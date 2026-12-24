@@ -14,12 +14,12 @@ It prints one ledger line per moved section on stdout,
 the close check, which verifies every line against the destination (a missing or altered line is refused, named).
 
 A theme source that is not sealed yet is sealed by its ledger PR, through the ONE sealing path, the pickup
-(hstack#5740): ``deferral_pickup.py --issue <src> --pr <a parent of src> --head <its Source SHA> --seal-pr <ledger
-PR>`` posts ``**Sealed by:** #<ledger PR>`` and reads it back, only when every open section of the source has a
-fold line the destination counts (``_deferral_pickup_partial.folded_parents``). A partial fold (a section left
-unmoved, or one the destination does not count) is NOT sealed, each problem named on stderr, and the close check
-keeps refusing the ledger PR. Before hstack#5740 the pickup read only a ``Sections:`` line, which a ledger PR has
-none of, so each unsealed source needed a hand seal. This tool posts no seal: it cannot know the ledger PR number.
+(hstack#5740): ``check_deferral_duplicate.py --resolving <src> --pr <a parent of src> --head <its Source SHA, all 40
+digits> --seal-pr <ledger PR>`` posts ``**Sealed by:** #<ledger PR>`` and reads it back, only when every open section
+of the source has a fold line the destination counts (``_deferral_pickup_partial.folded_parents``). A partial fold (a
+section left unmoved, or one the destination does not count) is NOT sealed, each problem named on stderr, and the
+close check keeps refusing the ledger PR. Before hstack#5740 the pickup read only a ``Sections:`` line, which a ledger
+PR has none of, so each unsealed source needed a hand seal. This tool posts no seal: it cannot know the ledger PR.
 
 Refused (exit 1, named on stderr): a source and destination of different themes, the same tracker twice, a closed
 source, a destination that is closed, sealed or linked to a closing PR, and a source section the writer cannot
@@ -27,7 +27,7 @@ reproduce byte for byte, and a theme source with no open section left (nothing t
 ledger PR would carry neither a fold line nor a ``Sections:`` line). Since the 16 KB cap of open sections (OPERATOR
 RULING 2026-12-13, DECIDED c7666382663) a theme may hold N open trackers, and any of them may be the destination.
 A theme-to-theme fold NEVER overflows a destination (the cap's purpose: one follow-up PR can always fix and close a
-tracker): each section goes to ``--destination`` while it has room under the cap, else to another open tracker of the
+tracker): each section goes to ``--destination`` while it has room (``has_room``), else to another open tracker of the
 theme with room (the newest first, never the source), else to a new tracker (a section over the limit goes alone); the
 ledger line names the tracker each section landed on.
 Idempotent: a section the destination already counts (same parent, Source SHA and findings) is not posted again.
@@ -139,7 +139,8 @@ def _check_writer_choice(ahead: AppendPlan, *, theme: str, src: PerParentSource,
     if chosen != destination:
         where = "a new tracker (none open has room)" if chosen is None else f"#{chosen}"
         raise FoldError(f"destination #{destination} is not the theme {theme} tracker the writer chooses for the "
-                        f"section of #{src.parent} ({where}, under the 16 KB cap of open sections, {CAP_RULING})")
+                        f"section of #{src.parent} ({where}, under the 16 KB cap of open sections, {CAP_RULING}, "
+                        "and the review scope of its open sections)")
 
 
 def _refuse_closed_holder(run_gh: GhRunner, *, repo: str, theme: str, src: PerParentSource, text: str,
@@ -219,6 +220,9 @@ def fold_per_parent(
         landed = dtt.append_section(run_gh, repo=repo, theme=theme, parent=src.parent, source_sha=src.source_sha,
                                     section=text, permission_for=permission_for, lock_root=lock_root, plan=ahead,
                                     only=how.destination)
+        if not landed.posted:  # the writer reuses a counted section even past a close or a seal: no line for that
+            held = dtt._view(run_gh, repo=repo, number=landed.number)
+            _check_destination(run_gh, repo=repo, destination=landed.number, row=held, permission_for=permission_for)
     if how.destination is not None and landed.number != how.destination:
         raise FoldError(f"the section of #{src.parent} landed on #{landed.number}, not destination "
                         f"#{how.destination}; print no ledger line and rerun")
@@ -348,8 +352,9 @@ def main(
         print(item.line.render())
     print(f"deferral_theme_fold: {len(moved)} open section(s) of #{args.source} moved "
           f"({sum(m.posted for m in moved)} posted now); the ledger PR carries the lines above and "
-          f"`Closes #{args.source}`; an unsealed theme source is then sealed by deferral_pickup.py --issue "
-          f"{args.source} --pr <a parent above> --head <its SHA> --seal-pr <the ledger PR>", file=sys.stderr)
+          f"`Closes #{args.source}`; an unsealed theme source is then sealed by python3 "
+          f"scripts/check_deferral_duplicate.py --repo {args.repo} --resolving {args.source} --pr <a parent above> "
+          "--head <its full SHA> --seal-pr <the ledger PR>", file=sys.stderr)
     return 0
 
 

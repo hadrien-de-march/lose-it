@@ -121,7 +121,8 @@ def close_if_done(run_gh: GhRunner, repo: str, tracker: int, listed: int, permis
         closes.append(args)
         return run_gh(args) if apply else ""
 
-    said = bound.close_when_done(send, repo, tracker, state, last_tick(comments, permission_for), view, permission_for)
+    ticked_by = last_tick(comments, permission_for)
+    said, _ = bound.close_when_done(send, repo, tracker, state, ticked_by, view, permission_for)
     return bool(closes), said.lstrip("; ")
 
 

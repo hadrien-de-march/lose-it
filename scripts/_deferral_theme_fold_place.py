@@ -3,20 +3,21 @@
 ``deferral_theme_fold.fold`` places all sections first (:func:`place`, no write, a tracker still to be filed is a
 negative placeholder), then files and posts (:func:`post`). A section a later check refuses therefore leaves nothing
 posted. Both the placement and the fresh read before each post prove what the follow-up review will read: the
-tracker's room under the 16 KB cap, not sealed or linked to a closing PR, and the parent's COMBINED review scope
-(``dtt._prove_parent_scope``), which raw comment bytes alone do not bound (two rounds of one parent).
+tracker's room (:func:`has_room`, the append path's own measure: the 16 KB cap and the review scope of all its open
+parents), not sealed or linked to a closing PR, and the parent's COMBINED review scope (``dtt._prove_parent_scope``),
+which raw comment bytes alone do not bound (two rounds of one parent).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 
-from _deferral_theme_cap import rows_take_sections
 from _deferral_theme_fold_lines import findings_of
-from _deferral_theme_sections import Section, ThemeSectionError, counted_sections, theme_title
+from _deferral_theme_sections import Section, counted_sections, theme_title
 from _own_pr_review_state_manifest import BODY_BYTE_LIMIT
 from codex_own_pr import deferral_theme_tracker as dtt
-from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
+from codex_own_pr._theme_tracker_checks import prove_readable
+from codex_own_pr._theme_tracker_checks import rows_have_room as has_room
 
 GhRunner = Callable[[Sequence[str]], str]
 PermissionFor = Callable[[str], str]
@@ -24,15 +25,6 @@ PermissionFor = Callable[[str], str]
 
 class FoldError(ValueError):
     """A fold that must not run, or did not land; the message names the trackers."""
-
-
-def has_room(rows: object, bodies: Sequence[str], number: int, texts: Sequence[str]) -> bool:
-    """Whether tracker *number*, whose comment rows are *rows* and checked bodies *bodies* (``dtt._comment_bodies``),
-    takes all of *texts* together under the cap."""
-    try:
-        return rows_take_sections(rows if isinstance(rows, list) else [], bodies, tracker=number, texts=list(texts))
-    except ThemeSectionError as exc:
-        raise OrchestrateDeferError(str(exc)) from exc
 
 
 def holds(bodies: Sequence[str], section: Section, text: str, tracker: int) -> bool:
@@ -61,8 +53,9 @@ def post(run_gh: GhRunner, *, repo: str, destination: int, section: Section, tex
         dtt._prove_parent_scope(bodies, parent=section.parent, where=f"{repo}#{destination}")
         return False
     if not dtt._has_room(row, bodies, destination, text):
-        raise FoldError(f"destination #{destination} no longer has room under the 16 KB cap for the section of "
-                        f"#{section.parent} (a concurrent writer posted); nothing was posted for it, rerun the fold")
+        raise FoldError(f"destination #{destination} no longer has room (the 16 KB cap, or the review scope of its "
+                        f"open sections) for the section of #{section.parent} (a concurrent writer posted); nothing "
+                        "was posted for it, rerun the fold")
     dtt._prove_parent_scope([*bodies, text], parent=section.parent, where=f"{repo}#{destination}")
     run_gh(["issue", "comment", str(destination), "--repo", repo, "--body", text])
     return True
@@ -76,7 +69,8 @@ def _refuse_mixed_round(placed: Sequence[tuple[Section, str, int]], fresh: Seque
         clash = [s.index for s, other, _target in placed if s.parent == section.parent
                  and s.source_sha == section.source_sha and findings_of(other) != findings_of(text)]
         if clash:
-            raise FoldError(f"source comments {section.index} and {', '.join(map(str, clash))} record DIFFERENT "
+            first, *others = sorted({section.index, *clash})  # one text, whichever tracker each was placed on
+            raise FoldError(f"source comments {first} and {', '.join(map(str, others))} record DIFFERENT "
                             f"findings for parent #{section.parent} at Source SHA {section.source_sha[:12]}, which no "
                             "one tracker takes: nothing was posted; fix them with a follow-up of the source instead")
 
@@ -102,8 +96,9 @@ def precheck(run_gh: GhRunner, *, repo: str, placed: Sequence[tuple[Section, str
         new = [(s, t) for s, t in items if not holds(bodies, s, t, target)]
         fresh += new
         if new and not has_room(row.get("comments"), bodies, target, [t for _s, t in new]):
-            raise FoldError(f"destination #{target} no longer has room under the 16 KB cap for its sections of this "
-                            "fold (a concurrent writer posted); nothing was posted, rerun the fold")
+            raise FoldError(f"destination #{target} no longer has room (the 16 KB cap, or the review scope of its open "
+                            "sections) for its sections of this fold (a concurrent writer posted); nothing was posted, "
+                            "rerun the fold")
         for parent in dict.fromkeys(s.parent for s, _t in items):
             dtt._prove_parent_scope([*bodies, *(t for s, t in new if s.parent == parent)], parent=parent,
                                     where=f"{repo}#{target}")
@@ -179,6 +174,7 @@ def _prove_choice(room: int | None, room_bodies: Sequence[str], *, section: Sect
     """*room* (a real tracker with room, whose bodies are *room_bodies*), else a tracker still to be filed; the
     parent's combined review scope with the sections placed so far is proven before it is accepted."""
     if room is not None:
+        prove_readable(room_bodies, where=f"theme tracker {where}#{room}")
         dtt._prove_parent_scope([*room_bodies, *pending.get(room, []), text], parent=section.parent,
                                 where=f"{where}#{room}")
         return room

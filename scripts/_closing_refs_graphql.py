@@ -20,7 +20,7 @@ GhRunner = Callable[[List[str]], str]  # noqa: UP006
 FIELD = "closedByPullRequestsReferences"
 _QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){"
-    "closedByPullRequestsReferences(first:100){totalCount nodes{number repository{name owner{login}}}}}}}"
+    "state closedByPullRequestsReferences(first:100){totalCount nodes{number repository{name owner{login}}}}}}}"
 )
 
 
@@ -33,6 +33,11 @@ def closing_refs(run_gh: GhRunner, *, repo: str, number: int) -> list[dict[str, 
 
     A failed call, an unreadable answer or a truncated list raises :class:`ClosingRefsError`: an unreadable
     list is never an empty one (an empty one reads as a manual close)."""
+    return _closing_snapshot(run_gh, repo=repo, number=number)[1]
+
+
+def _closing_snapshot(run_gh: GhRunner, *, repo: str, number: int) -> tuple[object, list[dict[str, object]]]:
+    """The issue's ``state`` and its closing PRs (:func:`closing_refs`), from ONE GraphQL answer."""
     where = f"the closing links of {repo}#{number}"
     owner, _, name = repo.partition("/")
     argv = ["api", "graphql", "-f", f"query={_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
@@ -45,9 +50,10 @@ def closing_refs(run_gh: GhRunner, *, repo: str, number: int) -> list[dict[str, 
         answer: object = json.loads(raw)
     except ValueError as exc:
         raise ClosingRefsError(f"{where}: GraphQL answered non-JSON {raw[:160]!r}") from exc
-    node: object = answer
-    for key in ("data", "repository", "issue", FIELD):
-        node = node.get(key) if isinstance(node, dict) else None
+    issue: object = answer
+    for key in ("data", "repository", "issue"):
+        issue = issue.get(key) if isinstance(issue, dict) else None
+    node = issue.get(FIELD) if isinstance(issue, dict) else None
     nodes = node.get("nodes") if isinstance(node, dict) else None
     total = node.get("totalCount") if isinstance(node, dict) else None
     if not isinstance(nodes, list) or not isinstance(total, int) or total != len(nodes):
@@ -59,9 +65,17 @@ def closing_refs(run_gh: GhRunner, *, repo: str, number: int) -> list[dict[str, 
         pr_number: object = ref.get("number")
         if not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
             raise ClosingRefsError(f"{where}: invalid closing PR number in node {str(ref)[:160]!r}")
-    return refs
+    return (issue.get("state") if isinstance(issue, dict) else None), refs
 
 
 def with_closing_refs(run_gh: GhRunner, row: Mapping[str, object], *, repo: str, number: int) -> dict[str, object]:
-    """*row* (an issue read with ``--json`` WITHOUT the field) plus its :data:`FIELD`, read through GraphQL."""
-    return {**row, FIELD: closing_refs(run_gh, repo=repo, number=number)}
+    """*row* (an issue read with ``--json`` WITHOUT the field) plus its :data:`FIELD`, read through GraphQL.
+
+    *row* must carry ``state``. The two reads are two moments: a tracker closed by hand between them would read OPEN
+    with no closing PR, and a section counted on it would be lost. A state that differs, or that is neither ``OPEN``
+    nor ``CLOSED``, raises :class:`ClosingRefsError` naming both; the newer state is never laid over the older row."""
+    state, refs = _closing_snapshot(run_gh, repo=repo, number=number)
+    if state not in ("OPEN", "CLOSED") or state != row.get("state"):
+        raise ClosingRefsError(f"the closing links of {repo}#{number}: the issue read {row.get('state')!r} and then "
+                               f"{state!r} with its closing links; it changed between the two reads, so read it again")
+    return {**row, FIELD: refs}

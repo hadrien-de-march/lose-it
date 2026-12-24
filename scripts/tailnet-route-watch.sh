@@ -10,20 +10,22 @@
 #
 # Every tick: when Tailscale is set to run, each probe address must route through a utun interface. When one does
 # not, the watchdog logs BROKEN, re-applies the config ONCE (never twice inside the cooldown), checks again, logs the
-# outcome and alerts the configured room. Tailscale set NOT to run is a skip, never a repair; a route query that fails
+# outcome and alerts the configured room when something is left to do, or at the third repair in 24 h (founders'
+# decision, 2026-12-23). Tailscale set NOT to run is a skip, never a repair; a route query that fails
 # is UNKNOWN, never a repair either.
 #
 # Usage:
 #   bash tailnet-route-watch.sh [tick]   # the launchd job: check and repair
 #   bash tailnet-route-watch.sh check    # report only: prints OK, SKIP, BROKEN or UNKNOWN; never repairs
-# Exit: 0 OK, SKIP or repaired; 1 broken, or a repair that failed; 2 unknown; 3 repaired, but the alert was not sent.
+# Exit: 0 OK, SKIP or repaired; 1 broken, or a repair that failed; 2 unknown, or repaired with an unknown repair count;
+# 3 repaired, but the alert was not sent.
 #
 # Knobs (environment; the launchd installer bakes them from `.hstack.yaml` `host:` through `hstack.host_knobs`):
 #   TAILNET_WATCH_ALERT_ROOM      room the alerts go to (empty: no alert, logged loudly as `WARN no alert room`)
 #   TAILNET_WATCH_ALERT_MEMBER    member the alerts are posted as (default tailnet-watch)
 #   TAILNET_WATCH_COOLDOWN_SECS   least seconds between two repairs (default 600)
 #   TAILNET_WATCH_SETTLE_SECS     seconds between accept-dns off and on; the re-check waits twice it (default 3)
-#   TAILNET_WATCH_STATE_DIR       log and last-repair stamp (default $HOME/.hstack/logs)
+#   TAILNET_WATCH_STATE_DIR       log, last-repair stamp and repair times (default $HOME/.hstack/logs)
 #   TAILNET_WATCH_PROBES          addresses that must route through utun (default "100.64.0.1 100.100.100.100")
 #   TAILNET_WATCH_TAILSCALE_BIN   the tailscale CLI (default: PATH, then TAILNET_WATCH_TAILSCALE_CANDIDATES)
 #   TAILNET_WATCH_HSTACK_BIN      the hstack CLI that posts alerts (default $HOME/.local/bin/hstack, then PATH)
@@ -35,6 +37,9 @@ set -uo pipefail
 STATE_DIR="${TAILNET_WATCH_STATE_DIR:-${HOME}/.hstack/logs}"
 LOG="${STATE_DIR}/tailnet-route-watch.log"
 STAMP="${STATE_DIR}/tailnet-route-watch.last-repair"
+# The successful repairs of the last 24 h, one epoch time a line: only the third one is told to the founders.
+REPAIRS="${STATE_DIR}/tailnet-route-watch.repairs"
+QUIET_REPAIRS=3
 COOLDOWN="${TAILNET_WATCH_COOLDOWN_SECS:-600}"
 SETTLE="${TAILNET_WATCH_SETTLE_SECS:-3}"
 PROBES="${TAILNET_WATCH_PROBES:-100.64.0.1 100.100.100.100}"
@@ -142,25 +147,86 @@ reapply_config() {
   return "${failed}"
 }
 
+# The founders read these four: which Mac, what does not work for them, whether it is repaired, the one thing to do.
+# The technical reason is in the log only.
 repaired_text() {
-  printf '🟠 **Tailscale routes repaired on %s**\n\n' "$1"
-  printf 'Tailnet traffic was leaving through the LAN instead of Tailscale (%s). ' "$2"
-  printf 'The watchdog re-applied the Tailscale config and the routes are back on utun.\n\n'
-  printf '⏱ %s Paris\n\n✅ No action needed.' "$(paris_now)"
+  printf '🟡 **%s: the connection keeps dropping**\n\n' "$1"
+  printf 'This Mac could not be reached from your other Mac or your phone, %s times in 24 hours. ' "${QUIET_REPAIRS}"
+  printf 'It was repaired by itself each time, and it works now.\n\n'
+  printf '⏱ %s Paris\n\n✅ Nothing to do.' "$(paris_now)"
+}
+
+uncounted_text() {
+  printf '🟡 **%s: the connection dropped**\n\n' "$1"
+  printf 'This Mac could not be reached from your other Mac or your phone. It was repaired by itself, and it works now. '
+  printf 'How often this happened lately could not be counted.\n\n'
+  printf '⏱ %s Paris\n\n✅ Nothing to do.' "$(paris_now)"
 }
 
 broken_text() {
-  printf '🔴 **Tailscale routes broken on %s**\n\n' "$1"
-  printf 'Tailnet traffic leaves through the LAN instead of Tailscale (%s), and re-applying the config ' "$2"
-  printf 'did not fix it. ssh, Screen Sharing and MagicDNS over the tailnet are down on this host.\n\n'
-  printf '👉 Fix on %s: Tailscale menu, Disconnect then Connect.\n\n⏱ %s Paris' "$1" "$(paris_now)"
+  printf '🔴 **%s cannot be reached**\n\n' "$1"
+  printf 'You cannot reach this Mac from your other Mac or your phone. The automatic repair did not work.\n\n'
+  printf '👉 On %s: Tailscale menu: Disconnect, then Connect.\n\n⏱ %s Paris' "$1" "$(paris_now)"
 }
 
 incomplete_text() {
-  printf '🔴 **Tailscale repair incomplete on %s**\n\n' "$1"
-  printf 'Tailnet traffic was leaving through the LAN instead of Tailscale (%s). %s\n\n' "$2" "$3"
-  printf '👉 Check on %s: run `tailscale set --accept-dns=true`, then `route -n get 100.64.0.1` must name a utun ' "$1"
-  printf 'interface. If not: Tailscale menu, Disconnect then Connect.\n\n⏱ %s Paris' "$(paris_now)"
+  printf '🟠 **%s: the connection may not work**\n\n' "$1"
+  printf 'You may not be able to reach this Mac from your other Mac or your phone. '
+  printf 'The automatic repair could not be confirmed.\n\n'
+  printf '👉 On %s: Tailscale menu: Disconnect, then Connect.\n\n⏱ %s Paris' "$1" "$(paris_now)"
+}
+
+# Prints the times of the repairs of the last 24 h before $1, one a line; returns 1, logged, when they cannot be read,
+# one malformed time included: a count without it would be a guess.
+recent_repairs() {
+  local stamp
+  [ -e "${REPAIRS}" ] || return 0
+  if [ ! -f "${REPAIRS}" ] || [ ! -r "${REPAIRS}" ]; then complain "ERROR cannot read ${REPAIRS}"; return 1; fi
+  while read -r stamp || [ -n "${stamp}" ]; do  # also a last line cut before its newline
+    case "${stamp}" in
+      ''|*[!0-9]*) complain "ERROR unreadable repair time '${stamp}' in ${REPAIRS}"; return 1 ;;
+      *) if [ $(( $1 - stamp )) -lt 86400 ]; then printf '%s\n' "${stamp}"; fi ;;
+    esac
+  done < "${REPAIRS}"
+}
+
+# Keeps the repair times $1, one a line; returns 2 when it cannot, the writer's own words on stderr and in the log.
+write_repairs() {
+  local cause status=0
+  cause="$({ printf '%s\n' "$1" | sed '/^$/d' > "${REPAIRS}"; } 2>&1)" || status=$?
+  if [ "${status}" -eq 0 ]; then return 0; fi
+  complain "ERROR cannot write ${REPAIRS} (exit ${status}): ${cause:-no reason given}"
+  return 2
+}
+
+# 0 when this repair is the QUIET_REPAIRS-th in 24 h (the count then starts again); 1: nothing to tell the founders;
+# 2: the count could not be read (it starts again from this repair, where the file can be written) or kept.
+repairs_to_tell() {
+  local now times seen
+  now="$(epoch_now)"
+  if ! times="$(recent_repairs "${now}")"; then
+    write_repairs "${now}"
+    return 2
+  fi
+  times="${times:+${times}$'\n'}${now}"
+  seen="$(printf '%s\n' "${times}" | wc -l | tr -d ' ')"
+  if [ "${seen}" -ge "${QUIET_REPAIRS}" ]; then times=""; fi
+  write_repairs "${times}" || return 2
+  if [ -z "${times}" ]; then return 0; fi
+  log "quiet: repair ${seen} in 24 h, told at ${QUIET_REPAIRS}"
+  return 1
+}
+
+# After a repair that worked, for reason $1 on Mac $2. An unknown count is told as such, never as QUIET_REPAIRS drops: a
+# connection that keeps dropping is not hidden by it. Returns 2 then, 3 when an alert could not be sent.
+tell_repaired() {
+  local counted=0
+  repairs_to_tell || counted=$?
+  case "${counted}" in
+    0) alert "repaired ($1)" "$(repaired_text "$2")" ;;
+    1) return 0 ;;
+    *) alert "repaired, count unavailable ($1)" "$(uncounted_text "$2")" || return; return 2 ;;
+  esac
 }
 
 repair() {
@@ -169,24 +235,22 @@ repair() {
   host="$(host_name)"
   if ! reapply_config; then
     complain "ERROR re-applying the Tailscale config failed, MagicDNS may be off, see ${LOG}"
-    alert "config not re-applied (${why})" \
-      "$(incomplete_text "${host}" "${why}" 'Re-applying the config failed, so MagicDNS may be off.')"
+    alert "config not re-applied (${why})" "$(incomplete_text "${host}")"
     return 1
   fi
   after="$(routes_ok)" || status=$?
   if [ "${status}" -eq 0 ]; then
     log "REPAIRED routes back on utun"
-    alert "repaired (${why})" "$(repaired_text "${host}" "${why}")"
+    tell_repaired "${why}" "${host}"
     return
   fi
   if [ "${status}" -eq 2 ]; then
     complain "ERROR cannot verify the repair: ${after}"
-    alert "repair not verified (${after})" \
-      "$(incomplete_text "${host}" "${why}" 'The config was re-applied, but the routes could not be read back.')"
+    alert "repair not verified (${after})" "$(incomplete_text "${host}")"
     return 2
   fi
   complain "STILL BROKEN after repair: ${after}"
-  alert "still broken (${after})" "$(broken_text "${host}" "${after}")"
+  alert "still broken (${after})" "$(broken_text "${host}")"
   return 1
 }
 

@@ -14,8 +14,8 @@ on, and the mirror logs each room message it handled in its ``sends.jsonl`` (``r
 
 - FAIL for each ``unresolved`` or ``error`` event; each ``question`` whose room message has no Telegram send in the
   mirror's log :data:`DUE_MINUTES` minutes after it was asked (no line, a line saying why the mirror did not send
-  it, or no mirror of that room on this host); each pending question asked in the window and older than the hook's
-  own timeout whose waiter still runs, and each unreadable pending file past that timeout, its miss and stderr naming
+  it, a first send later than that, or no mirror of that room on this host); each pending question asked in
+  the window and older than the hook's own timeout whose waiter still runs, and each unreadable pending file past that timeout, its miss and stderr naming
   what could not be read. A dead pid is not holding the question, nor is a pid that now runs a process started after
   the question (``Pending.count`` uses the same test; the hook closes such a record at the next question, audited
   ``question_abandoned``). Each miss is named with its Paris time, session, room and member;
@@ -34,7 +34,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from check_platform import room_delivery
@@ -119,14 +119,28 @@ def hook_timeout(settings: Json) -> timedelta:
     return timedelta(seconds=max(float(str(wait)) for wait in waits) + TIMEOUT_MARGIN_S)
 
 
-def _sent(mirrors: list[room_delivery.Mirror], message_id: int) -> str | None:
-    """``None`` when a mirror's log shows the question sent to Telegram (or rotated past it, which is not graded),
-    else why it did not reach Telegram."""
+def _send_time(line: Json, message_id: int, where: str) -> datetime:
+    """When the send that ``line`` of the log at ``where`` records reached Telegram."""
+    try:
+        return datetime.fromisoformat(str(line["at"])).astimezone(UTC)
+    except (KeyError, ValueError) as exc:
+        raise MeasureError(f"read {where}", f"{where}: the send line of #{message_id} has no ISO time `at`: "
+                                            f"{type(exc).__name__}: {exc}") from exc
+
+
+def _sent(mirrors: list[room_delivery.Mirror], message_id: int, asked: datetime) -> str | None:
+    """``None`` when a mirror's log shows the question sent to Telegram within :data:`DUE_MINUTES` of ``asked`` (or
+    rotated past it, which is not graded), else why it did not reach Telegram in time."""
     if not mirrors:
         return "its room has no Telegram mirror on this host"
-    lines = [line for mirror in mirrors for line in mirror.lines if line.get("message") == message_id]
-    if any(isinstance(line.get("telegram"), list) and line["telegram"] for line in lines):
-        return None
+    found = [(mirror.where, line) for mirror in mirrors for line in mirror.lines if line.get("message") == message_id]
+    lines = [line for _, line in found]
+    sends = [_send_time(line, message_id, where) for where, line in found
+             if isinstance(line.get("telegram"), list) and line["telegram"]]
+    if sends:
+        delay = min(sends) - asked
+        return None if delay <= timedelta(minutes=DUE_MINUTES) else (
+            f"sent {delay.total_seconds() / 60:.1f} min after it was asked, past the {DUE_MINUTES} min deadline")
     if lines:
         return f"the mirror did not send it ({lines[-1].get('reason', 'no Telegram id')})"
     covered = [room_delivery.covered_from(mirror.lines, mirror.where) for mirror in mirrors if mirror.lines]
@@ -154,7 +168,7 @@ def question_miss(ctx: Context, hub: str, event: Json, cache: dict[str, list[roo
     where = f"{room}/{event.get('member')} #{message_id}"
     if type(message_id) is not int:
         return Miss(at, str(event.get("session", "")), where, "the audit records no room message id")
-    why = _sent(_mirrors(ctx, hub, room, cache), message_id)
+    why = _sent(_mirrors(ctx, hub, room, cache), message_id, at)
     return None if why is None else Miss(at, str(event.get("session", "")), where, why)
 
 
@@ -176,11 +190,21 @@ def event_misses(ctx: Context, root: Path, hub: str) -> tuple[list[Miss], int]:
 
 
 def _pid_started(pid: int) -> float | None:
-    """When ``pid`` started (``ps -o lstart=``, whole seconds), ``None`` when it ended or its start is not readable."""
+    """When ``pid`` started (``ps -o lstart=``, whole seconds), ``None`` when it ended. A ``ps`` that gives no
+    start for a process that runs raises ``OSError`` with its exit status (as ``ask_settings.process_started``)."""
     done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False,
                           timeout=10, env={**os.environ, "LC_ALL": "C"})
     text = done.stdout.strip()
-    return datetime.strptime(text, "%a %b %d %H:%M:%S %Y").timestamp() if text else None
+    if done.returncode == 0 and text:
+        return datetime.strptime(text, "%a %b %d %H:%M:%S %Y").timestamp()
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):  # no such process, or a number no process can have
+        return None
+    except PermissionError:
+        pass  # it runs, as another user
+    raise OSError(f"ps -o lstart= -p {pid} exited {done.returncode} for a running process: "
+                  f"{done.stderr.strip() or 'no start time'}")
 
 
 def _waiter_alive(path: Path) -> bool:
@@ -271,8 +295,9 @@ def questions_row(ctx: Context) -> Row:
         text = f"{len(misses)} question(s) NOT reported in Telegram in 24 h: {named}{more}"
         return Row(ROW_ID, SECTION, Status.FAIL, text[:VALUE_CHARS], TARGET, evidence,
                    action="unresolved: register the session's member with its session_id or map its repository "
-                          "(`hstack room ask-hook map --repo <repo> --room <room> --member <member>`); not sent: "
-                          "read the room's room_telegram, room_delivery and room_inbound rows and fix the mirror")
+                          "(`hstack room ask-hook map --repo <repo> --room <room> --member <member>`); not sent or "
+                          "sent late: read the room's room_telegram, room_delivery and room_inbound rows and fix the "
+                          "mirror")
     return Row(ROW_ID, SECTION, Status.PASS, f"{asked} question(s) asked in 24 h; no miss among those due and "
                "within the send logs' retained coverage", TARGET, evidence)
 

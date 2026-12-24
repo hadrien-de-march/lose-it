@@ -38,7 +38,7 @@ STALE = timedelta(minutes=5)
 TARGET = ("a relay of the room (`hstack room telegram --room <room>`) with a Telegram chat reported to the room's hub "
           f"within {int(STALE.total_seconds() // 60)} min (or the room is declared `telegram: elsewhere` or `none`)")
 INSTALL = ("install the room's relay: `hstack room setup` (the repository's `room:` block), or `hstack room service "
-           "install --telegram {room} --hub-bot <bot> --group-id <chat id>`; a relay on an hstack older than its hub "
+           "install --telegram {room} --hub {hub} --hub-bot <bot> --group-id <chat id>`; a relay on an hstack older than its hub "
            "reports (room-hub-on-vps row 7) does not report: restart it on the current hstack")
 ELSEWHERE = ("if another hub serves this room's relay, set `telegram: elsewhere` on the room's entries of "
              "`check_platform.room_listeners` (`none` for a Telegram-less room), then `hstack sync`")
@@ -83,12 +83,12 @@ def _down(room: str, text: str, action: str, evidence: tuple[str, ...]) -> Row:
     return Row(f"{ROW_PREFIX}{room}", SECTION, Status.FAIL, value[:VALUE_CHARS], TARGET, evidence, action=action)
 
 
-def _service_hint(ctx: Context, room: str) -> str:
+def _service_hint(ctx: Context, hub: str, room: str) -> str:
     """How to start the relay again: kick its launchd service when its plist is on this host, else install it."""
     label = SERVICE_LABEL.format(room=room)
     if (ctx.home / "Library" / "LaunchAgents" / f"{label}.plist").is_file():
         return f"`launchctl kickstart -k gui/$(id -u)/{label}`, then read its log for why it stopped"
-    return f"restart the room's relay where it runs ({INSTALL.format(room=room)})"
+    return f"restart the room's relay where it runs ({INSTALL.format(room=room, hub=hub)})"
 
 
 def _who(bot: str, report: Json, now: datetime) -> str:
@@ -100,16 +100,16 @@ def grade(ctx: Context, hub: str, room: str, url: str, relays: dict[str, Json]) 
     """The row of one room from the relay reports its hub holds."""
     if not relays:
         return _down(room, f"no relay of the room ever reported to the hub {hub}",
-                     f"{INSTALL.format(room=room)}; {ELSEWHERE}", (url,))
+                     f"{INSTALL.format(room=room, hub=hub)}; {ELSEWHERE}", (url,))
     chats = {bot: report for bot, report in sorted(relays.items()) if has_chat(report)}
     if not chats:
         return _down(room, f"its relay report ({', '.join(sorted(relays))}) names no Telegram chat (group_id)",
-                     INSTALL.format(room=room), (url,))
+                     INSTALL.format(room=room, hub=hub), (url,))
     fresh = [bot for bot, report in chats.items() if age(report, ctx.now) <= STALE]
     if not fresh:
         newest = min(chats, key=lambda bot: age(chats[bot], ctx.now))
         return _down(room, f"{_who(newest, chats[newest], ctx.now)} (hub {hub}): the relay is gone or cannot reach "
-                     "its hub", _service_hint(ctx, room), (url,))
+                     "its hub", _service_hint(ctx, hub, room), (url,))
     text = (f"{'; '.join(_who(bot, chats[bot], ctx.now) for bot in fresh)} (hub {hub}); its polling health is "
             f"room_inbound/{room}")
     return Row(f"{ROW_PREFIX}{room}", SECTION, Status.PASS, text[:VALUE_CHARS], TARGET, (url,))

@@ -9,7 +9,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from claude_usage_burn_account import account_lines
-from claude_usage_burn_calib import Reading, append_reading, calibration_lines, compute_calibration, load_readings
+from claude_usage_burn_calib import (
+    Reading,
+    append_reading,
+    calibration_lines,
+    compute_calibration,
+    load_readings,
+    own_readings,
+)
 from claude_usage_burn_coldwake import cold_wake_record_lines, cold_wake_records
 from claude_usage_burn_desktop import cmd_calibrate_desktop
 from claude_usage_burn_drill import (
@@ -46,7 +53,6 @@ from claude_usage_burn_model import (
     EXIT_OVER,
     EXIT_UNCALIBRATED,
     EXIT_WARN,
-    FITTED_TOKENS_PER_PERCENT,
     LIMIT_LOOKBACK_HOURS,
     BurnError,
     ScanResult,
@@ -61,6 +67,8 @@ from claude_usage_burn_report import (
     session_table,
 )
 from claude_usage_burn_scan import Aggregate, aggregate, paris_label, scan, scan_files
+from claude_usage_burn_who import load_rate as _load_calibration
+from claude_usage_burn_who import reading_account
 
 
 def _scan_window(
@@ -139,15 +147,17 @@ def _new_reading(args: argparse.Namespace, readings: list[Reading], state: Path,
     opens a week and carries its reset instant, since that week began (hstack#4560)."""
     since: float | None = None
     scan_note = "first reading: baseline recorded, no effective-token delta yet"
+    own = own_readings(readings, args.account)
     if readings:
         if at <= readings[-1].at:
             raise BurnError(
                 f"reading at {paris_label(at)} is not after the previous reading at "
                 f"{paris_label(readings[-1].at)} in {state}"
             )
-        since, scan_note = _effective_since(args, readings[-1], at)
-    reading = Reading(at, args.weekly_percent, since, args.weights, args.week_resets_at)
-    reading, start_note = with_week_start_baseline(args, readings, reading)
+    if own:
+        since, scan_note = _effective_since(args, own[-1], at)
+    reading = Reading(at, args.weekly_percent, since, args.weights, args.week_resets_at, account=args.account)
+    reading, start_note = with_week_start_baseline(args, own, reading)
     return reading, f"{scan_note}\n{start_note}" if start_note else scan_note
 
 
@@ -157,6 +167,7 @@ def _calibrate_one_reading(args: argparse.Namespace) -> int:
     if meter is not None:
         state = meter_state_file(state, meter)
     weights: Weights = args.weights
+    args.account = reading_account(args)
     at: datetime = args.at or datetime.now(UTC)
     readings = load_readings(state)
     if args.week_resets_at is not None and args.week_resets_at <= at:
@@ -166,30 +177,11 @@ def _calibrate_one_reading(args: argparse.Namespace) -> int:
     reading, scan_note = _new_reading(args, readings, state, at)
     append_reading(state, reading)
     readings.append(reading)
-    print(f"recorded weekly {args.weekly_percent:g}% at {paris_label(at)} in {state}")
+    print(f"recorded weekly {args.weekly_percent:g}% of account {args.account} at {paris_label(at)} in {state}")
     print(scan_note)
     for line in calibration_lines(compute_calibration(readings, weights, at), weights):
         print(line)
     return EXIT_OK
-
-
-def _load_calibration(args: argparse.Namespace, as_of: datetime) -> tuple[Path, float | None, str]:
-    """(state file, effective tokens per 1%, how that rate was obtained): measured, else the fit.
-
-    The fit (hstack#3327, QTP #16184) is stated at the DEFAULT weights; it never stands in under
-    overridden weights, whose scale it does not describe.
-    """
-    state = Path(args.state_file).expanduser()
-    calibration = compute_calibration(load_readings(state), args.weights, as_of)  # the report's end (4588 r2)
-    rate = calibration.tokens_per_percent
-    if rate is not None:
-        return state, rate, f"calibration {_n(rate)} per 1% ({calibration.source})"
-    if args.weights == Weights():
-        return state, FITTED_TOKENS_PER_PERCENT, (
-            f"calibration FITTED {_n(FITTED_TOKENS_PER_PERCENT)} per 1% (the 2026-10-23 multi-source fit at "
-            "the default weights; two readings recorded with `calibrate` replace it)"
-        )
-    return state, None, ""
 
 
 def _account_block(args: argparse.Namespace, rate: float | None, hours: float, end: datetime,

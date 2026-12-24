@@ -35,13 +35,8 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from _deferral_theme_close import SectionState, unfenced_lines
-from _deferral_theme_sections import (
-    ACTIONS_BOT_LOGINS,
-    Section,
-    ThemeSectionError,
-    counted_sections,
-    is_theme_tracker,
-)
+from _deferral_theme_sections import ACTIONS_BOT_LOGINS, Section, ThemeSectionError, counted_sections, is_theme_tracker
+from _deferral_tracker_grammar import per_parent_number
 from _theme_void_bodies import void_checked_bodies, void_checked_section_state, void_checked_theme_body
 
 #: The first line of an Agent Review VERDICT (a healthcheck or INFRASTRUCTURE comment grades nothing).
@@ -190,25 +185,26 @@ def graded_material(issue: Mapping[str, object], permission_for: Callable[[str],
                     parents: frozenset[int], upto: int, folded: Callable[[str], frozenset[tuple[int, str]]],
                     run_gh: Callable[[Sequence[str]], str]) -> str:
     """Tracker ``tracker``'s digest material as the review hashed it, rebuilt from ``issue`` (``gh issue view``) now:
-    a per-parent tracker's body whole; a theme tracker's ``tracker_material`` of its first ``upto`` counted sections
-    (the highest ordinal the verdict graded on it), read as the reviewer read them (``void_checked_bodies``: writer
-    checked, past a partial's void seal, whose PR ``run_gh`` reads). Sections are append-only, so one appended after
-    the review is past ``upto``; an edit inside it changes the material. A verdict digested before the reviewer read
-    past a void seal graded only sections before it, whose ordinals are unchanged, so it still matches. ``folded``
-    answers the sections moved off the tracker from its WHOLE body: a moved section may sit past ``upto``."""
+    a per-parent TITLED tracker's body whole, whatever marker it quotes; a theme tracker's ``tracker_material`` of its
+    first ``upto`` counted sections (the highest ordinal graded on it), read as the reviewer read them
+    (``void_checked_bodies``: writer checked, past a partial's void seal, whose PR ``run_gh`` reads). Sections are
+    append-only, so one appended after the review is past ``upto``; an edit inside it changes the material. A verdict
+    digested before the reviewer read past a void seal graded only sections before it, whose ordinals are unchanged:
+    it still matches. ``folded`` answers the moved sections from the WHOLE body: one may sit past ``upto``."""
     from _own_pr_review_state_manifest import ManifestError, theme_tracker_body  # noqa: PLC0415 -- the writer
     from _theme_inventory_scope import tracker_material  # noqa: PLC0415 -- the reviewer's own material
 
     title, body, comments = issue.get("title"), issue.get("body"), issue.get("comments")
     if not isinstance(title, str) or not isinstance(body, str):
         raise ThemeSectionError(f"tracker {tracker}: unreadable title or body; its graded material cannot be rebuilt")
-    if not is_theme_tracker(title, body):  # by title or marker, as the watchdog reads its trackers
+    per_parent = per_parent_number(title) is not None or re.match(r"(?i)deferred .*findings from #\d", title)
+    if per_parent or not is_theme_tracker(title, body):  # every per-parent title, of any severity
         return body
     if not isinstance(comments, list):
         raise ThemeSectionError(f"theme tracker {tracker}: `gh issue view` returned no comment list")
-    counted, _sealed_by = counted_sections(void_checked_bodies(
-        comments, permission_for, run_gh=run_gh, repo=tracker.rsplit("#", 1)[0], tracker=_number(tracker)))
     try:
+        counted, _sealed_by = counted_sections(void_checked_bodies(
+            comments, permission_for, run_gh=run_gh, repo=tracker.rsplit("#", 1)[0], tracker=_number(tracker)))
         prefix = theme_tracker_body([section.body for section in counted[:upto]], limit=None, lenient=True)
         whole = theme_tracker_body([section.body for section in counted], limit=None, lenient=True)
         return tracker_material(prefix, theme=True, parents=parents, folded=folded(whole))
@@ -370,30 +366,30 @@ def issue_open(row: Mapping[str, object], tracker: int) -> bool:
     state = row.get("state")
     if state not in ("OPEN", "CLOSED"):
         raise ThemeSectionError(f"theme tracker #{tracker}: `gh issue view` answered state {state!r}, neither OPEN "
-                                "nor CLOSED; nothing ticked or closed")
+                                "nor CLOSED, so whether it is still open is unknown")
     return state == "OPEN"
 
 
 def close_when_done(run_gh: Callable[[list[str]], str], repo: str, tracker: int, after: SectionState, pr_number: int,
-                    view: Callable[..., Mapping[str, object]], permission_for: Callable[[str], str]) -> str:
+                    view: Callable[..., Mapping[str, object]], permission_for: Callable[[str], str]
+                    ) -> tuple[str, SectionState]:
     """Close theme tracker ``tracker`` once EVERY counted section reads ticked (founders' decision 2026-12-21), on
     *after* AND on the final read right before the close (hstack#6951: a section another deferral appended between
-    the tick and the close keeps it open); an open section, or a tracker already closed, leaves it. What was done,
-    as a suffix of the watchdog's tick report. *view* is ``gh issue view`` of ``(run_gh, repo=, number=)``."""
+    the tick and the close keeps it open); an open section, or a tracker already closed, leaves it. The suffix of
+    the watchdog tick report, and the last state counted. *view*: ``gh issue view`` of ``(run_gh, repo=, number=)``."""
     if not after.counted or after.open_parents or after.open_sections:
-        return ""
+        return "", after
     latest = view(run_gh, repo=repo, number=tracker)
     if not issue_open(latest, tracker):
-        return ""
+        return "", after
     comments = latest.get("comments")
     if not isinstance(comments, list):
         raise ThemeSectionError(f"theme tracker #{tracker}: `gh issue view` returned no comment list; not closed")
-    # Past a partial's void seal, as the append path counts (lose-it#26798): a section posted after it
-    # keeps the tracker open; an unreadable sealer refuses the close.
+    # Past a partial's void seal, as the append path counts: a later section, or an unreadable sealer, stops the close.
     now = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     if not now.counted or now.open_parents or now.open_sections:
-        return "; tracker left open (a section was added before the close)"
+        return "; tracker left open (a section was added before the close)", now
     run_gh(["issue", "close", str(tracker), "--repo", repo, "--reason", "completed", "--comment",
             f"Every counted section of this tracker is ticked done (the last by #{pr_number}); closed by the Medium "
             "Defer Watchdog. A new deferral of this theme files a new tracker."])
-    return "; tracker closed (every counted section done)"
+    return "; tracker closed (every counted section done)", now

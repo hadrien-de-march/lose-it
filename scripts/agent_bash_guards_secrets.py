@@ -41,6 +41,7 @@ quote, a command substitution, a heredoc fed to a shell) that names one of these
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 from collections.abc import Iterator
@@ -61,6 +62,11 @@ REDACT = "python3 scripts/redact_env.py"
 DUMP = f"env -0 | {REDACT}"
 TRUSTED_REDACTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), FORMS.REDACTOR)
 _MAX_DEPTH = 4
+# What ``_operand_after_case`` looks for, each after the one before it: a substitution closed by a parenthesis, the
+# word ``case``, and an operand that makes the command around the substitution print secrets.
+_CASE_THEN_OPERAND = (re.compile(r"[$<>]\("), re.compile(r"(?<![\w-])case(?![\w-])"),
+                      re.compile(r"\.env|(?<![\w-])(?:environ|inspect)(?![\w-])"))
+_QUOTING = re.compile(r"\\\n|['\"\\]")  # a line continuation, a quote, an escape
 _LABEL_CHARS = 80
 _LOGGED_CHARS = 500
 Finding = tuple[int, str]
@@ -167,6 +173,22 @@ def _stages(script: str) -> Iterator[tuple[str, str, list[str]]]:
                 yield before, piece, raw
 
 
+def _operand_after_case(script: str) -> bool:
+    """Whether a secret operand follows a ``case`` inside a substitution (``cat $(case x in a) echo;; esac) .env``).
+
+    The lone ``)`` of a ``case`` pattern reads as the substitution's end, which cuts the operands after it off their
+    command. Telling the two apart takes the shell's whole grammar (three review rounds of #7263 each found one more
+    form), so this looks at the text alone, quoting removed, and errs closed. A command NAME there (``env``) needs no
+    such test: the floor pass of ``reading_passes`` reads it."""
+    text, at = _QUOTING.sub("", script), 0
+    for wanted in _CASE_THEN_OPERAND:
+        found = wanted.search(text, at)
+        if found is None:
+            return False
+        at = found.end()
+    return True
+
+
 def _pipelines(script: str, where: Where, depth: int) -> Finding:
     """The worst finding of ``script``: every piece that prints an environment is refused (only a whole command that
     is an exact template passes, before this runs); one whose output is sent away (``> file``) reads ``LEAKS``."""
@@ -178,6 +200,8 @@ def _pipelines(script: str, where: Where, depth: int) -> Finding:
         if kind == FORMS.PRINTS and _stdout_away(redirections(piece)):
             kind = FORMS.LEAKS
         worst = _worse(worst, kind, label_of(raw))
+    if worst[0] == FORMS.NONE and _operand_after_case(stripped):
+        return FORMS.LEAKS, "a command this guard cannot read (a `case` in a substitution, then a secret operand)"
     return worst
 
 

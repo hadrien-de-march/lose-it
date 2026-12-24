@@ -40,6 +40,10 @@ from _deferral_theme_sections import (
 )
 from _theme_inventory_scope import partial_tracker_numbers
 from deferral_pickup_payload import PickupCheckError, _decode_gh_json
+from deferral_tracker_match import shas_match
+
+#: The rows ``gh pr view --json closingIssuesReferences`` asks GraphQL for: one page, with no word of a next one.
+_CLOSING_PAGE = 100
 
 
 def fetch_pr_body(repo: str, pr: int) -> str:
@@ -83,7 +87,7 @@ def partial_follow_up(repo: str, state: SectionState, follow_up: int) -> str | N
 
 
 def destination_reader(repo: str) -> CountedFor:
-    """The counted sections of a fold destination, read once per tracker. A sealed destination is a
+    """The counted sections of a fold destination, read once per tracker. A sealed or CLOSED destination is a
     ``ThemeSectionError`` (``fold_problems`` names it, as the close check's ``counted_reader`` does); an unreadable
     one is a ``PickupCheckError`` (exit 1): a failed read never passes as a partial fold."""
 
@@ -96,9 +100,22 @@ def destination_reader(repo: str) -> CountedFor:
         if state.sealed_by is not None:
             raise ThemeSectionError(f"theme tracker #{tracker} is sealed by #{state.sealed_by}, so it takes no "
                                     "section; fold into an open tracker of the theme instead")
+        if not _is_open(repo, tracker):  # closed by hand it carries no seal, and nobody works its sections
+            raise ThemeSectionError(f"theme tracker #{tracker} is closed, so the sections moved there would be "
+                                    "dropped; fold into an open tracker of the theme instead")
         return state.counted
 
     return read
+
+
+def _is_open(repo: str, tracker: int) -> bool:
+    """Whether fold destination ``repo#tracker`` is OPEN; any answer but OPEN or CLOSED is a PickupCheckError."""
+    raw = listing.run_gh(["issue", "view", str(tracker), "--repo", repo, "--json", "state"])
+    parsed = _decode_gh_json(raw, f"`gh issue view {tracker} --json state` (repo {repo})")
+    state: object = parsed.get("state") if isinstance(parsed, dict) else None
+    if state not in ("OPEN", "CLOSED"):
+        raise PickupCheckError(f"cannot verify fold destination {repo}#{tracker}: gh gave state {state!r}")
+    return state == "OPEN"
 
 
 def fetch_closing(repo: str, pr: int) -> frozenset[int]:
@@ -109,6 +126,9 @@ def fetch_closing(repo: str, pr: int) -> frozenset[int]:
     refs = parsed.get("closingIssuesReferences") if isinstance(parsed, dict) else None
     if not isinstance(refs, list):
         raise PickupCheckError(f"gh pr view {repo}#{pr} gave no closingIssuesReferences list: {raw[:160]!r}")
+    if len(refs) >= _CLOSING_PAGE:
+        raise PickupCheckError(f"gh pr view {repo}#{pr} gave {len(refs)} closing issues, a full page of "
+                               f"{_CLOSING_PAGE}: it may be cut, so what the PR closes is unknown; split the ledger PR")
     return frozenset(_closing_number(ref, repo, pr) for ref in refs) - {0}
 
 
@@ -141,14 +161,17 @@ def folded_parents(repo: str, state: SectionState, body: str, declared: frozense
 def fold_destinations(repo: str, state: SectionState, follow_up: int, parent: int, head: str) -> frozenset[int]:
     """The destinations of PR ``follow_up``'s fold lines that move this pickup's section ``(parent, head)`` off
     tracker ``state`` and verify there: each holds that ``(parent, Source SHA)`` because the fold put it there, so
-    it is no competing sibling tracker. Any other tracker citing the section still stands the pickup down."""
-    sha = head.lower()
-    mine = [s for s in state.open_sections if s.parent == parent and s.source_sha == sha]
-    lines = [line for line in fold_lines(body_prose(fetch_pr_body(repo, follow_up)))
-             if (line.source, line.parent, line.source_sha) == (state.tracker, parent, sha)]
+    it is no competing sibling tracker. Any other tracker citing the section still stands the pickup down. A stamp may
+    be shorter than ``head`` (7 to 40 digits), as the pickup accepts; a line verifies by its section's exact stamp."""
+    mine = [s for s in state.open_sections if s.parent == parent and shas_match(s.source_sha, head)]
     reader = destination_reader(repo)
-    return frozenset(line.destination for line in lines
-                     if mine and not fold_problems(state.tracker, mine, [line], reader, closing=frozenset()))
+    found: set[int] = set()
+    for line in fold_lines(body_prose(fetch_pr_body(repo, follow_up))):
+        exact = [s for s in mine if s.source_sha == line.source_sha]
+        if (line.source, line.parent) == (state.tracker, parent) and exact:
+            if not fold_problems(state.tracker, exact, [line], reader, closing=frozenset()):
+                found.add(line.destination)
+    return frozenset(found)
 
 
 def report_unsealed(where: str, partial: str | None) -> int:

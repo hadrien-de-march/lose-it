@@ -28,8 +28,13 @@ def view_with_closing_refs(
 
 
 def view_issue_with_closing_refs(run_gh: GhRunner, *, repo: str, number: int) -> dict[str, object]:
-    """Issue ``repo#number`` as :data:`VIEW_FIELDS` plus its closing PRs; another issue's answer is refused."""
+    """Issue ``repo#number`` as :data:`VIEW_FIELDS` plus its closing PRs; another issue's answer is refused, and so is
+    a ``state`` that is neither OPEN nor CLOSED: every reader compares it with ``OPEN``, so an answer without it would
+    read as a closed tracker, whose open section is then recovered on a second one."""
     row = dtk._parsed_json(run_gh, ["issue", "view", str(number), "--repo", repo, "--json", VIEW_FIELDS])
     if not isinstance(row, dict) or row.get("number") != number:
         raise OrchestrateDeferError(f"gh issue view {repo}#{number} answered {str(row)[:160]!r}, not that issue")
+    if row.get("state") not in ("OPEN", "CLOSED"):
+        raise OrchestrateDeferError(f"gh issue view {repo}#{number} answered state {row.get('state')!r}, neither OPEN "
+                                    "nor CLOSED")
     return view_with_closing_refs(run_gh, row, repo=repo, number=number)

@@ -66,12 +66,11 @@ Each agent checks every file in their assigned batch against these categories:
 
 ### 6. Dependency & Supply Chain
 
-- [ ] Python packages with known vulnerabilities (`pip audit`)
-- [ ] npm packages with known vulnerabilities (`npm audit`)
+- [ ] Python and npm packages with known vulnerabilities (`python3 scripts/dependency_audit --ref origin/main`)
 - [ ] Pinned vs floating dependency versions (floating = supply chain risk)
 - [ ] Unused dependencies that increase attack surface
 
-**Fix:** Run `pip audit` and `npm audit`. Pin critical dependencies. Remove unused packages.
+**Fix:** Run `python3 scripts/dependency_audit --ref origin/main`; its table names the version that fixes each hole. Pin critical dependencies. Remove unused packages.
 
 ## How To Execute
 

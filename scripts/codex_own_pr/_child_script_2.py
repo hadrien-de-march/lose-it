@@ -28,7 +28,7 @@ def part_07(_v: ScriptVars) -> str:
         # missing/stale in a fresh worktree or changed by other git
         # activity. The temp ref gives us a deterministic object to
         # compare against and keeps failures loud in one transcript.
-        '      if (cd "$WORKTREE_PATH" && git fetch --quiet --no-tags --refmap= origin "refs/heads/${pr_head}:${salvage_tracking_ref}") >>"$salvage_log" 2>&1; then\n'
+        '      if (cd "$WORKTREE_PATH" && git fetch --quiet --no-tags --no-write-fetch-head --refmap= origin "refs/heads/${pr_head}:${salvage_tracking_ref}") >>"$salvage_log" 2>&1; then\n'
         '        local ahead=0 ahead_probe=""\n'
         '        local ahead_probe_failed=0\n'
         '        if ahead_probe="$(cd "$WORKTREE_PATH" && git rev-list --count "${salvage_tracking_ref}..HEAD" 2>>"$salvage_log")"; then\n'
@@ -190,7 +190,7 @@ def part_10(_v: ScriptVars) -> str:
         '                      cat "$salvage_log" >&2\n'
         '                    else\n'
         '                    local live_base_ref="refs/own-pr-salvage-livebase/${PR_NUMBER}-$$"\n'
-        '                    if (cd "$WORKTREE_PATH" && git fetch --quiet --no-tags --refmap= origin "refs/heads/${live_base}:${live_base_ref}") >>"$salvage_log" 2>&1; then\n'
+        '                    if (cd "$WORKTREE_PATH" && git fetch --quiet --no-tags --no-write-fetch-head --refmap= origin "refs/heads/${live_base}:${live_base_ref}") >>"$salvage_log" 2>&1; then\n'
         '                      if live_oid="$(cd "$WORKTREE_PATH" && git rev-parse "$live_base_ref" 2>>"$salvage_log")"; then\n'
         '                        if [[ "$live_oid" == "$sidecar_oid" ]]; then\n'
         '                          retarget_check_passed=1\n'

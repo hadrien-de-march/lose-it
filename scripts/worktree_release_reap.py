@@ -72,12 +72,14 @@ def _age_seconds(path: Path) -> float | None:
     return time.time() - int(epoch) if epoch.isdigit() else None
 
 
-def sweep(directory: Path) -> None:
-    """Delete the old tombstones a crashed or killed reaper left."""
+def sweep(directory: Path) -> bool:
+    """Delete the old tombstones a crashed or killed reaper left; False when one of them could not be deleted."""
+    ok = True
     for entry in sorted(directory.iterdir()):
         age = _age_seconds(entry)
         if is_tombstone(entry) and age is not None and age > SWEEP_AFTER_SECONDS:
-            reap(entry)
+            ok = reap(entry) and ok
+    return ok
 
 
 def _slot_of(checkout: Path) -> Path:
@@ -177,9 +179,9 @@ def main(argv: list[str]) -> int:
     if argv[0] == "start":
         return start(tombstone)
     ok = reap(tombstone)
-    sweep(tombstone.parent)
-    swept = sweep_pending(tombstone.parent.parent / PENDING_DIR)
-    return 0 if ok and swept else 1
+    swept = sweep(tombstone.parent)
+    pending_swept = sweep_pending(tombstone.parent.parent / PENDING_DIR)
+    return 0 if ok and swept and pending_swept else 1
 
 
 if __name__ == "__main__":

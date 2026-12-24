@@ -133,14 +133,18 @@ def grok_argvs(path: Path) -> list[list[str]]:
 
 
 def runtimes(ctx: Context) -> list[Runtime]:
-    """Claude, Codex and Grok, at the folders each one reads (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``)."""
+    """Claude, Codex and Grok, at the folders each one reads (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``); each install
+    command names the very file its row reads, so the repair never writes to another profile."""
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or ctx.home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or ctx.home / ".codex")
     grok = ctx.home / ".grok"
-    return [Runtime("claude", claude, claude / "settings.json", claude_argvs, "hstack room ask-hook install"),
-            Runtime("codex", codex, codex / "config.toml", codex_argvs, "hstack room ask-notify install codex"),
-            Runtime("grok", grok, grok / "hooks" / "hstack-room-ask.json", grok_argvs,
-                    "hstack room ask-notify install grok")]
+    settings, config, hooks = claude / "settings.json", codex / "config.toml", grok / "hooks" / "hstack-room-ask.json"
+    return [Runtime("claude", claude, settings, claude_argvs,
+                    f"hstack room ask-hook install --settings {shlex.quote(str(settings))}"),
+            Runtime("codex", codex, config, codex_argvs,
+                    f"hstack room ask-notify install codex --file {shlex.quote(str(config))}"),
+            Runtime("grok", grok, hooks, grok_argvs,
+                    f"hstack room ask-notify install grok --file {shlex.quote(str(hooks))}")]
 
 
 def ours(argv: list[str], runtime: str) -> bool:

@@ -193,7 +193,7 @@ def openssl_signer(key_path: Path) -> Signer:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise AppTokenError(f"could not run openssl to sign with {key_path} ({type(exc).__name__})") from exc
         if done.returncode != 0 or not done.stdout:
-            said = done.stderr.decode("utf-8", errors="replace").strip()[:200] or "no stderr"
+            said = " ".join(done.stderr.decode("utf-8", errors="replace").split())[:200] or "no stderr"
             raise AppTokenError(f"openssl could not sign with {key_path} (exit {done.returncode}): {said}")
         return done.stdout
 
@@ -231,7 +231,7 @@ def _refusal(exc: HTTPError) -> str:
     except (OSError, ValueError):
         return ""
     message = node.get("message") if isinstance(node, dict) else None
-    return f": {message[:200]}" if isinstance(message, str) else ""
+    return f": {' '.join(message.split())[:200]}" if isinstance(message, str) else ""
 
 
 def parse_token(raw: bytes) -> AppToken:
@@ -263,14 +263,21 @@ def cache_path(root: Path, config: AppConfig) -> Path:
 
 
 def read_cache(path: Path, now: float) -> AppToken | None:
-    """The cached token when it has more than :data:`RENEW_MARGIN_SECONDS` left; an absent or unusable file is a
-    miss (a fresh token replaces it), never an error."""
+    """The cached token when it has more than :data:`RENEW_MARGIN_SECONDS` left. An absent file is a silent miss; an
+    unreadable or malformed one is said on stderr, by path and kind of failure (never its contents), and a fresh token
+    replaces it."""
     try:
         node = json.loads(path.read_text(encoding="utf-8"))
-        token = AppToken(str(node["token"]), float(node["expires_at"]), dict(node["permissions"]))
-    except (OSError, ValueError, KeyError, TypeError):
+        token = AppToken(node["token"], float(node["expires_at"]), dict(node["permissions"]))
+        if not isinstance(token.token, str) or not token.token:
+            raise TypeError("the cached token is not a non-empty string")
+    except FileNotFoundError:
         return None
-    return token if token.token and token.expires_at - now > RENEW_MARGIN_SECONDS else None
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        print(f"hstack/gh-app: WARN the installation token cache {path} could not be read ({type(exc).__name__}); "
+              "minting a fresh token", file=sys.stderr)
+        return None
+    return token if token.expires_at - now > RENEW_MARGIN_SECONDS else None
 
 
 def write_cache(path: Path, token: AppToken) -> None:

@@ -264,8 +264,7 @@ def tracker_material(body: str, *, theme: bool, parents: frozenset[int] | None, 
     section comments count, each by an author with write, maintain or admin permission, up to the first
     ``**Sealed by:**`` comment that is not void (:func:`seal_is_void`); cross-links, ``**Sections done by:**`` ticks, discussion and anything after the
     first seal never count. Of those, :func:`theme_scope` keeps the sections *parents* names (else ``1..upto``),
-    less the sections a docs-ledger PR folds away (*folded*, :func:`verified_folded`).
-    """
+    less the sections a docs-ledger PR folds away (*folded*, :func:`verified_folded`)."""
     return theme_scope(body, parents, upto, folded) if theme else body
 
 
@@ -349,25 +348,26 @@ def scoped_originals(
     return [o for section in scoped_sections(body, parents, upto, folded) for o in section["originals"]]
 
 
-def theme_scope(
-    body: str, parents: frozenset[int] | None, upto: int | None = None, folded: Folded = frozenset()
-) -> str:
-    """The digest material of a theme tracker *body*: the declaration that chose the scope (the sorted named
-    parents, or ``null`` for the implicit scope, so editing or removing the ``Sections:`` line invalidates the
-    verdict: hstack#5644) and :func:`scoped_sections`, as canonical JSON.
-
-    The review size limit binds THIS material, never the whole tracker (hstack#5669): a tracker filed before the
-    16 KB cap (2026-12-13) may be past the limit, so a follow-up naming one small section of a 58 KB tracker reviews
-    normally, and one whose own
-    sections exceed :data:`BODY_BYTE_LIMIT` is a :class:`ManifestError` naming them (the classifier and the
-    reviewer's render both call this)."""
-    from _own_pr_review_state_manifest import ManifestError  # the chain, only when hashing
-
+def scope_material(body: str, parents: frozenset[int] | None, upto: int | None = None,
+                   folded: Folded = frozenset()) -> tuple[str, list[ScopedSection]]:
+    """:func:`theme_scope`'s text and its sections, whatever its size: the deferral writer weighs it before a post."""
     sections = scoped_sections(body, parents, upto, folded)
     scope: dict[str, object] = {"parents": sorted(parents) if parents is not None else None, "sections": sections}
     if folded:  # only then: an unfolded scope keeps the digest every earlier verdict was bound to
         scope["folded"] = sorted([parent, sha] for parent, sha in folded)
-    material = SCOPE_MARKER + "\n" + json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return SCOPE_MARKER + "\n" + json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")), sections
+
+
+def theme_scope(body: str, parents: frozenset[int] | None, upto: int | None = None,
+                folded: Folded = frozenset()) -> str:
+    """The digest material of a theme tracker *body*: the declaration that chose the scope (the sorted named
+    parents, or ``null`` for the implicit scope, so editing or removing the ``Sections:`` line invalidates the
+    verdict: hstack#5644) and :func:`scoped_sections`, as canonical JSON.
+    The review size limit binds THIS material, never the whole tracker (hstack#5669): a follow-up naming one small
+    section of a 58 KB tracker reviews normally, and one whose own sections exceed :data:`BODY_BYTE_LIMIT` is a
+    :class:`ManifestError` naming them (the classifier and the reviewer's render both call this)."""
+    from _own_pr_review_state_manifest import ManifestError  # the chain, only when hashing
+    material, sections = scope_material(body, parents, upto, folded)
     size = len(material.encode("utf-8"))
     if size > BODY_BYTE_LIMIT:
         named = ", ".join(f"#{s['parent']}" for s in sections) or "none"

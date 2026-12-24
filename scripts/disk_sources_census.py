@@ -50,6 +50,7 @@ def _totals(readings: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return {"sources": len(readings), "measured": len(measured), "measured_gib": round(total, 3),
             "apparent_gib": round(apparent, 3), "unmeasured": sorted(set(readings) - set(measured)),
             "carried": sum(1 for r in measured.values() if r.get("carried")),
+            "lower_bounds": sum(1 for r in measured.values() if not history.exact(r)),
             "methods": sorted({str(r.get("method")) for r in measured.values()})}
 
 
@@ -81,7 +82,9 @@ def rates(line: dict[str, Any], lines: list[dict[str, Any]], window_h: float,
 
 
 def _age_h(line: dict[str, Any], reading: dict[str, Any]) -> float | None:
-    return None if not reading.get("as_of") else (float(line["at_epoch"]) - history.epoch(reading["as_of"])) / 3600
+    """Hours since the reading's bytes were read: ``as_of``, or the attempt that gave a lower bound (never stamped)."""
+    when = reading.get("as_of") or (reading.get("attempted_at") if reading.get("gib") is not None else None)
+    return None if not when else (float(line["at_epoch"]) - history.epoch(when)) / 3600
 
 
 def _row(catalog: config.Catalog, line: dict[str, Any], name: str, rate: dict[str, Any] | None) -> dict[str, Any]:
@@ -93,7 +96,8 @@ def _row(catalog: config.Catalog, line: dict[str, Any], name: str, rate: dict[st
             "rate": None if rate is None else rate["net"], "gross": None if rate is None else rate["gross"],
             "rate_basis": "UNRATED: fewer than two readings" if rate is None else rate["basis"], "class": klass,
             "owner": owner, "method": reading.get("method"), "age_h": None if age is None else round(age, 1),
-            "reason": reading.get("reason"), "stale": bool(age is not None and age > STALE_H),
+            "carried": bool(reading.get("carried")), "reason": reading.get("reason"),
+            "stale": bool(age is not None and age > STALE_H),
             "lower_bound": reading.get("gib") is not None and not history.exact(reading),  # older partials too
             "private_bytes": reading.get("private_bytes")}
 

@@ -16,7 +16,7 @@ worktree event log, worktree_events.py), so a reap shows at once; claims since t
 
 The verdict, on the first line of the text and in ``verdict`` of ``--json``:
 
-* ``OK``: no budgeted resource of the request is above its budget. An actor with no budget at all is OK.
+* ``OK``: no budgeted resource of the request is above its budget. With no budget at all, an OK says so.
 * ``OVER``: at least one is; each is named with its reading, its budget and the measure's time. A lower bound (a
   partial disk sum) above the budget is OVER.
 * ``UNKNOWN``: the check cannot tell (no history, a stale one under ``--no-measure``, an unreadable config, a
@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import actor_budgets_history as history
+from actor_budgets_cells import note_text, reading_notes
 from actor_budgets_config import OTHER_REPO, RESOURCES, Budget, Budgets
 from actor_budgets_credit import freed_since, layout_name, of_actor
 from actor_budgets_newest import Newest, newest_due
@@ -69,7 +70,7 @@ LABELS = {"ai_percent_per_hour": "AI %/h", "ram_gib": "RAM GiB", "cpus": "CPUs",
 
 @dataclass
 class Check:
-    """What one check found; ``problems`` are the reasons for an UNKNOWN."""
+    """What one check found; ``problems`` are the reasons for an UNKNOWN, ``standing`` is what an OK means."""
 
     repo: str
     runtime: str
@@ -78,6 +79,7 @@ class Check:
     cells: list[dict[str, object]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    standing: str = "within its budget"
 
 
 def config_path(explicit: str, env: Mapping[str, str], fallback: Path) -> tuple[Path, str]:
@@ -156,7 +158,7 @@ def judge(name: str, budget: float, row: Mapping[str, object] | None, credit_gib
     else:
         state = "UNKNOWN" if partial else "OK"
     return {"resource": name, "budget": budget, "used": None if used is None else round(used, 3),
-            "partial": partial, "state": state}
+            "partial": partial, "state": state, **(reading_notes(row).get(name, {}) if row is not None else {})}
 
 
 def cells_of(budget: Budget, row: Mapping[str, object] | None, resources: Sequence[str],
@@ -173,7 +175,8 @@ def verdict(check: Check) -> str:
 
 def cell_text(cell: Mapping[str, object]) -> str:
     used = "unmeasured" if cell["used"] is None else f"{'>=' if cell['partial'] else ''}{cell['used']:g}"
-    return f"{LABELS[str(cell['resource'])]} {used} against a budget of {cell['budget']:g} ({cell['state']})"
+    against = f"against a budget of {cell['budget']:g} ({cell['state']})"
+    return f"{LABELS[str(cell['resource'])]} {used} {against}{note_text(cell)}"
 
 
 @dataclass(frozen=True)
@@ -262,6 +265,7 @@ def evaluate(check: Check, sources: Sources, resources: Sequence[str], max_age_h
     budget = sources.budgets.of(check.repo, check.runtime)
     asked = [name for name in resources if name in budget.limits]
     if not asked:
+        check.standing = f"without a budget for {', '.join(LABELS[name] for name in resources)}, so nothing was checked"
         check.notes.append(f"no budget for {', '.join(resources)} of this actor ({budget.source}): nothing to check")
         return check
     line = _measure_line(check, sources, max_age_hours, now)
@@ -294,20 +298,18 @@ def document(check: Check, override: str = "", logged: str = "") -> dict[str, ob
     return {"verdict": found, "actor": actor_name(check.repo, check.runtime), "repo": check.repo,
             "runtime": check.runtime, "config": check.config, "measure": check.measure, "resources": check.cells,
             "over": [cell["resource"] for cell in check.cells if cell["state"] == "OVER"],
-            "problems": check.problems, "notes": check.notes, "override": override or None,
-            "override_log": logged or None}
+            "problems": check.problems, "notes": check.notes, "standing": check.standing if found == "OK" else None,
+            "override": override or None, "override_log": logged or None}
 
 
 def render(found: Mapping[str, object]) -> str:
     """The text answer: the verdict line, then one line per budgeted resource and per note."""
-    cells, measure, notes = found["resources"], found["measure"], found["notes"]
-    assert isinstance(cells, list) and isinstance(measure, dict) and isinstance(notes, list)
+    cells, measure, notes, why = (found[key] for key in ("resources", "measure", "notes", "problems"))
+    assert isinstance(cells, list) and isinstance(measure, dict) and isinstance(notes, list) and isinstance(why, list)
     taken = f" (measure of {measure.get('taken_at')}, {measure.get('source')})" if measure else ""
-    problems = found["problems"]
-    assert isinstance(problems, list)
     head = {"OVER": "over its budget: " + "; ".join(cell_text(cell) for cell in cells if cell["state"] == "OVER"),
-            "OK": "within its budget",
-            "UNKNOWN": "of unknown standing: " + "; ".join(map(str, problems or ["a budgeted reading is missing, "
+            "OK": str(found["standing"]),
+            "UNKNOWN": "of unknown standing: " + "; ".join(map(str, why or ["a budgeted reading is missing, "
                                                                                  "or a lower bound under its budget"]))}
     lines = [f"{found['verdict']}: {found['actor']} is {head[str(found['verdict'])]}{taken}"]
     if found["override"]:
@@ -358,6 +360,7 @@ def check_of(args: argparse.Namespace, load: Loader, measure: Callable[[Path, Pa
         layout, budgets = load(config)
         log = history_log(args, budgets)
         if args.if_history and history.absent(log):  # any other lookup error, a dangling link too, is UNKNOWN
+            found.standing = "not checked: this host has no measure history"
             found.notes.append(f"no measure history at {log}: this host measures nothing, so nothing is checked")
             return found
         found.repo, how = resolve_repo(layout, args.repo, args.cwd)
@@ -375,19 +378,19 @@ def check_of(args: argparse.Namespace, load: Loader, measure: Callable[[Path, Pa
 
 
 def finish(found: Check, args: argparse.Namespace, now: datetime.datetime) -> int:
-    """Print the answer and return the exit status; an OVER with ``--override`` is logged, then passes."""
-    answer, logged, status = document(found, args.override), "", EXIT_OK
-    if answer["verdict"] == "OVER":
-        status = EXIT_OVER
-        if args.override:
-            log = override_log(os.environ, Path.home())
-            try:
-                log_override(log, answer, args.override, now)
-                logged, status = str(log), EXIT_OK
-            except OSError as exc:
-                problem = f"the override could not be logged to {log}: {exc}; it does not pass"
-                found.problems.append(problem)
-                print(f"actor_budgets check: {answer['actor']}: {problem}", file=sys.stderr)
+    """Print the answer and return the exit status; an OVER with ``--override`` is logged, then passes. The answer
+    names an override only once it is logged: one given on an OK or UNKNOWN check overrode nothing."""
+    answer, logged = document(found), ""
+    status = EXIT_OVER if answer["verdict"] == "OVER" else EXIT_OK
+    if status == EXIT_OVER and args.override:
+        log = override_log(os.environ, Path.home())
+        try:
+            log_override(log, answer, args.override, now)
+            logged, status = str(log), EXIT_OK
+        except OSError as exc:
+            problem = f"the override could not be logged to {log}: {exc}; it does not pass"
+            found.problems.append(problem)
+            print(f"actor_budgets check: {answer['actor']}: {problem}", file=sys.stderr)
         answer = document(found, args.override if logged else "", logged)
     print(json.dumps(answer, indent=2, sort_keys=True) if args.json else render(answer))
     if answer["verdict"] == "UNKNOWN":

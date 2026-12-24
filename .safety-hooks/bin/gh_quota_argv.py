@@ -44,7 +44,8 @@ def credential_identity(real_gh: str, env: Mapping[str, str], host: str = "") ->
 
 
 #: A token class by its documented GitHub prefix (hstack#5526); SEEN_CLASSES: what credential_identity already read.
-CREDENTIAL_CLASSES, USER_TOKEN_PREFIXES = ("user", "app_installation", "unknown"), ("gho_", "ghp_", "github_pat_")
+CREDENTIAL_CLASSES = ("user", "app_installation", "unknown")
+USER_TOKEN_PREFIXES = ("gho_", "ghp_", "ghu_", "github_pat_")  # ghu_: a GitHub App acting for a user (hstack#5736)
 SEEN_CLASSES: dict[str, str] = {}
 
 

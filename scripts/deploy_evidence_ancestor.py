@@ -252,10 +252,15 @@ def behind_floor(run: dict[str, object], created: datetime, floor: datetime, sha
     since the floor is a committer date, which the committing machine's clock may set later than the push; and none
     until ``jobs`` hold a COMPLETE run, since only that one defines the shard set and a targeted run never does (the
     owed shards would go unnamed). After a re-partition (``other_set``) no older run can define the target's set
-    either, so the first whole run on another set ends that search too (hstack#6569: it read the whole 192 h window). A
-    skipped run on another head could only refuse, never accept."""
+    either, so the first whole run on another set ends that search too (hstack#6569: it read the whole 192 h window);
+    not while a shard is red on ``sha`` itself, with no newer green of it there, since the refresher then dispatches the OTHER owed shards by name, and
+    after a partition that moved and moved back an older run still names them. A skipped run on another head could only
+    refuse, never accept."""
+    tip = sorted((job for job in jobs if job.head_sha == sha), key=lambda job: job.run_id)
+    passed = {job.name: job.run_id for job in tip if job.conclusion == "success"}
+    tip_red = any(job.conclusion in _RED and job.run_id > passed.get(job.name, 0) for job in tip)
     return (created < floor and field_text(run, "head_sha", "a producer run") != sha
-            and any(job.complete or job.other_set for job in jobs))
+            and any(job.complete or (job.other_set and not tip_red) for job in jobs))
 
 
 def rejected_notes(jobs: Sequence[_Job], owed: Collection[str]) -> str:

@@ -1,6 +1,6 @@
 ---
 description: "Read-only PLATFORM board: platform cost (mirror of the platform-cost snapshot), PR lane speed under fast-platform, deploy proof speed, shard walls and branch health, each row graded against its target with an action to take now."
-argument-hint: "[--section cost|ci|deploy|shards|main|host|programmes|backlog|consumers|daemons] [--json] [--offline] [--live] [--prs N]"
+argument-hint: "[--section cost|ci|deploy|shards|main|host|programmes|backlog|consumers|daemons|looked_after] [--json] [--offline] [--live] [--prs N]"
 ---
 
 # Check Platform — one board for cost, CI speed, deploy speed, shard walls and main
@@ -23,9 +23,10 @@ scripts/check-platform $ARGUMENTS
 - default: every section, a human table, about 20 GitHub calls on a cold cache
   (the footer prints the count). Answers are cached for 5 minutes in the board's
   state directory, so a rerun costs almost none;
-- `--section <name>` (repeatable): `cost`, `ci`, `deploy`, `shards`, `main`, `host`, `programmes`, `backlog`, `consumers`, `daemons`
+- `--section <name>` (repeatable): `cost`, `ci`, `deploy`, `shards`, `main`, `host`, `programmes`, `backlog`, `consumers`, `daemons`, `looked_after`
   (`host`: the compute pool's CPU reserve, the disk runway (hours to the floor at the measured fill rate), and each actor's used against its budget from the stored measure history, FAIL when over; `backlog`: open issues without an open PR FAIL, open issues with one WARN, open PRs FAIL, draft PRs FAIL, a ready PR head with no CI run past `pr_no_run_bound_minutes` FAILs; `daemons`: one row per launchd unit of `check_platform.daemons`,
-  read-only, a failed newest tick or a nonzero last exit FAILs);
+  read-only, a failed newest tick or a nonzero last exit FAILs; `looked_after`: main, open pull requests, issues and
+  hstack version of each repository of `check_platform.responsible_for`, one with no session of its own);
 - `--json`: one JSON document (`rows`, `totals`, `totals_by_section`, `exit_code`);
 - `--offline`: the cache only, no GitHub call; a read with no cached answer is UNKNOWN;
 - `--live`: also run the production fleet reader, when `check_platform.fleet_command`

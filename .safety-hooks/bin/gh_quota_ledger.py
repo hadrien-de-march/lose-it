@@ -264,7 +264,7 @@ def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, r
     parent, via = parent_script(os.getppid() if parent_pid is None else parent_pid)
     line = entry_line(argv, klass=klass, rest_read=rest_read, refused=refused, env=env, now=now, parent=parent,
                       cache=cache, cache_cause=cache_cause, cache_log_error=cache_log_error, remaining=remaining,
-                      revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv),
+                      revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv, root),
                       bypass_cause=bypass_cause, via=via, http_status=http_status, stopped_mid_run=stopped_mid_run)
     path = ledger_path(root, now)
     fresh = not path.exists()

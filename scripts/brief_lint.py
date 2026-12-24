@@ -167,7 +167,7 @@ def turn_cap_defects(values: dict[str, str]) -> list[str]:
     return [f"`Handoff: {turns} tool calls` is over the {MAX_TURNS}-call cap"] if turns > MAX_TURNS else []
 
 
-def class_defects(values: dict[str, str]) -> list[str]:
+def class_defects(values: dict[str, str], text: str) -> list[str]:
     """A critical brief owns a reviewed code PR: no-PR, read-only and docs-only briefs are other classes, and the
     refusal names every line of the class to take (``brief_lint_reclass.py``)."""
     if values.get("Task class") != "critical":
@@ -181,7 +181,8 @@ def class_defects(values: dict[str, str]) -> list[str]:
         return [advice.no_pr_defect(f"`Owns PR: {owns[:60]}`")]
     if READ_ONLY.fullmatch(scope):
         return [advice.no_pr_defect(f"`Scope: {scope[:60]}`")]
-    return [advice.changes_defect(kind)] if kind in advice.NOT_CRITICAL_CHANGES else []
+    mixed = load_sibling("brief_lint_repair").mixed_changes(text, values)  # here: other classes pass without the file
+    return [advice.changes_defect(kind)] if kind in advice.NOT_CRITICAL_CHANGES else mixed
 
 
 def load_sibling(name: str) -> ModuleType:
@@ -202,10 +203,9 @@ def lint(text: str, model: str | None = None, root: Path | None = None) -> list[
     the brief is checked against (default: the repo this script sits in)."""
     values, defects = parse(text, root)
     defects += missing(values, REQUIRED, "the brief") + turn_cap_defects(values)
-    klass = values.get("Task class")
-    if klass is not None:
+    if (klass := values.get("Task class")) is not None:
         defects += missing(values, BY_CLASS[klass], f"a {klass} brief")
-    defects += class_defects(values)
+    defects += class_defects(values, text)
     defects += load_sibling("brief_lint_weekday").weekday_defects(text)
     defects += load_sibling("brief_lint_shape").shape_defects(values, root or Path(__file__).resolve().parents[1])
     if model is not None and "fable" in model.lower() and klass == "mechanical" and "Tier override" not in values:

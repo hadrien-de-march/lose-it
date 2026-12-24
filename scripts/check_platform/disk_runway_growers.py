@@ -6,11 +6,13 @@ Ported from a consumer repository's ``hosts_runway.py`` ("top private growers ov
 
 - :func:`top_clause`: each grower's least-squares growth over the row's window, fitted on its own measured readings
   (at least ``MIN_SAMPLES`` distinct instants; a ``null`` reading is skipped, never read as 0), the fastest
-  :data:`TOP` that grew named in the action of a WARN or FAIL row, so it says WHAT to reclaim.
+  :data:`TOP` that grew named in the action of a WARN or FAIL row, so it says WHAT to reclaim. Only the growers the
+  newest sample still declares are ranked: one taken out of the growers file is never named for reclaim.
 - :func:`unmeasured_clause`: the growers the newest sample could not measure, named in the VALUE whatever the grade,
   because a PASS row prints no action and a grower that stopped being measured must not go unseen.
 
-A window with no version-3 sample (no growers declared) adds nothing: the row reads as it did before growers.
+A newest sample with no growers (none declared any more, or never) adds nothing: the row reads as it did before
+growers.
 """
 
 from __future__ import annotations
@@ -35,15 +37,16 @@ def grower_points(window: list[Sample], path: str) -> list[tuple[datetime, int]]
 
 
 def grower_rates(window: list[Sample], fit: Fit) -> list[tuple[str, Fraction]]:
-    """Every grower with a fitted rate (bytes per hour), fastest first, ties by path."""
-    paths = sorted({g.path for s in window for g in s.growers})
+    """Every grower of the newest sample (the window's last) with a rate fitted on the whole window (bytes per hour),
+    fastest first, ties by path."""
+    paths = sorted({g.path for g in window[-1].growers}) if window else []
     rates = [(path, rate) for path in paths if (rate := fit(grower_points(window, path))) is not None]
     return sorted(rates, key=lambda item: (-item[1], item[0]))
 
 
 def top_clause(window: list[Sample], fit: Fit, min_samples: int) -> str:
-    """``top private growers over 6 h: /a +1.20 GiB/h, ...``; ``""`` when no sample of the window has growers."""
-    if not any(s.growers for s in window):
+    """``top private growers over 6 h: /a +1.20 GiB/h, ...``; ``""`` when the newest sample has no growers."""
+    if not window or not window[-1].growers:
         return ""
     rates = grower_rates(window, fit)
     growing = [(path, rate) for path, rate in rates if rate > 0][:TOP]

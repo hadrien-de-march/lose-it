@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -34,6 +33,7 @@ from zoneinfo import ZoneInfo
 from deploy_evidence_config import EvidenceConfig
 from deploy_evidence_gh import GhCredentialError, credential_hint, gh
 
+from check_platform import answer_cache
 from check_platform.config import BoardConfig
 from check_platform.rows import BOARD_COMMAND, MeasureError, OfflineMiss, Row, raise_for_gh_failure, unknown_row
 
@@ -41,8 +41,8 @@ from check_platform.rows import BOARD_COMMAND, MeasureError, OfflineMiss, Row, r
 TTL_LIVE_SECONDS = 300
 #: Answers about a finished run or a merged head.
 TTL_SETTLED_SECONDS = 3600
-#: Cache entries older than this are dropped when the cache is written.
-CACHE_RETENTION_SECONDS = 7 * 86400
+#: How long the cache file keeps an answer of this configuration.
+CACHE_RETENTION_SECONDS = answer_cache.CACHE_RETENTION_SECONDS
 STDERR_TAIL_CHARS = 300
 CACHE_NAME = "cache.json"
 #: gh 2.104 refuses to print a text answer that carries terminal escape sequences unless this flag is passed,
@@ -114,26 +114,6 @@ def pinned_gh(login: str) -> GhRunner:
     return run
 
 
-def _cache_entries(raw: object, path: Path) -> dict[str, dict[str, object]]:
-    if not isinstance(raw, dict):
-        raise MeasureError(f"read {path}", "cache must be an object of timestamped entries; delete it")
-    entries: dict[str, dict[str, object]] = {}
-    for key, entry in raw.items():
-        if not isinstance(key, str) or not isinstance(entry, dict) or "data" not in entry:
-            raise MeasureError(f"read {path}", f"malformed cache entry {key!r}; delete it")
-        at = entry.get("at")
-        if isinstance(at, bool) or not isinstance(at, int | float):
-            raise MeasureError(f"read {path}", f"cache entry {key!r} has an invalid timestamp; delete it")
-        try:
-            finite = math.isfinite(at)
-        except OverflowError as exc:
-            raise MeasureError(f"read {path}", f"cache entry {key!r} timestamp overflows; delete it") from exc
-        if not finite:
-            raise MeasureError(f"read {path}", f"cache entry {key!r} has an invalid timestamp; delete it")
-        entries[key] = entry
-    return entries
-
-
 def _stdout_or_raise(argv: list[str], proc: subprocess.CompletedProcess[str]) -> str:
     """A finished ``gh`` call's stdout, or a :class:`MeasureError` naming the call and its stderr tail."""
     if proc.returncode != 0:
@@ -145,41 +125,34 @@ class GhReader:
     """``gh api`` with a call counter and a TTL cache; the only GitHub door of this board."""
 
     def __init__(self, cache_path: Path, now: datetime, *, offline: bool, runner: GhRunner,
-                 refusal: str = "") -> None:
-        #: Prefix of every cache key: the fingerprint of the configuration the answers were measured under.
-        self.scope = ""
+                 refusal: str = "", save_gap: float = 0.0) -> None:
         #: Why NO live read may run (the account could not be pinned); empty when reads are allowed.
         self.refusal = refusal
-        self._path = cache_path
         self._now = now.timestamp()
+        self._cache = answer_cache.AnswerCache(cache_path, self._now, save_gap=save_gap, read_only=offline)
         self._offline = offline
         self._runner = runner
-        self._cache: dict[str, dict[str, object]] | None = None
         #: Calls this reader made itself.
         self.calls = 0
         #: Calls made inside a reused helper that takes no injected reader (an estimate).
         self.helper_calls = 0
 
-    def _load(self) -> dict[str, dict[str, object]]:
-        if self._cache is None:
-            try:
-                loaded = json.loads(self._path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                loaded = {}
-            except (OSError, ValueError) as exc:
-                raise MeasureError(f"read {self._path}", f"cache unreadable ({exc}); delete it") from exc
-            self._cache = _cache_entries(loaded, self._path)
-        return self._cache
+    @property
+    def scope(self) -> str:
+        """Prefix of every cache key: the fingerprint of the configuration the answers were measured under."""
+        return self._cache.scope
 
-    def _save(self) -> None:
-        cache = self._load()
-        floor = self._now - CACHE_RETENTION_SECONDS
-        kept = {key: entry for key, entry in cache.items() if float(str(entry.get("at", 0))) >= floor}
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(kept), encoding="utf-8")
-        os.replace(tmp, self._path)
-        self._cache = kept
+    @scope.setter
+    def scope(self, value: str) -> None:
+        self._cache.scope = value
+
+    def prepare(self) -> None:
+        """Prove, before the first read, that this run's answers can be saved; an offline run has none to save."""
+        self._cache.prepare()
+
+    def flush(self) -> None:
+        """Save the answers a spaced save still holds back; the end of a run calls it."""
+        self._cache.flush()
 
     def remember(self, key: str, ttl: float, produce: Callable[[], object]) -> object:
         """The cached answer for ``key`` while fresh (or always when offline), else ``produce()``."""
@@ -190,7 +163,7 @@ class GhReader:
         # Scoped HERE, for every key at once: an answer measured for another repository, branch or
         # grading configuration must never be served, even from a shared state directory.
         key = self._scoped(key)
-        entry = self._load().get(key)
+        entry = self._cache.entries().get(key)
         if entry is not None and (self._offline or self._now - float(str(entry["at"])) <= ttl):
             return entry["data"], True
         if self._offline:
@@ -200,21 +173,18 @@ class GhReader:
             # would otherwise read as the ambient account, behind the refusing runner's back.
             raise MeasureError(f"{BOARD_COMMAND} (resolve the gh account)", self.refusal)
         data = produce()
-        self._load()[key] = {"at": self._now, "data": data}
-        self._save()
+        self._cache.put(key, data)
         return data, False
 
     def peek(self, key: str, ttl: float) -> object | None:
         """The cached answer of ``key`` while fresh (always offline), else ``None``; never a live read."""
-        entry = self._load().get(self._scoped(key))
+        entry = self._cache.entries().get(self._scoped(key))
         fresh = entry is not None and (self._offline or self._now - float(str(entry["at"])) <= ttl)
         return entry["data"] if entry is not None and fresh else None
 
     def discard(self, keys: Iterable[str]) -> None:
-        """Drop the cached answers of ``keys`` (this scope), so the next read measures again."""
-        for key in keys:
-            self._load().pop(self._scoped(key), None)
-        self._save()
+        """Drop the cached answers of ``keys`` (this scope), so the next read measures again; offline, nothing."""
+        self._cache.drop([self._scoped(key) for key in keys])
 
     def _call(self, argv: list[str]) -> str:
         self.calls += 1
@@ -259,16 +229,18 @@ class GhReader:
 
     def _holds(self, path: str, jq: str | None) -> bool:
         """Whether the cache holds an answer for ``gh api <path> --jq <jq>`` in this scope, whatever its age."""
-        return self._scoped(json_key(path, jq)) in self._load()
+        return self._scoped(json_key(path, jq)) in self._cache.entries()
 
     def graphql(self, query: str, variables: Mapping[str, str | bool], *, ttl: float = TTL_LIVE_SECONDS) -> object:
-        """``gh api graphql`` through the same counter and cache as :meth:`json`; the parsed answer.
-
-        A string variable goes as ``-f`` (sent verbatim, never type-guessed), a boolean as ``-F``.
-        """
+        """``gh api graphql`` through the same counter and cache as :meth:`json`; the parsed answer. A string
+        variable goes as ``-f`` (sent verbatim, never type-guessed), a boolean as ``-F``."""
         argv = _graphql_argv(query, variables)
         digest = hashlib.sha256(json.dumps([query, sorted(variables.items())]).encode()).hexdigest()[:16]
         return self.remember(f"graphql:{digest}", ttl, lambda: self._json(argv))
+
+    def run(self, args: list[str], *, ttl: float = TTL_LIVE_SECONDS) -> str:
+        """``gh <args>``'s text through :meth:`json`'s counter, cache and refusals, for a helper taking a runner."""
+        return str(self.remember(f"run:{json.dumps(args)}", ttl, lambda: self._call(args)))
 
     def graphql_uncached(self, query: str, variables: Mapping[str, str | bool]) -> object:
         """:meth:`graphql` through the counter but NOT the cache (hstack#4862).

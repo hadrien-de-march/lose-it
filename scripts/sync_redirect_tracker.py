@@ -251,15 +251,19 @@ def source_comment(gh: Gh, source_repo: str, issue: int, comment_id: int) -> tup
 
 
 def posted_copy(
-    comments: Sequence[tuple[int, str, str]], moved: str, marker: str, repo: str
+    comments: Sequence[tuple[int, str, str]], moved_as: Callable[[str], str], source_repo: str, marker: str, repo: str
 ) -> tuple[int, str] | None:
-    """``(tracker, url)`` of the comment that IS ``moved``. The marker alone proves nothing: a comment that carries it
-    with any other text (it quotes the marker, or it is an edited copy) is refused, naming it."""
+    """``(tracker, url)`` of the comment that IS this move. GitHub ignores the case of owner/repo, so a comment is
+    compared with ``moved_as(<the source repository as its own marker spells it>)``, byte for byte. The marker alone
+    proves nothing: a comment that carries it with any other text (it quotes the marker, or it is an edited copy) is
+    refused, naming it."""
+    at = marker.index(source_repo)
     for number, body, url in comments:
-        if body.rstrip("\r\n") == moved.rstrip("\r\n"):
+        spelled = {line[at:at + len(source_repo)] for line in body.splitlines() if line.lower() == marker.lower()}
+        if any(body.rstrip("\r\n") == moved_as(spelling).rstrip("\r\n") for spelling in spelled):
             return number, url
     for number, body, url in comments:
-        if marker in body.splitlines():
+        if marker.lower() in body.lower().splitlines():
             raise RuntimeError(f"{url} on {repo}#{number} carries the marker of this move, {marker}, but is not the "
                                "copy this run would post (other text, an edited source or other notes); nothing is "
                                "posted: compare the two, then remove that marker line or keep that copy")
@@ -273,13 +277,17 @@ def move_comment(
     """Copy comment ``comment_id`` of ``source`` (``owner/repo#N``) onto the open tracker of ``repo``, once."""
     source_repo, issue = parse_source_issue(source)
     body, url = source_comment(gh, source_repo, issue, comment_id)
-    moved = moved_body(body, source_repo=source_repo, issue=issue, comment_id=comment_id, url=url, notes=notes)
+
+    def moved_as(spelling: str) -> str:
+        return moved_body(body, source_repo=spelling, issue=issue, comment_id=comment_id, url=url, notes=notes)
+
+    moved = moved_as(source_repo)
     marker = moved_marker(source_repo, issue, comment_id)
     resolution: dict[str, object] = {"source": source, "comment_id": comment_id, "characters": len(moved)}
     with tracker_lock(repo, root=lock_root):
         if not dry_run:
             relabel_open_trackers(gh, repo)
-        copy = posted_copy(every_tracker_comment(gh, repo), moved, marker, repo)
+        copy = posted_copy(every_tracker_comment(gh, repo), moved_as, source_repo, marker, repo)
         if copy is not None:
             return {**resolution, "tracker": copy[0], "posted": False, "url": copy[1]}
         if dry_run:

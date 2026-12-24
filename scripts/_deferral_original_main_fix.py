@@ -17,7 +17,7 @@ writer-checked sections itself (it works for a reviewer that grades no original,
 any check is UNPROVEN, named (the checks: :func:`parse`, :func:`refuse_foreign`, :func:`check_entry`). Both copies of
 ``agent-review.sh`` render ``### Fixed-on-main ledger (proven P of N)``: every UNPROVEN row is a HIGH; the reviewer
 reports a HIGH when a PROVEN claim's defect still stands. The Medium Defer Watchdog counts a PASS verdict's PROVEN rows
-as RESOLVED grades. Stdlib only (PyYAML lazily, for the knob), Python 3.8 (the review runner's interpreter)."""
+as RESOLVED grades. Stdlib only (the knob is read without PyYAML where there is none), Python 3.8 (the runner's)."""
 
 from __future__ import annotations
 
@@ -26,11 +26,12 @@ import json
 import re
 import secrets
 import subprocess
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple  # noqa: UP035 -- runtime aliases, Python 3.8
 
 from _deferral_ledger_lines import MARKER, Entry, FileAt, added_lines, gone_problem, parse
-from _deferral_original_dismissal import _review_mapping
+from _deferral_original_dismissal import review_text
 from _deferral_theme_close import body_prose, declared_sections
 from _deferral_theme_sections import is_theme_tracker, repo_permission
 from _theme_inventory_scope import partial_tracker_numbers
@@ -85,13 +86,38 @@ def section_digest(body: str) -> str:
 def ledger_dir(config_text: Optional[str], where: str = ".hstack.yaml") -> str:  # noqa: UP045
     """``review.tracker_regrade_ledger_dir`` of *config_text*, else :data:`DEFAULT_LEDGER_DIR`; a value that is not
     a relative path inside the repository raises, naming it (an unreadable policy proves nothing)."""
-    value = (_review_mapping(config_text, where) if config_text is not None else {}).get(LEDGER_DIR_KEY,
-                                                                                     DEFAULT_LEDGER_DIR)
+    found = review_text(config_text, LEDGER_DIR_KEY, where) if config_text is not None else {}
+    value = found.get(LEDGER_DIR_KEY, DEFAULT_LEDGER_DIR)
     parts = value.strip("/").split("/") if isinstance(value, str) else []
     if not parts or value.startswith("/") or any(p in ("", ".", "..") for p in parts):
         raise ValueError(f"{where}: review.{LEDGER_DIR_KEY} must be a relative directory inside the repository "
                          f"(default {DEFAULT_LEDGER_DIR}); got {value!r}")
     return "/".join(parts) + "/"
+
+
+def ticks_by_ledger_alone(verdict: str, proven: Mapping[str, str]) -> bool:
+    """Whether a merged follow-up's *verdict* is read for its ledger rows only: it has no ``### Deferred originals``
+    section, and it has a *proven* row or carries the line by which a reviewer declares that it grades no original
+    (``reviewer_grades_none``). A verdict that only lacks the section is unmappable, so the tick step still fails."""
+    from _deferral_theme_tick_bound import grades_originals  # noqa: PLC0415 -- the watchdog's module
+    from _own_pr_review_state_followup import reviewer_grades_none  # noqa: PLC0415 -- the classifier's reader
+
+    return not grades_originals(verdict) and (bool(proven) or reviewer_grades_none(verdict))
+
+
+def tick_outcome(pr: int, parents: Iterable[int], done: List[str], *, graded: bool) -> Tuple[str, str]:  # noqa: UP006
+    """The status and the report of the tick step of a merged follow-up *pr*. With nothing *graded* (its reviewer
+    grades no original and no ledger line is proven) it is ``no-action`` and names the ledger lines to add."""
+    report = "; ".join(done)
+    if graded:
+        return "ticked", report
+    named = ", ".join(f"#{parent}" for parent in sorted(parents))
+    return "no-action", (
+        f"{report}. The reviewer of PR #{pr} grades no original and its verdict proves no fixed-on-main ledger line, "
+        f"so nothing shows which findings of {named} it fixed. While the tracker is open, a pull request with the same "
+        f"`Sections:` line and tracker reference ticks a section by adding, to a Markdown file under "
+        f"{DEFAULT_LEDGER_DIR} (or the base's review.{LEDGER_DIR_KEY}), one line per finding: `{MARKER}"
+        f"<owner/repo#T.S.K> (section #<parent>): `<sha>` (PR #{pr}) <path>:<line>: <evidence>`")
 
 
 def from_pr(subject: str, pr: int) -> bool:

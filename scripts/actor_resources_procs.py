@@ -77,7 +77,7 @@ class Actor:
             return f"job {self.label}"
         if self.kind in (OTHER, "measure"):
             return self.kind
-        return f"{self.repo} (no agent)" if self.kind == "repo" else f"{self.repo} x {self.runtime}"
+        return f"{self.repo} (no agent)" if self.runtime == NO_RUNTIME else f"{self.repo} x {self.runtime}"
 
 
 @dataclass

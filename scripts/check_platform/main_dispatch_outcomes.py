@@ -10,7 +10,8 @@ merge or deploy gate: over target is a WARN.
 
 Reads: the REST listing of the producer's dispatches created in the last 24 h (cached :data:`TTL_LIVE_SECONDS`), one
 call per :data:`PAGE` runs. A listing past :data:`MAX_PAGES` pages, or one whose pages do not add up to GitHub's count,
-is refused (UNKNOWN), never split partially.
+is refused (UNKNOWN), never split partially. NA only where nothing asks for a producer (:func:`no_producer`): the
+rendered name is then hstack's default, and GitHub answers 404 for a workflow the repository never had.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Final
 
+from check_platform import merge_flow_config
 from check_platform.context import TTL_LIVE_SECONDS, Context
 from check_platform.rows import MeasureError, Row, Status
 
@@ -29,6 +31,8 @@ PAGE: Final = 100
 MAX_PAGES: Final = 10
 RUNS_JQ: Final = "{total: .total_count, runs: [.workflow_runs[]|{id,head_branch,status,conclusion}]}"
 OTHER: Final = "other refs"
+CONFIG_NAME: Final = ".hstack.yaml"
+WORKFLOWS: Final = ".github/workflows"
 
 
 def target(workflow: str, per_day: int) -> str:
@@ -72,8 +76,20 @@ def _runs(ctx: Context, workflow: str) -> list[dict[str, object]]:
                        "the split would be partial")
 
 
+def no_producer(ctx: Context) -> bool:
+    """Whether nothing in this repository asks for a producer: no shard lane to prove, no such workflow file, and no
+    ``deploy_evidence.producer_workflow`` of its own. A producer that is declared, or that a lane needs, and that
+    GitHub does not have stays UNKNOWN: that is a defect, not a repository without one."""
+    if ctx.evidence.shard_lanes or (ctx.repo_root / WORKFLOWS / ctx.evidence.producer_workflow).is_file():
+        return False
+    return not merge_flow_config.declares_producer(ctx.repo_root / CONFIG_NAME)
+
+
 def build(ctx: Context, per_day: int, extra: tuple[tuple[str, str], ...]) -> Row:
     workflow, branch = ctx.evidence.producer_workflow, ctx.evidence.branch
+    if no_producer(ctx):
+        return Row(ROW, SECTION, Status.NA, f"no shard lane and no producer workflow here ({workflow} is only the "
+                   "default of deploy_evidence.producer_workflow)", "no target: nothing is dispatched")
     classes = ((branch, branch), *extra)
     runs = [run for run in _runs(ctx, workflow) if run.get("status") == "completed"]
     counts = {label: [0, 0] for label in (*(label for label, _ref in classes), OTHER)}

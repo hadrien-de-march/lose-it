@@ -50,11 +50,13 @@ def epoch(value: Any) -> float:
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
-    """Every line of a JSONL file (absent: none). A line that is not a JSON object raises HistoryError naming it."""
+    """Every line of a JSONL file (absent: none). A line that is not a JSON object raises HistoryError naming it.
+    Split on newlines alone: ``str.splitlines`` also splits on U+0085, U+2028 and U+2029, which a source's name may
+    carry and :func:`append_line` writes unescaped."""
     if not path.exists():
         return []
     out = []
-    for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, text in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         if not text.strip():
             continue
         try:

@@ -35,6 +35,11 @@ CADENCE_GRACE = timedelta(days=1)
 MIRRORED = (Status.FAIL, Status.UNKNOWN, Status.WARN, Status.UNMEASURED)
 TOP_FINDINGS = 3
 DETAIL_CHARS = 180
+#: What a cloud cost line is, by the segment of its id (``cloud/<project>/server/<name>``), in the order shown.
+#: A CI box rented by the hour is ``cloud/throwaway/...``.
+CLOUD_KINDS = (("throwaway", "CI boxes rented by the hour"), ("server", "permanent servers"), ("volume", "disks"),
+               ("primary-ip", "IP addresses"), ("image", "images"))
+OTHER_KIND = "other"
 MONTHLY_AMOUNT = re.compile(r"[\d,]+\.\d+ (?:EUR|USD)/month")
 MEASURE_HINT = (
     "the operator runs /check-platform-cost (`hstack platform-cost --snapshot`); it MEASURES and spends most of "
@@ -153,20 +158,41 @@ def _mirror_row(ctx: Context, snap: dict[str, object] | None, status: Status) ->
     return Row(row_id, SECTION, status, value, TARGET_MIRROR, evidence, action)
 
 
+def _cloud_kind(line_id: str) -> str:
+    """The kind from its own place in the id, never from a project's or a resource's name."""
+    segments = [*line_id.split("/"), "", ""]
+    kind = segments[1] if segments[1] == "throwaway" else segments[2]
+    return next((name for segment, name in CLOUD_KINDS if segment == kind), OTHER_KIND)
+
+
+def _cloud_scope(kinds: Counter[str], ai_plans: float) -> str:
+    """What the cloud total holds, part by part: a total without its scope was read against the fleet's, which counts
+    the paid boxes alone (522 against 390 EUR on 2026-12-23)."""
+    parts = ", ".join(f"{name} {kinds[name]:,.2f}" for name in (*(n for _s, n in CLOUD_KINDS), OTHER_KIND)
+                      if name in kinds)
+    plans = f"; AI plans billed in EUR, {ai_plans:,.2f}, are not in it" if ai_plans else ""
+    return f"{parts or 'no cost line'}{plans}; `hstack compute-pool fleet status` counts the permanent servers only"
+
+
 def _spend_row(ctx: Context, snap: dict[str, object] | None) -> Row:
     if snap is None:
         return _absent("cost_monthly_spend", TARGET_SPEND, ctx.cost_dir / SNAPSHOTS)
     lines = _objects(snap, "lines")
     totals: Counter[str] = Counter()
+    kinds: Counter[str] = Counter()
     for line in lines:
         if line.get("currency") != "EUR" and line.get("group") != "ai":
             continue  # a hosted-CI scenario line: a what-if, not spend
         amount = line.get("monthly_amount")
         if isinstance(amount, bool) or not isinstance(amount, (int, float)):
             raise MeasureError(f"read {SNAPSHOTS}", f"cost line {line.get('id')!r} has no numeric `monthly_amount`")
-        totals[f"{line.get('currency')}:{'ai' if line.get('group') == 'ai' else 'cloud'}"] += float(amount)
+        ai = line.get("group") == "ai"
+        totals[f"{line.get('currency')}:{'ai' if ai else 'cloud'}"] += float(amount)
+        if not ai:
+            kinds[_cloud_kind(str(line.get("id", "")))] += float(amount)
     value = (
-        f"cloud {totals['EUR:cloud']:,.2f} EUR/month (every EUR cost line); "
+        f"cloud {totals['EUR:cloud']:,.2f} EUR/month at {ctx.when(parse_instant(str(snap['at'])))} "
+        f"({_cloud_scope(kinds, totals['EUR:ai'])}); "
         f"AI API-equivalent {totals['USD:ai']:,.2f} USD/month (group `ai`); hosted-CI scenario lines excluded"
     )
     return Row("cost_monthly_spend", SECTION, Status.NA, value, TARGET_SPEND,

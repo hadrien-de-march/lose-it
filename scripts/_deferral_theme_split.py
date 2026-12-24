@@ -44,6 +44,8 @@ _SHA_LINE_RE = re.compile(r"(?i)^\s*\*\*Source SHA:\*\*")
 
 #: ``tracker number`` -> ``(its title, its comment bodies in posting order)``, read by the caller's writer check.
 TrackerView = Callable[[int], "tuple[str, Sequence[str]]"]
+#: ``(group number, the indexes it holds, the next index)`` -> whether the tracker of that group also takes the next.
+Fits = Callable[[int, "Sequence[int]", int], bool]
 
 
 def moved_line(old: int, parent: int) -> str:
@@ -106,15 +108,17 @@ def split_targets(bodies: Sequence[str]) -> tuple[int, ...] | None:
     return None
 
 
-def chunks(sizes: Sequence[int], *, held: int = 0, limit: int) -> list[list[int]]:
+def chunks(sizes: Sequence[int], *, held: int = 0, limit: int, fits: Fits | None = None) -> list[list[int]]:
     """Greedy, in order: the indexes of *sizes* per tracker, the first continuing one that already holds *held* open
-    bytes (``held`` < 0: start on a new tracker). A tracker takes a section while it stays within *limit*, or when it
-    holds nothing (a section over the limit alone is its own tracker). With ``held`` >= 0 the first group is the
-    continuing tracker's, empty when the first section does not fit there."""
+    bytes (``held`` < 0: start on a new tracker). A tracker takes a section while it stays within *limit* and *fits*
+    (when given) accepts it beside the group, or when it holds nothing (a section over the limit alone is its own
+    tracker). With ``held`` >= 0 the first group is the continuing tracker's, empty when the first section does not fit
+    there."""
     groups: list[list[int]] = [] if held < 0 else [[]]
     used = max(held, 0)
     for index, size in enumerate(sizes):
-        if groups and (used + size <= limit or used == 0):
+        if groups and (used == 0 or (used + size <= limit
+                                     and (fits is None or fits(len(groups) - 1, groups[-1], index)))):
             groups[-1].append(index)
             used += size
         else:

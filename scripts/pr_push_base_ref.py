@@ -14,6 +14,10 @@ and the loser's push was refused ("cannot lock ref"). `refs/worktree/*` is priva
 (git-worktree(1)), and `--refmap=` stops git's opportunistic update of the shared remote-tracking ref, so no other
 process holds the ref this fetch writes. A worktree therefore never measures against another one's base.
 
+The ref then moves back to the commit where HEAD left that base. CI judges the merge of the branch with its base, so
+what the base changed since is never the branch's own; measured against the base's tip, a test patch the base had just
+dropped read as added by every older branch, and each of those pushes was refused (2026-12-23).
+
 A base that cannot be read or fetched (no `gh`, offline, a deleted base) is NEVER a silent pass: the answer is
 `origin/main`, the preflight's old behaviour, with a WARNING naming the cause on stderr.
 """
@@ -108,15 +112,26 @@ def base_branch(repo_root: Path, branch: str, local: str = "") -> str:
 
 def fetch_base(repo_root: Path, base: str) -> str:
     """Fetch `origin/<base>` fresh into the worktree-private ref and return that ref's name."""
-    _run(["git", "fetch", "--no-tags", "--refmap=", REMOTE, f"+refs/heads/{base}:{WORKTREE_REF}"], repo_root,
-         FETCH_TIMEOUT_SECONDS)
+    _run(["git", "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", REMOTE,
+          f"+refs/heads/{base}:{WORKTREE_REF}"], repo_root, FETCH_TIMEOUT_SECONDS)
     return WORKTREE_REF
 
 
-def resolve_base(repo_root: Path) -> str:
-    """The ref the preflight measures against: this worktree's PR base, or `origin/main` with a WARNING."""
+def _to_fork_point(repo_root: Path, ref: str) -> str:
+    """Move the worktree-private `ref` back to the commit where HEAD left it; with none, its tip and a WARNING."""
     try:
-        return fetch_base(repo_root, base_branch(repo_root, current_branch(repo_root)))
+        fork = _run(["git", "merge-base", ref, "HEAD"], repo_root, FETCH_TIMEOUT_SECONDS)
+        _run(["git", "update-ref", ref, fork], repo_root, FETCH_TIMEOUT_SECONDS)
+    except BaseUnreadable as exc:
+        print(f"static-preflight: WARNING no commit where HEAD left its base could be read ({exc}); measuring against "
+              "the base's newest commit", file=sys.stderr)
+    return ref
+
+
+def resolve_base(repo_root: Path) -> str:
+    """The ref the preflight measures against: where HEAD left its PR's base, or `origin/main` with a WARNING."""
+    try:
+        return _to_fork_point(repo_root, fetch_base(repo_root, base_branch(repo_root, current_branch(repo_root))))
     except (BaseUnreadable, ValueError) as exc:
         print(f"static-preflight: WARNING the PR base could not be read ({exc}); measuring against {DEFAULT_BASE}",
               file=sys.stderr)

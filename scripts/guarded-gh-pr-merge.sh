@@ -854,7 +854,8 @@ PY
 # "cannot lock ref ... is at X but expected Y" (hstack#2498, five retries then).
 # refs/worktree/* is private to each worktree (git-worktree(1)) and --refmap=
 # stops git's opportunistic update of the shared ref, so this fetch writes
-# nothing another worktree writes: no race is left to retry.
+# nothing another worktree writes: no race is left to retry. --no-write-fetch-head
+# keeps it out of FETCH_HEAD, which another command in this worktree may read.
 # Shell twin of private_base_ref / private_base_fetch_args / fetch_private_base
 # in git_fetch_locked.py: both build the SAME command, so change them together.
 # The tool name carries this run's PID (hstack#5709, section #5932): two guarded
@@ -894,7 +895,7 @@ private_base_ref() {
 fetch_private_base() {
   local repo_root="$1" branch="$2" tool="$3" ref err="" rc=0
   ref="$(private_base_ref "$tool" "$branch")"
-  err="$(git -C "$repo_root" fetch --quiet --no-tags --refmap= origin "+refs/heads/${branch}:${ref}" 2>&1 >/dev/null)" || rc=$?
+  err="$(git -C "$repo_root" fetch --quiet --no-tags --no-write-fetch-head --refmap= origin "+refs/heads/${branch}:${ref}" 2>&1 >/dev/null)" || rc=$?
   if (( rc != 0 )); then
     printf '%s' "$err"
     return "$rc"
@@ -5932,14 +5933,18 @@ def _closed_by_current_merged_pr(
         pr_number = ref.get("number")
         if pr_number is None:
             continue
-        view = subprocess.run(
-            ["gh", "pr", "view", str(pr_number), "--repo", ref.get("repo") or repo_full,
-             "--json", "state,mergedAt,createdAt"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
+        try:
+            view = subprocess.run(
+                ["gh", "pr", "view", str(pr_number), "--repo", ref.get("repo") or repo_full,
+                 "--json", "state,mergedAt,createdAt"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            seen.append(f"#{pr_number}[view-failed {exc}]")
+            continue
         if view.returncode != 0:
             err_clip = (view.stderr or view.stdout or "").strip()[:200]
             seen.append(
@@ -5974,6 +5979,10 @@ def _closed_by_current_merged_pr(
             note = ref.get("note")
             if note:
                 print(f"deferred-medium issue #{target}: {note}", file=sys.stderr)
+            earlier = ", ".join(seen[:-1])
+            if earlier:  # a closing PR whose read failed is said even when another one proves the fix
+                print(f"deferred-medium issue #{target}: closed by #{pr_number}; closing PRs that proved nothing "
+                      f"before it: {earlier}", file=sys.stderr)
             return True, None
     seen_render = ", ".join(seen) or "none"
     return False, (

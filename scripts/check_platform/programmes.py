@@ -90,8 +90,9 @@ def _passing_row(lines: list[str], script: str) -> Row:
 
 
 def _kpi_block(ctx: Context) -> dict[str, object] | None:
-    """The KPI script's ``--json`` block over the same open PRs; ``None`` when it is unreadable (exit 2: the
-    aggregate row already names that cause) or not shipped."""
+    """The KPI script's ``--json`` block over the same open PRs; ``None`` only when it is not shipped. Its exit 2 (an
+    input it could not read) raises with its own diagnostic: it is a second process with its own reads, so the
+    aggregate row may be green while this one failed (WealthVibeManager#173)."""
     script = ctx.scripts_dir / KPI_SCRIPT
     if not script.is_file():
         return None
@@ -103,7 +104,8 @@ def _kpi_block(ctx: Context) -> dict[str, object] | None:
                 "--json"]
         proc = run_command(argv, cwd=ctx.repo_root)
     if proc.returncode == 2:
-        return None
+        said = " ".join((proc.stderr or proc.stdout).split())[-VALUE_CHARS:]
+        raise MeasureError(" ".join(argv[1:3]), f"exit 2: {said or 'no diagnostic on stderr or stdout'}")
     try:
         block = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:

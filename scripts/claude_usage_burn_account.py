@@ -7,6 +7,7 @@ machines and the web app move the weekly percentage without moving these transcr
 
 The hours left need the last weekly reading recorded by ``calibrate`` (the state file): its percent, plus what this
 Mac burned since it, taken from 100. With no usable reading the hours read ``unknown``; there is no guess.
+A reading is usable for ``FRESH`` only, and only for the login in use.
 """
 
 from __future__ import annotations
@@ -18,16 +19,35 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from claude_usage_burn_calib import WEEK, Reading, segment_reset
+from claude_usage_burn_calib import WEEK, Reading, own_readings, segment_reset
 from claude_usage_burn_model import Tally, Weights
+from claude_usage_burn_owner import own_calls
 from claude_usage_burn_report import _n
 from claude_usage_burn_scan import paris_label, scan
+from claude_usage_burn_who import login_account, namer
+
+#: Founders' decision, 2026-12-23 ("none stale, real numbers"): past a day, a reading no longer says what is left.
+FRESH = timedelta(hours=24)
+
+
+def login_readings(readings: Sequence[Reading]) -> tuple[list[Reading], str]:
+    """(the login's own readings, ""), or ([], why) when none of the recorded ones is known to be the login's."""
+    if not readings:
+        return [], "no weekly reading recorded (run `calibrate --weekly-percent P --week-resets-at T`)"
+    login, last = login_account(), readings[-1]
+    own = own_readings(readings, login)
+    if own:
+        return own, ""
+    whose = f"is of account {last.account}" if last.account else "does not say which account it is of"
+    return [], f"no weekly reading of account {login or 'not known'}: the last one ({paris_label(last.at)}) {whose}"
 
 
 def usable_reading(readings: Sequence[Reading], weights: Weights, now: datetime) -> tuple[Reading | None, str]:
-    """(the last reading, "") when it still describes the current week at these weights, else (None, why)."""
+    """(the last reading, "") when it is under a day old, of the login in use, of the current week and at these
+    weights, else (None, why)."""
+    readings, why = login_readings(readings)
     if not readings:
-        return None, "no weekly reading recorded (run `calibrate --weekly-percent P --week-resets-at T`)"
+        return None, why
     last = readings[-1]
     if now < last.at:
         return None, f"the last reading ({paris_label(last.at)}) is after the reference instant {paris_label(now)}"
@@ -37,6 +57,8 @@ def usable_reading(readings: Sequence[Reading], weights: Weights, now: datetime)
         return None, f"the last reading ({paris_label(last.at)}) predates the weekly reset at {reset}"
     if now.astimezone(UTC) - last.at.astimezone(UTC) >= WEEK:
         return None, f"the last reading ({paris_label(last.at)}) is a week old or more"
+    if now.astimezone(UTC) - last.at.astimezone(UTC) > FRESH:
+        return None, f"not measured since {paris_label(last.at)}"
     if last.weights != weights:
         return None, "the last reading was recorded under other weights"
     return last, ""
@@ -47,12 +69,13 @@ def percent_used_now(
 ) -> tuple[float, int]:
     """(the weekly percent now, transcript records since the reading that could not be counted).
 
-    The percent is the reading plus what this Mac's transcripts burned since it; with uncounted records it is
-    only a lower bound, so the caller must not turn it into hours left.
+    The percent is the reading plus what this Mac's transcripts burned since it on the reading's own account; with
+    uncounted records it is only a lower bound, so the caller must not turn it into hours left.
     """
     result = scan(root, reading.at, now, reading.at)
+    calls = own_calls(result.calls, root, reading.account, namer())[0] if reading.account else result.calls
     since = Tally()
-    for call in result.calls:
+    for call in calls:
         since.add(call)
     if result.uncounted():
         print(result.uncounted_report("gauge account line (records since the last reading)"), file=sys.stderr)
@@ -98,7 +121,7 @@ def account_runway(root: Path, readings: Sequence[Reading], weights: Weights, ra
     """The ``account:`` line's hours left at ``per_hour`` (the account %/h) and the hours to the renewal, from the same
     usable reading and the same percent-used-now the line prints."""
     reading, why = usable_reading(readings, weights, now)
-    renewal = segment_reset(readings)
+    renewal = segment_reset(login_readings(readings)[0])
     if reading is None or renewal is None:
         return Runway(None, None, why or "the last reading records no weekly reset instant")
     used, bad = percent_used_now(reading, root, weights, now, rate)
@@ -127,6 +150,7 @@ def account_lines(
     else:
         used, bad = percent_used_now(reading, root, weights, now, rate)
         left = (f"unknown ({bad} transcript record(s) since the last reading could not be counted)" if bad else
-                f"{hours_left_text(per_hour, used)}; last reading {reading.weekly_percent:g}% at "
+                f"{hours_left_text(per_hour, used)}; last reading of account {reading.account}: "
+                f"{reading.weekly_percent:g}% at "
                 f"{paris_label(reading.at)}, {used:.1f}% now; this Mac only")
     return [f"{head}: {per_hour:.2f} %/h over the last {hours:g} h; weekly limit left at that rate: {left}"]

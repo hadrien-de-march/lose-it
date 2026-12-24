@@ -21,6 +21,8 @@ Facts the numbers depend on (measured 2026-10-22):
   cache columns would be counted about twice.
 * ``<synthetic>`` messages (API errors that never reached a model) carry no
   usage and are not calls.
+* Each reading is stored with the short name of its account; tokens are converted only between two readings of
+  one account in one week.
 * The weekly limit is ACCOUNT-wide; this tool only sees THIS Mac. Usage from
   other machines, the web app or the API moves the weekly percentage without
   moving the transcripts, so every calibration is a lower bound on tokens per 1%.
@@ -87,11 +89,19 @@ from pathlib import Path
 from typing import NoReturn
 
 from claude_usage_burn_agents import cmd_agents
+from claude_usage_burn_args import (
+    account_name,
+    budget_percent,
+    fraction,
+    parse_instant,
+    percent,
+    positive_int,
+    positive_number,
+)
 from claude_usage_burn_audit_cmd import cmd_audit
 from claude_usage_burn_budget import parse_budget_args
 from claude_usage_burn_budget_cmd import cmd_budget
-from claude_usage_burn_cache import install as install_cache
-from claude_usage_burn_calib import budget_percent, fraction, parse_instant, percent, positive_int, positive_number
+from claude_usage_burn_cache import install_or_note as install_cache
 from claude_usage_burn_cmds import cmd_agent_budget, cmd_calibrate, cmd_gauge, cmd_report
 from claude_usage_burn_coldwake import add_threshold_argument
 from claude_usage_burn_desktop import DEFAULT_DESKTOP_HISTORY
@@ -166,7 +176,14 @@ def _add_report(sub: argparse._SubParsersAction[_Parser]) -> None:
     report.add_argument("--json", action="store_true", help="machine-readable output")
 
 
-def _add_meter(calibrate: argparse.ArgumentParser) -> None:
+def _add_whose(calibrate: argparse.ArgumentParser) -> None:
+    """Which weekly limit the reading is of: the account, and the general limit or one model family's."""
+    calibrate.add_argument(
+        "--account",
+        type=account_name,
+        default=None,
+        help="short name of the account the reading is of, never an e-mail address (default: the login in use)",
+    )
     calibrate.add_argument(
         "--meter",
         default=None,
@@ -196,7 +213,7 @@ def _add_calibrate(sub: argparse._SubParsersAction[_Parser]) -> None:
         "a later reading starts a new calibration week",
     )
     calibrate.add_argument("--state-file", default=DEFAULT_STATE_FILE)
-    _add_meter(calibrate)
+    _add_whose(calibrate)
     calibrate.add_argument(
         "--from-desktop-history",
         action="store_true",
@@ -294,5 +311,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    install_cache()  # the CLI only: a warm run reads only the lines it can count (claude_usage_burn_cache)
+    install_cache()  # the CLI only: a warm run reads only the lines it can count; a failure is one stderr note
     raise SystemExit(main())

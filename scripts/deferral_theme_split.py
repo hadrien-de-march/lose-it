@@ -7,19 +7,18 @@ shapes and the seal-by-split proof live in ``_deferral_theme_split``; this is th
 
 * Reads the tracker's OPEN sections (counted, no trusted done tick covering them) through the one writer check
   (``_theme_void_bodies.void_checked_section_state``, past a partial's void seal): an unreadable section, or one
-  by an author who is not a writer, REFUSES the whole split, naming it. A tracker with a genuine seal is refused
-  (its closing follow-up is in flight), as is one whose open sections fit the cap (nothing to split).
+  by an author who is not a writer, REFUSES the whole split, naming it. A tracker with a genuine seal is refused (its
+  follow-up is in flight), as is one within the cap (nothing to split).
 * Re-posts them IN ORDER, each as its moved text (``render_moved``: verbatim plus one ``Moved from`` line), filling
-  a new tracker of the theme while its open sections stay within ``BODY_BYTE_LIMIT`` (``rows_take_sections``, the
-  append path's own measure), then filing the next; a section over the limit alone gets a tracker of its own. Every
-  post is read back as counted, verbatim.
+  a new tracker of the theme while its open sections stay within ``BODY_BYTE_LIMIT`` as comments (the append path's
+  own measure) and as one follow-up's review material (``scope_fits``, two rounds of one parent included), then
+  filing the next; one over a limit alone gets its own (see ``name_unreviewable``). Each post is read back, verbatim.
 * Posts ONE ``Split into #a, #b`` comment on the old tracker, proves the seal-by-split rule on a fresh read
   (``split_problems``: every open section counted verbatim on the named trackers), and only then closes it.
 * ``--dry-run`` prints the plan (which section goes to which tracker, and the bytes) and writes nothing.
 * Idempotent: a move is keyed by the old tracker and the section (parent, Source SHA, moved text) and found on the
   theme's open trackers by its ``Moved from`` line, so a re-run after a partial run posts nothing twice and continues
-  on the tracker that holds the last moved section while it has room. A closed tracker whose split is proven
-  reports and exits 0.
+  on the tracker that holds the last moved section while it has room. A closed, proven split reports and exits 0.
 * Writes are spaced by ``--pause`` seconds (default 1, GitHub's guidance for content-creating calls); the run holds
   the theme lock (``deferral_theme_tracker.theme_lock``), as every theme writer does.
 
@@ -30,6 +29,7 @@ shapes and the seal-by-split proof live in ``_deferral_theme_split``; this is th
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -62,6 +62,7 @@ from _tracker_commit_close import CommitCloseError, commit_closing_prs
 from codex_own_pr import deferral_theme_tracker as dtt
 from codex_own_pr import deferral_tracker_key as dtk
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError
+from codex_own_pr._theme_tracker_checks import has_room_to_split, name_unreviewable, scope_grouping
 
 GhRunner = Callable[[Sequence[str]], str]
 PermissionFor = Callable[[str], str]
@@ -158,15 +159,15 @@ def _refuse_unsplittable(split: Split, held: int, count: int) -> None:
                          "sections, so it reduces nothing; nothing was posted")
 
 
-def find_landed(split: Split, *, repair: bool = False) -> list[int]:
+def find_landed(split: Split) -> list[int]:
     """Fill ``split.landed`` from the theme's open trackers (their ``Moved from #<old>`` sections); a moved copy that
-    differs from the moved text refuses. A *repair* of a closed split also reads the trackers its ``Split into``
-    comment names that a PR closed (their moves stand, never posted twice). Returns the trackers read."""
+    differs from the moved text refuses. The trackers a ``Split into`` comment names are read too, the old tracker
+    open or closed: a run can crash between that comment and the close, and a named tracker a PR closed meanwhile
+    keeps its moves (never posted twice). Returns the trackers read."""
     texts = {(s.parent, s.source_sha): text for s, text in split.moves}
     numbers = [n for n in dtt.open_numbers(split.run_gh, repo=split.repo, title=split.title) if n != split.old]
-    if repair:
-        named = split_targets(split.bodies(split.old)[1]) or ()
-        numbers += [n for n in named if n != split.old and n not in numbers]
+    named = split_targets(split.bodies(split.old)[1]) or ()
+    numbers += [n for n in named if n != split.old and n not in numbers]
     for number in numbers:
         row, bodies = split.bodies(number)
         if row.get("title") != split.title or not _live(split, row, number):
@@ -208,14 +209,16 @@ def _last_target(split: Split) -> int | None:
 def plan_lines(split: Split) -> list[str]:
     """The dry run: each section to move, the tracker it goes to (an existing number or ``new-<k>``), the bytes."""
     todo = [(s, t) for s, t in split.moves if _key(s, t) not in split.landed]
-    current, held = _last_target(split), -1
+    current, held, bodies, state = _last_target(split), -1, list[str](), section_state([], tracker=split.old)
     if current is not None:
-        row, bodies = split.bodies(current)
-        held = -1 if dtt.is_sealed(row, bodies) else open_bytes(
-            rows_state(_comment_rows(row, current), bodies, tracker=current))
+        row, found = split.bodies(current)
+        if not dtt.is_sealed(row, found):
+            bodies, state = found, rows_state(_comment_rows(row, current), found, tracker=current)
+            held = open_bytes(state)
     lines = [f"#{split.old}: {len(split.moves)} open section(s), {sum(section_bytes(t) for _s, t in split.moves)} "
              f"bytes moved; {len(split.moves) - len(todo)} already moved"]
-    groups = chunks([section_bytes(t) for _s, t in todo], held=held, limit=BODY_BYTE_LIMIT)
+    groups = chunks([section_bytes(t) for _s, t in todo], held=held, limit=BODY_BYTE_LIMIT,
+                    fits=scope_grouping(state, bodies, [t for _s, t in todo]))
     pending, created = iter(split.pending), 0
     for k, group in enumerate(groups):
         if not group:
@@ -233,7 +236,7 @@ def _room(split: Split, number: int | None, text: str) -> bool:
     if number is None:
         return False
     row, bodies = split.bodies(number)
-    return not dtt.is_sealed(row, bodies) and dtt._has_room(row, bodies, number, text)
+    return not dtt.is_sealed(row, bodies) and has_room_to_split(row, bodies, number, text)
 
 
 def _new_target(split: Split) -> int:
@@ -307,7 +310,8 @@ def run_split(split: Split, *, dry_run: bool, lock_root: Path = dtt.LOCK_ROOT) -
     theme = THEME_TITLE_RE.match(split.title)
     assert theme is not None  # load() refused any other title
     with dtt.theme_lock(split.repo, theme.group(1), root=lock_root):
-        find_landed(split, repair=closed)
+        find_landed(split)
+        name_unreviewable(split.moves, where=f"#{split.old}")
         if dry_run:
             return {"tracker": split.old, "plan": plan_lines(split), "posted": 0, "closed": closed}
         posted = _post_all(split)
@@ -316,10 +320,15 @@ def run_split(split: Split, *, dry_run: bool, lock_root: Path = dtt.LOCK_ROOT) -
 
 
 def _moves_live(split: Split) -> bool:
-    """Whether every open section of the closed old tracker sits on a LIVE named target (:func:`_holds_live`, the
-    watchdog's own predicate): a destination closed by hand fails it, and the run repairs instead of reporting done."""
+    """Whether every open section of the closed old tracker sits on a LIVE named target (the rule of
+    :func:`_holds_live`, the watchdog's own predicate): a destination closed by hand fails it, and the run repairs
+    instead of reporting done. Each target is read, and judged live, ONCE for all the sections: a read per section
+    spent GitHub calls that grew with sections times targets (WealthVibeManager#181)."""
     targets = split_targets(split.bodies(split.old)[1]) or ()
-    return all(any(_holds_live(split, target, section) for target in targets) for section, _text in split.moves)
+    read = functools.cache(split.bodies)
+    held = functools.cache(lambda target: {_key(s, s.body) for s in counted_sections(read(target)[1])[0]})
+    live = functools.cache(lambda target: _live(split, read(target)[0], target))
+    return all(any(_key(s, text) in held(target) and live(target) for target in targets) for s, text in split.moves)
 
 
 def split_discharges(run_gh: GhRunner, *, repo: str, number: int, row: Mapping[str, object], parent: int,

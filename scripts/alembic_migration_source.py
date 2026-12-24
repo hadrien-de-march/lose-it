@@ -7,11 +7,14 @@ here imports or runs a migration.
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator, Sequence
 from typing import Final
 
 REASON_NAME: Final = "migration_class_reason"
 #: What a part of a built string reads as when it is neither a string nor a plain variable.
 UNREAD: Final = "{}"
+#: What holds code that runs later than the statement it stands in, or never.
+_DEFERRED: Final = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)
 
 
 def _is_reason(node: ast.stmt) -> bool:
@@ -73,6 +76,32 @@ def bindings(node: ast.AST) -> list[tuple[ast.AST, ast.expr]]:
                     *zip(node.kwonlyargs, node.kw_defaults)]
         return [(ast.Name(arg.arg), value) for arg, value in defaults if value is not None]
     return [(node.target, node.iter)] if isinstance(node, (ast.For, ast.comprehension)) else []
+
+
+def plain_steps(function: ast.FunctionDef) -> dict[int, int]:
+    """``id`` of what each plain statement of the body calls or assigns -> its position: they run once, in order."""
+    return {id(step.value): index for index, step in enumerate(function.body)
+            if isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign)) and step.value is not None}
+
+
+def _run_by(steps: Sequence[ast.stmt]) -> Iterator[ast.AST]:
+    """Every node that runs, if at all, while these statements do."""
+    left: list[ast.AST] = list(steps)
+    while left:
+        node = left.pop()
+        if not isinstance(node, _DEFERRED):
+            yield node
+            left.extend(ast.iter_child_nodes(node))
+
+
+def run_at(function: ast.FunctionDef) -> dict[int, int]:
+    """``id`` of each node of the body -> the position of the statement that runs it; a deferred one has none."""
+    return {id(node): index for index, step in enumerate(function.body) for node in _run_by([step])}
+
+
+def returns(steps: Sequence[ast.stmt]) -> list[tuple[int, int]]:
+    """Where these statements may return, as (line, column); the returns of a function they define are its own."""
+    return sorted((node.lineno, node.col_offset) for node in _run_by(steps) if isinstance(node, ast.Return))
 
 
 def table_name(name: str) -> str:

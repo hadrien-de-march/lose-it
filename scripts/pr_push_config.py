@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 if TYPE_CHECKING:
     from hstack.pr_push_guards_policy import PrePushGuard
@@ -180,6 +180,39 @@ def configured_prepush(target_root: Path) -> tuple[tuple[PrePushGuard, ...], str
         return (), "scripts/prepush_skip_rulings.json"
     policy = _load_pr_push_policy(config_path)
     return policy.prepush_guards, policy.prepush_skip_rulings
+
+
+class StaticRule(Protocol):
+    """The fields of ``hstack.pr_push_static_rules_policy.StaticRule`` the scripts read (``hstack`` ships no types)."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def command(self) -> tuple[str, ...]: ...
+    @property
+    def files(self) -> tuple[str, ...]: ...
+    @property
+    def reads(self) -> tuple[str, ...]: ...
+
+
+def configured_static_rules(config_text: str) -> tuple[tuple[StaticRule, ...], int, str]:
+    """``pr_push.prepush_static_rules``, ``prepush_static_timeout_seconds`` and ``prepush_skip_rulings``.
+
+    ``config_text`` is the checked-out commit's ``.hstack.yaml``, which the caller has seen name the first
+    key. Only the ``pr_push`` block is
+    parsed (every push pays for this read, and the whole ``hstack.config`` takes six times as long to import). Raises
+    :class:`ConfigUnavailableError` when the text cannot be parsed or holds a bad entry: the caller then refuses.
+    """
+    _bridge_hstack_package()
+    try:
+        import yaml
+
+        from hstack.pr_push_policy import parse_pr_push
+
+        policy = parse_pr_push(Path(".hstack.yaml"), yaml.safe_load(config_text))
+    except Exception as exc:
+        raise ConfigUnavailableError(f"could not resolve pr_push from the committed .hstack.yaml: {exc}") from exc
+    return policy.prepush_static_rules, policy.prepush_static_timeout_seconds, policy.prepush_skip_rulings
 
 
 def session_id(env: dict[str, str] | None = None) -> str | None:

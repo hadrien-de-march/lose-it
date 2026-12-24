@@ -19,16 +19,23 @@ selected guard is one the base declares, ``python`` and ``workdir`` are the base
 guard at a program that runs no test. A PR that moves the environment therefore lands apart from a record change.
 
 REFUSED, exit 2, whatever the change touches: a head coupling whose test file is not tracked (a record with no
-guard), whose input matches no tracked file (a stale entry), or whose record lacks a declared key. Also refused: a
-selection over ``MAX_GUARD_FILES`` test files, which the base's and the head's lists can reach together.
+guard), whose input matches no tracked file its ``exclude`` leaves (a stale entry), or whose record lacks a declared
+key. Also refused: a selection over ``MAX_GUARD_FILES`` test files, which the base's and the head's lists can reach
+together.
+
+THE CHANGE'S OWN TESTS, with ``--changed-tests``. After the guards, the test files the change adds or edits run too,
+each in its own pytest process, smallest file first, so a slow file cannot keep the others from running. They share
+the guards' ``TIMEOUT_SECONDS`` and take at most ``MAX_CHANGED_FILES`` files. A failed one fails the step. One that
+did not run (over the file limit, out of time, no test collected) does not: it is named with its reason in the log
+and in the job summary.
 
 Usage
 =====
     python3 scripts/record_coupled_tests.py --merge-commit HEAD           # CI: the PR merge commit
     python3 scripts/record_coupled_tests.py --base origin/main --list     # print the selection, run nothing
 
-Exit codes: 0 nothing selected, or every selected guard passed; 1 a guard failed or ran out of time; 2 usage, git,
-configuration or interpreter error.
+Exit codes: 0 no selected guard and no changed test file failed; 1 one failed, or a guard ran out of time; 2 usage,
+git, configuration or interpreter error.
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -64,9 +72,15 @@ from record_coupled_config import (  # noqa: E402 — same bootstrap
 )
 
 NAME = "record_coupled_tests"
-#: Seconds the selected guards may take together. ``quality`` is graded on its wall time; a guard needing more
-#: belongs in a pytest lane.
+#: Seconds the selected guards may take together, the change's own test files included. ``quality`` is graded on its
+#: wall time; a guard needing more belongs in a pytest lane.
 TIMEOUT_SECONDS = 120
+#: Test files of the change ``--changed-tests`` runs at most: the guards' own limit.
+MAX_CHANGED_FILES = MAX_GUARD_FILES
+#: A file pytest collects by default, under a ``tests/`` directory.
+TEST_FILE = re.compile(r"(?:.*/)?tests/(?:.*/)?(?:test_[^/]*|[^/]*_test)\.py")
+#: pytest's exit code when it collected no test.
+NO_TEST_COLLECTED = 5
 
 
 @cache
@@ -113,7 +127,8 @@ def selecting_files(coupling: Coupling, named: set[str], changed: list[str]) -> 
 
 
 def check_declared(couplings: Iterable[Coupling], tracked: frozenset[str]) -> None:
-    """Refuse a coupling that guards nothing: an absent test file or record, or an input no tracked file matches."""
+    """Refuse a coupling that guards nothing: an absent test file or record, or an input that no tracked file
+    can select it by (no match, or every match excluded)."""
     problems: list[str] = []
     for coupling in couplings:
         guarded = coupling.record or ", ".join(coupling.inputs)
@@ -122,7 +137,9 @@ def check_declared(couplings: Iterable[Coupling], tracked: frozenset[str]) -> No
         if coupling.record and coupling.record not in tracked:
             problems.append(f"{coupling.record}: the record of {', '.join(coupling.tests)} is not a tracked file")
         problems += [f"{entry}: an input of {', '.join(coupling.tests)} matches no tracked file"
-                     for entry in coupling.inputs if not any(_pattern(entry).fullmatch(path) for path in tracked)]
+                     f"{f' that `exclude` {list(coupling.exclude)} leaves' if coupling.exclude else ''}"
+                     for entry in coupling.inputs
+                     if not any(matches(path, [entry]) and not matches(path, coupling.exclude) for path in tracked)]
     if problems:
         raise KnobError(f"{CONFIG_PATH} {KEY} is out of date:\n  " + "\n  ".join(problems))
 
@@ -186,26 +203,101 @@ def _text(repo_root: Path, revision: str, path: str) -> str:
     return read_revision(repo_root, revision, path) if path in paths_in_revision(repo_root, revision) else ""
 
 
-def run_tests(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], timeout: int) -> int:
-    """Run ``tests`` in one pytest process from the policy's ``workdir``; 0 only when every one passed."""
+def _node(repo_root: Path, workdir: Path, test: str) -> str:
+    """``test`` as pytest reads it from ``workdir``. The base's ``workdir`` may run a test the head declares under
+    another one, so the path is computed (``../tests/test_a.py``), never a prefix cut off. A name that starts with
+    ``-`` or ``@`` there would be an option or a file of arguments to pytest, so it gets a leading ``./``.
+    Refused: a name that is not one file, such as a tracked link to a directory, which pytest would collect whole."""
+    name, separator, parts = test.partition("::")
+    if not (repo_root / name).is_file():
+        raise KnobError(f"{KEY}: the guard test {name} is not a regular file in the checkout, so it cannot run alone")
+    path = os.path.relpath(repo_root / name, workdir)
+    return f"{'./' if path.startswith(('-', '@')) else ''}{path}{separator}{parts}"
+
+
+def _pytest(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args: argparse.Namespace,
+            seconds: float) -> int | None:
+    """The exit code of one pytest process over ``tests``, from the policy's ``workdir``; ``None`` when it was stopped
+    after ``seconds``, with every process it started. The caller's ``--python`` replaces the policy's, and
+    ``--basetemp`` keeps two runs on one host apart."""
     workdir = repo_root / policy.workdir
-    python = workdir / policy.python
+    python = args.python.absolute() if args.python else workdir / policy.python
     if not python.is_file():
-        raise KnobError(f"{KEY}.python is {policy.python!r}, but {python} does not exist, so the selected guard tests "
-                        "cannot run; build that environment before this step or correct the knob")
-    prefix = "" if policy.workdir == "." else f"{policy.workdir}/"
+        named = "--python" if args.python else f"{KEY}.python is {policy.python!r}, but"
+        raise KnobError(f"{named} {python} does not exist, so the selected tests "
+                        "cannot run; build that environment before this step or correct the path")
     argv = [str(python), "-m", "pytest", "-q", "--maxfail=0", "-p", "no:cacheprovider", *policy.pytest_args,
-            *(test.removeprefix(prefix) for test in tests)]
+            *([f"--basetemp={args.basetemp.absolute()}"] if args.basetemp else []),
+            *(_node(repo_root, workdir, test) for test in tests)]
     # An inherited PYTEST_ADDOPTS (`-k`, `--deselect`) could narrow a guard to nothing and still exit 0.
     env = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
-    started = time.monotonic()
+    process = subprocess.Popen(argv, cwd=workdir, env=env, start_new_session=True)
     try:
-        code = subprocess.run(argv, cwd=workdir, env=env, check=False, timeout=timeout).returncode
+        return process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
-        print(f"{NAME}: the selected guards took over {timeout} s and were stopped", file=sys.stderr)
+        return None
+    finally:
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def run_tests(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args: argparse.Namespace) -> int:
+    """Run the guards ``tests`` in one pytest process; 0 only when every one passed."""
+    started = time.monotonic()
+    code = _pytest(repo_root, policy, tests, args, args.timeout)
+    if code is None:
+        print(f"{NAME}: the selected guards took over {args.timeout} s and were stopped", file=sys.stderr)
         return 1
     print(f"{NAME}: pytest exit {code} in {time.monotonic() - started:.1f} s", file=sys.stderr)
     return 0 if code == 0 else 1
+
+
+def changed_test_files(repo_root: Path, base: str, head: str, guards: Iterable[str]) -> list[str]:
+    """The test files the change adds or edits, smallest first, less those selected whole as a guard. A deleted file
+    and the old side of a rename are not in the head, so they are not here."""
+    changed = z_fields(_git(repo_root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=d", base, head))
+    whole = set(guards)
+    return sorted((path for path in changed if TEST_FILE.fullmatch(path) and path not in whole),
+                  key=lambda path: ((repo_root / path).lstat().st_size, path))
+
+
+def run_changed(repo_root: Path, policy: RecordCoupledPolicy, files: list[str], args: argparse.Namespace,
+                deadline: float) -> int:
+    """Run ``files`` one by one until ``deadline`` and report each; 1 when one failed."""
+    ran: list[str] = []
+    left = [f"{name}: over the limit of {MAX_CHANGED_FILES} files" for name in files[MAX_CHANGED_FILES:]]
+    failed = False
+    for name in files[:MAX_CHANGED_FILES]:
+        started = time.monotonic()
+        if started >= deadline:
+            left.append(f"{name}: not started, the step's {args.timeout} s were spent")
+            continue
+        code = _pytest(repo_root, policy, [name], args, deadline - started)
+        took = f"{time.monotonic() - started:.1f} s"
+        if code is None:
+            left.append(f"{name}: stopped unfinished after {took}, the step's {args.timeout} s were spent")
+        elif code == NO_TEST_COLLECTED:
+            left.append(f"{name}: pytest collected no test to run here")
+        else:
+            failed = failed or code != 0
+            ran.append(f"{name}: {'passed' if code == 0 else f'FAILED (pytest exit {code})'} in {took}")
+    _report(ran, left)
+    return 1 if failed else 0
+
+
+def _report(ran: list[str], left: list[str]) -> None:
+    """Say what ran and what did not, in the log and, on GitHub, in the job summary and as a warning."""
+    title = (f"changed test files: {len(ran)} ran, {len(left)} not run" if ran or left
+             else "changed test files: none ran, the change adds or edits no test file outside its guards")
+    rows = [*(f"ran {row}" for row in ran), *(f"NOT RUN {row}" for row in left)]
+    print("\n".join(f"{NAME}: {row}" for row in (title, *rows)), file=sys.stderr, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as out:
+            out.write("\n".join([f"### {title}", "", *(f"- {row}" for row in rows), "", ""]))
+        if left:
+            print(f"::warning title=Changed tests not run::{'; '.join(left)}", flush=True)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -215,27 +307,39 @@ def _parser() -> argparse.ArgumentParser:
     where.add_argument("--merge-commit", help="compare this merge commit with its first parent (CI)")
     parser.add_argument("--head", default="HEAD", help="the revision judged with --base; it must be checked out to run")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="the repository (default: cwd)")
-    parser.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS, help="seconds for all guards together")
+    parser.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS, help="seconds for all the tests together")
+    parser.add_argument("--python", type=Path, help=f"interpreter with pytest, in place of {KEY}.python")
+    parser.add_argument("--basetemp", type=Path, help="pytest --basetemp: a folder of this run, which pytest empties")
+    parser.add_argument("--changed-tests", action="store_true",
+                        help="also run the test files the change adds or edits")
     parser.add_argument("--list", action="store_true", help="print the selected tests and run nothing")
     return parser
+
+
+def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) -> int:
+    """Select, then list or run: the guards first, then the change's own test files in the time that is left."""
+    deadline = time.monotonic() + args.timeout
+    policy, selected = select(repo_root, base, head)
+    for test, hits in selected.items():
+        more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
+        print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
+    own = changed_test_files(repo_root, base, head, selected) if args.changed_tests else []
+    if args.list:
+        print("\n".join([*selected, *own[:MAX_CHANGED_FILES]]))
+        return 0
+    code = 0
+    if selected:
+        code = run_tests(repo_root, policy, list(selected), args)
+    else:
+        print(f"{NAME}: the change touches no record-coupled file; nothing to run as a guard", file=sys.stderr)
+    return max(code, run_changed(repo_root, policy, own, args, deadline)) if args.changed_tests else code
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     base, head = (f"{args.merge_commit}^1", args.merge_commit) if args.merge_commit else (args.base, args.head)
-    repo_root = args.repo_root.resolve()
     try:
-        policy, selected = select(repo_root, base, head)
-        for test, hits in selected.items():
-            more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
-            print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
-        if args.list:
-            print("\n".join(selected))
-            return 0
-        if not selected:
-            print(f"{NAME}: the change touches no record-coupled file; nothing to run", file=sys.stderr)
-            return 0
-        return run_tests(repo_root, policy, list(selected), args.timeout)
+        return _run_all(args.repo_root.resolve(), base, head, args)
     except (GitError, KnobError) as error:
         print(f"{NAME}: {error}", file=sys.stderr)
         return 2

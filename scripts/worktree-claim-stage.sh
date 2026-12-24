@@ -13,19 +13,26 @@
 #     at the staging path, then renamed to the slot path under the mutex (refused when the slot path exists) and
 #     unlocked. The exports are printed only after that.
 #   * A pre-existing slot the claim resets is locked and renamed to its staging path under the mutex, once the safety
-#     judgement cleared it; its registration keeps naming the slot path, which is absent while it is reset.
+#     judgement cleared it; its registration keeps naming the slot path, which is absent while it is reset. The tree is
+#     judged again there and goes back to the slot path when somebody works in it.
 #   * The staging path is on the pool root's volume (clonefile(2) and the renames stay cheap), and its last component
 #     is the slot name, so git names its admin dir `.git/worktrees/<slot>` as the slot path would.
 #   * A failure removes or quarantines only the staging tree, never a slot path, and drops the registration's lock
 #     so a prune can clear it. The staging dir and the registration lock of a claim whose process is gone (a killed
-#     claim) are removed by the next claim. worktree-assert.sh refuses a staging path, and the gc occupancy veto
+#     claim) are removed by the next claim; those of a claim stopped at its hold bound, and its slot lock, by that
+#     claim itself (_claim_stage_tidy_killed). worktree-assert.sh refuses a staging path, and the gc occupancy veto
 #     (gc_worktree_occupancy.sh) reads one as claimed.
+
+# shellcheck source=worktree-claim-stage-reused.sh
+source "${BASH_SOURCE[0]%/*}/worktree-claim-stage-reused.sh"
 
 # The staging dir's name under the pool root. worktree-assert.sh and gc_worktree_occupancy.sh name it too.
 CLAIM_STAGING_DIRNAME=".claim-staging"
 # The start of the reason of a staged slot's registration lock; the reaper reads the pid after it. The reason never
 # names the staging path: `git worktree list` prints it.
 CLAIM_STAGE_LOCK_REASON="worktree-claim staging pid"
+# UNVALIDATED: how long a claim stopped at its hold bound waits for the mutex again to give its slot back.
+CLAIM_KILLED_WAIT_SECONDS=30
 CLAIM_STAGE_ADMIN=""  # the staged slot's admin dir (.git/worktrees/<slot>), carried through the hand-off
 
 # Print the staging path of slot $1 for the claim whose long-lived process is $2.
@@ -41,23 +48,24 @@ _claim_stage_pid_gone() {
   [[ "$probe" == *'No such process'* ]]
 }
 
-# Move the staging dir $1 (<slot>.<pid>) of a claim whose process is gone to the pool's ``.claim-release-reaping`` in
-# one rename and start the detached reaper on it. Deleted in place under the mutex, one full checkout took at least
-# 84 s at load 450 (2026-12-22), and the claim doing it neared its own hold bound. Returns 1, said, when the move
-# fails. A reaper that does not start is a warning: the claim needs only the path, and a later removal sweeps it.
+# Move the staging dir $1 (<slot>.<pid>) of a claim whose process is gone, or of the claim $2 names, to the pool's
+# ``.claim-release-reaping`` in one rename and start the detached reaper on it. Deleted in place under the mutex, one
+# full checkout took at least 84 s at load 450 (2026-12-22), and the claim doing it neared its own hold bound. Returns
+# 1, said, when the move fails. A reaper that does not start is a warning: a later removal sweeps the path.
 _claim_stage_set_aside() {
-  local dir="$1" ready_dir="${WORKTREE_ROOT%/}/.claim-release-reaping" ready="" out=""
+  local dir="$1" whose="${2:-a claim whose process ${1##*.} is gone}" ready="" out=""
+  local ready_dir="${WORKTREE_ROOT%/}/.claim-release-reaping"
   ready="${ready_dir}/${dir##*/}.$(date +%s)" || {  # the sweep reads the age in the name
-    echo "ERROR: worktree-claim: cannot read the time to name the move of '${dir}', the staging dir of a claim whose process ${dir##*.} is gone ('date +%s' failed, above); nothing was claimed." >&2
+    echo "ERROR: worktree-claim: cannot read the time to name the move of '${dir}', the staging dir of ${whose} ('date +%s' failed, above); nothing was claimed." >&2
     return 1
   }
   if ! out="$({ mkdir -p -- "$ready_dir" && mv -- "$dir" "$ready"; } 2>&1)"; then
-    echo "ERROR: worktree-claim: cannot move '${dir}', the staging dir of a claim whose process ${dir##*.} is gone, to '${ready}': ${out//$'\n'/ | }; nothing was claimed." >&2
+    echo "ERROR: worktree-claim: cannot move '${dir}', the staging dir of ${whose}, to '${ready}': ${out//$'\n'/ | }; nothing was claimed." >&2
     return 1
   fi
   python3 "$(_wc_helper_py worktree_release_reap.py)" start "$ready" ||
     echo "WARNING: worktree-claim: the reaper did not start for '${ready}' (above); it stays there until a later removal sweeps it." >&2
-  echo "NOTE: worktree-claim: moved '${dir}', the staging dir of a claim whose process ${dir##*.} is gone, to '${ready}'; it is deleted outside the mutex." >&2
+  echo "NOTE: worktree-claim: moved '${dir}', the staging dir of ${whose}, to '${ready}'; it is deleted outside the mutex." >&2
 }
 
 # Under the mutex: set aside the staging dir and drop the registration lock of every claim whose process is gone, then
@@ -73,7 +81,8 @@ _claim_stage_reap() {
   [[ "$reaped" -eq 0 && "$__claim_stage_unlocked" -eq 0 ]] || _claim_stage_prune
 }
 
-# Drop the registration locks a claim whose process is gone left on its staged slot. Sets __claim_stage_unlocked.
+# Drop the registration locks a claim whose process is gone, or is $1, left on its staged slot. Sets
+# __claim_stage_unlocked.
 _claim_stage_unlock_dead() {
   local common="" lock reason=""
   __claim_stage_unlocked=0
@@ -81,7 +90,8 @@ _claim_stage_unlock_dead() {
   for lock in "$common"/worktrees/*/locked; do
     [[ -f "$lock" ]] && reason="$(<"$lock")" && [[ "$reason" == "${CLAIM_STAGE_LOCK_REASON} "* ]] || continue
     reason="${reason#"${CLAIM_STAGE_LOCK_REASON} "}"
-    _claim_stage_pid_gone "${reason%%[!0-9]*}" || continue
+    reason="${reason%%[!0-9]*}"
+    [[ -n "$reason" && "$reason" == "${1:-}" ]] || _claim_stage_pid_gone "$reason" || continue
     rm -f -- "$lock" || return 1
     __claim_stage_unlocked=1
   done
@@ -128,58 +138,30 @@ _claim_stage_before_add() {
 }
 
 # Under the mutex, right after the add at the staging path: lock the registration and point it at the slot path, so
-# `git worktree list` never names the staging path. Returns 1, said, when it cannot.
+# `git worktree list` never names the staging path. The admin dir is recorded as soon as the registration is locked,
+# so a later step that fails still gets it unlocked (_claim_stage_remove_tree). Returns 1, said, when it cannot.
 _claim_stage_hide() {
   local admin="" out="" pid="${wt_path%/*}"
   pid="${pid##*.}"
   if admin="$(git -C "$wt_path" rev-parse --absolute-git-dir 2>&1)" && [[ -d "$admin" ]] &&
      out="$(git -C "$REPO" worktree lock --reason "${CLAIM_STAGE_LOCK_REASON} ${pid}: being built, not ready" "$wt_path" 2>&1)" &&
+     CLAIM_STAGE_ADMIN="$admin" &&
      out="$(_claim_stage_pin_gitfile "$wt_path" "$admin" 2>&1)" &&
-     printf '%s\n' "${slot_path}/.git" > "${admin}/gitdir"; then
-    CLAIM_STAGE_ADMIN="$admin"
+     out="$(_claim_stage_point_registration "$admin" "${slot_path}/.git" 2>&1)"; then
     return 0
   fi
   echo "ERROR: worktree-claim: cannot lock the registration of slot '${sname}' and point it at '${slot_path}' (admin dir '${admin}': ${out//$'\n'/ | }); the claim is refused." >&2
   return 1
 }
 
-# In _claim_bring_to_origin_main's scope, once the safety judgement cleared a pre-existing worktree: lock it and
-# rename it to its staging path, under the mutex, before anything resets it. Returns 1 when the slot was skipped or
-# the claim stopped.
-_claim_stage_out() {
-  [[ "$wt_path" == "$slot_path" ]] || return 0  # a slot this claim added is built at its staging path already
-  local staging admin
-  # hstack#3733: the probes judged a pre-existing worktree's HEAD. Off its home branch, they never saw that branch,
-  # which the reset's checkout -B moves, so its tip must be on origin/main too, or the slot is skipped, left in place.
-  if [[ "$had_preexisting_worktree" -eq 1 && "$pre_probe_branch" != "worktree-home/${sname}" ]] &&
-     ! _claim_home_branch_reusable; then
-    return 1
-  fi
-  staging="$(_claim_stage_path "$sname" "$$")"
-  # An unresolved admin dir (the git message is above) is passed on empty: the locked step refuses to pin it and
-  # skips the slot, never renaming a worktree whose Gitfile it could not make absolute.
-  admin="$(git -C "$slot_path" rev-parse --absolute-git-dir)" || admin=""
-  _claim_split_locked _claim_stage_move_out "$staging" "$admin" || return 1
-  [[ -z "$__r__claim_try_slot" ]] || return 1
-  wt_path="$staging" CLAIM_STAGE_ADMIN="$admin"
-}
-
-# Under the mutex: lock the slot's pre-existing worktree and rename it to staging path $1, its Gitfile first pinned to
-# admin dir $2. A worktree git refuses to lock (one already locked) or that cannot be renamed is left as it is and
-# skipped, its claim lock released.
-_claim_stage_move_out() {
-  local out="" pid="${1%/*}"
-  pid="${pid##*.}"  # the claim's long-lived process, never this locked step's own
-  if _claim_stage_reap && _claim_stage_fresh "$1" &&
-     out="$(git -C "$REPO" worktree lock --reason "${CLAIM_STAGE_LOCK_REASON} ${pid}: being reset, not ready" "$slot_path" 2>&1)"; then
-    out="$({ _claim_stage_pin_gitfile "$slot_path" "$2" && mv -- "$slot_path" "$1"; } 2>&1)" && return 0
-    git -C "$REPO" worktree unlock "$slot_path" >&2 || echo "WARNING: worktree-claim: '${slot_path}' stays locked (above)." >&2
-  fi
-  out="${out//$'\n'/ | }"
-  echo "NOTE: skipping slot '${sname}': its worktree '${slot_path}' cannot be locked and moved to its staging path '$1' to be reset (${out:-see above}); it is left in place and the claim goes on to the next slot index." >&2
-  slot_skip_reasons+=("  - ${sname}: worktree '${slot_path}' cannot be locked and moved to its staging path to be reset (${out:-see the claim log}); left in place and the index skipped")
-  rm -rf "$ld"
-  _claim_stage_drop_parent "$1"
+# Make registration (admin dir) $1 name Gitfile $2, through a file renamed over `gitdir`: a write that fails (a full
+# disk) leaves the old name whole, and a registration that already names $2, or cannot be read, is not written at all.
+_claim_stage_point_registration() {
+  local new="$1/gitdir.claim.$$" named=""
+  named="$(<"$1/gitdir")" || return 1
+  [[ "$named" == "$2" || "$named" -ef "$2" ]] && return 0
+  printf '%s\n' "$2" > "$new" && mv -f -- "$new" "$1/gitdir" && return 0
+  rm -f -- "$new"
   return 1
 }
 
@@ -213,11 +195,11 @@ _claim_stage_drop_parent() {
 }
 
 # Remove the staged tree of a slot this claim added, in _clone_abandon_slot's scope (sets rm_diag on failure). A
-# registration _claim_stage_hide locked and pointed at the slot path is first pointed back at the staged tree and
-# unlocked, so `git worktree remove` names and removes it as any worktree.
+# registration _claim_stage_hide locked is first pointed back at the staged tree (when it named the slot path already)
+# and unlocked, so `git worktree remove` names and removes it as any worktree.
 _claim_stage_remove_tree() {
   if [[ -n "$CLAIM_STAGE_ADMIN" && "$wt_path" != "${slot_path:-$wt_path}" ]] &&
-     ! rm_diag="$({ printf '%s\n' "${wt_path}/.git" > "${CLAIM_STAGE_ADMIN}/gitdir" &&
+     ! rm_diag="$({ _claim_stage_point_registration "$CLAIM_STAGE_ADMIN" "${wt_path}/.git" &&
                    rm -f -- "${CLAIM_STAGE_ADMIN}/locked"; } 2>&1)"; then
     rm_diag="cannot point the registration '${CLAIM_STAGE_ADMIN}' back at '${wt_path}': ${rm_diag}"
     return 1
@@ -234,12 +216,12 @@ _claim_stage_publish() {
   wt_path="$slot_path"
 }
 
-# Under the mutex: rename the ready staged tree to the slot path, refused when the slot path exists, then unlock its
-# registration. A refused rename removes a tree this claim added (its claim lock and new branch with it) or
+# Under the mutex: rename the ready staged tree to the slot path, a rename that fails when the slot path exists, then
+# unlock its registration. A refused rename removes a tree this claim added (its claim lock and new branch with it) or
 # quarantines a pre-existing one it moved out; the slot path is never touched. Either way the claim stops.
 _claim_stage_move_in() {
-  local out="the slot path already exists" staging="$wt_path"
-  if [[ ! -e "$slot_path" && ! -L "$slot_path" ]] && out="$(mv -- "$staging" "$slot_path" 2>&1)"; then
+  local out="" staging="$wt_path"
+  if out="$(_claim_stage_rename "$staging" "$slot_path")"; then
     _claim_stage_drop_parent "$staging"
     out="$(git -C "$REPO" worktree unlock "$slot_path" 2>&1)" && return 0
     echo "ERROR: worktree-claim: slot '${sname}' is at '${slot_path}' but its registration cannot be unlocked: ${out//$'\n'/ | }. Nothing was exported; the claim is refused." >&2
@@ -271,7 +253,7 @@ _claim_stage_tidy() {
 
 # Under the mutex: return a staged tree the claim gave up on to its free slot path, or release its registration.
 _claim_stage_settle() {
-  local out="the slot path already exists"
+  local out=""
   if [[ ! -e "$wt_path" && ! -L "$wt_path" ]]; then
     local held=0
     [[ -z "$CLAIM_STAGE_ADMIN" || ! -f "${CLAIM_STAGE_ADMIN}/locked" ]] || held=1
@@ -285,7 +267,7 @@ _claim_stage_settle() {
     return 0
   fi
   _claim_stage_quarantined_in_place || return 1
-  if [[ ! -e "$slot_path" && ! -L "$slot_path" ]] && out="$(mv -- "$wt_path" "$slot_path" 2>&1)" &&
+  if out="$(_claim_stage_rename "$wt_path" "$slot_path")" &&
      out="$(git -C "$REPO" worktree unlock "$slot_path" 2>&1)"; then
     echo "NOTE: worktree-claim: slot '${sname}', given up on while staged, is back at '${slot_path}'." >&2
     # An in-place quarantine's breadcrumb named the staging path; it names where the worktree is now.
@@ -308,4 +290,86 @@ _claim_stage_quarantined_in_place() {
   fi
   echo "ERROR: worktree-claim: refusing to restore staged slot '${sname}' from '${wt_path}' to '${slot_path}': lock '${ld}' does not record an in-place quarantine of that staged path (blocked_by_path: '${blocked_path:-none}'); it stays at its staging path, for the next claim to remove once this process has ended." >&2
   return 1
+}
+
+# Locked child: name the slot it is about to take ($1) and this claim's token ($2) for the unlocked parent, which gives it
+# back if this step is stopped at the hold bound. The record reads `-`, nothing to give back, with no argument (the
+# parent, before each child) and for a slot whose lock ($ld) holds the token already. One that cannot be written goes.
+_claim_stage_note_taking() {
+  local record="${CLAIM_SPLIT_HANDOFF}.taking"
+  [[ -n "$CLAIM_SPLIT_HANDOFF" ]] || return 0
+  if [[ $# -eq 0 ]] || { [[ -f "$ld/token" && ! -e "$ld/fail_reason" ]] && [[ "$(cat "$ld/token")" == "$2" ]]; }; then
+    set -- -
+  fi
+  printf '%s\n' "$@" > "$record" && return 0
+  echo "WARNING: worktree-claim: cannot write '${record}' (above); if this claim is stopped, a slot it took keeps its lock until it goes stale." >&2
+  rm -f -- "$record" || return 0  # rm said why
+}
+
+# Read record $1 into the caller's `slot` and `token`. 0: it names a slot; 1: it says that none was taken; 2: unknown,
+# since it is missing, unreadable or cut short (every line it needs ends with a newline; the stop can fall in a write).
+_claim_stage_read_taking() {
+  slot="" token=""
+  [[ -f "$1" ]] || return 2
+  { IFS= read -r slot && { [[ "$slot" == - ]] || IFS= read -r token; }; } < "$1" || return 2
+  [[ "$slot" != - ]] || return 1
+  [[ "$slot" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -n "$token" ]] || return 2
+}
+
+# Unlocked parent, once its locked child was stopped at the hold bound (status 124): say so, and give back the slot the
+# child was taking. This claim has waited long enough: it waits CLAIM_KILLED_WAIT_SECONDS for the mutex, then leaves
+# the staging dir to the next claim and the lock to its staleness, as before.
+_claim_stage_tidy_killed() {
+  local rc=0 known=0 slot="" token="" record="${CLAIM_SPLIT_HANDOFF}.taking"
+  echo "ERROR: worktree-claim: the locked step of this claim held the mutex past ${claim_hold_bound_env_var_name}=${CLAIM_HOLD_BOUND_SECONDS} s and was stopped; nothing was exported (hstack#5683)." >&2
+  _claim_stage_read_taking "$record" || known=$?
+  case "$known" in
+    1) echo "NOTE: worktree-claim: the stopped step had taken no new slot; there is nothing to give back." >&2 ;;
+    2) echo "WARNING: worktree-claim: cannot tell whether the stopped step had taken a slot: its record '${record}' is missing, unreadable or cut short. Nothing is given back: a slot it took keeps its lock until it is stale, and its staging dir goes at the next claim after this process ends." >&2 ;;
+  esac
+  [[ "$known" -eq 0 ]] || return 0
+  HSTACK_WORKTREE_CLAIM_CALLER_PID="$PPID" HSTACK_WORKTREE_CLAIM_PARENT_PID="$$" \
+    HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS="$CLAIM_KILLED_WAIT_SECONDS" \
+    python3 "$_wc_dir/worktree_mutation_lock.py" --exec-bounded "$CLAIM_HOLD_BOUND_SECONDS" \
+    "$BASH" "$_wc_entry" claim-killed-locked "$record" >&2 || rc=$?
+  [[ "$rc" -eq 0 ]] || echo "WARNING: worktree-claim: slot '${slot}' of this stopped claim was not given back (exit ${rc}; 75: the mutex was not free within ${CLAIM_KILLED_WAIT_SECONDS} s); its staging dir goes at the next claim after this process ends, its lock once it is stale." >&2
+}
+
+# ``claim-killed-locked <record>``: internal, under the mutex. Gives back the slot RECORD names (_claim_stage_note_taking)
+# for the claim that started this step: its staging dir is set aside, its registration unlocked and pruned, then its
+# slot lock removed when _claim_stage_killed_keeps_lock finds no reason to keep it.
+cmd_claim_killed_locked() {
+  local slot="" token="" dir="" ld="" why="" pid="${CLAIM_SPLIT_POPULATOR_PID:-}"
+  if [[ -z "$pid" ]] || ! _claim_stage_read_taking "${1:-}"; then
+    echo "ERROR: worktree-claim: claim-killed-locked runs only for the claim that was stopped, on its own record (got '${1:-}', slot '${slot}', claim process '${pid}'); nothing was changed." >&2
+    return 2
+  fi
+  dir="$(_claim_stage_path "$slot" "$pid")" && ld="$(_lock_dir "$slot")" || return 1
+  dir="${dir%/*}"
+  if [[ -d "$dir" && ! -L "$dir" ]]; then
+    _claim_stage_set_aside "$dir" "this claim, whose locked step was stopped" || return 1
+  fi
+  _claim_stage_unlock_dead "$pid" && _claim_stage_prune || return 1
+  [[ -d "$ld" ]] || return 0
+  if _claim_stage_killed_keeps_lock; then
+    echo "NOTE: worktree-claim: slot '${slot}' keeps its lock '${ld}' until it goes stale: ${why}." >&2
+    return 0
+  fi
+  rm -rf -- "$ld" || return 1
+  echo "NOTE: worktree-claim: slot '${slot}' of the stopped claim is given back: its lock '${ld}' is removed." >&2
+}
+
+# 0, with the caller's `why` set, when the slot lock of a stopped claim must stay: a worktree stands at the slot path
+# (one that was there before, or the ready one just moved in), the lock is a quarantine, or it is not this claim's.
+_claim_stage_killed_keeps_lock() {
+  local held="" slot_path="${WORKTREE_ROOT%/}/${slot}"
+  if [[ -e "$slot_path" || -L "$slot_path" ]]; then
+    why="'${slot_path}' exists, and only its owner or its staleness may free it"
+  elif [[ -e "${ld}/fail_reason" ]]; then
+    why="it is quarantined"
+  elif ! held="$(cat -- "${ld}/token")" || [[ "$held" != "$token" ]]; then  # `$(<file)` would end the step under set -e
+    why="it does not carry the token of the stopped claim"
+  else
+    return 1
+  fi
 }

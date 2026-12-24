@@ -15,6 +15,9 @@ the max age, and the change marker of its tree, read again, must still match.
 A reading is complete when every tree has a size younger than ``max_age``, from this walk or the cache; it is
 partial only when some tree has none, and the count says how many. A tree gone from disk leaves the cache. The file
 holds only paths, sizes and times, and is replaced atomically (a temporary file in its directory, then a rename).
+
+The tallies of those sizes live here too: ``DiskUsage`` (one actor's trees), ``off_volume`` (the trees on another
+volume than the host's free space) and ``disk_used`` (the host's sum).
 """
 from __future__ import annotations
 
@@ -23,8 +26,8 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from actor_resources_config import DiskCache
@@ -36,6 +39,77 @@ REFRESH_AGE_FRACTION = 0.5
 CHANGED_DURING_MEASURE = "null:the tree changed during the measure; its cached size is stale"
 #: How a reused size reads in place of a walk's answer: ``cached:<bytes>:<age seconds>``.
 CACHED = "cached:"
+GIB = 1024 ** 3
+
+
+@dataclass
+class DiskUsage:
+    trees: int = 0
+    measured: int = 0
+    private_bytes: int = 0
+    reasons: list[str] = field(default_factory=list)
+    #: Why the trees were never listed (the measure's total ran out first): the cell is UNMEASURED, never a 0.
+    unlisted: str = ""
+    #: Of ``measured``, the trees whose size came from the cache, and the age in seconds of the oldest one used.
+    cached: int = 0
+    oldest_cached_seconds: float = 0.0
+    #: The part of this tally on another volume than the host's free space (``off_volume``); None when there is none.
+    away: DiskUsage | None = None
+
+    def cache_fields(self) -> dict[str, object]:
+        """The cell's cache keys, present only when the cache stood for a tree (older lines keep their shape)."""
+        if not self.cached:
+            return {}
+        return {"trees_cached": self.cached, "cache_oldest_age_seconds": round(self.oldest_cached_seconds)}
+
+    def away_fields(self) -> dict[str, object]:
+        """The cell's ``other_volumes`` key, present only when a tree sits on another volume than the free space."""
+        if self.away is None or not self.away.trees:
+            return {}
+        return {"other_volumes": {"trees": self.away.trees, "trees_measured": self.away.measured,
+                                  "private_bytes": self.away.private_bytes}}
+
+    def status(self) -> str:
+        if self.unlisted:
+            return "unmeasured"
+        if self.trees == 0:
+            return "none"
+        return "measured" if self.measured == self.trees else ("partial" if self.measured else "unmeasured")
+
+
+def off_volume(paths: Iterable[str], home: Path) -> frozenset[str]:
+    """The ``paths`` on another volume than ``home``, the one whose free space the host totals read. A path
+    that is gone is left out: its walk says so too. One that is there and whose volume cannot be read raises, naming
+    it and the cause: counted at home or nowhere, it would make the room look known. Two APFS volumes of one
+    container share their free space and still count as two: the room is then a little low."""
+    volume, found = os.stat(home).st_dev, set()
+    for path in paths:
+        try:
+            if os.stat(path).st_dev != volume:
+                found.add(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise OSError(f"cannot read the volume of the tree {path}: {exc}") from exc
+    return frozenset(found)
+
+
+def disk_used(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """The private GiB of every measured tree on the volume whose ``free`` the totals give, with the completeness of
+    that sum: ``measured`` (every tree found there was measured), ``partial`` (a lower bound) or ``unmeasured``
+    (``used`` is null: none was). The trees on other volumes are summed apart, under ``other_volumes``: deleting one
+    adds nothing to that free space, so a disk room must not count it."""
+    cells = [cell for row in rows if isinstance(cell := row["disk"], dict)]
+    away = [part for cell in cells if isinstance(part := cell.get("other_volumes"), dict)]
+    others = {key: sum(int(str(part[key])) for part in away) for key in ("trees", "trees_measured", "private_bytes")}
+    sized = [cell for cell in cells if cell["private_bytes"] is not None]
+    found = sum(int(str(cell["trees"])) for cell in cells) - others["trees"]
+    measured = sum(int(str(cell["trees_measured"])) for cell in sized) - others["trees_measured"]
+    status = "measured" if measured >= found else ("partial" if measured else "unmeasured")
+    total = sum(int(str(cell["private_bytes"])) for cell in sized) - others["private_bytes"]  # bytes, not rounded GiB
+    used = {"measured": round(total / GIB, 1), "partial": (total * 10 // GIB) / 10}.get(status)  # a bound: floored
+    return {"used": used, "used_bytes": None if used is None else total, "status": status, "trees": found,
+            "trees_measured": measured, **({"other_volumes": others} if away else {})}
 
 
 @dataclass(frozen=True)

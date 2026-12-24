@@ -172,8 +172,21 @@ class ScheduleError(ValueError):
     """The interpreter printing the schedule could not run its ticks."""
 
 
+def native_gh(name: str = "gh") -> str | None:
+    """The first ``gh`` on PATH that is a program, not a script wrapper. The quota shim runs only such a one, so an
+    agent whose PATH holds wrapper folders alone defers every tick (TravelVibeManager, 2026-12-23)."""
+    for directory in os.get_exec_path():
+        found = shutil.which(name, path=directory or os.curdir)
+        if found is None:
+            continue
+        with open(found, "rb") as handle:
+            if not handle.read(2).startswith(b"#!"):
+                return found
+    return None
+
+
 def tick_path(executable: str, version: tuple[int, ...],
-              which: Callable[[str], str | None] = shutil.which) -> str:
+              which: Callable[[str], str | None] = native_gh) -> str:
     """The agent's PATH after the quota shim's folder, which ``--print-schedule`` puts first and which holds only
     ``gh``: the printing interpreter's directory, so the tick's bare ``python3`` is that one, then ``gh``'s
     directory (a virtualenv's python and Homebrew's gh live apart; hstack#6491).
@@ -188,8 +201,9 @@ def tick_path(executable: str, version: tuple[int, ...],
                             "newer: rerun --print-schedule with a python3 >= that version first on PATH")
     gh = which("gh")
     if gh is None:
-        raise ScheduleError("the gh CLI is not on PATH: the tick's account pin runs a bare `gh`, so the agent's PATH "
-                            "must hold gh's directory; install gh or put it on PATH, then rerun --print-schedule")
+        raise ScheduleError("the gh CLI is not on PATH (script wrappers do not count): the tick's account pin runs a "
+                            "bare `gh`, so the agent's PATH must hold the real gh's directory; install gh or put it "
+                            "on PATH, then rerun --print-schedule")
     first, gh_dir = str(Path(executable).parent), str(Path(gh).absolute().parent)
     return ":".join(dict.fromkeys((first, gh_dir, *SYSTEM_PATH)))
 

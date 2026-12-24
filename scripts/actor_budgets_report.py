@@ -12,6 +12,7 @@ For each actor and each of the five budgeted resources, over the history lines o
 * a PARTIAL reading (a lower bound) never replaces the last complete one: it is no sample, and a resource the
   newest measure read only in part shows the newest complete reading of the window (``complete_at``,
   ``complete_age_hours``, ``partial_coverage``); a bound above the budget is still OVER (``actor_budgets_cells``).
+* ``reading_note``, only on a ``latest`` the measure marked: why it is weaker than a fresh measured reading.
 
 Nothing here refuses, sheds or signals anything: the document is the data a board row or a gate reads.
 """
@@ -24,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from actor_budgets_cells import Track, cell, coverage_of, note_text, settle, stamp_ages, track
+from actor_budgets_cells import Track, cell, coverage_of, grouped, note_text, reading_notes, settle, stamp_ages, track
 from actor_budgets_cells import percentile90 as percentile90  # re-exported: callers read it here
 from actor_budgets_config import GENERIC_SOURCE, RESOURCES, Budget, Budgets
 from actor_budgets_history import Line, attribution_unmeasured, disk_room, disk_slack, parse_time, unmeasured
@@ -62,6 +63,7 @@ class Series:
     window_tokens: bool = False
     latest_tokens: bool = False
     tracks: dict[str, Track] = field(default_factory=dict)
+    notes: Mapping[str, Mapping[str, object]] = field(default_factory=dict)  # of the newest measure's readings
 
 
 def window_hours(text: str) -> float:
@@ -99,7 +101,7 @@ def collect(lines: Sequence[Line]) -> dict[Key, Series]:
             track(series.tracks, numbers, bounds, line.get("taken_at"), coverage_of(row))
             if index == len(lines) - 1:
                 series.latest_tokens = tokens
-                series.latest = {name: numbers.get(name) for name in RESOURCES}
+                series.latest, series.notes = {name: numbers.get(name) for name in RESOURCES}, reading_notes(row)
                 series.partial = bounds
     return found
 
@@ -131,7 +133,7 @@ def _cell(budget: float | None, series: Series, name: str) -> dict[str, object]:
     """The cell of ``name``; one the newest measure read only in part settles on the last complete reading."""
     values = series.values.get(name, ())
     if name not in series.partial:
-        return cell(budget, values, series.latest.get(name), False)
+        return cell(budget, values, series.latest.get(name), False, series.notes.get(name))
     latest, bound, extra = settle(budget, series.tracks.get(name))
     return cell(budget, values, latest, bound, extra)
 
@@ -166,17 +168,18 @@ def _sum_state(name: str, total: Fraction, left: Fraction | float | None, semant
     return "oversubscribed, allowed: ceilings" if semantics == "caps" else "OVERSUBSCRIBED: reservations"
 
 
-def effective_budgets(budgets: Budgets, measured: Sequence[Key] = ()) -> list[Budget]:
-    """The budget of each actor the report shows, once: every configured entry, and each measured agent or repo
-    row (which gets the ``default`` when no entry names it). A job, ``other`` and the measure have none."""
+def effective_budgets(budgets: Budgets, measured: Sequence[Key] = ()) -> list[tuple[str, Mapping[str, float]]]:
+    """The runtime and limits of each actor the report shows, once: every configured entry, and each measured agent
+    or repo row (which gets the ``default`` when no entry names it). A job, ``other`` and the measure have none."""
     keys = {_entry_key(repo, runtime)[0] for repo, runtime in budgets.actors} | set(measured)
-    return [budget for key in sorted(keys) if (budget := _budget_of(key, budgets)) is not None]
+    return [(key[2], budget.limits) for key in sorted(keys) if (budget := _budget_of(key, budgets)) is not None]
 
 
 def totals(newest: Line | None, budgets: Budgets, measured: Sequence[Key] = (),
            floor: Floor | None = None) -> list[dict[str, object]]:
     """Per resource: the sum of the shown actors' budgets against the host's capacity less the research floor;
-    for disk, against :func:`disk_room` (free plus held, less the floor).
+    for disk, against :func:`disk_room` (free plus held, less the floor). AI has one row per ``runtime``: each % is of
+    that runtime's own weekly limit, so the three are never summed.
 
     ``measured`` are the actor keys of the window (``collect``), so an actor budgeted by the ``default`` counts.
     ``floor`` is the reader's own config floor: when declared, it is the floor whatever the measure recorded
@@ -185,19 +188,18 @@ def totals(newest: Line | None, budgets: Budgets, measured: Sequence[Key] = (),
     host = newest.get("totals") if newest is not None else None
     effective = effective_budgets(budgets, measured)
     rows: list[dict[str, object]] = []
-    for name in RESOURCES:
+    for name, runtime, limits in ((name, *group) for name in RESOURCES for group in grouped(name, effective)):
         # Summed EXACTLY as the decimals the config states: 0.1 + 0.2 fits 0.3, 6 + 1.0004 exceeds 7 (#5626), and
         # 1 + 1e-30 exceeds 1, which a 28-digit Decimal sum would round away (hstack#5640)
-        total = sum((Fraction(str(budget.limits[name])) for budget in effective if name in budget.limits),
-                    Fraction(0))
-        entries = sum(1 for budget in effective if name in budget.limits)
+        total = sum((Fraction(str(limit)) for limit in limits), Fraction(0))
         raw = host.get(CAPACITY_KEYS.get(name, "")) if isinstance(host, dict) else None
         reading = host_floor(raw, name, floor) if isinstance(raw, dict) else {}
         left, held, bound = _room(name, reading)
         slack = disk_slack(reading) if name == "disk_gib" else Fraction(0)
         capacity = _number(reading.get("free" if name == "disk_gib" else "capacity"))
         state = _sum_state(name, total, left, budgets.cpu_budgets, bound, slack) if name in CAPACITY_KEYS else "n/a"
-        rows.append({"resource": name, "budget_sum": float(total), "entries": entries, "capacity": capacity,
+        rows.append({"resource": name, **({"runtime": runtime} if runtime else {}),
+                     "budget_sum": float(total), "entries": len(limits), "capacity": capacity,
                      "research_floor": _number(reading.get("research_floor")), "held": held,
                      "left": None if left is None else float(left),  # float only once graded (hstack#5768)
                      "left_bound_text": bound_text(left) if bound and isinstance(left, Fraction) else None,
@@ -351,7 +353,8 @@ def totals_lines(rows: Sequence[Mapping[str, object]]) -> list[str]:
         prefix = "~" if key == "left" and row.get("room_is_estimate") else prefix  # rounded GiB, no bytes (#5768)
         return text if isinstance(text, str) else prefix + _shown(row.get(key))
 
-    lines = [[LABELS[str(row["resource"])], _shown(row["budget_sum"]), str(row["entries"]), _shown(row["capacity"]),
+    lines = [[LABELS[str(row["resource"])] + (f" ({row['runtime']})" if row.get("runtime") else ""),
+              _shown(row["budget_sum"]), str(row["entries"]), _shown(row["capacity"]),
               least(row, "held"), _shown(row["research_floor"]), least(row, "left"), str(row["state"])]
              for row in rows]
     return _table(("resource", "budget sum", "entries", "capacity", "held", "research floor", "left", "sum vs left"),
