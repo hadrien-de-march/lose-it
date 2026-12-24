@@ -1,0 +1,1 @@
+- gitleaks no longer reads the SHA-256 hashes of `.hstack-rendered-hashes.json` as API keys, so an hstack sync no longer turns main red. The default `generic-api-key` rule skips a finding only when it is in that one file AND its value is exactly a 64-hex SHA-256; every other file, every other value and both Lose It JWT rules are scanned as before.
