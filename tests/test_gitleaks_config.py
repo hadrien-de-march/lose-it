@@ -35,7 +35,13 @@ def _exemption() -> dict[str, Any]:
     assert len(allowlists) == 1, (
         f"{CONFIG}: generic-api-key must hold exactly one allowlist, found {len(allowlists)}"
     )
-    return allowlists[0]
+    exemption = allowlists[0]
+    for field in ("paths", "regexes"):
+        count = len(exemption[field])
+        assert count == 1, (
+            f"{CONFIG}: the exemption must hold exactly one {field} entry, found {count}"
+        )
+    return exemption
 
 
 def test_every_rendered_hash_is_covered_by_the_exemption() -> None:
@@ -59,6 +65,7 @@ def test_the_exemption_path_names_only_the_hashes_file() -> None:
     path = re.compile(_exemption()["paths"][0])
     assert path.search(".hstack-rendered-hashes.json")
     for other in (
+        "src/.hstack-rendered-hashes.json",
         "src/lose_it/config.json",
         "hstack-rendered-hashes.json",
         ".hstack-rendered-hashes.json.bak",

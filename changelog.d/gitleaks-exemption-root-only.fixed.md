@@ -1,0 +1,1 @@
+- The gitleaks exemption for SHA-256 hashes now covers only the `.hstack-rendered-hashes.json` at the repository root: a file of that name in a subfolder is scanned like any other.
