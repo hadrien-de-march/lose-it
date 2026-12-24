@@ -43,6 +43,26 @@ description = "liauth or fn_auth cookie name adjacent to a JWT-shaped value"
 regex = '''(?i)\b(liauth|fn_auth)\b["'\s:=]{1,8}(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})'''
 tags = ["jwt", "loseit"]
 
+# ── The default generic-api-key rule, extended with ONE exemption ────────────
+#
+# `.hstack-rendered-hashes.json` is written by `hstack sync`: it maps each file
+# hstack renders to that file's SHA-256. generic-api-key reads a hash whose key
+# names a file like `gh_app_token.py` or `agent_bash_guards_secrets.py` as an
+# API key, so every sync that rewrites those lines turned main red (4 findings
+# after the 0.15.98 sync). The exemption needs BOTH conditions: the finding is
+# in that one file AND its secret is exactly a lowercase 64-hex SHA-256. Any
+# other value in that file, every other file, and both Lose It JWT rules above
+# are still scanned. tests/test_gitleaks_config.py pins this shape.
+[[rules]]
+id = "generic-api-key"
+
+    [[rules.allowlists]]
+    description = "SHA-256 file hashes in the hstack-rendered hashes file"
+    condition = "AND"
+    paths = ['''(^|/)\.hstack-rendered-hashes\.json$''']
+    regexes = ['''^[0-9a-f]{64}$''']
+
+# Global allowlist: the test fixtures only. Do NOT add paths here.
 [allowlist]
 description = "Test fixtures contain sanitized response bodies (placeholders, not real creds)."
 paths = [
