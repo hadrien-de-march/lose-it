@@ -20,6 +20,7 @@ from ._cli_session import open_client as _open_loseit
 from ._logging import logger
 from .core._dates import parse_date_arg
 from .core._portion import PortionError, validate_portion_args
+from .core.account_db import DayEntry
 from .core.food_search import AppFood, parse_food_id
 from .enums import MealType, ServingUnit
 
@@ -258,12 +259,19 @@ def diary(
             {
                 "date": when.isoformat(),
                 "count": len(es),
-                "entries": [e.to_dict() for e in es],
+                "entries": [_diary_row(e) for e in es],
                 "goals": goals.to_dict(),
             },
         )
     else:
         _print_day(es, goals, when)
+
+
+def _diary_row(entry: DayEntry) -> dict[str, object]:
+    """An entry as ``loseit diary`` has always printed it: lower-case meal, no entry key."""
+    row = {key: value for key, value in entry.to_dict().items() if key != "entry_id"}
+    row["meal"] = str(row["meal"]).lower()
+    return row
 
 
 @app.command(name="describe-food")

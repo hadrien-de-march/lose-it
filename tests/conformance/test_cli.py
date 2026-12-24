@@ -132,6 +132,9 @@ def test_diary_json_output_reads_the_account_database(env, runner: CliRunner, ht
     payload = json.loads(result.output)
     assert payload["date"] == DAY.isoformat() and payload["count"] == 3
     assert payload["entries"][0]["food_name"] == "Greek Yogurt, Plain"
+    for entry in payload["entries"]:
+        assert entry["meal"] in {"breakfast", "lunch", "dinner", "snacks"}
+        assert "entry_id" not in entry and len(entry["food_id"]) == 32
     assert payload["goals"]["calorie_budget"] == 2100.5
     assert payload["goals"]["calories_consumed"] == 275.0
     assert payload["goals"]["exercise_calories"] == 420.0
