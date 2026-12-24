@@ -52,14 +52,15 @@ tags = ["jwt", "loseit"]
 # after the 0.15.98 sync). The exemption needs BOTH conditions: the finding is
 # in that one file AND its secret is exactly a lowercase 64-hex SHA-256. Any
 # other value in that file, every other file, and both Lose It JWT rules above
-# are still scanned. tests/test_gitleaks_config.py pins this shape.
+# are still scanned, and so is a file of that name anywhere but the repository
+# root. tests/test_gitleaks_config.py pins this shape.
 [[rules]]
 id = "generic-api-key"
 
     [[rules.allowlists]]
     description = "SHA-256 file hashes in the hstack-rendered hashes file"
     condition = "AND"
-    paths = ['''(^|/)\.hstack-rendered-hashes\.json$''']
+    paths = ['''^\.hstack-rendered-hashes\.json$''']
     regexes = ['''^[0-9a-f]{64}$''']
 
 # Global allowlist: the test fixtures only. Do NOT add paths here.
