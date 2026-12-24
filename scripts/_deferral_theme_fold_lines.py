@@ -40,8 +40,15 @@ from _deferral_tracker_grammar import PER_PARENT_TITLE_RE as PER_PARENT_TITLE_RE
 from _deferral_tracker_grammar import per_parent_number as per_parent_number
 from _deferral_tracker_grammar import per_parent_records
 
-#: One moved section. The SHA is the section's full Source SHA (7 to 40 lowercase hex digits accepted).
-FOLD_LINE_RE = re.compile(r"#(\d+) folded into theme tracker #(\d+), section for #(\d+) at SHA ([0-9a-f]{7,40})\b")
+#: One moved section. The SHA is the section's full Source SHA (7 to 40 lowercase hex digits accepted); closing
+#: underscores of Markdown emphasis may follow it, any other word character makes it malformed.
+FOLD_LINE_RE = re.compile(
+    r"#(\d+) folded into theme tracker #(\d+), section for #(\d+) at SHA ([0-9a-f]{7,40})(?=_*(?:\W|$))")
+#: The opening of a ledger ENTRY: a line (or list or task item, bold or in backticks) that starts as a fold line does.
+#: Prose that mentions a fold mid-sentence is no entry, complete or not; a line that starts so and is no
+#: :data:`FOLD_LINE_RE` line is malformed, whatever part of it was cut.
+_FOLD_ENTRY_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?[`*_]*(#\d+ folded into theme\b.*)$")
 #: ``tracker number -> its counted sections``; refuses (``ThemeSectionError``) a destination that cannot take them.
 CountedFor = Callable[[int], Sequence[Section]]
 
@@ -62,9 +69,20 @@ class FoldLine:
 
 
 def fold_lines(prose: str) -> tuple[FoldLine, ...]:
-    """Every fold line of *prose* (the caller passes ``body_prose``: a fenced or quoted example moves nothing)."""
+    """Every ledger entry of *prose* that is a complete fold line (the caller passes ``body_prose``: a fenced or
+    quoted example moves nothing, and neither does a mention inside a sentence)."""
     return tuple(FoldLine(int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4).lower())
-                 for m in FOLD_LINE_RE.finditer(prose))
+                 for m in map(FOLD_LINE_RE.match, _FOLD_ENTRY_RE.findall(prose)) if m is not None)
+
+
+def malformed_lines(prose: str) -> list[str]:
+    """A refusal per ledger entry of *prose* that is no fold line (its SHA cut, upper case or over 40 digits, its
+    parent or destination unreadable). Left out of :func:`fold_lines` in silence, the one entry of a per-parent ledger
+    would turn every ledger check off and close its tracker as if fixed."""
+    return [f"the fold ledger entry `{entry.strip(' `*_')}` is malformed; it must read `#<src> folded into theme "
+            "tracker #<dst>, section for #<parent> at SHA <7 to 40 lowercase hex digits>`: copy the line "
+            "deferral_theme_fold.py printed"
+            for entry in _FOLD_ENTRY_RE.findall(prose) if FOLD_LINE_RE.match(entry) is None]
 
 
 def findings_of(section_text: str) -> str:
@@ -217,17 +235,17 @@ def _per_parent_problems(number: int, title: str, body: str, lines: Sequence[Fol
 
 
 def ledger_problems(
-    lines: Sequence[FoldLine], closing: frozenset[int], per_parent: Mapping[int, tuple[str, str]],
-    counted_for: CountedFor,
+    prose: str, closing: frozenset[int], per_parent: Mapping[int, tuple[str, str]], counted_for: CountedFor,
 ) -> list[str]:
-    """The fold-ledger checks a PR's fold *lines* need beyond each THEME source's own (``fold_problems``): every
-    line's source is a tracker this PR closes (*closing* theme trackers or *per_parent* ones, number ->
-    ``(title, body)``), and, once the PR carries any fold line, every per-parent tracker it closes is folded:
-    one line naming its parent and exact Source SHA, whose destination counts that section with the same findings.
-    No seal is asked of a per-parent source: it has none, and no writer appends to it (hstack#5474). A PR with no
-    fold line closes per-parent trackers as before (a real fix). One ledger PR may close many sources."""
-    closed = closing | frozenset(per_parent)
-    problems = unclosed(lines, closed)
+    """The fold-ledger checks the fold lines of a PR body's *prose* need beyond each THEME source's own
+    (``fold_problems``): no ledger entry is malformed (:func:`malformed_lines`), every line's source is a tracker this
+    PR closes (*closing* theme trackers or *per_parent* ones, number -> ``(title, body)``), and, once the PR carries
+    any fold line, every per-parent tracker it closes is folded: one line naming its parent and exact Source SHA, whose
+    destination counts that section with the same findings. No seal is asked of a per-parent source: it has none, and
+    no writer appends to it (hstack#5474). A PR with no fold line closes per-parent trackers as before (a real fix).
+    One ledger PR may close many sources."""
+    closed, lines = closing | frozenset(per_parent), fold_lines(prose)
+    problems = malformed_lines(prose) + unclosed(lines, closed)
     if lines:
         for number, (title, body) in sorted(per_parent.items()):
             problems += _per_parent_problems(number, title, body, lines, counted_for, closed)

@@ -13,8 +13,7 @@ fast-platform) or when the sample holds no merged PR head. A job at or over the
 bound whose runner was OVERLOADED (``OVERLOAD_FACTOR``: the host's set-up and
 clean-up far above the sample's median while the job's own work was under the
 bound) is labelled so, raw wall and overhead shown, and leaves the row PASS
-instead of FAIL (hstack#4703, operator option: "marks a run ... as overloaded
-instead of FAIL, and shows that label"); its job record is read only then.
+instead of FAIL (hstack#4703); its job record is read only then.
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ from check_platform import (
     pool_tier_wait,
     review_listeners,
     review_mirror,
+    runner_version,
 )
 from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, guarded, parse_instant
 from check_platform.rows import BOARD_COMMAND, MeasureError, Row, Status
@@ -395,4 +395,5 @@ def collect(ctx: Context) -> list[Row]:
         *pool_spend.collect(ctx),
         *pool_mirror.collect(ctx),
         *review_mirror.collect(ctx),
+        *runner_version.collect(ctx),
     ]

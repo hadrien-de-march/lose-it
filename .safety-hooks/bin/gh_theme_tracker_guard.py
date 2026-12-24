@@ -11,13 +11,19 @@ consumer on 2026-11-30), so the gh wrapper calls this helper on every ``gh issue
   :data:`GIT_TIMEOUT_S` (a busy host is no proof that the base allows it).
 
 The mode is read from the BASE branch (``origin/<default>:.hstack.yaml``), the reading the merge gate uses, so a
-branch cannot switch the guard off for itself. The reader is stdlib only: the wrapper runs under whichever
+branch cannot switch the guard off for itself. An issue filed in ANOTHER repository (``-R``/``--repo``, else
+``GH_REPO``) is judged by the ``.hstack.yaml`` on that repository's default branch, read through the real gh; when
+that one cannot be read, the guard says so and judges by the checkout's own base (hstack#5736).
+
+The reader is stdlib only: the wrapper runs under whichever
 ``python3`` is on PATH, which may have no PyYAML. Anything outside the narrow block shape it reads is reported
 as unreadable and allowed, since ``per_parent`` is the default.
 """
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -27,10 +33,17 @@ PER_PARENT_PREFIX = "deferred medium findings from #"
 GIT_TIMEOUT_S = 120
 THEME_MODULE = "PYTHONPATH=scripts python3 -m codex_own_pr.deferral_theme_tracker"
 # ``gh issue create`` flags that take a value as the next token; every other flag is a switch.
+_TITLE, _REPO = ("--title", "-t"), ("--repo", "-R")
 _VALUE_FLAGS = frozenset(
-    {"-a", "--assignee", "-b", "--body", "-F", "--body-file", "-l", "--label", "-m", "--milestone",
-     "-p", "--project", "-T", "--template", "-R", "--repo", "--recover", "--hostname"}
+    {*_TITLE, *_REPO, "-a", "--assignee", "-b", "--body", "-F", "--body-file", "-l", "--label", "-m", "--milestone",
+     "-p", "--project", "-T", "--template", "--recover", "--hostname"}
 )
+# The one-letter switches of ``gh issue create`` (editor, web), which gh lets run into the next flag: -wR other/app.
+_SWITCHES = re.compile(r"\A-[ew]+(?=[A-Za-z])")
+# What gh accepts as a repository: [HOST/]OWNER/REPO, a URL, or git@HOST:OWNER/REPO.git.
+_REPOSITORY = re.compile(
+    r"(?:[a-z+]+://(?:[^@/]+@)?(?P<url>[^/:]+)(?::\d+)?/|[^@/:]+@(?P<scp>[^:/]+):|(?:(?P<plain>[^/:@]+)/)?)"
+    r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?", re.IGNORECASE | re.ASCII)
 
 
 class UnreadableBase(Exception):
@@ -38,38 +51,50 @@ class UnreadableBase(Exception):
 
 
 class GitTimeout(Exception):
-    """A git read gave no answer in :data:`GIT_TIMEOUT_S`; the message names the command and the seconds."""
+    """A git (or gh) read gave no answer in :data:`GIT_TIMEOUT_S`; the message names the command and the seconds."""
 
 
-def _flag_title(token: str, following: str | None) -> tuple[str | None, int]:
-    """The title ``token`` carries (``None`` if none) and how many tokens it consumed."""
-    if token in ("--title", "-t"):
-        return following, 2
-    if token.startswith("--title="):
-        return token[len("--title="):], 1
-    if token.startswith("-t") and not token.startswith("--"):
-        return token[2:], 1
-    return None, 2 if token in _VALUE_FLAGS else 1
+def _flag_value(names: tuple[str, str], token: str, following: str | None) -> str | None:
+    """The value ``token`` gives the ``(long, short)`` flag ``names``, or ``None``. gh strips one ``=`` after an
+    attached short flag (``-t=Title``), so the title judged here is the one gh files (hstack#5536)."""
+    long, short = names
+    if token in names:
+        return following
+    if token.startswith(f"{long}="):
+        return token[len(long) + 1:]
+    if token.startswith(short) and not token.startswith("--"):
+        return token[len(short):].removeprefix("=")
+    return None
 
 
 def issue_create_title(argv: Sequence[str]) -> str | None:
     """The title of a ``gh issue create`` argv (the last one wins, as in gh), or ``None``."""
+    return _issue_create(argv)[0]
+
+
+def _issue_create(argv: Sequence[str]) -> tuple[str | None, str | None]:
+    """The title and the ``--repo`` value of a ``gh issue create`` argv (the last of each wins, as in gh);
+    ``(None, None)`` for any other command."""
     positionals: list[str] = []
     title: str | None = None
+    repo: str | None = None
     index = 0
     while index < len(argv):
-        token = argv[index]
+        token = _SWITCHES.sub("-", argv[index])
         if token == "--":
             positionals.extend(argv[index + 1:])
             break
         if token.startswith("-") and token != "-":
-            found, step = _flag_title(token, argv[index + 1] if index + 1 < len(argv) else None)
+            following = argv[index + 1] if index + 1 < len(argv) else None
+            found, named = _flag_value(_TITLE, token, following), _flag_value(_REPO, token, following)
             title = found if found is not None else title
-            index += step
+            repo = named if named is not None else repo
+            index += 2 if token in _VALUE_FLAGS else 1
             continue
         positionals.append(token)
         index += 1
-    return title if positionals[:1] == ["issue"] and positionals[1:2] in (["create"], ["new"]) else None
+    creates = positionals[:1] == ["issue"] and positionals[1:2] in (["create"], ["new"])
+    return (title, repo) if creates else (None, None)
 
 
 def is_per_parent_title(title: str) -> bool:
@@ -77,13 +102,22 @@ def is_per_parent_title(title: str) -> bool:
     return title.strip().casefold().startswith(PER_PARENT_PREFIX)
 
 
-def _git(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    """``git <args>``; raises :class:`GitTimeout`, which every caller turns into a refusal, never into a default."""
+def _read(program: str, name: str, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    """``<program> <args>``, called ``name`` in messages. No answer in time raises :class:`GitTimeout`, which every
+    caller turns into a refusal, never into a default; a program that cannot start, or answers undecodable text, is
+    :class:`UnreadableBase`."""
     try:
-        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False)
+        return subprocess.run([program, *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired as exc:
-        raise GitTimeout(f"`git {' '.join(args)}` gave no answer in {GIT_TIMEOUT_S} s (busy host?), so the base "
+        raise GitTimeout(f"`{name} {' '.join(args)}` gave no answer in {GIT_TIMEOUT_S} s (busy host?), so the base "
                          "config was not read; run the command again") from exc
+    except (OSError, UnicodeError) as exc:
+        raise UnreadableBase(f"{name} {' '.join(args)} failed to run: {exc}") from exc
+
+
+def _git(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    """``git <args>``, under the rules of :func:`_read`."""
+    return _read("git", "git", args)
 
 
 def base_ref() -> str:
@@ -95,14 +129,66 @@ def base_ref() -> str:
 
 def base_config_text(ref: str) -> str:
     """``<ref>:.hstack.yaml``; raises :class:`UnreadableBase` naming git's own words."""
-    try:
-        done = _git(["show", f"{ref}:.hstack.yaml"])
-    except OSError as exc:
-        raise UnreadableBase(f"git show {ref}:.hstack.yaml failed to run: {exc}") from exc
+    done = _git(["show", f"{ref}:.hstack.yaml"])
     if done.returncode != 0:
         detail = done.stderr.strip().splitlines()[-1:] or ["no output"]
         raise UnreadableBase(f"git show {ref}:.hstack.yaml exited {done.returncode}: {detail[0]}")
     return done.stdout
+
+
+def _repository(text: str) -> tuple[str, str] | None:
+    """``(host, owner/repo)`` of a repository as gh or git spells it, the host ``""`` when none is written."""
+    match = _REPOSITORY.fullmatch(text.strip())
+    if match is None:
+        return None
+    host = match["url"] or match["scp"] or match["plain"] or ""
+    return host.casefold().removeprefix("www."), f"{match['owner']}/{match['name']}"
+
+
+def _other_repository(flag: str | None) -> tuple[str, str] | None:
+    """The repository the issue goes to (``--repo``, else ``GH_REPO``, as in gh), ``None`` when it is the checkout's
+    ``origin``, when neither names one, or when gh itself would refuse the spelling."""
+    named = _repository(flag or os.environ.get("GH_REPO", ""))
+    if named is None:
+        return None
+    done = _git(["remote", "get-url", "origin"])
+    if done.returncode != 0:
+        print(f"hstack/gh: WARNING - git remote get-url origin exited {done.returncode} "
+              f"({done.stderr.strip() or 'no output'}); reading the config of {named[1]} through gh (hstack#5736).",
+              file=sys.stderr)
+    origin = _repository(done.stdout) if done.returncode == 0 else None
+    host = named[0] or os.environ.get("GH_HOST", "").casefold() or "github.com"
+    same = origin is not None and (host, named[1].casefold()) == (origin[0], origin[1].casefold())
+    return None if same else named
+
+
+def _remote_config_text(real_gh: str, host: str, repo: str) -> str:
+    """``.hstack.yaml`` on the default branch of ``repo``, asked of GitHub through the real gh; raises
+    :class:`UnreadableBase` naming gh's own words."""
+    args = ["api", f"repos/{repo}/contents/.hstack.yaml", "-H", "Accept: application/vnd.github.raw+json"]
+    done = _read(real_gh, "gh", [*args, "--hostname", host] if host else args)
+    if done.returncode != 0:
+        detail = done.stderr.strip().splitlines()[-1:] or ["no output"]
+        raise UnreadableBase(f"gh api {args[1]} exited {done.returncode}: {detail[0]}")
+    if not done.stdout.strip():
+        raise UnreadableBase(f"gh api {args[1]} answered an empty file")
+    return done.stdout
+
+
+def _destination_mode(flag: str | None, real_gh: str) -> tuple[str, str]:
+    """``(where the config was read, its tracker mode)`` for the repository the issue goes to. Another repository
+    whose config cannot be read is judged by the checkout's own base, after a warning: a failed read never allows
+    what the checkout's config refuses (hstack#5736)."""
+    destination = flag or os.environ.get("GH_REPO", "")
+    try:
+        other = _other_repository(flag)
+        if other is not None:
+            return other[1], tracker_mode(_remote_config_text(real_gh, *other))
+    except UnreadableBase as exc:
+        print(f"hstack/gh: WARNING - cannot read review.medium_trackers of {destination}:.hstack.yaml ({exc}); "
+              "judging by this checkout's own base (hstack#5736).", file=sys.stderr)
+    ref = base_ref()
+    return ref, tracker_mode(base_config_text(ref))
 
 
 def strip_comment(line: str) -> str:
@@ -148,10 +234,15 @@ def _scalar(lines: Sequence[str], key: str) -> str | None:
 
 
 def tracker_mode(config_text: str) -> str:
-    """``review.medium_trackers.mode`` of ``config_text``; absent means ``per_parent``."""
+    """``review.medium_trackers.mode`` of ``config_text``; absent means ``per_parent``. A value that is neither mode
+    (a block scalar ``>-``, a value on the next line) raises :class:`UnreadableBase`: it is not an absent one."""
     lines = [strip_comment(line) for line in config_text.splitlines()]
     mode = _scalar(child_block(child_block(lines, "review"), "medium_trackers"), "mode")
-    return mode or "per_parent"
+    if mode is None:
+        return "per_parent"
+    if mode not in ("theme", "per_parent"):
+        raise UnreadableBase(f"review.medium_trackers.mode is written as {mode!r}, not a plain theme or per_parent")
+    return mode
 
 
 def refusal(title: str, ref: str, allow_var: str) -> str:
@@ -167,15 +258,16 @@ def refusal(title: str, ref: str, allow_var: str) -> str:
 
 
 def main(argv: Sequence[str]) -> int:
-    """``gh_theme_tracker_guard.py <allow-var> -- <gh argv>``: 0 allows, 1 refuses."""
-    allow_var = argv[0] if argv else "ALLOW_DANGEROUS"
-    gh_argv = list(argv[2:]) if len(argv) > 1 and argv[1] == "--" else list(argv[1:])
-    title = issue_create_title(gh_argv)
+    """``gh_theme_tracker_guard.py <allow-var> [<real-gh>] -- <gh argv>``: 0 allows, 1 refuses."""
+    cut = list(argv).index("--") if "--" in argv[:3] else min(len(argv), 1)
+    head = argv[:cut]
+    allow_var = head[0] if head else "ALLOW_DANGEROUS"
+    real_gh = head[1] if len(head) > 1 else "gh"
+    title, repo = _issue_create(argv[cut + 1:] if argv[cut:cut + 1] == ["--"] else argv[cut:])
     if title is None or not is_per_parent_title(title):
         return 0
     try:
-        ref = base_ref()
-        mode = tracker_mode(base_config_text(ref))
+        ref, mode = _destination_mode(repo, real_gh)
     except GitTimeout as exc:
         print(f"hstack/gh: BLOCKED - {exc} (theme-tracker guard, hstack#5531).", file=sys.stderr)
         return 1

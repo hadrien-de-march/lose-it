@@ -5474,7 +5474,7 @@ def context():
     return {"round": number, "previous": previous, "delta_ranges": None if files is None else ranges(files),
             "delta_removed": None if files is None else removed(files),
             "delta_seams": None if files is None else seams(files), "delta_reason": reason,
-            **(graded_delta(reviewed) if same_head(prev["sha"]) else {})}, diff
+            "same_head": same_head(prev["sha"]), **(graded_delta(reviewed) if same_head(prev["sha"]) else {})}, diff
 
 
 def redirect_rows(prev):
@@ -5604,7 +5604,10 @@ prepare_prior_round_context() {
 # Delta review note above) to the reviewer's JSON: grades every previous item
 # (a ``resolved`` proven only when EVERY cited token is: a head-side line of the
 # PR diff, a previous-head line this round's delta deleted, or -- for a finding
-# about the description only -- a changed PR body; QTP reference row a23b),
+# about the description only -- a changed PR body; QTP reference row a23b; on a
+# re-review of the same head after only the body changed, evidence naming the PR
+# description resolves a finding about it even when it cites a file,
+# FriendsVibeManager#203),
 # re-posts each unresolved one at its ORIGINAL severity where its line is at
 # THIS head, carries the previous verdict's
 # REDIRECT_TO_HSTACK entries whose code is unchanged, lowers a new MEDIUM on
@@ -5648,6 +5651,12 @@ caused_re = re.compile(r"\A\s*Caused by (deleted )?([^\r\n]+?):(\d+)(?=\.?(?:\s|
 # A previous finding about the PR description: no file, and its text names the description (hstack#4817).
 # hstack#4863: "the request body" is application data; only "PR / pull request ['s] description|body" counts.
 description_re = re.compile(r"\b(?:PR|pull request)(?:['\u2019]s)?\s+(?:description|body)\b", re.I)
+# hstack#7394: a body-only re-review resolves a file-anchored finding only when its text says what the description
+# CLAIMS; "drops the entry in the PR body" is code that processes the body, and a body edit never fixes code.
+description_claim_re = re.compile(
+    description_re.pattern + r"\s+(?:(?:still|incorrectly|wrongly|currently|now|also|no longer)\s+)*"
+    r"(?:claims?|states?|says?|describes?|misstates?|omits?|promises?|asserts?|lists?|mentions?|names?|cites?)\b",
+    re.I)
 # PYPRIORROUND reads the original back after it (hstack#4782): keep the two strings identical.
 REPOST_MARK = " -- the original finding: "
 # The mark as the renderer may leave it in a citation: its words joined by any run of whitespace (hstack#5159).
@@ -5791,6 +5800,19 @@ def body_graded(item, body_changed):
     return "resolved", "PR body"
 
 
+def body_only_graded(item, citation, proof):
+    """A ``resolved`` on a body-only re-review (the SAME head, a changed PR body: an empty delta), or None when the
+    code-citation rules apply. The reviewer read the new body, and no line of an empty delta can prove anything, so a
+    previous finding about the description resolves on evidence that names the PR description or body, even when the
+    verdict anchored it at a file (FriendsVibeManager#203). A finding whose text never says what the description
+    claims is code, even when it mentions the PR body, and a body edit never resolves it (hstack#4817, hstack#7394)."""
+    if not (proof["body_only"] and proof["body_changed"]):
+        return None
+    if not description_claim_re.search(item["text"]) or not description_re.search(citation):
+        return None
+    return "resolved", f"PR body, on a re-review of the same head after only the body changed: {citation}"
+
+
 def names_the_finding(at, token):
     """Whether a ``deleted`` token names the previous finding's OWN previous-head location: the same path, and its line
     inside a cited span when it has one (hstack#4863); a deletion elsewhere in the delta proves nothing about it."""
@@ -5892,6 +5914,9 @@ def grade(item, entries, proof):
         return "unresolved", "not graded by the reviewer" if not entries else f"graded {len(entries)} times"
     status, raw = entries[0].get("status"), entries[0].get("citation")
     citation = raw.strip() if isinstance(raw, str) else ""
+    body_only = body_only_graded(item, citation, proof) if status == "resolved" else None
+    if body_only is not None:
+        return body_only
     if status == "resolved" and citation == "PR body":
         return body_graded(item, proof["body_changed"])
     if status == "resolved":
@@ -6060,7 +6085,8 @@ def apply():
     seams = ctx["proof_seams"] if ctx.get("proof_seams") is not None else ctx.get("delta_seams")
     proof = {"spans": spans if delta is None else head_delta, "removed": removed, "seams": seams,
              "known": set(spans) | set(head_delta or {}) | set(removed or {}),
-             "body_changed": isinstance(digest, str) and bool(digest) and digest != body_sha}
+             "body_changed": isinstance(digest, str) and bool(digest) and digest != body_sha,
+             "body_only": ctx.get("same_head") is True}
     rows = [{"item": i["item"], "severity": i["severity"], **dict(zip(("status", "evidence"), grade(i, entries.get(i["item"], []), proof)))}
             for i in prev["items"]]
     extra = [reposted(i, r["evidence"], spans, prev["sha"], location_citation(entries.get(i["item"], [])))
@@ -11152,6 +11178,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/workflows/ci-stack-reaper.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/coverage-impact-harvest.yml",
+  ".github/workflows/dependency-audit.yml",
   ".github/workflows/draft-watchdog.yml",
   ".github/workflows/empty-pr-push-backstop.yml",
   ".github/workflows/main-ci-supersede-cancel.yml",
@@ -11165,6 +11192,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/workflows/schedule-catchup.yml",
   ".github/workflows/select-runner.yml",
   ".github/workflows/shard-wall-budget.yml",
+  ".github/workflows/tracker-proven-gone.yml",
   ".grok/hooks/spawn-gate.json",
   ".grok/skills/retrospective/SKILL.md",
   ".safety-hooks/bin/claude",
@@ -11314,6 +11342,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_own_pr_review_state_records.py",
   "scripts/_own_pr_review_state_rest.py",
   "scripts/_own_pr_review_state_round_cap.py",
+  "scripts/_own_pr_review_state_test_high.py",
   "scripts/_pick_codex_pr_python.sh",
   "scripts/_pr_daemon_checks.sh",
   "scripts/_runner_self_heal_lock_unload.sh",
@@ -11326,6 +11355,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_tracker_proven_gone_evidence.py",
   "scripts/_tracker_proven_gone_git.py",
   "scripts/_tracker_proven_gone_ledger.py",
+  "scripts/actions_runner_release.py",
   "scripts/activate-safety-hooks.sh",
   "scripts/actor_budgets.py",
   "scripts/actor_budgets_capacity.py",
@@ -11368,6 +11398,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_bash_guards_secrets_forms.py",
   "scripts/agent_bash_guards_shell.py",
   "scripts/agent_bash_guards_stash.py",
+  "scripts/agent_bash_guards_zsh.py",
   "scripts/agent_checkpoint_nudge.py",
   "scripts/agent_effort_gate.py",
   "scripts/agent_effort_gate_actor.py",
@@ -11391,6 +11422,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_pytest_run.py",
   "scripts/agent_pytest_slots.py",
   "scripts/agent_pytest_sweep.py",
+  "scripts/agent_pytest_url.py",
   "scripts/agent_pytest_wait.py",
   "scripts/ai_usage.py",
   "scripts/ai_usage_claude.py",
@@ -11413,6 +11445,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/alembic_union_sweep.py",
   "scripts/alembic_union_verdict.py",
   "scripts/ao-daemon-runner.sh",
+  "scripts/ask_first.py",
+  "scripts/ask_first_browser.py",
+  "scripts/ask_first_checks.py",
+  "scripts/ask_first_places.py",
+  "scripts/ask_first_rules.json",
+  "scripts/ask_first_secrets.py",
+  "scripts/ask_first_shell.py",
+  "scripts/ask_first_table.py",
   "scripts/audit_deferral_trackers.py",
   "scripts/backlog_eta_cells.py",
   "scripts/board_page.py",
@@ -11443,6 +11483,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/actor_budget_remote_rows.py",
   "scripts/check_platform/actor_budget_rows.py",
   "scripts/check_platform/actor_budget_storage_rows.py",
+  "scripts/check_platform/answer_cache.py",
   "scripts/check_platform/api_budget.py",
   "scripts/check_platform/archive.py",
   "scripts/check_platform/backlog.py",
@@ -11458,6 +11499,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/config.json",
   "scripts/check_platform/config.py",
   "scripts/check_platform/consumer_census.py",
+  "scripts/check_platform/consumer_config.py",
   "scripts/check_platform/consumers.py",
   "scripts/check_platform/context.py",
   "scripts/check_platform/cost.py",
@@ -11473,15 +11515,21 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/gate_starvation_config.py",
   "scripts/check_platform/gate_starvation_watch.py",
   "scripts/check_platform/gh_callers.py",
+  "scripts/check_platform/gh_floor_stop.py",
   "scripts/check_platform/gh_immutable_cache.py",
   "scripts/check_platform/gh_rest_floor.py",
   "scripts/check_platform/gh_throttle.py",
   "scripts/check_platform/host_pool.py",
+  "scripts/check_platform/idle_beside_queue.py",
+  "scripts/check_platform/idle_beside_queue_jobs.py",
   "scripts/check_platform/issue_flow_rows.py",
   "scripts/check_platform/kpi.py",
   "scripts/check_platform/kpi_config.py",
   "scripts/check_platform/kpi_schedule.py",
   "scripts/check_platform/launchd_background.py",
+  "scripts/check_platform/looked_after.py",
+  "scripts/check_platform/looked_after_fleet.py",
+  "scripts/check_platform/looked_after_reads.py",
   "scripts/check_platform/main_branch.py",
   "scripts/check_platform/main_dispatch_outcomes.py",
   "scripts/check_platform/main_post_merge.py",
@@ -11515,6 +11563,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/reviews.py",
   "scripts/check_platform/reviews_batch.py",
   "scripts/check_platform/reviews_listing.py",
+  "scripts/check_platform/reviews_pool.py",
   "scripts/check_platform/reviews_read.py",
   "scripts/check_platform/room_answer.py",
   "scripts/check_platform/room_ask.py",
@@ -11531,6 +11580,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/room_telegram.py",
   "scripts/check_platform/rows.py",
   "scripts/check_platform/run_links.py",
+  "scripts/check_platform/runner_version.py",
   "scripts/check_platform/schedule_cadence.py",
   "scripts/check_platform/schedule_cron.py",
   "scripts/check_platform/section_clock.py",
@@ -11663,6 +11713,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_pool_client.py",
   "scripts/ci_pool_guest.py",
   "scripts/ci_pool_guest_mirror.py",
+  "scripts/ci_pool_guest_runner.py",
   "scripts/ci_pool_guest_slots.py",
   "scripts/ci_publish_pytest_failed_labels.py",
   "scripts/ci_shard_collection.py",
@@ -11674,6 +11725,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/classify-ci-failure.sh",
   "scripts/claude-block-dangerous.sh",
   "scripts/claude-cli-relay.py",
+  "scripts/claude-headless.sh",
   "scripts/claude-own-pr-daemon-actionable-ci-and-issues.sh",
   "scripts/claude-own-pr-daemon-child-claims.sh",
   "scripts/claude-own-pr-daemon-child-identity.sh",
@@ -11712,6 +11764,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_account.py",
   "scripts/claude_usage_burn_agents.py",
   "scripts/claude_usage_burn_aggregate.py",
+  "scripts/claude_usage_burn_args.py",
   "scripts/claude_usage_burn_audit.py",
   "scripts/claude_usage_burn_audit_cmd.py",
   "scripts/claude_usage_burn_budget.py",
@@ -11729,6 +11782,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_line.py",
   "scripts/claude_usage_burn_meter.py",
   "scripts/claude_usage_burn_model.py",
+  "scripts/claude_usage_burn_owner.py",
   "scripts/claude_usage_burn_remote.py",
   "scripts/claude_usage_burn_repo.py",
   "scripts/claude_usage_burn_report.py",
@@ -11736,6 +11790,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_scan.py",
   "scripts/claude_usage_burn_sources.py",
   "scripts/claude_usage_burn_split.py",
+  "scripts/claude_usage_burn_who.py",
   "scripts/claude_usage_json_markers.py",
   "scripts/claude_usage_json_prefix.py",
   "scripts/claude_usage_label_json.py",
@@ -12012,6 +12067,21 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deferral_tracker_listing.py",
   "scripts/deferral_tracker_match.py",
   "scripts/deferral_tracker_probe.py",
+  "scripts/dependency_audit/__init__.py",
+  "scripts/dependency_audit/__main__.py",
+  "scripts/dependency_audit/cli.py",
+  "scripts/dependency_audit/config.py",
+  "scripts/dependency_audit/cvss.py",
+  "scripts/dependency_audit/docker.py",
+  "scripts/dependency_audit/docker_files.py",
+  "scripts/dependency_audit/issue.py",
+  "scripts/dependency_audit/model.py",
+  "scripts/dependency_audit/npm.py",
+  "scripts/dependency_audit/osv.py",
+  "scripts/dependency_audit/python.py",
+  "scripts/dependency_audit/report.py",
+  "scripts/dependency_audit/resolve.py",
+  "scripts/dependency_audit/tree.py",
   "scripts/deploy_alerts.py",
   "scripts/deploy_candidate_matrix.py",
   "scripts/deploy_candidate_still_red.py",
@@ -12157,6 +12227,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gh_pr_view_rest.py",
   "scripts/git-fetch-locked.sh",
   "scripts/git_fetch_locked.py",
+  "scripts/github_rest.py",
   "scripts/gpu-training-lease.py",
   "scripts/gpu_training_lease_part01.py",
   "scripts/gpu_training_lease_part02.py",
@@ -12184,7 +12255,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_create.py",
   "scripts/hcloud_ci_scaler_create_batch.py",
   "scripts/hcloud_ci_scaler_exits.py",
+  "scripts/hcloud_ci_scaler_first_box.py",
   "scripts/hcloud_ci_scaler_follow.py",
+  "scripts/hcloud_ci_scaler_foreground.py",
   "scripts/hcloud_ci_scaler_fresh_view.py",
   "scripts/hcloud_ci_scaler_github_port.py",
   "scripts/hcloud_ci_scaler_grace.py",
@@ -12261,6 +12334,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hstack_pool_mirror_build.py",
   "scripts/hstack_pool_mirror_fs.py",
   "scripts/hstack_pool_mirror_image.py",
+  "scripts/hstack_pool_mirror_image_browser.py",
   "scripts/hstack_pool_mirror_image_checks.py",
   "scripts/hstack_pool_mirror_image_cloud.py",
   "scripts/hstack_pool_mirror_image_prune.py",
@@ -12314,6 +12388,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/kpi_evolution.py",
   "scripts/lane-run-liveness.sh",
   "scripts/launchd/retrospective-weekly.plist.template",
+  "scripts/launchd_backstop.py",
+  "scripts/launchd_foreground.py",
   "scripts/legacy/codex-own-pr-batch.sh.bak",
   "scripts/legacy/codex-own-pr-daemon.sh.bak",
   "scripts/legacy/codex-own-pr.sh.bak",
@@ -12455,6 +12531,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/prepush_inherited_red.py",
   "scripts/prepush_remote.py",
   "scripts/prepush_route.py",
+  "scripts/prepush_static_rules.py",
   "scripts/private_patch_scan.py",
   "scripts/provision-linux-ci-runner.d/10-base.sh",
   "scripts/provision-linux-ci-runner.d/20-credentials.sh",
@@ -12523,6 +12600,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/retro/config.py",
   "scripts/retro/cpu_pool.py",
   "scripts/retro/cpu_scaler.py",
+  "scripts/retro/cpu_scaler_idle.py",
   "scripts/retro/cpu_shards.py",
   "scripts/retro/estimate.py",
   "scripts/retro/extension.py",
@@ -12588,6 +12666,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/review_pool_failover_load.py",
   "scripts/review_pool_failover_lock.py",
   "scripts/review_pool_failover_model.py",
+  "scripts/review_pool_failover_reads.py",
   "scripts/review_pool_failover_roles.py",
   "scripts/review_pool_failover_state.py",
   "scripts/review_pool_failover_stuck.py",
@@ -12634,6 +12713,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/salvage_retention_expire.py",
   "scripts/schedule_catchup.json",
   "scripts/schedule_catchup.py",
+  "scripts/schedule_catchup_backstop.py",
   "scripts/setup-daemon-gh-config.sh",
   "scripts/shard_bound_guard.py",
   "scripts/shard_bound_ledger.py",
@@ -12682,6 +12762,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/tailnet-route-watch.sh",
   "scripts/tests_green_predicate.py",
   "scripts/tracker_proven_gone.py",
+  "scripts/tracker_proven_gone_open_pr.py",
   "scripts/urgent_lane.py",
   "scripts/urgent_lane_audit.py",
   "scripts/urgent_lane_facts.py",
@@ -12731,6 +12812,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/worktree-claim-sidecar.sh",
   "scripts/worktree-claim-sparse.sh",
   "scripts/worktree-claim-split.sh",
+  "scripts/worktree-claim-stage-reused.sh",
   "scripts/worktree-claim-stage.sh",
   "scripts/worktree-claim-status.sh",
   "scripts/worktree-claim-sweep.sh",
@@ -15996,12 +16078,14 @@ _packed_review_input_limited() {
 # Print the trusted adapter command prefix, one argv word per line (stdout is
 # the argv, so diagnostics go to stderr); exit 1 naming the missing runtime. The bootstrap's argv[1] is the src dir (or "").
 # argv: [<module>], the hstack.review_packing module to run: cli_adapter (the review, default) or cli_plan.
+# The module asked for is the one proven present, in either location: a runtime that ships the adapter alone
+# (hstack v0.11.125 to v0.15.54) can neither plan nor size a packed review, which needs cli_plan (v0.15.55).
 _packed_review_runtime() {
   local module="${1:-cli_adapter}"
   local bootstrap="import sys; src = sys.argv.pop(1); src and sys.path.insert(0, src); from hstack.review_packing.${module} import main; sys.exit(main(sys.argv[1:]))"
   if [[ -n "$AGENT_REVIEW_PACKING_SRC" ]]; then
-    if [[ ! -f "$AGENT_REVIEW_PACKING_SRC/hstack/review_packing/cli_adapter.py" ]]; then
-      log "packed review: AGENT_REVIEW_PACKING_SRC='$AGENT_REVIEW_PACKING_SRC' holds no hstack/review_packing/cli_adapter.py." >&2
+    if [[ ! -f "$AGENT_REVIEW_PACKING_SRC/hstack/review_packing/${module}.py" ]]; then
+      log "packed review: AGENT_REVIEW_PACKING_SRC='$AGENT_REVIEW_PACKING_SRC' holds no hstack/review_packing/${module}.py; point it at the src directory of hstack v0.15.55 or later." >&2
       return 1
     fi
     printf '%s\n' "${AGENT_REVIEW_PACKING_PYTHON:-$AGENT_REVIEW_PYTHON}" -I -c "$bootstrap" "$AGENT_REVIEW_PACKING_SRC"
@@ -16012,7 +16096,7 @@ _packed_review_runtime() {
     printf '%s\n' "$VERIFY_VENV/bin/python" -I -c "$bootstrap" ""
     return 0
   fi
-  log "packed review: no trusted adapter runtime -- set AGENT_REVIEW_PACKING_SRC to a trusted hstack src directory, or pin an hstack release that ships hstack.review_packing.cli_adapter (hstack#3010)." >&2
+  log "packed review: no trusted adapter runtime -- hstack.review_packing.${module} is not importable from VERIFY_VENV='${VERIFY_VENV:-}' and AGENT_REVIEW_PACKING_SRC is unset. Set AGENT_REVIEW_PACKING_SRC to a trusted hstack src directory, or pin an hstack release that ships that module (v0.15.55 or later; hstack#3010)." >&2
   return 1
 }
 
@@ -16308,6 +16392,12 @@ _packed_review_plan() {
   engine="$(reviewer_cli_binary "$rung")" || return 1
   request="$(rung_largest_request_bytes "$rung" "$engine" "$INPUT_FILE")" || request=0
   _packed_review_split_expected "$engine" "$request" || return 1
+  # In THIS shell, as run_reviewer does before its calls: the sizing above selected the rung's prompt inside a
+  # command substitution, so without this the plan prices the default prompt and not the one the run sends.
+  if ! select_rung_prompts "$rung"; then
+    log "review cost: the $rung packed split cannot be planned: $REVIEWER_PROMPT_BUILD_FAILURE" >&2
+    return 2
+  fi
   if ! { rm -rf -- "$dir" && mkdir -p -- "$dir"; } || ! cause="$(_packed_review_stage_files "$engine" "$dir")"; then
     log "review cost: the $rung packed split cannot be planned: ${cause:-cannot create '$dir'}" >&2
     return 2
@@ -17097,11 +17187,13 @@ run_reviewer() {
   elif [[ -n "$schema_reason" ]]; then
     # The reason is published as Markdown and quotes reviewer-controlled text:
     # a code span shows it literally (a ``**approve**`` verdict must read as
-    # typed, not bold). A backtick in it would close the span, so it becomes an
-    # apostrophe; the runner log keeps the exact line.
-    local shown_reason
-    shown_reason="$(printf '%s' "$schema_reason" | tr '\140' "'")"
-    LAST_REVIEWER_FAILURE_REASON="reviewer '$name' returned JSON that failed the review schema (\`${shown_reason}\`)"
+    # typed, not bold). A backtick in it would close a one-backtick span, so the
+    # delimiter is longer than every run of backticks inside; a reason that
+    # starts or ends with one is padded with the space Markdown strips.
+    local span='`' pad=''
+    while [[ "$schema_reason" == *"$span"* ]]; do span+='`'; done
+    if [[ "$schema_reason" == '`'* || "$schema_reason" == *'`' ]]; then pad=' '; fi
+    LAST_REVIEWER_FAILURE_REASON="reviewer '$name' returned JSON that failed the review schema (${span}${pad}${schema_reason}${pad}${span})"
   else
     # No schema line: neither attempt got as far as the schema, so the cause is
     # a non-zero exit or output with no parseable review JSON.
@@ -17284,11 +17376,14 @@ fi
 # DatasightCatalog #425 (2,113,654 bytes) were refused for every reviewer on 2026-12-09 by the gate this replaced.
 
 # 0 when <reviewer> can review an over-bound request in packed calls: a claude or grok rung with a trusted
-# packed-review runtime. An engine without the packed path defines no _packed_review_runtime.
+# packed-review runtime that ships BOTH modules the review runs: cli_plan, which sizes and prices the split before
+# any call, and cli_adapter, which makes the calls. An engine without the packed path defines no
+# _packed_review_runtime.
 _rung_splits_oversize() {
   case "$(reviewer_cli_binary "$1")" in claude | grok) ;; *) return 1 ;; esac
   declare -F _packed_review_runtime > /dev/null || return 1
-  _packed_review_runtime > /dev/null
+  _packed_review_runtime cli_plan > /dev/null || return 1
+  _packed_review_runtime cli_adapter > /dev/null
 }
 
 # Prints the skip line and returns 0 when <reviewer>'s own request is over the single-call bound and the rung
@@ -17319,7 +17414,7 @@ unbounded_review_reason() {
       return 0
     fi
   done
-  printf '%s\n' "Review refused for EVERY reviewer: the request is ${bytes} bytes (the ${engine} request: diff input, prompt and response schema), above the ${AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES}-byte single-call bound, and no rung of the cascade (${REVIEWERS[*]}) can review it in packed calls: a codex rung takes one call, and a claude or grok rung needs the trusted packed-review runtime (AGENT_REVIEW_PACKING_SRC or the pinned verified hstack install)."
+  printf '%s\n' "Review refused for EVERY reviewer: the request is ${bytes} bytes (the ${engine} request: diff input, prompt and response schema), above the ${AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES}-byte single-call bound, and no rung of the cascade (${REVIEWERS[*]}) can review it in packed calls: a codex rung takes one call, and a claude or grok rung needs the trusted packed-review runtime with cli_plan and cli_adapter (AGENT_REVIEW_PACKING_SRC or the pinned verified hstack install, v0.15.55 or later)."
 }
 
 if [[ -z "$VERDICT_JSON" ]]; then

@@ -4,10 +4,11 @@ A consumer's retro (finding F42, cited in hstack#5753) measured runners idle bes
 and waiting for their JIT config, and ~3 fatal scaler ticks an hour where one box's mint error ended the tick for
 every box. The scaler now appends one row per tick to ``hcloud-ci-scaler.tick-metrics.jsonl``
 (``hcloud_ci_scaler_tick_metrics.py``), next to its served ledger: the tick's outcome and its idle boxes by cause.
-This row integrates them:
+The row ``ci_pool_idle_cause`` integrates them:
 
 * idle runner-hours per hour, by cause: each row's idle counts held until the next row (at most ``MAX_GAP``, so a
-  stopped scaler is not read as idle boxes), a fatal row carrying the previous reading over;
+  stopped scaler is not read as idle boxes), a fatal row carrying the previous reading over. It charges a box handed
+  a job seconds after the reading for the whole gap, so it says why boxes idle, never how long (hstack#6293);
 * fatal ticks per hour, and the box failures the ticks recorded and survived.
 
 Both over the last hour and the last 24 hours (over the span the file covers, when shorter, said so).
@@ -17,6 +18,14 @@ Both over the last hour and the last 24 hours (over the span the file covers, wh
 * NA: no ``check_platform.pool_served_ledger`` is declared, or no metrics file sits beside it;
 * UNKNOWN: a file or a row cannot be read (the row names it);
 * UNMEASURED: the newest row is over ``STALE_SECONDS`` old, so the scaler is not ticking.
+
+The row ``ci_pool_idle_beside_queue`` says how long: the runner-hours idle beside a queued job of their kind over the
+last 24 hours, summed from each runner's own idle time (``idle_beside_queue``, with GitHub's job records). It is
+reported, not graded: no target is ruled for it.
+
+* PASS: measured; ``at least`` when part of it is not, and the value then names what is left out;
+* UNMEASURED: no tick names its idle runners (an older scaler), or every listing is unresolved;
+* NA and UNKNOWN: as above.
 """
 
 from __future__ import annotations
@@ -27,15 +36,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from check_platform.context import Context, expand, guarded, parse_instant
+from check_platform.context import Context, GhReader, expand, guarded, parse_instant
+from check_platform.idle_beside_queue import CAUSES, Listing, Span, parse_listing
+from check_platform.idle_beside_queue_jobs import Beside, beside, kept_store
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "ci"
 ROW = "ci_pool_idle_cause"
-#: The scaler's file name, schema version, causes and outcomes (``hcloud_ci_scaler_tick_metrics``; a test pins them).
+BESIDE_ROW = "ci_pool_idle_beside_queue"
+#: The scaler's file name, schema version and outcomes (``hcloud_ci_scaler_tick_metrics``; a test pins them).
 METRICS_NAME = "hcloud-ci-scaler.tick-metrics.jsonl"
 METRICS_VERSION = 1
-CAUSES = ("waiting_for_config", "no_job", "other")
 OUTCOMES = ("clean", "box_failures", "fatal", "blind")
 RECENT = timedelta(hours=1)
 WINDOW = timedelta(hours=24)
@@ -44,6 +55,8 @@ MAX_GAP = timedelta(minutes=10)
 STALE_SECONDS = 1800
 TARGET = ("no scaler tick dies for one box's failure (no fatal tick in the last hour); idle runner-hours per hour "
           "measured by cause: waiting for config, no job, other (hstack#5753, a consumer's retro F42)")
+BESIDE_TARGET = ("runner-hours idle beside a queued job of their kind, summed from each runner's own idle time; "
+                 "reported, no ruled target (hstack#6293)")
 
 
 @dataclass(frozen=True)
@@ -55,6 +68,8 @@ class Tick:
     fatal: str | None
     box_failures: int
     idle: dict[str, int] | None
+    #: The runners the tick read idle and the jobs it read queued; ``None``: no reading, or an older scaler's row.
+    listing: Listing | None = None
 
 
 def _tick(node: object) -> Tick:
@@ -71,7 +86,8 @@ def _tick(node: object) -> Tick:
     if outcome not in OUTCOMES:
         raise ValueError(f"unknown tick outcome {outcome!r} (known {list(OUTCOMES)})"[:300])
     return Tick(parse_instant(str(node["at"])), str(outcome), None if fatal is None else str(fatal),
-                failures, None if idle is None else {cause: int(idle[cause]) for cause in CAUSES})
+                failures, None if idle is None else {cause: int(idle[cause]) for cause in CAUSES},
+                parse_listing(node["listing"]) if node.get("listing") is not None else None)
 
 
 def read_ticks(path: Path) -> list[Tick]:
@@ -130,6 +146,15 @@ def integrate(ticks: Sequence[Tick], *, start: datetime, now: datetime) -> Windo
                   fatal[-1].fatal if fatal else None)
 
 
+def beside_of(gh: GhReader, store: GhReader, ticks: Sequence[Tick], span: Span, *, now: datetime,
+              offline: bool) -> Beside:
+    """The runner-hours idle beside a queue in ``span``, from every tick read (one past the span ends its last)."""
+    listings = sorted((tick.listing for tick in ticks if tick.listing is not None), key=lambda listing: listing.at)
+    unnamed = sum(1 for tick in ticks if span.start <= tick.at < span.end and tick.listing is None
+                  and tick.idle is not None and any(tick.idle.values()))
+    return beside(gh, store, listings, span, unnamed=unnamed, now=now, offline=offline)
+
+
 def describe(window: Window, label: str) -> str:
     """``label``: idle runner-hours per hour by cause, fatal ticks per hour, box failures; over the covered span."""
     if window.hours <= 0:
@@ -167,10 +192,33 @@ def _row(ctx: Context, path: Path) -> Row:
     return Row(ROW, SECTION, Status.PASS, value, TARGET, evidence)
 
 
+def recorded(path: Path) -> bool:
+    """Whether a scaler ever wrote its metrics at ``path``."""
+    return path.exists() or path.with_name(path.name + ".1").exists()
+
+
+def _beside_row(ctx: Context, path: Path) -> Row:
+    evidence = (str(path),)
+    if not recorded(path):
+        return Row(BESIDE_ROW, SECTION, Status.NA, f"no scaler tick metrics at {path}", BESIDE_TARGET, evidence)
+    store = kept_store(ctx.board, ctx.home, ctx.now, scope=ctx.gh.scope, offline=ctx.offline)
+    span = Span(ctx.now - WINDOW, ctx.now)
+    found = beside_of(ctx.gh, store, read_ticks(path), span, now=ctx.now, offline=ctx.offline)
+    nothing = found.nothing()
+    if nothing:
+        value = "; ".join([nothing, *found.notes()])
+        return Row(BESIDE_ROW, SECTION, Status.UNMEASURED, value[:VALUE_CHARS], BESIDE_TARGET, evidence,
+                   action="install the pool scaler's newest snapshot when its ticks name no runner; otherwise run the "
+                          "board again: each run reads and keeps more job records")
+    value = "; ".join([f"last 24 h: {found.describe()}", *found.notes(), *found.gaps()])
+    return Row(BESIDE_ROW, SECTION, Status.PASS, value[:VALUE_CHARS], BESIDE_TARGET, evidence)
+
+
 def collect(ctx: Context) -> list[Row]:
     ledger = ctx.board.pool_served_ledger
     if ledger is None:
-        return [Row(ROW, SECTION, Status.NA, "no pool scaler declared: check_platform.pool_served_ledger is unset",
-                    "no target")]
+        return [Row(row, SECTION, Status.NA, "no pool scaler declared: check_platform.pool_served_ledger is unset",
+                    "no target") for row in (ROW, BESIDE_ROW)]
     path = expand(ledger, ctx.home).with_name(METRICS_NAME)
-    return guarded(ROW, SECTION, TARGET, lambda: _row(ctx, path))
+    return [*guarded(ROW, SECTION, TARGET, lambda: _row(ctx, path)),
+            *guarded(BESIDE_ROW, SECTION, BESIDE_TARGET, lambda: _beside_row(ctx, path))]

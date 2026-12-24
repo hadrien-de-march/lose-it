@@ -90,8 +90,9 @@ preflight="${script_dir}/pr_push_static_preflight.py"
 
 # The host-wide push lane (scripts/push_lane.py, `pr_push.lane_max` in .hstack.yaml): the static preflight and the
 # final `git push` (its pre-push hook included) each run in one of at most N slots on this host, first come first
-# served, across every worktree and repo. Over the lane a push queues up to `pr_push.lane_max_wait_seconds`, then
-# exits 75 naming the holders; nothing running is stopped. Donor: lose-it push_lane.py (b2).
+# served, across every worktree of this repository: each repository has its own lane, `~/.<slug>/push-lane/`. Over
+# the lane a push queues up to `pr_push.lane_max_wait_seconds`, then exits 75 naming the holders; nothing running
+# is stopped. Donor: lose-it push_lane.py (b2).
 lane="${script_dir}/push_lane.py"
 if [ ! -f "$lane" ]; then
   echo "pr-push: REFUSED - the push lane is missing at $lane; nothing was pushed. Sync it." >&2
@@ -138,6 +139,39 @@ lane_retry_exit() {  # exit 75 naming the lane: no slot came free within its dea
   echo "pr-push: NOT PUSHED - no push-lane slot came free within its deadline (exit 75; the holders are named above); retry: bash scripts/pr-push.sh$(printf ' %q' "$@")" >&2
   exit 75
 }
+# The static rules (scripts/prepush_static_rules.py, `pr_push.prepush_static_rules` in .hstack.yaml), FIRST and outside the
+# lane: text scans of the changed files, on this host, so a push that breaks one is refused before the preflight and
+# the guard set below spend minutes. The git pre-push hook runs them again on the pushed commit, for the pushes that
+# do not come through here. No declared rule runs nothing. Donor: the reference consumer's prepush_static.py
+# (loseit-reference-2026-12/n7).
+static_rules="${script_dir}/prepush_static_rules.py"
+case "$lane_kind" in
+  skip\ *) ;;
+  *)
+    static_status=0
+    if [ -f "$static_rules" ]; then
+      python3 "$static_rules" --repo-root "$repo_root" >&2 || static_status=$?
+    else
+      # The committed list binds, as in the script: an edit nobody committed does not hide it.
+      if ! static_config="$(echo HEAD:.hstack.yaml | git -C "$repo_root" cat-file --batch)"; then
+        echo "pr-push: REFUSED - $static_rules is missing and git cannot read the committed .hstack.yaml of $repo_root; nothing was pushed." >&2
+        exit 2
+      fi
+      if printf '%s\n' "$static_config" | grep -cE '^[[:space:]]*([^#[:space:]].*)?prepush_static_rules' >/dev/null || [ "$?" -gt 1 ]; then
+        echo "pr-push: REFUSED - $static_rules is missing, and the committed .hstack.yaml declares pr_push.prepush_static_rules or cannot be searched; nothing was pushed. Sync the scripts." >&2
+        exit 2
+      fi
+    fi
+    if [ "$static_status" -eq 4 ]; then
+      echo "pr-push: REFUSED by a static rule (named above); fix it, commit, and push again" >&2
+      exit 4
+    fi
+    if [ "$static_status" -ne 0 ]; then
+      echo "pr-push: REFUSED - the static rules exited $static_status (a usage or config error, named above); nothing was pushed." >&2
+      exit 2
+    fi
+    ;;
+esac
 case "${PR_PUSH_STATIC_PREFLIGHT:-}" in
   off)
     echo "pr-push: WARNING: static preflight skipped by PR_PUSH_STATIC_PREFLIGHT=off; a head that fails a cheap CI check will cost a review round" >&2

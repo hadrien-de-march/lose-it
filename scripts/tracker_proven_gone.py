@@ -53,16 +53,14 @@ _RATE_LIMIT_RE = re.compile(r"rate limit|\bHTTP 429\b", re.IGNORECASE)
 
 
 def grade_original(original: Mapping[str, object], source_sha: str, git: GitRepo, corpus: Corpus) -> Grade:
-    """One finding's grade; a git read that fails leaves it UNPROVEN, naming the read."""
+    """One finding's grade; a git read that fails raises :class:`GitReadError`."""
     path = str(original.get("file") or "")
-    try:
-        return grade(original, git.source(source_sha, path) if path else None, corpus, git.removal)
-    except GitReadError as exc:
-        return Grade(UNPROVEN, f"git could not read its evidence: {' '.join(str(exc).split())}")
+    return grade(original, git.source(source_sha, path) if path else None, corpus, git.removal)
 
 
 def grade_section(identity: str, ordinal: int, section: Section, git: GitRepo, corpus: Corpus) -> SectionRow:
-    """Section *ordinal* of tracker *identity* (``owner/repo#N``), graded, or marked unreadable with the reason."""
+    """Section *ordinal* of tracker *identity* (``owner/repo#N``), graded, or marked unreadable with the reason. A git
+    read that fails leaves its finding UNPROVEN and marks the section too: that is no verdict on the finding."""
     row = SectionRow(ordinal, section.parent, section.source_sha)
     try:
         originals = section_originals(section, ordinal)
@@ -70,7 +68,11 @@ def grade_section(identity: str, ordinal: int, section: Section, git: GitRepo, c
         row.unreadable = " ".join(str(exc).split())
         return row
     for original in originals:
-        judged = grade_original(original, section.source_sha, git, corpus)
+        try:
+            judged = grade_original(original, section.source_sha, git, corpus)
+        except GitReadError as exc:
+            judged = Grade(UNPROVEN, f"git could not read its evidence: {' '.join(str(exc).split())}")
+            row.unreadable = row.unreadable or f"finding {original['id']}: {judged.reason}"
         row.findings.append(Finding(f"{identity}.{original['id']}", original["file"], original["line"],
                                     original["text"], judged))
     return row

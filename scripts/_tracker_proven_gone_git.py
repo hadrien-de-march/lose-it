@@ -17,7 +17,7 @@ from _tracker_proven_gone_evidence import Corpus, Evidence, Removal
 MAX_BYTES = 8_000_000
 #: Data formats that hold no source code: left out of the search without a word.
 DATA_SUFFIXES = (".csv", ".gz", ".npz", ".xz", ".parquet", ".pkl", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
-                 ".zip", ".feather", ".woff", ".woff2")
+                 ".zip", ".feather", ".woff", ".woff2", ".ttf", ".wav", ".mp3", ".ogg", ".mp4", ".sqlite", ".db")
 #: How alike two files must be for git to call a deletion a rename. Low on purpose: a doubt keeps the finding open.
 RENAME_SIMILARITY = "-M30%"
 

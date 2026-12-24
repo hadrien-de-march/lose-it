@@ -205,7 +205,8 @@ def parse_pull_request(text: str, repo: str) -> PullRequest:
         theme = {int(n["number"]) for n in ours
                  if is_theme_tracker(_required_text(n, "title"), _required_text(n, "body"))}
         legacy = {int(n["number"]): (n["title"], n["body"]) for n in ours if per_parent_number(n["title"]) is not None}
-        return PullRequest(_required_text(pr, "title"), str(pr["body"] or ""),
+        body = "" if pr["body"] is None else _required_text(pr, "body")
+        return PullRequest(_required_text(pr, "title"), body,
                            frozenset(int(n["number"]) for n in ours), frozenset(theme), legacy)
     except (ValueError, KeyError, TypeError) as error:
         raise ApiError(f"unreadable pull request answer ({error!r}): {text[:300]!r}") from error

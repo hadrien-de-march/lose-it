@@ -1,0 +1,67 @@
+# Close the deferred findings whose code no longer exists, once a week, with no AI call.
+#
+# `scripts/tracker_proven_gone_open_pr.py` grades every finding of the open theme trackers against main
+# (`scripts/tracker_proven_gone.py`). When every finding of a section is proven gone it opens ONE pull request that adds
+# the ledger lines to `review.tracker_regrade_ledger_dir`. Agent Review checks each line, a person or the merge janitor
+# merges it, and the Medium Defer Watchdog then ticks the sections: this job never merges, ticks or closes anything.
+# No section closes, or an earlier ledger pull request is still open: it opens nothing.
+#
+# Knobs (`.hstack.yaml`): `review.tracker_proven_gone.enabled: false` renders no schedule, so the job only runs when
+# dispatched by hand; `max_sections` caps one run's ledger; `token_secret` names a personal-token secret to open the
+# pull request with. The cron is `watchdog_schedules.tracker_proven_gone`. Without `token_secret` the job uses
+# GITHUB_TOKEN: the repository must allow Actions to create pull requests (Settings, Actions, General); where it does
+# not, a run with something to record ends green with a warning that names the setting. Because GitHub starts no CI for
+# such a pull request, the job dispatches `ci.yml` for it.
+# Runner: `ci_control_workflow_runner_labels` (one Python process: git reads and gh calls, no test run).
+name: Tracker Proven Gone
+
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# One run at a time: a second one would not see the first one's pull request yet.
+concurrency:
+  group: tracker-proven-gone
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: record the deferred findings whose code is gone
+    # A dispatch from another branch, or from a tag of the same name, would run that ref's script with a write token.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 60
+    permissions:
+      issues: read
+      # Push the ledger's branch, open its pull request, start its CI.
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Checkout the full history
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          # The script hands git the token itself, for the length of each command.
+          persist-credentials: false
+          # The commit that removed a finding's code is searched in main's whole history.
+          fetch-depth: 0
+
+      - name: Sweep the trackers and open the ledger pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPOSITORY: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          OUT_DIR: ${{ runner.temp }}/tracker-proven-gone
+        run: |
+          set -euo pipefail
+          # A Python 3.12 or newer that imports PyYAML (the sweep reads `.hstack.yaml`), in a venv of this job when the
+          # runner's own has none. The token is kept from that install.
+          control_python="$(env -u GH_TOKEN bash scripts/main-ci-python.sh)"
+          "${control_python}" scripts/tracker_proven_gone_open_pr.py --repo "${REPOSITORY}" --base "${BASE_BRANCH}" \
+            --out-dir "${OUT_DIR}" --max-sections 40 --dispatch-ci ci.yml

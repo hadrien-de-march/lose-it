@@ -153,10 +153,26 @@ def _full_run_needed(jobs: tuple[shards.ShardJob, ...], against: list[str]) -> b
     return bool(against) or not any(job.complete and not job.covered_diff for job in jobs)
 
 
-def _banking(config: EvidenceConfig, proof: shards.ShardProof, dispatch: bool, reds: list[str], full_sha: str) -> str:
+def _red_refusal(evidence: agent.AgentEvidence, ttl_hours: float) -> str:
+    """What answers a red (rule 3): a newer green run WITH the whole-file credit; none if it names no exact files."""
+    refusal = "not dispatched: an agent-pytest run on this SHA is red; a full run does not answer it"
+    ages = f"it stops counting {ttl_hours:g} h (proof_ttl_hours) after its last update, or deploy a newer commit"
+    if unnamed := [run.label for run in agent.unanswered_runs(evidence) if not run.named]:
+        return f"{refusal}, nor does any green rerun: {', '.join(unnamed)} resolves to no exact test files; {ages}"
+    if not evidence.runs or max(evidence.runs, key=lambda run: run.run_id).credits:
+        return f"{refusal}, a newer green run of its files does"
+    return (f"{refusal}, nor does a green rerun while agent_pytest.whole_file_credit is off (the rendered "
+            f"AGENT_PYTEST_WHOLE_FILE_CREDIT is \"false\"): {ages}; declaring the credit (only if pytest_command "
+            "keeps a whole test file's selection) lets a newer green run of its files answer it")
+
+
+def _banking(config: EvidenceConfig, proof: shards.ShardProof, dispatch: bool, evidence: agent.AgentEvidence,
+             reds: list[str], full_sha: str, *, live_only: bool) -> str:
     if reds:
-        return "not dispatched: an agent-pytest run on this SHA is red; a full run does not answer it, a newer green " \
-               "run of its files does"
+        return _red_refusal(evidence, config.proof_ttl_hours)
+    if live_only:  # the shards are proven: only the live run's completion answers it, never a producer run
+        return "not dispatched: the shards are proven and only a live agent-pytest run on this SHA refuses it; its " \
+               "completion answers it, a producer run does not: re-run the gate once it completes"
     try:
         return bank_owed(config, proof, dispatch=dispatch, full_sha=full_sha)
     except EvidenceUnavailableError as exc:
@@ -214,6 +230,8 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
     gone = journal.vanished(recorded, (run_id for run_id, _ in evidence.listed), sha, jobs,
                             journal.window_start(config, now))
     against = reds + blind + list(evidence.live) + gone
+    # A live run alone refuses a proven SHA, but no producer run answers it (the shard verdict is kept to tell).
+    live_only = proof.verdict is shards.Verdict.SATISFIED and not reds + blind + gone
     proof = _judged(proof, against, credit)
     block: dict[str, object] = {"verdict": proof.verdict.name, "message": proof.message,
                                 "proven": proof.proven, "owed": list(proof.owed),
@@ -221,7 +239,8 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
     if proof.verdict is not shards.Verdict.SATISFIED:
         # hstack#6236: the proof must be a full run on THIS commit (or an ancestor with no covered diff).
         block["needed_sha"] = sha
-        block["banking"] = _banking(config, proof, dispatch, reds, sha if _full_run_needed(jobs, blind + gone) else "")
+        full_sha = sha if _full_run_needed(jobs, blind + gone) else ""
+        block["banking"] = _banking(config, proof, dispatch, evidence, reds, full_sha, live_only=live_only)
     return proof.verdict.name, block
 
 

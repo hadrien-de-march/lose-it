@@ -27,7 +27,7 @@ from agent_effort_gate import CEILINGS
 from agent_effort_gate import task_class as gate_task_class
 from claude_usage_burn_cmds import whole_transcript
 from claude_usage_burn_drill import SessionRef, find_session
-from claude_usage_burn_model import FITTED_TOKENS_PER_PERCENT, EXIT_DATA, EXIT_OK, BurnError, JsonObject, Weights
+from claude_usage_burn_model import EXIT_DATA, EXIT_OK, FITTED_TOKENS_PER_PERCENT, BurnError, JsonObject, Weights
 from claude_usage_burn_report import clean_label
 from claude_usage_burn_scan import agent_id_from_path, paris_label
 

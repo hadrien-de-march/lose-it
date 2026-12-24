@@ -21,8 +21,10 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
   noise. Each value names the PR that contributes most and the rate without it, because one treadmill PR can be a
   whole week's rate (#4864: one PR made 76 of 113 reviews). The grade reads the full rate.
 * ``review_healthy_rungs`` (programme loseit-reference-2026-12 row a25): the NAMED rungs that answered a fresh verdict
-  in the window; PASS at 2 or more, WARN with 1 (a single point of failure). Built from the verdicts already read, so
-  it costs no call; the dead-login case is ``reviewer_credentials``.
+  in the window; PASS with 2 or more engines (two models of one engine share one login). Built from the verdicts
+  already read, and under 2 from what the pool's other boards kept on this host (``reviews_pool``), so it costs no
+  call. UNMEASURED when no second engine answered anywhere in the pool: a backup nobody asked proves nothing, and no
+  reading says its login works. WARN when the pool could not be read; the dead-login case is ``reviewer_credentials``.
 * ``review_rung_agreement``: per pair of rungs, HIGH per review on the PRs BOTH reviewed (each PR weighing the same),
   WARN when a graded pair differs by more than :data:`AGREEMENT_TOLERANCE`; a pair is graded from :data:`MIN_REVIEWS`
   reviews of each rung on those PRs, else NA with the counts shown (never PASS on a thin sample). Both rows read the
@@ -43,9 +45,9 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from itertools import combinations
 
-from check_platform import reviews_listing, reviews_read
+from check_platform import reviews_listing, reviews_pool, reviews_read
 from check_platform.context import Context
-from check_platform.reviews_read import Review
+from check_platform.reviews_read import UNNAMED, Review
 from check_platform.rows import Row, Status, unknown_row
 
 SECTION = "reviews"
@@ -63,20 +65,19 @@ HIGH_BAND = (0.15, 0.25)
 #: hstack#4862, comment 7748667806.
 MEDIUM_MAX = 1.0
 MIN_REVIEWS = 20
-#: Rungs that answered a review in the window: one is a single point of failure (row a25).
+#: Reviewer engines that answered a review in the window: one is a single point of failure (row a25).
 MIN_HEALTHY_RUNGS = 2
 #: OPERATOR ruling 2026-11-23, "so callibrate so that on a similar PR, all models give the same ratios": two rungs
 #: match when their HIGH per review on the PRs BOTH reviewed differs by at most this (the band's own half-width).
 AGREEMENT_TOLERANCE = 0.05
-UNNAMED = "unnamed"
 WINDOW = f"merged in the last {reviews_listing.WINDOW_DAYS} days"
 #: Named in the wait row's value, so a drop after 2026-11-27 reads as a metric change, not a speed gain.
 DEFINITION = ("definition of 2026-11-27: a first verdict waits from its head's pull_request CI run, a re-review from "
               "its own Agent Review attempt")
 TARGET_ROUNDS = f"median rounds to merge <= {ROUNDS_MAX}"
 TARGET_WAIT = f"reviewer wait p90 <= {WAIT_P90_MAX_SECONDS // 60} min"
-TARGET_HEALTHY = (f"at least {MIN_HEALTHY_RUNGS} rungs answered a review {WINDOW} "
-                  "(a lone rung is a single point of failure)")
+TARGET_HEALTHY = (f"rungs of at least {MIN_HEALTHY_RUNGS} engines answered a review {WINDOW}, here or in any "
+                  "repository of the shared pool (a lone engine is a single point of failure)")
 TARGET_AGREEMENT = (f"rungs within {AGREEMENT_TOLERANCE:.2f} HIGH per review of each other on the PRs both reviewed "
                     f"(graded from n >= {MIN_REVIEWS} reviews of each rung on those PRs)")
 TARGET_MEDIUM = f"<= {MEDIUM_MAX:g} MEDIUM per review (graded from n >= {MIN_REVIEWS})"
@@ -206,15 +207,24 @@ def _fresh_by_rung(reviews: Sequence[Review]) -> dict[str, list[Review]]:
     return dict(out)
 
 
-def _healthy_row(by_rung: dict[str, list[Review]]) -> Row:
-    """The rungs that answered a review in the window, built from the verdicts already read (no extra call): a rung
+def _healthy_row(by_rung: dict[str, list[Review]], pool: reviews_pool.Pool) -> Row:
+    """The rungs that answered a review in the window, here or elsewhere in the shared pool (no extra call): a rung
     the cascade never reached is absent from the list, which the WARN names as unproven, not as dead."""
     seen = ", ".join(f"{rung} n={len(items)} last {max(r.at for r in items) or 'at an unknown time'}"
                      for rung, items in sorted(by_rung.items()))
     value = f"{len(by_rung)} rung(s) answered a review {WINDOW}: {seen or 'none'}"
-    if len(by_rung) >= MIN_HEALTHY_RUNGS:
+    if pool.answers:
+        value += "; in the shared pool: " + ", ".join(f"{a.rung} in {a.repo} at {a.at}" for a in pool.answers)
+    if pool.unread:
+        value += f"; the rest of the pool was not read: {pool.unread}"
+    if reviews_pool.engine_count(by_rung) + len(pool.answers) >= MIN_HEALTHY_RUNGS:
         return Row(ROW_HEALTHY, SECTION, Status.PASS, value, TARGET_HEALTHY)
-    return Row(ROW_HEALTHY, SECTION, Status.WARN, value, TARGET_HEALTHY, (), "restore a second answering rung: read "
+    if not pool.unread:
+        return Row(ROW_HEALTHY, SECTION, Status.UNMEASURED, f"{value}; no second engine answered anywhere in the "
+                   "shared pool, so nothing says whether its login works", TARGET_HEALTHY, (), "prove a second engine "
+                   "of AGENT_REVIEW_REVIEWERS with one real review on it, in any repository of the pool; "
+                   "`reviewer_credentials` names a dead login")
+    return Row(ROW_HEALTHY, SECTION, Status.WARN, value, TARGET_HEALTHY, (), "make the pool readable, then read "
                "`reviewer_credentials` for a dead login and the cascade order in AGENT_REVIEW_REVIEWERS; a rung "
                "absent here is unproven, not dead, and the cascade is never narrowed for an exhausted rung")
 
@@ -261,12 +271,21 @@ def _agreement_row(by_rung: dict[str, list[Review]]) -> Row:
                f"missed tightens it, against {RUBRIC}; record each on hstack#4783")
 
 
-def _comparison_rows(reviews: Sequence[Review]) -> list[Row]:
+def _comparison_rows(reviews: Sequence[Review], pool: reviews_pool.Pool) -> list[Row]:
     by_rung = _fresh_by_rung(reviews)
-    return [_healthy_row(by_rung), _agreement_row(by_rung)]
+    return [_healthy_row(by_rung, pool), _agreement_row(by_rung)]
 
 
-def rows(reviews: Sequence[Review], large_lines: int) -> list[Row]:
+def _pool(ctx: Context, reviews: Sequence[Review]) -> reviews_pool.Pool:
+    """The engines this repository's own verdicts leave unproven, looked for in the rest of the pool; not read when
+    no verdict is fresh, because the row is then absent."""
+    if not any(review.fresh for review in reviews):
+        return reviews_pool.Pool()
+    known = _fresh_by_rung(reviews)
+    return reviews_pool.answered(ctx, known, MIN_HEALTHY_RUNGS - reviews_pool.engine_count(known))
+
+
+def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool) -> list[Row]:
     """Every row; ``large_lines`` is ``review_high_under_min_pr_lines``, the PR size the HIGH low side grades."""
     by_rung: dict[str, list[Review]] = defaultdict(list)
     for review in reviews:
@@ -276,7 +295,7 @@ def rows(reviews: Sequence[Review], large_lines: int) -> list[Row]:
     if not rung_rows:
         rung_rows = [Row(ROW_RUNGS, SECTION, Status.NA, f"no fresh verdict on a PR {WINDOW}",
                          target_high(large_lines))]
-    compared = [] if not any(r.fresh for r in reviews) else _comparison_rows(reviews)
+    compared = [] if not any(r.fresh for r in reviews) else _comparison_rows(reviews, pool)
     return [_rounds_row(reviews), _wait_row(reviews), *rung_rows, *compared]
 
 
@@ -285,8 +304,9 @@ def collect(ctx: Context) -> list[Row]:
     large_lines = ctx.board.review_high_under_min_pr_lines
     try:
         reviews = reviews_read.read(ctx)
+        pool = _pool(ctx, reviews)
     except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
         targets = ((ROW_ROUNDS, TARGET_ROUNDS), (ROW_WAIT, TARGET_WAIT), (ROW_RUNGS, target_high(large_lines)),
                    (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT))
         return [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
-    return rows(reviews, large_lines)
+    return rows(reviews, large_lines, pool)

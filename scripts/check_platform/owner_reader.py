@@ -14,13 +14,35 @@ import json
 import os
 import subprocess
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from deploy_evidence_deadline import run
 
 from check_platform.api_budget import admit
 from check_platform.context import Context, GhRunner, json_key
+from check_platform.gh_floor_stop import BOARD_BUCKET, stop_of
 from check_platform.gh_throttle import budget_of, retry_throttled
 from check_platform.rows import MeasureError, raise_for_gh_failure
+
+
+@dataclass(frozen=True)
+class AccountRunner:
+    """A ``gh`` runner that names the GitHub login it runs as: the quota is the login's, whichever owner it reads."""
+
+    account: str
+    send: GhRunner
+
+    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return self.send(argv)
+
+
+def bucket_of(ctx: Context, path: str, runner: GhRunner) -> str:
+    """The quota bucket ``runner`` spends: its login's, the board's own when that is the board's login. A runner that
+    names no login is taken to spend one bucket per repository owner."""
+    if not isinstance(runner, AccountRunner):
+        return f"owner:{path.split('/')[1].casefold()}"
+    login = runner.account.casefold()
+    return BOARD_BUCKET if login == ctx.evidence.github_login.casefold() else f"login:{login}"
 
 
 def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
@@ -48,7 +70,21 @@ def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
             raise MeasureError(f"gh auth token --user {account}", (proc.stderr or "no token").strip()[-300:])
         return run(["gh", *argv], env={**os.environ, "GH_TOKEN": proc.stdout.strip()})
 
-    return runner
+    return AccountRunner(account, runner)
+
+
+def _owned_read(ctx: Context, path: str, jq: str, runner: GhRunner) -> object:
+    """One live read as the path's owner, admitted and counted when sent; not sent once the quota floor refused an
+    earlier read of the same login in this run."""
+    argv, stop, bucket = ["api", path, "--jq", jq], stop_of(ctx.gh), bucket_of(ctx, path, runner)
+    proc = stop.answer(bucket, argv)
+    if proc is None:
+        admit(ctx.gh, argv)
+        ctx.gh.calls += 1
+        proc = stop.note(bucket, retry_throttled(budget_of(ctx.gh), lambda: runner(argv), f"gh api {path}"))
+    if proc.returncode != 0:
+        raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
+    return json.loads(proc.stdout)
 
 
 def owner_json(ctx: Context, path: str, *, jq: str, ttl: float, runner: GhRunner | None,
@@ -67,12 +103,7 @@ def owner_json(ctx: Context, path: str, *, jq: str, ttl: float, runner: GhRunner
     def produce() -> object:
         if before_live is not None:
             before_live()
-        admit(ctx.gh, ["api", path, "--jq", jq])
-        ctx.gh.calls += 1
-        proc = retry_throttled(budget_of(ctx.gh), lambda: owned(["api", path, "--jq", jq]), f"gh api {path}")
-        if proc.returncode != 0:
-            raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
-        return json.loads(proc.stdout)
+        return _owned_read(ctx, path, jq, owned)
 
     return ctx.gh.remember(owner_json_key(path, jq, owned=True), ttl, produce)
 
@@ -91,9 +122,4 @@ def owner_json_uncached(ctx: Context, path: str, *, jq: str, runner: GhRunner | 
     if runner is None:
         return ctx.gh.json_uncached(path, jq=jq)
     ctx.gh.may_read_uncached("REST")
-    admit(ctx.gh, ["api", path, "--jq", jq])
-    ctx.gh.calls += 1
-    proc = retry_throttled(budget_of(ctx.gh), lambda: runner(["api", path, "--jq", jq]), f"gh api {path}")
-    if proc.returncode != 0:
-        raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
-    return json.loads(proc.stdout)
+    return _owned_read(ctx, path, jq, runner)

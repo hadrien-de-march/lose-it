@@ -8,7 +8,7 @@ A record-coupled guard test compares a COMMITTED RECORD or a tree census with fi
       record_coupled_tests:
         python: .venv-ci/bin/python     # interpreter that has pytest, relative to ``workdir`` (this default)
         workdir: .                      # the directory pytest runs from (this default)
-        pytest_args: []                 # extra pytest arguments, e.g. ["-m", "not db"]
+        pytest_args: []                 # `-m` and `-k` only, each with its expression, e.g. ["-m", "not db"]
         couplings:                      # default []: nothing is ever run
           - tests: [tests/test_surface.py]          # a test file, or ``file.py::Class::test_name``
             inputs: [docker-compose.yml, deploy/]   # see the path grammar below
@@ -42,6 +42,9 @@ DEFAULT_PYTHON = ".venv-ci/bin/python"
 #: Distinct guard test files one repository may declare. ``quality`` is a short static job: this bounds what a pull
 #: request touching every record can add to it. A longer list belongs in a pytest lane.
 MAX_GUARD_FILES = 12
+#: The only pytest options a repository may add, each with one expression: they narrow the declared tests and can never
+#: name another file, as a path or an ``@file`` of arguments would, past ``MAX_GUARD_FILES``.
+PYTEST_OPTIONS = ("-m", "-k")
 TEST_NODE = re.compile(r"(?P<file>[^:\s]+\.py)(?:::[A-Za-z_]\w*)*")
 
 
@@ -84,6 +87,19 @@ def _strings(value: object, where: str, *, empty_ok: bool) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or not (value or empty_ok):
         raise KnobError(f"{where} must be a {'' if empty_ok else 'non-empty '}list of strings; got {value!r}")
     return tuple(str(item) for item in value)
+
+
+def _pytest_args(value: object, where: str) -> tuple[str, ...]:
+    args = _strings(value, where, empty_ok=True)
+    options, expressions = args[::2], args[1::2]
+    if (len(options) != len(expressions) or len(set(options)) != len(options)
+            or any(option not in PYTEST_OPTIONS for option in options)
+            or any(not text.strip() or text.startswith(("-", "@")) for text in expressions)):
+        raise KnobError(
+            f"{where} may hold only {' and '.join(PYTEST_OPTIONS)}, each once and followed by its expression, so "
+            f"pytest collects the declared tests alone; got {list(args)!r}"
+        )
+    return args
 
 
 def _paths(value: object, where: str) -> tuple[str, ...]:
@@ -167,6 +183,6 @@ def policy_from_config_text(config_text: str, source: str) -> RecordCoupledPolic
     return RecordCoupledPolicy(
         python,
         workdir,
-        _strings(block.get("pytest_args", []), f"{where}.pytest_args", empty_ok=True),
+        _pytest_args(block.get("pytest_args", []), f"{where}.pytest_args"),
         _couplings(block.get("couplings", []), where, workdir),
     )

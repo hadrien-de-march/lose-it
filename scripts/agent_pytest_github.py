@@ -7,11 +7,9 @@ Ported from the reference consumer's ``pytest_offload_remote.py``, ``pytest_offl
 * the scratch tag ``agent-pytest/<sha7>-<nonce>`` makes the exact commit fetchable without pushing a branch; a tag
   push skips the branch-only pre-push guards (``.safety-hooks/bin/pre-push`` still runs the isolation guard)
   and triggers no branch-push workflow;
-* the tag pushes of one host queue on ONE lock (``push_slot``): measured 2026-12-09 at load 309 on 16 cores, nine
-  concurrent pushes ran their pre-push hooks at once, one sat 5 min 25 s in its hook, and the 300 s push timeout
-  turned that contention into exit 75. The wait for the lock is not part of ``PUSH_TIMEOUT_SECONDS``;
-* the dispatch asks GitHub for the run it created (``return_run_details``), so the run's id comes back WITH the
-  accepted dispatch;
+* the tag pushes of one host queue on ONE lock (``push_slot``): nine at once at load 309 kept one 5 min 25 s in its
+  pre-push hook, past the push timeout (2026-12-09). The wait for the lock is not part of ``PUSH_TIMEOUT_SECONDS``;
+* the dispatch asks GitHub for the run it created (``return_run_details``), so the run's id comes back with it;
 * each poll is ONE GraphQL query on the run's own page, never REST: a waiting caller spends no REST call per tick,
   and the answer must name the dispatched run id and this request's run-name (``agent-pytest <request> <sha>``);
 * the result is the run's artifact, which names the SHA it tested. Any job of a run can upload an artifact under any
@@ -29,7 +27,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -44,12 +42,12 @@ from agent_pytest_record import (
     SELECTION_TITLE,
     seal_of,
 )
+from agent_pytest_url import scrubbed, without_credential
 
 WORKFLOW = "agent-pytest.yml"
 TAG_PREFIX = "agent-pytest"
-#: The workflow's ``name:``: GitHub shows it as a fresh run's title before it renders the run-name (seen by the
-#: reference consumer on 2026-11-30, ~15 s after a dispatch). Accepted only beside a queued status; beside a later one
-#: the read is retried (a warm runner took the run before the title was rendered, #6006).
+#: The workflow's ``name:``: a fresh run's title until GitHub renders the run-name (~15 s after a dispatch). Accepted
+#: only beside a queued status; beside a later one the read is retried (a warm runner was faster than the title, #6006).
 PLACEHOLDER_TITLE = "Agent pytest"
 TITLE_WORD = "agent-pytest"
 QUEUED_STATES = frozenset({"queued", "waiting", "requested", "pending"})
@@ -64,7 +62,7 @@ SEAL_QUERY = ("query($url: URI!) { resource(url: $url) { __typename ... on Workf
 OUTPUT_TAIL_CHARS = 24000
 FIELD_FILES = ("sha.txt", "rc.txt", "summary.txt", "runner.txt")
 GH_TIMEOUT_SECONDS = 60
-PUSH_TIMEOUT_SECONDS = 300
+PUSH_TIMEOUT_SECONDS = 300  # every git call's: at load 520 a local `git tag` behind the safety wrapper passed 60 s
 #: Names the host-wide scratch-push lock file (see ``push_lock_path``).
 PUSH_LOCK_ENV = "HSTACK_AGENT_PYTEST_PUSH_LOCK"
 PUSH_LOCK_NAME = "agent-pytest-push.lock"
@@ -88,10 +86,7 @@ class RemoteRefusal(RuntimeError):
 
 
 class CommandFailed(RemoteRefusal):
-    """A command exited non-zero or timed out: possibly transient (a ``gh`` network error), so a poll may retry it.
-
-    Every other caller refuses on it exactly as on a RemoteRefusal (hstack#6156).
-    """
+    """A command failed or timed out, maybe transiently: a poll may retry it, others refuse (hstack#6156)."""
 
 
 @dataclass(frozen=True)
@@ -108,14 +103,17 @@ class Result:
 
 
 def run_cmd(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
-    """Run ``argv`` within its own time budget, or within ``timeout`` when that is shorter."""
-    own = PUSH_TIMEOUT_SECONDS if argv[:2] == ["git", "push"] else GH_TIMEOUT_SECONDS
+    """Run ``argv`` within its own time budget, or within ``timeout`` when that is shorter. The credential of a URL
+    in a git argv goes through the environment (``agent_pytest_url``), never through the process list."""
+    own = PUSH_TIMEOUT_SECONDS if argv[:1] == ["git"] else GH_TIMEOUT_SECONDS
     limit = own if timeout is None else min(own, timeout)
-    return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, check=False, timeout=limit)
+    argv, env = without_credential(argv, os.environ)
+    return subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True, check=False, timeout=limit)
 
 
 def checked(run: Runner, argv: list[str], cwd: Path, what: str) -> str:
-    """``argv``'s stdout; a failure or a timeout raises CommandFailed naming ``what`` and the command's words."""
+    """``argv``'s stdout; a failure or a timeout raises CommandFailed naming ``what`` and the command's words.
+    git repeats a push URL in its own words, so what it said is :func:`scrubbed` (hstack#6732)."""
     try:
         proc = run(argv, cwd)
     except subprocess.TimeoutExpired as exc:
@@ -123,9 +121,20 @@ def checked(run: Runner, argv: list[str], cwd: Path, what: str) -> str:
     except OSError as exc:
         raise RemoteRefusal(f"{what}: could not run {argv[0]}: {exc}") from exc
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()[-600:]
+        detail = scrubbed(proc.stderr or proc.stdout).strip()[-600:]
         raise CommandFailed(f"{what}: `{' '.join(argv[:4])} ...` exited {proc.returncode}: {detail}")
     return proc.stdout
+
+
+def checked_read(run: Runner, argv: list[str], cwd: Path, what: str) -> str:
+    """:func:`checked` for a read: a timeout is tried once more (one slow read ended the whole request, 2026-12-23)."""
+    try:
+        return checked(run, argv, cwd, what)
+    except CommandFailed as first:
+        if not isinstance(first.__cause__, subprocess.TimeoutExpired):
+            raise
+        say(f"{first}; trying once more")
+        return checked(run, argv, cwd, f"{first}; second try")
 
 
 def gh_repo(run: Runner, cwd: Path) -> tuple[str, str]:
@@ -165,9 +174,8 @@ def _holder(path: Path) -> str:
 def _acquire(fd: int, path: Path, what: str, clock: LockClock) -> float:
     """Seconds waited for the exclusive lock on ``fd``; RemoteRefusal past ``clock.wait_limit``.
 
-    ``flock`` belongs to the open file, so the kernel frees it the moment its holder exits, killed or not: a dead
-    holder never blocks, whatever its record says. A live one holds it for one push, which its own timeout bounds.
-    The bound is checked after every sleep, before the next attempt, so a wait that reached it never pushes."""
+    The kernel frees a ``flock`` when its holder exits, so a dead holder never blocks; a live one holds it for one push,
+    bounded by its timeout. The bound is checked after every sleep, so a wait that reached it never pushes."""
     started = clock.monotonic()
     while True:
         try:
@@ -195,9 +203,7 @@ def _open_lock(lock: Path, what: str) -> int:
 @contextmanager
 def push_slot(what: str, path: Path | None = None, clock: LockClock | None = None) -> Iterator[float]:
     """Hold the host-wide scratch-push lock around one ``git push``; yields the seconds spent queueing.
-
-    The queue time is outside the push's own timeout, which starts only when ``git push`` does. A lock file that
-    cannot be opened refuses (RemoteRefusal naming the lock and the OS error): no push starts unqueued."""
+    They are outside the push's own timeout. A lock file that cannot be opened refuses: no push starts unqueued."""
     lock = path or push_lock_path()
     fd = _open_lock(lock, what)
     try:
@@ -212,31 +218,26 @@ def push_slot(what: str, path: Path | None = None, clock: LockClock | None = Non
         os.close(fd)
 
 
+def _create_tag(run: Runner, root: Path, sha: str, tag: str, what: str) -> None:
+    """Create the local tag, once more after a timeout unless that call had made it; any other failure refuses."""
+    try:
+        checked(run, ["git", "tag", tag, sha], root, what)
+    except CommandFailed as exc:
+        if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+            raise
+        say(f"{exc}; looking for the tag before a second try")
+        if not checked(run, ["git", "tag", "--list", tag], root, what).strip():
+            checked(run, ["git", "tag", tag, sha], root, what)
+        elif (at := checked(run, ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], root, what).strip()) != sha:
+            raise RemoteRefusal(f"{what}: the tag exists at {at}, not at {sha}") from exc
+
+
 def push_tag(run: Runner, root: Path, sha: str, tag: str) -> None:
-    """Create the local tag and push it, queued on the host's scratch-push lock; the refspec's source is the tag
-    ref, so the push reads as a tag push."""
+    """Create the local tag and push it, queued on the host's lock; the refspec's source makes it read as a tag push."""
     what = f"pushing the scratch tag {tag}"
-    checked(run, ["git", "tag", tag, sha], root, what)
+    _create_tag(run, root, sha, tag, what)
     with push_slot(what):
         checked(run, ["git", "push", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], root, what)
-
-
-def delete_tag(run: Runner, root: Path, tag: str, on_github: bool = True) -> list[str]:
-    """Remove the scratch tag ``on_github`` (when it is there) and locally; returns what could NOT be removed. The
-    remote removal is a push, queued on the creation's host lock; the probes and the local delete are not."""
-    failures: list[str] = []
-    steps = (
-        (["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], ["git", "push", "origin", f":refs/tags/{tag}"]),
-        (["git", "tag", "--list", tag], ["git", "tag", "-d", tag]),
-    )
-    for probe, remove in steps if on_github else steps[1:]:
-        try:
-            if checked(run, probe, root, f"looking for the scratch tag {tag}").strip():
-                with push_slot(f"deleting the scratch tag {tag}") if remove[1] == "push" else nullcontext(0.0):
-                    checked(run, remove, root, f"deleting the scratch tag {tag}")
-        except RemoteRefusal as exc:
-            failures.append(f"{exc} (retry: {' '.join(remove)})")
-    return failures
 
 
 def dispatch(run: Runner, root: Path, repo: str, ref: str, inputs: dict[str, str]) -> int:

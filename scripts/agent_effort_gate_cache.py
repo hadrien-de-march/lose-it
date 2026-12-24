@@ -11,12 +11,12 @@ the lines before it (calls with instants, models, keys and counts; named calls; 
 tool call ids each call carries, for a launch search). The next pass reads only the bytes after it, each new line
 judged by ``records.line_call`` as a full read judges it: the result is the full read's ``Pass``.
 
-An entry is used only for the same file (path, device, inode), not shrunk, its mtime unchanged when its size is, and
-the same first and last ``ANCHOR_BYTES`` before the kept end (every kept byte under twice that size); else the file is
-read in full. ASSUMED, as the runtime writes them: a transcript is only appended to, so a rewrite of its middle that
-keeps its size, mtime and both anchors is not seen. An unterminated final line is never kept. A pass the deadline stops
-keeps its lines as PENDING, verified by the next pass before it trusts them. A damaged entry is ignored with a stderr
-note and rebuilt; the cache never decides anything. Only the hook process installs it (``install``).
+An entry is used only by the parsing code that wrote it (``code_digest``) and for the same file (path, device, inode),
+not shrunk, its mtime unchanged when its size is, the same first and last ``ANCHOR_BYTES`` before the kept end; else
+the file is read in full. ASSUMED, as the runtime writes them: a transcript is only appended to, so a rewrite of its
+middle that keeps its size, mtime and both anchors is not seen. An unterminated final line is never kept. A pass the
+deadline stops keeps its lines as PENDING, verified by the next pass. A damaged entry is ignored with a stderr note and
+rebuilt; the cache never decides anything. Only the hook process installs it (``install``).
 """
 
 from __future__ import annotations
@@ -45,6 +45,13 @@ CACHE_DIR, FORMAT = "transcript-cache", 2  # format 2: an entry carries its PEND
 KEEP_S = 8 * 86400.0
 #: How many bytes at each end of the kept region are compared before a kept entry is trusted.
 ANCHOR_BYTES = 1 << 16
+#: The modules whose code decides what an entry holds: a change to any of them rebuilds every entry once.
+PARSERS = ("agent_effort_gate_cache.py", "agent_effort_gate_records.py", "agent_effort_gate_snapshot.py")
+
+
+def code_digest(directory: Path = Path(__file__).resolve().parent) -> str:
+    """The digest of the ``PARSERS`` modules' bytes; the ``OSError`` of one that cannot be read names it."""
+    return blake2b(b"\0".join((directory / name).read_bytes() for name in PARSERS)).hexdigest()
 
 
 def note(what: str) -> None:
@@ -123,6 +130,7 @@ class Entry:
     ids: dict[str, list[str]] = field(default_factory=dict)
     bad: tuple[int, str, int, str, int, str] = (0, "", 0, "", 0, "")
     pending: tuple[int, str] = (0, "")  # (start, digest) of lines a deadline stopped before their verification
+    code: str = ""  # ``code_digest`` of the code that wrote it; an entry from before the digest reads as ""
 
     def fits(self, path: Path, info: os.stat_result) -> bool:
         """Whether this entry may be ``info``'s file: same path and identity, not shrunk, same mtime at same size."""
@@ -142,7 +150,7 @@ def entry_out(entry: Entry) -> bytes:
         "mtime": entry.mtime, "consumed": entry.consumed, "lines": entry.lines, "head": entry.head,
         "tail": entry.tail, "calls": [call_out(c) for c in entry.calls], "others": [call_out(c) for c in entry.others],
         "named": entry.named, "goals": entry.goals, "ids": entry.ids, "bad": list(entry.bad),
-        "pending": list(entry.pending)},
+        "pending": list(entry.pending), "code": entry.code},
         separators=(",", ":")).encode()
     return blake2b(body).hexdigest().encode() + b"\n" + body
 
@@ -167,7 +175,8 @@ def entry_in(data: bytes) -> Entry:
         [call_in(v) for v in _list(raw.get("others"))], [line_in(v) for v in _list(raw.get("named"))],
         [line_in(v) for v in _list(raw.get("goals"))],
         {_text(k): [_text(m) for m in _list(v)] for k, v in ids.items()},
-        (_whole(a), _text(b), _whole(c), _text(d), _whole(e), _text(f)), (_whole(start), _text(digest)))
+        (_whole(a), _text(b), _whole(c), _text(d), _whole(e), _text(f)), (_whole(start), _text(digest)),
+        _text(raw.get("code", "")))
 
 
 def anchors(head: bytes | bytearray, tail: bytes | bytearray) -> tuple[str, str]:
@@ -178,25 +187,29 @@ def anchors(head: bytes | bytearray, tail: bytes | bytearray) -> tuple[str, str]
 class Store:
     """The cache directory: one entry file per transcript path, named by the path's digest."""
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = directory
+    def __init__(self, directory: Path, code: str | None = None) -> None:
+        self.directory, self.code, self.told = directory, code_digest() if code is None else code, False
 
     def entry_file(self, path: Path) -> Path:
         return self.directory / f"{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
 
     def load(self, path: Path) -> Entry | None:
-        """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note. Opened
-        as a transcript is (``records.open_regular``): a FIFO or a directory there never blocks the hook."""
+        """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note, those
+        of other parsing code with ONE note. Opened as a transcript is: a FIFO there never blocks the hook."""
         where = self.entry_file(path)
         try:
             with records.open_regular(where) as handle:
-                return entry_in(handle.read())
+                entry = entry_in(handle.read())
         except FileNotFoundError:
             return None
         except (OSError, ValueError, RecursionError) as error:  # JSON and UTF-8 errors are ValueErrors
             note(f"the entry {where} for {path} is ignored and rebuilt by a full read ({type(error).__name__}: "
                  f"{error})")
             return None
+        if entry.code != self.code and not self.told:  # one note: a session holds hundreds of entries
+            self.told = True
+            note(f"entries kept by other parsing code are rebuilt by a full read, first the one for {path}")
+        return entry if entry.code == self.code else None
 
     def save(self, path: Path, entry: Entry) -> None:
         """Write ``entry`` atomically (a temporary file renamed over it): a reader sees the old entry or the new."""
@@ -251,7 +264,10 @@ class CachedPass:
         start = max(0, entry.consumed - ANCHOR_BYTES)
         head = b"".join(records.chunks(handle, min(ANCHOR_BYTES, entry.consumed), self.path, self.deadline))
         tail = b"".join(records.chunks(handle, entry.consumed, self.path, self.deadline, start))
-        if anchors(head, tail) != (entry.head, entry.tail) or entry.pending[1] and not self.verified(handle, entry):
+        if (now := anchors(head, tail)) != (entry.head, entry.tail):
+            note(f"{self.path} changed in bytes {0 if now[0] != entry.head else start}-{entry.consumed}: read in full")
+            return 0, 1
+        if entry.pending[1] and not self.verified(handle, entry):
             return 0, 1
         self.base, self.ids = entry, {key: list(models) for key, models in entry.ids.items()}
         self.consumed, self.lines, self.pending_from = entry.consumed, entry.lines, entry.consumed
@@ -370,7 +386,8 @@ class CachedPass:
         self.store.save(self.path, Entry(
             str(self.path), info.st_dev, info.st_ino, info.st_size, info.st_mtime, self.consumed, upto, head, tail,
             [c for c in kept.calls if c.number <= upto], [c for c in kept.others if c.number <= upto],
-            [n for n in kept.named if n[1] <= upto], [g for g in kept.goals if g[1] <= upto], self.ids, bad, pending))
+            [n for n in kept.named if n[1] <= upto], [g for g in kept.goals if g[1] <= upto], self.ids, bad, pending,
+            self.store.code))
 
 
 def install(audit: Path) -> Store:

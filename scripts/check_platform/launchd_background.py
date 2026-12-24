@@ -12,7 +12,8 @@ plist changes nothing until the job is loaded again.
 - FAIL when a ``Background`` job's last run failed;
 - WARN when a ``Background`` job's last run did not fail, and when a job whose plist declares no ``ProcessType``
   (launchd's default class, throttled under load too) failed its last run. A job with no class whose runs end well is
-  not named. A stop by signal (exit 143) of a job that runs again now is a restart, not a failure;
+  not named. A run ended by signal N (``last terminating signal``, printed instead of ``last exit code``) reads as
+  exit 128 + N; a stop by SIGTERM (exit 143) of a job that runs again now is a restart, not a failure;
 - UNKNOWN when ``launchctl`` cannot answer, or a job's class, last exit or plist cannot be read: the job is named, and
   the row is never PASS while one is unread;
 - PASS otherwise, with the number of jobs read.
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Final
 
 from check_platform.context import Context, guarded, run_command
+from check_platform.daemon_logs import STOPPED, printed_last_run
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
@@ -40,11 +42,8 @@ TARGET: Final = "no loaded com.hstack.* job runs in launchd's Background class, 
 EVIDENCE = ("launchctl list", "launchctl print gui/<uid>/<label>")
 # ``launchctl print``: no such service (the documented absent codes); the job was unloaded since the listing.
 NOT_LOADED_CODES = (3, 113)
-# 128 + SIGTERM: how a stopped job's exit reads.
-STOPPED = 143
 # One tab: the job's own fields, never those of a nested block.
-_FIELD = re.compile(r"^\t(path|state|last exit code|spawn type) = (.+?)\s*$", re.MULTILINE)
-_LEADING_INT = re.compile(r"-?\d+")
+_FIELD = re.compile(r"^\t(path|state|spawn type) = (.+?)\s*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -93,17 +92,11 @@ def read_job(label: str) -> Job | None:
     fields: dict[str, str] = {}
     for key, value in _FIELD.findall(out):
         fields.setdefault(key, value)
-    missing = [key for key in ("spawn type", "last exit code", "state") if key not in fields]
+    missing = [key for key in ("spawn type", "state") if key not in fields]
     if missing:
         raise MeasureError(f"launchctl print {target}", f"no `{missing[0]} = ...` line")
-    exit_text, last_exit = fields["last exit code"], None
-    if exit_text != "(never exited)":
-        found = _LEADING_INT.match(exit_text)
-        if found is None:
-            raise MeasureError(f"launchctl print {target}", f"unparseable last exit code {exit_text!r}")
-        last_exit = int(found.group(0))
-    return Job(label, fields["spawn type"].split(" (")[0], last_exit, fields["state"] == "running",
-               fields.get("path", ""))
+    last_exit, running = printed_last_run(out, target)
+    return Job(label, fields["spawn type"].split(" (")[0], last_exit, running, fields.get("path", ""))
 
 
 def _declares_no_class(job: Job) -> bool:
@@ -128,39 +121,52 @@ def finding(job: Job) -> tuple[Status, str] | None:
     return None
 
 
-def _survey(labels: list[str]) -> tuple[list[tuple[Status, str]], list[str]]:
-    """(findings, unread jobs with their cause): one unread job never hides what the others say."""
+def _survey(labels: list[str]) -> tuple[list[tuple[Status, str]], list[str], int]:
+    """(findings, unread jobs with their cause, jobs read): one unread job never hides what the others say, and a job
+    unloaded since the listing is none of the three."""
     found: list[tuple[Status, str]] = []
     unread: list[str] = []
+    read = 0
     for label in labels:
         try:
             job = read_job(label)
-            seen = finding(job) if job is not None else None
+            if job is None:
+                continue
+            seen = finding(job)
         except MeasureError as exc:
             unread.append(f"{label}: {exc}")
             continue
+        read += 1
         if seen is not None:
             found.append(seen)
-    return found, unread
+    return found, unread, read
+
+
+def _action(found: bool, unread: bool) -> str:
+    """What to do: change the class of the named findings only, and look at the jobs nothing could be read of."""
+    steps = []
+    if found:
+        steps.append("for each job named with its class (Background, or no ProcessType), set `ProcessType` to "
+                     "`Interactive` in its plist (through its installer where it has one), then `launchctl bootout "
+                     "gui/$UID/<label>` and `launchctl bootstrap gui/$UID <plist>`")
+    if unread:
+        steps.append("run `launchctl print gui/$UID/<label>` for each unread job and read what it answers")
+    return "; ".join(steps)
 
 
 def _measure() -> Row:
-    labels = loaded_labels()
-    if not labels:
+    found, unread, read = _survey(loaded_labels())
+    if not read and not unread:
         return Row(ROW, SECTION, Status.NA, f"no {PREFIX}* job is loaded on this host", TARGET, EVIDENCE)
-    found, unread = _survey(labels)
     failed = any(status is Status.FAIL for status, _ in found)
     named = "; ".join(text for _, text in sorted(found, key=lambda item: item[0] is not Status.FAIL))
     unread_text = f"{len(unread)} not read: {'; '.join(unread)}" if unread else ""
     value = "; ".join(part for part in (named, unread_text) if part)
     if not value:
-        return Row(ROW, SECTION, Status.PASS, f"{len(labels)} loaded {PREFIX}* jobs read, none in Background", TARGET,
+        return Row(ROW, SECTION, Status.PASS, f"{read} loaded {PREFIX}* jobs read, none in Background", TARGET,
                    EVIDENCE)
     status = Status.FAIL if failed else Status.UNKNOWN if unread else Status.WARN
-    action = ("set `ProcessType` to `Interactive` in each named job's plist (through its installer where it has one), "
-              "then `launchctl bootout gui/$UID/<label>` and `launchctl bootstrap gui/$UID <plist>`" if found else
-              "run `launchctl print gui/$UID/<label>` for each unread job and read what it answers")
-    return Row(ROW, SECTION, status, value[:VALUE_CHARS], TARGET, EVIDENCE, action=action)
+    return Row(ROW, SECTION, status, value[:VALUE_CHARS], TARGET, EVIDENCE, action=_action(bool(found), bool(unread)))
 
 
 def collect(ctx: Context, *, system: Callable[[], str] = platform.system) -> list[Row]:

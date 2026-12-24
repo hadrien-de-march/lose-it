@@ -15,7 +15,8 @@ file spells out (as is, in ``text(...)``, or under one name); the only ``op`` ca
                  The keys are the consumer's: ``alembic.row_keys`` in ``.hstack.yaml``, its primary and unique keys.
 ``check_widen``  replaces one CHECK on the one table the file declares: DROP CONSTRAINT, ADD CONSTRAINT ... CHECK (...)
                  NOT VALID, VALIDATE CONSTRAINT. Exactly one constraint, dropped, added back under its name and
-                 validated. alembic applies a revision in one transaction, so the ACCESS EXCLUSIVE lock of the
+                 validated, each by its own statement of ``upgrade()``, with no ``return`` from the first to the last.
+                 alembic applies a revision in one transaction, so the ACCESS EXCLUSIVE lock of the
                  DROP is still held while VALIDATE scans: the declared row bound is what bounds that hold, and
                  ``alembic.hot_tables`` lists the tables it may never name.
 
@@ -31,7 +32,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
-from alembic_migration_source import applied_nodes, bindings, called, table_name, text_of
+from alembic_migration_source import applied_nodes, bindings, called, plain_steps, returns, run_at, table_name, text_of
 
 MAX_LOCK_TIMEOUT_MS: Final = 5000
 #: The largest table a ``check_widen`` migration may declare: VALIDATE reads every row once under the lock.
@@ -212,6 +213,8 @@ class _Source:
         self.upgrade = [node for node in tree.body
                         if isinstance(node, ast.FunctionDef) and node.name == "upgrade"][-1]
         self.imports = [node for node in nodes if isinstance(node, ast.ImportFrom)]
+        self.order, self.at = plain_steps(self.upgrade), run_at(self.upgrade)
+        self.judged: list[tuple[int, int]] = []  # where each call that sends more than settings stands
         #: Every name -> what each of its bindings gives it; None for one that is not a plain ``name = value``.
         self.bound: dict[str, list[ast.expr | None]] = {}
         plain: set[int] = set()
@@ -237,33 +240,44 @@ class _Source:
             return hole.group(0) if text is None else text
         return re.sub(r"\{(\w+)\}", fill, text)
 
-    def sql(self, node: ast.expr, seen: frozenset[str] = frozenset()) -> list[str] | None:
-        """The strings ``node`` may send, or None when one of them is not spelled out in this file."""
+    def sql(self, node: ast.expr, at: int | None, seen: frozenset[object] = frozenset()) -> list[str] | None:
+        """The strings ``node`` may send, or None when one of them is not spelled out in this file.
+
+        A name bound only by plain statements of ``upgrade()`` holds, during its step ``at``, the last one before it."""
         text = text_of(node)
         if text is not None:
             return [self._resolved(text)]
         if isinstance(node, ast.Call) and called(node) == "text" and node.args:
-            return self.sql(node.args[0], seen)
+            return self.sql(node.args[0], at, seen)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "bindparams":
-            return self.sql(node.func.value, seen)
-        if not isinstance(node, ast.Name) or node.id in seen:
+            return self.sql(node.func.value, at, seen)
+        if not isinstance(node, ast.Name) or (node.id, at) in seen:
             return None
         values = self.bound.get(node.id, [])
-        read = [None if value is None else self.sql(value, seen | {node.id}) for value in values]
+        if at is not None and len(values) > 1 and all(id(value) in self.order for value in values):
+            values = [value for value in values if self.order[id(value)] < at][-1:]
+        read = [None if value is None else self.sql(value, self.at.get(id(value)), seen | {(node.id, at)})
+                for value in values]
         return [text for texts in read if texts for text in texts] if values and None not in read else None
 
-    def statement_violations(self, judge: Judge) -> Iterator[str]:
-        """Every statement sent that is neither a setting nor admitted by ``judge``, and an unbounded lock wait."""
+    def statement_violations(self, judge: Judge, *, ordered: bool = False) -> Iterator[str]:
+        """Every statement sent that is neither a setting nor admitted by ``judge``, and an unbounded lock wait.
+
+        An ``ordered`` judge counts what each call sends, so a call that may send one of several texts is refused."""
         for call in self.calls:
             if called(call) not in _EXECUTES or (not call.args and called(call).startswith("scalar")):
                 continue
-            texts = self.sql(call.args[0]) if call.args else None
+            texts = self.sql(call.args[0], self.at.get(id(call))) if call.args else None
             if texts is None or any(_UNSPLIT.search(text) for text in texts):
                 yield f"line {call.lineno}: {called(call)} sends SQL this reader cannot read statement by statement"
+                continue
+            if ordered and len(texts) != 1:
+                yield f"line {call.lineno}: {called(call)} sends one of {len(texts)} texts; which one is not read"
                 continue
             for statement in (item for text in texts for item in _statements(text)):
                 if _bounds_locks(statement) or _SETTING.fullmatch(statement):
                     continue
+                self.judged.append((call.lineno, call.col_offset))
                 if why := "calls set_config, which can undo the timeout" if _SET_CONFIG.search(statement) else (
                         judge(statement)):
                     yield f"line {call.lineno}: SQL `{statement[:80]}` {why}"
@@ -285,7 +299,7 @@ class _Source:
                     isinstance(node, ast.Call) and node is not sent and called(node) not in {"get_bind", "text"}
                     for node in ast.walk(sent)):
                 return False
-            texts = self.sql(sent.args[0])
+            texts = self.sql(sent.args[0], self.at.get(id(sent)))
             for statement in _statements(texts[0]) if texts and len(texts) == 1 else ["unread"]:
                 if _bounds_locks(statement):
                     return True
@@ -375,8 +389,11 @@ def row_bounded_violations(tree: ast.Module, limits: Limits) -> tuple[str, ...]:
 def check_widen_violations(tree: ast.Module, target: WidenTarget, limits: Limits) -> tuple[str, ...]:
     """What contradicts a ``check_widen`` declaration of ``target``, one line per cause (empty: nothing)."""
     source, widening = _Source(tree), _Widening(target)
-    statements = list(source.statement_violations(widening.statement))
+    statements = list(source.statement_violations(widening.statement, ordered=True))
     plain = {id(step.value) for step in source.upgrade.body if isinstance(step, ast.Expr)}
     statements += [f"line {call.lineno}: sends SQL outside a plain statement of upgrade(), so its order is not read"
                    for call in source.calls if called(call) in _EXECUTES and id(call) not in plain]
+    swap = source.judged
+    statements += [f"line {at[0]}: can return after the first statement of the swap and before its last"
+                   for at in returns(source.upgrade.body) if swap and swap[0] < at < swap[-1]]
     return tuple(sorted({*statements, *widening.whole(limits), *source.call_violations()}))

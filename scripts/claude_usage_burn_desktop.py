@@ -14,14 +14,24 @@ import argparse
 import json
 import math
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from claude_usage_burn_calib import Reading, append_reading, calibration_lines, compute_calibration, load_readings
+from claude_usage_burn_calib import (
+    Reading,
+    append_reading,
+    calibration_lines,
+    compute_calibration,
+    load_readings,
+    own_readings,
+)
 from claude_usage_burn_model import EXIT_OK, BurnError, Tally, Weights
+from claude_usage_burn_owner import own_calls
 from claude_usage_burn_scan import scan
 from claude_usage_burn_sources import load_config
+from claude_usage_burn_who import desktop_account, namer
 
 DEFAULT_DESKTOP_HISTORY = "~/Library/Application Support/Claude/plan-usage-history.json"
 # Epoch milliseconds are ~1.7e12 and epoch seconds ~1.7e9 today; the cut-off sits far from both.
@@ -105,29 +115,35 @@ def load_desktop_samples(path: Path, org: str, sources: str) -> list[DesktopSamp
     return list(unique.values())
 
 
-def _bucket_effective(instants: list[datetime], root: Path, weights: Weights) -> tuple[list[float], str]:
-    """ONE transcript scan over the whole span, split at ``instants`` into half-open buckets."""
+def _bucket_effective(instants: list[datetime], root: Path, weights: Weights, account: str,
+                      name_of: Callable[[str], str]) -> tuple[list[float], str]:
+    """ONE transcript scan over the whole span, ``account``'s calls split at ``instants`` into half-open buckets."""
     result = scan(root, instants[0], instants[-1], instants[0])
     tallies = [Tally() for _ in instants[1:]]
-    for call in result.calls:
+    calls, others, unnamed = own_calls(result.calls, root, account, name_of)
+    for call in calls:
         tallies[bisect_right(instants, call.ts) - 1].add(call)
-    return [t.effective(weights) for t in tallies], result.scan_line()
+    note = f"calls of account {account}: {len(calls)} ({others} of other accounts left out, {unnamed} naming no " \
+        "account counted in)"
+    return [t.effective(weights) for t in tallies], f"{note}; {result.scan_line()}"
 
 
 def desktop_readings(
-    samples: list[DesktopSample], previous: Reading | None, root: Path, weights: Weights
+    samples: list[DesktopSample], previous: Reading | None, root: Path, weights: Weights, account: str,
+    name_of: Callable[[str], str],
 ) -> tuple[list[Reading], str]:
     """Readings for the samples after ``previous`` (or all, the first being the baseline) and the scan note."""
     fresh = [s for s in samples if previous is None or s.at > previous.at]
     readings: list[Reading] = []
     if previous is None and fresh:
-        readings.append(Reading(fresh[0].at, fresh[0].weekly_percent, None, weights))
+        readings.append(Reading(fresh[0].at, fresh[0].weekly_percent, None, weights, account=account))
         fresh = fresh[1:]
     if not fresh:
         return readings, "no transcript scan: no sample after the last recorded reading"
     start = previous.at if previous is not None else readings[0].at
-    effective, note = _bucket_effective([start, *(s.at for s in fresh)], root, weights)
-    readings += [Reading(s.at, s.weekly_percent, e, weights) for s, e in zip(fresh, effective, strict=True)]
+    effective, note = _bucket_effective([start, *(s.at for s in fresh)], root, weights, account, name_of)
+    readings += [Reading(s.at, s.weekly_percent, e, weights, account=account)
+                 for s, e in zip(fresh, effective, strict=True)]
     return readings, note
 
 
@@ -143,19 +159,22 @@ def cmd_calibrate_desktop(args: argparse.Namespace) -> int:
     config = load_config(args.sources)
     if not config.desktop_org:
         raise BurnError(f"{args.sources}: no 'desktop_org' set; --from-desktop-history will not guess an org")
+    account = desktop_account(args, config.desktop_org)
     history = Path(args.desktop_history).expanduser()
     samples = load_desktop_samples(history, config.desktop_org, args.sources)
     state = Path(args.state_file).expanduser()
     existing = load_readings(state)
-    previous = existing[-1] if existing else None
-    new, note = desktop_readings(samples, previous, Path(args.root).expanduser(), args.weights)
+    own = own_readings(existing, account)
+    later = [s for s in samples if not existing or s.at > existing[-1].at]  # the file is in time order
+    new, note = desktop_readings(later, own[-1] if own else None, Path(args.root).expanduser(), args.weights,
+                                 account, namer(args.sources))
     for reading in new:
         append_reading(state, reading)
     drops = sum(1 for a, b in zip(samples, samples[1:], strict=False) if b.weekly_percent < a.weekly_percent)
     print(f"imported {len(new)} of {len(samples)} desktop sample(s) from {history} into {state}")
     print(f"{drops} weekly rollover(s) seen as a drop in the weekly percent: no fit across them")
     print(note)
-    calibration = compute_calibration([*existing, *new], args.weights)
+    calibration = compute_calibration([*existing, *new], args.weights, account=account)
     for line in calibration_lines(calibration, args.weights, percents=False):
         print(line)
     return EXIT_OK

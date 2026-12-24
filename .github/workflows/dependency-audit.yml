@@ -1,0 +1,143 @@
+# Look the declared dependencies up in the public security advisories: once a day on the default branch, and on a pull
+# request that changes a dependency file. It reports and never gates a merge.
+#
+# `scripts/dependency_audit` reads the manifests of the checked out commit, resolves those that state no exact version
+# (nothing is installed from them, and no package's build script runs) and asks https://osv.dev about each package:
+# only package names and versions leave the runner. On the default branch, `scripts/dependency_audit issue` then keeps
+# ONE open issue, labelled `dependency-audit`, in step with the holes at or over the threshold, and closes it when they
+# are gone.
+#
+# The job is green with a warning when it found something, and red only when it could not look: the advisories were
+# unreadable, or the settings are wrong.
+#
+# Knobs (`.hstack.yaml`): `dependency_audit.enabled: false` renders neither the schedule nor the pull request trigger;
+# `fail_on` and `accepted` are read by the script from the checked out commit. The cron is
+# `watchdog_schedules.dependency_audit`. Runner: `ci_control_workflow_runner_labels` (one Python process and HTTP
+# calls, a minute or two), never a pool that tests or reviews wait on.
+name: Dependency Audit
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  pull_request:
+    paths:
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/npm-shrinkwrap.json"
+      - "**/pyproject.toml"
+      - "**/uv.lock"
+      - "**/requirements*.txt"
+      - "**/requirements*.in"
+      - "**/requirements/**"
+      - "**/Dockerfile*"
+      - "**/*.Dockerfile"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit-${{ github.event.pull_request.number || 'default-branch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    name: known security holes in the dependencies
+    # A dispatch from another ref would rewrite the issue from that ref's manifests; a fork's code stays off the runner.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write  # only the last step holds the token, and it never runs on a pull request
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Look the dependencies up
+        env:
+          OUT_DIR: ${{ runner.temp }}/dependency-audit
+        run: |
+          set -euo pipefail
+          # Control Python: the first of $HSTACK_CONTROL_PYTHON, python3.12, python3 at 3.12 or newer that can build a venv.
+          control_python=""
+          control_python_why=""
+          for control_candidate in "${HSTACK_CONTROL_PYTHON:-}" python3.12 python3; do
+            [[ -n "${control_candidate}" ]] || continue
+            if ! control_path="$(command -v -- "${control_candidate}")"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate}: not on PATH"
+              continue
+            fi
+            # Only stdout is the version: a warning on stderr goes to the job log, whenever it comes.
+            if ! control_version="$("${control_path}" -I -c 'import sys; print(*sys.version_info[:2])')"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): its version probe exited non-zero (stdout: ${control_version:-empty}; its stderr is in the job log above)"
+              continue
+            fi
+            # The last line: a wrapper may print a banner first.
+            control_version="${control_version##*$'\n'}"
+            control_major="${control_version%% *}"
+            control_minor="${control_version#* }"
+            if ! [[ "${control_major}" =~ ^[0-9]+$ && "${control_minor}" =~ ^[0-9]+$ ]]; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): printed '${control_version}', not a version"
+              continue
+            fi
+            if (( control_major < 3 || (control_major == 3 && control_minor < 12) )); then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor}, older than 3.12"
+              continue
+            fi
+            if ! control_ensurepip="$("${control_path}" -I -c 'import ensurepip' 2>&1)"; then
+              control_python_why="${control_python_why}${control_python_why:+; }${control_candidate} (${control_path}): Python ${control_major}.${control_minor} cannot import ensurepip, so it cannot build a venv: ${control_ensurepip:-no message}"
+              continue
+            fi
+            control_python="${control_path}"
+            break
+          done
+          # An annotation is one line: escape the line ends of what a candidate said.
+          control_python_said="${control_python_why//%/%25}"
+          control_python_said="${control_python_said//$'\r'/%0D}"
+          control_python_said="${control_python_said//$'\n'/%0A}"
+          if [[ -z "${control_python}" ]]; then
+            echo "::error title=No control Python::no Python 3.12 or newer able to build a venv on runner ${RUNNER_NAME:-<unknown>}: tried HSTACK_CONTROL_PYTHON (${HSTACK_CONTROL_PYTHON:-unset}), python3.12 and python3. Each said: ${control_python_said:-nothing}. Install one, or set HSTACK_CONTROL_PYTHON in the runner environment to one." >&2
+            exit 1
+          fi
+          if [[ "${control_python_why}" == "python3.12: not on PATH" ]]; then
+            echo "control Python passed over python3.12: not on PATH"
+          elif [[ -n "${control_python_why}" ]]; then
+            echo "::warning title=Control Python candidates passed over::on runner ${RUNNER_NAME:-<unknown>}, ${control_python} was used after: ${control_python_said}" >&2
+          fi
+          echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+          # uv resolves the manifests that state no exact version; PyYAML reads the settings.
+          "${control_python}" -m venv "${OUT_DIR}/venv"
+          "${OUT_DIR}/venv/bin/python" -m pip install --quiet --disable-pip-version-check 'uv>=0.9,<1' 'PyYAML>=6.0'
+          status=0
+          "${OUT_DIR}/venv/bin/python" scripts/dependency_audit --ref HEAD --json "${OUT_DIR}/report.json" \
+            > "${OUT_DIR}/report.md" || status=$?
+          cat "${OUT_DIR}/report.md"
+          # GitHub refuses a step summary over 1 MiB.
+          head -c 1000000 "${OUT_DIR}/report.md" >> "${GITHUB_STEP_SUMMARY}"
+          case "${status}" in
+            0) ;;
+            10) echo "::warning title=Dependency audit::known holes at or over the threshold; the run's summary lists them" ;;
+            12) echo "::warning title=Dependency audit::a manifest could not be resolved, so it was not checked; the run's summary names it" ;;
+            13) echo "::warning title=Dependency audit::an entry of dependency_audit.accepted is past its end date" ;;
+            *) echo "::error title=Dependency audit::the check did not run to its end (exit ${status})"; exit "${status}" ;;
+          esac
+
+      - name: Keep the one open issue in step
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPOSITORY: ${{ github.repository }}
+          OUT_DIR: ${{ runner.temp }}/dependency-audit
+        run: |
+          set -euo pipefail
+          "${OUT_DIR}/venv/bin/python" scripts/dependency_audit issue --repo "${REPOSITORY}" \
+            --report "${OUT_DIR}/report.json"

@@ -35,6 +35,7 @@ class Config:
     repo_rules: list[tuple[str, str]] = field(default_factory=list)  # (cwd glob, repo)
     from_file: bool = False
     fit_account: str = ""  # the account the calibration was measured on, if the config declares it
+    account_names: dict[str, str] = field(default_factory=dict)  # account uuid -> the short name shown and stored
     desktop_org: str = ""  # the desktop app org whose usage history `calibrate --from-desktop-history` reads
 
 
@@ -105,7 +106,8 @@ def load_config(path: str, local_root: str = DEFAULT_ROOT) -> Config:
     desktop_org = raw.get("desktop_org", "")
     if not isinstance(desktop_org, str):
         raise BurnError(f"{file}: 'desktop_org' must be a string")
-    return Config(sources, accounts, rules, True, fit, desktop_org)
+    names_of = _string_map(raw.get("account_names", {}), "account_names", str(file))
+    return Config(sources, accounts, rules, True, fit, names_of, desktop_org)
 
 
 def _tail(text: str) -> str:

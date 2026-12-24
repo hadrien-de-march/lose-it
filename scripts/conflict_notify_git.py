@@ -48,7 +48,7 @@ def fetch(checkout: Path, prs: list[int], bases: set[str]) -> None:
     specs = [f"+refs/pull/{n}/head:{head_ref(n)}" for n in prs]
     specs += [f"+refs/heads/{b}:{base_ref(b)}" for b in sorted(bases)]
     if specs:
-        git(checkout, *_NO_AUTO, "fetch", "--no-tags", "--quiet", "origin", *specs)
+        git(checkout, *_NO_AUTO, "fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "origin", *specs)
 
 
 def conflicted_files(checkout: Path, base: str, head: str) -> tuple[str, ...]:

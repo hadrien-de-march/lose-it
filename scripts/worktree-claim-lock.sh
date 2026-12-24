@@ -142,6 +142,7 @@ _claim_take_slot_lock() {
   # sees a non-stale heartbeat and correctly skips the slot instead of
   # wiping our dir. Without this ordering, _is_stale() returns true for a
   # lock dir that has no heartbeat yet, causing the racer to rm -rf our slot.
+  _claim_stage_note_taking "$sname" "$token"  # first, so a claim stopped at its hold bound gives this slot back
   if mkdir "$ld" 2>/dev/null; then
     touch "$ld/heartbeat"
     echo "$token" > "$ld/token"

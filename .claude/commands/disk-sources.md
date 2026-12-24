@@ -54,6 +54,13 @@ A malformed catalogue is refused naming the file and the key (exit 1).
 
 ## Reading the tables
 
+- **`(carried, N h old)`** beside a size: this census did not read that source again (its walk failed or was not
+  reached, or its split's listing was cut); the size is the last one read, N hours ago. The reason is on stderr and in
+  the `--json` row.
+- **`>=` or "lower bounds"**: some entries could not be read, so the figure is at least that much. An optimization that
+  sums such a size is marked "includes lower bounds": what it frees and its rank are understated.
+- **The GiB/h column**: a source shows its signed net rate; a `Σ` class row sums the rises only (a falling source counts
+  0 there), and reads `unrated` when none of its sources has a rate.
 - **UNCLASSED rows**: propose a rule (glob, class, owner) for the host's catalogue; a source whose class cannot be told
   from its path stays UNCLASSED and is asked of its owner.
 - **A large residual**: add a split where an unmeasured or slow tree hides, or raise `--max-walk-seconds`.

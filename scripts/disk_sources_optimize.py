@@ -11,6 +11,8 @@ this module sizes on the census rows that match its ``classes`` and/or ``globs``
 
 **Rank** = GiB freed over the horizon per AI %, where the GiB over the horizon is the one-off GiB plus the GiB/h
 stopped times the horizon (``--horizon``, hours). An UNRATED source adds no rise: its row says how many it left out.
+``lower_bounds`` counts the matching sizes that are lower bounds (a walk that could not read every entry): the one-off
+GiB, the GiB over the horizon and the rank are then understated, and the table marks them.
 Nothing here deletes anything: the executor a row names does, through its own gates.
 """
 
@@ -31,15 +33,16 @@ def _matching(rows: list[Row], effect: dict[str, Any]) -> list[Row]:
 def size(item: dict[str, Any], rows: list[Row], horizon_h: float) -> Row:
     """One optimization sized on one host's census rows."""
     effect, matched = item["effect"], _matching(rows, item["effect"])
-    share = float(effect["share"])
+    share, one_off = float(effect["share"]), effect["kind"] == "share_of_sources"
     rated = [row for row in matched if row["rate"] is not None]
-    if effect["kind"] == "share_of_sources":
+    if one_off:
         once, per_h = share * sum(float(row["gib"]) for row in matched), 0.0
     else:
         once, per_h = 0.0, share * sum(max(0.0, float(row["rate"])) for row in rated)
     horizon_gib = once + per_h * horizon_h
     return {"id": item["id"], "title": item["title"], "executor": item["executor"], "sources": len(matched),
-            "unrated": len(matched) - len(rated) if effect["kind"] == "rate_cut" else 0,
+            "unrated": 0 if one_off else len(matched) - len(rated),
+            "lower_bounds": sum(1 for row in matched if row.get("lower_bound")) if one_off else 0,
             "once_gib": round(once, 3), "gib_per_h": round(per_h, 4), "horizon_gib": round(horizon_gib, 3),
             "ai_pct": float(item["ai_pct"]), "ai_basis": item["ai_basis"],
             "gib_per_ai_pct": round(horizon_gib / float(item["ai_pct"]), 2), "basis": effect.get("basis", "[J]")}

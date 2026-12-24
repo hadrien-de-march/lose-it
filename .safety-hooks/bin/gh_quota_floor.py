@@ -16,14 +16,16 @@ token (1000/h) gets proportionate floors:
 
 A caller declares its class in ``HSTACK_GH_CLASS``. Writes always pass, as do GraphQL (its own bucket) and
 ``rate_limit`` (free). The reading (the free ``rate_limit``) is shared for 20 s per credential and host through a locked
-file, each admitted read counting one call, so a bulk reader meets its floor instead of overshooting by a burst. A read
-is judged on every host it can reach; a caller the host's GitHub App names reads as the App (gh_app_token.py, #6943).
+file, each admitted read counting one call, so a bulk reader meets its floor instead of overshooting by a burst. One
+caller at a time refreshes it; far above their floor the others go on without waiting (``SharedReading``). A read is
+judged on every host it can reach; a caller the host's GitHub App names reads as the App (gh_app_token.py, #6943).
 
 One invocation is not one request (``--paginate`` sends one per page, ``gh run watch`` polls), so an admitted read
-runs as this helper's child and the reading is taken again every ``POLL_SECONDS``; at the floor the child is stopped
-and the command exits 75, overshooting by at most one poll interval. Completion of a read that may have sent several
-requests (``one_request`` is false) invalidates every affected reading under its lock, so the next admission refreshes
-it: a fast paginated read can spend many requests before the first poll. A single request was counted when admitted.
+runs as this helper's child and is judged again every ``POLL_SECONDS``, on a reading that old at most near its floor
+and ``FRESH_SECONDS`` old far above it; at the floor the child is stopped and the command exits 75. Completion of a
+read that may have sent several requests (``one_request`` is false) invalidates every affected reading, so the next
+admission refreshes it: a fast paginated read can spend many requests before the first poll. A single request was
+counted when admitted and is never judged again: it is sent, so stopping it would save nothing and lose its answer.
 
 A refusal exits 75 and names the class, floor, remaining calls and reset; otherwise the exit code is ``gh``'s own. On
 its own failure (an unreadable quota, an internal error) the helper admits the call and says so on stderr.
@@ -33,14 +35,13 @@ hstack#4872); every call it sees, of every class, is appended to the call ledger
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 #: The fraction of the token's limit each class keeps in reserve.
@@ -56,7 +57,8 @@ try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
     from gh_quota_argv import credential_identity, destination_hosts, is_core_read, one_request, refusal  # noqa: E402
     from gh_quota_credential import bucket_host, one_call  # noqa: E402
-    from gh_quota_seen import invalidate_readings, load_reading, lowest, reading_digest, store_reading  # noqa: E402
+    from gh_quota_seen import SharedReading, invalidate_readings, reading_digest  # noqa: E402
+    from gh_quota_seen import load_reading as load_reading  # noqa: E402 - re-exported for the tests
 except ImportError as _missing:
     ARGV_HELPER_ERROR: ImportError | None = _missing
 else:
@@ -68,7 +70,6 @@ except ImportError as _no_ledger:
     LEDGER_ERROR: ImportError | None = _no_ledger
 else:
     LEDGER_ERROR = None
-
 # A partially synced installation can lack the cache; quota admission still works.
 ETAG_ERROR: ImportError | None = None
 try:
@@ -76,10 +77,11 @@ try:
     from gh_etag_store import CacheEvents, failure_cause  # noqa: E402
 except ImportError as _no_cache:
     ETAG_ERROR = _no_cache
-try:  # The App identity (hstack#6943); a partial sync without it keeps every call on the user's token.
+APP_ERROR: ImportError | None = None
+try:  # The App identity (hstack#6943); a partial sync without it keeps every call on the user's token, and says so.
     from gh_app_token import adopt as adopt_app  # noqa: E402
-except ImportError:
-    adopt_app = None
+except ImportError as _no_app:
+    APP_ERROR = _no_app
 
 
 def caller_class(env: Mapping[str, str]) -> str:
@@ -137,34 +139,29 @@ def unknown_quota(klass: str, host: str, *, mid_run: bool) -> tuple[bool, str]:
 
 def _judge(real_gh: str, env: Mapping[str, str], klass: str, now: float, *,
            host: str, path: Path, max_age: float, spend: int, mid_run: bool) -> tuple[bool, str]:
-    """Compare ``host``'s shared reading at ``path``, read again once older than ``max_age``; spend if above."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        data = load_reading(handle)
-        if now - float(data.get("read_at", 0)) >= max_age or now >= float(data.get("reset", 0)):
-            core = read_core(real_gh, env, host)
-            if core is None:
-                return unknown_quota(klass, host, mid_run=mid_run)
-            data = {**core, "read_at": now}
-        floor = int(data["limit"] * FLOOR_FRACTIONS[klass])
-        judged, real = lowest(data, path, now)  # rate_limit can under-report a spent bucket (2026-12-19)
-        if judged["remaining"] <= floor:
-            store_reading(handle, data)
-            return False, refusal(klass, floor, judged, now, mid_run=mid_run, host=host) + real
-        # The balance it was admitted on, so the next read of this shared reading starts one call lower.
-        store_reading(handle, {**judged, "remaining": judged["remaining"] - spend})
-    return True, ""
+    """Compare ``host``'s shared reading at ``path``, read again once older than ``max_age`` (far above the floor,
+    ``FRESH_SECONDS``); spend if above."""
+    fraction = FLOOR_FRACTIONS[klass]
+    verdict = SharedReading(path, now, fraction, spend).judge(
+        lambda: read_core(real_gh, env, host), max_age, FRESH_SECONDS)
+    if verdict is None:
+        return unknown_quota(klass, host, mid_run=mid_run)
+    above, judged, note = verdict
+    if above:
+        return True, ""
+    floor = int(judged["limit"] * fraction)
+    return False, refusal(klass, floor, judged, now, mid_run=mid_run, host=host) + note
 
 
 def admit(real_gh: str, argv: Sequence[str], env: Mapping[str, str], now: float,
           klass: str | None = None, cwd: str | None = None) -> tuple[bool, str]:
     """``(True, "")`` to let the call through, ``(False, message)`` to refuse it before it is sent."""
-    klass = klass or caller_class(env)
+    entered, klass = time.monotonic(), klass or caller_class(env)
     if not is_core_read(argv) or klass == "critical":
         return True, ""
     for host, path in reading_paths(real_gh, env, destination_hosts(argv, env, cwd)).items():
-        above, message = _judge(real_gh, env, klass, now, host=host, path=path, max_age=FRESH_SECONDS, spend=1,
+        waited = time.monotonic() - entered  # for the credential and for an earlier host's reading
+        above, message = _judge(real_gh, env, klass, now + waited, host=host, path=path, max_age=FRESH_SECONDS, spend=1,
                                 mid_run=False)
         if not above:
             return False, message
@@ -182,8 +179,7 @@ def poll_seconds(env: Mapping[str, str]) -> float:
     try:
         return max(0.05, float(raw)) if raw else POLL_SECONDS
     except ValueError:
-        print(f"hstack/gh: HSTACK_GH_QUOTA_POLL_SECONDS={raw!r} is not a number; using {POLL_SECONDS}",
-              file=sys.stderr)
+        print(f"hstack/gh: HSTACK_GH_QUOTA_POLL_SECONDS={raw!r} is not a number; using {POLL_SECONDS}", file=sys.stderr)
         return POLL_SECONDS
 
 
@@ -217,16 +213,17 @@ def _recheck(real_gh: str, env: Mapping[str, str], klass: str, paths: Mapping[st
 
 def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: str,
               cwd: str | None = None, cache: CachedRequest | None = None, events: CacheEvents | None = None) -> int:
-    """Run an admitted read as a child; stop it with exit 75 once a bucket it can reach is at the floor mid-run."""
+    """Run an admitted read as a child; stop one that may send more requests with exit 75 once a bucket it can reach
+    is at the floor mid-run."""
     child = subprocess.Popen([real_gh, *(cache.argv if cache else argv)], cwd=cwd,
-                             env=cache.env if cache else None,
-                             stdout=cache.stdout if cache else None,
+                             env=cache.env if cache else None, stdout=cache.stdout if cache else None,
                              stderr=subprocess.PIPE if cache or events else None)
     output = StreamingOutput(child, cache, events) if cache or events else child
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, lambda received, _frame: child.send_signal(received))
     interval = poll_seconds(env)
-    paths = reading_paths(real_gh, env, destination_hosts(argv, env, cwd)) if klass != "critical" else {}
+    judged_again = klass != "critical" and not one_request(argv)
+    paths = reading_paths(real_gh, env, destination_hosts(argv, env, cwd)) if judged_again else {}
     try:
         while True:
             try:
@@ -243,13 +240,11 @@ def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: 
                 print(message, file=sys.stderr)
                 return MidRunStop(EXIT_REFUSED)
     finally:
-        if not one_request(argv):
-            invalidate_readings(paths)
+        invalidate_readings(paths)  # none for a single request: it was counted when admitted
 
 
 def _wait_child(child: subprocess.Popen[bytes], output: StreamingOutput | subprocess.Popen[bytes],
-                interval: float, cache: CachedRequest | None,
-                events: CacheEvents | None = None) -> int:
+                interval: float, cache: CachedRequest | None, events: CacheEvents | None = None) -> int:
     if cache or events:
         stdout, stderr = output.communicate(timeout=interval)
         if cache:
@@ -375,7 +370,7 @@ def _note_cache_call(real_gh: str, gh_args: Sequence[str], klass: str, rest_read
               http_status=events.http_status if events else None, stopped=stopped)
 
 
-def main(argv: Sequence[str]) -> int:
+def main(argv: Sequence[str], *, admitted: Callable[..., int] = _run_admitted) -> int:
     """``gh_quota_floor.py run --gh REAL_GH -- GH_ARGS...``: ``gh``'s own exit code, or 75 for a refusal."""
     if len(argv) < 4 or argv[0] != "run" or argv[1] != "--gh" or argv[3] != "--":
         print("usage: gh_quota_floor.py run --gh REAL_GH -- GH_ARGS...", file=sys.stderr)
@@ -388,11 +383,14 @@ def main(argv: Sequence[str]) -> int:
     except Exception as exc:  # noqa: BLE001 - the floor must never stand between a caller and GitHub on its own bug
         print(f"hstack/gh: quota floor failed ({type(exc).__name__}: {exc})", file=sys.stderr)
         unknown_quota("default", "", mid_run=False)  # unclassified, so never refused: said on stderr
-        return _run_admitted(real_gh, gh_args, klass, rest_read, False, settled=True)
+        return admitted(real_gh, gh_args, klass, rest_read, False, settled=True)
     with one_call():
-        if rest_read and adopt_app is not None:
+        if rest_read and APP_ERROR is None:
             adopt_app(os.environ, gh_args, quota_root(os.environ))
-        return _run_admitted(real_gh, gh_args, klass, rest_read, rest_read and klass != "critical")
+        elif rest_read and os.environ.get("HSTACK_GH_APP", "").strip() != "0":
+            print(f"hstack/gh-app: gh_app_token.py cannot be loaded ({type(APP_ERROR).__name__}: {APP_ERROR}); "
+                  "this call uses the user's gh token", file=sys.stderr)
+        return admitted(real_gh, gh_args, klass, rest_read, rest_read and klass != "critical")
 
 
 if __name__ == "__main__":

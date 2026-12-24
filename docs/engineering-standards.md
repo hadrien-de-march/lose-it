@@ -226,6 +226,24 @@ A rendered Python file that does not fit your kept copy is named at every sync (
 - **Fix it** by porting the name or argument into your copy, or by excluding the caller too.
 - **Not covered:** shell scripts that call an excluded file (sync only warns, by a text heuristic, about a `--option` whose name is nowhere in your copy; a missing subcommand, environment variable, exit code or side effect goes unseen), Python embedded in a shell script, a module loaded by path, attributes and methods of your copy's classes and objects, and a changed behaviour behind an unchanged interface.
 
+## Handing a file over to hstack (`sync.adopt`)
+
+`hstack sync` refuses to overwrite a file that exists in your repository and that it never wrote ("target exists but was never synced by hstack"): your copy may hold work the canonical one lacks. The refusal names the template the file comes from. You then choose, per file: keep your copy with `sync_exclude`, or hand it over (hstack#6251):
+
+```yaml
+sync:
+  adopt:
+    - scripts/foo.py
+```
+
+`hstack sync --adopt scripts/foo.py` (repeatable) does the same for one run, with nothing to clean up in the config afterwards.
+
+- **What the sync does with a listed file:** it prints the unified diff of what your copy loses, keeps the prior file as `<path>.superseded`, writes the canonical copy and records its hash in `.hstack-rendered-hashes.json`. From then on it is a managed file: `check_managed_drift.sh` flags a later edit. Port what you still need, then delete the `.superseded` file before you commit. `--dry-run` prints the same diff and writes nothing.
+- **One unlisted collision still stops the whole sync,** and nothing is written, the listed files included.
+- **After the adoption the entry does nothing,** also when you later turn the file's template group off: the sync says so and that you can drop the entry. It never adopts an edit made since the last sync: that is drift, refused as before. Drop the entry soon: after a release retires the file and a sync has dropped it from the ledger, an entry left behind matches no template and is refused.
+- **An entry is one exact target path,** as it is in your repository. A path `sync_exclude` also covers is always refused, naming both. For a file it has not written yet, the sync also refuses, by name and before it writes anything: a path no template renders (a typo, a glob, a directory), a file whose template group or config gate is off, a symlink or a path under one, and a file that carries only a managed block (`CLAUDE.md`, `AGENTS.md`, `HLLM.md`).
+- **To decide which files to hand over,** `hstack sync --adopt-report` lists every such collision with the share of lines the two copies have in common, most similar first, and whether each is eligible for adoption with this config and these flags or blocks the sync. It writes nothing.
+
 ## Removing departed managed files (`hstack sync --remove-departed`)
 
 A file `hstack sync` rendered once can leave the sync plan four ways: it is listed in `sync_exclude`, its template group is turned off, its config gate is turned off, or the pinned hstack release stops shipping its template. A **retired** template (the last way) is deleted at that sync when it is unedited, with no flag (hstack#4389); sync lists it in its summary, and a retired file that no longer matches the ledger's last recorded hash is kept and reported as `retired but modified locally`: decide by hand. The other three kinds are the consumer's choice: sync **deletes none of them** by default, names each one (`LEFT THE SYNC PLAN`) and leaves the file on disk. Why: a disabled script may still be invoked by a scheduler (cron, launchd, a CI workflow), so that removal has to be asked for.
@@ -234,6 +252,7 @@ A file `hstack sync` rendered once can leave the sync plan four ways: it is list
 - **An edited file is kept**, and the run says so (`--remove-departed KEPT <path>`: edited since the last render, treated as your overlay). A symlink or undecodable file counts as edited. The decision is made from the recorded hash, never from the catalogue path alone.
 - **Land it as a sync PR.** `check_managed_drift.sh` accepts the removal only under the version-bump / sync-PR exemption, and only in exactly this shape: the file is deleted at head, its ledger entry is dropped, and its merge-base bytes equal the merge-base ledger hash. Every other deletion of a managed file is still refused — a hand deletion outside a sync PR, or dropping a disabled-group entry whose file is kept or was edited at the merge base.
 - **Before running it, check callers.** `--dry-run --remove-departed` lists `WOULD REMOVE` lines without touching the disk or the ledger; grep schedulers and workflows for each named path first.
+- **A retired workflow is named in the sync PR's body.** For each retired file under `.github/workflows/`, the sync that writes prints a line starting `- Retired by hstack:` with the path, what it did to the file and the changelog release that records the retirement. Copy it unchanged into the PR body: Agent Review reads it there together with the dropped ledger entry. Change no other `.hstack.yaml` setting in that PR than `hstack_version`: a setting can turn a workflow off too, so with another change in the diff the deletion is reviewed as your own. A dry run does not print it, and a later sync has no record left to print it from. `--prune-retired --apply` prints the same line for each workflow it deletes; no ledger entry proves that one, so Agent Review still reviews the deletion, with the reason in view.
 
 ## Pruning the files hstack retired earlier (`hstack sync --prune-retired`)
 

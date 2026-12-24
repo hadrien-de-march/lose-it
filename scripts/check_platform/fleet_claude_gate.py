@@ -9,7 +9,8 @@ no approval. "No Claude in rotation" proves "safe now", never "ready": the relea
 where ``ready`` is true.
 
 Active only in LIST mode (``check_platform.consumers`` is set): one row ``fleet_claude_gate/<name>`` per listed
-consumer AND one for the board's own repository. Readiness, judged as if Claude rungs were added at the end:
+consumer AND one for the board's own repository; outside it, one NA row. Readiness, judged as if Claude rungs were
+added at the end:
 
 * (a) ledger: its ``review.claude_grants.ledger_repo`` (absent: itself) is the fleet ledger, this board's own
   ``ledger_repo`` (absent: this repository);
@@ -152,7 +153,10 @@ def readiness(ledger: tuple[str, str] | None, version: tuple[str, str] | None,
     if version is not None:
         evidence = read_adoption()
         found = adoption_fault(evidence, fleet_)
-        basis = f"a current adoption status at {evidence.status_at[:9]} binds {evidence.script} {evidence.blob[:9]}"
+        head = evidence.head[:9]
+        source = (f"a current adoption status at {head}" if evidence.status_at == evidence.head else
+                  f"no adoption status at head {head} yet, the earlier one at {evidence.status_at[:9]}")
+        basis = f"{source} binds {evidence.script} {evidence.blob[:9]}"
         faults += [version, found] if found else []
     return Readiness(not faults, "" if faults else basis, tuple(faults))
 
@@ -221,9 +225,11 @@ def _guarded(name: str, build: Callable[[], FleetGateRow]) -> FleetGateRow:
 
 
 def collect(ctx: Context) -> list[Row]:
-    """No rows outside LIST mode; in it, the board's own repository first, then each listed consumer."""
+    """One NA row outside LIST mode (an empty section reads UNKNOWN: it proved nothing); in it, the board's own
+    repository first, then each listed consumer."""
     if not ctx.board.consumers:
-        return []
+        return [Row(ROW, SECTION, Status.NA, "check_platform.consumers lists no repository: the board that lists the "
+                    "fleet grades this one", "no target outside LIST mode")]
     rows: list[Row] = [_guarded(ctx.repo.rsplit("/", 1)[-1], lambda: _own(ctx))]
     for consumer in ctx.board.consumers:
         name = consumer.repo.rsplit("/", 1)[-1]

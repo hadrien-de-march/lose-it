@@ -25,7 +25,6 @@ The FIFO order among waiters is ``agent_pytest_queue``'s. Guard tests: tests/tes
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -34,7 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from agent_pytest_github import WORKFLOW, RemoteRefusal, Runner, checked, say
+from agent_pytest_github import WORKFLOW, RemoteRefusal, Runner, checked, push_slot, say
+from agent_pytest_url import scrubbed
 
 SLOT_REF_PREFIX = "refs/tags/agent-pytest-slot/"
 #: One prefix lists the slot refs AND the queue refs (``agent_pytest_queue``) in one read; the scratch tags
@@ -182,24 +182,15 @@ def ref_target(lane: Lane, ref: str) -> dict[str, str] | None:
         raise RemoteRefusal(f"reading {ref}: unreadable answer ({exc}): {proc.stdout.strip()[:300]}") from exc
 
 
-#: The userinfo of a URL (``https://user:token@host``): a push URL may carry a credential, never put in a message.
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
-
-
-def scrubbed(text: str) -> str:
-    """``text`` with every URL's userinfo replaced by ``[redacted]``."""
-    return _URL_USERINFO.sub(r"\1[redacted]@", text)
-
-
 def redacted(text: str) -> str:
     """:func:`scrubbed` ``text``, stripped, its last 300 characters."""
     return scrubbed(text).strip()[-300:]
 
 
-def push_destination(lane: Lane, ref: str) -> str:
+def push_destination(run: Runner, root: Path, ref: str) -> str:
     """origin's ONE push URL: a checkout that fetches from a mirror pushes elsewhere, and a rejected push is judged
     where it was sent (hstack#5796, #6329). Several push URLs, or none, refuse: no single answer exists."""
-    proc = _call(lane.run, ["git", "remote", "get-url", "--push", "--all", "origin"], lane.root,
+    proc = _call(run, ["git", "remote", "get-url", "--push", "--all", "origin"], root,
                  f"resolving origin's push destination for {ref}")
     urls = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
     if proc.returncode != 0 or len(urls) != 1:
@@ -208,16 +199,44 @@ def push_destination(lane: Lane, ref: str) -> str:
     return urls[0]
 
 
-def git_ref_oid(lane: Lane, ref: str) -> str | None:
-    """What ``ref`` points at now at origin's push destination, read with ``git ls-remote`` (the push's own
-    transport), None when gone. REST lags the git ref, so a decision about a rejected push never reads it
-    (hstack#6320); origin's fetch URL may be a mirror, so it is not read either."""
-    destination = push_destination(lane, ref)
-    proc = _call(lane.run, ["git", "ls-remote", "--", destination, ref], lane.root, f"re-reading {ref}")
+def list_destination(run: Runner, root: Path, *patterns: str) -> str:
+    """``git ls-remote`` of ``patterns`` at origin's push destination (the push's own transport). Origin's fetch URL
+    may be a mirror that lacks a tag just pushed, or still lists a deleted one, so it is never read (#6729)."""
+    named = " ".join(patterns)
+    destination = push_destination(run, root, named)
+    proc = _call(run, ["git", "ls-remote", "--", destination, *patterns], root, f"re-reading {named}")
     if proc.returncode != 0:
-        raise RemoteRefusal(f"git ls-remote at origin's push destination for {ref} exited {proc.returncode}: "
+        raise RemoteRefusal(f"git ls-remote at origin's push destination for {named} exited {proc.returncode}: "
                             f"{redacted(proc.stderr or proc.stdout)}")
-    for line in proc.stdout.splitlines():
+    return proc.stdout
+
+
+def delete_tag(run: Runner, root: Path, tag: str, on_github: bool = True) -> list[str]:
+    """Remove the scratch tag ``on_github`` (when origin's push destination lists it) and locally; returns what could
+    NOT be removed. The remote removal is a push, queued on the creation's host lock; the reads and the local delete
+    are not."""
+    ref, what, failures = f"refs/tags/{tag}", f"deleting the scratch tag {tag}", list[str]()
+    remote, local = ["git", "push", "origin", f":{ref}"], ["git", "tag", "-d", tag]
+    if on_github:
+        try:
+            if list_destination(run, root, ref).strip():
+                with push_slot(what):
+                    checked(run, remote, root, what)
+        except RemoteRefusal as exc:
+            failures.append(f"{exc} (fix the cause; `python3 scripts/agent_pytest_sweep.py --now` then removes the "
+                            "tag, once it is old enough to be proven finished)")  # never a push past the one-URL check
+    try:
+        if checked(run, ["git", "tag", "--list", tag], root, f"looking for the scratch tag {tag}").strip():
+            checked(run, local, root, what)
+    except RemoteRefusal as exc:
+        failures.append(f"{exc} (retry: {' '.join(local)})")
+    return failures
+
+
+def git_ref_oid(lane: Lane, ref: str) -> str | None:
+    """What ``ref`` points at now at origin's push destination (:func:`list_destination`), None when gone. REST lags
+    the git ref, so a decision about a rejected push never reads it (hstack#6320)."""
+    for line in list_destination(lane.run, lane.root, ref).splitlines():
         oid, _, name = line.partition("\t")
         if name.strip() == ref and oid.strip():
             return oid.strip()

@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 
 from push_lane_settings import (  # noqa: E402
     ConfigUnavailableError,
+    declares_guards,
     parse_yaml_text,
     read_guards_settings,
     refuse_removed_config,
@@ -75,6 +76,9 @@ def configured_prepush(repo_root: Path) -> tuple[tuple[PrePushGuard, ...], str]:
 
     A render that does not ship ``pr_push_config.py`` (a consumer that excludes it) raises ``ImportError``, which
     ``main`` refuses (exit 2) naming both ways out. It is not an unreadable config, so no skip waiver excuses it.
+
+    A ``python3`` without the hstack package cannot validate a DECLARED guard, so it refuses one; a config that
+    declares none, read with the shipped YAML reader, needs no package and holds no push back.
     """
     try:
         import pr_push_config
@@ -83,6 +87,10 @@ def configured_prepush(repo_root: Path) -> tuple[tuple[PrePushGuard, ...], str]:
     try:
         return pr_push_config.configured_prepush(repo_root)
     except pr_push_config.ConfigUnavailableError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, ModuleNotFoundError) and cause.name == "hstack" and not declares_guards(repo_root):
+            read_guards_settings(repo_root)  # an invalid `prepush_guards_mode` still refuses
+            return (), DEFAULT_RULINGS_PATH
         raise ConfigUnavailableError(str(exc)) from exc
 
 
@@ -121,6 +129,11 @@ class Backend:
 
 def say(line: str) -> None:
     print(f"{PREFIX} {line}", flush=True)
+
+
+def refuse(line: str) -> None:
+    """What holds the push back goes to stderr, so a caller that keeps only stderr still reads the cause."""
+    print(f"{PREFIX} {line}", file=sys.stderr, flush=True)
 
 
 def git_changed(repo_root: Path, base: str) -> tuple[str, ...]:
@@ -253,24 +266,24 @@ def run_all(repo_root: Path, push_args: list[str], backend: Backend, skip_value:
         guards, rulings_path = configured_prepush(repo_root)
     except ConfigUnavailableError as exc:
         code, line = unreadable_outcome(repo_root, backend, skip_value, config_off, exc)
-        say(line)
+        (refuse if code else say)(line)
         return code
     if not guards:
         say("no guard declared (pr_push.prepush_guards in .hstack.yaml is empty): nothing to run")
         return 0
     refusal = sources_not_at_head(repo_root, push_args) or destination_refusal(repo_root, push_args)
     if refusal:
-        say(f"REFUSED: {refusal}")
+        refuse(f"REFUSED: {refusal}")
         return EXIT_USAGE
     try:
         verdicts, code = judge(repo_root, guards, rulings_path, backend, skip_value)
     except (NoResult, SkipValueError) as exc:
-        say(f"REFUSED: {exc}" if isinstance(exc, SkipValueError) else f"NO RESULT: {exc}")
+        refuse(f"REFUSED: {exc}" if isinstance(exc, SkipValueError) else f"NO RESULT: {exc}")
         return EXIT_USAGE if isinstance(exc, SkipValueError) else EXIT_NO_RESULT
     for v in verdicts:
-        say(f"{v.status} {v.guard}: {v.detail}")
+        (refuse if v.status in ("FAIL", "NO RESULT", "NOT RUN") else say)(f"{v.status} {v.guard}: {v.detail}")
     if code == EXIT_NO_RESULT:
-        say(retry_line(push_args))
+        refuse(retry_line(push_args))
     return code
 
 
@@ -335,11 +348,11 @@ def main(argv: list[str]) -> int:
     try:
         code = run_cli(known.repo_root, push_args, lazy_backend(known.repo_root, push_args))
     except SkipValueError as exc:
-        say(f"REFUSED: {exc}")
+        refuse(f"REFUSED: {exc}")
         return EXIT_USAGE
     except ImportError as exc:
-        say(f"REFUSED: a script this guard set imports is missing from this render ({exc}); sync it, or set "
-            "`pr_push.prepush_guards_mode: off` if this repository runs its own guard set")
+        refuse(f"REFUSED: a script this guard set imports is missing from this render ({exc}); sync it, or set "
+               "`pr_push.prepush_guards_mode: off` if this repository runs its own guard set")
         return EXIT_USAGE
     say(f"exit {code} ({time.monotonic() - started:.0f} s)")
     return code

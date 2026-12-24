@@ -37,7 +37,8 @@ def _class_rows(rows: list[Row], label: str) -> list[list[str]]:
     out = []
     for klass, members in sorted(classes.items(), key=lambda kv: -sum(m["gib"] or 0.0 for m in kv[1])):
         rates = [m["rate"] for m in members if m["rate"] is not None]  # No rated member: unrated, never +0.000.
-        rise = _rate_cell(sum(max(0.0, value) for value in rates) if rates else None)
+        # The rises alone, and named so: a source's own row shows its signed net rate in the same column.
+        rise = f"{_rate_cell(sum(max(0.0, value) for value in rates))} rises only" if rates else _rate_cell(None)
         sizes = [member["gib"] for member in members if member["gib"] is not None]
         size = _cell(sum(sizes)) if sizes else "unmeasured"  # Never a bare 0 for unread members (#5881).
         missing = len(members) - len(sizes)
@@ -49,8 +50,16 @@ def _class_rows(rows: list[Row], label: str) -> list[list[str]]:
 
 
 def _gib_cell(row: Row) -> str:
+    """A source's size; one an earlier census read says so, with the age of its bytes, never like a fresh one."""
     if row["gib"] is None:
         return "null"
+    if not row.get("carried"):
+        return _size_cell(row)
+    age = row.get("age_h")
+    return f"{_size_cell(row)} (carried, {'age unknown' if age is None else f'{age:.1f} h old'})"
+
+
+def _size_cell(row: Row) -> str:
     if not row.get("lower_bound"):
         return _cell(row["gib"], 2)
     size = row.get("private_bytes")  # a lower bound is rounded DOWN, from the bytes counted
@@ -66,16 +75,22 @@ def census(rows: list[Row], reconcile: Row, label: str, top: int) -> str:
              _rate_cell(row["rate"]), row["class"], _short(row["owner"], 22)] for row in rows[:top]]
     body += _class_rows(rows, label)
     body += [[text, label, _cell(reconcile.get(key)), "", "", ""] for key, text in RECONCILE]
-    body.append([f"= unmeasured sources: {len(reconcile['unmeasured'])}, carried: {reconcile['carried']}", label,
-                 "", "", "", ""])
+    counts = (f"= unmeasured sources: {len(reconcile['unmeasured'])}, carried: {reconcile['carried']}, "
+              f"lower bounds: {reconcile.get('lower_bounds', 0)}")
+    body.append([counts, label, "", "", "", ""])
     return markdown(["Source", "Host", "GiB", "GiB/h", "Class", "Owner"], body)
+
+
+def _bound_cell(row: Row, key: str) -> str:
+    """A figure summed from the matching sizes, marked when one of them is a lower bound."""
+    return _cell(row[key]) + (" (includes lower bounds)" if row.get("lower_bounds") else "")
 
 
 def optimizations(ranked: list[Row], label: str, horizon_h: float) -> str:
     """The optimizations of one host, the most GiB over the horizon per AI % first."""
-    body = [[row["id"], label, str(row["sources"]), _cell(row["once_gib"]),
+    body = [[row["id"], label, str(row["sources"]), _bound_cell(row, "once_gib"),
              f"{row['gib_per_h']:+.3f}" + (f" ({row['unrated']} unrated)" if row["unrated"] else ""),
-             _cell(row["horizon_gib"]), f"{row['ai_pct']:.2f}", _cell(row["gib_per_ai_pct"]),
+             _bound_cell(row, "horizon_gib"), f"{row['ai_pct']:.2f}", _bound_cell(row, "gib_per_ai_pct"),
              _short(row["executor"], 30)]
             for row in ranked]
     header = ["Optimization", "Host", "Sources", "GiB once", "GiB/h", f"GiB {horizon_h:g} h", "AI %", "GiB/AI%",

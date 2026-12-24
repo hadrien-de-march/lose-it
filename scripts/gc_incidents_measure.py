@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Size the entries of one ``.incidents`` pool for ``gc-stale-incidents.sh``.
 
-Usage: gc_incidents_measure.py <pool> <cache_dir> <budget_seconds>
+Usage: gc_incidents_measure.py <pool> <cache_dir> <budget_seconds> <deadline>
        gc_incidents_measure.py --reap <tombstone>   (see ``reap_tombstone``)
-       gc_incidents_measure.py --du-one <path> <budget_seconds>   (see ``measure_one``)
+       gc_incidents_measure.py --du-one <path> <budget_seconds> <deadline>   (see ``measure_one``)
+
+``<deadline>`` is the caller's ``time.monotonic()`` instant (one clock for every process of the host): the caller
+takes it ONCE, so all the sizing of its run shares ``<budget_seconds>``, which here only names the budget in messages.
 
 stdin   ``<mtime>\\t<dev:ino>\\t<name>`` per entry (blank lines ignored).
 stdout  ``<mtime>\\t<dev:ino>\\t<kb or ?>\\t<name>``: exactly one row per input
         row, in input order. ``?`` means NOT MEASURED; the reason is on stderr.
 
-Each entry costs one ``du -sk`` bounded by what is left of the budget shared by
-the whole run. A size is cached in ``<cache_dir>/<name>`` keyed by inode +
+Each entry costs one ``du -sk`` bounded by what is left before the deadline shared
+by the whole run. A size is cached in ``<cache_dir>/<name>`` keyed by inode +
 mtime, because an incident tree is frozen once written.
 
 Exit codes:
@@ -110,13 +113,13 @@ def size_entry(pool: str, cache_dir: str, row: tuple[str, str, str], deadline: f
     return kb, cache_ok
 
 
-def measure_one(path: str, budget: float) -> int:
-    """Print the kb of *path* from one ``du -sk`` bounded by *budget* seconds.
+def measure_one(path: str, budget: float, deadline: float) -> int:
+    """Print the kb of *path* from one ``du -sk`` bounded by the run's shared *deadline*.
 
     1 when the size is not proven (timed out, ``du`` failed, budget spent), the
     reason and *path* on stderr: the caller never reads a timeout as a size.
     """
-    kb, why = bounded_du(path, time.monotonic() + budget, budget)
+    kb, why = bounded_du(path, deadline, budget)
     if kb is None:
         sys.stderr.write(f"{path} NOT MEASURED: {why}\n")
         return 1
@@ -152,14 +155,14 @@ def reap_tombstone(path: str) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "--reap":
         return reap_tombstone(argv[2])
-    if len(argv) == 4 and argv[1] == "--du-one":
-        return measure_one(argv[2], float(argv[3]))
-    if len(argv) != 4:
-        sys.stderr.write("usage: gc_incidents_measure.py <pool> <cache_dir> <budget_seconds> | --reap <tombstone>"
-                         " | --du-one <path> <budget_seconds>\n")
+    if len(argv) != 5:
+        sys.stderr.write("usage: gc_incidents_measure.py <pool> <cache_dir> <budget_seconds> <deadline>"
+                         " | --reap <tombstone> | --du-one <path> <budget_seconds> <deadline>\n")
         return 2
-    pool, cache_dir, budget = argv[1], argv[2], float(argv[3])
-    deadline, cache_ok, live = time.monotonic() + budget, True, set()
+    budget, deadline = float(argv[3]), float(argv[4])
+    if argv[1] == "--du-one":
+        return measure_one(argv[2], budget, deadline)
+    pool, cache_dir, cache_ok, live = argv[1], argv[2], True, set()
     for line in sys.stdin:
         if not line.strip():
             continue

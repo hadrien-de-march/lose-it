@@ -26,8 +26,9 @@ import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
-from check_platform import kpi_schedule, programme_ping
+from check_platform import gh_floor_stop, kpi_schedule, programme_ping
 from check_platform import config as board_config
+from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.context import CACHE_NAME, Context, GhReader, pinned_gh, state_dir
 from check_platform.gh_callers import declare_board_caller
 from check_platform.render import board_payload, render_json, render_table
@@ -98,6 +99,39 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
     return out
 
 
+def not_ready(ctx: Context) -> str:
+    """Why this run must not start, else ``""``: its answers could not be saved (founders' decision 2026-12-23,
+    hstack#7309: a run that is not ready is not launched)."""
+    try:
+        ctx.gh.prepare()
+    except (OSError, MeasureError) as exc:
+        return f"check-platform: not started, its answers cannot be saved in {state_dir(ctx.board, ctx.home)}: {exc}"
+    return ""
+
+
+def save_answers(ctx: Context) -> bool:
+    """Save the answers the run still holds back; ``False``, with the cause on stderr, when they cannot be saved."""
+    try:
+        ctx.gh.flush()
+    except OSError as exc:
+        print(f"check-platform: the answers of this run were NOT saved in {state_dir(ctx.board, ctx.home)}, so "
+              f"the next run reads them again: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def measured(ctx: Context, names: list[str], clock: SectionClock) -> tuple[dict[str, list[Row]], bool]:
+    """The sections, and whether the run's answers are saved: they are also saved when a signal ended the sections.
+
+    A failed save costs the board no row, but it fails the run (founders' decision 2026-12-23, hstack#7309)."""
+    try:
+        with clock.on_signals():
+            sections = collect_sections(ctx, names, clock=clock)
+    finally:
+        saved = save_answers(ctx)
+    return sections, saved
+
+
 def _pin_refusal(repo: str) -> str:
     """Freeze the ``gh`` account for this process; the refusal text when it cannot be resolved, else ``""``.
 
@@ -155,10 +189,14 @@ def build_context(args: argparse.Namespace, now: datetime) -> Context:
     def uncount_refused() -> None:
         reader.calls -= 1  # the reader counted the call before its runner refused it
 
-    runner = api_budget.budgeted_runner(gh_throttle.throttled_runner(pinned_gh(evidence.github_login), throttle),
-                                        budget, on_refusal=uncount_refused)
-    reader = GhReader(cache, now, offline=offline, runner=runner, refusal=account_refusal(evidence, offline=offline))
+    stop = gh_floor_stop.FloorStop()  # the first REST read the quota floor refuses is the last one sent
+    runner = gh_floor_stop.stopping_runner(
+        api_budget.budgeted_runner(gh_throttle.throttled_runner(pinned_gh(evidence.github_login), throttle),
+                                   budget, on_refusal=uncount_refused), stop, on_stop=uncount_refused)
+    reader = GhReader(cache, now, offline=offline, runner=runner, refusal=account_refusal(evidence, offline=offline),
+                      save_gap=RUN_SAVE_GAP)
     gh_throttle.share(reader, throttle)
+    gh_floor_stop.share(reader, stop)
     api_budget.share(reader, budget)
     return Context(repo_root=Path(args.repo_root).resolve(), now=now, gh=reader, evidence=evidence, board=board,
                    offline=offline, live=bool(args.live), pr_sample=int(args.prs))
@@ -274,9 +312,12 @@ def main(argv: list[str] | None = None) -> int:
     except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError) as exc:
         print(f"check-platform: cannot start, the rendered config is unusable: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
+    refusal = not_ready(ctx)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_UNKNOWN
     clock = SectionClock(ctx.board.section_deadline_seconds)
-    with clock.on_signals():
-        sections = collect_sections(ctx, args.section or list(SECTIONS), clock=clock)
+    sections, saved = measured(ctx, args.section or list(SECTIONS), clock)
     print(clock.summary(), file=sys.stderr)
     every = [row for rows in sections.values() for row in rows]
     print(render_json(ctx, sections) if args.as_json else render_table(ctx, sections))
@@ -284,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     refusal = archive_run(ctx, sections) if args.archive else ""
     if refusal:
         print(refusal, file=sys.stderr)
+    if refusal or not saved:
         return exit_code(every) or EXIT_UNKNOWN
     return exit_code(every)
 

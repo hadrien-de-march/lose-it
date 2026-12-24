@@ -66,7 +66,7 @@ PROCESS_RESOURCES = ("ram_gib", "cpus")
 #: The ``unmeasured`` key of a ``launchctl list`` past its deadline: only the rows a job process could land in.
 JOB_ATTRIBUTION = "job_attribution"
 DiskByActor = dict[tuple[str, str], disk_reader.DiskUsage]
-NetByActor = dict[tuple[str, str], tuple[float | None, int]]
+NetByActor = disk_reader.NetRates
 
 
 def build_roots(layout: Layout) -> list[tuple[str, str]]:

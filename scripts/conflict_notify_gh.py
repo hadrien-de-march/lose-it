@@ -9,9 +9,11 @@ UNKNOWN, or its head moved meanwhile, it stays UNKNOWN: never called conflicting
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 import conflict_notice as cn
@@ -26,10 +28,35 @@ REREAD_WAIT_SECONDS: Final = 5.0
 #: Every comment opening with a notice marker, hstack's or a consumer's legacy one (``conflict_notice.MARKER_OPENING``).
 NOTICE_JQ: Final = f'.[] | select(.body | test("^{cn.MARKER_OPENING}")) | {{id, login: .user.login, body}} | @json'
 GH_TIMEOUT_SECONDS: Final = 120
+#: How the gh wrapper's quota floor words a refusal (exit 75), also when a helper quotes it in its own failure.
+REFUSED: Final = re.compile(r"hstack/gh: QUOTA (?:FLOOR|UNKNOWN) - ")
+RESET_IN: Final = re.compile(r"\(in (\d+) s\)")
 
 
 class GhError(RuntimeError):
     """A GitHub call failed; its argv and output are in the message."""
+
+
+class GhRefused(RuntimeError):
+    """The gh quota floor refused a call: it refuses every other call of this run too, until ``reset``.
+
+    ``reset`` is None when the refusal names none (the quota could not be read).
+    """
+
+    def __init__(self, message: str, reset: datetime | None) -> None:
+        super().__init__(message)
+        self.reset = reset
+
+
+def refusal(what: str, output: str) -> GhRefused | None:
+    """The refusal quoted in a failed command's ``output``, in the wrapper's own words (the calls left, the floor, the
+    reset, or why the quota was unread); None when the command failed for another reason."""
+    quoted = REFUSED.search(output)
+    if quoted is None:
+        return None
+    wait = RESET_IN.search(output)
+    reset = datetime.now(UTC) + timedelta(seconds=int(wait[1])) if wait else None
+    return GhRefused(f"{what} was refused by the gh quota floor: {output[quoted.start():].strip()}", reset)
 
 
 @dataclass
@@ -54,6 +81,9 @@ def gh_caller(gh_bin: str) -> GhCall:
         proc = subprocess.run([gh_bin, *args], input=stdin, capture_output=True, text=True,
                               timeout=GH_TIMEOUT_SECONDS, check=False)
         if proc.returncode != 0:
+            refused = refusal(f"gh {' '.join(args[:4])}", proc.stderr)
+            if refused is not None:
+                raise refused
             raise GhError(f"gh {' '.join(args[:4])} exited {proc.returncode}: "
                           f"{(proc.stderr or proc.stdout).strip()[-400:]}")
         return proc.stdout

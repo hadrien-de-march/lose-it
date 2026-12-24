@@ -337,13 +337,20 @@ ssh root@<review-box> '/root/hstack-review-install/install-review-box.sh ready -
 #    installer refuses slots whose MemoryMax add up past the box's RAM.
 ssh root@<review-box> 'mkdir -p /root/ci-pool-guest-install'
 scp scripts/install-ci-pool-guest.sh scripts/ci_pool_guest.py scripts/ci_pool_guest_slots.py \
-    scripts/ci_pool_guest_mirror.py scripts/runner_log_rules.py scripts/review_box_*.py \
+    scripts/ci_pool_guest_mirror.py scripts/ci_pool_guest_runner.py scripts/actions_runner_release.py \
+    scripts/runner_log_rules.py scripts/review_box_*.py \
     scripts/hstack_pool_mirror.py scripts/hstack_pool_mirror_fs.py scripts/hstack_pool_mirror_trust.py \
     root@<review-box>:/root/ci-pool-guest-install/
-ssh root@<review-box> '/root/ci-pool-guest-install/install-ci-pool-guest.sh --runner-archive <archive> \
-    --runner-sha256 <sha256> --scaler-key <scaler key.pub> --slots 3 --cpu-per-slot 133 --memory-per-slot 2048M \
+#    It downloads the runner release `actions_runner_release.py` pins and checks its sha256.
+ssh root@<review-box> '/root/ci-pool-guest-install/install-ci-pool-guest.sh \
+    --scaler-key <scaler key.pub> --slots 3 --cpu-per-slot 133 --memory-per-slot 2048M \
     --review-account hstack-review'
 ```
+
+**A newer runner.** GitHub stops giving jobs to a runner version on a date it publishes (the board row
+`ci_runner_version`), and a slot's runner does not update itself. Copy the scripts again and rerun the installer
+with `--scaler-key` alone: it keeps the box's settings and stages the pinned release beside each slot's runner,
+and each slot takes it at its own next start (`ci_pool_guest_runner.py`), so no running job is stopped.
 
 Then a scaler bundle whose config carries the `role: review` entry is switched
 in, and each repository moves its review label (`runner_targets`, or

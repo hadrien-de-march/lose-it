@@ -369,7 +369,7 @@ fi
 # Owned operations authenticate before any claim mutation, including heartbeat. The locked maintenance step
 # writes nothing but its one candidate: the sweep that started it already refreshed the caller's heartbeat.
 case "${1:-}" in
-  release-owned|checkout-owned|heartbeat-owned|maintenance-locked-slot|sweep-orphan-locked|prune-branch-locked|claim-split-locked) ;;
+  release-owned|checkout-owned|heartbeat-owned|maintenance-locked-slot|sweep-orphan-locked|prune-branch-locked|claim-split-locked|claim-killed-locked) ;;
   *) [[ "$RELEASE_PHASE" == survey ]] || _auto_heartbeat ;;  # a release's locked step refreshes it
 esac
 
@@ -386,7 +386,7 @@ case "$1" in
   prune) shift; cmd_prune "$@" ;;
   clean) shift; CLEAN_RUNS_MERGED_STEP=1; cmd_clean "$@" ;;
   clean-locked-slot) shift; cmd_clean_locked_slot "$@" ;;
-  claim-split-locked) shift; cmd_claim_split_locked "$@" ;;
+  claim-split-locked|claim-killed-locked) "cmd_${1//-/_}" "${@:2}" ;;
   reclaim-unused) shift; cmd_reclaim_unused "$@" ;;
   sweep-orphans) shift; cmd_sweep_orphans "$@" ;;
   sweep-orphan-locked) shift; cmd_sweep_orphan_locked "$@" ;;

@@ -246,8 +246,9 @@ def repo_permission(repo: str) -> Callable[[str], str]:
     return permission
 
 
-def _check_writer(position: int, row: Mapping[str, object], permission_for: Callable[[str], str]) -> None:
-    """Refuse comment *position*, a section or a seal, unless its author may write to the tracker's repository."""
+def check_writer(position: int, row: Mapping[str, object], permission_for: Callable[[str], str], *,
+                 what: str = "a section or seal") -> None:
+    """Refuse comment *position*, which is *what*, unless its author may write to the tracker's repository."""
     author = row.get("author")
     login = author.get("login") if isinstance(author, Mapping) else None
     try:
@@ -255,10 +256,10 @@ def _check_writer(position: int, row: Mapping[str, object], permission_for: Call
     except (OSError, subprocess.TimeoutExpired) as exc:
         # A lookup that cannot answer refuses NAMING the comment and author (hstack#5487), never a traceback and
         # never a permission value.
-        raise ThemeSectionError(f"comment {position}, a section or seal by {login!r}: its permission lookup "
+        raise ThemeSectionError(f"comment {position}, {what} by {login!r}: its permission lookup "
                                 f"failed: {exc}") from exc
     if permission not in WRITE_PERMISSIONS:
-        raise ThemeSectionError(f"comment {position}, a section or seal by {login!r}, has permission {permission!r}")
+        raise ThemeSectionError(f"comment {position}, {what} by {login!r}, has permission {permission!r}")
 
 
 def writer_checked_bodies(
@@ -283,7 +284,7 @@ def writer_checked_bodies(
     for position, row in ordered:
         sections, seal = counted_sections([str(row["body"])], voided)
         if sections or seal is not None:
-            _check_writer(position, row, permission_for)
+            check_writer(position, row, permission_for)
         if seal is not None:
             break
     return [str(row["body"]) for _position, row in ordered]

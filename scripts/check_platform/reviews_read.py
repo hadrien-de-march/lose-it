@@ -82,6 +82,8 @@ class Review:
     at: str = ""
 
 
+#: The rung of a verdict that names no reviewer.
+UNNAMED = "unnamed"
 #: The immutable cache's folder of these records: its own bound, so job pages and records never evict each other.
 FAMILY = "reviews"
 #: The definition a PR's reduced record was made under, the head of its cache key. Versioned (DECIDED on
@@ -117,7 +119,7 @@ def _listed_heads(pr: dict[str, object], number: int) -> set[str]:
 def _rung(body: str) -> str:
     used = _USED.search(body)
     if used is None:
-        return "unnamed"
+        return UNNAMED
     model = (used.group("model") or "").strip()
     return f"{used.group('engine')}:{model}" if model else used.group("engine")
 
@@ -272,16 +274,36 @@ def _key(ctx: Context, number: int, updated: str) -> str:
     return f"{CACHE_KEY}|{ctx.repo}|{ctx.board.review_check}|{number}|{updated}"
 
 
+def repo_of(key: str) -> str | None:
+    """The repository of a record kept under this definition (:func:`_key`); None for any other key."""
+    parts = key.split("|")
+    return parts[1] if len(parts) == 5 and parts[0] == CACHE_KEY else None
+
+
+def _parsed(text: str) -> list[Review]:
+    records = json.loads(text)
+    if not isinstance(records, list):
+        raise _fail(f"it is {type(records).__name__}, not a list of reviews")
+    return [_as_review(record) for record in records]
+
+
+def kept_reviews(key: str, text: str) -> list[Review]:
+    """The reviews of a record another repository's board kept; a damaged one is named on stderr and proves nothing."""
+    try:
+        return _parsed(text)
+    except (KeyError, ValueError, MeasureError) as exc:
+        print(f"check-platform: the kept review record of key {key!r} is damaged: {type(exc).__name__}: {exc}; "
+              "skipped", file=sys.stderr)
+        return []
+
+
 def _stored(store: ImmutableCache, key: str) -> list[Review] | None:
     """The record kept under ``key``; None when there is none, or when it cannot be read, which is named on stderr."""
     text = store.read(key)
     if text is None:
         return None
     try:
-        records = json.loads(text)
-        if not isinstance(records, list):
-            raise _fail(f"it is {type(records).__name__}, not a list of reviews")
-        return [_as_review(record) for record in records]
+        return _parsed(text)
     except (KeyError, ValueError, MeasureError) as exc:
         print(f"check-platform: the kept review record {store.path_of(key)} (key {key!r}) is damaged: "
               f"{type(exc).__name__}: {exc}; the PR is read again", file=sys.stderr)

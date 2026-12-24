@@ -3,7 +3,8 @@
 A grower is a directory declared in this host's GROWERS FILE: by default the ledger's sibling ``<ledger name>.growers``
 (``--growers-file`` names another), one absolute path per line (``~`` expanded), blank lines and lines starting with
 ``#`` ignored. The file is host-local because the directories that fill a disk are (a worktree pool, a runner, a
-cache). With no growers file, or one that declares nothing, the recorder writes the version-2 sample it always wrote.
+cache). With no default sibling, or a growers file that declares nothing, the recorder writes the version-2 sample it
+always wrote; a file ``--growers-file`` names must exist, else the run is refused.
 
 Each grower is walked by ``disk_private_size.walk`` (the bytes no other file shares, so a shared store or a clone is
 not blamed), bounded by an equal share of ``--growers-budget-seconds``: one slow tree cannot starve the others, and
@@ -87,10 +88,13 @@ def _declared_line(path: Path, number: int, line: str) -> str:
         raise ValueError(f"the growers file {path} line {number} is not a grower path: {exc}") from None
 
 
-def read_declared(path: Path) -> list[str]:
-    """The declared growers, resolved, in file order without repeats; ``[]`` when the file does not exist."""
+def read_declared(path: Path, required: bool = False) -> list[str]:
+    """The declared growers, resolved, in file order without repeats. A file that does not exist declares none, or is
+    a ``ValueError`` naming it when ``required`` (the operator named it: every grower would silently go unmeasured)."""
     text = _read_text(path)
     if text is None:
+        if required:
+            raise ValueError(f"the growers file named by --growers-file does not exist: {path}")
         return []
     declared: list[str] = []
     for number, raw in enumerate(text.split("\n"), 1):
@@ -150,7 +154,8 @@ def budget(text: str) -> int:
 
 def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--growers-file", default=None,
-                        help=f"the declared growers (default: the ledger's {GROWERS_SUFFIX} sibling)")
+                        help=f"the declared growers, a file that must exist (default: the ledger's {GROWERS_SUFFIX} "
+                             "sibling, if any)")
     parser.add_argument("--growers-budget-seconds", type=budget, default=DEFAULT_BUDGET_SECONDS)
 
 
@@ -158,7 +163,7 @@ def growers_of(ledger: Path, option: str | None, budget_seconds: int, volume: ob
     """The readings of every declared grower, or ``None`` when none is declared (a version-2 sample). ``volume``:
     the sampled volume's path; only bytes on its file system are counted (hstack#5713). ``OSError`` when it cannot
     be read, as the free-space reading of the same volume would be."""
-    declared = read_declared(growers_file(ledger, option))
+    declared = read_declared(growers_file(ledger, option), required=option is not None)
     if not declared:
         return None
     device = None if volume is None else os.stat(str(volume)).st_dev

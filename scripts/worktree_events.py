@@ -13,7 +13,8 @@ released or reaped meanwhile.
 One JSON line per event, appended to ``HSTACK_WORKTREE_EVENTS_LOG`` (default
 ``~/.hstack/worktree-claim/events.jsonl``) with ONE ``O_APPEND`` write under an exclusive ``flock``, so concurrent
 writers never interleave a line. A failed write never fails the caller's claim, release or reap: ``record`` warns on
-stderr naming the log and exits 1, and the shell callers go on.
+stderr naming the log and exits 1, and the shell callers go on. A repo whose ``.hstack.yaml`` exists and cannot be
+read is recorded as ``unknown`` with the cause in ``repo_note`` and on stderr, never under a guessed name.
 
 ``private_bytes`` comes from ``worktree_private_size.py`` (hstack#4316: APFS private size, so a clone is not counted
 twice as ``du`` counts it), run under ``HSTACK_WORKTREE_EVENTS_MEASURE_TIMEOUT`` seconds (default 20). A timeout, a
@@ -110,14 +111,20 @@ def runtime_for(path: str, explicit: str = "") -> str:
 
 
 def repo_for(repo: str, repo_root: str) -> str:
-    """The repo: given, else ``repo.slug`` of the root's ``.hstack.yaml``, else the root's directory name."""
+    """The repo: given, else ``repo.slug`` of the root's ``.hstack.yaml``, else the root's directory name when that
+    file is missing or names no slug. One that is there and cannot be read raises ``OSError`` naming it: the
+    directory name would file a reap under another repo than its claim."""
     if repo or not repo_root:
         return repo or "unknown"
     config = Path(repo_root) / ".hstack.yaml"
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
+        if config.is_symlink():  # a link whose target is gone is a broken config, not an absent one
+            raise
         return Path(repo_root).name
+    except UnicodeDecodeError as exc:
+        raise OSError(f"{config}: not UTF-8 text at byte {exc.start}") from exc
     in_repo = False
     for line in lines:
         if line.rstrip() == "repo:":
@@ -129,15 +136,25 @@ def repo_for(repo: str, repo_root: str) -> str:
     return Path(repo_root).name
 
 
+def _repo_or_cause(args: argparse.Namespace) -> tuple[str, str]:
+    """(repo, ""), or ("unknown", why) when its config cannot be read: the event is still logged, so the tree it
+    released or reaped is not counted as held for ever."""
+    try:
+        return repo_for(args.repo, args.repo_root), ""
+    except OSError as exc:
+        return "unknown", f"the repo config could not be read: {exc}"
+
+
 def build_event(args: argparse.Namespace) -> dict[str, object]:
     """One event line from the parsed ``record`` arguments."""
     private, note = parse_private(args.private)
     if args.event in ("release", "reap") and private is None and note is None:
         note = "not measured by the caller"
+    repo, repo_note = _repo_or_cause(args)
     event: dict[str, object] = {
         "ts": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "event": args.event, "slot": args.slot or Path(args.path).name, "path": args.path,
-        "repo": repo_for(args.repo, args.repo_root),
+        "repo": repo,
         "runtime": runtime_for(args.path, args.runtime or os.environ.get(RUNTIME_ENV, "")),
         "pid": args.pid if args.pid is not None else os.getppid(), "host": socket.gethostname().split(".")[0],
         "private_bytes": private if args.event != "claim" else None,
@@ -146,6 +163,10 @@ def build_event(args: argparse.Namespace) -> dict[str, object]:
         event["private_note"] = note
     if args.event == "claim":
         event["reused"] = args.reused == "1"
+    if repo_note:
+        event["repo_note"] = repo_note
+        print(f"WARNING: worktree_events: the {args.event} event of {args.path} is recorded under repo 'unknown': "
+              f"{repo_note}", file=sys.stderr)
     return event
 
 

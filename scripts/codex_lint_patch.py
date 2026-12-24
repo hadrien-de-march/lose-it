@@ -13,19 +13,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ("apply_patch",)
+# --force-exclude: without it Ruff rewrites an excluded (generated, vendored) file that is named on its command line.
+# --exit-non-zero-on-fix and --show-fixes: Codex reads the output of a failed hook only, and must hear of a rewrite.
+RUFF = ("ruff", "check", "--fix", "--force-exclude", "--exit-non-zero-on-fix", "--show-fixes")
 
 
 def patch_destinations(command: str) -> list[str]:
     """The file names an apply_patch body adds, updates or moves to, in order, without duplicates.
 
-    Only header lines can name a destination: change content carries a leading space, plus or minus. A move replaces
-    the update path before it, which may no longer exist once the patch has run.
+    Only header lines can name a destination: change content carries a leading space, plus or minus. Blanks around a
+    header are dropped as Codex drops them: on both sides, but only at the end inside an update, where a leading space
+    marks context. A move replaces the update path before it, which may no longer exist once the patch has run.
     """
     targets: list[str] = []
+    updating = False
     # Split on LF only: str.splitlines also breaks on U+2028 and other separators that can sit inside added content.
-    for line in command.replace("\r\n", "\n").split("\n"):
-        if line.startswith(("*** Add File: ", "*** Update File: ")):
-            targets.append(line.split(": ", 1)[1])
+    for raw in command.replace("\r\n", "\n").split("\n"):
+        line = raw.rstrip() if updating else raw.strip()
+        if line.startswith(("*** Add File: ", "*** Update File: ", "*** Delete File: ")):
+            updating = line.startswith("*** Update File: ")
+            if not line.startswith("*** Delete File: "):
+                targets.append(line.split(": ", 1)[1])
         elif line.startswith("*** Move to: "):
             if not targets:
                 raise ValueError("apply_patch move has no source")
@@ -34,7 +42,8 @@ def patch_destinations(command: str) -> list[str]:
 
 
 def lint_patch(command: str, cwd: Path) -> None:
-    """Run ``ruff check --fix`` on the existing Python destinations of ``command``, all inside ``ROOT``."""
+    """Run ``ruff check --fix`` on the existing Python destinations of ``command``, all inside ``ROOT``. A file the
+    configuration excludes is left alone; a file Ruff rewrote fails the run, so the agent is told which one and why."""
     files = []
     for name in patch_destinations(command):
         if not name.endswith(".py"):
@@ -46,7 +55,7 @@ def lint_patch(command: str, cwd: Path) -> None:
             files.append(str(target))
     if files:
         # Ruff prints its diagnostics on stdout; Codex reads only stderr of a failed hook, so route them there.
-        subprocess.run(["ruff", "check", "--fix", "--", *files], cwd=ROOT, stdout=sys.stderr, check=True)
+        subprocess.run([*RUFF, "--", *files], cwd=ROOT, stdout=sys.stderr, check=True)
 
 
 def handle(event: dict[str, object]) -> None:

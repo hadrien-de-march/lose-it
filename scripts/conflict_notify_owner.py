@@ -8,7 +8,8 @@ Ported from a consumer's reference implementation (programme loseit-reference-20
 Both helpers are the ones the sibling auto-resolver asks (``conflict_autoresolve_apply``), run from this script's own
 directory against the shared checkout. The worktree maps to a member through ``conflict_notify`` in `.hstack.yaml`
 (``conflict_notify_config``): a path COMPONENT in ``worktree_roots`` first, then the directory name's longest
-``worktree_prefixes`` entry. A helper that fails raises with its own output: never a guessed owner.
+``worktree_prefixes`` entry. A helper that fails raises with its own output: never a guessed owner. One whose own gh
+call the quota floor refused raises :class:`conflict_notify_gh.GhRefused`, as a direct call does.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+
+from conflict_notify_gh import refusal
 
 Runner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
 NO_LEASE: Final = "no active pr writer lease"
@@ -60,6 +63,9 @@ def _run_json(run: Runner, argv: list[str], cwd: Path, allowed: tuple[int, ...])
     if NO_LEASE in f"{proc.stdout}\n{proc.stderr}".lower() and proc.returncode in (0, 1):
         return None  # pr-writer-lease.py status exits 1 with this line when nobody holds the PR
     if proc.returncode not in allowed:
+        refused = refusal(Path(argv[1]).name, proc.stderr)
+        if refused is not None:
+            raise refused
         raise OwnerError(f"{' '.join(argv)} exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-300:]}")
     text = proc.stdout.strip()
     try:

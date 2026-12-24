@@ -154,10 +154,14 @@ def sessions_row(ctx: Context) -> Row:
     note = f"; {ungraded} session id(s) with no Claude transcript here (Grok, Codex) not graded" if ungraded else ""
     evidence = (str(projects_dir(ctx)), *(reads.room_url(hub, room, "members") for hub, room in rooms))
     if problems:
-        text = f"{len(problems)} member(s) not reaching their live session: " + "; ".join(problems)
-        return Row(ROW_ID, SECTION, Status.FAIL, (text + note)[:VALUE_CHARS], TARGET, evidence,
+        head, details = f"{len(problems)} member(s) not reaching their live session: ", "; ".join(problems)
+        text = f"{head}{details}{note}"
+        if len(text) > VALUE_CHARS:  # never cut a repair command in half: the action holds every one in full
+            members = ", ".join(dict.fromkeys(problem.split(" ", 1)[0] for problem in problems))
+            text = f"{head}{members} (each repair is in the action){note}"
+        return Row(ROW_ID, SECTION, Status.FAIL, text[:VALUE_CHARS], TARGET, evidence,
                    action="re-point each stale member as named, keeping its driver and other config keys (or "
                           "restart the session whose typing pid is dead); a question from a session no member "
-                          "carries logs `unresolved`")
+                          f"carries logs `unresolved`: {details}")
     return Row(ROW_ID, SECTION, Status.PASS, f"every member's session id and typing pid is current{note}"
                [:VALUE_CHARS], TARGET, evidence)

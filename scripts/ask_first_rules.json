@@ -1,0 +1,190 @@
+{
+  "kinds": {
+    "guards": "a session changes its own live guards",
+    "delete": "deleting for good",
+    "pay": "paying or signing",
+    "send": "sending in the user's name"
+  },
+  "rules": [
+    {
+      "id": "guard-files",
+      "kind": "guards",
+      "tools": ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "words": ["settings", "hook", "guard", "claude-block-dangerous", "ask_first", "agent_effort_gate", ".safety-hooks"],
+      "check": "guard_files",
+      "changes": "It changes a live guard of the sessions: {target}.",
+      "worst": "the checks that stop a dangerous command are switched off for every session, and nothing says so.",
+      "undo": "yes for a file that git holds; a file in the home folder comes back only from a copy."
+    },
+    {
+      "id": "cloud-delete",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["hcloud", "ovhcloud", "nebius", "doctl", "flyctl", "gcloud", "aws", "terraform", "tofu"],
+      "command": "(?:hcloud (?:.* )?(?:server|volume|image|firewall|network|zone|dns|rrset|load-balancer|primary-ip|floating-ip|storage-box) (?:.* )?(?:delete|rebuild|remove-records)\\b|ovhcloud .*\\b(?:delete|terminate|reinstall)\\b|nebius .*\\bdelete\\b|doctl .*\\b(?:delete|destroy)\\b|flyctl .*\\bdestroy\\b|gcloud .*\\bdelete\\b|aws .*\\b(?:terminate-instances|delete-[a-z-]+|rb)\\b|(?:terraform|tofu) (?:.* )?destroy\\b)",
+      "unless": " (?:--help|-h|--dry-run|--dryrun)\\b",
+      "changes": "It deletes or wipes a cloud resource: {target}.",
+      "worst": "the server, disk, snapshot, firewall or DNS zone is gone with everything on it, and what runs on it stops.",
+      "undo": "no, unless a snapshot or a backup is kept elsewhere."
+    },
+    {
+      "id": "cloud-api-delete",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["api.hetzner", "api.cloudflare", "dns.hetzner"],
+      "command": "curl (?=.*(?:-X ?|--request[ =])DELETE\\b).*(?:api\\.hetzner\\.(?:cloud|com)|dns\\.hetzner\\.com|api\\.cloudflare\\.com)",
+      "changes": "It deletes a cloud resource through its web address: {target}.",
+      "worst": "the server, disk, firewall or DNS zone is gone with everything on it.",
+      "undo": "no, unless a snapshot or a backup is kept elsewhere."
+    },
+    {
+      "id": "docker-volumes",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["docker", "podman"],
+      "command": "(?:(?:docker|podman) (?:.* )?volume (?:rm|remove)\\b|(?:docker|podman) (?:.* )?volume prune (?:.* )?(?:-a|-af|-fa|--all)\\b|(?:docker|podman) (?:.* )?system prune (?:.* )?--volumes\\b|(?:docker[ -]|podman[ -])compose (?:.* )?down (?:.* )?(?:-v|--volumes)\\b)",
+      "changes": "It deletes Docker volumes and the data in them: {target}.",
+      "worst": "a database kept in a volume is gone.",
+      "undo": "no, only from a backup of the database."
+    },
+    {
+      "id": "database-drop",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["dropdb", "drop"],
+      "check": "database_drop",
+      "changes": "It deletes a database, a schema or a table: {target}.",
+      "worst": "every row in it is gone, for every program that uses it.",
+      "undo": "no, only from a backup of the database."
+    },
+    {
+      "id": "private-files",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["rm", "-delete", "rmtree", "unlink", "remove", "clean"],
+      "check": "private_files",
+      "changes": "It deletes files that git does not hold: {target}.",
+      "worst": "private documents or data are gone, and a synced folder deletes them on every computer.",
+      "undo": "only from a backup, or from the history of the synced folder while it lasts."
+    },
+    {
+      "id": "server-files",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["ssh"],
+      "check": "server_files",
+      "changes": "It deletes files on another computer: {target}.",
+      "worst": "data of a running service is gone from the server.",
+      "undo": "no, unless the server has a backup."
+    },
+    {
+      "id": "remote-storage",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["rclone", "dropboxapi", "aws"],
+      "command": "(?:rclone (?:.* )?(?:purge|delete|deletefile|rmdirs)\\b|curl .*api\\.dropboxapi\\.com/2/files/(?:delete|permanently_delete)|aws (?:.* )?s3 rm (?:.* )?--recursive\\b)",
+      "unless": " (?:--dry-run|--dryrun|-n)\\b",
+      "changes": "It deletes files in online storage: {target}.",
+      "worst": "the files are gone from the storage and from every computer that syncs it.",
+      "undo": "only from the history of the storage, while it lasts."
+    },
+    {
+      "id": "github-delete",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["gh"],
+      "command": "gh (?:repo delete\\b|release delete(?:-asset)?\\b|secret (?:delete|remove)\\b|api (?=.*(?:-X ?|--method[ =])DELETE\\b).*\\brepos/[^/ ]+/[^/ ?]+(?:$| |/releases/|/(?:[a-z]+/)?secrets/|/environments/))",
+      "changes": "It deletes a GitHub repository, a release or a secret: {target}.",
+      "worst": "the repository, the published version or the key is gone, and what depends on it stops.",
+      "undo": "a repository can be restored for a limited time; a release or a secret must be made again."
+    },
+    {
+      "id": "github-public",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["gh"],
+      "command": "gh (?:repo edit (?:.* )?--visibility[ =]public\\b|api (?=.*\\brepos/).*(?:visibility=public|private=false)\\b)",
+      "changes": "It makes a private repository public: {target}.",
+      "worst": "anyone can read and copy the code, its history and any data in it.",
+      "undo": "no: it can be made private again, but what was copied stays out."
+    },
+    {
+      "id": "keychain-delete",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["security"],
+      "command": "security delete-(?:generic-password|internet-password|keychain|certificate|identity)\\b",
+      "changes": "It deletes a password or a key from the keychain: {target}.",
+      "worst": "the programs that use it are locked out.",
+      "undo": "no: the key must be issued again."
+    },
+    {
+      "id": "paid-server",
+      "kind": "pay",
+      "tools": ["Bash"],
+      "words": ["hcloud", "ovhcloud", "nebius", "gcloud", "aws", "provision-"],
+      "command": "(?:hcloud (?:.* )?(?:server|volume|load-balancer) create\\b|ovhcloud .*\\b(?:create|order)\\b|nebius (?:.* )?instance create\\b|gcloud (?:.* )?instances create\\b|aws (?:.* )?(?:run-instances|register-domain)\\b|(?:bash |sh )?(?:\\S*/)?provision-(?:training|vllm)-vm\\.sh\\b)",
+      "unless": " (?:--help|-h|--dry-run)\\b",
+      "changes": "It orders a paid cloud resource: {target}.",
+      "worst": "it is billed every hour until someone deletes it.",
+      "undo": "it can be deleted; the hours already used are paid."
+    },
+    {
+      "id": "payment-command",
+      "kind": "pay",
+      "tools": ["Bash"],
+      "words": ["stripe"],
+      "command": "(?:stripe (?:.* )?(?:charges|payment_intents|payouts|transfers|refunds|subscriptions|invoices) (?:create|confirm|capture|pay|cancel)\\b|curl .*api\\.stripe\\.com/v1/(?:charges|payment_intents|payouts|transfers|refunds)\\b.* (?:-d|--data\\S*)[ =])",
+      "changes": "It moves money through a payment service: {target}.",
+      "worst": "money leaves an account.",
+      "undo": "not by itself: only a refund by the other side."
+    },
+    {
+      "id": "browser-commit",
+      "kind": "pay",
+      "tools": ["mcp__.*(?:chrome|Browser|browser).*"],
+      "check": "browser_commit",
+      "changes": "It pays, orders or signs on a web page: {target}.",
+      "worst": "money is spent or a contract is signed in your name.",
+      "undo": "usually not: only if the other side accepts a cancellation."
+    },
+    {
+      "id": "mail-connector",
+      "kind": "send",
+      "tools": ["mcp__.*(?:[Gg]mail|[Mm]ail|[Oo]utlook).*__(?:send\\w*|reply\\w*|forward\\w*)"],
+      "check": "mail_recipients",
+      "changes": "It sends an e-mail in your name to {target}.",
+      "worst": "the wrong person reads it, or it commits you to something.",
+      "undo": "no: a sent e-mail cannot be taken back."
+    },
+    {
+      "id": "mail-trash",
+      "kind": "send",
+      "tools": ["mcp__.*(?:[Gg]mail|[Mm]ail|[Oo]utlook).*__(?:trash|delete)_(?:message|thread)\\w*"],
+      "changes": "It puts e-mail of your mailbox in the bin.",
+      "worst": "an e-mail you need is gone once the bin is emptied.",
+      "undo": "yes, from the bin, for about 30 days."
+    },
+    {
+      "id": "message-command",
+      "kind": "send",
+      "tools": ["Bash"],
+      "words": ["signal-cli", "signal-send", "wa", "send.sh", "sendmail", "msmtp"],
+      "command": "(?:signal-cli (?:.* )?send\\b|(?:python3? (?:-\\S+ )*)?(?:\\S*/)?signal-send\\S*\\.py \\S|wa send\\b|(?:(?:bash|sh|zsh) )?(?:\\S*/)?send\\.sh .*--authorised\\b|(?:(?:bash|sh|zsh) )?(?:\\S*/)?wa-send\\.sh$|(?:sendmail|msmtp) \\S)",
+      "unless": " (?:--help|-h|--note-to-self)\\b",
+      "changes": "It sends a message in your name: {target}.",
+      "worst": "the wrong person reads it, or it commits you to something.",
+      "undo": "no: a message that was read cannot be taken back."
+    },
+    {
+      "id": "message-script",
+      "kind": "send",
+      "tools": ["Bash"],
+      "words": ["osascript"],
+      "check": "message_script",
+      "changes": "It sends a message in your name through {target}.",
+      "worst": "the wrong person reads it, or it commits you to something.",
+      "undo": "no: a message that was read cannot be taken back."
+    }
+  ]
+}

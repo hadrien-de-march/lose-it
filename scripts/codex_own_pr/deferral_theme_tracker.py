@@ -13,8 +13,8 @@ A local lock on (repo, theme) serialises the choice and the filing on one host.
 
 The 16 KB cap (OPERATOR RULING 2026-12-13, DECIDED on lose-it#18222, c7666382663; ``_deferral_theme_cap``)
 supersedes "a theme keeps ONE open tracker, whatever its size" (hstack#5669, hstack#5594; DECIDED c7301654304): a
-section joins the NEWEST open, unsealed tracker whose open sections plus it stay within ``BODY_BYTE_LIMIT``, else a
-new tracker is filed, so a theme may hold N open trackers; one over the limit alone is a tracker of its own (the
+section joins the NEWEST open, unsealed tracker whose open sections plus it stay within ``BODY_BYTE_LIMIT``, as comments
+and as one review's material (``scope_fits``), else a new one is filed; one over the limit alone is its own tracker (the
 review limit still refuses a section whose OWN review material exceeds it, and a parent scope that would). A tracker
 already past the cap takes no new section; only ``deferral_theme_split.py`` splits it (DECIDED c7666578944).
 Any closing link counts as a seal (``link_seals``): the trackers of a theme seal in any order (founders' decision,

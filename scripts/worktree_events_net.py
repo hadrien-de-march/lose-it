@@ -10,6 +10,8 @@ Read from the per-host event log (``worktree_events.py``). Per repo x runtime, o
 * ``gross_gib`` = claims x tree_gib, the disk the window's claims will take once their trees fill;
 * ``freed_gib``: the measured private bytes of the window's releases and reaps, each unmeasured one counted at
   tree_gib (``unmeasured`` says how many);
+* ``estimate``: why the rate rests on a tree size nobody measured for these events (an unmeasured release or reap, or
+  claims with no measured tree of the group's own), empty when it does not;
 * ``net_gib_per_h`` = (gross - freed) / window hours, signed: negative means the reapers free more than claims take.
 
 A figure with no measured tree to stand on reads null, never 0. A log line that is not a JSON event, or an event
@@ -205,11 +207,22 @@ def tally(events: list[dict[str, object]], start: datetime.datetime) -> dict[tup
     return groups
 
 
+def _estimate(group: Group) -> str:
+    whose = "this actor's" if group.sizes else "the host's"
+    if group.unmeasured:
+        return (f"estimated: {group.unmeasured} of {group.releases + group.reaps} freed trees not sized, counted at "
+                f"{whose} median tree")
+    if group.claims and not group.sizes:
+        return "estimated: no tree of this actor was ever sized, its claims are counted at the host's median tree"
+    return ""
+
+
 def _row(key: tuple[str, str], group: Group, host_tree: float | None, hours: float) -> dict[str, object]:
     tree = statistics.median(group.sizes) if group.sizes else host_tree
     row: dict[str, object] = {
         "repo": key[0], "runtime": key[1], "claims": group.claims, "releases": group.releases, "reaps": group.reaps,
         "held": group.held, "unmeasured": group.unmeasured, "tree_source": "group" if group.sizes else "host",
+        "estimate": "" if tree is None else _estimate(group),  # no tree size anywhere: no rate, so no estimate
         "tree_gib": None, "gross_gib": None, "freed_gib": None, "net_gib_per_h": None,
     }
     if tree is None:

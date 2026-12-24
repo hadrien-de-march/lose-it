@@ -328,6 +328,27 @@ else
   exit 1
 fi
 
+# The static rules (scripts/prepush_static_rules.py, `pr_push.prepush_static_rules` in .hstack.yaml): text scans of the
+# files the pushed commits change, before any slower gate below, so a plain `git push` is judged like one made with
+# scripts/pr-push.sh. A repository that declares no rule runs nothing; a tag moves no branch.
+static_rules="${scripts_dir}/prepush_static_rules.py"
+if [ "$_tags_only_push" != "1" ] && [ -f "$static_rules" ]; then
+  if ! python3 "$static_rules" --repo-root "$repo_root" --hook-stdin <"$tmp_input"; then
+    echo "hstack/pre-push: BLOCKED - a static rule refused this push, or could not be read (named above)." >&2
+    exit 1
+  fi
+elif [ "$_tags_only_push" != "1" ]; then
+  # The committed list binds, as in the script: an edit nobody committed does not hide it.
+  if ! static_config="$(echo HEAD:.hstack.yaml | git -C "$repo_root" cat-file --batch)"; then
+    echo "hstack/pre-push: BLOCKED - $static_rules is missing and git cannot read the committed .hstack.yaml of $repo_root." >&2
+    exit 1
+  fi
+  if printf '%s\n' "$static_config" | grep -cE '^[[:space:]]*([^#[:space:]].*)?prepush_static_rules' >/dev/null || [ "$?" -gt 1 ]; then
+    echo "hstack/pre-push: BLOCKED - $static_rules is missing, and the committed .hstack.yaml declares pr_push.prepush_static_rules or cannot be searched. Sync the scripts." >&2
+    exit 1
+  fi
+fi
+
 # Isolation guard. ``scripts/check-isolation.sh`` ships in the ``agent-safety``
 # group, which an isolated consumer renders WITHOUT ``scripts`` — and the only
 # other invocation of it lives in ``scripts/run-local-quality-gate.sh``. Such a

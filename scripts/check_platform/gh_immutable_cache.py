@@ -34,7 +34,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -117,6 +117,30 @@ class ImmutableCache:
     def entries(self) -> list[Path]:
         """Only files named as :meth:`path_of` names them: an unrelated JSON file is never pruned."""
         return [p for p in self.root.iterdir() if p.suffix == _SUFFIX and _ENTRY_NAME.fullmatch(p.name) is not None]
+
+    def written_since(self, since: float) -> Iterator[tuple[str, str]]:
+        """Key and answer of every entry written at or after ``since`` (epoch seconds), newest first, for a reader that
+        does not know the keys. One that cannot be read is named on stderr and skipped: its owner removes it."""
+        if not self.root.is_dir():
+            return
+        aged: list[tuple[float, Path]] = []
+        for path in self.entries():
+            with contextlib.suppress(FileNotFoundError):  # pruned or replaced meanwhile
+                aged.append((path.stat().st_mtime, path))
+        for written, path in sorted(aged, reverse=True):
+            if written < since:
+                return
+            try:
+                key = str(json.loads(path.read_text(encoding="utf-8"))["key"])
+                if self.path_of(key) != path:
+                    raise ValueError(f"it names key {key!r}, which belongs in another file")
+                value = self.get(key)
+            except (OSError, KeyError, TypeError, ValueError, ImmutableCacheError) as exc:
+                print(f"check-platform: immutable cache entry {path} is skipped: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+                continue
+            if value is not None:
+                yield key, value
 
     def _prune(self) -> None:
         entries = self.entries()

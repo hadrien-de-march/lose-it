@@ -11,7 +11,7 @@ pass:
 2. counts the live waiters ahead of it: a queue ref older than the dispatch cutoff plus the skew is STALE (its
    waiter stopped waiting at that cutoff, or died) and is ignored and deleted;
 3. collects the slots free now (unlisted, or occupied by a holder whose release is proven: a stale reservation);
-4. creates a slot only when no live waiter is ahead of it, or waits.
+4. creates a slot only when no live waiter is ahead of it, or waits (``pause``).
 
 It waits until its slot deadline or its owner's dispatch cutoff, whichever is first; each command of a pass is
 capped by the time left (``until_deadline``), and the refusal names who holds the slots.
@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from agent_pytest_github import CommandFailed, RemoteRefusal, checked, say
+from agent_pytest_github import CommandFailed, RemoteRefusal, checked_read, say
 from agent_pytest_slots import (
     DISPATCH_CUTOFF_SECONDS,
     LISTING,
@@ -52,6 +52,8 @@ from agent_pytest_slots import (
 QUEUE_REF_PREFIX = "refs/tags/agent-pytest-queue/"
 #: PROVENANCE (reference consumer's SLOT_POLL_SECONDS, measured 2026-11-26): a freed slot is noticed within 60 s.
 SLOT_POLL_SECONDS = 60
+#: The pause while more slots are free than waiters stand ahead: the first claims one, the next follows.
+SPARE_POLL_SECONDS = 5
 #: A queue entry older than this is stale: its waiter stops waiting at its dispatch cutoff.
 QUEUE_STALE_SECONDS = DISPATCH_CUTOFF_SECONDS + SKEW_SECONDS
 
@@ -60,7 +62,7 @@ def listed_refs(lane: Lane) -> frozenset[str]:
     """Every slot and queue ref on GitHub now; raises when the answer cannot be read, so an unreadable listing never
     reads as free slots."""
     what = f"listing the agent-pytest reservations ({LISTING}) in {lane.repo}"
-    out = checked(lane.run, ["gh", "api", f"repos/{lane.repo}/{LISTING}"], lane.root, what)
+    out = checked_read(lane.run, ["gh", "api", f"repos/{lane.repo}/{LISTING}"], lane.root, what)
     try:
         answer = json.loads(out)
         if not isinstance(answer, list):
@@ -317,9 +319,21 @@ def _pass_or_last(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], f
     return look
 
 
+def pause(lane: Lane, look: Pass, quick: dict[int, int], left: float) -> float:
+    """Seconds to sleep after ``look``: short when every slot was read and more are free than waiters stand ahead.
+    ``quick`` counts the short ones per number of waiters ahead (updated here): past a full poll's worth, the one
+    ahead is taken for dead (its entry stays until stale) and only the last minute before the deadline is short: a
+    full poll beside a spare slot ends where that minute starts."""
+    spare = look.slots_read and 0 < look.ahead < lane.slots - len(look.holders)
+    short = spare and (quick.get(look.ahead, 0) * SPARE_POLL_SECONDS <= SLOT_POLL_SECONDS or left <= SLOT_POLL_SECONDS)
+    quick[look.ahead] = quick.get(look.ahead, 0) + short
+    until = left - SLOT_POLL_SECONDS if spare and not short else left
+    return max(0.0, min(SPARE_POLL_SECONDS if short else SLOT_POLL_SECONDS, until))
+
+
 def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
     """Hold the request until it holds a slot, in FIFO order; RemoteRefusal naming the holders at the deadline."""
-    last = Pass(None, [], 0, "no pass read the slots before the deadline")
+    last, quick = Pass(None, [], 0, "no pass read the slots before the deadline"), dict[int, int]()
 
     def remaining() -> float:
         return min(wait.left(), owner.dispatch_cutoff() - lane.wall())
@@ -332,9 +346,10 @@ def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
                 return last.held
             if remaining() <= 0:
                 break
-            say(f"all {lane.slots} agent-pytest slots are taken or promised to the {last.ahead} waiter(s) ahead "
-                f"({'; '.join(last.holders) or 'none held'}); waiting up to {SLOT_POLL_SECONDS} s")
-            wait.sleep(max(0.0, min(SLOT_POLL_SECONDS, remaining())))
+            nap = pause(lane, last, quick, remaining())
+            say(f"no turn yet for one of the {lane.slots} agent-pytest slots: {last.ahead} waiter(s) ahead "
+                f"({'; '.join(last.holders) or 'none held'}); waiting up to {nap:.0f} s")
+            wait.sleep(nap)
         holders = "; ".join(last.holders) or ("none held" if last.slots_read else "unread")
         raise RemoteRefusal(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s slot "
                             f"wait (holders: {holders}; {last.ahead} waiter(s) "

@@ -18,12 +18,17 @@ One row per room of ``check_platform.room_listeners`` (and per mirror of that ro
 - WARN when more than :data:`MANY_FAILURES` consecutive failures happened in the last hour, even if it recovered, and
   when the mirror has no ``inbound.json`` yet (it runs an hstack older than the file: restart it);
 - NA when the host holds no mirror state for the room; UNKNOWN when the file cannot be read.
+
+A ``mirror-cursor.json`` that cannot be read, or that names no hub and room, says nothing about WHICH room it serves:
+it is one UNKNOWN row of its own, named after its directory, and every readable mirror is still graded.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -33,7 +38,6 @@ from check_platform.room_delivery import channels_root
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 
 SECTION = "host"
-NONE_ROW = "room_inbound"
 ROW_PREFIX = "room_inbound/"
 HEALTH_FILE = "inbound.json"
 #: The mirror long-polls for 25 s, so a healthy mirror answers well inside this; override with the variable below.
@@ -145,37 +149,56 @@ def grade(row_id: str, directory: Path, now: datetime, evidence: tuple[str, ...]
     return Row(row_id, SECTION, Status.PASS, seen[:VALUE_CHARS], TARGET, evidence)
 
 
-def _directories(ctx: Context, hub: str, room: str) -> list[Path]:
-    found = []
-    for cursor in sorted(channels_root(ctx).glob("telegram-*/mirror-cursor.json")):
-        try:
-            state = json.loads(cursor.read_text(encoding="utf-8"))
-        except ValueError as exc:
-            raise MeasureError(f"read {cursor}", f"not JSON: {exc}") from exc
-        if (isinstance(state, dict) and state.get("room") == room
-                and str(state.get("hub", "")).rstrip("/") == hub.rstrip("/")):
-            found.append(cursor.parent)
-    return found
+def _cursor_room(cursor: Path) -> tuple[str, str]:
+    """The (hub, room) a mirror's cursor file names."""
+    try:
+        state = json.loads(cursor.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MeasureError(f"read {cursor}", f"cannot read {cursor}: {type(exc).__name__}: {exc}") from exc
+    hub, room = (state.get("hub"), state.get("room")) if isinstance(state, dict) else (None, None)
+    if not (isinstance(hub, str) and hub.strip().rstrip("/") and isinstance(room, str) and room.strip()):
+        raise MeasureError(f"read {cursor}", f"{cursor} names no hub and room")
+    return hub.rstrip("/"), room
 
 
-def _room_rows(ctx: Context, hub: str, room: str) -> list[Row]:
-    found = _directories(ctx, hub, room)
-    if not found:
-        return [Row(f"{ROW_PREFIX}{room}", SECTION, Status.NA,
-                    f"no Telegram mirror state for room {room} under {channels_root(ctx)}", "no target")]
-    rows = []
-    for directory in found:
-        row_id = f"{ROW_PREFIX}{room}" + ("" if len(found) == 1 else f"/{directory.name}")
+@dataclass(frozen=True)
+class RoomRow:
+    """One row family over the room mirrors of this host: ``room_inbound/<room>`` here, ``room_flood/<room>`` beside."""
+
+    prefix: str
+    target: str
+    grade: Callable[[str, Path], Row]
+
+    def one(self, row_id: str, directory: Path) -> Row:
         try:
-            rows.append(grade(row_id, directory, ctx.now, (f"{directory}/{HEALTH_FILE}",)))
+            return self.grade(row_id, directory)
         except MeasureError as exc:  # only this mirror is UNKNOWN; the room's others are still graded
-            rows.append(unknown_row(row_id, SECTION, TARGET, exc))
-    return rows
+            return unknown_row(row_id, SECTION, self.target, exc)
+
+    def room(self, ctx: Context, room: str, found: list[Path]) -> list[Row]:
+        if not found:
+            return [Row(f"{self.prefix}{room}", SECTION, Status.NA,
+                        f"no Telegram mirror state for room {room} under {channels_root(ctx)}", "no target")]
+        return [self.one(f"{self.prefix}{room}" + ("" if len(found) == 1 else f"/{directory.name}"), directory)
+                for directory in found]
+
+    def rows(self, ctx: Context) -> list[Row]:
+        """Each declared room's mirrors, then one UNKNOWN per mirror whose cursor cannot say which room it serves."""
+        rooms = sorted({(item.hub.rstrip("/"), item.room) for item in ctx.board.room_listeners})
+        if not rooms:
+            return [Row(self.prefix.rstrip("/"), SECTION, Status.NA,
+                        "no room declared (check_platform.room_listeners)", "no target")]
+        found: dict[tuple[str, str], list[Path]] = {}
+        unread: list[Row] = []
+        for cursor in sorted(channels_root(ctx).glob("telegram-*/mirror-cursor.json")):
+            try:
+                found.setdefault(_cursor_room(cursor), []).append(cursor.parent)
+            except MeasureError as exc:
+                unread.append(unknown_row(f"{self.prefix}{cursor.parent.name}", SECTION, self.target, exc))
+        return [row for key in rooms for row in guarded(f"{self.prefix}{key[1]}", SECTION, self.target,
+                                                        partial(self.room, ctx, key[1], found.get(key, [])))] + unread
 
 
 def collect(ctx: Context) -> list[Row]:
-    rooms = sorted({(item.hub, item.room) for item in ctx.board.room_listeners})
-    if not rooms:
-        return [Row(NONE_ROW, SECTION, Status.NA, "no room declared (check_platform.room_listeners)", "no target")]
-    return [row for hub, room in rooms
-            for row in guarded(f"{ROW_PREFIX}{room}", SECTION, TARGET, partial(_room_rows, ctx, hub, room))]
+    return RoomRow(ROW_PREFIX, TARGET, lambda row_id, directory: grade(
+        row_id, directory, ctx.now, (f"{directory}/{HEALTH_FILE}",))).rows(ctx)

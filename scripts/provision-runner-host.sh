@@ -83,13 +83,13 @@ ADOPT_ENV="0"
 # 2.336.0 -- no Runner.Worker above 90% CPU and jobs complete, so #4570 is not
 # universal to the platform. A host that DOES hang is fixed by configuring with
 # ``--disableupdate`` by hand, not by this line.
-RUNNER_VERSION="2.336.0"
+RUNNER_VERSION="2.338.2"
 # The published SHA-256 of the tarball for RUNNER_VERSION on this platform. The
 # archive is unpacked and its config.sh/svc.sh are EXECUTED, so an unverified
 # download is arbitrary code execution on a machine that runs everybody's CI.
 # Paired with the version above: change one and the other must change with it,
-# which is why --runner-version alone is refused below.
-RUNNER_SHA256_DEFAULT="8e8839c49b7060b6b2154f4931f815df330c27f167d53ef2239ee3dfce28b079"
+# which is why --runner-version alone is refused below (tests/test_actions_runner_release.py pins the pair).
+RUNNER_SHA256_DEFAULT="25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
 RUNNER_SHA256=""
 DRY_RUN="0"
 REQUIRED_CLIS=()
@@ -215,7 +215,7 @@ require_whole_number "$MIN_FREE_GIB" 0 "--min-free-gib" "It is the free-space fl
 # positive charset for the shape a release tag actually has.
 case "$RUNNER_VERSION" in
   '' | *[!0-9.]* | .* | *. | *..*)
-    die "--runner-version must be a release number of digits and dots, such as 2.336.0; got '${RUNNER_VERSION}'. It is interpolated into paths under ${BASE_DIR}, and a value that can leave that directory would make this script write outside the runner pool."
+    die "--runner-version must be a release number of digits and dots, such as 2.338.2; got '${RUNNER_VERSION}'. It is interpolated into paths under ${BASE_DIR}, and a value that can leave that directory would make this script write outside the runner pool."
     ;;
 esac
 
@@ -223,7 +223,7 @@ esac
 # is the only safe default: silently skipping verification for "unknown" versions
 # would make the guard opt-out by typo.
 if [ -z "$RUNNER_SHA256" ]; then
-  [ "$RUNNER_VERSION" = "2.336.0" ] || die "--runner-version ${RUNNER_VERSION} has no built-in checksum, so the archive could not be verified before its scripts are executed. Pass --runner-sha256 <hex> (the value published in that release's notes on github.com/actions/runner)."
+  [ "$RUNNER_VERSION" = "2.338.2" ] || die "--runner-version ${RUNNER_VERSION} has no built-in checksum, so the archive could not be verified before its scripts are executed. Pass --runner-sha256 <hex> (the value published in that release's notes on github.com/actions/runner)."
   RUNNER_SHA256="$RUNNER_SHA256_DEFAULT"
 fi
 case "$RUNNER_SHA256" in

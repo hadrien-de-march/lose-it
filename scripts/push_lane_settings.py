@@ -24,6 +24,11 @@ from pathlib import Path
 #: lane_max, lane_max_wait_seconds, lane_stale_admitted_seconds: the policy defaults.
 DEFAULTS = (3, 1200, 900)
 MODES = ("canonical", "off")
+#: Every `pr_push` key hstack knows (a test pins it to the policy's own list). Without the hstack package a key outside
+#: it may be a misspelled `prepush_guards`, so it is refused, never read as "no guard".
+PR_PUSH_KEYS = ("record_dir", "static_preflight", "lane", "lane_max", "lane_max_wait_seconds",
+                "lane_stale_admitted_seconds", "prepush_guards", "prepush_skip_rulings", "prepush_guards_mode",
+                "merge_gates", "prepush_static_rules", "prepush_static_timeout_seconds")
 _PREFIX_SHAPE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SLUG_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 HEAD_LABEL = "HEAD:.hstack.yaml"
@@ -167,6 +172,22 @@ def _pr_push(path: Path | str, data: dict[str, object]) -> dict[object, object]:
     if not isinstance(block, dict):
         raise InvalidSettingError(f"{path}: `pr_push` must be a mapping; got {block!r}")
     return block
+
+
+def declares_guards(root: Path) -> bool:
+    """Whether `root`'s config holds `pr_push.prepush_guards`, read without the hstack package. A file that cannot be
+    read, a `pr_push` that is no mapping, an unknown `pr_push` key and a waiver registry that is no path inside the
+    repository all raise: none of them means "no guard"."""
+    path = root / ".hstack.yaml"
+    block = _pr_push(path, _config_of(root) or {})
+    unknown = sorted(str(key) for key in block if key not in PR_PUSH_KEYS)
+    if unknown:
+        raise ConfigUnavailableError(f"{path}: unknown `pr_push` key(s): {', '.join(unknown)}")
+    rulings = block.get("prepush_skip_rulings", "default")
+    if not isinstance(rulings, str) or not rulings.strip() or rulings.startswith("/") or ".." in Path(rulings).parts:
+        raise InvalidSettingError(f"{path}: `pr_push.prepush_skip_rulings` must be a repo-relative file path; "
+                                  f"got {rulings!r}")
+    return "prepush_guards" in block
 
 
 def _mode(block: dict[object, object], key: str) -> object:

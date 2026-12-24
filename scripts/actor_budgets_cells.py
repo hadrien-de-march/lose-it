@@ -6,6 +6,9 @@ actor's held disk read 0.0 in the history, so the board graded a near-empty acto
 BOUND: it is kept out of the window's samples, and the cell shows the newest COMPLETE reading of the window with its
 age, the newer partial's coverage beside it. A lower bound above the budget still proves the actor OVER. With no
 complete reading in the window, the cell is ``partial`` (the board cannot tell: UNKNOWN), never the bound as a whole.
+
+A reading that is known but weaker than a fresh measured one (an AI rate converted with a stale weekly reading, a net
+disk rate resting on a median tree) keeps its value and its grade, and carries why in ``reading_note``.
 """
 from __future__ import annotations
 
@@ -40,6 +43,22 @@ def coverage_of(row: Mapping[str, object]) -> list[int] | None:
     if isinstance(found, list) and len(found) == 2 and all(type(item) is int for item in found):
         return [int(found[0]), int(found[1])]
     return None
+
+
+def reading_notes(row: Mapping[str, object]) -> dict[str, dict[str, object]]:
+    """resource -> ``{"reading_note": why}`` for each reading the history row marks (``reading_notes`` there)."""
+    found = row.get("reading_notes")
+    return {str(name): {"reading_note": note} for name, note in found.items()} if isinstance(found, dict) else {}
+
+
+def grouped(name: str, budgets: Sequence[tuple[str, Mapping[str, float]]]) -> list[tuple[str, list[float]]]:
+    """(runtime, the limits of ``name`` to sum) from the (runtime, limits) of each actor: one group for a host
+    resource (runtime ``""``), and one per runtime for AI, whose % is of that runtime's OWN weekly limit."""
+    held = [(runtime, limits[name]) for runtime, limits in budgets if name in limits]
+    if name != "ai_percent_per_hour":
+        return [("", [limit for _runtime, limit in held])]
+    return [(runtime, [limit for owner, limit in held if owner == runtime])
+            for runtime in sorted({owner for owner, _limit in held}) or [""]]
 
 
 def track(tracks: dict[str, Track], numbers: Mapping[str, float], marked: Collection[str], taken_at: object,
@@ -93,7 +112,10 @@ def stamp_ages(rows: Sequence[Mapping[str, object]], now: datetime.datetime) -> 
 
 
 def note_text(found: Mapping[str, object]) -> str:
-    """`` (complete Nh old, newer partial m/n trees)`` for a cell that kept its last complete reading, else ``""``."""
+    """`` (complete Nh old, newer partial m/n trees)`` for a cell that kept its last complete reading, the
+    ``reading_note`` of a marked one, else ``""``."""
+    if found.get("reading_note"):
+        return f" ({found['reading_note']})"
     coverage = found.get("partial_coverage")
     if found.get("latest_partial") or "complete_at" not in found or found.get("complete_at") is None:
         return ""

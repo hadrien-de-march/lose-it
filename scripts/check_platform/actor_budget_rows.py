@@ -182,10 +182,10 @@ def _cell_text(label: str, cell: Mapping[str, object]) -> str:
 
 
 def _kept_complete(cell: Mapping[str, object]) -> str:
-    """A newer PARTIAL reading never replaces the last complete one: the board grades that one, and says so."""
+    """A newer PARTIAL reading never replaces the last complete one, and says so; a marked reading says why."""
     coverage = cell.get("partial_coverage")
     if cell["latest_partial"] or cell.get("complete_at") is None:
-        return ""
+        return f" ({cell['reading_note']})" if cell.get("reading_note") else ""
     trees = f" {coverage[0]}/{coverage[1]} trees" if isinstance(coverage, list) else ""
     return f" (last complete, {cell.get('complete_age_hours', '?')} h old; newer partial{trees})"
 

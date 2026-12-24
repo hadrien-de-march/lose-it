@@ -361,7 +361,7 @@ janitor_ledger_failed_count() {
 janitor_contain_probe_fault() {
   local sweep="$1" what="$2" diagnostic="${3:-}"
   if [[ -n "${diagnostic}" ]] && janitor_is_count_race "${diagnostic}"; then
-    janitor_note_count_race "${sweep}" "${what}"
+    janitor_note_count_race "${sweep}" "${what}" "${diagnostic}"
     return 0
   fi
   if [[ -n "${diagnostic}" ]]; then

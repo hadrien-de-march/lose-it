@@ -1,21 +1,34 @@
-"""Calibration readings (effective tokens per 1% weekly) and argparse value types."""
+"""Calibration readings: effective tokens per 1% of ONE account's weekly limit, inside ONE week.
+
+Each login has its own weekly limit, and one machine changes login. So a reading carries the short name of its
+account and counts that account's tokens only (:mod:`claude_usage_burn_owner`), and a rate comes from two readings
+of the same account and week. A reading that names no account gives no rate.
+"""
 
 from __future__ import annotations
 
-import argparse
 import json
-import math
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from claude_usage_burn_model import PARIS, BurnError, JsonObject, Weights
+from claude_usage_burn_model import BurnError, JsonObject, Weights
 from claude_usage_burn_report import _n
 from claude_usage_burn_scan import _as_obj, _parse_line_ts, paris_label
 
 #: The weekly limit resets once a week, so two readings at least this far apart always have a reset between them.
 WEEK = timedelta(days=7)
+#: An account's short name. No ``@`` and no space: an e-mail address is never stored.
+_ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+
+
+def account_problem(name: str) -> str:
+    """Why ``name`` cannot name an account, or ``""``; the refused text is not repeated (it may be an address)."""
+    return "" if _ACCOUNT.fullmatch(name) else (
+        "an account is a short name of at most 40 letters, digits, dots, dashes or underscores, never an "
+        "e-mail address")
 
 
 @dataclass(frozen=True)
@@ -29,6 +42,7 @@ class Reading:
     # Effective tokens from the start of this reading's week (``week_resets_at`` minus 7 days) to the reading:
     # recorded on the first reading of a week, it pairs that reading with an implicit 0 % one (hstack#4560).
     effective_since_week_start: float | None = None
+    account: str | None = None  # the short name of the login it was read on; None: recorded without a name
 
 
 @dataclass(frozen=True)
@@ -61,6 +75,7 @@ class Calibration:
     #: before it describes no week of this fit (review of d65e7a825). Without a reset the start is unknown (the week
     #: may begin up to 7 days before its first reading), so no such judgment is made.
     newest_start: datetime | None = None
+    account: str | None = None  # whose rate this is; None when no reading names an account
 
     @property
     def fit(self) -> SegmentRate | None:
@@ -80,7 +95,8 @@ class Calibration:
         fit = self.fit
         if fit is None:
             return "no week segment has a rate"
-        pairs = f"{fit.pairs} pair(s)"  # the pairs that gave the rate, never the readings minus one (hstack#4567)
+        # The pairs that gave the rate, never the readings minus one (hstack#4567), and whose they are.
+        pairs = f"{fit.pairs} pair(s) of account {self.account}"
         expired = self.newest_reset is not None and self.as_of is not None and self.as_of >= self.newest_reset
         later = self.newest_start is not None and self.as_of is not None and self.as_of < self.newest_start
         if fit.week == self.weeks and later:
@@ -91,7 +107,7 @@ class Calibration:
         if fit.week == self.weeks:
             return (
                 f"EXPIRED: week segment {fit.week} of {self.weeks}, {pairs}: its recorded weekly reset has passed "
-                "and the new week has no reading yet (one `calibrate --weekly-percent P --week-resets-at T` replaces it)"
+                "and the new week has no reading yet (`calibrate --weekly-percent P --week-resets-at T` records one)"
             )
         return (
             f"FALLBACK to week segment {fit.week} of {self.weeks}, {pairs}: the current week has no rate yet "
@@ -157,6 +173,12 @@ def _implicit_pair(first: Reading, weights: Weights) -> tuple[float, float] | No
     return first.effective_since_week_start, first.weekly_percent
 
 
+def own_readings(readings: Sequence[Reading], account: str | None) -> list[Reading]:
+    """The readings of ``account`` (None: of the newest reading's), in order; none when that names no account."""
+    account = account or (readings[-1].account if readings else None)
+    return [reading for reading in readings if account is not None and reading.account == account]
+
+
 def _segment_rate(segment: list[Reading], weights: Weights, week: int) -> tuple[SegmentRate | None, int]:
     """The segment's pooled pairs, plus how many pairs were ignored (other weights / no delta)."""
     first = segment[0]
@@ -182,9 +204,13 @@ def _segment_rate(segment: list[Reading], weights: Weights, week: int) -> tuple[
     return rate, ignored
 
 
-def compute_calibration(readings: Sequence[Reading], weights: Weights, as_of: datetime | None = None) -> Calibration:
-    """Pool consecutive readings per week segment; a lower reading (week reset) starts a new one. ``as_of`` is the
-    instant the label describes (a reading just recorded, a gauge's now); without one, no expiry is judged."""
+def compute_calibration(readings: Sequence[Reading], weights: Weights, as_of: datetime | None = None,
+                        account: str | None = None) -> Calibration:
+    """Pool one account's consecutive readings per week segment; a lower reading (week reset) starts a new one.
+    ``as_of`` is the instant the label describes (a reading just recorded, a gauge's now); without one, no expiry is
+    judged. ``account`` is whose rate is wanted (the login in use); None takes the newest reading's account."""
+    account = account or (readings[-1].account if readings else None)
+    readings = own_readings(readings, account)
     segments: list[SegmentRate] = []
     ignored = 0
     weeks = _week_segments(readings)
@@ -196,7 +222,7 @@ def compute_calibration(readings: Sequence[Reading], weights: Weights, as_of: da
     gaps = tuple((a.at, b.at) for a, b in zip(readings, readings[1:], strict=False) if _week_apart(a, b))
     reset = segment_reset(readings)
     start = reset - WEEK if reset is not None else None
-    return Calibration(segments, ignored, gaps, len(weeks), reset, as_of, start)
+    return Calibration(segments, ignored, gaps, len(weeks), reset, as_of, start, account)
 
 
 def _weights_from_record(raw: JsonObject, where: str) -> Weights:
@@ -238,7 +264,16 @@ def _reading_from_line(line: str, where: str) -> Reading:
     if from_start is not None and (isinstance(from_start, bool) or not isinstance(from_start, int | float)):
         raise BurnError(f"{where}: 'effective_tokens_since_week_start' is not a number")
     since = None if since is None else float(since)
-    return Reading(at, float(percent), since, weights, rollover, None if from_start is None else float(from_start))
+    return Reading(at, float(percent), since, weights, rollover, None if from_start is None else float(from_start),
+                   _optional_account(obj, where))
+
+
+def _optional_account(obj: JsonObject, where: str) -> str | None:
+    """The recorded account; None in a reading recorded before accounts were kept."""
+    account = obj.get("account")
+    if account is not None and (not isinstance(account, str) or account_problem(account)):
+        raise BurnError(f"{where}: 'account' is not a short name (letters, digits, dots, dashes, underscores)")
+    return account
 
 
 def _optional_rollover(obj: JsonObject, at: datetime, where: str) -> datetime | None:
@@ -282,6 +317,8 @@ def append_reading(path: Path, reading: Reading) -> None:
         record["week_resets_at"] = reading.week_resets_at.isoformat().replace("+00:00", "Z")
     if reading.effective_since_week_start is not None:
         record["effective_tokens_since_week_start"] = reading.effective_since_week_start
+    if reading.account is not None:
+        record["account"] = reading.account
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
@@ -319,7 +356,8 @@ def calibration_lines(calibration: Calibration, weights: Weights, *, percents: b
     pooled = calibration.tokens_per_percent
     if pooled is None:
         lines.append(
-            "calibration: no rate yet (need two readings in one week with the % advancing"
+            f"calibration: no rate yet for account {calibration.account or 'not recorded'} (need two readings of "
+            "that account in one week, with the % advancing"
             " and transcript usage between them)"
         )
     else:
@@ -329,65 +367,3 @@ def calibration_lines(calibration: Calibration, weights: Weights, *, percents: b
             f"a lower bound: other machines and the web app move the % without moving transcripts)"
         )
     return lines
-
-
-# --------------------------------------------------------------------------- commands
-
-
-def _parse_float(text: str) -> float:
-    try:
-        value = float(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from exc
-    if not math.isfinite(value):
-        raise argparse.ArgumentTypeError(f"must be finite, got {text!r}")
-    return value
-
-
-def positive_number(text: str) -> float:
-    value = _parse_float(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"must be > 0, got {text!r}")
-    return value
-
-
-def positive_int(text: str) -> int:
-    try:
-        value = int(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"must be > 0, got {text!r}")
-    return value
-
-
-def percent(text: str) -> float:
-    value = _parse_float(text)
-    if not 0 <= value <= 100:
-        raise argparse.ArgumentTypeError(f"must be between 0 and 100, got {text!r}")
-    return value
-
-
-def budget_percent(text: str) -> float:
-    value = percent(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"budget must be > 0 %/h, got {text!r}")
-    return value
-
-
-def fraction(text: str) -> float:
-    value = _parse_float(text)
-    if not 0 < value <= 1:
-        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {text!r}")
-    return value
-
-
-def parse_instant(text: str) -> datetime:
-    """An ISO instant as UTC; a naive value is read as Paris time (the operator's clock)."""
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"not an ISO instant: {text!r}") from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=PARIS)
-    return parsed.astimezone(UTC)

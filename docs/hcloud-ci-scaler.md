@@ -239,7 +239,12 @@ decision derives from live listings, so two ticks converge.
    so its kind's job buys a box instead of waiting for that box's billing edge
    (hstack#4688).
 8. **Create**, one box per missing slot, bounded by the shared count cap and the
-   spend ceiling, kinds in priority order. Each box gets ONE just-in-time
+   spend ceiling, kinds in priority order. A kind with queued work and NO live
+   box gets one box ahead of the other kinds of its tier (oldest waiting job
+   first; a higher tier stays ahead), and when the caps leave that box no room,
+   one box of the largest kind of its tier or below is not renewed at its
+   billing edge. The light kind buys one box per 3 queued jobs, not one per
+   job, unless a light job has waited 5 minutes. Each box gets ONE just-in-time
    single-job runner registration with `self-hosted, Linux, X64, <demand_label>`
    plus the kind's `extra_jit_labels` (default `ephemeral`), boots the newest
    snapshot labelled `<slug>-ci-golden=1`, and carries the server labels
@@ -407,7 +412,13 @@ and followed boxes it had, and its idle boxes at its reading by cause:
 queued job of its kind), `other` (listening beside a queued job of its kind,
 or supplying nothing: a failed wipe, a held box not awaiting). check-platform's `ci_pool_idle_cause` row
 reads it: idle runner-hours per hour by cause and fatal ticks per hour, over
-the last hour and the last 24 hours.
+the last hour and the last 24 hours. A tick that read its boxes also writes the
+optional field `listing` (hstack#6293): the instant of the reading, the same
+idle boxes by cause with their names (and the repository a listening one is
+registered in), and the queued job ids by kind, repository and run. check-platform's
+`ci_pool_idle_beside_queue` row and the retrospective sum each runner's own idle
+time from it. The row stays version 1; a tick that could not read one queued
+job's repository writes no `listing`.
 - The scaler mints each box's ed25519 host key itself at create time. It pins
   the public half under the box name, then dials with
   `StrictHostKeyChecking=yes`. A JIT config is a bearer credential for a runner
@@ -762,8 +773,8 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    handoff command), and `chage -d <today> root`, because the golden image's root password is expired and
    PAM otherwise refuses every ssh command. No JIT config: the box registers no runner.
 3. Over ssh as root: the installer and its two modules, the bundle and the manifest are copied under `/root`;
-   an empty `/opt/actions-runner/.env` owned by `runner` is created when there is none; `install` and
-   `verify --require-tag v<X>` run. Then the cleanup: any `actions.runner*` unit disabled, `.runner` and
+   an empty `/opt/actions-runner/.env` owned by `runner` is created when there is none; `install` (the mirror,
+   the pinned `gh`, then the browser libraries below) and `verify --require-tag v<X>` run. Then the cleanup: any `actions.runner*` unit disabled, `.runner` and
    `.credentials*` removed, the work directory and the two SSH files removed, `chage -d 0 root`, and the box's
    own identity removed: its SSH host keys (`/etc/ssh/ssh_host_*`), the cloud-init cache of its user data
    (`/var/lib/cloud/instance` and everything under `/var/lib/cloud/instances/`, which hold the host private
@@ -778,7 +789,8 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    `scripts/hstack_pool_mirror_image_checks.py`: `verify --require-tag`, both `safe.directory` entries,
    `HSTACK_TRUSTED_SOURCE` in the `.env`, no `.runner` or `.credentials*`, no runner unit, the toolcache
    marker, `import venv` as `runner` through the toolcache and the system interpreter, the drift guard's
-   own fetch replayed as `runner` (the check that failed the first row-3 build after `verify` had passed), and
+   own fetch replayed as `runner` (the check that failed the first row-3 build after `verify` had passed),
+   `browser_renders` (below), and
    `host_key_not_the_build_box`: the box has a host key, none is the source box's, and the source box's key is
    in no file under `/etc/ssh` or `/var/lib/cloud`. Every status is captured before anything is cleaned up; a
    check whose ssh call returned no status (a timeout) is recorded under its name, and the others still run.
@@ -804,6 +816,17 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    (`hstack-pool-mirror-build.lock`; it is refused while a build holds it) and appends its deletions to the build
    record's `pruned`, with the leftovers still to delete, or, with no build record, to
    `~/.<slug>/hstack-pool-mirror-image-prune.json`.
+
+**Browser libraries.** A job has no root, so it can download a headless Chromium but not the shared libraries
+it links: on 2026-12-23, 13 were missing and Playwright's browser did not start. The image carries them.
+`scripts/hstack_pool_mirror_image_browser.py` holds the package list and its two commands. The install, last
+part of the `install` step, refreshes the apt lists, installs the packages, removes the downloaded archives
+and asks dpkg that each package is installed; on an image that has them all it does nothing. The check
+`browser_renders` downloads a pinned `chrome-headless-shell` on the check box, compares its sha256 before
+unpacking it, starts it as `runner` and compares the page it rendered; when it does not start, the refusal
+names the missing libraries. The browser itself is not in the image: each repository brings its own. The
+packages add 199 MB to the image, most of it the LLVM that Ubuntu's `libgbm1` depends on. To add a library,
+add its package to `BROWSER_PACKAGES`; the next build installs it.
 
 Both boxes are deleted whatever happens, by the server id their create returned, and their pinned host keys
 forgotten. Each box name ends in the build's random run id, also in the box's `<slug>-pool-mirror-run` label,
@@ -913,6 +936,12 @@ reference. Every tick resolves the configured GitHub account independently of
 ambient tokens and runs the sibling scaler once. launchd serializes ticks and
 runs one at load, then every configured interval (minimum 10 seconds; default 60). The log
 is `~/Library/Logs/<slug>-hcloud-ci-scaler-launchd.log`.
+
+The tick starts through `/usr/sbin/taskpolicy -a`, with the priority of a foreground
+app: at load 250, 0.3 s of CPU takes 8 to 11 s in an ordinary launchd job and 0.3 s
+in this one. `scripts/launchd_foreground.py` holds the rule for which services may
+have it; it must sit beside the installer, which refuses without it. Set
+`scaler_service.foreground: false` and install again for the plain command.
 
 The box cap and hourly share of `spend_ceiling_eur_per_day` remain the scaler's
 rendered defaults. An explicit positive `max_hourly_eur` in the service block

@@ -24,13 +24,15 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from claude_usage_burn_account import usable_reading
+from claude_usage_burn_account import login_readings, usable_reading
 from claude_usage_burn_calib import WEEK, Reading, compute_calibration, load_readings, opens_a_week, segment_reset
 from claude_usage_burn_model import EXIT_OK, EXIT_OVER, EXIT_UNCALIBRATED, BurnError, Call, JsonObject, Tally, Weights
+from claude_usage_burn_owner import own_calls
 from claude_usage_burn_report import _n
 from claude_usage_burn_runway import runway_json
 from claude_usage_burn_scan import paris_label, scan
 from claude_usage_burn_split import Split, record_split, split_of
+from claude_usage_burn_who import login_account, namer
 
 
 @dataclass(frozen=True)
@@ -75,15 +77,18 @@ def effective_span(args: argparse.Namespace, start: datetime, at: datetime, what
         span = f"calibration scan of {args.root} from {paris_label(start)} to {paris_label(at)}"
         raise BurnError(f"{result.uncounted_report(span)}; first error: {result.first_error}; "
                         "no reading was recorded from an incomplete scan")
+    calls, others, unnamed = own_calls(result.calls, Path(args.root).expanduser(), args.account, namer(args.sources))
     delta = Tally()
-    for call in result.calls:
+    for call in calls:
         delta.add(call)
     if args.meter is not None:
-        delta = meter_tally(result.calls, args.meter)
+        delta = meter_tally(calls, args.meter)
     since = delta.effective(args.weights)
     note = (
         f"effective tokens since {what} ({paris_label(start)}): {_n(since)} "
-        f"over {delta.calls} call(s){' of the meter' if args.meter else ''}; {result.scan_line()}"
+        f"over {delta.calls} call(s){' of the meter' if args.meter else ''} of account {args.account} "
+        f"({others} call(s) of other accounts left out, "
+        f"{unnamed} naming no account counted in); {result.scan_line()}"
     )
     return since, note
 
@@ -131,7 +136,8 @@ def meter_fit(state: Path, meter: str, weights: Weights, general_rate: float | N
               as_of: datetime | None = None) -> tuple[float | None, str]:
     """(effective tokens per 1% of the meter's own limit, where it comes from); a reading fit beats the derivation.
     ``as_of`` is the instant the source label judges an expired week at (the Agent gate's decision; None: unjudged)."""
-    calibration = compute_calibration(load_readings(meter_state_file(state, meter)), weights, as_of)
+    readings = load_readings(meter_state_file(state, meter))
+    calibration = compute_calibration(readings, weights, as_of, login_account())
     if calibration.tokens_per_percent is not None:
         # Its source says which week the rate is from: an older week's FALLBACK read as a current fit (hstack#4574).
         return calibration.tokens_per_percent, f"fitted from the {meter} readings ({calibration.source})"
@@ -281,7 +287,7 @@ def _runway_line(meter: str, args: argparse.Namespace, general_rate: float | Non
     rate, _ = meter_fit(state, meter, weights, general_rate)
     readings = load_readings(meter_state_file(state, meter))
     reading, why = usable_reading(readings, weights, end)
-    reset = segment_reset(readings)
+    reset = segment_reset(login_readings(readings)[0])
     if rate is None or reading is None or reset is None:
         return _runway_missing(head, meter, bool(readings), why)
     result = scan(Path(args.root).expanduser(), reading.at, end, reading.at)

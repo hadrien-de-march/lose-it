@@ -328,19 +328,18 @@ _claim_locked_child() {
 }
 
 _claim_two_phase() {
-  local rc=0 report="" files_rc=0
+  local rc=0 report="" files=""
   if [[ ! "$CLAIM_HOLD_BOUND_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
     echo "ERROR: worktree-claim: ${claim_hold_bound_env_var_name} (or HSTACK_WORKTREE_CLAIM_HOLD_BOUND_SECONDS) must be a whole number of seconds from 1 to 999999; got '${CLAIM_HOLD_BOUND_SECONDS}'. Nothing was claimed." >&2
     return 1
   fi
-  report="$(mktemp "${TMPDIR:-/tmp}/hstack-claim-exhausted.XXXXXX")" || files_rc=$?
-  CLAIM_SPLIT_HANDOFF="$(mktemp "${TMPDIR:-/tmp}/hstack-claim-handoff.XXXXXX")" || files_rc=$?
-  CLAIM_SPLIT_CARRY="$(mktemp "${TMPDIR:-/tmp}/hstack-claim-carry.XXXXXX")" || files_rc=$?
-  if [[ "$files_rc" -ne 0 ]]; then
-    echo "ERROR: claim: cannot create the claim's report, hand-off and carry files under '${TMPDIR:-/tmp}'; nothing was claimed." >&2
-    rm -f "$report" "$CLAIM_SPLIT_HANDOFF" "$CLAIM_SPLIT_CARRY"
+  # One directory only this user can enter (mktemp -d: 0700 under any umask): the hand-off and the record of the slot
+  # being taken (${CLAIM_SPLIT_HANDOFF}.taking) hold the claim's token, and each is written with the caller's umask.
+  if ! files="$(mktemp -d "${TMPDIR:-/tmp}/hstack-claim.XXXXXX")"; then
+    echo "ERROR: claim: cannot create the directory of the claim's report, hand-off and carry files under '${TMPDIR:-/tmp}'; nothing was claimed." >&2
     return 1
   fi
+  report="${files}/exhausted" CLAIM_SPLIT_HANDOFF="${files}/handoff" CLAIM_SPLIT_CARRY="${files}/carry"
   _claim_split_pre_estimate "$@"   # the disk estimate, before the mutex (hstack#5683)
   _claim_split_walk "$report" "$@" || rc=$?
   if [[ "$rc" -eq "$CLAIM_DEFER_CLEAN_RC" || "$rc" -eq "$CLAIM_DEFER_DISK_CLEAN_RC" ]]; then
@@ -348,7 +347,7 @@ _claim_two_phase() {
     rc=0
     _claim_after_deferred_clean "$report" "$deferred_rc" "$@" || rc=$?
   fi
-  rm -f "$report" "$CLAIM_SPLIT_HANDOFF" "$CLAIM_SPLIT_CARRY"
+  rm -rf -- "$files"
   return "$rc"
 }
 

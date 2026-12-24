@@ -227,6 +227,13 @@ jobs:
             echo "scripts/ci-preflight-sweep.sh not present in this consumer; skipping sweep."
           fi
 
+      # No `self-hosted` label: a GitHub-hosted image, with no python3.12 for main-ci-prepare-env. A pool's box is
+      # provisioned by its owner, and its render is unchanged.
+      - name: Install Python 3.12 (GitHub-hosted runner)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Prepare the toolchain (fresh venv, frontend deps)
         shell: bash
         run: bash scripts/main-ci-prepare-env.sh

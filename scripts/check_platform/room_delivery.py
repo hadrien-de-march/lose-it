@@ -82,8 +82,16 @@ def _identity(path: Path) -> tuple[int, int] | None:
 
 
 def _read_file(path: Path) -> list[Json]:
+    """The JSON objects of ``path``. A file that cannot be opened or decoded is a measure error naming it, so one bad
+    log never stops the other mirrors; a missing file still raises FileNotFoundError, ``read_lines``'s rotation."""
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MeasureError(f"read {path}", f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
     lines: list[Json] = []
-    for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, text in enumerate(content.splitlines(), start=1):
         try:
             line = json.loads(text)
         except ValueError as exc:

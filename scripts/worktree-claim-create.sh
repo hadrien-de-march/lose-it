@@ -317,12 +317,12 @@ _claim_parse_conflict_holder() {
 # the last trace of its unpublished work, which the #3341 decision keeps. So an existing home branch is reused only
 # when its tip is an ancestor of origin/main. Otherwise, or when that cannot be proven, the branch and the slot are
 # left as they are and the slot is skipped like one something holds: it does not count toward the failed-slot stop
-# (hstack#3726). A same-session reclaim is never reset, so it is not judged. Called before a worktree is added on a
-# leftover branch (_claim_create_worktree) and before a pre-existing worktree off its home branch is reset.
+# (hstack#3726). Called before a worktree is added on a leftover branch (_claim_create_worktree) and before a
+# pre-existing worktree off its home branch is reset. A slot this session already holds is judged too: it gets here
+# only when its directory is gone, and the add that rebuilds it moves the branch (`-B`, _claim_add_home_worktree).
 # Returns 0 to go on, 1 when the slot was skipped. Runs in _claim_try_slot's scope.
 _claim_home_branch_reusable() {
   local branch="worktree-home/${sname}" tip="" why="" rc=0
-  [[ "$reused_existing_claim" -eq 0 ]] || return 0
   tip="$(git -C "$REPO" rev-parse --verify --quiet "refs/heads/${branch}")" || rc=$?
   [[ "$rc" -ne 1 ]] || return 0 # no such branch: nothing for the reset to move
   if [[ "$rc" -ne 0 ]]; then
@@ -364,14 +364,18 @@ _home_branch_unproven() {
 }
 
 # Skip the slot whose home branch _claim_home_branch_reusable did not clear: the branch, and a worktree that was
-# already there, stay as they are; the lock this claim took is released. Says why, with the ways to free the index.
-# $1 the branch tip (empty when unreadable), $2 what is wrong with the branch.
+# already there, stay as they are; the lock this claim took is released, one this session already held is kept. Says
+# why, with the ways to free the index. $1 the branch tip (empty when unreadable), $2 what is wrong with the branch.
 _claim_skip_home_branch() {
   local branch="worktree-home/${sname}" subject ways
   subject="branch '${branch}'${1:+ (tip $1)}"
   ways="inspect it with 'git -C ${REPO} log origin/main..${1:-$branch}', then keep the work under another name ('git -C ${REPO} branch -m ${branch} <new-name>', and push it if it matters) or, once it is not needed, delete it ('git -C ${REPO} branch -D ${branch}'); while ${branch} is not proven on origin/main, every claim skips this index"
   echo "NOTE: skipping slot '${sname}': its existing ${subject} ${2}. A claim would move that branch to origin/main with 'git checkout -B', leaving such commits reachable only from the reflog, so the branch and the slot are left untouched and the claim goes on to the next slot index (hstack#3733). To free this index, ${ways}." >&2
   slot_skip_reasons+=("  - ${sname}: existing ${subject} ${2}; left untouched and the index skipped. To free it, ${ways}")
-  rm -rf "$ld"
+  if [[ "$reused_existing_claim" -eq 0 ]]; then
+    rm -rf "$ld"
+  else
+    echo "NOTE: slot '${sname}' was already held by this session but its directory '${WORKTREE_ROOT}/${sname}' is gone; its lock '${ld}' is kept." >&2
+  fi
   return 0
 }

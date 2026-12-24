@@ -27,21 +27,27 @@ ledger PRs (QTP #23681 and #23682):
   review's item grammar stopped at the statement (QTP #25688, tracker #25203). :data:`PROPOSAL_START_RE` is THE end
   of a statement for both, and :func:`drop_plain_proposals` takes such a proposal out of the opener count.
 
-Stdlib only and runner-Python compatible (3.8), like its siblings: the review runner loads it from ``scripts/``.
+It also holds :func:`review_setting`, the ``review.*`` text settings of ``.hstack.yaml`` those tools obey: every review
+runner already stages this module, so a runner whose Python has no PyYAML can read them.
+
+Stdlib only (PyYAML when present) and runner-Python compatible (3.8), like its siblings: the review runner loads it from
+``scripts/``.
 """
 
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Tuple  # noqa: UP035 -- evaluated on the review runner's Python 3.8
+import sys
+from typing import Dict, List, Optional, Tuple  # noqa: UP035 -- evaluated on the review runner's Python 3.8
 
 #: A per-parent tracker title: the filer's ``Deferred MEDIUM findings from #P``, a session's summarised
 #: ``Deferred MEDIUMs from #P: ...`` / ``Follow-up MEDIUM from #P: ...``. A theme tracker never matches.
 PER_PARENT_TITLE_RE = re.compile(r"^(?:Deferred|Follow-up) MEDIUM(?:s|\s+findings)?\s+from\s+#(\d+)\b")
 #: The older label-prefixed shape, ``deferred-medium: #<parent> <summary>`` (QTP #22252, hstack#5756).
 LABELLED_PER_PARENT_TITLE_RE = re.compile(r"^deferred-medium: #(\d+)\b")
-#: The per-parent writer's header lines: ``owner: <who>`` and ``**Source SHA:** `<sha>```, each alone on its line.
-PER_PARENT_OWNER_RE = re.compile(r"^owner: (.+)$")
+#: The per-parent writers' header lines: ``owner: <who>`` (the daemon's shell writer spells it ``Owner:``) and
+#: ``**Source SHA:** `<sha>```, each alone on its line.
+PER_PARENT_OWNER_RE = re.compile(r"^[Oo]wner: (.+)$")
 PER_PARENT_SHA_RE = re.compile(r"^\*\*Source SHA:\*\* `([0-9a-fA-F]{7,40})`[ \t]*$")
 #: A heading that opens (or reopens) a block of originals: its text starts with MEDIUM or HIGH.
 ORIGINALS_HEADING_RE = re.compile(r"\A(?:(?:source|deferred)\s+)?(?:MEDIUM|HIGH)S?\b", re.IGNORECASE)
@@ -230,3 +236,164 @@ def drop_plain_proposals(lines: List[str]) -> List[str]:  # noqa: UP006
         fence = _fence_after(lines[index], fence, _ANY_FENCE_RE)
         index += 1
     return kept
+
+
+#: A ``key: value`` line in block style: the key, and its value when it has one (a comment is no value).
+_SETTING_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?: +(?:#.*|([^ ].*)))?$")
+#: A quoted text without escapes, then a plain text that YAML reads as nothing but text.
+_QUOTED_TEXT_RE = re.compile(r"""(?:"([^"\\]*)"|'([^']*)')(?: +#.*)?""")
+_BARE_TEXT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_./-]*)(?: +#.*)?")
+_QUOTED = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+#: The list dashes that open a line, then a key: a quoted one, or a plain one that ends before any comment.
+_DASHES_RE = re.compile(r"(?:-(?: +|$))*")
+_KEY_RE = re.compile(rf"""(?:{_QUOTED}|[^\s"'\[{{#&*!|>%@`?](?:(?! #).)*?) *:(?: +|$)""", re.A)
+#: What a bracketed value is made of: quoted texts, brackets and commas, comments, plain words, blanks.
+_FLOW_TOKEN_RE = re.compile(rf"""{_QUOTED}|[\[\]{{}},]|(?<=[\s\[\]{{}},"'])#[^\n]*|[^\s"'\[\]{{}},]+|\s+""", re.S | re.A)
+#: YAML's line ends, and the characters it refuses anywhere. Its only blank is the space: a tab separates nothing.
+_LINE_END_RE = re.compile("\r\n|[\n\r\x85\u2028\u2029]")
+_UNPRINTABLE_RE = re.compile("[^\t\n\r -~\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+#: The bare words YAML reads as a boolean or as nothing.
+_NOT_TEXT = frozenset({"null", "true", "false", "yes", "no", "on", "off"})
+_Row = Tuple[int, str, bool]  # noqa: UP006 -- a line's indent, its text, and whether a value above still holds it
+
+
+def review_setting(config_text: str, key: str) -> Dict[str, object]:  # noqa: UP006
+    """``{key: value}`` of ``review.<key>`` in a ``.hstack.yaml`` text, ``{}`` when the file does not set it.
+
+    ``agent-review.sh`` runs its checks under ``/usr/bin/python3 -I``, which has no PyYAML on a macOS runner, so without
+    it :func:`_plain_setting` reads the text settings itself. A file the reader in use cannot read raises
+    ``ValueError`` with the reason: an unreadable policy is never read as unset."""
+    try:
+        import yaml  # noqa: PLC0415 -- optional: see above
+    except ImportError as exc:
+        try:
+            return _plain_setting(config_text, key)
+        except ValueError as problem:
+            raise ValueError(f"{sys.executable} has no PyYAML ({exc}), and the file cannot be read without it: "
+                             f"{problem}") from exc
+    try:
+        data = yaml.safe_load(config_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"the file is not parseable YAML: {exc}") from exc
+    if data is not None and not isinstance(data, dict):
+        raise ValueError("the file is not a mapping")
+    review = (data or {}).get("review")
+    if review is not None and not isinstance(review, dict):
+        raise ValueError("its `review` block is not a mapping")
+    return {key: review[key]} if review and key in review else {}
+
+
+def _plain_setting(config_text: str, key: str) -> Dict[str, object]:  # noqa: UP006
+    """:func:`review_setting` without PyYAML, for the one shape these settings have: a block-style ``review:`` mapping
+    whose *key* holds one text on its own line. Any other shape on the way to it raises, never a guess. It checks the
+    top-level keys and those of ``review``, not the YAML nested below other keys."""
+    if _UNPRINTABLE_RE.search(config_text) is not None:
+        raise ValueError("it holds a control character")
+    block = _setting_of(_rows("\n".join(raw.rstrip(" ") for raw in _LINE_END_RE.split(config_text))), 0, "review")
+    if block is None or (block[0] in ("{}", "null", "~") and not block[1]):
+        return {}
+    if block[0] is not None:
+        raise ValueError(f"its `review` block is not a block-style mapping (`review: {block[0]}`)")
+    found = _setting_of(block[1], block[1][0][0], key) if block[1] else None
+    if found is None:
+        return {}
+    text = None if found[1] or found[0] is None else _plain_text(found[0])
+    if text is None:
+        raise ValueError(f"review.{key} is not one text on its own line; write it in quotes")
+    return {key: text}
+
+
+def _rows(text: str) -> List[_Row]:  # noqa: UP006
+    """The lines of *text* but blanks and comments. A line below a plain or block text and deeper than it is that text:
+    its quotes open nothing."""
+    rows: List[_Row] = []  # noqa: UP006
+    start, closed, text_column = 0, 0, sys.maxsize
+    for line in text.split("\n"):
+        body = line.lstrip(" ")
+        depth, held = len(line) - len(body), start < closed
+        if body and not body.startswith("#") and (rows or body != "---"):
+            rows.append((depth, body, held))
+            if not held and depth <= text_column:
+                text_column, closed = _value_end(text, start, depth)
+        start += len(line) + 1
+    return rows
+
+
+def _value_end(text: str, start: int, depth: int) -> Tuple[int, int]:  # noqa: UP006
+    """Of the line at *start*: the column its plain or block text hangs from (``sys.maxsize`` without one), and where
+    its quoted or bracketed value ends, on this line or below."""
+    stop = (text + "\n").index("\n", start)
+    dashes = _DASHES_RE.match(text, start + depth, stop)
+    at = dashes.end() if dashes else start + depth
+    column = text.rindex("-", start, at) - start if at > start + depth else None
+    key = _KEY_RE.match(text, at, stop)
+    if key is not None:
+        column, at = at - start, key.end()
+    if at == stop or text[at] == "#":
+        return sys.maxsize, at
+    if text[at] in "\"'[{":
+        end = _closing(text, at)
+        if re.match(r" *(?:#|\n|$)", text[end:]) is None:
+            raise ValueError(f"{text[start:stop].strip()!r} holds more than one value")
+        return sys.maxsize, end
+    if column is None or text[at] in "&*!?%@`":
+        raise ValueError(f"{text[start:stop].strip()!r} is not a plain `key: value` line")
+    return column, at
+
+
+def _closing(text: str, at: int) -> int:
+    """Where the quoted or bracketed value that opens at *at* ends; one that never does, or a quote in the middle of a
+    plain word of a bracketed one, raises."""
+    opened, last, spaced = "", ",", False
+    token = _FLOW_TOKEN_RE.match(text, at)
+    while token is not None:
+        word = token.group()
+        starts = last in ("[", "{", ",", ":") or (spaced and last.endswith(":"))
+        if word[0] in "\"'" and not starts:
+            break
+        if word in ("[", "{"):
+            opened += word
+        elif word in ("]", "}"):
+            if opened[-1:] + word not in ("[]", "{}"):
+                break
+            opened = opened[:-1]
+        if not opened:
+            return token.end()
+        spaced = word[0] in " \t\n#" or (starts and word[0] in "&!")  # an anchor or a tag comes before its value
+        last = last if spaced else word
+        token = _FLOW_TOKEN_RE.match(text, token.end())
+    raise ValueError(f"no end was found for the value that opens at {text[at:].splitlines()[0]!r}")
+
+
+def _setting_of(rows: List[_Row], indent: int, name: str  # noqa: UP006
+                ) -> Optional[Tuple[Optional[str], List[_Row]]]:  # noqa: UP006, UP045
+    """``(its inline value or None, the rows below it)`` of the key *name* among the block-style keys at *indent*;
+    ``None`` when absent. A key set twice, a row at that level that is no ``key: value`` line, or one that reads like
+    a key inside a quoted or bracketed value, raises."""
+    found: Optional[Tuple[Optional[str], List[_Row]]] = None  # noqa: UP006, UP045
+    current = None
+    for depth, text, held in rows:
+        key = _SETTING_RE.match(text) if depth == indent else None
+        below = depth > indent or held or text.startswith("- ")  # a list may sit at its key's own indent
+        if key is None and (current is None or depth < indent and not held or not below):
+            raise ValueError(f"{text!r} is not a `key: value` line")
+        if key is None:
+            if current == name and found is not None:
+                found[1].append((depth, text, held))
+            continue
+        if held:
+            raise ValueError(f"{text!r} is inside the quoted or bracketed value of `{current}`")
+        current = key.group(1)
+        if current == name and found is not None:
+            raise ValueError(f"`{name}` is set twice")
+        found = (key.group(2), []) if current == name else found
+    return found
+
+
+def _plain_text(value: str) -> Optional[str]:  # noqa: UP045
+    """The text a YAML *value* written on one line holds, ``None`` when it may be anything else than a text."""
+    quoted = _QUOTED_TEXT_RE.fullmatch(value)
+    if quoted is not None:
+        return quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
+    bare = _BARE_TEXT_RE.fullmatch(value)
+    return bare.group(1) if bare is not None and bare.group(1).lower() not in _NOT_TEXT else None

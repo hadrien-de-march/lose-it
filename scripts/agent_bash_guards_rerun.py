@@ -150,6 +150,14 @@ def _leading_reason(segment: str) -> str | None:
     return None
 
 
+def _run_name(segment: str, matched: str, rules: list[tuple[re.Pattern[str], str]]) -> str:
+    """What names the run of ``segment``: the text its rule ``matched``, read with the continued lines joined as the
+    shell joins them, so ``--ref ma\\<newline>in`` is ``main`` in every reading (#7110)."""
+    joined = _core(segment.replace("\\\n", ""))
+    whole = next((found.group() for pattern, _ in rules if (found := pattern.match(joined))), matched)
+    return " ".join(whole.replace(_SPACE_MARK, " ").split())
+
+
 def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[str], list[tuple[str, str]]]:
     """``(refusals, overrides)``: why each unexcused segment is refused, and ``(segment, reason)`` of each override.
 
@@ -170,7 +178,7 @@ def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[
             if given is None:
                 refused.append(f"`{core[:120]}` {hit[1]}. {INSTEAD}")
             else:
-                seen.setdefault(" ".join(hit[0].replace(_SPACE_MARK, " ").split()), []).append((segment, given))
+                seen.setdefault(_run_name(segment, hit[0], rules), []).append((segment, given))
         for run, entries in seen.items():
             if len(entries) > len(overrides.get(run, [])):
                 overrides[run] = entries

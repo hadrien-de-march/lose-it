@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Private, bounded response storage for gh_etag_cache.py; keys never contain request text."""
+"""Private, bounded response storage for gh_etag_cache.py; keys never contain request text.
+
+An entry is read and replaced without a lock: a save is one atomic rename, and a read checks the age, the owner and
+the checksum of the one file it opened. Only the sweep that keeps the folder within its bounds takes ``.lock``, at
+most every ``SWEEP_SECONDS``, one caller at a time; no caller waits for it. Until 2026-12-23 every load and every save
+swept the whole folder under that lock (three sweeps of 3,368 entries for one GET), so on a loaded host a call spent
+12 s there after GitHub had answered.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +18,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 
 from gh_quota_ledger import CACHE_CAUSES, TOKEN_SHAPES
@@ -21,8 +27,11 @@ MAX_ENTRIES = 4096
 MAX_BYTES = 256 * 1024 * 1024
 MAX_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_AGE_SECONDS = 24 * 3600
+#: How long one sweep of the folder is good for: between two, it can pass its bounds by what a minute's calls save.
+SWEEP_SECONDS = 60.0
 _ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{1,1024}"')
 MAX_DIAGNOSTIC_LINES = 1000
+_TEMPORARY = ".tmp-"
 _DIAGNOSTIC_FILES = {"diagnostics.log", ".diagnostics.lock"}
 
 
@@ -146,15 +155,29 @@ def _append_diagnostic(path: Path, event: dict[str, object]) -> None:
         handle.truncate()
 
 
-@contextmanager
-def _locked(root: Path) -> Iterator[None]:
-    _private_directory(root)
+def _sweep_when_due(root: Path, events: CacheEvents) -> None:
+    """Sweep unless a sweep ended under ``SWEEP_SECONDS`` ago (its time is what ``.lock`` holds) or one is running."""
     fd = os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        if not _sweep_due(fd):
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        if _sweep_due(fd):  # nobody ended one between the first look and the lock
+            events.filesystem.sweep(root, time.time(), events)
+            os.pwrite(fd, repr(time.time()).ljust(20).encode(), 0)  # unrounded: rounded up, it is in the future
     finally:
         os.close(fd)
+
+
+def _sweep_due(fd: int) -> bool:
+    try:
+        last = float(os.pread(fd, 20, 0) or 0)
+    except ValueError:
+        return True
+    return not 0 <= time.time() - last < SWEEP_SECONDS
 
 
 def _sweep(root: Path, now: float, events: CacheEvents) -> None:
@@ -162,15 +185,8 @@ def _sweep(root: Path, now: float, events: CacheEvents) -> None:
     for path in root.iterdir():
         if path.name in {".lock", *_DIAGNOSTIC_FILES}:
             continue
-        info = path.lstat()
-        cause = _eviction_cause(info, now) if path.suffix == ".json" else ""
-        if cause:
-            events.fail("damaged", "evict", _entry_key(path), cause, DamagedEntry(cause))
-        if (path.suffix != ".json" or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-                or now - info.st_mtime >= MAX_AGE_SECONDS or info.st_mtime > now
-                or info.st_size > MAX_ENTRY_BYTES):
-            path.unlink(missing_ok=True)
-        else:
+        info = _kept(path, now, events)
+        if info is not None and not path.name.startswith(_TEMPORARY):  # one being written makes room for nobody
             entries.append((info.st_mtime, path, info.st_size))
     total = sum(size for _, _, size in entries)
     for index, (_, path, size) in enumerate(sorted(entries)):
@@ -178,6 +194,22 @@ def _sweep(root: Path, now: float, events: CacheEvents) -> None:
             break
         path.unlink(missing_ok=True)
         total -= size
+
+
+def _kept(path: Path, now: float, events: CacheEvents) -> os.stat_result | None:
+    """The entry's status, or ``None`` once it is gone: removed here when damaged, too old or no entry at all."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None  # a save's temporary file that has its final name by now
+    now = max(now, time.time())  # an entry saved since the caller read its clock is not from the future
+    cause = _eviction_cause(info, now) if path.suffix == ".json" else ""
+    if cause:
+        events.fail("damaged", "evict", _entry_key(path), cause, DamagedEntry(cause))
+    if cause or path.suffix != ".json" or now - info.st_mtime >= MAX_AGE_SECONDS:
+        path.unlink(missing_ok=True)
+        return None
+    return info
 
 
 def _entry_key(path: Path) -> str:
@@ -228,14 +260,18 @@ def load(root: Path, key: str, events: CacheEvents | None = None) -> StoredEntry
     events = events or CacheEvents(root)
     operation = "load"
     try:
-        with _locked(root):
-            operation = "evict"
-            events.filesystem.sweep(root, time.time(), events)
-            operation = "load"
-            try:
-                return events.filesystem.read(root / f"{key}.json")
-            except FileNotFoundError:
-                return None  # Only an absent entry is an ordinary miss.
+        _private_directory(root)
+        operation = "evict"
+        _sweep_when_due(root, events)
+        path = root / f"{key}.json"
+        _kept(path, time.time(), events)  # removes one that may not be served, so the read below misses
+        operation = "load"
+        try:
+            entry = events.filesystem.read(path)
+        except FileNotFoundError:
+            return None  # Only an absent entry is an ordinary miss.
+        # The age of the bytes read: the path was checked a moment earlier.
+        return entry if time.time() - entry.confirmed_at < MAX_AGE_SECONDS else None
     except (OSError, ValueError, TypeError) as exc:
         outcome = "damaged" if isinstance(exc, (ValueError, TypeError)) else "store-error"
         events.fail(outcome, operation, "" if operation == "evict" else key, failure_cause(exc), exc)
@@ -245,7 +281,8 @@ def load(root: Path, key: str, events: CacheEvents | None = None) -> StoredEntry
 def _atomic_write(path: Path, payload: bytes) -> None:
     import tempfile
 
-    fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    # Named as an entry: a sweep removes any other file at once, and this one is being written.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=_TEMPORARY, suffix=".json")
     temporary = Path(name)
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -256,7 +293,7 @@ def _atomic_write(path: Path, payload: bytes) -> None:
 
 
 def save(root: Path, key: str, etag: str, body: bytes, events: CacheEvents | None = None) -> None:
-    """Atomically save a bounded entry, then evict oldest entries under the same host-local lock."""
+    """Atomically save a bounded entry, then evict the oldest ones when a sweep is due."""
     if not _ETAG.fullmatch(etag) or len(body) > MAX_ENTRY_BYTES:
         return
     import base64
@@ -268,13 +305,10 @@ def save(root: Path, key: str, etag: str, body: bytes, events: CacheEvents | Non
     events = events or CacheEvents(root)
     operation = "save"
     try:
-        with _locked(root):
-            operation = "evict"
-            events.filesystem.sweep(root, time.time(), events)
-            operation = "save"
-            events.filesystem.write(root / f"{key}.json", payload)
-            operation = "evict"
-            events.filesystem.sweep(root, time.time(), events)
+        _private_directory(root)
+        events.filesystem.write(root / f"{key}.json", payload)
+        operation = "evict"
+        _sweep_when_due(root, events)
     except OSError as exc:
         events.fail("store-error", operation, "" if operation == "evict" else key, failure_cause(exc), exc)
 

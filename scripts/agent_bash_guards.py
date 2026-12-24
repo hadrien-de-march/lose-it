@@ -11,6 +11,8 @@ that keeps a secret out of the transcript.
 * grants (hstack#6573, :func:`grant_refusal`): no command whose text spells a name of the Claude review grant
   ledger (a ``crg-`` slot label, the grant label, the approval line), none that sends a file holding the approval
   line to GitHub, and no GitHub issue, label, comment or API command holding a value the guard cannot read;
+* zsh (``agent_bash_guards_zsh``): no expansion only zsh reads (``${(f)x}``, ``${x:h}``), which Claude Code cannot
+  read either, so it would stop the session on a permission question to the operator;
 * rerun (reference-consumer port, row a9, ``agent_bash_guards_rerun``): no whole-suite or whole-shard rerun (a
   ``remote-tests.sh`` call with no test file, a ``deploy-candidate.yml`` dispatch, a consumer's own rules from
   ``full_rerun_rules``) unless the segment carries ``<PREFIX>_FULL_RUN_REASON="<why>"``; the guard never raises.
@@ -49,6 +51,7 @@ try:
     import agent_bash_guards_search as SEARCH
     import agent_bash_guards_secrets as SECRETS
     import agent_bash_guards_stash as STASH
+    import agent_bash_guards_zsh as ZSH
     from agent_bash_guards_shell import ShellReadError, Simple, resolve_dir, simple_commands
 except ModuleNotFoundError as _absent:
     # A half-synced repository. The hook is registered with ``onFailure: block``, so the exit 1 of an uncaught import
@@ -265,11 +268,12 @@ def refusals(command: str, cwd: str, home: str, heavy: tuple[str, ...]) -> list[
 
 
 def _closed_refusals(command: str, cwd: str, home: str) -> list[tuple[str, str, str]]:
-    """The two guards that read the whole command text and never raise, so they fail closed: grants, then secrets."""
+    """The guards that read the whole command text and never raise: grants and secrets (closed on doubt), then zsh."""
     grant = grant_refusal(command, cwd)
-    reason = SECRETS.refusal(command, cwd, home)
+    reason, form = SECRETS.refusal(command, cwd, home), ZSH.refusal(command)
     return ([] if grant is None else [("grants", grant[1], grant[0])]) + (
-        [] if reason is None else [("secrets", SECRETS.OVERRIDE_KEY, reason)])
+        [] if reason is None else [("secrets", SECRETS.OVERRIDE_KEY, reason)]) + (
+        [] if form is None else [("zsh", ZSH.OVERRIDE_KEY, form)])
 
 
 def _join(*parts: str) -> str:
@@ -353,7 +357,7 @@ def decide(raw: str, config: Path | None = None, log: Path | None = None) -> tup
         # fast path; the other guards keep it.
         closed = _closed_refusals(command, str(cwd), home) + again
         code, message = _settle(closed, payload, log) if closed else (ALLOW, "")
-        return code, _join(message, again_note)
+        return code, _join(message, ZSH.unread(command, PREFIX), again_note)
     heavy, note = heavy_roots(config, home)
     try:
         refused = refusals(command, str(cwd), home, heavy) + again
@@ -366,14 +370,28 @@ def decide(raw: str, config: Path | None = None, log: Path | None = None) -> tup
     return code, _join(message, note, again_note)
 
 
+def _ask_first(raw: str, message: str) -> dict[str, object]:
+    """The stdout of a call no guard refused: the question of the ask-first rules, if one asks (hstack#7339), and the
+    guards' own message. The module is read here, so its absence is said and stops nothing."""
+    try:
+        from ask_first import answer
+        output = answer(json.loads(raw)) or {}
+    except (ImportError, SyntaxError, ValueError) as exc:
+        output = {"systemMessage": f"hstack/ask-first: not checked ({type(exc).__name__}: {exc}); run hstack sync"}
+    said = _join(message, str(output.get("systemMessage") or ""))
+    return {**output, "systemMessage": said} if said else output
+
+
 def main(stdin: TextIO | None = None, stderr: TextIO | None = None, stdout: TextIO | None = None) -> int:
     """Read one hook input and return the hook's exit code. The message goes to stderr; on an allowed call it also
     goes to stdout as a ``systemMessage``, since Claude Code shows a successful hook's stderr to nobody."""
-    code, message = decide((stdin or sys.stdin).read())
+    raw = (stdin or sys.stdin).read()
+    code, message = decide(raw)
     if message:
         print(message, file=stderr or sys.stderr)
-    if message and code == ALLOW:
-        print(json.dumps({"systemMessage": message}), file=stdout or sys.stdout)
+    output = _ask_first(raw, message) if code == ALLOW else None
+    if output:
+        print(json.dumps(output), file=stdout or sys.stdout)
     return code
 
 

@@ -50,6 +50,16 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; the call goes on\" >&2; exit 1; }; hook=\"$repo_root/scripts/ask_first.py\"; [ -f \"$hook\" ] || { echo \"hstack/ask-first: $hook is missing, so this call was NOT checked; run hstack sync\" >&2; exit 1; }; exec python3 -I \"$hook\"",
+            "timeout": 60
+          }
+        ]
       }
     ],
     "PostToolUse": [

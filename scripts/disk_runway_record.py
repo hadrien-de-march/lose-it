@@ -39,8 +39,8 @@ refused. ``--host`` is a non-empty name without surrounding whitespace.
 The board (``scripts/check_platform/disk_runway.py``) only READS this format. Exit 0 once the line is written; 1 when
 free space cannot be read, the ledger cannot be written, the ledger holds a malformed record or a grower is
 unmeasured (the sample IS written; each is named on stderr, a record with its line number); 2 on bad arguments
-(``--keep-days`` is at most 36500 and ``--floor-gib`` at most 1048576, refused before anything is written), or a
-growers file that is not a regular UTF-8 file or declares a line that is not a path. Ported from a consumer repository.
+(``--keep-days`` at most 36500, ``--floor-gib`` at most 1048576, refused before anything is written), or a growers file
+that is not regular UTF-8, declares a non-path line or, named by ``--growers-file``, is absent. Ported from a consumer.
 """
 
 from __future__ import annotations

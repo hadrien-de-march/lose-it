@@ -13,6 +13,9 @@ The trees of an actor:
 * repo x none: each of the repo's ``cache_roots``;
 * other x runtime: a pool directory that matches no repo, measured as one tree.
 
+An actor's figure counts its trees on every volume; the part on another volume than the home directory's, whose free
+space the host totals read, is kept beside it (``away``), so the totals never add it to that free space.
+
 Measuring runs under ONE deadline (``--disk-seconds``). With the layout's ``disk_cache``, a tree whose cached size
 is still valid is not walked, and the others are walked never-measured, then oldest, first
 (``actor_resources_disk_cache.py``). A tree with no size younger than the cache's max age at the deadline stays
@@ -28,14 +31,14 @@ import importlib
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from actor_resources_config import Layout, Repo, normal, repo_named
-from actor_resources_disk_cache import CACHED, TreeCache
+from actor_resources_disk_cache import CACHED, TreeCache, off_volume
+from actor_resources_disk_cache import DiskUsage as DiskUsage  # re-exported: callers read it here
 from actor_resources_procs import NO_RUNTIME, OTHER, TOTAL_SECONDS_FLAG, Total, now
 
 GIB = 1024 ** 3
@@ -52,34 +55,6 @@ DISK_SECONDS_FLAG = "--disk-seconds"
 #: stops waiting for it: a reader stuck in an uninterruptible read on a full disk never answers, and one such
 #: tree used to hold the whole measure until the recorder's outer bound discarded it, recording nothing.
 READER_GRACE_SECONDS = 15.0
-
-
-@dataclass
-class DiskUsage:
-    trees: int = 0
-    measured: int = 0
-    private_bytes: int = 0
-    reasons: list[str] = field(default_factory=list)
-    net_gib_per_h: float | None = None
-    held: int | None = None
-    #: Why the trees were never listed (the measure's total ran out first): the cell is UNMEASURED, never a 0.
-    unlisted: str = ""
-    #: Of ``measured``, the trees whose size came from the cache, and the age in seconds of the oldest one used.
-    cached: int = 0
-    oldest_cached_seconds: float = 0.0
-
-    def cache_fields(self) -> dict[str, object]:
-        """The cell's cache keys, present only when the cache stood for a tree (older lines keep their shape)."""
-        if not self.cached:
-            return {}
-        return {"trees_cached": self.cached, "cache_oldest_age_seconds": round(self.oldest_cached_seconds)}
-
-    def status(self) -> str:
-        if self.unlisted:
-            return "unmeasured"
-        if self.trees == 0:
-            return "none"
-        return "measured" if self.measured == self.trees else ("partial" if self.measured else "unmeasured")
 
 
 def repo_for_directory(name: str, repos: Sequence[Repo]) -> str | None:
@@ -167,8 +142,8 @@ def measure_trees(trees: Sequence[tuple[tuple[str, str], str]], measure: Measure
                   tree_seconds: float = TREE_TIMEOUT_SECONDS, flag: str = DISK_SECONDS_FLAG,
                   deadline_hit: threading.Event | None = None,
                   total_end: float | None = None,
-                  cache: TreeCache | None = None,
-                  grace: float = READER_GRACE_SECONDS) -> dict[tuple[str, str], DiskUsage]:
+                  cache: TreeCache | None = None, grace: float = READER_GRACE_SECONDS,
+                  elsewhere: Collection[str] = ()) -> dict[tuple[str, str], DiskUsage]:
     """Private bytes per actor; without a reader, or past the deadline, a tree stays unmeasured with its reason.
     One tree gets at most ``tree_seconds`` (``--tree-seconds``) of the time left. ``flag`` names the option that
     set ``seconds``: ``--total-seconds`` when the measure's total deadline left less than ``--disk-seconds``.
@@ -177,7 +152,8 @@ def measure_trees(trees: Sequence[tuple[tuple[str, str], str]], measure: Measure
     ``total_end`` is the measure's total's absolute end on ``clock``: no tree is read at or past it. ``cache``
     walks only the trees without a valid cached size, oldest first, and answers for the rest; it is saved after.
     A tree it only refreshes (``TreeCache.to_refresh``) starts a walk only while a whole ``tree_seconds`` is left,
-    and never marks the deadline hit: its valid size stands when it is not walked."""
+    and never marks the deadline hit: its valid size stands when it is not walked. The trees at the ``elsewhere``
+    paths (``off_volume``) are tallied in ``away`` too."""
     real_start, started = time.monotonic(), clock()  # fixed first: counting the trees is charged to it (hstack#5768)
     deadline = started + seconds if total_end is None else min(started + seconds, total_end)
     # Real time, absolute: cache planning below is charged to it, never given a fresh budget (hstack#6147).
@@ -186,7 +162,7 @@ def measure_trees(trees: Sequence[tuple[tuple[str, str], str]], measure: Measure
     for actor, _path in trees:
         usage.setdefault(actor, DiskUsage()).trees += 1
     if measure is None or not trees:
-        return usage
+        return _without_reader(usage, trees, elsewhere)
     reader = measure
     not_reached = f"null:not reached before the {flag} deadline"
 
@@ -202,7 +178,14 @@ def measure_trees(trees: Sequence[tuple[tuple[str, str], str]], measure: Measure
 
     ordered = _interleave(trees)
     bound = (hard_end, functools.partial(_stuck, deadline_hit, grace, flag), not_reached)
-    _tally(usage, ordered, _answers([path for _actor, path in ordered], (one, spare), workers, cache, bound))
+    _tally(usage, ordered, _answers([path for _actor, path in ordered], (one, spare), workers, cache, bound), elsewhere)
+    return usage
+
+
+def _without_reader(usage: dict[tuple[str, str], DiskUsage], trees: Sequence[tuple[tuple[str, str], str]],
+                    elsewhere: Collection[str]) -> dict[tuple[str, str], DiskUsage]:
+    """``usage`` with every tree unmeasured for want of a reader, and still told apart by volume."""
+    _tally(usage, trees, [f"null:{MISSING_READER}"] * len(trees), elsewhere)
     return usage
 
 
@@ -283,24 +266,42 @@ def _answers(paths: Sequence[str], walkers: tuple[Callable[[str], str], Callable
 
 
 def _tally(usage: dict[tuple[str, str], DiskUsage], ordered: Sequence[tuple[tuple[str, str], str]],
-           results: Sequence[str]) -> None:
-    """Add each tree's answer to its actor's row: bytes measured, a tree gone, or the reason it is unmeasured."""
+           results: Sequence[str], elsewhere: Collection[str] = ()) -> None:
+    """Add each tree's answer to its actor's row, and to the row's ``away`` part for a tree on another volume."""
     for (actor, path), result in zip(ordered, results, strict=True):
         row = usage[actor]
-        if result.startswith(CACHED):
-            result, age = result.removeprefix(CACHED).split(":")
-            row.cached += 1
-            row.oldest_cached_seconds = max(row.oldest_cached_seconds, float(age))
-        if result.isdigit():
-            row.measured += 1
-            row.private_bytes += int(result)
-        elif result == "absent":
-            row.trees -= 1  # removed between the listing and the measurement: not a tree any more
-        elif len(row.reasons) < 3:
-            row.reasons.append(f"{path}: {result.removeprefix('null:')}")
+        _count(row, path, result)
+        if path in elsewhere:
+            row.away = row.away or DiskUsage()
+            row.away.trees += 1
+            _count(row.away, path, result)
 
 
-NetRates = dict[tuple[str, str], tuple[float | None, int]]
+def _count(row: DiskUsage, path: str, result: str) -> None:
+    """One tree's answer in ``row``: bytes measured, a tree gone, or the reason it is unmeasured."""
+    if result.startswith(CACHED):
+        result, age = result.removeprefix(CACHED).split(":")
+        row.cached += 1
+        row.oldest_cached_seconds = max(row.oldest_cached_seconds, float(age))
+    if result.isdigit():
+        row.measured += 1
+        row.private_bytes += int(result)
+    elif result == "absent":
+        row.trees -= 1  # removed between the listing and the measurement: not a tree any more
+    elif len(row.reasons) < 3:
+        row.reasons.append(f"{path}: {result.removeprefix('null:')}")
+
+
+class NetRate(NamedTuple):
+    """One actor's net GiB/h (None: no tree size is known), its worktrees held (None: no event), and why the rate is
+    an estimate (``worktree_events_net``'s ``estimate``), ``""`` for one resting on measured trees."""
+
+    gib_per_h: float | None
+    held: int | None
+    estimate: str = ""
+
+
+NetRates = dict[tuple[str, str], NetRate]
 
 
 def by_layout_name(events: list[dict[str, object]], layout: Layout) -> list[dict[str, object]]:
@@ -313,7 +314,7 @@ def by_layout_name(events: list[dict[str, object]], layout: Layout) -> list[dict
 
 
 def net_rates(window: str, layout: Layout | None = None) -> tuple[NetRates | None, str]:
-    """((repo, runtime) -> (net GiB/h, worktrees held), note) from row 1's event log over ``window``, keyed by the
+    """((repo, runtime) -> its ``NetRate``, note) from row 1's event log over ``window``, keyed by the
     layout's repo names (the event log's own names without a layout).
 
     Only an intact log is read: one unreadable line may be a lost claim or release, which changes both the sign of
@@ -338,7 +339,8 @@ def net_rates(window: str, layout: Layout | None = None) -> tuple[NetRates | Non
     net.require_intact(rows, unreadable, log, window)  # a lost or unplaceable event would change a rate: refused
     named = rows if layout is None else by_layout_name(rows, layout)
     table = net.net_rows(named, hours, datetime.datetime.now(datetime.UTC))
-    rates = {(str(row["repo"]), str(row["runtime"])): (row["net_gib_per_h"], int(row["held"])) for row in table}
+    rates = {(str(row["repo"]), str(row["runtime"])): NetRate(row["net_gib_per_h"], int(row["held"]), row["estimate"])
+             for row in table}
     return rates, f"net disk: {len(rows)} event(s) of {log} over {window}"
 
 
@@ -366,16 +368,20 @@ def net_rates_within(window: str, layout: Layout, total: Total) -> tuple[NetRate
 
 def read_disk(args: argparse.Namespace, layout: Layout, total: Total) -> tuple[dict[tuple[str, str], DiskUsage], bool]:
     """The trees measured within ``--disk-seconds`` or what is left of the measure's ``total``; the phase is cut
-    only when the total set the deadline and that deadline stopped a tree (``deadline_hit``, hstack#5760)."""
+    only when the total set the deadline and that deadline stopped a tree (``deadline_hit``, hstack#5760). When the
+    total ends while the trees are told apart by volume, no size is claimed, a cached one included: each tree reads
+    not reached, never bytes of an unknown volume."""
     measure = load_measure()
     trees = total.within(TREE_PHASE, lambda: discover_trees(layout, OTHER, NO_RUNTIME))
     if trees is None:
         return unlisted(layout), measure is not None
+    elsewhere = total.within(TREE_PHASE, lambda: off_volume([path for _actor, path in trees], Path.home()))
     end, flag = total.phase_end(args.disk_seconds, DISK_SECONDS_FLAG)  # the end and its flag from one reading
     hit = threading.Event()
-    cache = TreeCache(layout.disk_cache) if layout.disk_cache is not None and measure is not None else None
+    cached = layout.disk_cache if measure is not None and elsewhere is not None else None
+    cache = TreeCache(cached) if cached is not None else None
     found = measure_trees(trees, measure, end - now(), clock=now, tree_seconds=args.tree_seconds, flag=flag,
-                          deadline_hit=hit, total_end=end, cache=cache)
+                          deadline_hit=hit, total_end=end, cache=cache, elsewhere=elsewhere or ())
     if flag == TOTAL_SECONDS_FLAG and hit.is_set():
         total.record_cut(TREE_PHASE)
     return found, measure is not None

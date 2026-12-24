@@ -379,12 +379,12 @@ def collect(ctx: Context) -> list[Row]:
     """One read. A failed read is UNKNOWN, one row per kind (exit 2, a stderr line), like ``guarded``.
 
     The ``issues_tracker_tail`` rows (consumer-port row d2) and the ``backlog_no_ci_run`` rows (hstack#4631) grade the same
-    answer, so they add no GitHub call.
-    """
+    answer, so they add no GitHub call."""
     try:
         reading = read(ctx)
     except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
         targets = (*TARGETS, (backlog_tracker_tail.ROW, backlog_tracker_tail.TARGET),
+                   (backlog_theme_cap.ROW, backlog_theme_cap.TARGET),
                    (backlog_runless.ROW_NONE, backlog_runless.target(ctx)))
         return [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
     return [*rows(reading), *backlog_tracker_tail.rows(ctx.now, reading.tail),

@@ -34,7 +34,7 @@ FALLBACK_FINDINGS_TEXT = (
 _CANONICAL_REVIEW_FOOTER_PHRASES = (
     r"Reviewer infrastructure failed before a valid review verdict was produced\.",
     r"\*\*One or more DESIGN_CONFLICT findings require a user decision",
-    r"Per CLAUDE\.md, every HIGH finding must be addressed before merge\.",
+    r"Per CLAUDE\.md, every HIGH(?: and MEDIUM)? finding must be addressed before merge\.",  # or a consumer script's
     r"Deterministic canonical-sync PASS:",
     r"Reviewer returned PASS with no blocking findings\.",
 )

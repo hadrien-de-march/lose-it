@@ -30,7 +30,16 @@ TICK_OK = re.compile(r"^=== tick OK \S+ ===$")
 TICK_FAILED = "merge-janitor-tick FAILED"
 #: A result line that names one of these words is a failure.
 FAILURE_WORD = re.compile(r"\b(FAILED|FATAL)\b")
-LAST_EXIT = re.compile(r"^\s*last exit code = (.+?)\s*$", re.MULTILINE)
+#: The job's own last-run lines (one tab: never a nested block's). When launchd stopped the job's previous run with a
+#: signal (a deploy's restart sends SIGTERM), ``launchctl print`` carries no ``last exit code`` line, only
+#: ``last terminating signal = Terminated: 15``.
+LAST_RUN = re.compile(r"^\t(last exit code|last terminating signal) = (.+?)\s*$", re.MULTILINE)
+RUNNING = re.compile(r"^\tstate = running\s*$", re.MULTILINE)
+_SIGNAL_NUMBER = re.compile(r":\s*(\d+)$")
+#: A run ended by signal N reads as exit 128 + N, the shell's convention: SIGTERM is 143, SIGKILL 137.
+SIGNALLED = 128
+#: 128 + SIGTERM: how a stopped job's exit reads.
+STOPPED = SIGNALLED + 15
 NOT_LOADED = "Could not find service"
 OK, FAILED = "OK", "FAILED"
 
@@ -111,11 +120,12 @@ def newest_result(lines: Sequence[str], pattern: str) -> str | None:
     return None
 
 
-def launchctl_last_exit(label: str) -> int | None:
-    """``launchctl print``'s last exit code of ``label`` in this user's GUI domain; ``None``: it never exited.
+def launchctl_last_run(label: str) -> tuple[int | None, bool]:
+    """(last exit, running) of ``label`` in this user's GUI domain, read by ``launchctl print``; see
+    :func:`printed_last_run`.
 
     Raises :class:`MeasureError` when ``launchctl`` is absent (not macOS), the unit is not loaded, or the
-    answer carries no parseable ``last exit code``.
+    answer carries no parseable last exit (``last exit code`` or ``last terminating signal``).
     """
     launchctl = shutil.which("launchctl")
     if launchctl is None:
@@ -126,10 +136,29 @@ def launchctl_last_exit(label: str) -> int | None:
     if proc.returncode != 0:
         detail = "not loaded" if NOT_LOADED in answer else f"exit {proc.returncode}"
         raise MeasureError(f"launchctl print {target}", f"{detail}: {answer[-200:]}")
-    found = LAST_EXIT.search(proc.stdout)
-    if found is None:
-        raise MeasureError(f"launchctl print {target}", "the answer carries no `last exit code = ...` line")
-    return _exit_code(found.group(1), target)
+    return printed_last_run(proc.stdout, target)
+
+
+def printed_last_run(answer: str, target: str) -> tuple[int | None, bool]:
+    """(last exit, running) of a ``launchctl print`` answer; the exit is ``None`` when the job never exited.
+
+    A ``last exit code`` line wins; without one, ``last terminating signal`` reads as 128 + its number. An answer
+    with neither, or with one that does not parse, raises :class:`MeasureError` naming ``target``.
+    """
+    lines: dict[str, str] = {}
+    for key, value in LAST_RUN.findall(answer):
+        lines.setdefault(key, value)
+    running = RUNNING.search(answer) is not None
+    if "last exit code" in lines:
+        return _exit_code(lines["last exit code"], target), running
+    signal = lines.get("last terminating signal")
+    if signal is None:
+        raise MeasureError(f"launchctl print {target}",
+                           "no `last exit code = ...` line, and no `last terminating signal = ...` line")
+    number = _SIGNAL_NUMBER.search(signal)
+    if number is None:
+        raise MeasureError(f"launchctl print {target}", f"unparseable last terminating signal {signal!r}")
+    return SIGNALLED + int(number.group(1)), running
 
 
 def _exit_code(text: str, target: str) -> int | None:

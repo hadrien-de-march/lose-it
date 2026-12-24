@@ -68,18 +68,29 @@ def _cut_key(member: str) -> str:
     return f"tier-wait:listing-cut:{member}"
 
 
-def new_listing(ctx: Context, member: str) -> None:
-    """A live board run lists ``member`` again: where the last one was cut no longer counts."""
+@contextlib.contextmanager
+def one_listing(ctx: Context, member: str) -> Iterator[None]:
+    """``member``'s runs listing, from its first step to its last. A live board run lists it again: where the last one
+    was cut no longer counts. An offline replay that ends it and still holds a cut never met the step the cut names: the
+    record is damaged, whatever its type or text, and is refused by name. Read as "no cut", it would let a listing
+    nobody verified pass for a complete one."""
     if not ctx.offline:
         ctx.gh.discard([_cut_key(member)])
+    yield
+    cut = ctx.gh.peek(_cut_key(member), 0.0) if ctx.offline else None
+    if cut is not None:
+        raise MeasureError(f"read the cached {_cut_key(member)}",
+                           f"expected a step of this listing, got {str(cut)[:200]!r}")
 
 
 @contextlib.contextmanager
 def listing_step(ctx: Context, member: str, step: str) -> Iterator[None]:
     """One read of ``member``'s runs listing. The step the call budget refuses is recorded, and an offline replay is
-    refused at that same step, whatever older answer the cache still holds for it."""
-    if ctx.offline and ctx.gh.peek(_cut_key(member), 0.0) == step:
-        raise CallBudgetExhausted(f"the recorded board run's call budget refused {step}")
+    refused at that same step, whatever older answer the cache still holds for it. A record that names no step of the
+    listing is refused where the listing ends (:func:`one_listing`)."""
+    if ctx.offline:
+        if ctx.gh.peek(_cut_key(member), 0.0) == step:
+            raise CallBudgetExhausted(f"the recorded board run's call budget refused {step}")
     try:
         yield
     except CallBudgetExhausted:
@@ -106,6 +117,15 @@ class Unread:
     #: ``member:run:attempt`` -> ``[kind, why, the job-page errors it met]``: what :meth:`replay` reads offline.
     kept: dict[str, list[object]] = field(default_factory=dict)
 
+    @classmethod
+    def begin(cls, ctx: Context) -> Unread:
+        """A new reading. A live one drops the last board run's record first, so a reading that is interrupted before
+        :meth:`finish` leaves none: a replay never explains its gaps with an earlier run's reasons, nor grades what
+        the interrupted reading left as a whole sample."""
+        if not ctx.offline:
+            ctx.gh.discard([UNREAD_KEY])
+        return cls()
+
     def add(self, member: str, run: Run, sampled: bool, error: Exception, met: list[str]) -> None:
         """Run ``run`` was not read: ``error`` is one of :data:`UNREAD_ERRORS`."""
         self._name(member, run, sampled, _KINDS[type(error)], str(error), met)
@@ -117,9 +137,20 @@ class Unread:
             (self.refused if kind == "refused" else self.missing).append(why)
         self.kept[f"{member}:{run.id}:{run.attempt}"] = [kind, why, met]
 
-    def keep(self, gh: GhReader) -> None:
-        """Record the unread runs of this board run, replacing the last one's."""
-        gh.remember(UNREAD_KEY, -1.0, lambda: self.kept)
+    def finish(self, ctx: Context) -> None:
+        """The reading reached its end. A live one records its unread runs, an empty record when it read them all. A
+        replay needs that record even when every job page it asked for was cached: without it the last live reading
+        was interrupted, and the pages may be those of an earlier one."""
+        if not ctx.offline:
+            ctx.gh.remember(UNREAD_KEY, -1.0, lambda: self.kept)
+            return
+        saved = ctx.gh.peek(UNREAD_KEY, 0.0)
+        if saved is None:
+            raise MeasureError(f"read the cached {UNREAD_KEY}", "absent: the last board run was interrupted before the "
+                               "end of its reading (or ran before this record existed); rerun without --offline")
+        if not isinstance(saved, dict):
+            raise MeasureError(f"read the cached {UNREAD_KEY}", f"expected an object of unread runs, got "
+                               f"{str(saved)[:200]!r}; rerun without --offline")
 
     def replay(self, gh: GhReader, member: str, run: Run, sampled: bool, miss: OfflineMiss) -> list[str]:
         """``run`` named again as the recorded board run named it, and the job-page errors it met then. A page missing
