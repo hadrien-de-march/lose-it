@@ -250,11 +250,13 @@ def day_entries(db_bytes: bytes, day: date) -> list[DayEntry]:
 _DAY_BUDGET_SQL = "SELECT BudgetCalories AS budget FROM DailyLogEntries WHERE Date = ?"
 _DAY_FOOD_SQL = (
     "SELECT COALESCE(SUM(Calories), 0) FROM FoodLogEntries"
-    " WHERE Date = ? AND Deleted = 0 AND Calories >= 0"
+    " WHERE Date = ? AND (Deleted IS NULL OR Deleted = 0) AND Calories >= 0"
 )
+#: ``ExerciseLogEntries.Deleted`` 1 is a deletion; 4 is a flag on a live entry
+#: (see :mod:`lose_it.core.exercise_log_db`), so only 1 is left out.
 _DAY_EXERCISE_SQL = (
     "SELECT COALESCE(SUM(CaloriesBurned), 0) FROM ExerciseLogEntries"
-    " WHERE Date = ? AND Deleted = 0 AND CaloriesBurned >= 0"
+    " WHERE Date = ? AND (Deleted IS NULL OR Deleted <> 1) AND CaloriesBurned >= 0"
 )
 
 

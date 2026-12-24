@@ -203,7 +203,7 @@ def goals_database(*, budget_row: bool = True) -> bytes:
             )
         connection.executemany(
             "INSERT INTO ExerciseLogEntries VALUES (?, ?, ?)",
-            [(DAY_NUM, 300.0, 0), (DAY_NUM, 120.0, 0), (DAY_NUM, 500.0, 1), (DAY_NUM - 1, 50.0, 0)],
+            [(DAY_NUM, 300.0, 0), (DAY_NUM, 120.0, 4), (DAY_NUM, 500.0, 1), (DAY_NUM - 1, 50.0, 0)],
         )
         connection.commit()
         return connection.serialize()
@@ -215,7 +215,9 @@ def test_day_goals_read_the_budget_and_sum_the_live_entries():
     goals = account_db.day_goals(goals_database(), DAY)
     assert goals.calorie_budget == 2100.5
     assert goals.calories_consumed == 275.0, "150 + 80 + 45; the deleted 999 is left out"
-    assert goals.exercise_calories == 420.0, "the deleted 500 and the other day are left out"
+    assert goals.exercise_calories == 420.0, (
+        "flag 4 is live; the deleted 500 and the other day are out"
+    )
     assert goals.calories_remaining == 2100.5 - 275.0 + 420.0
 
 
