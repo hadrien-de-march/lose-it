@@ -12,7 +12,7 @@ from ._cli_output import (
     _emit_error,
     _emit_structured,
     _output_format,
-    _print_diary,
+    _print_day,
     _print_search_results,
     _resolve_pick,
 )
@@ -242,12 +242,16 @@ def diary(
         str | None, typer.Option("--date", help="Target date YYYY-MM-DD (default: today)")
     ] = None,
 ) -> None:
-    """List the diary for a given date (default: today)."""
+    """List the diary for a given date (default: today), with its calorie budget.
+
+    Read from the account database (one download, read-only): the web service
+    the diary came from is gone since 2026-12-17.
+    """
     fmt = _output_format(ctx)
     when = parse_date_arg(on_date)
     logger.info("cli.diary: date={d}", d=when.isoformat())
     with _open_loseit(ctx) as li:
-        es = li.diary(when)
+        es, goals = li.diary_with_goals(when)
     if fmt is not OutputFormat.text:
         _emit_structured(
             fmt,
@@ -255,10 +259,11 @@ def diary(
                 "date": when.isoformat(),
                 "count": len(es),
                 "entries": [e.to_dict() for e in es],
+                "goals": goals.to_dict(),
             },
         )
     else:
-        _print_diary(es, when)
+        _print_day(es, goals, when)
 
 
 @app.command(name="describe-food")

@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from lose_it.core import food_log_write, gateway
-from lose_it.core.food_log import MEASURE_GRAM, FoodLogEntry
+from lose_it.core.food_log import MEASURE_GRAM, FoodLogEntry, FoodLogError
 from lose_it.core.food_log_write import (
     FoodLogWriteError,
     add_food_entries,
@@ -66,6 +66,8 @@ class RowsGateway(FakeGateway):
         self.hide_food_rows = False
         self.omit_measure: int | None = None
         self.stale_active = False
+        self.whole_seconds = False
+        self.resize: float | None = None
 
     def _apply(self, tx: bytes, now: int) -> bytes:
         self.transactions.append(tx)
@@ -80,10 +82,24 @@ class RowsGateway(FakeGateway):
             return
         if number == 2 and self.stale_active:
             row = ActiveFoodRow.decode(raw)
-            raw = replace(row, last_updated=row.last_updated - 1).encode()
+            raw = replace(row, last_updated=_cut(row.last_updated) - 1000).encode()
+        if self.whole_seconds:
+            raw = _whole_seconds(number, raw)
         self.food_rows.append((number, raw))
 
+    def _apply_entries(self) -> None:
+        """Entries as the 2026-12-24 server keeps them: lastUpdated cut to the second, resized if asked."""
+        for key, (raw, at) in list(self.entries.items()):
+            entry = FoodLogEntry.decode(raw)
+            context = replace(entry.context, last_updated=_cut(entry.context.last_updated))
+            serving = entry.serving
+            if self.resize is not None:
+                serving = replace(serving, quantity=serving.quantity * self.resize)
+            self.entries[key] = (replace(entry, context=context, serving=serving).encode(), at)
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.whole_seconds:
+            self._apply_entries()
         response = super().__call__(request)
         if not self.food_rows:
             return response
@@ -91,6 +107,18 @@ class RowsGateway(FakeGateway):
         return httpx.Response(
             200, content=response.content + _bytes_field(3, _int_field(1, 2) + rows)
         )
+
+
+def _cut(epoch_ms: int) -> int:
+    return epoch_ms - epoch_ms % 1000
+
+
+def _whole_seconds(number: int, raw: bytes) -> bytes:
+    if number == 2:
+        row = ActiveFoodRow.decode(raw)
+        return replace(row, last_updated=_cut(row.last_updated)).encode()
+    serving = FoodServingRow.decode(raw)
+    return replace(serving, last_updated=_cut(serving.last_updated)).encode()
 
 
 @pytest.fixture
@@ -235,3 +263,55 @@ def test_last_used_is_local_hours_since_2001():
     two_am_utc = (978_307_200 + 2 * 3600) * 1000
     assert last_used_hour(two_am_utc, 1) == 3
     assert last_used_hour(two_am_utc + 59 * 60_000, -6) == -4
+
+
+# ── the server build of 2026-12-24 ──────────────────────────────────────────
+
+CUP = AppServing("1 cup", 1.0, 1.0, 3, "Cup", "Cups", True)
+ML_CUP = AppServing("236.588 ml", 1.0, 236.588, 11, "Milliliter", "Milliliters", False)
+ML_ONLY_FOOD = replace(
+    SEARCH_FOOD,
+    name="Test Grape Salad",
+    nutrients={"calories": 310.0, "total_fat_g": 24.0, "protein_g": 17.0},
+    servings=(CUP, ML_CUP),
+)
+
+
+def test_food_rows_stored_without_their_milliseconds_pass_the_new_food_check(server, http):
+    server.whole_seconds = True
+    entry = _entry()
+    written = add_food_entries(http, [entry], new_foods=[SEARCH_FOOD])
+    assert [w.entry_id for w in written] == [entry.context.unique_id.hex()]
+    stored = [ActiveFoodRow.decode(raw) for n, raw in server.food_rows if n == 2]
+    assert stored and all(row.last_updated % 1000 == 0 for row in stored)
+    assert len(server.transactions) == 1
+
+
+def test_food_rows_a_whole_second_older_than_sent_still_raise(server, http):
+    server.whole_seconds, server.stale_active = True, True
+    with pytest.raises(FoodLogWriteError, match="food rows of new foods"):
+        add_food_entries(http, [_entry()], new_foods=[SEARCH_FOOD])
+    assert len(server.transactions) == 1
+
+
+def test_an_ml_only_food_is_sent_in_ml_at_the_stored_precision_and_matches(server, http):
+    server.whole_seconds = True
+    entry = _entry(179.349032, "ml", ML_ONLY_FOOD)
+    assert entry.serving.measure[0] == 11
+    assert entry.serving.quantity == 179.349 and entry.serving.base_units == 0.758065
+    (written,) = add_food_entries(http, [entry], new_foods=[ML_ONLY_FOOD])
+    assert written.entry.serving.quantity == 179.349
+    measures = sorted(FoodServingRow.decode(raw).measure_id for raw in _sent(server, 29))
+    assert measures == [3, 11], "the millilitres logged, then the default cup"
+
+
+def test_an_ml_only_food_has_no_gram_serving_to_send():
+    with pytest.raises(FoodLogError, match="no 'g' serving"):
+        _entry(120.0, "g", ML_ONLY_FOOD)
+
+
+def test_an_entry_stored_with_another_quantity_still_fails(server, http):
+    server.whole_seconds, server.resize = True, 1.01
+    with pytest.raises(FoodLogWriteError, match="different"):
+        add_food_entries(http, [_entry()], new_foods=[SEARCH_FOOD])
+    assert len(server.transactions) == 1

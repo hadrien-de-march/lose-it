@@ -31,6 +31,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
+from ..models import DailyGoals
 from ._dates import day_number_for
 from ._http import HttpClient
 
@@ -241,6 +242,43 @@ def day_entries(db_bytes: bytes, day: date) -> list[DayEntry]:
         return entries
     finally:
         connection.close()
+
+
+#: The app's own row for a day holds its calorie budget. Read 2026-12-25 against
+#: the budgets the web service returned: ``BudgetCalories`` equals the web
+#: panel's budget on every day checked.
+_DAY_BUDGET_SQL = "SELECT BudgetCalories AS budget FROM DailyLogEntries WHERE Date = ?"
+_DAY_FOOD_SQL = (
+    "SELECT COALESCE(SUM(Calories), 0) FROM FoodLogEntries"
+    " WHERE Date = ? AND Deleted = 0 AND Calories >= 0"
+)
+_DAY_EXERCISE_SQL = (
+    "SELECT COALESCE(SUM(CaloriesBurned), 0) FROM ExerciseLogEntries"
+    " WHERE Date = ? AND Deleted = 0 AND CaloriesBurned >= 0"
+)
+
+
+def day_goals(db_bytes: bytes, day: date) -> DailyGoals:
+    """The day's calorie panel: budget, food and exercise calories, from the account database.
+
+    The budget is the app's ``DailyLogEntries.BudgetCalories`` (``None`` for a day
+    the app never opened). Food and exercise are summed from the live entries:
+    the row's own ``FoodCalories`` and ``ExerciseCalories`` are refreshed only when
+    the app recomputes the day, so an entry written through the gateway leaves
+    them behind until it does. Nutrient goals are not read here (``goals`` is empty).
+    """
+    number = day_number_for(day)
+    connection = connect(db_bytes)
+    try:
+        row = connection.execute(_DAY_BUDGET_SQL, (number,)).fetchone()
+        (food,) = connection.execute(_DAY_FOOD_SQL, (number,)).fetchone()
+        (exercise,) = connection.execute(_DAY_EXERCISE_SQL, (number,)).fetchone()
+    finally:
+        connection.close()
+    budget = float(row["budget"]) if row is not None and row["budget"] is not None else None
+    return DailyGoals(
+        calorie_budget=budget, calories_consumed=float(food), exercise_calories=float(exercise)
+    )
 
 
 def day_from_server(http: HttpClient, day: date) -> list[DayEntry]:

@@ -159,17 +159,22 @@ class DailyGoals:
     Wire: ``DailyLogGoalsState.f0`` (budget), ``DailyLogEntry.f4`` (food
     calories — the number the app prints as "Food") and the ``CustomGoal``
     list. Their difference is the app's own "left" figure.
+
+    Since the web service ended (2026-12-17) the panel is read from the account
+    database instead (:func:`lose_it.core.account_db.day_goals`), which also
+    gives the day's exercise calories; the app adds them to what is left.
     """
 
     calorie_budget: float | None = None
     calories_consumed: float | None = None
     goals: list[NutrientGoal] = field(default_factory=list)
+    exercise_calories: float | None = None
 
     @property
     def calories_remaining(self) -> float | None:
         if self.calorie_budget is None or self.calories_consumed is None:
             return None
-        return self.calorie_budget - self.calories_consumed
+        return self.calorie_budget - self.calories_consumed + (self.exercise_calories or 0.0)
 
     def goal(self, key: str) -> NutrientGoal | None:
         """Look a goal up by wire key (``"protgrams"``) or label prefix."""
@@ -183,6 +188,7 @@ class DailyGoals:
         return {
             "calorie_budget": self.calorie_budget,
             "calories_consumed": self.calories_consumed,
+            "exercise_calories": self.exercise_calories,
             "calories_remaining": self.calories_remaining,
             "goals": [g.to_dict() for g in self.goals],
         }

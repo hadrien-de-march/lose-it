@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 
 from ._logging import logger
+from .core import account_db as _account_db
 from .core import auth as _auth
 from .core import daily as _daily
 from .core import entries as _entries
@@ -70,6 +71,7 @@ from .core.init import get_daydate_key, get_init_day_keys
 from .enums import MealType, ServingUnit
 from .models import (
     CrossClassConversion,
+    DailyGoals,
     FoodDescription,
     FoodLogEntry,
     FoodSearchResult,
@@ -340,17 +342,21 @@ class LoseIt:
             when = date.today()
         return _daily.get_daily_details(self.http, when)
 
-    def diary_with_goals(self, when: date | None = None) -> tuple[list[FoodLogEntry], Any]:
-        """The day's entries plus its budget/goal panel, from a single RPC.
+    def diary_with_goals(
+        self, when: date | None = None
+    ) -> tuple[list[_account_db.DayEntry], DailyGoals]:
+        """The day's entries plus its calorie panel, from ONE account-database download.
 
-        Returns ``(entries, goals)``; ``goals`` is ``None`` on builds whose
-        response omits the goal panel. Prefer this over :meth:`diary` whenever
-        the caller needs "what's left today" — the calorie budget and the
-        per-nutrient consumed-vs-target rows ride along in the same response.
+        The web RPC this used to call is gone (Lose It ended web tracking on
+        2026-12-17: every call answers ``IncompatibleRemoteServiceException``), so
+        both come from the app's own database, read-only: the entries
+        (:func:`lose_it.core.account_db.day_entries`) and the budget, food and
+        exercise calories (:func:`lose_it.core.account_db.day_goals`).
         """
         if when is None:
             when = date.today()
-        return _daily.get_daily_details_with_goals(self.http, when)
+        database = self.http.fetch_user_database()
+        return _account_db.day_entries(database, when), _account_db.day_goals(database, when)
 
     def diary_range(
         self,
