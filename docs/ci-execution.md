@@ -234,6 +234,36 @@ in `scripts/ci_lane_pytest_args.py`); `--junitxml`, `--cov-report`, `-o` and any
 other option are refused at sync and by the executor. A `--basetemp` is rewritten
 to `<basetemp>/partition-<i>` so no partition wipes another's tmp files.
 
+`N` is a request; the shard's memory decides the shape that runs
+(`scripts/ci_partition_memory_plan.py`). One pytest process grows with the test
+files it imports, so N large partitions side by side can exhaust a small box and
+lose the shard to the kernel's OOM killer. The memory available is the smaller of
+the job's `memory_mib` and the box's `MemTotal` less a reserve. From it the plan
+caps the files one partition may hold, raises the partition count until the
+largest one fits, and runs at once only as many as fit side by side, never more
+than `N`. The log states every number of the decision and, after the run, the
+peak resident memory of the largest process and any kernel OOM kill on the box,
+also when the plan ends with one partition; on Linux a kill count that cannot be
+read is a warning naming the cause.
+On Linux an unreadable `/proc/meminfo` refuses the shard; a host without that
+file is planned on `memory_mib` alone. A shard whose memory cannot hold one
+partition of one file is refused.
+
+`pytest.partition_memory` tunes it, for a job with `N > 1`: a mapping overrides
+any of `base_mib` (504, a partition of one file), `mib_per_file` (8) and
+`os_reserve_mib` (512); `false` starts all N together whatever they weigh.
+Raise `mib_per_file` when the log warns that a process passed its plan.
+
+A partition that outlives its job (the runner killed the job hard) is stopped by
+the CI janitor's sweep 0, `scripts/reap_orphaned_ci_partitions.py`, once no
+runner is above it and GitHub says its run is completed. Each repository's
+janitor judges its own runs only.
+
+A setup step that needs a container image pulls it by digest with
+`python3 scripts/ci_image_pull.py --ref <registry>/<name>@sha256:<digest>`
+(`--login` signs in with the job's token). It retries once when the registry
+drops the connection and fails at once on anything else.
+
 `pytest.working_directory` runs collection and execution from a sub-project
 directory (for example `backend`), so pytest's rootdir, ini file and conftest
 chain are the ones that directory's own runs use. It must be a normalized

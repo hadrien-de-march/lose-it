@@ -11,13 +11,13 @@ Phase 0 of a deploy (for hstack itself: of ``release-tag.sh``). In order:
    within ``proof_ttl_hours`` on the SHA, or on an ancestor whose diff to the SHA touches nothing the suite
    covers (hstack#6236); the verdict names the head the proof ran on, and a missing proof names the SHA it
    needs (``needed_sha``). An ancestor's diff may also be covered by green exact-commit agent-pytest runs on
-   the SHA, and a red one refuses the SHA (``deploy_evidence_agent_pytest``, programme row b8b), as does one
+   the SHA, or on a commit with the same content for the file (``deploy_evidence_other_runs``), and a red one on the
+   SHA refuses it (``deploy_evidence_agent_pytest``, programme row b8b), as does one
    whose result cannot be read, until a later full run on the SHA (``deploy_evidence_agent_lifetime``); a run on
    the SHA still running, or a journaled red gone from the listing, refuses it too
-   (``deploy_evidence_agent_journal``). Skipped when
-   ``shard_lanes`` is empty. The gate NEVER waits on shards: when some are
-   owed it dispatches ``producer_workflow`` (unless a producer run that can bank
-   them is already live, or ``--no-dispatch``) to bank proofs for the NEXT attempt, and refuses;
+   (``deploy_evidence_agent_journal``). Skipped when ``shard_lanes`` is empty. The gate NEVER waits on shards: when
+   some are owed it dispatches ``producer_workflow`` (unless a producer run that can bank them is already live,
+   or ``--no-dispatch``) to bank proofs for the NEXT attempt, and refuses;
 3. a sealed attestation (``deploy_evidence_attest``) with the check's start,
    end and duration, written whatever the verdict.
 
@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deploy_evidence_agent_journal as journal  # noqa: E402
 import deploy_evidence_agent_lifetime as lifetime  # noqa: E402
 import deploy_evidence_agent_pytest as agent  # noqa: E402
+import deploy_evidence_other_runs as other_runs  # noqa: E402
 import deploy_evidence_shards as shards  # noqa: E402
 import ensure_exact_quality as quality  # noqa: E402
 from deploy_evidence_api import (  # noqa: E402
@@ -74,11 +75,9 @@ def _refuse_quality_dispatch(_config: EvidenceConfig, _sha: str) -> str:
 
 
 def _live_runs(config: EvidenceConfig, workflow: str) -> list[dict[str, object]]:
-    live: list[dict[str, object]] = []
-    for status in ("queued", "in_progress"):
-        query = f"branch={config.branch}&status={status}"
-        live += workflow_runs(config.repo, workflow, query, login=config.github_login)
-    return live
+    """The runs not completed yet, each once, whatever they wait for: one held by its concurrency group is live too."""
+    return list({run.get("id"): run for _status, asked in journal.live_queries(f"branch={config.branch}")
+                 for run in workflow_runs(config.repo, workflow, asked, login=config.github_login)}.values())
 
 
 def _producer_live(config: EvidenceConfig) -> str:
@@ -212,7 +211,7 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
         return "SATISFIED", {"verdict": "SATISFIED", "message": "no shard lane configured"}
     try:
         evidence = _read_agent(config, sha, now)
-        credit = agent.credit_for(evidence, sha)
+        credit = other_runs.credit_for(config, evidence, sha)
         # The switch turns the journal off too: a disabled source never refuses.
         recorded = journal.remember(config, sha, _against(evidence)) if agent.enabled() else []
         # hstack#6307 item 3: with anything a full run must clear, walk the whole window, never stop at the first
@@ -221,6 +220,7 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
                                                   journal.window_start(config, now)) else now
         jobs = shards.read_producer_jobs(config, sha, now, satisfied_at=stop_at, credit=credit)
         proof = shards.judge(jobs, now, config.proof_ttl_hours)
+        other_runs.refuse_unread(credit, proven=proof.verdict is shards.Verdict.SATISFIED)
     except (EvidenceUnavailableError, OSError) as exc:
         return "UNKNOWN", {"verdict": "UNKNOWN", "message": f"UNREADABLE: {exc}", "needed_sha": sha}
     reds = agent.unanswered_reds(evidence, sha)

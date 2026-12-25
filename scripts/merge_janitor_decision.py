@@ -171,6 +171,9 @@ CLEAN_PASS = "clean_pass"
 #: The classifier's state for a head conflicting with its base, on which GitHub runs no CI and no review: row 6.
 DIRTY_NO_RUNS = "dirty_no_runs"
 MEDIUM_ONLY_DEFER = "medium_only_defer"
+#: Every HIGH lies in test files review.test_only_high declares (founders' decision 2026-12-23).
+TEST_ONLY_HIGH_DEFER = "test_only_high_defer"
+DEFER_STATES = (MEDIUM_ONLY_DEFER, TEST_ONLY_HIGH_DEFER)
 NO_REVIEW = "no_review"
 UNREADABLE_REVIEW = "unreadable"
 _OPEN, _MERGED, _CLOSED = "OPEN", "MERGED", "CLOSED"
@@ -298,7 +301,7 @@ def _review_gate(facts: PrFacts) -> Decision | None:
                         f"urgent-lane candidate, no review yet: {why}", 22)
     if state == NO_REVIEW:
         return Decision(facts.pr, facts.head_sha, Action.WAIT, Prepare.NONE, f"waiting on review: {why}", 10)
-    if state not in (CLEAN_PASS, MEDIUM_ONLY_DEFER):
+    if state not in (CLEAN_PASS, *DEFER_STATES):
         return Decision(
             facts.pr, facts.head_sha, Action.ERROR, Prepare.NONE, f"unrecognised review state {state!r}", 11
         )
@@ -316,7 +319,7 @@ _DEFERRAL_TROUBLE: dict[DeferralStatus, tuple[Action, str, int]] = {
 
 def _deferral_prepare(facts: PrFacts) -> tuple[Prepare, str] | Decision:
     """Rows 12-14, plus the ``prepare`` step that rows 15-20 carry."""
-    if facts.review_state != MEDIUM_ONLY_DEFER:
+    if facts.review_state not in DEFER_STATES:
         return Prepare.NONE, ""
     deferral = facts.deferral
     status = deferral.status
@@ -326,7 +329,7 @@ def _deferral_prepare(facts: PrFacts) -> tuple[Prepare, str] | Decision:
         return Decision(facts.pr, facts.head_sha, action, Prepare.NONE, reason, row)
 
     if status is DeferralStatus.NOT_GATHERED:
-        return d(Action.LOOKUP_DEFERRAL, "medium_only_defer — deferral state not gathered yet", 12)
+        return d(Action.LOOKUP_DEFERRAL, f"{facts.review_state} — deferral state not gathered yet", 12)
     if status is DeferralStatus.CURRENT:
         issue = f"#{deferral.issue}" if deferral.issue is not None else "an existing tracker"
         return Prepare.NONE, f"deferral current ({issue} cites this head)"

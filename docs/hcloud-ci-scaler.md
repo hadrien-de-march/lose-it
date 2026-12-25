@@ -30,7 +30,7 @@ defaults to that file and overrides it.
 | `location`, `server_type` | the placement the box is created in |
 | `fallback_locations` | optional, none when absent: provider locations tried, in order, after `location` when it refuses a create (`resource_unavailable`). Rendered as `locations: [<location>, <fallbacks>...]`, the ladder `hcloud_ci_scaler_create.py` already walks for every kind, with the same server types. The scaler knows ONE hourly price per server type, whatever the location: where a type's rate differs between them, set its `price_table_eur_per_hour` entry to the highest rate on the ladder, or the spend ceiling understates the spend. A non-empty list, no location twice and not `location` itself, else the config load fails naming the key |
 | `pool_label` | the demand label of the default (single) kind |
-| `max_ephemeral` | hard cap on live throwaway boxes, shared by every kind |
+| `max_ephemeral` | hard cap on live throwaway boxes, shared by every kind. 0 pauses the scaler, whatever `min_warm`, `max_live` and `min_live_while_queued` declare: it buys no box, a busy box works on, an idle one is deleted at the end of its paid hour, and each tick logs `paused by max_ephemeral 0` with the boxes still alive. The `--max-ephemeral 0` flag does the same without a new render |
 | `spend_ceiling_eur_per_day` | rendered as the per-hour ceiling `/ 24` |
 | `price_table_eur_per_hour` | measured EUR/hour per server type; an UNPRICED type refuses to be created — there is no default price |
 | `min_warm` | optional, default 0: idle boxes kept warm 24/7. Each tick computes ONE allocation (`hcloud_ci_scaler_warm.py`) from the same demand reading creates are sized from: an awaiting box at its billing edge that will take a queued job of its own kind always stays; every other idle box at its edge is kept up to the floor, except that a kept box is swapped for a new one when queued work no box covers cannot otherwise get a slot under the cap, and only as many times as the spend ceiling affords replacements (spend reserved per replacement, as creates reserve it). A box is never swapped without its replacement being created the same tick, and broken boxes are still reaped. Kept boxes are reused past their retain minute rather than expired, and the planner tops the pool up with nothing queued. Config load refuses a floor above `max_ephemeral`, on an unpriced `server_type`, or whose `min_warm x price x 24` exceeds `spend_ceiling_eur_per_day`; the scaler re-checks both bounds at run time against the dearest server type it may create (hstack#2870) With a floor set, every clean awaiting box is also PRE-REGISTERED (`hcloud_ci_scaler_prereg.py`): it is handed a single-job JIT config of its own kind with no job queued, so its runner already listens and a queued job starts without waiting for a tick; a registered box's runner is removed before the box is deleted, and GitHub's refusal for a runner that has just taken a job keeps the box. With the floor at 0, idle boxes are pre-registered too, inside their billed hour only (hstack#4715, see "Idle boxes listen for their member"). |
@@ -41,7 +41,7 @@ defaults to that file and overrides it.
 | `quota_blind_fail_minutes` | optional, default 10: check-platform's `ci_pool_blind` row FAILs once the scaler has been blind for longer than this |
 | `github_app` | optional `{app_id, installation_id, private_key_path, installations}` (`installations`: optional `{owner: installation id}` for pool members owned by another account, hstack#4366): the scaler makes its GitHub calls with an installation token of this GitHub App, on the installation's own quota (see [The scaler's own GitHub identity](#the-scalers-own-github-identity)). Absent: the login's token, as before |
 | `profiles` | optional `[{name, image_selector, server_types}]`: box recipes a kind can name (see **Profiles** below). Every profile must be named by a kind, and every server type it lists must be priced |
-| `kinds` | optional, ordered (creation priority) `{name, demand_label, extra_jit_labels, supply, free_first_grace_seconds, guest_wait_seconds, profile, min_warm, max_live, spend_reserve_boxes, tier}`. `tier` is optional: where the kind's queued jobs rank in the universal pool's serve order, which goes by tier first (review > quality > control > tests), then member class, then age; one of `quality`, `control`, `tests` (anything else fails the config load, naming the kind). Absent, the canonical light kind is `control` and every other kind `tests`, so a pool with one kind orders as before; a `pool-review` job is `review` by its label alone. The light kind's tier is FIXED at `control`: it is part of that kind's canonical entry, so `tier: quality` or `tier: tests` on it fails the config load as any other drift from that entry does (`` `tier` is 'quality', not 'control' ``), and the scaler's own loader refuses it in a rendered file too and reads a light kind rendered without the key as `control`, never `tests` (hstack#5226). With `pool` set, the scaler creates in tier order: the count headroom, the spend and the warm top-up go to the `quality` kinds, then `control`, then `tests`, the declared order kept inside a tier, so with one free box slot a queued `quality` job gets it before an older test shard (hstack#5226); without `pool`, creation follows the declared order. The served ledger records each job's tier (hstack#4715 P1). `min_warm` is a per-kind warm floor, default 0 (throwaway only, plan decision D4 = A): with N above 0 the kind keeps at least N live boxes (`hcloud_ci_scaler_kind_floor.py`, D4 option B, DECIDED on hstack#4715 comment 7591899896). The reap admits an idle box of the kind at its billing edge into its next hour while fewer than N of its boxes would stay, charged against the spend ceiling and the box cap exactly like a continuation for queued work (a refused hour deletes the box), the boxes that passed `box_speed_gate` first; the creates top the kind up to N after every queued slot, within the shared headroom and its `max_live`; and a floor box with no served record listens in the pool's first member. The config load refuses a floor above the kind's `max_live` (else `max_ephemeral`), floors whose sum x the dearest price of each kind's server types x 24 exceeds `spend_ceiling_eur_per_day`, and any per-kind floor beside the global `min_warm`, whose top-up counts boxes of every kind; the scaler re-checks the caps and the hourly cost at run time. hstack keeps 2 warm `gate` boxes, EUR 0.024/h. `max_live` is optional, absent = no per-kind cap: an integer from 1 to `max_ephemeral` (anything else fails the config load, naming the kind, the key and the value). Once a kind has that many live boxes (booting, awaiting a config or running), the scaler creates none of it; the headroom it cannot take goes to the kinds after it in priority order, and the tick logs and records a `kind cap reached` (or `bites`) line naming the kind, its live boxes and its cap. Reusing a box does not change the count, and a kind already above its cap after a config change loses no box: it creates nothing until its boxes leave (hstack#4917; hstack itself caps `shard` at 14 of 16, so a merge gate of another kind always finds a box). `spend_reserve_boxes` is optional, absent = 0 = no reserve: an integer >= 0 whose cost at the kind's cheapest server type stays below `spend_ceiling_eur_per_day` / 24 (anything else fails the config load, naming the kind, the key and the value), and the reserves of all kinds together cost less than that ceiling too (a set that reaches it fails the config load, naming each kind and its cost). It is the spend twin of `max_live`: a NEW box of any other kind is refused once the projected hourly spend would pass the ceiling less `max(0, spend_reserve_boxes - live boxes of the kind) x its cheapest rung price`, and the tick logs a `spend reserve refuses` line naming the reserve in EUR, the reserving kind and its live boxes. The reserving kind itself spends up to the ceiling, less the other kinds' reserves. After a refusal only a kind still owed a reserve buys on, and the count headroom the refused kind leaves goes to it, so the reserving kind is served even when it comes later in priority order; a queued kind held back that way logs a `spend priority hold` line naming the kind, its waiting boxes and the refused kinds. The warm top-up buys new boxes and serves no queued job, so it respects every other kind's reserve, and after a queued kind is refused it buys nothing that tick, even of a kind still owed its reserve, and logs a `warm top-up held` line (hstack#5050); a running box's next billing hour and a reuse buy no box, so a reserve never cuts them (hstack#5045: a 43-shard batch spent the whole EUR 0.15/h ceiling and a light job waited 35 min) |
+| `kinds` | optional, ordered (creation priority) `{name, demand_label, extra_jit_labels, supply, free_first_grace_seconds, guest_wait_seconds, profile, min_warm, min_live_while_queued, max_live, spend_reserve_boxes, tier, next_jobs}`. `next_jobs` (default 0, at most 4, needs `pool`) is how many one-job configs a busy box of the kind holds for its next jobs: see "The next jobs wait on the box" below. `tier` is optional: where the kind's queued jobs rank in the universal pool's serve order, which goes by tier first (review > quality > control > tests), then member class, then age; one of `quality`, `control`, `tests` (anything else fails the config load, naming the kind). Absent, the canonical light kind is `control` and every other kind `tests`, so a pool with one kind orders as before; a `pool-review` job is `review` by its label alone. The light kind's tier is FIXED at `control`: it is part of that kind's canonical entry, so `tier: quality` or `tier: tests` on it fails the config load as any other drift from that entry does (`` `tier` is 'quality', not 'control' ``), and the scaler's own loader refuses it in a rendered file too and reads a light kind rendered without the key as `control`, never `tests` (hstack#5226). With `pool` set, the scaler creates in tier order: the count headroom, the spend and the warm top-up go to the `quality` kinds, then `control`, then `tests`, the declared order kept inside a tier, so with one free box slot a queued `quality` job gets it before an older test shard (hstack#5226); without `pool`, creation follows the declared order. The served ledger records each job's tier (hstack#4715 P1). `min_warm` is a per-kind warm floor, default 0 (throwaway only, plan decision D4 = A): with N above 0 the kind keeps at least N live boxes (`hcloud_ci_scaler_kind_floor.py`, D4 option B, DECIDED on hstack#4715 comment 7591899896). The reap admits an idle box of the kind at its billing edge into its next hour while fewer than N of its boxes would stay, charged against the spend ceiling and the box cap exactly like a continuation for queued work (a refused hour deletes the box), the boxes that passed `box_speed_gate` first; the creates top the kind up to N after every queued slot, within the shared headroom and its `max_live`; and a floor box with no served record listens in the pool's first member. The config load refuses a floor above the kind's `max_live` (else `max_ephemeral`), floors whose sum x the dearest price of each kind's server types x 24 exceeds `spend_ceiling_eur_per_day`, and any per-kind floor beside the global `min_warm`, whose top-up counts boxes of every kind; the scaler re-checks the caps and the hourly cost at run time. hstack keeps 2 warm `gate` boxes, EUR 0.024/h. `min_live_while_queued` is a different minimum: the live boxes a kind is brought up to WHILE it has waiting jobs, default 1 (its first box). `min_warm` keeps idle boxes alive with no job at all; `min_live_while_queued` buys and keeps nothing without a waiting job, and never asks for more boxes than there are waiting jobs (`hcloud_ci_scaler_first_box.py`). An integer from 1 to the kind's `max_live`, else `max_ephemeral` (anything else fails the config load, naming the kind, the key and the value). The missing boxes are bought ahead of the other kinds of the same tier, never ahead of a higher tier; of two kinds under their minimum the one with fewer live boxes goes first, then the one with the oldest waiting job. When the box count or the spend leaves a missing box no room, one box of the largest kind of its tier or below, idle at the end of its paid hour, is not renewed: never a busy box, never one inside its paid hour, never one its own kind's minimum needs. No cap moves, so a missing box the spend ceiling refuses waits, and no kind after it takes the money. The tick logs a `kind minimum` line naming the kind, its live boxes, its minimum and the boxes planned ahead, and a box given up says `NOT RENEWED` with the kind it makes room for. hstack sets 3 for `pool-cx23` (2026-12-23: 48 waiting jobs behind one box while every free place went to `shard`). `max_live` is optional, absent = no per-kind cap: an integer from 1 to `max_ephemeral` (anything else fails the config load, naming the kind, the key and the value). Once a kind has that many live boxes (booting, awaiting a config or running), the scaler creates none of it; the headroom it cannot take goes to the kinds after it in priority order, and the tick logs and records a `kind cap reached` (or `bites`) line naming the kind, its live boxes and its cap. Reusing a box does not change the count, and a kind already above its cap after a config change loses no box: it creates nothing until its boxes leave (hstack#4917; hstack itself caps `shard` at 14 of 16, so a merge gate of another kind always finds a box). `spend_reserve_boxes` is optional, absent = 0 = no reserve: an integer >= 0 whose cost at the kind's cheapest server type stays below `spend_ceiling_eur_per_day` / 24 (anything else fails the config load, naming the kind, the key and the value), and the reserves of all kinds together cost less than that ceiling too (a set that reaches it fails the config load, naming each kind and its cost). It is the spend twin of `max_live`: a NEW box of any other kind is refused once the projected hourly spend would pass the ceiling less `max(0, spend_reserve_boxes - live boxes of the kind) x its cheapest rung price`, and the tick logs a `spend reserve refuses` line naming the reserve in EUR, the reserving kind and its live boxes. The reserving kind itself spends up to the ceiling, less the other kinds' reserves. After a refusal only a kind still owed a reserve buys on, and the count headroom the refused kind leaves goes to it, so the reserving kind is served even when it comes later in priority order; a queued kind held back that way logs a `spend priority hold` line naming the kind, its waiting boxes and the refused kinds. The warm top-up buys new boxes and serves no queued job, so it respects every other kind's reserve, and after a queued kind is refused it buys nothing that tick, even of a kind still owed its reserve, and logs a `warm top-up held` line (hstack#5050); a running box's next billing hour and a reuse buy no box, so a reserve never cuts them (hstack#5045: a 43-shard batch spent the whole EUR 0.15/h ceiling and a light job waited 35 min) |
 
 **Kinds.** One kind is one class of queued work and the box that serves it. A
 consumer with one pool needs nothing: the default is one kind whose demand
@@ -355,6 +355,35 @@ its retain minute or under the memory floor is left to the next tick. The loop
 is off with `min_warm` > 0 and in a dry run. The tick summary lists the boxes it
 served in `followed`.
 
+**The next jobs wait on the box (`kinds[].next_jobs`).** A pass takes minutes on a loaded host, and a box used to
+get one config per pass, after its job ended: measured 2026-12-24, 3.4 min (median) between two shards of 4.1 min,
+beside 65 to 90 queued ones. A kind with `next_jobs: N` has up to N configs STORED on each busy box
+(`hcloud_ci_scaler_next_jobs.py`), and the box starts the next one as soon as its job ended and its wipe passed.
+
+- **Still one job per config, one job at a time.** The scaler mints each one; the box can mint none. They sit in a
+  root-only directory in memory that a job cannot read. A failed wipe, an exit and a release drop them all.
+- **GitHub sends no job to a stored config**: it assigns jobs to online runners only, and the runner connects when the
+  box starts it. It is registered as `<box>-n<8 hex>`, because GitHub refuses two registrations under one name; that is
+  the runner name its job shows. The scaler and the board read it as the box.
+- **Which jobs.** After the creates, the queued jobs no box was found for: one config per busy box first, then a second
+  one each. The next pass counts each config a box says it holds, and can still start, as one claimed job, so it buys
+  no box for it. A registration alone claims nothing: one that never landed or expired leaves its job in the demand.
+- **Never into an unpaid hour.** A stored config expires at the box's retain minute. The box drops an expired one and
+  awaits a config, and the tick decides on the next hour under the spend ceiling, as before.
+- **Clean-up.** Each pass removes the registrations whose box is gone and those a readable box does not hold. GitHub
+  drops an unused one by itself after a day. A removal GitHub refuses is in `handoff_failures` and fails the pass
+  (exit 1); it is tried again at the next one.
+- **Boxes created before this version** do not report what they hold, so they keep getting one config at a time. New
+  boxes carry it in their cloud-init: no image rebuild is needed.
+- **Memory floor.** `degraded_memory_floor_mib` is read when a box awaits a config, so a box with stored configs is
+  judged at its retain minute at the latest.
+- A stored config binds its box to ONE repository: keep 0 for a kind that serves jobs of several members.
+- To stop it, set `next_jobs: 0` and re-render: stored configs still run or expire within the hour. Do that an hour
+  before going back to a scaler version without the key, which would not know the `-n` names.
+
+The log says `next jobs: stored 9 config(s) on 7 box(es), for 41 queued job(s) with no box`; `--json` lists the boxes
+under `stored`.
+
 **The re-feed loop (loseit-reference-2026-12 row b30).** A job queued after the tick read the queue, or a box that
 turned `awaiting-config` after its probe, waited for the next tick although the box was already paid for. In the
 same post-create window (`--refeed-seconds`, default 45, `0` turns it off; the window is shared with
@@ -415,7 +444,9 @@ reads it: idle runner-hours per hour by cause and fatal ticks per hour, over
 the last hour and the last 24 hours. A tick that read its boxes also writes the
 optional field `listing` (hstack#6293): the instant of the reading, the same
 idle boxes by cause with their names (and the repository a listening one is
-registered in), and the queued job ids by kind, repository and run. check-platform's
+registered in), the queued job ids by kind, repository and run, and `fixed`: each permanent
+runner online and idle beside a queued job it can take, with the longest-waiting one
+(check-platform's `ci_fixed_runner_idle` row and its room notice read it). check-platform's
 `ci_pool_idle_beside_queue` row and the retrospective sum each runner's own idle
 time from it. The row stays version 1; a tick that could not read one queued
 job's repository writes no `listing`.
@@ -773,7 +804,8 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    handoff command), and `chage -d <today> root`, because the golden image's root password is expired and
    PAM otherwise refuses every ssh command. No JIT config: the box registers no runner.
 3. Over ssh as root: the installer and its two modules, the bundle and the manifest are copied under `/root`;
-   an empty `/opt/actions-runner/.env` owned by `runner` is created when there is none; `install` (the mirror,
+   an empty `/opt/actions-runner/.env` owned by `runner` is created when there is none; Ubuntu's security updates are
+   installed and its update timers masked (below); `install` (the mirror,
    the pinned `gh`, then the browser libraries below) and `verify --require-tag v<X>` run. Then the cleanup: any `actions.runner*` unit disabled, `.runner` and
    `.credentials*` removed, the work directory and the two SSH files removed, `chage -d 0 root`, and the box's
    own identity removed: its SSH host keys (`/etc/ssh/ssh_host_*`), the cloud-init cache of its user data
@@ -790,7 +822,7 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    `HSTACK_TRUSTED_SOURCE` in the `.env`, no `.runner` or `.credentials*`, no runner unit, the toolcache
    marker, `import venv` as `runner` through the toolcache and the system interpreter, the drift guard's
    own fetch replayed as `runner` (the check that failed the first row-3 build after `verify` had passed),
-   `browser_renders` (below), and
+   `browser_renders` and `update_timers_off` (below), and
    `host_key_not_the_build_box`: the box has a host key, none is the source box's, and the source box's key is
    in no file under `/etc/ssh` or `/var/lib/cloud`. Every status is captured before anything is cleaned up; a
    check whose ssh call returned no status (a timeout) is recorded under its name, and the others still run.
@@ -816,6 +848,18 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
    (`hstack-pool-mirror-build.lock`; it is refused while a build holds it) and appends its deletions to the build
    record's `pruned`, with the leftovers still to delete, or, with no build record, to
    `~/.<slug>/hstack-pool-mirror-image-prune.json`.
+
+**Security updates.** Ubuntu installs its security updates by itself, within the hour that follows a boot. On a pool
+box that is during the jobs: measured on 2026-12-24, 23 minutes for some 208 packages, and the memory left between
+two jobs fell from 3279-3383 to 2958 MiB, then came back. The scaler deletes a box whose memory stays low, and it
+deleted 13 healthy ones that morning. So the image carries the updates, and its boxes install none.
+`scripts/hstack_pool_mirror_image_updates.py` holds the step and its check. The step, before `install`, masks
+`apt-daily.timer` and `apt-daily-upgrade.timer`, waits for a run that has already started, refreshes the lists and
+runs `unattended-upgrade`, Ubuntu's own tool; the build's log says how many updates were pending and names what still
+is. It has its own bound of 25 min, for the first build, which installs months of updates. The check
+`update_timers_off` refuses an image on which one of the two timers can still start, and names it. A box is
+therefore as current as its image: the pool image is rebuilt at every hstack release, and a pool that is not rebuilt
+gets no security update. Only the pool image is concerned: permanent servers keep Ubuntu's own updates.
 
 **Browser libraries.** A job has no root, so it can download a headless Chromium but not the shared libraries
 it links: on 2026-12-23, 13 were missing and Playwright's browser did not start. The image carries them.
@@ -936,6 +980,27 @@ reference. Every tick resolves the configured GitHub account independently of
 ambient tokens and runs the sibling scaler once. launchd serializes ticks and
 runs one at load, then every configured interval (minimum 10 seconds; default 60). The log
 is `~/Library/Logs/<slug>-hcloud-ci-scaler-launchd.log`.
+
+### The review loop
+
+With a `role: review` box in `linux_runners.pool.guest_boxes`, install the review loop beside the tick:
+
+```bash
+bash scripts/install-hcloud-ci-scaler-launchd.sh install review-loop
+bash scripts/install-hcloud-ci-scaler-launchd.sh status review-loop
+```
+
+A full pass serves every kind of job and box, so passes can be minutes apart, and a queued review with no warm
+runner of its own repository waits for the next one. The loop is one process that launchd keeps running. Every
+15 seconds it reads the members' queued jobs and starts a runner for each review that has none. It serves review
+boxes only and never calls the cloud provider, so it buys and deletes no machine. Full passes still serve reviews:
+`uninstall review-loop` costs speed and nothing else.
+
+The two share a lock and a claims file in the scaler's state directory
+(`scripts/hcloud_ci_scaler_review_lane.py`), so a review never gets two runners. The loop reads GitHub inside its
+own process: those calls do not go through the `gh` quota shim, so it reads the quota from GitHub's answers, stops
+at `linux_runners.quota_blind_floor` and logs its charged calls every hour. The log is
+`~/Library/Logs/<slug>-hcloud-ci-review-loop-launchd.log`.
 
 The tick starts through `/usr/sbin/taskpolicy -a`, with the priority of a foreground
 app: at load 250, 0.3 s of CPU takes 8 to 11 s in an ordinary launchd job and 0.3 s

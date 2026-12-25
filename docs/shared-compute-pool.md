@@ -54,6 +54,11 @@ host-compute status --config <absolute pool config> --json   # queue, running jo
   - **N is absolute.** When the supervisor already runs at N or higher, the
     payload inherits that, and the run says so.
 
+**An `orphaned` admission in `status`** belongs to a job whose supervisor was killed. The next queued job and the host
+janitor's tick free it once every process that could act for it is proven gone and the completion hook reports the
+drain. To see what holds it, run `host-compute reclaim-orphans --config <absolute pool config>`: a dry run that names
+each reading in the way. `--apply` frees what is proven; nothing else ever should.
+
 CI lanes do not call `host-compute` directly: they go through
 `scripts/ci-host-semaphore.py run`, which enters the pool when the host has one
 and otherwise falls back to its lock-file semaphore (flock slots plus a memory

@@ -8,7 +8,8 @@
 #   - `git reset --hard` (use `git restore -- <file>`, or save the staged and the unstaged changes as two patches with `git diff --cached --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.staged.patch && git diff --binary --no-ext-diff --no-textconv --no-color --no-relative --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <paths> > <scratch>.unstaged.patch && git restore --source=HEAD --staged --worktree -- <paths>`, re-applied later from the repository root with `ls <scratch>.staged.patch <scratch>.unstaged.patch > /dev/null && { test ! -s <scratch>.staged.patch || git apply --index <scratch>.staged.patch; } && { test ! -s <scratch>.unstaged.patch || git apply <scratch>.unstaged.patch; }`)
 #   - `--allow-empty` on `commit`, `cherry-pick` or `am` (never manufacture a
 #     new SHA to retry CI; rerun the existing Actions run/job with `gh run rerun`)
-#   - `git push --force` / `--force-with-lease` to main/master
+#   - `git push --force` / `--force-with-lease` to main/master; in a repository with `.hstack.yaml`, any push to
+#     main/master, also with `--no-verify`, which skips the pre-push hook
 #   - Branch-changing ops (`checkout <branch>`, `switch`, `checkout -b`) inside
 #     ANY protected shared checkout this wrapper knows about, derived from
 #     each peer's ``<PREFIX>_REPO`` env var.
@@ -323,7 +324,7 @@ _peers_need_no_report() {
 # resolver's physical-directory comparison without a fork. Anything else (a
 # script, a directory, an entry that is only slashes) is left to the resolver.
 _find_native_git() {
-  local IFS=: LC_ALL=C p magic
+  local IFS=: p
   for p in $PATH; do
     [ -n "$p" ] || continue
     while [ "${p%/}" != "$p" ]; do p="${p%/}"; done
@@ -332,23 +333,28 @@ _find_native_git() {
       .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
     esac
     [ -x "$p/git" ] || continue
-    [ -f "$p/git" ] && [ -r "$p/git" ] || return 1
-    magic=""
-    IFS= read -r -n 2 magic < "$p/git" || return 1
-    [ "$magic" = $'\xcf\xfa' ] || [ "$magic" = $'\xca\xfe' ] || [ "$magic" = $'\x7fE' ] || return 1
+    _is_native_program "$p/git" || return 1
     _native_git="$p/git"
     return 0
   done
   return 1
 }
 
+# True when the first two bytes of "$1" are those of a Mach-O or ELF file. Built-ins only: no fork.
+_is_native_program() {
+  local LC_ALL=C magic=""
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  IFS= read -r -n 2 magic < "$1" || return 1
+  [ "$magic" = $'\xcf\xfa' ] || [ "$magic" = $'\xca\xfe' ] || [ "$magic" = $'\x7fE' ]
+}
+
 if _read_needs_no_check "$@" && _find_native_git; then
   exec "$_native_git" "$@"
 fi
 
-# Resolve the canonical root for a given peer prefix. Returns non-zero if the
-# env var is unset; a path that does not resolve falls back to its raw
-# spelling, named on stderr by _physical_or_raw.
+# Sets ``repo_canon`` to the canonical root for a given peer prefix, or to
+# nothing if the env var is unset; a path that does not resolve falls back to
+# its raw spelling, named on stderr by _physical_or_raw.
 #
 # A peer checkout that does not exist on this host at all is compared by its
 # raw spelling WITHOUT the warning. Every exported peer is checked on every git
@@ -361,22 +367,78 @@ fi
 # not exist, so the absent checkout cannot be the target either way. A path
 # that exists but cannot be entered still warns: that one is a real fault.
 _protected_repo_root_for() {
-  local prefix="$1"
-  local var="${prefix}_REPO"
-  local repo_root="${!var:-}"
-  [ -n "$repo_root" ] || return 1
-  if _is_genuinely_absent "$repo_root"; then
-    printf '%s' "$repo_root"
-    return 0
-  fi
-  _physical_or_raw "$repo_root"
+  local var="${1}_REPO"
+  repo_canon="${!var:-}"
+  [ -n "$repo_canon" ] || return 0
+  if _is_genuinely_absent "$repo_canon"; then return 0; fi
+  _look_up_physical_dir "$repo_canon"
+  repo_canon="$_physical"
 }
 
 # Physical (symlink-free) spelling of directory "$1", or non-zero when it
 # cannot be entered. CDPATH is cleared so a relative entry means ./entry and
-# ``cd`` prints nothing; the subshell keeps the caller's working directory.
+# ``cd`` prints nothing. It changes directory: call it only inside ``$( )``,
+# whose subshell keeps the caller's working directory.
 _physical_dir() {
-  (CDPATH='' cd -P -- "$1" && pwd -P)
+  CDPATH='' cd -P -- "$1" && pwd -P
+}
+
+# ---------------------------------------------------------------------------
+# The directories of one call, resolved together in ONE subshell.
+#
+# Measured 2026-12-23 on the shared dev host (load about 500): each call that is not a plain read forked 97 times, nearly
+# all of them to resolve 17 peer checkouts, and the same target directory once more for each of them. That was about a
+# third of the processes the host started, and ``git tag`` took 8.8 s against 1.6 s without the wrapper.
+#
+# This only remembers answers. _look_up_physical_dir gives the words that ``$(_physical_or_raw ...)`` gives, and asks it
+# for every directory not remembered here: a relative one, one that is missing or cannot be entered (it is reported as
+# before), and all of them when the one subshell fails (it is reported) or does not print one line for each.
+# ---------------------------------------------------------------------------
+_remembered_raw=()
+_remembered_physical=()
+
+_remember_physical_dirs() {
+  local dir lines raw=() physical=()
+  for dir in "$@"; do
+    case "$dir" in /*) ;; *) continue ;; esac
+    if [ -d "$dir" ] && [ -x "$dir" ]; then raw+=("$dir"); fi
+  done
+  [ "${#raw[@]}" -gt 0 ] || return 0
+  lines="$(for dir in ${raw[@]+"${raw[@]}"}; do _physical_dir "$dir" || exit 1; done)" || {
+    echo "hstack/git: WARNING - resolving ${#raw[@]} directories in one subshell failed (exit $?); resolving each one alone." >&2
+    return 0
+  }
+  while [ -n "$lines" ]; do
+    physical+=("${lines%%$'\n'*}")
+    case "$lines" in *$'\n'*) lines="${lines#*$'\n'}" ;; *) lines="" ;; esac
+  done
+  [ "${#physical[@]}" -eq "${#raw[@]}" ] || return 0
+  _remembered_raw=(${raw[@]+"${raw[@]}"})
+  _remembered_physical=(${physical[@]+"${physical[@]}"})
+}
+
+# Sets ``_physical`` to what ``_physical_or_raw "$1"`` prints.
+_look_up_physical_dir() {
+  local at=0
+  while [ "$at" -lt "${#_remembered_raw[@]}" ]; do
+    if [ "${_remembered_raw[$at]}" = "$1" ]; then
+      _physical="${_remembered_physical[$at]}"
+      return 0
+    fi
+    at=$((at + 1))
+  done
+  _physical="$(_physical_or_raw "$1")"
+}
+
+# Every directory the checks below compare: the target first, because each
+# peer is compared with it.
+_remember_dirs_of_this_call() {
+  local prefix var dirs=("$target_cwd" "$work_tree_override" "$git_dir_override")
+  for prefix in "${PEER_PREFIXES[@]}"; do
+    var="${prefix}_REPO"
+    dirs+=("${!var:-}")
+  done
+  _remember_physical_dirs ${dirs[@]+"${dirs[@]}"}
 }
 
 # Physical spelling of "$1" -- taken relative to "$2" when it is relative and
@@ -404,12 +466,24 @@ _physical_or_raw() {
 # the kernel was handed, which is the spelling PATH produced -- so resolving it
 # is what makes "this wrapper's own directory" comparable to a PATH entry.
 _own_wrapper_dir() {
-  local self="${BASH_SOURCE[0]}"
-  case "$self" in
-    */*) self="${self%/*}" ;;
-    *) self=. ;;
+  _spell_own_wrapper_dir
+  _physical_dir "$_own_spelling"
+}
+
+# Sets ``_own_spelling`` to that directory as PATH spelled it.
+_spell_own_wrapper_dir() {
+  _own_spelling="${BASH_SOURCE[0]}"
+  case "$_own_spelling" in
+    */*) _own_spelling="${_own_spelling%/*}" ;;
+    *) _own_spelling=. ;;
   esac
-  _physical_dir "${self:-/}"
+  _own_spelling="${_own_spelling:-/}"
+}
+
+_refuse_unresolved_own_dir() {
+  echo "hstack/git: cannot resolve this wrapper's own directory from '${BASH_SOURCE[0]}';" >&2
+  echo "hstack/git:          refusing to delegate, since any PATH entry could be this wrapper." >&2
+  exit 127
 }
 
 # Skip every ``.safety-hooks/bin`` entry on PATH -- and this wrapper's own
@@ -425,19 +499,18 @@ _own_wrapper_dir() {
 # them. A spelling-based skip missed each such entry, delegated to ITSELF, and
 # recursed until the depth bound refused the command with exit 127. The cheap
 # lexical test (trailing slashes stripped) only saves a fork for the common
-# spelling -- it never decides that an entry is NOT a wrapper.
+# spelling -- it never decides that an entry is NOT a wrapper. A native program
+# is not one either, whatever its directory is called: this file is a script.
+# Only a ``git`` that is a script needs the two directories resolved.
 #
 # Sets ``_real_git_bin`` and runs nothing, so a caller can choose HOW to run
 # it: ``_real_git`` for the caller's own command, ``_real_git_bounded`` for
 # this wrapper's internal lookups.
 _resolve_real_git() {
   local IFS=:
-  local p trimmed resolved own
-  if ! own="$(_own_wrapper_dir)"; then
-    echo "hstack/git: cannot resolve this wrapper's own directory from '${BASH_SOURCE[0]}';" >&2
-    echo "hstack/git:          refusing to delegate, since any PATH entry could be this wrapper." >&2
-    exit 127
-  fi
+  local p trimmed resolved own=""
+  _spell_own_wrapper_dir
+  [ -d "$_own_spelling" ] && [ -x "$_own_spelling" ] || _refuse_unresolved_own_dir
   for p in $PATH; do
     [ -n "$p" ] || continue
     trimmed="$p"
@@ -446,6 +519,11 @@ _resolve_real_git() {
       .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
     esac
     [ -x "$p/git" ] || continue
+    if _is_native_program "$p/git"; then
+      _real_git_bin="$p/git"
+      return 0
+    fi
+    [ -n "$own" ] || own="$(_own_wrapper_dir)" || _refuse_unresolved_own_dir
     if ! resolved="$(_physical_dir "$p")"; then
       echo "hstack/git: cannot resolve PATH entry '$p', which holds an executable git;" >&2
       echo "hstack/git:          refusing to delegate to a directory that may be this wrapper's own." >&2
@@ -566,26 +644,9 @@ _real_git_bounded() {
   exit 2
 }
 
-# Run ``_real_git`` with stdout and stderr captured SEPARATELY, so a probe can
-# replay the resolver's own words instead of relabelling them.
-#
-# Sets ``_probe_stdout`` / ``_probe_stderr`` / ``_probe_rc``. The RETURN status
-# describes the CAPTURE, never git: 0 means "the three variables are
-# trustworthy, read ``_probe_rc`` for git's verdict", 2 means the temp-file
-# plumbing itself failed and nothing about git was established.
-#
-# A temp file rather than ``2> >(...)``: ``/bin/bash`` on macOS is 3.2 — which
-# this wrapper reaches whenever its ``#!/usr/bin/env bash`` resolves there (a
-# minimal PATH, a container) — and a process-substitution capture races the
-# parent's read on that shell. The alias probe below uses the same shape for
-# the same reason; this is the one helper both go through.
-# Git's tracing knobs, dropped for a PROBE ONLY -- see "WHY TRACING IS ISOLATED
-# FROM A PROBE" at the top of this file. Every one of them is a name prefix
-# match rather than a list, because ``GIT_TRACE2`` alone has a dozen suffixes
-# (``_EVENT``, ``_PERF``, ``_EVENT_BRIEF``, ``_CONFIG_PARAMS``, ...) and a list
-# would be one git release behind. ``${!GIT_TRACE*}`` expands to NOTHING when
-# none is set, on bash 3.2 under ``set -u`` as well as on bash 5 (both
-# verified), so the loop is a no-op in the ordinary case.
+# Git's tracing knobs, dropped for a PROBE ONLY: see "WHY TRACING IS ISOLATED FROM A PROBE" above. Matched by prefix,
+# because ``GIT_TRACE2`` alone has a dozen suffixes. ``${!GIT_TRACE*}`` expands to nothing when none is set, on bash
+# 3.2 and 5 alike, also under ``set -u``.
 _unset_git_tracing() {
   local _traced
   for _traced in ${!GIT_TRACE*}; do
@@ -594,16 +655,8 @@ _unset_git_tracing() {
   unset GIT_CURL_VERBOSE
 }
 
-# A probe's stderr is a CHANNEL, not EVIDENCE (see the top of this file). An
-# answer the probe ESTABLISHED can still have printed something -- a git
-# warning, an advice line, a hook's chatter -- and swallowing it would hide a
-# diagnostic the operator is entitled to. So it is forwarded verbatim, and
-# weighed nowhere.
-# weighed nowhere. The text is passed IN rather than read from
-# ``$_probe_stderr``: the alias probe keeps its own copy in ``$alias_stderr``
-# and reports from that copy two branches further down, so a helper that read
-# the global would be correct only for as long as no second probe ran in
-# between. An argument cannot drift from its call site.
+# A probe's stderr is a CHANNEL, not EVIDENCE (see the top of this file): forwarded verbatim, weighed nowhere. The text
+# is passed IN, because the alias probe keeps its own copy and a second probe overwrites ``$_probe_stderr``.
 _forward_probe_stderr() {
   [ -n "$1" ] || return 0
   printf '%s\n' "$1" >&2
@@ -627,6 +680,11 @@ _read_and_remove_scratch() {
   return 0
 }
 
+# Run ``_real_git`` with stdout and stderr captured SEPARATELY, so a probe can replay the resolver's own words.
+# Sets ``_probe_stdout`` / ``_probe_stderr`` / ``_probe_rc``. The RETURN status describes the CAPTURE, never git: 0 means
+# "read ``_probe_rc`` for git's verdict", 2 means the temp-file plumbing failed and nothing about git was established.
+# A temp file rather than ``2> >(...)``: on bash 3.2 (``/bin/bash`` on macOS, reached with a minimal PATH) a
+# process-substitution capture races the parent's read.
 _real_git_capture() {
   _capture_label="$1"
   shift
@@ -659,6 +717,7 @@ _real_git_capture() {
   return 0
 }
 
+# Sets ``target_cwd`` to the directory git will work in.
 _effective_git_dir() {
   local dir="$PWD"
   while [ "$#" -gt 0 ]; do
@@ -694,20 +753,16 @@ _effective_git_dir() {
         ;;
     esac
   done
-  printf '%s\n' "$dir"
-}
-
-_resolve_path_from_base() {
-  local base="$1"
-  local path="$2"
-  if [ -z "$path" ]; then
-    printf '%s\n' "$base"
-    return
-  fi
-  _physical_or_raw "$path" "$base"
+  target_cwd="$dir"
 }
 
 _subcommand_index() {
+  _find_subcommand "$@"
+  printf '%s\n' "$_subcommand_at"
+}
+
+# Sets ``_subcommand_at`` to how many arguments come before the subcommand.
+_find_subcommand() {
   local args=("$@")
   local idx=0
   local current
@@ -735,7 +790,7 @@ _subcommand_index() {
         ;;
     esac
   done
-  printf '%s\n' "$idx"
+  _subcommand_at="$idx"
 }
 
 _args_have_allow_empty() {
@@ -1538,13 +1593,10 @@ _ref_names_exactly() {
   [ "$rc" = "0" ] && [ "$full" = "$want" ]
 }
 
-# Whether the arguments after a merge / am / cherry-pick / revert / rebase
-# subcommand are EXACTLY one recovery flag: ``--abort`` or ``--quit`` and
-# nothing else. A token-presence scan read an option's VALUE as the flag, so
-# ``git merge -m --abort topic`` (``--abort`` is the merge MESSAGE) walked past
-# the guard and fast-forwarded shared main to topic (hstack#1650 review HIGH).
-# Git itself refuses these flags alongside anything else, so a genuine
-# recovery is always the sole argument; nothing legitimate is lost.
+# Whether the arguments after a merge / am / cherry-pick / revert / rebase subcommand are EXACTLY one recovery flag,
+# ``--abort`` or ``--quit``. A scan for the token reads an option's VALUE as the flag: ``git merge -m --abort topic``,
+# where it is the merge MESSAGE, walked past the guard and fast-forwarded shared main to topic (hstack#1650).
+# Git itself refuses these flags alongside anything else, so nothing legitimate is lost.
 _is_sole_recovery_flag() {
   [ "$#" -eq 1 ] || return 1
   case "$1" in
@@ -1553,80 +1605,98 @@ _is_sole_recovery_flag() {
   return 1
 }
 
-_push_targets_protected_branch() {
-  local current_branch="${1:-}"
-  shift
-  local arg
-  for arg in "$@"; do
-    case "$arg" in
-      main|master|refs/heads/main|refs/heads/master|\
-      *:main|*:master|*:refs/heads/main|*:refs/heads/master)
-        return 0
-        ;;
-      HEAD)
-        _branch_is_protected "$current_branch" && return 0
-        ;;
-    esac
-  done
-  return 1
+# Adds what one refspec, ``$1``, says to the variables of ``_read_push_words``.
+_read_push_destination() {
+  local word="$1" dest
+  dest="${word#+}"
+  dest="${dest##*:}"
+  case "$word" in
+    :|+:) _push_open=1; return 0 ;;
+    HEAD|@|+HEAD|+@) _push_to_current=1 ;;
+    *)
+      case "$dest" in
+        main|master|heads/main|heads/master|refs/heads/main|refs/heads/master) _push_to_main=1 ;;
+        *)
+          # Unquoted: a wildcard counts only when it covers main or master.
+          # shellcheck disable=SC2194,SC2254
+          case refs/heads/main in $dest) _push_open=1 ;; esac
+          # shellcheck disable=SC2194,SC2254
+          case refs/heads/master in $dest) _push_open=1 ;; esac
+          return 0
+          ;;
+      esac
+      ;;
+  esac
+  case "$word" in +*) _push_forced=1 ;; esac
 }
 
-_push_uses_force_refspec_to_protected_branch() {
-  local arg
-  for arg in "$@"; do
-    case "$arg" in
-      +main|+master|+refs/heads/main|+refs/heads/master|\
-      +*:main|+*:master|+*:refs/heads/main|+*:refs/heads/master)
-        return 0
-        ;;
-    esac
-  done
-  return 1
-}
-
-_push_uses_default_destination() {
-  local args=("$@")
-  local subcommand_idx
-  subcommand_idx="$(_subcommand_index "$@")"
-  local idx=$((subcommand_idx + 1))
-  local current positional_count=0
-  while [ "$idx" -lt "$#" ]; do
-    current="${args[$idx]}"
-    case "$current" in
-      -o|--push-option|--repo|--receive-pack|--exec|--upload-pack|--force-with-lease)
-        idx=$((idx + 2))
-        ;;
-      -u|--set-upstream|--all|--mirror|--tags|--follow-tags|--prune|--porcelain|--dry-run|--atomic|--delete|--no-verify|--verbose|--quiet|--ipv4|--ipv6|--force-if-includes)
-        idx=$((idx + 1))
-        ;;
-      --repo=*|--receive-pack=*|--exec=*|--upload-pack=*|--force-with-lease=*|--push-option=*)
-        idx=$((idx + 1))
-        ;;
-      --)
-        idx=$((idx + 1))
-        break
-        ;;
+# What the words after ``push`` say about its destination. ``_push_to_main``: a refspec names main or master.
+# ``_push_to_current``: it lands on the branch of the same name as the current one. ``_push_bare``: no refspec.
+# ``_push_open``: --all, --mirror, a wildcard or the matching refspec, so only git can tell.
+_read_push_words() {
+  local word skip="" words_only="" remote="" tags=""
+  _push_to_main="" _push_to_current="" _push_bare=1 _push_open="" _push_forced="" _push_unhooked=""
+  for word in "$@"; do
+    if [ -n "$skip" ]; then skip=""; continue; fi
+    # git reads an unambiguous beginning of a long option as the option.
+    [ -n "$words_only" ] || case "$word" in
+      --) words_only=1; continue ;;
+      --force|--force-w*) _push_forced=1; continue ;;
+      --no-veri*) _push_unhooked=1; continue ;;
+      --ta*) tags=1; continue ;;
+      --al*|--b*|--m*) _push_open=1; continue ;;
+      --push-option|--repo|--receive-pack|--exec|--recurse-submodules) skip=1; continue ;;
+      --*) continue ;;
       -*)
-        idx=$((idx + 1))
-        ;;
-      *)
-        positional_count=$((positional_count + 1))
-        idx=$((idx + 1))
+        case "${word%%o*}" in *f*) _push_forced=1 ;; esac
+        [ -n "${word#*o}" ] || skip=1
+        continue
         ;;
     esac
+    if [ -z "$remote" ]; then remote=1; continue; fi
+    _push_bare=""
+    if [ "$word" = "tag" ]; then skip=1; else _read_push_destination "$word"; fi
   done
+  [ -z "$_push_bare" ] || [ -n "$tags$_push_open" ] || _push_to_current=1
+}
 
-  positional_count=$((positional_count + $# - idx))
-  [ "$positional_count" -le 1 ]
+# Whether HEAD names a branch that has no commit yet. When git cannot read that branch's ref, ``rev-parse`` answers the
+# same 1, but ``symbolic-ref`` fails; it succeeds on a branch without a commit. A lookup that gave its answer has its
+# warnings passed on here, before the next one overwrites them; the caller prints those of a lookup that did not.
+_head_has_no_commit() {
+  _real_git_capture "reading the branch HEAD names" "$@" symbolic-ref --quiet HEAD || exit 2
+  [ "$_probe_rc:$_probe_reentered" = "0:0" ] || return 1
+  _forward_probe_stderr "$_probe_stderr"
+  _real_git_capture "looking for a first commit" "$@" rev-parse --verify --quiet HEAD || exit 2
+  [ "$_probe_rc:$_probe_reentered" = "1:0" ] && _forward_probe_stderr "$_probe_stderr"
+}
+
+# Whether the repository carries ``.hstack.yaml``. Elsewhere there may be no pull requests, and main is pushed directly.
+# Only a lookup that succeeded and listed nothing says the file is absent: git also exits 128 when it cannot read.
+_is_hstack_repository() {
+  local n words
+  n="$(_invocation_prefix_count "$@")"
+  _real_git_capture "looking for .hstack.yaml" "${@:1:$n}" ls-tree --full-tree --name-only HEAD -- .hstack.yaml || exit 2
+  case "$_probe_rc:$_probe_reentered:$_probe_stdout" in
+    0:*:?*) _forward_probe_stderr "$_probe_stderr"; return 0 ;;
+    0:0:) _forward_probe_stderr "$_probe_stderr"; return 1 ;;
+  esac
+  words="$_probe_stderr"
+  if _head_has_no_commit "${@:1:$n}"; then return 1; fi
+  printf '%s\n' "$words" ${_probe_stderr:+"$_probe_stderr"} "hstack/git: BLOCKED - refusing this push: git could not say whether hstack manages this repository." >&2
+  exit 1
 }
 
 cmd="$*"
-subcommand_idx="$(_subcommand_index "$@")"
+_find_subcommand "$@"
+subcommand_idx="$_subcommand_at"
 args=("$@")
 subcommand="${args[$subcommand_idx]:-}"
 invoked_subcommand="$subcommand"
+# A push may start workflow runs: it voids every cached `gh run` answer once that store exists (gh_porcelain_cache.py).
+[ "$subcommand" != push ] || { _pd="${HSTACK_GH_QUOTA_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/hstack/gh-quota}/porcelain-cache"; [ ! -d "$_pd" ] || touch "$_pd/all.dropped" || echo "hstack/git: could not mark $_pd/all.dropped; a cached gh run answer may stay up to 60 s old" >&2; }
 
-target_cwd="$(_effective_git_dir "$@")"
+_effective_git_dir "$@"
 work_tree_override=""
 git_dir_override=""
 idx=0
@@ -1671,8 +1741,7 @@ while [ "$idx" -lt "$#" ]; do
   esac
   idx=$((idx + 1))
 done
-# The target/path scan above must never reclassify a later option value or
-# commit-message word (for example ``-m push``) as the invoked subcommand.
+# The scan above must never reclassify an option value or message word (``-m push``) as the invoked subcommand.
 subcommand="$invoked_subcommand"
 
 # Iterate every peer prefix and check whether the operation targets
@@ -1681,10 +1750,11 @@ subcommand="$invoked_subcommand"
 # in the rules), so reporting which one matched is enough for the
 # operator to disambiguate.
 matched_prefix=""
+_remember_dirs_of_this_call
 for prefix in "${PEER_PREFIXES[@]}"; do
-  # ``|| true``: an UNSET variable is "no such peer here", not a failure; a
-  # path that does not resolve is named by _physical_or_raw itself.
-  repo_canon="$(_protected_repo_root_for "$prefix" || true)"
+  # An UNSET variable is "no such peer here", not a failure; a path that does
+  # not resolve is named by _physical_or_raw itself.
+  _protected_repo_root_for "$prefix"
   [ -n "$repo_canon" ] || continue
   repo_git_dir="${repo_canon}/.git"
   candidate_paths=("$target_cwd")
@@ -1693,7 +1763,8 @@ for prefix in "${PEER_PREFIXES[@]}"; do
   fi
   inside_shared_checkout=0
   for candidate_path in "${candidate_paths[@]}"; do
-    candidate_canon="$(_physical_or_raw "$candidate_path")"
+    _look_up_physical_dir "$candidate_path"
+    candidate_canon="$_physical"
     case "$candidate_canon/" in
       "$repo_canon/"*)
         inside_shared_checkout=1
@@ -1704,7 +1775,8 @@ for prefix in "${PEER_PREFIXES[@]}"; do
 
   shared_checkout_git_dir=0
   if [ "$inside_shared_checkout" = "0" ] && [ -n "$git_dir_override" ]; then
-    git_dir_canon="$(_physical_or_raw "$git_dir_override")"
+    _look_up_physical_dir "$git_dir_override"
+    git_dir_canon="$_physical"
     case "$git_dir_canon" in
       "$repo_git_dir")
         shared_checkout_git_dir=1
@@ -1791,36 +1863,26 @@ case " $cmd " in
 esac
 
 if [ "$subcommand" = "push" ]; then
-  has_force=0
-  for a in "$@"; do
-    case "$a" in
-      -f|--force|--force-with-lease|--force-with-lease=*) has_force=1 ;;
-    esac
-  done
-  current_branch=""
-  branch_rc=0
-  if [ "$has_force" = "1" ]; then
-    # FAIL CLOSED. The guard below decides whether this force-push targets a
-    # protected branch, and it cannot decide anything from a branch name the
-    # probe could not read. Letting the empty string through would evaluate as
-    # "not protected" and allow the push (agent-review HIGH).
-    current_branch="$(_current_branch_name_for_args "$@")" || branch_rc=$?
-    if [ "$branch_rc" != "0" ]; then
-      echo "hstack/git: BLOCKED - refusing this force-push: the current branch could not be" >&2
-      echo "hstack/git: determined (rc=${branch_rc}), so the protected-branch check could not run." >&2
-      echo "hstack/git: See the resolver diagnostic above; fix PATH and retry." >&2
-      exit "$branch_rc"
-    fi
+  _read_push_words "${args[@]:$((subcommand_idx + 1))}"
+  resolved_branch="" refusal=""
+  if [ -z "$_push_to_main" ] && [ -n "$_push_forced$_push_to_current" ]; then
+    _resolve_branch_or_refuse "this ${_push_forced:+force-}push" "$@"
   fi
-  if { [ "$has_force" = "1" ] && _push_targets_protected_branch "$current_branch" "$@"; } \
-    || _push_uses_force_refspec_to_protected_branch "$@" \
-    || { [ "$has_force" = "1" ] && _branch_is_protected "$current_branch" && _push_uses_default_destination "$@"; }; then
-    echo "hstack/git: BLOCKED - force-push to main/master is forbidden. Push to a feature branch instead." >&2
-    if [ -n "$matched_prefix" ]; then
-      echo "hstack/git: bypass with ${matched_prefix}_ALLOW_DANGEROUS=1 if you really mean it." >&2
-    else
-      echo "hstack/git: bypass with ${ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
-    fi
+  if _branch_is_protected "$resolved_branch" && [ -n "$_push_to_current${_push_forced:+$_push_bare}" ]; then
+    _push_to_main=1
+  fi
+  if [ -n "$_push_to_main" ] && [ -n "$_push_forced" ]; then
+    refusal="force-push to main/master is forbidden. Push to a feature branch instead."
+  elif [ -n "$_push_to_main" ] && _is_hstack_repository "$@"; then
+    refusal="this push would write to main or master, which only a merged pull request changes, with or without --no-verify."
+  elif [ -n "$_push_unhooked" ] && [ -n "$_push_open" ] && _is_hstack_repository "$@"; then
+    refusal="this push may write to main or master, and --no-verify skips the hook that would tell. Name the branches, or drop --no-verify."
+  fi
+  if [ -n "$refusal" ]; then
+    echo "hstack/git: BLOCKED - $refusal" >&2
+    [ -n "$_push_forced" ] || echo "hstack/git: push a feature branch ('git push origin HEAD:refs/heads/<branch>') and open a pull request." >&2
+    allow_var="${matched_prefix:+${matched_prefix}_ALLOW_DANGEROUS}"
+    echo "hstack/git: bypass with ${allow_var:-$ALLOW_DANGEROUS_VAR}=1 if you really mean it." >&2
     exit 1
   fi
 fi
@@ -2064,4 +2126,6 @@ if [ -n "$matched_prefix" ]; then
   esac
 fi
 
-_real_git "$@"
+# Nothing is left to check: git replaces this process, so a signal sent to the caller's child reaches git itself.
+_resolve_real_git
+exec "$_real_git_bin" "$@"

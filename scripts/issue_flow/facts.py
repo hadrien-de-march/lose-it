@@ -62,8 +62,8 @@ def tracker_state(repo: str, issue: Issue, permission_for: Callable[[str], str],
     if len(issue.comments) < issue.comment_count:
         raise IssueReadError(f"tracker #{issue.number}: {len(issue.comments)} comment(s) read, GitHub counts "
                              f"{issue.comment_count}; refusing a partial thread")
-    rows = [{"author": {"login": comment.author}, "body": comment.body, "createdAt": comment.created_at.isoformat()}
-            for comment in issue.comments]
+    rows = [{"author": {"login": comment.author}, "body": comment.body, "createdAt": comment.created_at.isoformat(),
+             "url": comment.url} for comment in issue.comments]
     try:
         state = void_checked_section_state(rows, permission_for, run_gh=gh_text or _gh_text, repo=repo,
                                            tracker=issue.number)

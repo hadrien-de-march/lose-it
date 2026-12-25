@@ -70,6 +70,50 @@
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/checkpoint-nudge: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no nudge\" >&2; exit 1; }; hook=\"$repo_root/scripts/agent_checkpoint_nudge.py\"; [ -f \"$hook\" ] || { echo \"hstack/checkpoint-nudge: $hook is missing; no nudge\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -eq 0 ] || { echo \"hstack/checkpoint-nudge: $hook exited $rc; no nudge\" >&2; exit 1; }",
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "s=\"${HSTACK_ROOM_ROOT:-$HOME/.hstack/agent-room}/.sessions/${CLAUDE_CODE_SESSION_ID:-none}\"; [ -f \"$s.watch\" ] || exit 0; : > \"$s.tool\"; n=; while IFS= read -r i; do [ \"$i\" -nt \"$i.hook\" ] && n=1; done < \"$s.watch\"; [ -n \"$n\" ] || exit 0; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-lines: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no room line is shown\" >&2; exit 0; }; hook=\"$repo_root/scripts/room_lines_hook.sh\"; [ -f \"$hook\" ] || { echo \"hstack/room-lines: $hook is missing; no room line is shown\" >&2; exit 0; }; exec bash \"$hook\" post-tool",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=\"$(cat)\"; case \"$input\" in *ssh*) ;; *) exit 0 ;; esac; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; a stop in production is not told\" >&2; exit 1; }; hook=\"$repo_root/scripts/ask_first_report.py\"; [ -f \"$hook\" ] || { echo \"hstack/ask-first: $hook is missing, so a stop in production is not told; run hstack sync\" >&2; exit 1; }; printf '%s' \"$input\" | python3 -I \"$hook\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=\"$(cat)\"; case \"$input\" in *ssh*) ;; *) exit 0 ;; esac; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; a stop in production is not told\" >&2; exit 1; }; hook=\"$repo_root/scripts/ask_first_report.py\"; [ -f \"$hook\" ] || { echo \"hstack/ask-first: $hook is missing, so a stop in production is not told; run hstack sync\" >&2; exit 1; }; printf '%s' \"$input\" | python3 -I \"$hook\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-lines: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no room line is shown\" >&2; exit 0; }; hook=\"$repo_root/scripts/room_lines_hook.sh\"; [ -f \"$hook\" ] || { echo \"hstack/room-lines: $hook is missing; no room line is shown\" >&2; exit 0; }; exec bash \"$hook\" session-start",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-lines: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no room line is shown\" >&2; exit 0; }; hook=\"$repo_root/scripts/room_lines_hook.sh\"; [ -f \"$hook\" ] || { echo \"hstack/room-lines: $hook is missing; no room line is shown\" >&2; exit 0; }; exec bash \"$hook\" wait",
+            "asyncRewake": true,
+            "timeout": 604800
           }
         ]
       }
@@ -81,6 +125,12 @@
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-reader-stop: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; the stop is allowed\" >&2; exit 1; }; hook=\"$repo_root/scripts/room_reader_stop_hook.py\"; [ -f \"$hook\" ] || { echo \"hstack/room-reader-stop: $hook is missing; the stop is allowed\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -ne 2 ] || rc=1; exit \"$rc\"",
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-lines: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no room line is shown\" >&2; exit 0; }; hook=\"$repo_root/scripts/room_lines_hook.sh\"; [ -f \"$hook\" ] || { echo \"hstack/room-lines: $hook is missing; no room line is shown\" >&2; exit 0; }; exec bash \"$hook\" wait",
+            "asyncRewake": true,
+            "timeout": 604800
           }
         ]
       }

@@ -254,9 +254,8 @@ def _parse_run(args: list[str]) -> RunRequest:
     values, command = _run_flags(args)
     cpu = values.get("--cpu")
     if cpu is None:
-        cores, _ = _seam()._host_cores()
         # A default wider than the host can never be admitted, even when idle.
-        cpu = str(min(_seam().WORKERS_PER_LANE, cores or _seam().WORKERS_PER_LANE))
+        cpu = str(_seam()._lane_workers())
     if cpu != "auto" and _seam()._positive_int(cpu) is None:
         raise ValueError(f"--cpu must be a positive integer or 'auto'; observed {cpu!r}")
     memory_raw = values.get("--memory-mib")

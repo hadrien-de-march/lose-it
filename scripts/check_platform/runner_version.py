@@ -7,10 +7,12 @@ on 2026-12-23 every review runner of the fleet was on 2.337.0, two days before i
 
 A job record names its runner and not the version, which only the job's log prints (``Current runner version:``). So:
 
-1. ``actions/runs?created=>=<24 h ago>&status=completed&per_page=100``: the newest finished runs of the last 24 h;
+1. ``actions/runs?created=>=<24 h ago>&status=completed&per_page=100``: the newest finished runs, from up to
+   :data:`TTL_SECONDS` before that, because the bound is rounded down to serve one cache period;
 2. the jobs of at most :data:`RUNS_PER_WORKFLOW` runs of each workflow, :data:`MAX_RUNS` in all;
-3. per runner, the log of its newest job. A throwaway runner's name carries an id or a time: those are read as one
-   runner each per name shape, from its :data:`LOGS_PER_SHAPE` newest jobs, because the slots of one box can differ;
+3. per runner, the log of its newest job that ended in the last 24 h. A throwaway runner's name carries an id or a
+   time: those are read as one runner each per name shape, from its :data:`LOGS_PER_SHAPE` newest jobs, because
+   the slots of one box can differ;
 4. the published date of each version seen.
 
 It is a sample, and the value says of how many runs. GitHub-hosted runners are GitHub's to update and are left out.
@@ -78,10 +80,10 @@ def shape(runner: str) -> str:
     return _UNIQUE.sub("*", runner)
 
 
-def newest_jobs(jobs: Iterable[dict[str, object]]) -> dict[str, list[int]]:
-    """Per runner shape, the ids of the jobs whose logs are read, newest first."""
+def newest_jobs(jobs: Iterable[dict[str, object]], since: datetime) -> dict[str, list[int]]:
+    """Per runner shape, the ids of the jobs ended from ``since`` on whose logs are read, newest first."""
     ran = [job for job in jobs if job.get("conclusion") in RAN and job.get("runner")
-           and not str(job["runner"]).startswith(HOSTED)]
+           and not str(job["runner"]).startswith(HOSTED) and parse_instant(str(job.get("completed_at"))) >= since]
     found: dict[str, list[int]] = {}
     for job in sorted(ran, key=lambda each: str(each.get("completed_at")), reverse=True):
         name = shape(str(job["runner"]))
@@ -120,13 +122,13 @@ def _row(ctx: Context) -> Row:
         ctx.gh.json(f"repos/{ctx.repo}/actions/runs/{run_id}/jobs?per_page=100", jq=JOBS_JQ, ttl=TTL_SECONDS),
         f"the jobs of run {run_id}")]
     seen: dict[str, set[str]] = {}
-    for runner, job_ids in newest_jobs(jobs).items():
+    for runner, job_ids in newest_jobs(jobs, ctx.now - timedelta(hours=24)).items():
         for job_id in job_ids:
             seen.setdefault(_version(ctx, runner, job_id), set()).add(runner)
-    sample = f"{len(ids)} of the {len(runs)} newest finished run(s) of the last 24 h read"
+    sample = f"{len(ids)} of the {len(runs)} newest finished run(s) read"
     if not seen:
-        return Row(ROW, SECTION, Status.UNMEASURED, f"no job on a self-hosted runner; {sample}", TARGET, (listing,),
-                   action="nothing to do: the row reads again once a job has run")
+        return Row(ROW, SECTION, Status.UNMEASURED, f"no job on a self-hosted runner in the last 24 h; {sample}",
+                   TARGET, (listing,), action="nothing to do: the row reads again once a job has run")
     dates = {version: _refused_at(ctx, version) for version in seen}
     late = {version for version, date in dates.items()
             if date is not None and date <= ctx.now + timedelta(days=WARN_DAYS)}

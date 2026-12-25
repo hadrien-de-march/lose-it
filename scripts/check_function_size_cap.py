@@ -9,13 +9,11 @@ the metric and the exemptions are stated once in
 imported from ``scripts/function_size_cap.py`` so this gate and any per-path
 ratchet guard measure with one ruler.
 
-WHY DIFF-SCOPED, and not a fleet-wide cap
-=========================================
-Measured on the reference consumer 2026-08-20: 23.5% of its non-test functions
-were already at or over 30 executable lines. A fleet-wide gate would red every
-branch on day one and be switched off inside a week. The rule has always been
-about NEWLY INTRODUCED units, so the gate is too: pre-existing debt a change
-does not grow past the cap is never reported.
+WHY DIFF-SCOPED: 23.5% of the reference consumer's functions were already over the cap (2026-08-20), so a gate on
+the whole tree would red every branch. Debt a change does not grow past the cap is never reported.
+
+The diff mode also runs ``regrowth.py``: no file grows past 2,000 lines, and a change does not pile up comments, and
+no added line carries chat words, private paths or review narration (``source_hygiene.py``).
 
 CONFIGURATION
 =============
@@ -69,13 +67,13 @@ from function_size_cap import (  # noqa: E402 — sys.path bootstrap must preced
     violates_function_cap,
 )
 from function_size_cap_bash import BashUnavailable  # noqa: E402 — same bootstrap
+from function_size_cap_cli import build_parser  # noqa: E402 — same bootstrap
 from function_size_cap_config import (  # noqa: E402 — same bootstrap
     CONFIG_PATH,
     KnobError,
     SizeCapPolicy,
     policy_from_config_text,
 )
-from function_size_cap_cli import build_parser  # noqa: E402 — same bootstrap
 from function_size_cap_full_tree import run_full_tree_mode  # noqa: E402 — same bootstrap
 from function_size_cap_git import (  # noqa: E402 — same bootstrap
     WORKING_TREE,
@@ -86,10 +84,12 @@ from function_size_cap_git import (  # noqa: E402 — same bootstrap
     paths_in_revision,
     read_revision,
     rename_sources,
+    source_paths_in_revision,
     symlinks_in_revision,
 )
 from function_size_cap_ledger import read_ledger, verified_managed_paths  # noqa: E402 — same bootstrap
 from function_size_cap_relocations import RelocationDebt, read_snapshots  # noqa: E402
+from regrowth import run as run_regrowth  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -269,7 +269,7 @@ def collect_violations(
     # A path that was a SYMLINK at the base has no source there: its blob is a
     # link target. Excluding it from the base set makes a symlink replaced by a
     # regular file read as NEWLY ADDED source, so both caps apply to it.
-    in_base = paths_in_revision(repo_root, base) - symlinks_in_revision(repo_root, base)
+    in_base = source_paths_in_revision(repo_root, base)
     renamed_from = rename_sources(repo_root, base, head)
     paths = [path for path in changed_python_files(repo_root, base, head, policy) if path not in managed]
     snapshots = read_snapshots(repo_root, base, head, paths, in_base, renamed_from, _head_text, policy.exempt_prefixes)
@@ -354,9 +354,10 @@ def _run(repo_root: Path, args: argparse.Namespace) -> int:
     # ratchet only, never `--enforce` or `quality.full_tree_size_gate: true`.
     if args.full_tree:
         return _run_full_tree(repo_root, args, base, head, policy)
+    regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes)
     if not policy.enabled:
         print(f"function-size-cap: DISABLED by {CONFIG_PATH} quality.function_size_cap: false at {base[:12]}")
-        return 0
+        return regrown
     notes: list[str] = []
     managed = verified_managed_paths(repo_root, base, head, required=args.require_managed_ledger, notes=notes)
     violations = collect_violations(repo_root, base=base, head=head, policy=policy, notes=notes, managed=managed)
@@ -366,8 +367,9 @@ def _run(repo_root: Path, args: argparse.Namespace) -> int:
         _report(violations, policy)
         return 1
     head_label = "working tree" if head == WORKING_TREE else head[:12]
-    print(f"function-size-cap: clean ({base[:12]} → {head_label}, cap {policy.function_cap})")
-    return 0
+    verdict = "REFUSED: no function or file over its cap, but see the refusal(s) above" if regrown else "clean"
+    print(f"function-size-cap: {verdict} ({base[:12]} → {head_label}, cap {policy.function_cap})")
+    return regrown
 
 
 def _repo_root(args: argparse.Namespace) -> Path:

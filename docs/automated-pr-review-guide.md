@@ -218,6 +218,9 @@ tool that accepts a prompt and returns structured JSON on request.
    sufficient context.
 4. Check out the PR head with `persist-credentials: false` so untrusted code
    cannot push back to the repo from inside the job.
+5. Pass every value a contributor chooses (a branch name, a PR title, a skip reason) to a step through `env:` and
+   read it as a quoted shell variable. Never write such a `${{ }}` expression inside a `run:` block: it is pasted
+   into the script before the shell reads it, so a branch name can run a command.
 
 ## Severity calibration per reviewer model
 

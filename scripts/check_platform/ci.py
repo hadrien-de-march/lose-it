@@ -4,9 +4,9 @@ Target: every merge-gating PR job under ``check_platform.pr_lane_bound_seconds``
 of job wall while the base ``fast_platform`` rule is ON (the fleet's ruling is
 180 s: "PR test lanes under fast-platform target < 3 min"; the bound itself
 breaks it). Under the rule the jobs that gate a merge are ``quality`` and
-``managed-drift-guard`` (``GATE_CHECKS``); with the base key
-``fast_platform_pr_tests: true`` the PR-time tests run INSIDE ``quality``, so
-its wall carries them (hstack#4475). Measured on the heads of the most recent
+``managed-drift-guard`` (``GATE_CHECKS``); unless the base sets
+``fast_platform_pr_tests: false`` the PR-time tests run INSIDE ``quality``, so
+its wall carries them (hstack#4475, hstack#7354). Measured on the heads of the most recent
 merged PRs: ONE ``check-runs`` read per head (the rows GitHub's merge box
 shows), bounded by ``--prs``. NA with the rule OFF (the target is only set for
 fast-platform) or when the sample holds no merged PR head. A job at or over the
@@ -23,7 +23,7 @@ from datetime import datetime
 from statistics import median
 
 from check_platform import (
-    gate_starvation,
+    fixed_runner_idle, gate_starvation,
     pool_app_coverage,
     pool_blind,
     pool_idle_cause,
@@ -56,8 +56,8 @@ OBSERVED = MEASURING | {"cancelled"}
 PULLS_JQ = "[.[]|select(.merged_at!=null)|{number,merged_at,sha:.head.sha}]"
 CHECKS_JQ = "[.check_runs[]|{id,name,status,conclusion,started_at,completed_at}]"
 #: The PR jobs that gate a merge under the base rule, by their canonical ``ci.yml`` check names: the never-waived
-#: static gate (named ``quality`` under the rule; it also runs the PR-time tests when the base sets
-#: ``fast_platform_pr_tests: true``) and the managed-drift guard, which the rule never sheds.
+#: static gate (named ``quality`` under the rule; it also runs the PR-time tests unless the base sets
+#: ``fast_platform_pr_tests: false``) and the managed-drift guard, which the rule never sheds.
 GATE_CHECKS = ("quality", "managed-drift-guard")
 RULE_ON = "fast platform rule ON (.hstack.yaml)"
 #: One job record serves two readers: ``_never_ran`` (runner and step count) and ``_overhead`` (the runner's clock).
@@ -337,7 +337,7 @@ def _graded_row(ctx: Context, gates: list[Lane], bound: float, value: str, targe
     if measured.failing:
         slow = max(measured.failing, key=lambda lane: lane.wall_seconds)
         action = (f"open `{slow.name}` on PR #{slow.pr} (`gh pr checks {slow.pr}`), find its slow step, and make "
-                  "it faster or move it out of the merge-gating jobs (base `fast_platform_pr_tests`)")
+                  "it faster (raise `check_platform.pr_lane_bound_seconds` for a longer test suite)")
         return Row(LANE_ROW, SECTION, Status.FAIL, f"{value}; {measured.count}", target, measured.evidence, action)
     if max(lane.wall_seconds for lane in gates) < bound:
         return Row(LANE_ROW, SECTION, Status.PASS, f"{value}; no job record shows work at or over the bound; "
@@ -384,7 +384,7 @@ def collect(ctx: Context) -> list[Row]:
         *guarded(LANE_ROW, SECTION, target_lanes(ctx), lane_row),
         *guarded(REVIEW_ROW, SECTION, TARGET_REVIEW, lambda: _review_row(ctx, *read())),
         *review_listeners.collect(ctx),
-        *gate_starvation.collect(ctx),
+        *gate_starvation.collect(ctx), *fixed_runner_idle.collect(ctx),
         *pool_queue_wait.collect(ctx),
         *pool_tier_wait.collect(ctx),
         *pool_app_coverage.collect(ctx),

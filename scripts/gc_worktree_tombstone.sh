@@ -41,10 +41,17 @@ gc_tombstone_record() {
 }
 
 # 0 when <path> is a tombstone this collector detached: in a reaping directory AND named by its recovery record
-# (REPO_ROOT's repository). 1 = not one; 2 = its record exists but could not be read in full.
+# (REPO_ROOT's repository). 1 = not one; 2 = its record exists but could not be read in full. Also 0, asking git
+# nothing, for one already counted as not judged: like every tombstone, it is no candidate of the survey.
 gc_is_authorized_tombstone() {
-  local record recorded
+  local cut
   gc_is_tombstone_path "$1" || return 1
+  for cut in ${GC_CUT_TOMBSTONES[@]+"${GC_CUT_TOMBSTONES[@]}"}; do [ "$cut" != "$1" ] || return 0; done
+  if [ -n "$GC_READ_PATH" ]; then gc_tombstone_is_recorded "$1"; else gc_scoped_tombstone_lookup "$1"; fi
+}
+
+gc_tombstone_is_recorded() {
+  local record recorded
   record="$(gc_tombstone_record "$REPO_ROOT" "$1")" || return 2
   [ -e "$record" ] || return 1
   IFS= read -r -d '' recorded <"$record" || return 2
@@ -77,6 +84,7 @@ gc_detach_worktree() {
   dir="${path%/*}/$GC_REAPING_DIR_NAME"
   tomb="$dir/${path##*/}.$$.$(date +%s)"
   pre="$(observe_worktree "$root" "$path")"
+  gc_removal_not_attempted "$pre" "git worktree move to $tomb" && return 0
   out="$(gc_move_worktree "$root" "$path" "$dir" "$tomb")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     removal_failure_state "$root" "$path" "$rc" "git worktree move to $tomb: $out" "$pre"
@@ -157,7 +165,7 @@ gc_restore_tombstone() {
     return 0
   fi
   warn tombstone-not-restored "$tomb" \
-    "git declined to remove this tombstone of $path, and moving it back failed (status $rc): $out; its content is intact at $tomb"
+    "this tombstone of $path was not removed, and moving it back failed (status $rc): $out; its content is intact at $tomb"
 }
 
 # The locked half of a restore; prints ``restored`` or why not.
@@ -189,6 +197,8 @@ gc_locked_restore_main() {
   rm -f "$GC_PROBLEMS_FILE"
   QUIET="$5"
   GC_PROBLEMS_FILE="$6"
+  # shellcheck disable=SC2034  # read by gc_worktree_read_bound.sh: this step's reads are limited too
+  GC_READ_PATH="$3"
   gc_restore_body "$2" "$3" "$4"
   exit 0
 }
@@ -196,24 +206,32 @@ gc_locked_restore_main() {
 # Before the survey: finish every tombstone registered in REPO_ROOT that an earlier sweep left. Only a registration
 # its recovery record names is one; any other, even in a reaping directory, is left to the ordinary survey.
 gc_resume_tombstones() {
-  local list path branch lock rc
+  local list path branch lock
   list="$(scratch_file)"
   list_worktrees >"$list" \
     || die "the worktree list of $REPO_ROOT could not be read to finish the tombstones of earlier sweeps; see the refusal above" 3
   while IFS= read -r -d '' path && IFS= read -r -d '' branch && IFS= read -r -d '' lock; do
-    rc=0
-    gc_is_authorized_tombstone "$path" || rc=$?
-    [ "$rc" -ne 2 ] || warn tombstone-unreadable "$path" \
-      "its recovery record could not be read, so it is not finished as a tombstone; the ordinary survey judges it"
-    [ "$rc" -eq 0 ] || continue
-    # The cap is checked BETWEEN tombstones: a started removal is finished, a later one is the next sweep's.
-    if gc_deadline_reached; then
-      GC_NOT_EXAMINED=$((GC_NOT_EXAMINED + 1))
-      continue
-    fi
-    gc_finish_tombstone "$path" "$branch" "$lock"
+    gc_read_scope_begin "$path"
+    gc_resume_registration "$path" "$branch" "$lock"
+    gc_read_scope_end "$path"
   done <"$list"
   rm -f "$list"
+}
+
+# One registration of the resume: finished when it is a tombstone, left to the survey otherwise.
+gc_resume_registration() {
+  local rc=0
+  gc_is_authorized_tombstone "$1" || rc=$?
+  gc_tombstone_not_judged "$1" "$2" && return 0
+  [ "$rc" -ne 2 ] || warn tombstone-unreadable "$1" \
+    "its recovery record could not be read, so it is not finished as a tombstone; the ordinary survey judges it"
+  [ "$rc" -eq 0 ] || return 0
+  # The cap is checked BETWEEN tombstones: a started removal is finished, a later one is the next sweep's.
+  if gc_deadline_reached; then
+    GC_NOT_EXAMINED=$((GC_NOT_EXAMINED + 1))
+    return 0
+  fi
+  gc_finish_tombstone "$1" "$2" "$3"
 }
 
 # One leftover tombstone. Clean: git's unforced removal. Only DELETED tracked files (a removal
@@ -223,7 +241,7 @@ gc_resume_tombstones() {
 # place and named, never deleted. Inside a caller's mutation transaction nothing is deleted: the
 # tombstone waits for a sweep that does not hold the mutex.
 gc_finish_tombstone() {
-  local tomb="$1" branch="$2" lock="$3" out="" size_kb="" force=1
+  local tomb="$1" branch="$2" lock="$3" out="" size_kb="" force=1 kept=0
   if [ -n "$lock" ]; then
     warn tombstone-locked "$tomb" "an operator locked this tombstone ($lock); it is left in place"
     return 0
@@ -235,7 +253,9 @@ gc_finish_tombstone() {
   if [ -d "$tomb" ]; then
     # Measured BEFORE the content read: a file written during the size walk must reach the read that sets --force.
     size_kb="$(measure_kb "$tomb")" || size_kb=""
-    out="$(gc_tombstone_leftover "$tomb")" || return 0
+    out="$(gc_tombstone_leftover "$tomb")" || kept=1
+    gc_tombstone_not_judged "$tomb" "$branch" && return 0
+    [ "$kept" -eq 0 ] || return 0
     [ -n "$out" ] || force=0
   elif ! gc_reaping_dir_readable "$tomb"; then
     return 0

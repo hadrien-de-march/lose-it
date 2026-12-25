@@ -16,9 +16,12 @@ the tree. A tree with no recorded release is judged by rules 1 and 2 alone.
 
     gc_recent_activity.py grace --config <main checkout>/.hstack.yaml   # prints the grace in minutes
     gc_recent_activity.py check --path <worktree> --grace-minutes N  # clear | recent <why> | unprovable <why>
+    gc_recent_activity.py read-limit --config <main checkout>/.hstack.yaml   # prints the read limit in seconds
 
 The grace is ``worktrees.reap_grace_minutes`` of the main checkout's ``.hstack.yaml`` (default 30; 0 turns the
-guard off). A malformed value is refused with exit 2, naming the file and the value: never a silent default.
+guard off). ``worktrees.gc_read_limit_seconds`` (default 120) is the most one read inside a worktree may run
+(gc_worktree_read_bound.sh). A malformed value is refused with exit 2, naming the file and the value: never a
+silent default.
 """
 from __future__ import annotations
 
@@ -31,13 +34,17 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 GRACE_BLOCK = "worktrees"
 GRACE_KEY = "reap_grace_minutes"
 DEFAULT_GRACE_MINUTES = 30
 #: Nine digits at most: the shell compares the grace as an integer, and bash's arithmetic stops at 2**63 - 1.
 MAX_GRACE_MINUTES = 999_999_999
+READ_LIMIT_KEY = "gc_read_limit_seconds"
+DEFAULT_READ_LIMIT_SECONDS = 120
+#: Five digits at most (gc_worktree_read_bound.sh GC_READ_LIMIT_PATTERN): over a day is no limit any more.
+MAX_READ_LIMIT_SECONDS = 99_999
 #: The git files a commit, checkout, reset, fetch or ``git add`` rewrites (rule 2).
 GIT_FILES = ("index", "HEAD", "logs/HEAD", "ORIG_HEAD", "FETCH_HEAD")
 #: Event log lines are appended in time order by concurrent writers; stop reading this far before the window.
@@ -53,41 +60,62 @@ class Unprovable(Exception):
 
 
 class GraceConfigError(Exception):
-    """``worktrees.reap_grace_minutes`` is present but not a whole number of minutes."""
+    """A ``worktrees`` knob of the sweep is present but not a whole number in its range."""
+
+
+class Knob(NamedTuple):
+    """One whole-number key of the ``worktrees`` block; *wanted* words its unit and its range."""
+
+    key: str
+    default: int
+    low: int
+    high: int
+    wanted: str
+
+
+GRACE = Knob(GRACE_KEY, DEFAULT_GRACE_MINUTES, 0, MAX_GRACE_MINUTES,
+             f"minutes from 0 (off) to {MAX_GRACE_MINUTES}")
+READ_LIMIT = Knob(READ_LIMIT_KEY, DEFAULT_READ_LIMIT_SECONDS, 1, MAX_READ_LIMIT_SECONDS,
+                  f"seconds from 1 to {MAX_READ_LIMIT_SECONDS}")
 
 
 def read_grace(config: Path) -> int:
-    """The grace in minutes: the knob of *config*, else the default when the file or the knob is absent."""
+    """The reap grace of *config*, in minutes."""
+    return read_knob(config, GRACE)
+
+
+def read_knob(config: Path, knob: Knob) -> int:
+    """The *knob* of *config*, else its default when the file or the knob is absent."""
     try:
         text = config.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return DEFAULT_GRACE_MINUTES
+        return knob.default
     except (OSError, UnicodeDecodeError) as exc:
         raise GraceConfigError(f"{config}: could not be read: {exc}") from exc
-    if GRACE_KEY not in text:
-        return DEFAULT_GRACE_MINUTES
+    if knob.key not in text:
+        return knob.default
     import yaml
 
     try:
         raw: object = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise GraceConfigError(f"{config}: is not valid YAML: {exc}") from exc
-    return _grace_value(raw, config)
+    return _knob_value(raw, config, knob)
 
 
-def _grace_value(raw: object, config: Path) -> int:
+def _knob_value(raw: object, config: Path, knob: Knob) -> int:
     block: object = raw.get(GRACE_BLOCK) if isinstance(raw, dict) else None
     if block is None:
-        return DEFAULT_GRACE_MINUTES
+        return knob.default
     if not isinstance(block, dict):
         raise GraceConfigError(f"{config}: `{GRACE_BLOCK}` must be a mapping, found {type(block).__name__}")
-    if GRACE_KEY not in block:
-        return DEFAULT_GRACE_MINUTES
-    value: object = block[GRACE_KEY]
+    if knob.key not in block:
+        return knob.default
+    value: object = block[knob.key]
     # An explicit empty value (YAML null) is malformed, not absent: it never selects the default.
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_GRACE_MINUTES:
-        raise GraceConfigError(f"{config}: `{GRACE_BLOCK}.{GRACE_KEY}` must be a whole number of minutes from 0 "
-                               f"(off) to {MAX_GRACE_MINUTES}, found {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int) or not knob.low <= value <= knob.high:
+        raise GraceConfigError(f"{config}: `{GRACE_BLOCK}.{knob.key}` must be a whole number of {knob.wanted}, "
+                               f"found {value!r}")
     return value
 
 
@@ -255,6 +283,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     grace = sub.add_parser("grace", help="print the reap grace in minutes")
     grace.add_argument("--config", required=True, type=Path, help="the main checkout's .hstack.yaml")
+    limit = sub.add_parser("read-limit", help="print the limit of one read inside a worktree, in seconds")
+    limit.add_argument("--config", required=True, type=Path, help="the main checkout's .hstack.yaml")
     probe = sub.add_parser("check", help="print clear, recent <why> or unprovable <why>")
     probe.add_argument("--path", required=True, type=Path, help="the worktree")
     probe.add_argument("--grace-minutes", required=True, type=int, help="the window, in minutes (> 0)")
@@ -263,9 +293,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "grace":
+    if args.command in ("grace", "read-limit"):
         try:
-            print(read_grace(args.config))
+            print(read_knob(args.config, GRACE if args.command == "grace" else READ_LIMIT))
         except GraceConfigError as exc:
             print(f"gc_recent_activity: {exc}", file=sys.stderr)
             return 2

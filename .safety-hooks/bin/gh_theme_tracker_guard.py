@@ -147,16 +147,22 @@ def _repository(text: str) -> tuple[str, str] | None:
 
 def _other_repository(flag: str | None) -> tuple[str, str] | None:
     """The repository the issue goes to (``--repo``, else ``GH_REPO``, as in gh), ``None`` when it is the checkout's
-    ``origin``, when neither names one, or when gh itself would refuse the spelling."""
+    ``origin``, when neither names one, or when gh itself would refuse the spelling. An ``origin`` that cannot be read
+    is said and is not the destination, whose own config then decides; no answer in time still refuses."""
     named = _repository(flag or os.environ.get("GH_REPO", ""))
     if named is None:
         return None
-    done = _git(["remote", "get-url", "origin"])
-    if done.returncode != 0:
-        print(f"hstack/gh: WARNING - git remote get-url origin exited {done.returncode} "
-              f"({done.stderr.strip() or 'no output'}); reading the config of {named[1]} through gh (hstack#5736).",
+    try:
+        done = _git(["remote", "get-url", "origin"])
+        failure = "" if done.returncode == 0 else (
+            f"git remote get-url origin exited {done.returncode} ({done.stderr.strip() or 'no output'})")
+    except UnreadableBase as exc:
+        failure = str(exc)
+    if failure:
+        print(f"hstack/gh: WARNING - {failure}; reading the config of {named[1]} through gh (hstack#5736).",
               file=sys.stderr)
-    origin = _repository(done.stdout) if done.returncode == 0 else None
+        return named
+    origin = _repository(done.stdout)
     host = named[0] or os.environ.get("GH_HOST", "").casefold() or "github.com"
     same = origin is not None and (host, named[1].casefold()) == (origin[0], origin[1].casefold())
     return None if same else named
@@ -259,7 +265,8 @@ def refusal(title: str, ref: str, allow_var: str) -> str:
 
 def main(argv: Sequence[str]) -> int:
     """``gh_theme_tracker_guard.py <allow-var> [<real-gh>] -- <gh argv>``: 0 allows, 1 refuses."""
-    cut = list(argv).index("--") if "--" in argv[:3] else min(len(argv), 1)
+    argv = list(argv)  # a slice of a tuple never equals ["--"]
+    cut = argv.index("--") if "--" in argv[:3] else min(len(argv), 1)
     head = argv[:cut]
     allow_var = head[0] if head else "ALLOW_DANGEROUS"
     real_gh = head[1] if len(head) > 1 else "gh"

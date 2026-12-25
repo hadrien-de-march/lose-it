@@ -85,6 +85,8 @@ class JobRecord:
     runner: str | None
     started: datetime | None
     completed: datetime | None
+    #: When GitHub was read, for a job it said was still running: its runner was busy at least until then.
+    observed_at: datetime | None = None
 
 
 #: The job records of each run that was read; an absent run or job was not read.
@@ -260,14 +262,17 @@ def _queue_left(current: Listing, kind: str, records: Records) -> datetime | Non
 
 
 def _busy(records: Records, listings: Sequence[Listing], span: Span) -> dict[str, list[Interval]]:
-    """Each runner's busy time by GitHub. A job with no end yet runs to the reading after its start: a runner listed
-    idle there has finished it, so an answer read mid-job never hides idle time later on."""
+    """Each runner's busy time by GitHub. A job with no end yet runs to the reading after its start, or to
+    the instant GitHub said it was still running when that is later: a listing can be stale, and an old answer read
+    mid-job never hides idle time after it."""
     busy: dict[str, list[Interval]] = {}
     for jobs in records.values():
         for record in jobs.values():
             if record.runner and record.started is not None:
                 end = record.completed or min((one.at for one in listings if one.at > record.started),
                                               default=span.end)
+                if record.completed is None and record.observed_at is not None:
+                    end = max(end, record.observed_at)
                 busy.setdefault(record.runner, []).append((record.started, max(record.started, end)))
     return busy
 

@@ -2,10 +2,9 @@
 
 OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/lose-it#18222, comment 7301654304, "As applied"):
 a new tracker opens only when no open one has room (the 16 KB cap since 2026-12-13), and the sections a tracker
-still holds get follow-ups until each closes. A stale
-tracker (sealed by a follow-up that fixed one section and posted no done tick) cannot simply be closed: a plain
-``Closes #N`` would drop its open sections. It is FOLDED instead: ``deferral_theme_fold.py`` reposts each open section
-verbatim on an open tracker of the theme with room, then a docs-ledger PR carries one line per moved section,
+still holds get follow-ups until each closes. A stale tracker (sealed by a follow-up that fixed one section and posted
+no done tick) cannot simply be closed: ``Closes #N`` would drop its open sections. It is FOLDED: each open section is
+reposted verbatim on an open tracker of the theme with room (``deferral_theme_fold.py``); a docs-ledger PR has, for each
 
     ``#<src> folded into theme tracker #<dst>, section for #<parent> at SHA <sha>``
 
@@ -18,10 +17,8 @@ section with no valid line, or one its destination does not hold, stays in scope
 
 A legacy PER-PARENT tracker (``Deferred MEDIUM findings from #<parent>``, the ``per_parent`` mode's issue) folds
 the same way once the base runs theme mode (hstack#5474): its whole body is ONE section of its parent at its
-``**Source SHA:**`` (:func:`per_parent_source`), and the ledger line keeps the same shape. It needs no seal: it has
-none, and nothing appends to it. A ledger PR closing one passes the close check only when that tracker's fold line
-names its parent and exact SHA and the destination counts a section with its findings verbatim
-(:func:`per_parent_problems`).
+``**Source SHA:**`` (:func:`per_parent_source`). It needs no seal: nothing appends to it. A ledger PR closing one passes
+(:func:`per_parent_problems`) only when its line names its parent and exact SHA and the destination holds its findings.
 
 Stdlib only, like its siblings: the CI check loads it from ``scripts/``.
 """
@@ -38,7 +35,6 @@ from _deferral_theme_sections import ORIGINALS_OPENER_PREFIX as _OPENER_PREFIX
 from _deferral_theme_sections import Section, ThemeSectionError, counted_sections
 from _deferral_tracker_grammar import PER_PARENT_TITLE_RE as PER_PARENT_TITLE_RE  # the one classifier (hstack#5769)
 from _deferral_tracker_grammar import per_parent_number as per_parent_number
-from _deferral_tracker_grammar import per_parent_records
 
 #: One moved section. The SHA is the section's full Source SHA (7 to 40 lowercase hex digits accepted); closing
 #: underscores of Markdown emphasis may follow it, any other word character makes it malformed.
@@ -49,8 +45,64 @@ FOLD_LINE_RE = re.compile(
 #: :data:`FOLD_LINE_RE` line is malformed, whatever part of it was cut.
 _FOLD_ENTRY_RE = re.compile(
     r"(?m)^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?[`*_]*(#\d+ folded into theme\b.*)$")
+#: The per-parent writers' header lines: ``owner: <who>`` (the daemon's shell writer spells it ``Owner:``) and
+#: ``**Source SHA:** `<sha>```, each alone on its line.
+PER_PARENT_OWNER_RE = re.compile(r"^[Oo]wner: (.+)$")
+PER_PARENT_SHA_RE = re.compile(r"^\*\*Source SHA:\*\* `([0-9a-fA-F]{7,40})`[ \t]*$")
 #: ``tracker number -> its counted sections``; refuses (``ThemeSectionError``) a destination that cannot take them.
 CountedFor = Callable[[int], Sequence[Section]]
+
+
+#: A list marker, a line that is a block of its own, and the columns past which an unwrapped line is indented code.
+_LIST_MARKER_RE = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?: +|$)")
+_LONE_BLOCK_RE = re.compile(r"#{1,6}(?: |$)|([-*_])(?: *\1){2,} *$|=+ *$")
+_CODE_INDENT = 4
+
+
+def _list_columns(text: str, column: int) -> tuple[list[int], bool]:
+    """The content column of each list item *text* opens from *column* on, and whether text follows the last marker."""
+    columns: list[int] = []
+    while (marker := _LIST_MARKER_RE.match(text, column)) is not None and not _LONE_BLOCK_RE.match(text[column:]):
+        dash = len(marker.group().rstrip(" "))
+        code = marker.end() - column - dash > _CODE_INDENT  # the item opens with code: its content starts one after
+        column = column + dash + 1 if code else marker.end()
+        columns.append(column)
+        if code:
+            return columns, False
+    return columns, bool(text[column:].strip())
+
+
+def without_code_and_quotes(lines: Sequence[str]) -> list[str]:
+    """*lines* (outside fences) without INDENTED code (CommonMark: four columns past the content column of the list item
+    it stands in, no continuation of a paragraph) and quotes (to a blank line). A ``>`` that deep opens no quote."""
+    kept: list[str] = []
+    columns: list[int] = []
+    paragraph = quoted = False
+    for line in lines:
+        text = line.expandtabs(_CODE_INDENT)
+        indent = len(text) - len(text.lstrip(" "))
+        if not text.strip():
+            paragraph = quoted = False
+            kept.append(line)
+            continue
+        inside = [c for c in columns if c <= indent]
+        deep = indent >= (inside[-1] if inside else 0) + _CODE_INDENT
+        marked = text[indent] == ">"
+        starts = not deep and (marked or _LIST_MARKER_RE.match(text, indent) or _LONE_BLOCK_RE.match(text[indent:]))
+        quoted = quoted or (marked and not deep)
+        if not paragraph or starts:  # inside a quote too: a block that starts there still ends the list above it
+            columns = inside
+            if deep:
+                continue
+            opened, paragraph = _list_columns(text, indent)
+            columns += opened
+            if opened and not paragraph and text[opened[-1]:].strip():
+                continue  # the item opens with a code block on its marker's line
+            quoted = quoted or (bool(opened) and text[opened[-1]:].startswith(">"))
+            paragraph = paragraph and not _LONE_BLOCK_RE.match(text[columns[-1] if opened else indent:])
+        if not (quoted or marked):
+            kept.append(line)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -147,8 +199,8 @@ def folded_sections(prose: str, tracker: int) -> frozenset[tuple[int, str]]:
 def counted_reader(comments_for: Callable[[int], Sequence[str]]) -> CountedFor:
     """A :data:`CountedFor` over trusted comment bodies (the close check's own reader), read ONCE per destination
     for the whole check, so every line verifies against one snapshot. A SEALED destination is refused: it takes no
-    section, and a theme tracker closes only once sealed (``_deferral_theme_close``), so a destination closed since
-    the fold reads as sealed here."""
+    section. A destination closed without a seal, or of another theme, is not seen here (comment bodies say neither):
+    ``_deferral_theme_fold_destination`` refuses it."""
 
     @lru_cache(maxsize=None)  # noqa: UP033 -- functools.cache is 3.9+
     def read(tracker: int) -> Sequence[Section]:
@@ -171,6 +223,35 @@ class PerParentSource:
     source_sha: str
     owner: str | None
     findings: str
+
+
+def per_parent_records(body: str) -> tuple[str | None, str, str]:
+    """``(owner, Source SHA, records)`` of a per-parent tracker body: the records are EVERY line of the body, in
+    order and verbatim, but the ``**Source SHA:**`` line and the one ``owner:`` line before it, with the blank line
+    each leaves behind folded into its neighbour and the edges stripped. Raises ``ValueError`` naming the defect
+    unless the body carries exactly one Source SHA line, at most one ``owner:`` line before it, and a record."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    shas = [n for n, line in enumerate(lines) if PER_PARENT_SHA_RE.match(line)]
+    if len(shas) != 1:
+        raise ValueError(f"carries {len(shas)} `**Source SHA:**` lines, not one")
+    owners = [n for n in range(shas[0]) if PER_PARENT_OWNER_RE.match(lines[n])]
+    if len(owners) > 1:
+        raise ValueError(f"carries {len(owners)} `owner:` lines, not one")
+    header = {shas[0], *owners}
+    kept: list[str] = []
+    after_header = False
+    for n, line in enumerate(lines):
+        if n in header:
+            after_header = True
+        elif not (after_header and not line.strip() and (not kept or not kept[-1].strip())):
+            after_header = after_header and not line.strip()
+            kept.append(line)
+    records = "\n".join(kept).strip()  # the edges as the pre-#5769 reader cut them, so a folded section re-reads
+    if not records:
+        raise ValueError("carries no record besides its `owner:` and `**Source SHA:**` lines")
+    owner = PER_PARENT_OWNER_RE.match(lines[owners[0]]) if owners else None
+    sha = PER_PARENT_SHA_RE.match(lines[shas[0]])
+    return (owner.group(1).strip() if owner else None), (sha.group(1).lower() if sha else ""), records
 
 
 def _refuse_manifest(text: str, number: int) -> None:
@@ -259,31 +340,57 @@ def unclosed(lines: Sequence[FoldLine], closing: frozenset[int]) -> list[str]:
             f"ledger PR carries `Closes #{line.source}`)" for line in lines if line.source not in closing]
 
 
+#: The line under a tick's section line naming that section's GitHub comment id (:func:`id_line`): one optional group.
+COMMENT_ID_LINE = r"(?:\n[ \t]+- section comment id: (\d{1,20})[ \t]*$)?"
+
+
+def id_line(section: Section) -> str:
+    """The sub-line a tick writes under *section*'s own; empty when the read named no id. A reader that predates it
+    skips it and reads the position."""
+    return f"\n  - section comment id: {section.comment_id}" if section.comment_id is not None else ""
+
+
+def names_comment(section: Section, index: str, comment_id: str) -> bool:
+    """Whether a tick naming comment position *index* (and, written since, *comment_id*) names *section*'s comment: by
+    id when both carry one, a deleted earlier comment moving every position; else by position, as older ticks."""
+    if comment_id and section.comment_id is not None:
+        return int(comment_id) == section.comment_id
+    return not index or int(index) == section.index
+
+
 # The supersede tick's READER (medium-followups row 2; the rule and the writer are ``_deferral_theme_carry``). It lives
 # here because ``_deferral_theme_close`` reads it and every review overlay already stages this module with it.
 #: The first line of a supersede tick: the superseding section, by tracker and comment position.
 SUPERSEDE_RE = re.compile(r"^\*\*Sections superseded by:\*\* #(\d+) comment (\d+)[ \t]*$")
-_SUPERSEDED_ITEM_RE = re.compile(r"(?m)^- Parent #(\d+) at ([0-9a-f]{7,40}) comment (\d+)[ \t]*$")
+_SUPERSEDED_ITEM_RE = re.compile(
+    r"(?m)^- Parent #(\d+) at ([0-9a-f]{7,40}) comment (\d+)[ \t]*$" + COMMENT_ID_LINE)
+_SUPERSEDING_ID_RE = re.compile(r"(?m)^- superseding section comment id: (\d{1,20})[ \t]*$")
 
 
 def _same_sha(a: str, b: str) -> bool:
     return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
 
 
+def _named(counted: Sequence[Section], index: str, comment_id: str) -> Section | None:
+    return next((s for s in counted if names_comment(s, index, comment_id)), None)
+
+
 def superseded_cover(comment_bodies: Sequence[str], counted: Sequence[Section], tracker: int | None = None
                      ) -> frozenset[tuple[int, int]]:
-    """``(parent, index)`` of each counted section a LATER supersede tick names by parent, Source SHA and position.
+    """``(parent, index)`` of each counted section a LATER supersede tick names by parent, Source SHA and comment
+    (:func:`names_comment`).
     A tick naming a comment of THIS tracker (*tracker*) covers only when that comment is a later counted section of
     the same parent; one naming another tracker's comment is trusted as its writer-checked author posted it."""
-    by_index = {s.index: s for s in counted}
     covered: set[tuple[int, int]] = set()
     for at, text in enumerate(comment_bodies):
         head = SUPERSEDE_RE.match((text or "").lstrip("\n").split("\n", 1)[0].strip())
         if head is None:
             continue
-        same, new = int(head.group(1)) == tracker, by_index.get(int(head.group(2)))
-        for parent, sha, index in _SUPERSEDED_ITEM_RE.findall(text):
-            old = by_index.get(int(index))
+        new_id = _SUPERSEDING_ID_RE.search(text)
+        same = int(head.group(1)) == tracker
+        new = _named(counted, head.group(2), new_id.group(1) if new_id else "")
+        for parent, sha, index, comment_id in _SUPERSEDED_ITEM_RE.findall(text):
+            old = _named(counted, index, comment_id)
             if old is None or old.parent != int(parent) or not _same_sha(old.source_sha, sha) or old.index >= at:
                 continue
             if same and (new is None or new.parent != old.parent or new.index <= old.index):

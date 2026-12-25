@@ -211,9 +211,7 @@ cmd_sidecar_migrate_stale() {
   # the operator typed ``sidecar-migrate-stale`` on purpose, the
   # env-var gate exists to keep claim's default opt-in safe.
   local filter="${1:-}"
-  local migrated=0
-  local skipped=0
-  local failed=0
+  local migrated=0 skipped=0 failed=0
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
     [[ -d "$slot_dir" ]] || continue
     [[ -f "$slot_dir/fail_reason" ]] || { skipped=$((skipped + 1)); continue; }
@@ -221,6 +219,11 @@ cmd_sidecar_migrate_stale() {
     sname="$(_slot_from_lock_dir "$slot_dir")"
     if [[ -n "$filter" ]]; then
       [[ "$sname" == "$filter" || "$sname" == "$filter"-* ]] || continue
+    fi
+    # A dead claim's staged, quarantined tree goes back first, to be migrated with its lock: this slot's, no other's.
+    if ! _claim_stage_reap "$sname" || _claim_stage_quarantine_elsewhere "$slot_dir" "$sname"; then
+      failed=$((failed + 1))
+      continue
     fi
     local __r__migrate_stale_slot=''
     _migrate_stale_slot

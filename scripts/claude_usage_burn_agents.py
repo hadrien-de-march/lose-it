@@ -11,7 +11,7 @@ the same accounting ``agent-budget`` uses.
 
 Each launch also carries its declared task class, read from its ``Task class:`` line by the Agent gate's own
 parser (``agent_effort_gate.task_class``), so the audit counts the class mix the gate enforces (hstack#4659).
-The gate ships wherever these scripts ship (``engine_targets._EITHER_HALF_TEMPLATES``).
+The gate ships wherever these scripts ship: with the ``scripts`` group, and with the ``claude`` group alone.
 """
 
 from __future__ import annotations

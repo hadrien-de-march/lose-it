@@ -20,8 +20,9 @@
 #   * A failure removes or quarantines only the staging tree, never a slot path, and drops the registration's lock
 #     so a prune can clear it. The staging dir and the registration lock of a claim whose process is gone (a killed
 #     claim) are removed by the next claim; those of a claim stopped at its hold bound, and its slot lock, by that
-#     claim itself (_claim_stage_tidy_killed). worktree-assert.sh refuses a staging path, and the gc occupancy veto
-#     (gc_worktree_occupancy.sh) reads one as claimed.
+#     claim itself (_claim_stage_tidy_killed). A staged tree its slot's lock quarantines in place is never among them:
+#     it goes back to the slot path, or is kept beside its staging path, first (_claim_stage_spare). worktree-assert.sh
+#     refuses a staging path, and the gc occupancy veto (gc_worktree_occupancy.sh) reads one as claimed.
 
 # shellcheck source=worktree-claim-stage-reused.sh
 source "${BASH_SOURCE[0]%/*}/worktree-claim-stage-reused.sh"
@@ -69,22 +70,28 @@ _claim_stage_set_aside() {
 }
 
 # Under the mutex: set aside the staging dir and drop the registration lock of every claim whose process is gone, then
-# prune their registrations. Returns 1, said, when one cannot be moved or the prune fails.
+# prune their registrations; with $1, those of slot $1 only. A tree quarantined in place there is spared first. Returns
+# 1, said, when one can be neither spared nor moved, or the prune fails.
 _claim_stage_reap() {
-  local dir reaped=0
+  local dir name reaped=0
   for dir in "${WORKTREE_ROOT%/}/${CLAIM_STAGING_DIRNAME}"/*.*; do
     [[ -d "$dir" && ! -L "$dir" ]] && _claim_stage_pid_gone "${dir##*.}" || continue
+    name="${dir##*/}"
+    [[ -z "${1:-}" || "${name%.*}" == "$1" ]] || continue
+    _claim_stage_spare "${name%.*}" "${name##*.}" || return 1
+    [[ -d "$dir" ]] || continue  # spared: nothing is left there
     _claim_stage_set_aside "$dir" || return 1
     reaped=1
   done
-  _claim_stage_unlock_dead || return 1
+  _claim_stage_unlock_dead "" "${1:-}" || return 1
   [[ "$reaped" -eq 0 && "$__claim_stage_unlocked" -eq 0 ]] || _claim_stage_prune
 }
 
-# Drop the registration locks a claim whose process is gone, or is $1, left on its staged slot. Sets
-# __claim_stage_unlocked.
+# Drop the registration locks a claim whose process is gone, or is $1, left on its staged slot; with $2, on slot $2
+# only. One that a kept tree still names stays locked: pruned, its name would go to another worktree, which git in the
+# kept tree would then use. So does one that does not say its slot path. Sets __claim_stage_unlocked.
 _claim_stage_unlock_dead() {
-  local common="" lock reason=""
+  local common="" lock reason="" slot_path=""
   __claim_stage_unlocked=0
   common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" || return 1
   for lock in "$common"/worktrees/*/locked; do
@@ -92,6 +99,13 @@ _claim_stage_unlock_dead() {
     reason="${reason#"${CLAIM_STAGE_LOCK_REASON} "}"
     reason="${reason%%[!0-9]*}"
     [[ -n "$reason" && "$reason" == "${1:-}" ]] || _claim_stage_pid_gone "$reason" || continue
+    if ! slot_path="$(cat -- "${lock%/*}/gitdir")" || [[ -z "$slot_path" ]]; then
+      echo "WARNING: worktree-claim: '${lock%/*}/gitdir' does not say which slot '${lock}' protects; it stays locked." >&2
+      continue
+    fi
+    [[ "$slot_path" == /* ]] || slot_path="${lock%/*}/${slot_path}"  # worktree.useRelativePaths: from the admin dir
+    slot_path="${slot_path%/.git}"
+    [[ -z "${2:-}" || "${slot_path##*/}" == "$2" ]] && _claim_stage_kept_are_cut "$slot_path" || continue
     rm -f -- "$lock" || return 1
     __claim_stage_unlocked=1
   done
@@ -118,17 +132,19 @@ _claim_stage_fresh() {
 }
 
 # In _claim_create_worktree's scope, under the mutex, before a slot whose path holds no worktree is added: refuse a
-# non-worktree path there, reap dead claims' staging (so the home branch is judged without their registrations),
-# judge an existing home branch BEFORE a worktree is added on it (hstack#3733), and point wt_path at a fresh staging
-# path (the slot path stays in slot_path). Returns 1 when the slot was skipped or the claim stopped.
+# non-worktree path there, and a slot one of whose kept trees still has its git link (the lock kept for that tree
+# stops neither the session that holds it nor, once it is stale, another one), reap dead claims' staging (so the home
+# branch is judged without their registrations), judge an existing home branch BEFORE a worktree is added on it
+# (hstack#3733), and point wt_path at a fresh staging path (the slot path stays in slot_path). Returns 1 when the slot
+# was skipped or the claim stopped.
 _claim_stage_before_add() {
   local staging
   CLAIM_STAGE_ADMIN=""
   _claim_refuse_non_worktree_path
   [[ -z "$__r__claim_try_slot" ]] || return 1
   staging="$(_claim_stage_path "$sname" "${CLAIM_SPLIT_POPULATOR_PID:-$$}")"
-  if ! _claim_stage_reap || ! _claim_stage_fresh "$staging"; then
-    echo "ERROR: worktree-claim: slot '${sname}' has no staging path to be built at (above); the claim is refused." >&2
+  if ! _claim_stage_kept_are_cut "$slot_path" || ! _claim_stage_reap || ! _claim_stage_fresh "$staging"; then
+    echo "ERROR: worktree-claim: slot '${sname}' cannot be built at a staging path (above); the claim is refused." >&2
     [[ "$reused_existing_claim" -ne 0 ]] || rm -rf "$ld"
     __r__claim_try_slot=1
     return 1
@@ -251,7 +267,8 @@ _claim_stage_tidy() {
   return 0
 }
 
-# Under the mutex: return a staged tree the claim gave up on to its free slot path, or release its registration.
+# Under the mutex: return a staged tree the claim gave up on to its free slot path, or release its registration. A
+# quarantined tree whose slot path is taken is kept beside its staging path. Returns 1, said, when it stays there.
 _claim_stage_settle() {
   local out=""
   if [[ ! -e "$wt_path" && ! -L "$wt_path" ]]; then
@@ -267,15 +284,16 @@ _claim_stage_settle() {
     return 0
   fi
   _claim_stage_quarantined_in_place || return 1
-  if out="$(_claim_stage_rename "$wt_path" "$slot_path")" &&
-     out="$(git -C "$REPO" worktree unlock "$slot_path" 2>&1)"; then
-    echo "NOTE: worktree-claim: slot '${sname}', given up on while staged, is back at '${slot_path}'." >&2
-    # An in-place quarantine's breadcrumb named the staging path; it names where the worktree is now.
-    [[ ! -f "${ld}/blocked_by_path" ]] || printf '%s\n' "$slot_path" > "${ld}/blocked_by_path"
-    _claim_stage_drop_parent "$wt_path"
+  if ! out="$(_claim_stage_rename "$wt_path" "$slot_path")"; then
+    _claim_stage_keep_quarantined "${out//$'\n'/ | }" || return 1
     return 0
   fi
-  echo "WARNING: worktree-claim: slot '${sname}', given up on while staged, stays at its staging path '${wt_path}' (${out//$'\n'/ | }); the next claim removes it once this process has ended." >&2
+  # The quarantine's breadcrumb named the staging path; it names where the worktree is now, before any slower step.
+  _claim_stage_name_quarantined "$slot_path"
+  echo "NOTE: worktree-claim: slot '${sname}', given up on while staged, is back at '${slot_path}'." >&2
+  _claim_stage_drop_parent "$wt_path"
+  git -C "$REPO" worktree unlock "$slot_path" >&2 ||
+    echo "WARNING: worktree-claim: '${slot_path}' stays locked (above)." >&2
 }
 
 # Tracker #5708 (parent #5865): 0 when the claim lock records an in-place quarantine of exactly this staged tree (a
@@ -284,10 +302,7 @@ _claim_stage_settle() {
 # checks: it stays at its staging path, said, and the step returns 1.
 _claim_stage_quarantined_in_place() {
   local blocked_path=""
-  if [[ -s "${ld}/fail_reason" && -f "${ld}/blocked_by_path" ]] && blocked_path="$(<"${ld}/blocked_by_path")" &&
-     [[ "$blocked_path" == "$wt_path" ]]; then
-    return 0
-  fi
+  ! _claim_stage_records_quarantine || return 0
   echo "ERROR: worktree-claim: refusing to restore staged slot '${sname}' from '${wt_path}' to '${slot_path}': lock '${ld}' does not record an in-place quarantine of that staged path (blocked_by_path: '${blocked_path:-none}'); it stays at its staging path, for the next claim to remove once this process has ended." >&2
   return 1
 }
@@ -332,12 +347,13 @@ _claim_stage_tidy_killed() {
     HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS="$CLAIM_KILLED_WAIT_SECONDS" \
     python3 "$_wc_dir/worktree_mutation_lock.py" --exec-bounded "$CLAIM_HOLD_BOUND_SECONDS" \
     "$BASH" "$_wc_entry" claim-killed-locked "$record" >&2 || rc=$?
-  [[ "$rc" -eq 0 ]] || echo "WARNING: worktree-claim: slot '${slot}' of this stopped claim was not given back (exit ${rc}; 75: the mutex was not free within ${CLAIM_KILLED_WAIT_SECONDS} s); its staging dir goes at the next claim after this process ends, its lock once it is stale." >&2
+  [[ "$rc" -eq 0 ]] || echo "WARNING: worktree-claim: slot '${slot}' of this stopped claim was not given back (exit ${rc}; 75: the mutex was not free within ${CLAIM_KILLED_WAIT_SECONDS} s); its staging dir goes at the next claim after this process ends (a tree quarantined there is spared first), its lock once it is stale." >&2
 }
 
 # ``claim-killed-locked <record>``: internal, under the mutex. Gives back the slot RECORD names (_claim_stage_note_taking)
-# for the claim that started this step: its staging dir is set aside, its registration unlocked and pruned, then its
-# slot lock removed when _claim_stage_killed_keeps_lock finds no reason to keep it.
+# for the claim that started this step: a tree it quarantined in place is spared, its staging dir set aside, its
+# registration unlocked and pruned, then its slot lock removed when _claim_stage_killed_keeps_lock finds no reason to
+# keep it.
 cmd_claim_killed_locked() {
   local slot="" token="" dir="" ld="" why="" pid="${CLAIM_SPLIT_POPULATOR_PID:-}"
   if [[ -z "$pid" ]] || ! _claim_stage_read_taking "${1:-}"; then
@@ -345,11 +361,12 @@ cmd_claim_killed_locked() {
     return 2
   fi
   dir="$(_claim_stage_path "$slot" "$pid")" && ld="$(_lock_dir "$slot")" || return 1
+  _claim_stage_spare "$slot" "$pid" || return 1
   dir="${dir%/*}"
   if [[ -d "$dir" && ! -L "$dir" ]]; then
     _claim_stage_set_aside "$dir" "this claim, whose locked step was stopped" || return 1
   fi
-  _claim_stage_unlock_dead "$pid" && _claim_stage_prune || return 1
+  _claim_stage_unlock_dead "$pid" "$slot" && _claim_stage_prune || return 1
   [[ -d "$ld" ]] || return 0
   if _claim_stage_killed_keeps_lock; then
     echo "NOTE: worktree-claim: slot '${slot}' keeps its lock '${ld}' until it goes stale: ${why}." >&2

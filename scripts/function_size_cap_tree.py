@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -33,7 +32,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from function_size_cap import is_exempt_path, is_test_path  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_git import WORKING_TREE, GitError, _git, _untracked_files, z_fields  # noqa: E402
+from function_size_cap_git import WORKING_TREE, GitError, _git, _untracked_files, read_batch, z_fields  # noqa: E402
 
 PYTHON, SHELL, SCRIPT = "python", "shell", "script"
 _SUFFIX_KIND = {
@@ -188,25 +187,7 @@ def _listing(output: str, *, object_field: int) -> list[tuple[str, str, str]]:
 
 def read_blobs(repo_root: Path, object_ids: list[str]) -> dict[str, bytes]:
     """The content of every blob in ``object_ids``, in ONE ``git cat-file --batch`` call."""
-    completed = subprocess.run(
-        ["git", "-C", str(repo_root), "cat-file", "--batch"],
-        input=("\n".join(object_ids) + "\n").encode(),
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise GitError(f"`git cat-file --batch` failed in {repo_root}: {completed.stderr.decode().strip()}")
-    blobs: dict[str, bytes] = {}
-    data, offset = completed.stdout, 0
-    for object_id in object_ids:
-        header_end = data.index(b"\n", offset)
-        header = data[offset:header_end].decode().split(" ")
-        if len(header) != 3:
-            raise GitError(f"`git cat-file --batch` could not read object {object_id}: {header!r}")
-        size = int(header[2])
-        blobs[object_id] = data[header_end + 1 : header_end + 1 + size]
-        offset = header_end + 1 + size + 1
-    return blobs
+    return read_batch(repo_root, object_ids)
 
 
 def verified_renders(raw: dict[str, bytes], trusted_ledger: Mapping[str, str] | None) -> frozenset[str]:

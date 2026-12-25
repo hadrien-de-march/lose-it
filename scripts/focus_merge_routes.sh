@@ -73,7 +73,7 @@ resolve_route_knobs() {
 
 # deferral_route_applies — 0 when the base opted into
 # focus_review.deferral_route_skips_pending_lanes AND own_pr_review_state.py
-# classifies the CURRENT head as medium_only_defer. Any resolution failure is
+# classifies the CURRENT head as medium_only_defer or test_only_high_defer. Any resolution failure is
 # announced and answers "no" (the full gate — the safe direction).
 deferral_route_applies() {
   [[ "$ROUTE_DEFERRAL_SKIPS_PENDING" == "true" ]] || return 1
@@ -88,8 +88,8 @@ if not isinstance(state, str) or not state.strip():
     sys.exit(f"the classifier payload carries no non-empty state: {data!r}"[:500])
 print(state.strip())
 ' || return 1
-  if [[ "$RUN_OUT" != "medium_only_defer" ]]; then
-    printf 'focus-aware-merge: deferral route not taken for PR #%s — the review state is %s, not medium_only_defer.\n' \
+  if [[ "$RUN_OUT" != "medium_only_defer" && "$RUN_OUT" != "test_only_high_defer" ]]; then
+    printf 'focus-aware-merge: deferral route not taken for PR #%s — the review state is %s, not medium_only_defer or test_only_high_defer.\n' \
       "$pr_number" "$RUN_OUT" >&2
     return 1
   fi
@@ -120,7 +120,7 @@ run_deferral_route_merge() {
   exempt="$(deferral_route_exempt_names)" || exit 1
   unset "${WAIVER_ENV_VARS[@]}"
   printf 'focus-aware-merge: DEFERRAL ROUTE for PR #%s (base opted in: focus_review.deferral_route_skips_pending_lanes: true).\n' "$pr_number" >&2
-  printf '  The review is medium_only_defer, so lanes that have NOT reported are not waited on — this RELAXES the tests-must-pass rule.\n' >&2
+  printf '  The review is deferrable, so lanes that have NOT reported are not waited on — this RELAXES the tests-must-pass rule.\n' >&2
   printf '  A lane that already reported RED still refuses; the guarded gate still validates the deferral artifacts and refuses HIGH / DESIGN_CONFLICT / a conflicted head.\n' >&2
   printf '    %s_TESTS_GREEN_EXEMPT_CHECK_NAMES=%s\n' "$ENV_VAR_PREFIX" "$exempt" >&2
   printf '    %s_TESTS_GREEN_PRESENCE_CHECKS=%s\n' "$ENV_VAR_PREFIX" "$WAIVER_PRESENCE" >&2

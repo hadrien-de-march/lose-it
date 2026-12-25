@@ -51,7 +51,7 @@ class Measured(NamedTuple):
 def measure(now: float) -> Measured:
     """The gauge's account runway at ``now``: its readings, its fit, its scan and ``account_runway``."""
     from agent_effort_gate_window import general_fit
-    from claude_usage_burn_account import account_runway, usable_reading
+    from claude_usage_burn_account import account_runway, login_calls, usable_reading
     from claude_usage_burn_aggregate import aggregate
     from claude_usage_burn_calib import load_readings
     from claude_usage_burn_model import DEFAULT_ROOT, DEFAULT_STATE_FILE, LIMIT_LOOKBACK_HOURS, Weights
@@ -69,7 +69,7 @@ def measure(now: float) -> Measured:
         return Measured(None, None, 0.0, f"{result.uncounted()} transcript record(s) of the account window could not "
                                          "be counted, so the account rate is only a lower bound")
     rate = general_fit(state, now).rate
-    per_hour = aggregate(result.calls, start, end).window.total.effective(weights) / WINDOW_HOURS / rate
+    per_hour = aggregate(login_calls(result.calls, root), start, end).window.total.effective(weights) / WINDOW_HOURS / rate
     runway = account_runway(root, readings, weights, rate, per_hour, end)
     return Measured(runway.hours_left, runway.to_reset, per_hour, runway.why)
 

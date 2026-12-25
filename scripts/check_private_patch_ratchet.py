@@ -60,10 +60,10 @@ from function_size_cap_git import (  # noqa: E402 — same bootstrap
     GitError,
     _git,
     changed_paths,
-    paths_in_revision,
-    read_revision,
     read_revision_if_present,
+    read_revisions,
     rename_sources,
+    source_paths_in_revision,
     symlinks_in_revision,
     z_fields,
 )
@@ -92,8 +92,7 @@ def _deleted_paths(repo_root: Path, base: str, head: str) -> list[str]:
     return z_fields(_git(repo_root, "diff", "-z", "--name-only", "--diff-filter=D", "-M", base, head))
 
 
-def _patches_at(repo_root: Path, revision: str, path: str) -> list[PrivatePatch]:
-    text = read_revision(repo_root, revision, path)
+def _patches_in(text: str, revision: str, path: str) -> list[PrivatePatch]:
     try:
         return private_patches(text, filename=path)
     except SyntaxError as error:
@@ -103,9 +102,10 @@ def _patches_at(repo_root: Path, revision: str, path: str) -> list[PrivatePatch]
 def _base_patches(repo_root: Path, base: str, sources: list[str], notes: list[str]) -> list[PrivatePatch]:
     """Every private patch the base holds in ``sources``. An unparseable base file grants no credit, and says so."""
     found: list[PrivatePatch] = []
+    texts = read_revisions(repo_root, base, sources)
     for path in sources:
         try:
-            found.extend(_patches_at(repo_root, base, path))
+            found.extend(_patches_in(texts[path], base, path))
         except ParseFailure as failure:
             notes.append(f"{failure}; its patches excuse nothing")
     return found
@@ -134,7 +134,7 @@ def added_patches(head: list[Located], base: list[PrivatePatch]) -> list[Located
 
 def collect(repo_root: Path, base: str, head: str, policy: PatchRatchetPolicy) -> tuple[list[str], list[str]]:
     """``(violations, notes)``: one ``path:line`` line per new private patch, plus what could not be credited."""
-    in_base = paths_in_revision(repo_root, base) - symlinks_in_revision(repo_root, base)
+    in_base = source_paths_in_revision(repo_root, base)
     head_links = symlinks_in_revision(repo_root, head)
     renamed_from = rename_sources(repo_root, base, head)
     changed = [p for p in changed_paths(repo_root, base, head) if _in_scope(p, policy) and p not in head_links]
@@ -143,7 +143,8 @@ def collect(repo_root: Path, base: str, head: str, policy: PatchRatchetPolicy) -
     credited = [p for p in dict.fromkeys(sources) if p in in_base and _in_scope(p, policy)]
     notes: list[str] = []
     base_found = _base_patches(repo_root, base, credited, notes)
-    head_found = [(path, patch) for path in changed for patch in _patches_at(repo_root, head, path)]
+    texts = read_revisions(repo_root, head, changed)
+    head_found = [(path, patch) for path in changed for patch in _patches_in(texts[path], head, path)]
     added = added_patches(head_found, base_found)
     return [f"{path}:{patch.line}: {patch.form} patches {patch.target}" for path, patch in added], notes
 

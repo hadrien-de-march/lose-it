@@ -220,7 +220,8 @@ check also reads the MERGED PRs whose body carries `Programme: <id>/<row>`:
 * A `todo` or `building` row that a merged PR names is built: it no longer counts as unbuilt, and the check prints
   one `WARN ... plan row stale: <id>/<row> merged as #<N>: record the row merged (pr: <N>) in the plan` instead
   of STALLED. The rows after it are graded as before, so the programme still stalls when its NEXT row has nothing
-  in flight. `standing_programmes_kpi.py` prints the same WARN line.
+  in flight. `standing_programmes_kpi.py` prints the same WARN line, as it does every other WARN (a programme
+  with no owner, for example): the first 10, then how many are not shown and on which programmes.
 * Only an exact match counts: the same `programme.id`, the same row id, the line alone and whole. A PR closed
   unmerged or still open never marks a row; a `Programme: <id>` line without a row marks none.
 * Rows in other states keep their own grading (`open`, `deferred` and `operational` rows are not marked).

@@ -39,6 +39,11 @@ _REDIRECTIONS = re.compile(
 # quoted or escaped part is one token, so a bracket inside it counts for nothing.
 _PROCESS_REDIRECT_PARTS = re.compile(
     r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*')|(?P<open>(?:&>>?|\d*[<>]+&?)\s*[<>]\()|.""", re.S)
+# A continued line, up to its backslash. A line where a `#` starts a word is none: the shell continues no comment.
+_CONTINUED = re.compile(r"^((?:[^#\n]|(?<=[^\s;&|()])#)*)\\\n", re.M)
+# Ends the first half of a continued line that a doubt reading splits in two (see _views). It is white space to every
+# rule here, so a cut half is refused exactly as before.
+_CUT_MARK = "\x1f"
 _SPACE_MARK = "\u2423"  # stands in for a space INSIDE one argument of `gh workflow run`, so a rule reads it as one word
 _SHELL_WORDS = r"(?:(?:time|exec|env|command|bash|sh|zsh)\s+)*"
 DEFAULT_RULES: tuple[tuple[str, str], ...] = (
@@ -110,13 +115,17 @@ def _views(command: str) -> list[list[str]]:
     ``<<`` (quoted or not, here-strings too) is doubt: every line, with its quotes and escapes dropped and broken at
     each substitution or group bracket, is checked as well. A reading only ever adds segments, so it refuses more and
     never less (a false refusal is the safe side); the leading ``<PREFIX>_FULL_RUN_REASON`` override still passes.
+    One doubt reading splits each continued line in two and marks the first half with ``_CUT_MARK``; another joins those
+    same lines, and never a comment with the line after it, so it holds every marked half as part of its whole line.
     """
+    command = command.replace(_CUT_MARK, " ")  # one typed in the command is white space, never a mark
     texts = [command, command.replace("\\\n", "")]
     readings = [reading for text in texts for reading in (text, _without_process_redirects(text))]
     if "<<" in texts[1]:
-        for bare in [_QUOTING.sub("", text) for text in texts]:
+        in_doubt = [_CONTINUED.sub(rf"\g<1>{_CUT_MARK}\n", command), _CONTINUED.sub(r"\g<1>", command), texts[1]]
+        for bare in [_QUOTING.sub("", text) for text in in_doubt]:
             readings += [_DOUBT_BREAKS.sub("\n", text) for text in (bare, _without_process_redirects(bare))]
-    return [[part.strip() for part in _split(reading)] for reading in dict.fromkeys(readings)]
+    return [[part.strip(" \t\r\n") for part in _split(reading)] for reading in dict.fromkeys(readings)]
 
 
 def _keep_arguments_whole(words: list[str]) -> list[str]:
@@ -163,7 +172,9 @@ def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[
 
     Two authorized runs of one command are two overrides, while several readings of one run are one: a run counts as
     often as the reading that shows it most. A run is named by the text its rule matched, since what follows it (a
-    redirection's rest, a continued argument) can differ from one reading to the next.
+    redirection's rest, a continued argument) can differ from one reading to the next. The first half of a continued
+    line is refused like any segment, but its reason is not an override of its own: it names the run by a cut text
+    (``--timeout-minutes 3`` for ``30``), and the reading that joins the line holds the whole run (#7323).
     """
     refused: list[str] = []
     overrides: dict[str, list[tuple[str, str]]] = {}
@@ -177,7 +188,7 @@ def check(command: str, rules: list[tuple[re.Pattern[str], str]]) -> tuple[list[
             given = _leading_reason(segment)
             if given is None:
                 refused.append(f"`{core[:120]}` {hit[1]}. {INSTEAD}")
-            else:
+            elif not segment.endswith(_CUT_MARK):
                 seen.setdefault(_run_name(segment, hit[0], rules), []).append((segment, given))
         for run, entries in seen.items():
             if len(entries) > len(overrides.get(run, [])):

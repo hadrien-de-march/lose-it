@@ -57,10 +57,13 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 PIPELINE_GLOB = "claude_usage_*.py"
 #: Every file the cache writes starts with this: ``prune`` deletes nothing else (review of 36273b5c3).
 FILE_PREFIX = "claude-transcript-verdicts-"
+#: And the kept logins of a session (``claude_usage_burn_owner``), pruned with them.
+OWNERS_PREFIX = "claude-session-owners-"
 #: The exact names the cache writes: ``entry_file``'s, and ``mkstemp``'s temporary files beside them (its random part:
 #: EIGHT lowercase letters, digits or underscores, review of #5870). A file that merely starts with the prefix is not
 #: one (review of c34feba30).
-OWNED = re.compile(re.escape(FILE_PREFIX) + r"[0-9a-f]{32}(?:\.json|[a-z0-9_]{8}\.tmp)")
+OWNED = re.compile(f"(?:{re.escape(FILE_PREFIX)}|{re.escape(OWNERS_PREFIX)})"
+                   r"[0-9a-f]{32}(?:\.json|[a-z0-9_]{8}\.tmp)")
 INERT, TIMED, RAW = "inert", "timed", "raw"
 #: Judges one line the scan must read: ``(raw bytes, line number, the classifier or None) -> its record or None``.
 type Process[T] = Callable[[bytes, int, Seen], T | None]

@@ -30,10 +30,10 @@ originals`` section) raises naming the PR: the tick is a failed step, never a si
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
+from _deferral_pr_diff import gh_pr_diff as gh_pr_diff  # the gate and the watchdog's one reader
 from _deferral_theme_close import SectionState, unfenced_lines
 from _deferral_theme_sections import ACTIONS_BOT_LOGINS, Section, ThemeSectionError, counted_sections, is_theme_tracker
 from _deferral_tracker_grammar import per_parent_number
@@ -127,20 +127,6 @@ def graded_rows(verdict: str, *, pr_number: int) -> dict[str, str]:
         if row is not None:
             grades[row.group(2)] = row.group(1)
     return grades
-
-
-def gh_pr_diff(repo: str, pr: int) -> str:
-    """``gh pr diff`` byte for byte, for the gate and the watchdog: text mode makes a bare CR a line end, so ONE added
-    line could forge a ledger line (#5906). A failed read raises naming the PR."""
-    from gh_backoff import bytes_call, run_with_backoff  # noqa: PLC0415 -- only a dismissal reads a diff
-    call = bytes_call(["gh", "pr", "diff", str(pr), "--repo", repo], 120)
-    try:
-        done = run_with_backoff(call, "gh pr diff", timeouts=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr}: {exc}") from exc
-    if done.returncode != 0:
-        raise ThemeSectionError(f"cannot read the diff of {repo}#{pr} (rc={done.returncode}): {done.stderr.strip()}")
-    return done.stdout
 
 
 def reviewed_dismissals(verdict: str, pr_body: str, read_diff: Callable[[], str],

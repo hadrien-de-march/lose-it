@@ -13,11 +13,13 @@ between the merge base with ``origin/main`` and the commit, laid out in a tempor
 list itself is read from the checked-out commit too: an edit nobody committed neither hides a rule nor runs. The command
 runs there with those paths appended (a deleted file's path too, so a leftover waiver can be named). It exits 0
 when clean, or prints one finding per line, ``<file>: <what>; fix: <how>``, and exits 1. Anything else it does (another
-status, no finding, a command that cannot start) is one finding naming the status.
+status, no finding, a command that cannot start) is one finding naming the status. What the command writes on stderr is
+shown in every case, a timeout too: a scanner that says it could not read everything never reads as a plain pass.
 
 WHOSE CODE RUNS. The command and its ``reads`` come from the pushed commit, so only the CHECKED-OUT commit is judged:
-its scripts already run on this host at every push. A push that sends another commit (somebody's branch forwarded with
-``git push origin topic``) runs none of that commit's code: it goes on with a WARN, judged by the full test on a runner.
+its scripts already run on this host at every push. A push of another commit (``git push origin topic``) runs none of
+its code: it goes on with a WARN. The commits come from the git hook's stdin, or from the `git push` arguments
+``pr-push.sh`` hands over after ``--``; where those name none (a bare ``git push``), HEAD is judged.
 
 A FINDING REFUSES THE PUSH (exit 4) unless one of these holds, each a WARN line:
 * it is INHERITED: the same command, in the tree of the merge base with the PR's own base, prints it too (line numbers
@@ -25,7 +27,7 @@ A FINDING REFUSES THE PUSH (exit 4) unless one of these holds, each a WARN line:
   nothing: the findings here still refuse, and the failure is told beside them;
 * the rule is skipped by an approved waiver, ``<PREFIX>_PREPUSH_GUARDS=skip:<reason>`` (``prepush_route.py``);
 * there is NO ANSWER within ``pr_push.prepush_static_timeout_seconds``, here or at the merge base (one limit for each
-  of the two passes; the second one covers the network read of the PR's base): a slow host never
+  of the two passes; the second one covers the network read of the PR's base and the waiver): a slow host never
   blocks a push, and the full test still judges the tree on a runner.
 
 Exit status: 0 the push may go on; 4 refused; 2 a usage, configuration or git error, named.
@@ -39,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -62,10 +65,7 @@ EXIT_USAGE: Final = 2
 _DECLARED = re.compile(r"^[ \t]*(?:[^#\s].*)?prepush_static_rules", re.MULTILINE)
 _LINE_NUMBER = re.compile(r":\d+")
 _ZERO_SHA = re.compile(r"0+")
-
-
-#: The time limit of the one git call that reads the committed config, before the declared limit is known.
-_CONFIG_SECONDS: Final = 60
+_CONFIG_SECONDS: Final = 60  # for the git call that reads the committed config, before the declared limit is known
 
 
 class GitError(RuntimeError):
@@ -73,7 +73,7 @@ class GitError(RuntimeError):
 
 
 def say(line: str) -> None:
-    print(f"{PREFIX} {line}", file=sys.stderr, flush=True)
+    print(f"{PREFIX} {line}\n", end="", file=sys.stderr, flush=True)  # one write: the scans run side by side
 
 
 class Deadline:
@@ -125,18 +125,29 @@ class Scan:
 
     rule: StaticRule
     files: tuple[str, ...]
+    root: Path
 
     def pathspecs(self) -> list[str]:
         return [*self.rule.reads, *(f":(literal){path}" for path in self.files)]
 
+    def _tell(self, tree: Path, said: str, how: str) -> None:
+        if said.strip():
+            text = textwrap.indent(said.rstrip(), "    ")
+            say(f"NOTE {self.rule.name} wrote on stderr in the {tree.parent.name} tree ({how}):\n{text}")
+
     def findings(self, tree: Path, deadline: Deadline) -> Counter[str]:
         """What the rule's command prints in ``tree``; a command that gives no verdict is itself one finding."""
-        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")} | {
+            "PREPUSH_STATIC_REPO": str(self.root.resolve()), "PREPUSH_STATIC_TREE": tree.parent.name}
         try:
             proc = subprocess.run([*self.rule.command, *self.files], cwd=str(tree), capture_output=True, text=True,
                                   check=False, env=env, timeout=deadline.left())
+        except subprocess.TimeoutExpired as exc:  # what it wrote until then comes as bytes, also with text=True
+            self._tell(tree, (exc.stderr or b"").decode(errors="replace"), "stopped at the time limit")
+            raise
         except OSError as exc:
             return Counter([f"{failure_prefix(self.rule.name)}could not start ({type(exc).__name__}: {exc})"])
+        self._tell(tree, proc.stderr, f"exit {proc.returncode}")
         lines = [line for line in proc.stdout.splitlines() if line.strip()]
         if proc.returncode == 0:
             return Counter()
@@ -208,14 +219,14 @@ def no_answer(names: list[str], seconds: int, what: str) -> None:
             "the full test judges it on a runner")
 
 
-def waived(policy: Policy, root: Path, base: str, names: list[str]) -> list[str]:
+def waived(policy: Policy, root: Path, base: str, names: list[str], deadline: Deadline) -> list[str]:
     """The red rules an approved waiver skips, each named; a reason that is no approved waiver skips none."""
     from prepush_route import Ruling, skip_reason, skip_ruling
 
     reason = skip_reason(policy.skip_value)
     if reason is None:
         return []
-    ruling = skip_ruling(root, reason, base, policy.rulings_path)
+    ruling = skip_ruling(root, reason, base, policy.rulings_path, deadline.left())
     if not isinstance(ruling, Ruling):
         say(f"WARNING skip {reason!r} not honoured: {ruling}")
         return []
@@ -251,22 +262,24 @@ def refuse_own(repo: Repo, commit: str, red: dict[str, Counter[str]], scans: lis
                scratch: Path) -> int:
     """Judge the red rules against the merge base with the PR's own base: 4 when one finding is the push's own."""
     origin, before, deadline = "", dict[str, Counter[str] | None](), Deadline(policy.seconds)
-    todo = [scan for scan in scans if scan.rule.name in red]
+    todo, reading = [scan for scan in scans if scan.rule.name in red], "the PR's base"
     try:
         base = policy.base(repo.root, deadline)
-        skipped = waived(policy, repo.root, base, list(red))
+        reading = f"the approved-waiver registry {base}:{policy.rulings_path}"
+        skipped = waived(policy, repo.root, base, list(red), deadline)
         todo = [scan for scan in todo if scan.rule.name not in skipped]
         if not todo:
             return 0  # every red rule is waived
+        reading = "the merge base"
         origin = repo.git(["merge-base", base, commit], deadline).strip()
         before = scan_all(todo, repo.lay_out(origin, specs_of(todo), scratch / "base", deadline), deadline)
     except subprocess.TimeoutExpired:
         pass  # no rule has an answer at the merge base: each one is named below
     codes = [0]
     for name in (scan.rule.name for scan in todo):
-        there = before.get(name)
-        if there is None:
-            no_answer([name], policy.seconds, f"{red[name].total()} finding(s) here, but the merge base was not read")
+        if (there := before.get(name)) is None:
+            missing = "the scan of the merge base did not finish" if name in before else f"{reading} was not read"
+            no_answer([name], policy.seconds, f"{red[name].total()} finding(s) here, but {missing}")
             show(red[name])
         else:
             codes.append(verdict(name, red[name], there, commit, origin))
@@ -289,7 +302,7 @@ def judge_commit(repo: Repo, revision: str, policy: Policy, default_base: str) -
                     "host; the full test judges it on a runner")
                 return 0
             origin = repo.git(["merge-base", default_base, commit], deadline).strip()
-            changed = [Scan(rule, repo.changed(rule, origin, commit, deadline)) for rule in policy.rules]
+            changed = [Scan(rule, repo.changed(rule, origin, commit, deadline), repo.root) for rule in policy.rules]
             scans = [scan for scan in changed if scan.files]
             if not scans:
                 say(f"nothing to scan: {commit[:7]} changes no file of {', '.join(r.name for r in policy.rules)}")
@@ -328,6 +341,15 @@ def committed_config(root: Path) -> str:
     return "" if header.endswith(" missing") else text
 
 
+def argument_commits(root: Path, push_args: list[str]) -> list[str]:
+    """The commits a `git push` with these arguments sends to branches; HEAD without arguments."""
+    if not push_args:
+        return ["HEAD"]
+    from prepush_route import sent_commits
+
+    return sent_commits(root, push_args)
+
+
 def run(root: Path, commits: list[str], config: str) -> int:
     from pr_push_config import ConfigUnavailableError, configured_static_rules
 
@@ -355,18 +377,20 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--hook-stdin", action="store_true", help="judge the commits on a pre-push hook's stdin")
+    parser.add_argument("push_args", nargs="*", help="after `--`: the `git push` arguments, to judge what they send")
     args = parser.parse_args(argv)
     try:
         config = committed_config(args.repo_root)
         if not _DECLARED.search(config):
             return 0  # nothing else is loaded and nothing runs
-        commits = pushed_commits(sys.stdin.read().splitlines()) if args.hook_stdin else ["HEAD"]
+        commits = (pushed_commits(sys.stdin.read().splitlines()) if args.hook_stdin
+                   else argument_commits(args.repo_root, args.push_args))
         return run(args.repo_root, commits, config)
     except subprocess.TimeoutExpired:
         say(f"WARN: NO ANSWER in {_CONFIG_SECONDS} s while git read the committed .hstack.yaml (busy host?): the push "
             "goes on unjudged, and the full test judges it on a runner")
         return 0
-    except (GitError, ValueError, ImportError) as exc:  # a malformed skip value is a ValueError
+    except (RuntimeError, ValueError, ImportError) as exc:  # GitError; a malformed skip value is a ValueError
         say(f"REFUSED: {exc}")
         return EXIT_USAGE
 

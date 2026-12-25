@@ -151,6 +151,17 @@ REPACK_CEILING_PACKS="${!_ov_repack_ceiling_packs:-}"
 _ov_repack_ceiling_gb="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_REPACK_CEILING_GB"
 REPACK_CEILING_GB="${!_ov_repack_ceiling_gb:-}"
 REPACK_STAMP="${TMPDIR:-/tmp}/${HOST_CI_SLUG}-host-janitor-repack.stamp"
+# The host compute pool's abandoned admissions (host-compute reclaim-orphans). A queued job recovers one by itself;
+# on a host where nothing queues this tick does, so a cancelled run never holds CPUs until the next job. The gate and
+# the config are the pool's own two variables and defaults; the path is absolute because launchd's PATH does not hold
+# ~/.local/bin. A healthy pass takes about a second; the bound leaves room for a slow completion hook. Like the stack
+# reaper, the command is told to stop itself before the bound: a hook runs in a session of its own, so killing the
+# command from outside would leave the hook running, one more at every tick.
+POOL_CONFIG="${HSTACK_COMPUTE_CONFIG:-${HOME}/.config/hstack/compute-pool.json}"
+HOST_COMPUTE_BIN="${HSTACK_COMPUTE_BIN:-${HOME}/.local/bin/host-compute}"
+_ov_pool_max_seconds="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_POOL_MAX_SECONDS"
+POOL_MAX_SECONDS="${!_ov_pool_max_seconds:-60}"
+POOL_SELF_STOP_MARGIN_SECONDS=10
 _ov_gh_bin="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_GH_BIN"
 GH_QUOTA_DIR="${HOST_CI_REPO_ROOT}/.safety-hooks/gh-only"
 GH_BIN="${!_ov_gh_bin:-${GH_QUOTA_DIR}/gh}"

@@ -121,7 +121,7 @@ _claim_bring_to_origin_main() {
   # tracked files gets restored to home without the "Your local
   # changes … would be overwritten" barrier that hstack#185 hit.
   # integrity_failure: which step failed and what git said, for the claim's failed-slot list (hstack#3726).
-  local integrity_ok=1 integrity_failure=""
+  local integrity_ok=1 integrity_failure="" reset_base=""
   # A pre-existing worktree is judged (hstack#3733) and moved to its staging path, to be reset away from the slot path.
   _claim_stage_out || { __r__claim_bring_to_origin_main=0; return 0; }
   _run_best_effort_reset "git fetch origin" \
@@ -130,8 +130,7 @@ _claim_bring_to_origin_main() {
   CLAIM_MODE_READ_FAILED=0
   _run_integrity_reset "git sparse-checkout (worktrees.sparse=${SPARSE_ENABLED})" _claim_sparse_set "$wt_path" || integrity_ok=0
   _run_integrity_reset "git checkout -f -B worktree-home/${sname} origin/main" \
-    git -C "$wt_path" checkout -f -B "worktree-home/${sname}" ${CLAIM_SPLIT_TRACK_FLAG:+"$CLAIM_SPLIT_TRACK_FLAG"} origin/main \
-    || integrity_ok=0
+    _claim_checkout_home_at_one_reading "worktree-home/${sname}" || integrity_ok=0
   if [[ "$integrity_ok" -eq 1 ]]; then
     _run_integrity_reset "git checkout -- ." \
       git -C "$wt_path" checkout -- . \
@@ -145,7 +144,7 @@ _claim_bring_to_origin_main() {
   rm -f "$reset_err"
   local postcondition_violation=""
   if [[ "$integrity_ok" -eq 1 ]] \
-     && postcondition_violation="$(_worktree_claim_postcondition_violation "$wt_path" "worktree-home/${sname}")"; then
+     && postcondition_violation="$(_worktree_claim_postcondition_violation "$wt_path" "worktree-home/${sname}" "$reset_base")"; then
     echo "ERROR: worktree-claim: POSTCONDITION violated for slot '$sname' at '$wt_path': ${postcondition_violation}. Refusing to export a slot that is not a clean tree on its home branch." >&2
     integrity_ok=0
     integrity_failure="post-condition violated: ${postcondition_violation}"

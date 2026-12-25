@@ -4,6 +4,7 @@ Programme loseit-reference-2026-12, rows b4b and a35, ported from the reference 
 in print order:
 
 * ``merge_flow_open_prs`` (:mod:`merge_flow_open`): the open PRs against the goal bound;
+* ``merge_hold`` (:mod:`merge_hold_row`): the live merge hold, only while there is one;
 * ``merge_flow_dirty`` (:mod:`merge_conflicts`, row b4b): each conflicting PR's age and owner, from its notice;
 * ``main_post_merge_shards`` (:mod:`main_post_merge`): the post-merge refresher's newest verdict on main's shards;
 * ``main_deploy_candidate_dispatches`` (:mod:`main_dispatch_outcomes`): producer dispatches not ending in success.
@@ -24,6 +25,7 @@ from check_platform import (
     merge_conflicts,
     merge_flow_config,
     merge_flow_open,
+    merge_hold_row,
     urgent_lane_reviews,
 )
 from check_platform.context import Context, guarded
@@ -49,6 +51,7 @@ def collect(ctx: Context) -> list[Row]:
     return [
         *guarded(merge_flow_open.ROW, SECTION, merge_flow_open.target(merge_flow_config.DEFAULT_OPEN_PR_BOUND),
                  lambda: merge_flow_open.build(ctx, settings().open_pr_bound)),
+        *guarded(merge_hold_row.ROW, SECTION, merge_hold_row.TARGET, lambda: merge_hold_row.build(ctx)),
         *merge_conflicts.collect(ctx),
         *guarded(main_post_merge.ROW, SECTION, main_post_merge.TARGET, post_merge),
         *guarded(main_dispatch_outcomes.ROW, SECTION,

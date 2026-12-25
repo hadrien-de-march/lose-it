@@ -3,9 +3,33 @@
     "guards": "a session changes its own live guards",
     "delete": "deleting for good",
     "pay": "paying or signing",
-    "send": "sending in the user's name"
+    "send": "sending in the user's name",
+    "refuse": "refused, with what to do instead",
+    "report": "runs, and the user is told after it"
   },
   "rules": [
+    {
+      "id": "every-python",
+      "kind": "refuse",
+      "tools": ["Bash"],
+      "words": ["pkill", "killall", "pgrep", "grep"],
+      "check": "python_kill",
+      "changes": "It ends every Python program of the computer: {target}.",
+      "worst": "the work of the other sessions, their tests and the services written in Python stop with it.",
+      "undo": "no.",
+      "instead": "find the one process with `ps` or `pgrep -fl <its script>`, then end it by its number: `kill <number>`."
+    },
+    {
+      "id": "web-script",
+      "kind": "refuse",
+      "tools": ["Bash"],
+      "words": ["curl", "wget"],
+      "check": "web_script",
+      "changes": "It runs a script from the web that nobody has read: {target}.",
+      "worst": "it does what it wants with your files, keys and servers.",
+      "undo": "no.",
+      "instead": "download it to a file (`curl -fsSLo install.sh <address>`), read the file, then run it (`bash install.sh`)."
+    },
     {
       "id": "guard-files",
       "kind": "guards",
@@ -56,6 +80,26 @@
       "changes": "It deletes a database, a schema or a table: {target}.",
       "worst": "every row in it is gone, for every program that uses it.",
       "undo": "no, only from a backup of the database."
+    },
+    {
+      "id": "database-write",
+      "kind": "delete",
+      "tools": ["Bash"],
+      "words": ["update", "delete", "truncate"],
+      "check": "database_write",
+      "changes": "It changes or deletes rows of a production database by hand: {target}.",
+      "worst": "rows that the running programs use are wrong or gone.",
+      "undo": "no, only from a backup of the database."
+    },
+    {
+      "id": "production-stop",
+      "kind": "report",
+      "tools": ["Bash"],
+      "words": ["ssh"],
+      "check": "production_stop",
+      "changes": "It stops or restarts a program on a production server: {target}.",
+      "worst": "the program is down until it starts again.",
+      "undo": "yes: start it again."
     },
     {
       "id": "private-files",

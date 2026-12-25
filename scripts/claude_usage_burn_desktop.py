@@ -25,8 +25,10 @@ from claude_usage_burn_calib import (
     calibration_lines,
     compute_calibration,
     load_readings,
+    opens_a_week,
     own_readings,
 )
+from claude_usage_burn_meter import refuse_incomplete
 from claude_usage_burn_model import EXIT_OK, BurnError, Tally, Weights
 from claude_usage_burn_owner import own_calls
 from claude_usage_burn_scan import scan
@@ -119,6 +121,7 @@ def _bucket_effective(instants: list[datetime], root: Path, weights: Weights, ac
                       name_of: Callable[[str], str]) -> tuple[list[float], str]:
     """ONE transcript scan over the whole span, ``account``'s calls split at ``instants`` into half-open buckets."""
     result = scan(root, instants[0], instants[-1], instants[0])
+    refuse_incomplete(result, f"desktop history of account {account} in {root}")
     tallies = [Tally() for _ in instants[1:]]
     calls, others, unnamed = own_calls(result.calls, root, account, name_of)
     for call in calls:
@@ -154,6 +157,26 @@ def _refuse_manual_reading(args: argparse.Namespace) -> None:
             raise BurnError(f"--from-desktop-history takes the readings from the file; drop {flag}")
 
 
+def _refuse_lost_rollover(samples: list[DesktopSample], own: list[Reading], last: Reading | None) -> None:
+    """The file is appended in time order, so a sample older than its last record (another account's) is left out. One
+    that shows the account's week starting again must not be, when the first sample stored would then join the week of
+    the account's last reading: that pair would span the reset."""
+    first = next((s for s in samples if last is not None and s.at > last.at), None)
+    if not own or last is None or first is None:
+        return
+    if opens_a_week(own, Reading(first.at, first.weekly_percent, None, own[-1].weights, account=own[-1].account)):
+        return
+    percent = own[-1].weekly_percent
+    for sample in (s for s in samples if own[-1].at < s.at <= first.at):
+        if sample.weekly_percent < percent:
+            raise BurnError(f"the week of account {own[-1].account} started again by {sample.at.isoformat()} "
+                            f"({percent:g}% to {sample.weekly_percent:g}%), around the last recorded reading "
+                            f"({last.at.isoformat()}, account {last.account}): importing the later samples would pair "
+                            "two weeks; record one reading with `calibrate --weekly-percent P --week-resets-at T`; "
+                            "nothing was recorded")
+        percent = sample.weekly_percent
+
+
 def cmd_calibrate_desktop(args: argparse.Namespace) -> int:
     _refuse_manual_reading(args)
     config = load_config(args.sources)
@@ -165,6 +188,7 @@ def cmd_calibrate_desktop(args: argparse.Namespace) -> int:
     state = Path(args.state_file).expanduser()
     existing = load_readings(state)
     own = own_readings(existing, account)
+    _refuse_lost_rollover(samples, own, existing[-1] if existing else None)
     later = [s for s in samples if not existing or s.at > existing[-1].at]  # the file is in time order
     new, note = desktop_readings(later, own[-1] if own else None, Path(args.root).expanduser(), args.weights,
                                  account, namer(args.sources))

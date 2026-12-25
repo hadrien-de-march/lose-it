@@ -384,7 +384,7 @@ case "$1" in
   heartbeat-owned) shift; cmd_heartbeat_owned "$@" ;;
   maintenance-locked-slot) shift; cmd_maintenance_locked_slot "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  clean) shift; CLEAN_RUNS_MERGED_STEP=1; cmd_clean "$@" ;;
+  clean) shift; cmd_clean_command "$@" ;;
   clean-locked-slot) shift; cmd_clean_locked_slot "$@" ;;
   claim-split-locked|claim-killed-locked) "cmd_${1//-/_}" "${@:2}" ;;
   reclaim-unused) shift; cmd_reclaim_unused "$@" ;;

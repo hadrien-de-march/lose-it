@@ -248,7 +248,7 @@ now_epoch="$(date +%s)"
 # shellcheck disable=SC2016  # $prs is a jq variable, not a shell variable.
 if ! inprog="$(gh api "repos/${REPO}/actions/runs?status=in_progress&per_page=100" --paginate \
     --jq '.workflow_runs[] | select((((.path // "") | split("@")[0]) == ".github/workflows/ci.yml") or (((.path // "") | split("@")[0]) == ".github/workflows/main-ci.yml")) | [.id, .name, .path, .event, .head_sha, (.display_title // ""), (.run_started_at // .created_at), (.run_attempt // 1)] | @tsv' 2>"${probe_err}")"; then
-  echo "ci-janitor: in-progress probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}") — no hung or zombie run is evaluated this tick; sweep 5 still runs" >&2
+  echo "ci-janitor: in-progress probe $(janitor_probe_outcome "$(cat "${probe_err}")") for ${REPO}: $(tr '\n' ' ' < "${probe_err}") — no hung or zombie run is evaluated this tick; sweep 5 still runs" >&2
   janitor_contain_probe_fault hung "in-progress run listing" "$(cat "${probe_err}")"
   inprog=""
   inprog_listing_read=0

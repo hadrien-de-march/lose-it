@@ -106,6 +106,7 @@ from deferral_restamp_policy import (  # noqa: E402 — same sys.path bootstrap
 from deferral_restamp_verdict import (  # noqa: E402 — same sys.path bootstrap
     PR_DATA_FIELDS,
     HeadNotCurrentError,
+    deferrable_payload,
     findings_block,
     require_current_head,
     verdict_body,
@@ -272,14 +273,12 @@ def _restamp(*, parent_pr: int, repo: str, head: str, override: int | None) -> i
     # The classifier is read FIRST on EVERY path (an --issue override changes WHICH tracker, never WHETHER a
     # round may be taken), and --head is PROVEN against the live head before any tracker is read (an older
     # SHA used to move the stamp BACKWARDS). ELIGIBILITY ("is this a medium-only deferral at all?") runs
-    # before the BUDGET ("may another round be taken?"): a DESIGN_CONFLICT-plus-MEDIUM verdict was re-stamped
-    # with the conflict dropped, and a spent design_conflict parent was told to fix in the parent (exit 4).
-    # ``medium_only_fix_in_parent`` passes THROUGH eligibility to reach exit 4 with its prior trackers named;
-    # the verdict BODY is checked again in ``findings_block``, against the bytes that would be copied.
+    # before the BUDGET ("may another round be taken?"): a spent design_conflict parent was told to fix in place.
+    # ``medium_only_fix_in_parent`` passes THROUGH to exit 4; ``findings_block`` checks the copied BODY again.
     classifier = classifier_state(parent_pr=parent_pr, repo=repo)
     require_medium_only_eligibility(classifier, parent_pr=parent_pr)
     require_round_budget(classifier, parent_pr=parent_pr)
-    pr_data = fetch_pr_data(repo=repo, parent_pr=parent_pr)
+    pr_data = deferrable_payload(fetch_pr_data(repo=repo, parent_pr=parent_pr), classifier.state, parent_pr)
     require_current_head(pr_data, parent_pr=parent_pr, head=head)
     number = resolve_issue_number(classifier, parent_pr=parent_pr, override=override)
     issue = fetch_issue(repo=repo, number=number)

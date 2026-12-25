@@ -8,10 +8,11 @@ archive, and this row says so on the board too, with the action that fixes it.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from check_platform import archive, kpi_config
 from check_platform.context import Context, parse_instant, state_dir
+from check_platform.declared_sections import board_registry
 from check_platform.rows import Row, Status
 
 SECTION = "archive"
@@ -33,16 +34,19 @@ def collect(ctx: Context) -> list[Row]:
     settings = kpi_config.load()
     target = f"a completed full-board online archive within {settings.weekly_max_age_days} days"
     archive_dir = archive.directory(state_dir(ctx.board, ctx.home))
-    candidates = [row for row in archive.read_history(archive_dir) if _full_online(row, ctx.repo, set(SECTIONS))]
+    full = set(board_registry(SECTIONS, ctx.board.sections))
+    candidates = [row for row in archive.read_history(archive_dir) if _full_online(row, ctx.repo, full)]
     if not candidates:
         return [Row(ROW, SECTION, Status.UNMEASURED, f"no completed full-board online archive in {archive_dir}",
                     target, (), ACTION)]
     latest = candidates[-1]
     when = parse_instant(str(latest["timestamp"]))
-    if when > ctx.now:
+    if when > datetime.now(UTC):
         raise ValueError(f"the newest full-board archive {latest['archive']} is future-dated")
     archive.read_snapshot(archive_dir, latest)
-    ok = ctx.now - when <= timedelta(days=settings.weekly_max_age_days)
-    value = f"completed {ctx.when(when)}, {(ctx.now - when).total_seconds() / 86400:.2f} days ago"
+    # The board reads its clock once, then runs for minutes: another board can complete an archive in between.
+    age = max(ctx.now - when, timedelta(0))
+    ok = age <= timedelta(days=settings.weekly_max_age_days)
+    value = f"completed {ctx.when(when)}, {age.total_seconds() / 86400:.2f} days ago"
     return [Row(ROW, SECTION, Status.PASS if ok else Status.FAIL, value, target, (str(latest["archive"]),),
                 "" if ok else ACTION)]

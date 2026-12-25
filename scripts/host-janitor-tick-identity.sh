@@ -105,6 +105,10 @@ PGREP_BIN="${!_ov_pgrep:-/usr/bin/pgrep}"
   "${_ov_repack_max_seconds}='${REPACK_MAX_SECONDS}' is not a positive decimal integer of at most 6 digits without leading zeros — the checkout repack would run unbounded"
 [[ "${REPACK_EVERY_SECONDS}" =~ ^[1-9][0-9]{0,5}$ ]] || fail \
   "${_ov_repack_every_seconds}='${REPACK_EVERY_SECONDS}' is not a positive decimal integer of at most 6 digits without leading zeros — the checkout repack would run on every tick"
+[[ "${POOL_MAX_SECONDS}" =~ ^[1-9][0-9]{0,5}$ ]] || fail \
+  "${_ov_pool_max_seconds}='${POOL_MAX_SECONDS}' is not a positive decimal integer of at most 6 digits without leading zeros — the pool reclaim would run unbounded"
+(( POOL_MAX_SECONDS > POOL_SELF_STOP_MARGIN_SECONDS )) || fail \
+  "${_ov_pool_max_seconds}='${POOL_MAX_SECONDS}' must be greater than POOL_SELF_STOP_MARGIN_SECONDS=${POOL_SELF_STOP_MARGIN_SECONDS} — the pool reclaim is told to stop itself that long before the bound"
 # Each bounded call can take the bound PLUS the wrapper's reap cap (a killed
 # child stuck in kernel I/O is given up after TICK_REAP_CAP_SECONDS), so the
 # budget counts both.

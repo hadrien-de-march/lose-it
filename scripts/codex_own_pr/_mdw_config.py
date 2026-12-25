@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -99,9 +100,13 @@ _SEVERITY_CITATION_RE = re.compile(
 
 # The structural severity headings ``_findings_blocks`` writes INSIDE a canonical
 # findings block. Deliberately NOT CommonMark-parsed like the section openers
-# below: this one reads producer bytes, never a human's, and every byte it can
-# see is emitted by that one function.
+# below: that function writes it in this one form.
 _TRACKING_SEVERITY_HEADING_RE = re.compile(r"^### (?:HIGH|MEDIUM|LOW)$")
+
+
+# The same heading as the verdict itself writes it. An agent that copies the verdict's section into its tracker by
+# hand keeps the count; ``_without_declared_counts`` reads it.
+_COUNTED_SEVERITY_HEADING_RE = re.compile(r"^(?P<heading>### (?:HIGH|MEDIUM|LOW)) \((?P<count>\d+)\)$")
 
 
 # The two tracker layouts' section OPENERS, matched against a heading's parsed
@@ -341,3 +346,28 @@ def _fence_mask(text: str) -> list[bool]:
         mask.append(opened is not None)
         open_fence = opened or ""
     return mask
+
+
+def _without_declared_counts(block: str) -> str:
+    """A tracker's findings block with ``### MEDIUM (1)`` read as ``### MEDIUM``, when every count is true.
+
+    A count that contradicts the bullets under it leaves the block as it is: no reading accepts a counted heading, so
+    such a tracker still never answers for the verdict.
+    """
+    lines, fenced = block.splitlines(), _fence_mask(block)
+    declared: dict[int, int] = {}
+    bullets: Counter[int] = Counter()
+    section = -1
+    for at, line in enumerate(lines):
+        if fenced[at]:
+            continue
+        counted = _COUNTED_SEVERITY_HEADING_RE.fullmatch(line.strip())
+        if counted is not None:
+            lines[at], declared[at] = counted.group("heading"), int(counted.group("count"))
+        if counted is not None or _TRACKING_SEVERITY_HEADING_RE.fullmatch(line.strip()):
+            section = at
+        elif _FINDING_RECORD_RE.match(line.strip()):
+            bullets[section] += 1
+    if not declared or any(bullets[at] != count for at, count in declared.items()):
+        return block
+    return "\n".join(lines)

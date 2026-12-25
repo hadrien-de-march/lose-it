@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 
+from _gh_rest_etag_cache import RestRateLimited, RestUnavailable
+from _own_pr_review_state_followup import TrackerRef
 from _own_pr_review_state_parse import JsonObject
-from _own_pr_review_state_rest import rest_issue_view, rest_or_legacy, rest_pr_view
+from _own_pr_review_state_rest import TRANSPORT_ENV, graphql_answer, rest_issue_view, rest_or_legacy, rest_pr_view
 from gh_backoff import run_with_backoff
 
 
@@ -167,6 +171,103 @@ def gh_pr_view(pr: int, repo: str | None) -> JsonObject:
         lambda: rest_pr_view(pr, repo),
         lambda: _decode_pr_view(_run_pr_view(_pr_view_command(pr, repo))),
     )
+
+
+#: All that decides whether a parent PR is itself a follow-up (``resolve_trackers``, ``is_followup_by``): its comments,
+#: reviews and checks never do, and they were six of the seven reads each parent cost.
+_PARENT_FIELDS = ("number title url body headRefName labels(first:100){nodes{name}} closingIssuesReferences(first:100)"
+                  "{nodes{number title repository{name owner{login}}}}")
+#: Parents asked in one query, so its size stays far from GitHub's limits.
+PARENTS_PER_QUERY = 20
+_SAFE_REPO_RE = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+
+
+def gh_parent_views(parents: Sequence[TrackerRef]) -> dict[TrackerRef, JsonObject]:
+    """Each parent PR with the fields the depth question reads (:data:`_PARENT_FIELDS`), in the ``gh pr view`` shape.
+
+    One live query per :data:`PARENTS_PER_QUERY` parents, never a cached answer. A parent it did not answer in full is
+    read by :func:`live_parent_view`, whose failure is a loud ``SystemExit``; a throttle refuses at once.
+    ``$HSTACK_REVIEW_STATE_TRANSPORT=graphql`` keeps the single ``gh pr view`` reads.
+    """
+    views: dict[TrackerRef, JsonObject] = {}
+    if os.environ.get(TRANSPORT_ENV) != "graphql":
+        for start in range(0, len(parents), PARENTS_PER_QUERY):
+            views.update(_ask_parents(parents[start:start + PARENTS_PER_QUERY]))
+    return {ref: views[ref] if ref in views else live_parent_view(ref) for ref in parents}
+
+
+def live_parent_view(ref: TrackerRef) -> JsonObject:
+    """One parent by ``gh pr view``, never over REST, whose closing issues may be a cached answer."""
+    return _decode_pr_view(_run_pr_view(_pr_view_command(ref.number, ref.repo)))
+
+
+def _ask_parents(parents: Sequence[TrackerRef]) -> dict[TrackerRef, JsonObject]:
+    """The parents one query answered in full; why any other is read alone is named on stderr, never hidden."""
+    parts = []
+    for index, ref in enumerate(parents):
+        named = _SAFE_REPO_RE.fullmatch(ref.repo)
+        if named is None:
+            raise SystemExit(f"own_pr_review_state: parent {ref} names no owner/name repository")
+        parts.append(f'p{index}:repository(owner:"{named[1]}",name:"{named[2]}")'
+                     f"{{pullRequest(number:{ref.number}){{{_PARENT_FIELDS}}}}}")
+    what = "the follow-up's parents " + ", ".join(map(str, parents))
+    try:
+        data = json.loads(graphql_answer(["-f", f"query=query{{{' '.join(parts)}}}"], what)).get("data")
+    except RestRateLimited as exc:
+        raise SystemExit(f"own_pr_review_state: {exc}; retry in a few minutes") from exc
+    except (RestUnavailable, ValueError, AttributeError) as exc:
+        print(f"own_pr_review_state: {what} not read together ({exc}); reading each one alone", file=sys.stderr)
+        return {}
+    views: dict[TrackerRef, JsonObject] = {}
+    for index, ref in enumerate(parents):
+        answer = data.get(f"p{index}") if isinstance(data, dict) else None
+        pull = answer.get("pullRequest") if isinstance(answer, dict) else None
+        fault = _parent_fault(ref, pull) if isinstance(pull, dict) else "no pull request in the answer"
+        if isinstance(pull, dict) and not fault:
+            views[ref] = {**pull, **{key: _nodes(pull, key) for key in _PARENT_LISTS}}
+        else:
+            print(f"own_pr_review_state: parent {ref} not answered in full ({fault}); reading it alone",
+                  file=sys.stderr)
+    return views
+
+
+_PARENT_LISTS = ("labels", "closingIssuesReferences")
+
+
+def _nodes(pull: JsonObject, key: str) -> object:
+    connection = pull.get(key)
+    return connection.get("nodes") if isinstance(connection, dict) else None
+
+
+def _parent_fault(ref: TrackerRef, pull: JsonObject) -> str:
+    """Why *pull* cannot stand for the ``gh pr view`` of *ref*; ``""`` when it is *ref* with every field usable.
+
+    A label without a name, or a closing reference without its issue number and repository, counts as a fault: the
+    readers skip such a row, and would take what is left for the whole list.
+    """
+    if pull.get("number") != ref.number:
+        return f"the answer is number {pull.get('number')!r}"
+    bad = [key for key in ("title", "url", "body", "headRefName") if not isinstance(pull.get(key), str)]
+    labels, closing = (_nodes(pull, key) for key in _PARENT_LISTS)
+    if not isinstance(labels, list) \
+            or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in labels):
+        bad.append("labels")
+    if not isinstance(closing, list) \
+            or len(_closing_issue_targets({"closingIssuesReferences": closing})) != len(closing):
+        bad.append("closingIssuesReferences")
+    if bad:
+        return "unusable " + ", ".join(bad)
+    if not str(pull["url"]).lower().endswith(f"/{ref.repo}/pull/{ref.number}"):  # a renamed repository says so
+        return f"its url is {pull['url']!r}"
+    return ""
+
+
+def closing_issue_titles(pr_data: JsonObject) -> dict[tuple[int, str], str]:
+    """``(number, owner/repo)`` -> title of each closing issue whose title came with the PR (:data:`_PARENT_FIELDS`)."""
+    rows = pr_data.get("closingIssuesReferences")
+    titled = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return {(number, repo.lower()): str(row["title"]).strip() for row in titled if isinstance(row.get("title"), str)
+            for number, repo in _closing_issue_targets({"closingIssuesReferences": [row]})}
 
 
 def _pr_view_command(pr: int, repo: str | None) -> list[str]:

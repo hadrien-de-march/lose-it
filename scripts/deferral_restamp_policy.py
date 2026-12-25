@@ -52,6 +52,10 @@ FIX_IN_PARENT_STATE = "medium_only_fix_in_parent"
 #: so the state that says so is the state that must be observed.
 DEFERRABLE_STATE = "medium_only_defer"
 
+#: A verdict whose every HIGH lies in declared test files (``review.test_only_high``, founders' decision 2026-12-23)
+#: defers the same way: the re-stamp then reads it through ``deferrable_pr_data``, HIGHs in the MEDIUM section.
+TEST_ONLY_HIGH_STATE = "test_only_high_defer"
+
 #: Why each OTHER state may not be re-stamped, and what to do instead. An
 #: explicit map rather than a catch-all: the remedies genuinely differ, and a
 #: single "not deferrable" line would send a DESIGN_CONFLICT down the
@@ -257,7 +261,7 @@ def require_medium_only_eligibility(
     answers "may another round be taken?", this answers "is this round a
     medium-only deferral at all?". Both run before either write.
 
-    :data:`DEFERRABLE_STATE` is the ONLY accepted state — an allowlist, not a
+    :data:`DEFERRABLE_STATE` (or :data:`TEST_ONLY_HIGH_STATE`) is the ONLY accepted state — an allowlist, not a
     denylist of the three named shapes: a state nobody has thought about must
     refuse, not slip through.
 
@@ -277,7 +281,7 @@ def require_medium_only_eligibility(
     :data:`_INELIGIBLE_REMEDY`. Letting it fall through is what keeps that
     message reachable now that this gate runs first.
     """
-    if classifier.state in (DEFERRABLE_STATE, FIX_IN_PARENT_STATE):
+    if classifier.state in (DEFERRABLE_STATE, TEST_ONLY_HIGH_STATE, FIX_IN_PARENT_STATE):
         return
     remedy = _INELIGIBLE_REMEDY.get(
         classifier.state,

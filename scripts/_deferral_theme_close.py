@@ -10,29 +10,26 @@ reopened (``docs/plans/theme-medium-trackers.md``); this module is the ONE place
   section) posts ``**Sealed by:** #<follow-up PR>``: sections posted after the first seal never count, and the
   next deferral of the theme opens a new tracker. A PARTIAL follow-up never seals (hstack#5594; OPERATOR RULING
   2026-12-01, DECIDED on hadrien-de-march/lose-it#18222 c7301654304; 16 KB cap since 2026-12-13).
-* **Sections a follow-up resolves.** A follow-up of a theme tracker names them in its PR body on a line
-  of its own, ``Sections: #<parent>, #<parent>``: the parents whose sections it fixes.
+* **Sections a follow-up resolves**: on a line of its own of its PR body, ``Sections: #<parent>, #<parent>``.
 * **Done.** When such a follow-up merges, the Medium Defer Watchdog posts a comment whose first line is
   ``**Sections done by:** #<follow-up PR>``, followed by one ``- Parent #<pr> at <sha> comment <i>`` line per
-  ticked section: its parent, its Source SHA and its position ``i`` in the tracker's comment stream. A line covers
-  exactly that section, and only when it was posted before the tick (:func:`covered_sections`), so a section a
-  writer appends while the tick is posted, or a re-stamp section of the same parent, stays open; ticking an
-  unsealed tracker is therefore safe, and a partial needs no seal (hstack#5594, hstack#5637). A parent is done
-  when every counted section of it is covered. A legacy bare ``- Parent #<pr>`` line covers every section of that
-  parent posted before it. The watchdog ticks only the sections the follow-up's last Agent Review verdict graded
+  ticked section (its parent, Source SHA and position in the comment stream) and a ``- section comment id: <id>``
+  sub-line: a section is found by its GitHub comment id, by its position only when the tick or the read has no id.
+  A line covers exactly that section, and only when posted before the tick (:func:`covered_sections`): one appended
+  meanwhile, or a re-stamp of the parent, stays open, so a partial needs no seal (hstack#5594, hstack#5637). A parent
+  is done when all its counted sections are covered. A legacy bare ``- Parent #<pr>`` line covers every section of
+  that parent posted before it. The watchdog ticks only the sections the follow-up's last Agent Review verdict graded
   RESOLVED or validly DISMISSED (``_deferral_theme_tick_bound``); a line ends ``(dismissed: <n>)`` when it has some.
-  Only a done comment posted under the watchdog's token counts (the Actions bot, a writer by the one lookup):
-  anyone who can comment could otherwise post one and discharge a section nobody fixed. Every reader builds
-  its comment stream with :func:`trusted_comment_bodies`: sections and seals through
-  ``_deferral_theme_sections.writer_checked_bodies`` (THE writer check), any other author's tick blanked.
+  Only a done comment posted under the watchdog's token counts (the Actions bot, a writer by the one lookup): every
+  reader builds its comment stream with :func:`trusted_comment_bodies`, sections and seals through
+  ``writer_checked_bodies`` (THE writer check), any other author's tick blanked.
 * **Superseded.** A writer's ``**Sections superseded by:**`` tick covers the earlier sections of a parent a later
   section carries or grades whole (``_deferral_theme_carry``; ``superseded_cover``); any other author's is blanked.
 * **Close (one-shot, hstack#5572).** ``Fixes #<tracker>`` closes the issue at merge, so a follow-up may carry it
   only when the tracker is SEALED (an unsealed one still takes sections, which a close would drop; a partial that
   only TICKS needs no seal) and its ``Sections:`` line names counted sections there. Sections it does not name never
-  hold the close back: its merge IS the close (the ruling above, which replaced "closes only when every section is
-  done"). One that leaves the tracker open writes ``Refs #<tracker>``, ``Sections:`` and ``Partial:`` lines
-  (``check_followup_closes_tracker``).
+  hold the close back: its merge IS the close (the ruling above). One that leaves the tracker open writes
+  ``Refs #<tracker>``, ``Sections:`` and ``Partial:`` lines (``check_followup_closes_tracker``).
 Stdlib only, like its sibling: the CI check and the watchdog load it from ``scripts/``."""
 
 from __future__ import annotations
@@ -43,7 +40,8 @@ from dataclasses import dataclass
 from typing import Callable  # noqa: UP035 -- PermissionFor is evaluated at import, on the review runner's Python 3.8
 
 from _deferral_theme_fold_lines import (
-    SUPERSEDE_RE, CountedFor, FoldLine, counted_reader, fold_lines, fold_problems, ledger_problems, superseded_cover)
+    COMMENT_ID_LINE, SUPERSEDE_RE, CountedFor, FoldLine, counted_reader, fold_lines, fold_problems, id_line,
+    ledger_problems, names_comment, superseded_cover, without_code_and_quotes)
 from _deferral_theme_sections import (
     ACTIONS_BOT_LOGINS,
     WRITE_PERMISSIONS,
@@ -54,9 +52,10 @@ from _deferral_theme_sections import (
 )
 
 DONE_RE = re.compile(r"^\*\*Sections done by:\*\* #(\d+)[ \t]*$")
-#: A done line: ``- Parent #<p>``, optionally ``at <sha>`` and then ``comment <i>`` (the section's position).
+#: A done line: ``- Parent #<p>``, optionally ``at <sha>``, then ``comment <i>``, then its comment id sub-line.
 _DONE_ITEM_RE = re.compile(
-    r"(?m)^- Parent #(\d+)(?: at ([0-9a-f]{7,40})(?: comment (\d+))?)?(?: \(dismissed: \d+\))?[ \t]*$")
+    r"(?m)^- Parent #(\d+)(?: at ([0-9a-f]{7,40})(?: comment (\d+))?)?(?: \(dismissed: \d+\))?[ \t]*$"
+    + COMMENT_ID_LINE)
 #: ``Sections: #12, #34`` on a line of its own in a follow-up's PR body (case of ``Sections`` ignored).
 SECTIONS_LINE_RE = re.compile(r"(?i)[ \t]*Sections:[ \t]*(#\d+(?:[ \t]*,[ \t]*#\d+)*)[ \t]*")
 _ANY_SECTIONS_LINE_RE = re.compile(r"(?i)^[ \t]*Sections:")
@@ -116,12 +115,12 @@ def render_seal(follow_up: int) -> str:
 
 
 def _done_line(item: int | Section, dismissed: Mapping[int, int]) -> str:
-    """One done line: a Section by parent, Source SHA and comment position, with ``(dismissed: <n>)`` when *dismissed*
-    counts some of its originals; a bare parent number is the legacy form (every earlier section of that parent)."""
+    """One done line: a Section by parent, Source SHA and comment (position, id), with ``(dismissed: <n>)`` when
+    *dismissed* counts some of its originals; a bare parent number is the legacy form (all its earlier sections)."""
     if not isinstance(item, Section):
         return f"- Parent #{item}"
     tail = f" (dismissed: {dismissed[item.index]})" if dismissed.get(item.index) else ""
-    return f"- Parent #{item.parent} at {item.source_sha} comment {item.index}{tail}"
+    return f"- Parent #{item.parent} at {item.source_sha} comment {item.index}{tail}{id_line(item)}"
 
 
 def render_done(follow_up: int, sections: Sequence[int | Section], dismissed: Mapping[int, int] | None = None) -> str:
@@ -161,11 +160,11 @@ def trusted_comment_bodies(comments: Sequence[Mapping[str, object]], permission_
         for body, row in zip(bodies, rows)]
 
 
-def _item_covers(item: tuple[str, str, str], section: Section) -> bool:
-    """Whether one done line ``(parent, sha, index)`` names *section*: its parent, then its Source SHA and its
-    comment position when the line carries them (a bare legacy line names every section of the parent)."""
-    parent, sha, index = item
-    if int(parent) != section.parent or (index and int(index) != section.index):
+def _item_covers(item: tuple[str, str, str, str], section: Section) -> bool:
+    """Whether one done line ``(parent, sha, index, comment id)`` names *section*: its parent, then its Source SHA and
+    its comment (``names_comment``) when the line carries them (a bare legacy line names every section)."""
+    parent, sha, index, comment_id = item
+    if int(parent) != section.parent or not names_comment(section, index, comment_id):
         return False
     return not sha or section.source_sha.startswith(sha.lower()) or sha.lower().startswith(section.source_sha)
 
@@ -242,24 +241,16 @@ def unfenced_lines(body: str, *, keep_block_boundaries: bool = False) -> list[st
 
 
 def body_prose(body: str) -> str:
-    """*body* outside every fenced code block and every blockquote: an example or a quote declares nothing.
+    """*body* outside every code block (fenced, or indented) and every blockquote (``without_code_and_quotes``): an
+    example or a quote declares nothing.
 
     A blockquote runs from a ``>`` line to the next blank line: a later line without its own ``>`` is a LAZY
     continuation of the quoted paragraph (CommonMark), so it stays quoted (hstack#5642). THE prose every
     declaration of a follow-up's body is read from: its ``Sections:`` line (grading AND ticking, #5647 round 2)
     and its partial tracker references (``_theme_inventory_scope.partial_tracker_numbers``). A fenced block ends
-    a quote too (``keep_block_boundaries``, hstack#5651): the prose after a fenced example is never quoted."""
-    kept: list[str] = []
-    quoted = False
-    for line in unfenced_lines(body, keep_block_boundaries=True):
-        if line.lstrip().startswith(">"):
-            quoted = True
-        elif not line.strip():
-            quoted = False
-            kept.append(line)
-        elif not quoted:
-            kept.append(line)
-    return "\n".join(kept)
+    a quote too (``keep_block_boundaries``, hstack#5651): the prose after a fenced example is never quoted. Nor is
+    the prose after an indented example that holds a ``>``: both are read in one pass, so code opens no quote."""
+    return "\n".join(without_code_and_quotes(unfenced_lines(body, keep_block_boundaries=True)))
 
 
 def titled_partial_declared(number: int | None, body: str) -> bool:

@@ -23,6 +23,7 @@ Guard tests: tests/test_review_test_only_high.py
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,8 +45,20 @@ _EXTENSIONS = (
 _FILE_TOKEN_RE = re.compile(
     rf"(?<![A-Za-z0-9_@+.\-/])[A-Za-z0-9_@+.\-/]*[A-Za-z0-9_@+\-]\.(?:{_EXTENSIONS})(?![A-Za-z0-9_])", re.IGNORECASE
 )
+#: The mark of an added or removed line in a proposed diff: no part of the path or name that follows it.
+_DIFF_MARK_RE = re.compile(r"^([ \t]*)[+\-](?=[^+\-\s])", re.MULTILINE)
 _DOTTED_RE = re.compile(r"(?<![A-Za-z0-9_./\-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
-_PROPOSAL_RE = re.compile(r"^[ \t]*(?:<details>|(?:\*\*)?Fix proposal\b)", re.IGNORECASE | re.MULTILINE)
+#: Any run of characters that could be a repository path, whatever its extension.
+_WORD_RE = re.compile(r"[A-Za-z0-9_@+.\-/]+")
+#: The ``a/`` and ``b/`` git puts before a path, on a unified diff's own header lines only.
+_DIFF_OLD_RE = re.compile(r"^([ \t]*(?:---|diff --git)[ \t]+)a/", re.MULTILINE)
+_DIFF_NEW_RE = re.compile(r"^([ \t]*(?:\+\+\+[ \t]+|diff --git[ \t]+\S+[ \t]+))b/", re.MULTILINE)
+
+
+#: The files a unified diff names on its header lines: known by their place, not by an extension or the base's file
+#: list, which cannot hold a file the pull request adds.
+_DIFF_FILE_RE = re.compile(
+    r"^[ \t]*(?:---|\+\+\+|diff --git|(?:rename|copy) (?:from|to))[ \t]+(\S.*?)[ \t]*$", re.MULTILINE)
 
 
 class TestOnlyHighError(ValueError):
@@ -80,6 +93,7 @@ class Fold:
     reason: str = ""
 
 
+@functools.lru_cache(maxsize=256)
 def glob_regex(glob: str) -> re.Pattern[str]:
     """*glob* over a repository path: ``**/`` is zero or more folders, ``*`` and ``?`` stay inside one name."""
     out, index = "", 0
@@ -152,8 +166,9 @@ def read_test_only_high(
 def fold_verdict(body: str, policy: TestOnlyHigh, *, is_followup: bool, program_files: frozenset[str]) -> Fold:
     """*body* with its HIGHs moved to MEDIUM when every one lies only in declared test files; else *body* unchanged.
 
-    A follow-up never defers a HIGH: the ones it carries from its parent are due in it. *program_files* is the base
-    tree's file list, used to read a dotted module name (``app.sizing.engine``) as the file it names.
+    A follow-up never defers a HIGH: the ones it carries from its parent are due in it. *program_files* lists the files
+    of the base and those the pull request changes: it tells a file named in prose, and the file a dotted module name
+    (``app.sizing.engine``) stands for.
     """
     if not policy.defer:
         return Fold(body)
@@ -218,15 +233,39 @@ def _record_problem(record: str, policy: TestOnlyHigh, program_files: frozenset[
     path = match.group(1)
     if not policy.declares(path):
         return f"HIGH {citation} is not in a file {KEY} declares"
-    for token in _FILE_TOKEN_RE.findall(record):
-        if token != path and not path.endswith("/" + token) and not policy.declares(token):
+    text = _DIFF_NEW_RE.sub(r"\1", _DIFF_OLD_RE.sub(r"\1", record))
+    headers = [name for line in _DIFF_FILE_RE.findall(text) for name in line.split() if name != "/dev/null"]
+    prose = _FILE_TOKEN_RE.findall(text) + _tree_names(text, program_files)
+    # In prose ``test_a.py`` is short for the cited file, unless a file of that very path exists; a diff header is a
+    # whole path, never short for another.
+    others = headers + [token for token in prose if token in program_files or not path.endswith("/" + token)]
+    for token in others:
+        if token != path and not policy.declares(token):
             return f"HIGH {citation} also names {token}, which {KEY} does not declare"
-    proposal = _PROPOSAL_RE.search(record)
-    for name in _DOTTED_RE.findall(record[: proposal.start()] if proposal else record):
+    for name in _DOTTED_RE.findall(_DIFF_MARK_RE.sub(r"\1", record)):
         module = _module_file(name, program_files, policy)
         if module:
             return f"HIGH {citation} also names {name}, the program file {module}"
     return ""
+
+
+def _tree_names(text: str, files: frozenset[str]) -> list[str]:
+    """What *text* names of *files* whatever the extension (``backend/app/Dockerfile``, or ``Dockerfile`` alone).
+
+    A longer path that ends in a file's own (``/srv/checkout/deploy/run``, a link) names it too. A bare name counts when
+    it holds a dot or a capital letter: a file called ``run`` is also an ordinary word. A word that is itself a file's
+    whole path names that file only, never another one whose path it ends with.
+    """
+    bare = {name for path in files if "." in (name := path.rsplit("/", 1)[-1]) or name != name.lower()}
+    both = text + "\n" + _DIFF_MARK_RE.sub(r"\1", text)  # both: a file's own name may start with a sign
+    words = [word.removeprefix("./").rstrip(".-/") for word in _WORD_RE.findall(both)]
+    named = [word for word in words if word in files or word.rsplit("/", 1)[-1] in bare]
+    for word in words:
+        if word in files:
+            continue
+        parts = word.split("/")
+        named += [tail for i in range(1, len(parts) - 1) if (tail := "/".join(parts[i:])) in files]
+    return named + sorted(path for path in files if not _WORD_RE.fullmatch(path) and path in text)
 
 
 def _module_file(name: str, files: frozenset[str], policy: TestOnlyHigh) -> str:

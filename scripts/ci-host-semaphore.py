@@ -20,7 +20,8 @@ USAGE
     Runs <command> while holding one of the N slots; releases on exit.
 
     The flags declare what the lane really uses (hstack#1749 PR 3). Defaults
-    are ``--cpu 8`` (``WORKERS_PER_LANE``), class ``$HSTACK_COMPUTE_CLASS`` or
+    are ``--cpu 8`` (``WORKERS_PER_LANE``; fewer on a host with fewer cores or
+    too little memory, see ``_lane_workers``), class ``$HSTACK_COMPUTE_CLASS`` or
     ``ci``, label ``ci-host-semaphore``, and no memory figure (the pool's
     class profile prices it). ``--cpu auto`` is the lesser of this host's cores
     and the pool's usable CPU; with no pool configured it is the host's cores.
@@ -249,6 +250,7 @@ FALLBACK_SLOTS = _ci_host_semaphore_part01_part.FALLBACK_SLOTS
 HELD_MARKER = _ci_host_semaphore_part01_part.HELD_MARKER
 MARKER_FAILED_OPEN = _ci_host_semaphore_part01_part.MARKER_FAILED_OPEN
 WORKERS_PER_LANE = _ci_host_semaphore_part01_part.WORKERS_PER_LANE
+_lane_workers = _ci_host_semaphore_part01_part._lane_workers
 _report_inherited_marker = _ci_host_semaphore_part01_part._report_inherited_marker
 _run = _ci_host_semaphore_part01_part._run
 _ci_host_semaphore_part02_part = _load_split_part("ci_host_semaphore_part02", _SPLIT_EARLIER)
@@ -276,7 +278,8 @@ globals().update({name: value for name, value in _SPLIT_EARLIER.items() if name 
 # used far more than ``WORKERS_PER_LANE`` workers and the slot arithmetic
 # understated the load (observed: a consumer CI lane running the gate at 16
 # workers behind no host gate at all). The width now reaches a lane from this
-# constant by TWO routes, because neither covers every lane alone:
+# constant, cut to what the host holds (``_lane_workers``, hstack#7511), by
+# TWO routes, because neither covers every lane alone:
 #
 # * ``main`` EXPORTS it (``XDIST_WORKERS_ENV``, unless already set) to every
 #   command it wraps. That is what reaches a consumer whose gate delegates to
@@ -292,12 +295,13 @@ globals().update({name: value for name, value in _SPLIT_EARLIER.items() if name 
 
 
 def main(argv: list[str]) -> int:
-    # ``workers-per-lane`` prints ``WORKERS_PER_LANE`` so the local quality
-    # gate can DERIVE its default ``pytest -n`` from the one constant the slot
-    # cap is computed from (hstack#1754), instead of carrying a second literal
-    # that drifts. Exact arity: a stray argument is a usage error, not ignored.
+    # ``workers-per-lane`` prints the width a lane runs at on this host:
+    # ``WORKERS_PER_LANE``, the constant the slot cap is computed from
+    # (hstack#1754), cut to the host's cores and memory (hstack#7511). The
+    # local quality gate takes its default ``pytest -n`` from it. Exact arity:
+    # a stray argument is a usage error, not ignored.
     if len(argv) == 2 and argv[1] == "workers-per-lane":
-        print(WORKERS_PER_LANE)
+        print(_lane_workers())
         return 0
     request = _request_from_argv(argv)
     if request is None:

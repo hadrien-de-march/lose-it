@@ -88,11 +88,11 @@ fi
 # loudly; any other non-empty value is refused rather than guessed at.
 preflight="${script_dir}/pr_push_static_preflight.py"
 
-# The host-wide push lane (scripts/push_lane.py, `pr_push.lane_max` in .hstack.yaml): the static preflight and the
-# final `git push` (its pre-push hook included) each run in one of at most N slots on this host, first come first
-# served, across every worktree of this repository: each repository has its own lane, `~/.<slug>/push-lane/`. Over
-# the lane a push queues up to `pr_push.lane_max_wait_seconds`, then exits 75 naming the holders; nothing running
-# is stopped. Donor: lose-it push_lane.py (b2).
+# The host-wide push lane (scripts/push_lane.py): the static preflight and the final `git push` (its pre-push hook
+# included) each run in one of the host's places, first come first served, across every worktree of every repository:
+# one queue, `~/.host/push-lane/`, with the number of places in its `places` file. `pr_push.lane_max` in .hstack.yaml
+# is this repository's own limit inside it. A push that sees no place freed for `pr_push.lane_max_wait_seconds` exits
+# 75 naming the holders; nothing running is stopped. Donor: lose-it push_lane.py (b2).
 lane="${script_dir}/push_lane.py"
 if [ ! -f "$lane" ]; then
   echo "pr-push: REFUSED - the push lane is missing at $lane; nothing was pushed. Sync it." >&2
@@ -142,7 +142,8 @@ lane_retry_exit() {  # exit 75 naming the lane: no slot came free within its dea
 # The static rules (scripts/prepush_static_rules.py, `pr_push.prepush_static_rules` in .hstack.yaml), FIRST and outside the
 # lane: text scans of the changed files, on this host, so a push that breaks one is refused before the preflight and
 # the guard set below spend minutes. The git pre-push hook runs them again on the pushed commit, for the pushes that
-# do not come through here. No declared rule runs nothing. Donor: the reference consumer's prepush_static.py
+# do not come through here. No declared rule runs nothing. It gets the push's arguments, so a forwarded branch that is not
+# checked out is not judged by the checked-out one. Donor: the reference consumer's prepush_static.py
 # (loseit-reference-2026-12/n7).
 static_rules="${script_dir}/prepush_static_rules.py"
 case "$lane_kind" in
@@ -150,7 +151,7 @@ case "$lane_kind" in
   *)
     static_status=0
     if [ -f "$static_rules" ]; then
-      python3 "$static_rules" --repo-root "$repo_root" >&2 || static_status=$?
+      python3 "$static_rules" --repo-root "$repo_root" -- "$@" >&2 || static_status=$?
     else
       # The committed list binds, as in the script: an edit nobody committed does not hide it.
       if ! static_config="$(echo HEAD:.hstack.yaml | git -C "$repo_root" cat-file --batch)"; then

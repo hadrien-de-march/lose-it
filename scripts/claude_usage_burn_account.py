@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from claude_usage_burn_calib import WEEK, Reading, own_readings, segment_reset
-from claude_usage_burn_model import Tally, Weights
+from claude_usage_burn_model import Call, Tally, Weights
 from claude_usage_burn_owner import own_calls
 from claude_usage_burn_report import _n
 from claude_usage_burn_scan import paris_label, scan
@@ -28,6 +28,21 @@ from claude_usage_burn_who import login_account, namer
 
 #: Founders' decision, 2026-12-23 ("none stale, real numbers"): past a day, a reading no longer says what is left.
 FRESH = timedelta(hours=24)
+
+
+def login_calls(calls: Sequence[Call], root: Path) -> Sequence[Call]:
+    """The calls of the login in use; every call when this machine does not say which login that is."""
+    login = login_account()
+    return calls if login is None else _own_or_unnamed(calls, root, login)
+
+
+def _own_or_unnamed(calls: Sequence[Call], root: Path, account: str) -> Sequence[Call]:
+    """``account``'s calls and those of sessions that name no account, whose number is said: they may be another's."""
+    kept, _, unnamed = own_calls(calls, root, account, namer())
+    if unnamed:
+        print(f"gauge account line: {unnamed} of {len(kept)} call(s) counted for account {account} are of sessions "
+              f"that name no account, under {root}", file=sys.stderr)
+    return kept
 
 
 def login_readings(readings: Sequence[Reading]) -> tuple[list[Reading], str]:
@@ -39,7 +54,8 @@ def login_readings(readings: Sequence[Reading]) -> tuple[list[Reading], str]:
     if own:
         return own, ""
     whose = f"is of account {last.account}" if last.account else "does not say which account it is of"
-    return [], f"no weekly reading of account {login or 'not known'}: the last one ({paris_label(last.at)}) {whose}"
+    wanted = f"account {login}" if login else "the login in use, which this machine does not name"
+    return [], f"no weekly reading of {wanted}: the last one ({paris_label(last.at)}) {whose}"
 
 
 def usable_reading(readings: Sequence[Reading], weights: Weights, now: datetime) -> tuple[Reading | None, str]:
@@ -73,7 +89,7 @@ def percent_used_now(
     uncounted records it is only a lower bound, so the caller must not turn it into hours left.
     """
     result = scan(root, reading.at, now, reading.at)
-    calls = own_calls(result.calls, root, reading.account, namer())[0] if reading.account else result.calls
+    calls = _own_or_unnamed(result.calls, root, reading.account) if reading.account else result.calls
     since = Tally()
     for call in calls:
         since.add(call)

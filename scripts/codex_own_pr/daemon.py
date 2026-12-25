@@ -222,7 +222,7 @@ class PRDaemon:
 
     _fleet_apply_backoff = _prd_m3._fleet_apply_backoff
 
-    _launch_sort_key = _prd_m3._launch_sort_key
+    _launch_sort_key = _prd_m3._launch_sort_key  # gitleaks:allow (an alias, not a key)
 
     _pr_category_priority = _prd_m3._pr_category_priority
 

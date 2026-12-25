@@ -26,7 +26,16 @@ then
 fi
 claimed_worktree=1
 local_branch="codex-fix-local/issue-${issue_number}-$$-$(date +%s)"
-git -C "$fix_worktree_path" checkout -B "$local_branch" "origin/$base_branch"
+# One reading of the base: given its name, git reads the ref twice, and a fetch in between starts the branch on the newer
+# commit with the older files staged, so the first commit would undo the merged work.
+base_commit="$(git -C "$fix_worktree_path" rev-parse --verify "origin/${base_branch}^{commit}")"
+git -C "$fix_worktree_path" checkout -B "$local_branch" "$base_commit"
+started_at="$(git -C "$fix_worktree_path" rev-parse HEAD)"
+not_clean="$(git -C "$fix_worktree_path" status --porcelain --untracked-files=all)"
+if [[ "$started_at" != "$base_commit" || -n "$not_clean" ]]; then
+  echo "ERROR: codex-fix-issue: $local_branch in $fix_worktree_path did not start as a clean checkout of $base_commit (origin/$base_branch): HEAD is $started_at, git status says: ${not_clean:-clean}. Nothing was written; run it again." >&2
+  exit 2
+fi
 cd "$fix_worktree_path"
 
 prompt_file="$(mktemp "${TMPDIR:-/tmp}/codex-fix-issue-${issue_number}.XXXXXX.md")"

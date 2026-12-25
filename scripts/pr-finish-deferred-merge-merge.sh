@@ -122,9 +122,10 @@ if [[ -n "$guarded_output" ]]; then
   printf '%s\n' "$guarded_output"
 fi
 # rc 14 = merged, but the branch moved past the merged head (lost commits,
-# hstack#3119): the merge is real, so report it, then still exit 14.
+# hstack#3119) or could not be re-read: the merge is real, so report it, then
+# still exit 14.
 if [[ "$guarded_rc" -eq 14 ]]; then
-  echo "pr-finish-deferred-merge: PR #$PR merged (deferred to ${defer_target_kind} #$followup_pr), but commits pushed after verification did NOT reach the base (see the LOST COMMITS line above); exiting 14." >&2
+  echo "pr-finish-deferred-merge: PR #$PR merged (deferred to ${defer_target_kind} #$followup_pr), but commits pushed after verification did NOT reach the base, or the branch could not be re-read to rule that out (see the ERROR line above); exiting 14." >&2
   exit 14
 fi
 if [[ "$guarded_rc" -ne 0 ]]; then

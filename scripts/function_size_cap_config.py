@@ -1,6 +1,6 @@
 """Read the ``quality:`` knobs of ``.hstack.yaml`` for the size-cap gate and the private-patch ratchet.
 
-Eight knobs, all optional:
+The knobs, all optional:
 
 * ``quality.function_size_cap`` — the executable-line cap per function, a
   positive integer (default ``30``, the fleet standard). Test functions get
@@ -38,9 +38,12 @@ Eight knobs, all optional:
 * ``quality.hot_test_modules_ledger`` — the repo-relative ``.json`` ledger of the test modules that may not GAIN a
   test (``check_hot_test_modules.py``); ``run_static_gates.py`` runs that check when the base sets it. Unset by
   default: nothing is checked (hstack#4669).
+* ``quality.file_growth``, ``quality.added_prose`` and ``quality.source_hygiene`` — the checks ``regrowth.py`` runs
+  (``regrowth_config.py``).
 
 ``quality.record_coupled_tests`` is only accepted here as a key: ``record_coupled_config.py`` validates it, and
-``record_coupled_tests.py`` reads it from the base AND the head of the change.
+``record_coupled_tests.py`` reads it from the base AND the head of the change. ``quality.added_line_rules`` likewise:
+``added_line_config.py`` validates it for ``check_added_lines.py``.
 
 Both gates read this block from the BASE revision of the diff they judge,
 never from the change itself, so a PR cannot relax its own gate. Each gate
@@ -60,6 +63,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from function_size_cap import MAX_FUNCTION_EXECUTABLE_LINES  # noqa: E402 — sys.path bootstrap must precede the import
+from regrowth_config import RegrowthPolicy, parse_regrowth  # noqa: E402 — same bootstrap
 
 #: Where the knobs live, at the repository root.
 CONFIG_PATH = ".hstack.yaml"
@@ -77,6 +81,10 @@ QUALITY_KEYS = (
     "static_gates",
     "hot_test_modules_ledger",
     "record_coupled_tests",
+    "file_growth",
+    "added_prose",
+    "added_line_rules",
+    "source_hygiene",
 )
 
 
@@ -99,6 +107,7 @@ class SizeCapPolicy:
     exempt_prefixes: tuple[str, ...] = ()
     full_tree: bool = False
     file_cap_crossing: bool = True
+    regrowth: RegrowthPolicy = RegrowthPolicy()
 
 
 @dataclass(frozen=True)
@@ -243,7 +252,14 @@ def parse_block(raw: object, source: str) -> SizeCapPolicy:
     _followup_flag(raw, source)  # and the follow-up tracker knob
     _static_gates(raw.get("static_gates", []), source)  # and the static gate list
     _hot_ledger(raw, source)  # and the hot-test-modules ledger path
-    return SizeCapPolicy(enabled, cap, prefixes, full_tree, crossing)
+    return SizeCapPolicy(enabled, cap, prefixes, full_tree, crossing, _regrowth(raw, source))
+
+
+def _regrowth(raw: dict[object, object], source: str) -> RegrowthPolicy:
+    try:
+        return parse_regrowth(raw, canonical_prefix)
+    except ValueError as error:
+        raise KnobError(f"{source}: {error}") from error
 
 
 def _quality_block(config_text: str, source: str) -> object:

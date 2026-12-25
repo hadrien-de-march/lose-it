@@ -2,5 +2,5 @@
   "search_heavy_roots": [],
   "full_rerun_rules": [],
   "launch_overload": {"enabled": true, "min_errors": 2, "window_minutes": 10},
-  "ask_first": {"folders": [], "rules": [], "turned_off": []}
+  "ask_first": {"folders": [], "production": {"databases": [], "servers": []}, "rules": [], "turned_off": []}
 }

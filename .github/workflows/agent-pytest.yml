@@ -135,7 +135,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           path: tested
-          fetch-depth: 1
+          # Every branch and tag with its history, so a test that reads origin/<base> finds it (hstack#7359). The
+          # fetch uses the checkout's own token, which the same step removes: the tested code is left none.
+          fetch-depth: 0
           persist-credentials: false
           clean: false   # the step below removes everything untracked, ignored files included
 

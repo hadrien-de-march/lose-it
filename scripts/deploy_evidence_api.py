@@ -8,9 +8,11 @@ anything else -- or the last transient one -- raises
 :class:`EvidenceUnavailableError` naming the path, so an unreadable answer can
 never be read as "no run" or "no job".
 
-Three things keep the shared REST bucket (and the shared deadline) from being
+Four things keep the shared REST bucket (and the shared deadline) from being
 spent on rereads (hstack#4324, ported from the reference consumer's seam):
 
+* an answer that can never change (a tree, blob or compare between full SHAs) is
+  replayed from the cache with no request (``deploy_evidence_etag.immutable``);
 * a conditional GET: once an entry point calls :func:`configure_reads`, a read
   carries ``If-None-Match`` and a ``304`` replays the cached body at no core
   quota (``deploy_evidence_etag``);
@@ -34,9 +36,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
+import deploy_evidence_listing as listing
 from deploy_evidence_config import DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS, EvidenceConfig
 from deploy_evidence_deadline import CallStalled, ask_twice, pause
-from deploy_evidence_etag import CachedResponse, EtagCache, Response, parse_response, valid_etag
+from deploy_evidence_etag import CachedResponse, EtagCache, Response, immutable, parse_response, valid_etag
 from deploy_evidence_gh import gh, token_identity
 from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, RateLimitRefused, is_rate_limited, plan_wait
 
@@ -134,13 +137,16 @@ def gh_api(
 ) -> object:
     """``gh api <path>`` as parsed JSON, retried only on a transient failure; any other failure raises.
 
-    A rate limit waits (:func:`_wait_for_limit`); a ``304`` replays the cached body. ``gateway_retries`` caps the
+    A rate limit waits (:func:`_wait_for_limit`); a ``304`` replays the cached body, and an immutable path held in
+    the cache is answered from it without a request. ``gateway_retries`` caps the
     retries of a gateway error (502/503/504) below the transient budget, for a caller that re-asks smaller
     itself (:func:`run_jobs`); the error raised is then :class:`EvidenceServerError`.
     """
 
     cache = _cache(login)
     cached = cache.lookup(path) if cache is not None else None
+    if cached is not None and immutable(path):
+        return json.loads(cached.body)
     failures = limited = 0
     while True:
         try:
@@ -256,32 +262,15 @@ def field_int(row: dict[str, object], key: str, what: str) -> int:
     return value
 
 
-#: Most pages :func:`workflow_runs` reads; a listing longer than that RAISES (never a partial answer).
-MAX_RUN_PAGES = 10
-
-
 def workflow_runs(repo: str, workflow: str, query: str, *, login: str = "") -> list[dict[str, object]]:
     """EVERY run of a workflow matching ``query`` (``event=...&branch=...``), newest first.
 
-    Paged by the listing's ``total_count``: a truncated answer could hide a red
-    run and read as "no run", so a listing that cannot be read completely
-    within :data:`MAX_RUN_PAGES` pages, or that ends short, raises instead.
+    A truncated answer could hide a red run and read as "no run", so a listing that cannot be read whole raises
+    (:mod:`deploy_evidence_listing`: one past GitHub's 1,000-run cap is read in slices of time). A run that changed
+    while the listing was read is returned in each version read, so a caller can refuse the pair.
     """
 
-    runs: list[dict[str, object]] = []
-    for page in range(1, MAX_RUN_PAGES + 1):
-        path = f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=100&page={page}&{query}"
-        listing = as_mapping(gh_api(path, login=login), f"the {workflow} runs listing")
-        rows = as_list(listing.get("workflow_runs"), "workflow_runs")
-        runs.extend(as_mapping(run, f"a {workflow} run") for run in rows)
-        total = field_int(listing, "total_count", f"the {workflow} runs listing")
-        if len(runs) >= total:  # the raw count ends the paging; only then are foreign rows dropped
-            return [run for run in runs if _on_queried_branch(query, run)]
-        if not rows:
-            raise EvidenceUnavailableError(f"{workflow} runs ({query}): page {page} is empty at {len(runs)} of {total}")
-    raise EvidenceUnavailableError(
-        f"{workflow} runs ({query}): more than {MAX_RUN_PAGES * 100} match; narrow the query rather than read a "
-        "partial listing")
+    return list(iter_workflow_runs(repo, workflow, query, login=login, every_version=True))
 
 
 def run_jobs(repo: str, run_id: int, *, login: str = "") -> list[dict[str, object]]:
@@ -354,32 +343,27 @@ def _refuse_repeats(read: list[dict[str, object]], rows: list[dict[str, object]]
             "established")
 
 
-def iter_workflow_runs(repo: str, workflow: str, query: str, *, login: str = "") -> Iterator[dict[str, object]]:
+def iter_workflow_runs(repo: str, workflow: str, query: str, *, login: str = "",
+                       every_version: bool = False) -> Iterator[dict[str, object]]:
     """A workflow's runs matching ``query``, newest first, fetched LAZILY one page at a time.
 
-    For a walk that stops early: a caller that has its answer stops iterating,
-    and no further page is read. A walk that needs more than
-    :data:`MAX_RUN_PAGES` pages, or a page that ends short of ``total_count``,
-    raises rather than reading a partial history as complete.
+    For a walk that stops early: a caller that has its answer stops iterating, and no further page is read. It never
+    gets a run from a page that showed the listing moved before the pages are read again from the first one;
+    ``every_version`` (:func:`workflow_runs`) lifts that for a caller that reads to the end. A listing that cannot be
+    read whole raises rather than reading a partial history as complete.
     """
 
-    seen = 0
-    for page in range(1, MAX_RUN_PAGES + 1):
-        path = f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=100&page={page}&{query}"
-        listing = as_mapping(gh_api(path, login=login), f"the {workflow} runs listing")
-        rows = as_list(listing.get("workflow_runs"), "workflow_runs")
-        total = field_int(listing, "total_count", f"the {workflow} runs listing")
-        for row in rows:
-            run = as_mapping(row, f"a {workflow} run")
-            if _on_queried_branch(query, run):
-                yield run
-        seen += len(rows)
-        if seen >= total:
-            return
-        if not rows:
-            raise EvidenceUnavailableError(f"{workflow} runs ({query}): page {page} is empty at {seen} of {total}")
-    raise EvidenceUnavailableError(
-        f"{workflow} runs ({query}): the walk needed more than {MAX_RUN_PAGES * 100} runs without finding its answer")
+    def read(asked: str, page: int) -> tuple[list[dict[str, object]], int]:
+        path = f"repos/{repo}/actions/workflows/{workflow}/runs?per_page={listing.PAGE_ROWS}&page={page}&{asked}"
+        answer = as_mapping(gh_api(path, login=login), f"the {workflow} runs listing")
+        rows = [as_mapping(run, f"a {workflow} run") for run in as_list(answer.get("workflow_runs"), "workflow_runs")]
+        return rows, field_int(answer, "total_count", f"the {workflow} runs listing")
+
+    try:  # the raw rows end the paging; only then are foreign rows dropped
+        yield from (run for run in listing.rows(read, query, every_version=every_version)
+                    if _on_queried_branch(query, run))
+    except listing.ListingIncomplete as exc:
+        raise EvidenceUnavailableError(f"{workflow} runs ({query}): {exc}") from exc
 
 
 def is_on_branch(branch: str, run: dict[str, object]) -> bool:

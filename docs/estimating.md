@@ -56,7 +56,10 @@ Price a subagent run by its expected length in turns, because every turn re-read
 - In that sample the mean cost per agent rose with effort (0.36 % at medium, 0.49 % at high, 0.63 % at xhigh)
   because harder tasks got a higher effort and ran longer. That is selection, not a price per effort: a higher
   effort does not make the same task cost more per turn.
-- The effect of effort on review rounds was not measured there. Say what you assume.
+- A higher effort saves few review rounds. Measured 2026-12-03 in a consumer repository (**M**, merged PRs of Opus
+  agents, 354 at high and 477 at medium, compared at equal PR size): high took 0.19 fewer rounds per PR for about
+  0.15 % of the weekly limit more. The gain sat between 100 and 1,000 changed lines (0.26 to 0.27) and was nil below
+  100. The cost of a round itself was not counted, and harder tasks got high more often, so read it as a direction.
 
 Re-measure the per-100-turns rate in your own repository before relying on it, because model, context size and
 cache behaviour all move it.
@@ -75,6 +78,12 @@ nearest-rank P50 and P90 in % of the weekly limit and in turns, then the `Estima
 fewer than 5 runs gives NO figure (UNMEASURED, exit 3) and lists the neighbouring classes: pick one, and say which
 in the brief. Exit 1 means the figure is printed but part of the collection was not measured (stderr names what). `scripts/retrospective reference-classes --write` regenerates every class as a table between two
 marker lines of the guide the repository owns (`retro.estimating_doc`; `docs/retrospective.md`, section 14).
+
+**The `Estimate:` line is the class's figure, never a hand guess.** Measured 2026-12-08 in a consumer repository
+(**M**, 146 briefs): hand-written lines read 0.48 of the real cost at the median and 16 % landed within ±25 %; the
+class median read 0.96, and 36 % landed. One class spreads about 2x between its p25 and p75, so about a third within
+±25 % is what one figure can reach: a miss on one run is not a wrong class. To grade a class, replay it forward only,
+each run judged by runs that finished before its launch, because a class that contains the run flatters itself.
 
 Without the group, fill this table from your own retrospective (one row per model, effort and kind of task). Until
 a row is measured, its cells read `unmeasured`, never a borrowed number.
@@ -107,9 +116,11 @@ estimate of a piece of work is mostly an estimate of its subagents.
 
 1. **Name the task class**: mechanical, investigation or critical, the classes of the managed block's subagent rules,
    because the class sets the model and effort ceiling.
-2. **Take the reference row** nearest to the task (model, effort, kind) from 1c, and start from its mean.
+2. **Take the reference figure** of the task's class (model, effort, kind) from 1c: the command's when it gives one,
+   else the mean of the nearest row.
 3. **Scale by the scope**: number of PRs x the one-PR figure. A class mean already contains the review rounds its
-   agents ran; if your task expects more rounds, say how many you assume.
+   agents ran; if your task expects more rounds, say how many you assume. Any departure from the class's figure is
+   named on the `Estimate:` line, in its parentheses.
 4. **Prefer splitting to stretching**: one agent per PR. A chained run re-reads a growing context at every turn,
    so it costs more than the PRs it replaces (the example in 1c: 1.69 % against 0.76 to 0.88 % for one PR).
 5. **Check the pool**: a Fable launch draws on the Fable pool at twice the overall rate; read the session's Fable

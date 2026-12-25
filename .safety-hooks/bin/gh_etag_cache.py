@@ -54,6 +54,8 @@ TYPE_CHECKING = False  # what only a cacheable GET needs is imported there: this
 if TYPE_CHECKING:
     from typing import BinaryIO
 
+    from gh_porcelain_cache import PorcelainRequest
+
 #: A GET's query fields: gh adds them to the URL (a field without ``-X GET`` makes gh send a POST, never cached).
 _FIELD_FLAGS = {"-f": "-f", "--raw-field": "-f", "-F": "-F", "--field": "-F"}
 _VALUE_FLAGS = {"-X", "--method", "-H", "--header", "--hostname", "-q", "--jq", *_FIELD_FLAGS}
@@ -275,8 +277,20 @@ def _request(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, str, str
     return hosts[0], host, url, eligible
 
 
+def _porcelain(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Path,
+               events: CacheEvents) -> PorcelainRequest | None:
+    """gh_porcelain_cache.py's request for a call this cache lets by. Loaded once a mode or its store exists, so a
+    write drops what it makes stale; it imports this file, so it is imported here."""
+    chosen = env.get("HSTACK_GH_PORCELAIN_CACHE", "").strip().lower()
+    if chosen in ("", "off") and not (root / "porcelain-cache").is_dir():
+        return None
+    from gh_porcelain_cache import prepare as porcelain
+
+    return porcelain(real_gh, argv, env, root, events, _credential)
+
+
 def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Path,
-            events: CacheEvents | None = None) -> CachedRequest | StatusRead | None:
+            events: CacheEvents | None = None) -> CachedRequest | StatusRead | PorcelainRequest | None:
     """Prepare an eligible GET; unknown identities preserve stdout/exit code and queue a cache warning.
 
     An ineligible call returns ``None`` with ``events.bypass`` naming why, for the call ledger, or, for a
@@ -285,6 +299,9 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     request = _request(argv, env)
     if isinstance(request, str):
         events.bypass = request
+        held = _porcelain(real_gh, argv, env, root, events)
+        if held is not None:
+            return held
         return StatusRead(argv, env, events) if wants_status(argv, request) else None
     floor_host, host, url, eligible = request
     token = _credential(real_gh, env, host, events)

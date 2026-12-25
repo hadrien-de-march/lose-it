@@ -57,6 +57,7 @@ cmd_clean() {
     # The cap (--max-seconds) is read only here, between slots: a slot already started is finished.
     _clean_cap_skips_slot && continue
     _clean_one_slot
+    _clean_note_progress
     # A locked step that broke its bound, was cancelled or crashed ends the sweep: later slots are not touched.
     [[ -z "$__r__clean_abort" ]] || break
   done
@@ -74,6 +75,15 @@ cmd_clean() {
   [[ "$merged_rc" -eq 0 ]] || return "$merged_rc"
   [[ "$size_unmeasured" -eq 0 ]] || return "$CLEAN_SIZE_UNMEASURED_RC"
   return 0
+}
+
+# A claim's budget sweep only (CLEAN_PROGRESS_FILE is set, worktree-claim-budget.sh): record how far the sweep is, for
+# the claims that wait on it. Replaced whole, so a reader never sees half a line. Runs in cmd_clean's scope.
+_clean_note_progress() {
+  [[ -n "${CLEAN_PROGRESS_FILE:-}" ]] || return 0
+  printf '%s %s %s %s\n' "$inspected" "${CLEAN_SLOTS_TOTAL:-0}" "$released" "$freed_kib" > "${CLEAN_PROGRESS_FILE}.new" \
+    && mv -f -- "${CLEAN_PROGRESS_FILE}.new" "$CLEAN_PROGRESS_FILE" && return 0
+  echo "WARNING: clean: cannot write the sweep's progress to '$CLEAN_PROGRESS_FILE'; the sweep goes on." >&2
 }
 
 # ``clean-locked-slot <slot> <survey-fingerprint>``: internal to ``clean --auto-safe``, always run under the

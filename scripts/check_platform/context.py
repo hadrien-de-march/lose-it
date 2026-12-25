@@ -182,6 +182,11 @@ class GhReader:
         fresh = entry is not None and (self._offline or self._now - float(str(entry["at"])) <= ttl)
         return entry["data"] if entry is not None and fresh else None
 
+    def answered_at(self, key: str) -> float | None:
+        """When the cached answer of ``key`` was read (epoch seconds), whatever its age; ``None`` without one."""
+        entry = self._cache.entries().get(self._scoped(key))
+        return None if entry is None else float(str(entry["at"]))
+
     def discard(self, keys: Iterable[str]) -> None:
         """Drop the cached answers of ``keys`` (this scope), so the next read measures again; offline, nothing."""
         self._cache.drop([self._scoped(key) for key in keys])

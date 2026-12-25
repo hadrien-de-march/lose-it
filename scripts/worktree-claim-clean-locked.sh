@@ -9,7 +9,7 @@
 #  1. ONE sweep per repository (``worktree_clean_flight.py``). A second top-level ``clean`` exits at once with
 #     status 8 (worktree_clean_flight.ALREADY_RUNNING_RC), naming the running one: it would find nothing the
 #     first one does not, and only add a fourth contender for the mutex every claim waits on. A claim's own
-#     in-process cleanup is not a top-level ``clean`` and never meets the flight.
+#     cleanup never meets this flight: its budget sweep has one of its own, per pool root (worktree-claim-budget.sh).
 #  2. NO network under the mutex. The unlocked survey asks GitHub and the remote whether the slot's HEAD is
 #     published. The locked step re-reads every LOCAL fact (lock fingerprint, staleness, activity, tracked,
 #     untracked and ignored content, ancestry in the local origin/main) and asks the network nothing: a head
@@ -95,7 +95,7 @@ _clean_cap_skips_slot() {
 # After the summary line: the cap, when it stopped the sweep before some slots.
 _clean_report_cap() {
   [[ "$not_surveyed" -gt 0 ]] || return 0
-  echo "clean capped: max_seconds=$CLEAN_MAX_SECONDS not_surveyed=$not_surveyed; the sweep stopped between slots, no removal was cut short, and the next sweep surveys them"
+  echo "clean capped: max_seconds=${CLEAN_MAX_SECONDS:-${CLAIM_BUDGET_SWEEP_LIMIT:-}} not_surveyed=$not_surveyed; the sweep stopped between slots, no removal was cut short, and the next sweep surveys them"
 }
 
 # Locked step only: keep every network call out of the mutex. Publication is re-derived from the repository

@@ -101,6 +101,13 @@ _run_apply = _runner_launchagent_part09_part._run_apply
 _run_health = _runner_launchagent_part09_part._run_health
 _run_verify = _runner_launchagent_part09_part._run_verify
 _run_verify_identity = _runner_launchagent_part09_part._run_verify_identity
+_runner_launchagent_part10_part = _load_split_part("runner_launchagent_part10", _SPLIT_EARLIER)
+_SPLIT_EARLIER.update(_moved_names(_runner_launchagent_part10_part))
+_PASSES = {
+    "verify-identities": _runner_launchagent_part10_part._run_verify_identities,
+    "verify-loaded": _runner_launchagent_part10_part._run_verify_loaded,
+    "verify-snapshot": _runner_launchagent_part10_part._run_verify_snapshot,
+}
 # Every moved name is bound back here, so callers and tests keep using this module's attributes.
 globals().update({name: value for name, value in _SPLIT_EARLIER.items() if name not in globals()})
 
@@ -246,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_verify(args)
         if args.command == "verify-identity":
             return _run_verify_identity(args)
+        if args.command in _PASSES:
+            return int(_PASSES[args.command](args))
         return _run_health(args)
     except RunnerLaunchAgentError as exc:
         print(f"runner-launchagent: {exc}", file=sys.stderr)

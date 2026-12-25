@@ -10,9 +10,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import ask_first_browser
+import ask_first_production
+import ask_first_refused
 from agent_bash_guards_shell import resolve_dir
 from ask_first_places import checkout_of, guard_file, inside, private_place, scratch_folders
+from ask_first_production import SQL_CLIENT
 from ask_first_shell import CONTAINER, HERE, REMOTE, Line, Run
+from ask_first_table import Production
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,7 @@ class Call:
     line: Line | None = None
     transcript: str = ""
     folders: tuple[str, ...] = field(default=())
+    production: Production = Production()
     #: What a check could not read, for the question or the session to say.
     notes: list[str] = field(default_factory=list)
 
@@ -51,16 +56,8 @@ _ONLY_READ = re.compile(r"\bopen\(\s*['\"][^'\"]*['\"]\s*(?:,\s*(?:mode=)?['\"]r
                         r"['\"][^'\"]*['\"]\)\.read_(?:text|bytes)\(|\bshutil\.copy\w*\(\s*['\"][^'\"]*['\"]\s*,")
 # A string that is a path and nothing else: a path named in a sentence is no file of the program.
 _PATH_IN_CODE = re.compile(r"['\"(]((?:~|/)[^'\"\n()]*|[\w.@+-]*(?:/[\w.@+-]+)+)['\"]")
-_SQL_CLIENT = frozenset({"psql", "mysql", "mariadb", "cockroach", "clickhouse-client"})
 _DROP = re.compile(r"\bdrop\s+(database|schema|table)\s+(?!if\s+exists\s+(?:pg_temp|temp|tmp)_?)(?:if\s+exists\s+)?"
                    r"([\w.\"$-]+)", re.IGNORECASE)
-# Text a client reads from another command: printed and piped into it, or a here-string. Printed text that goes
-# elsewhere is no SQL, even beside a client.
-_CLIENT_NAME = r"(?<![\w.-])(?:psql|mysql|mariadb|cockroach|clickhouse-client)(?![\w.-])"
-_TO_CLIENT = re.compile(
-    r"\b(?:echo|printf)\b((?:\"[^\"]*\"|'[^']*'|[^;&|\"'\n])*)(?:\|(?!\|)[^|;&\n]*)*?\|(?!\|)[^|;&\n]*?" + _CLIENT_NAME
-    + "|" + _CLIENT_NAME + r"[^;&|\n]*?<<<\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
-_READS_SQL = re.compile(r"(?<![\w.-])(?:psql|mysql|mariadb|bash|sh)(?![\w.-])")
 _REMOTE_SCRATCH = ("/tmp", "/var/tmp", "/dev/shm", "/run")
 # What a server keeps, by the place or the name of a folder. Any other folder there is mostly the output of a run: a
 # rule on every remote delete asked about ten times a day, all of them clean-ups of the session's own runs.
@@ -222,21 +219,28 @@ def database_drop(call: Call) -> str:
     for run in call.line.runs:
         if run.words[0] == "dropdb" and "--help" not in run.words:
             return " ".join(_operands(run.words)[-1:]) or "a database"
-    if not any(run.words[0] in _SQL_CLIENT for run in call.line.runs):
+    if not any(run.words[0] in SQL_CLIENT for run in call.line.runs):
         return ""
-    said = [run.text for run in call.line.runs if run.words[0] in _SQL_CLIENT]
-    said += [piped or given for piped, given in _TO_CLIENT.findall(call.line.command)]
-    said += [body for head, body, _folder in call.line.fed if _READS_SQL.search(_opener(head))]
+    said = ask_first_production.sql_said(call.line)
     found = next(filter(None, map(_DROP.search, said)), None)
     return f"{found[1].lower()} {found[2]}" if found else ""
 
 
-def _opener(head: str) -> str:
-    """The pipeline that opens the heredoc of a line, without the commands before and after it."""
-    before, _mark, after = head.partition("<<")
-    if "<<" in after:
-        return head
-    return re.split(r";|&&|\|\|", before)[-1] + " " + re.split(r";|&&|\|\|", after)[0]
+def database_write(call: Call) -> str:
+    return ask_first_production.rows_written(call.line, call.production) if call.line else ""
+
+
+def production_stop(call: Call) -> str:
+    found = ask_first_production.stops(call.line, call.production) if call.line else []
+    return "; ".join(f"{stop.program} on {stop.server}" for stop in found)
+
+
+def python_kill(call: Call) -> str:
+    return ask_first_refused.python_kill(call.line) if call.line else ""
+
+
+def web_script(call: Call) -> str:
+    return ask_first_refused.web_script(call.line) if call.line else ""
 
 
 def message_script(call: Call) -> str:
@@ -266,5 +270,6 @@ def browser_commit(call: Call) -> str:
 CHECKS: dict[str, Callable[[Call], str]] = {
     "guard_files": guard_files, "private_files": private_files, "server_files": server_files,
     "database_drop": database_drop, "message_script": message_script, "mail_recipients": mail_recipients,
-    "browser_commit": browser_commit,
+    "browser_commit": browser_commit, "database_write": database_write, "production_stop": production_stop,
+    "python_kill": python_kill, "web_script": web_script,
 }

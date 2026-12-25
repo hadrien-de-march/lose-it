@@ -10,6 +10,8 @@ unloads, kicks or restarts a unit.
 - ``kind: unit``: FAIL on a nonzero ``launchctl print`` last exit code, or when the log's newest result line
   (``result_pattern``) says FAILED or FATAL. A run ended by signal N (``last terminating signal``, no exit line)
   reads as exit 128 + N; a stop by SIGTERM (143) of a unit that runs again now is a restart, not a failure.
+  A unit that declares a ``detail_pattern`` leads a FAIL row's value with the newest line matching it since its
+  last success (``daemon_logs.detail_since_success``): the CI janitor names the count-race pattern that redded it.
 
 An unreadable log, an absent ``launchctl``, a unit that is not loaded or an answer that does not parse is
 UNKNOWN (exit 2): a failed read is never green (operator rule 2026-11-15). No declared unit: one NA row.
@@ -75,7 +77,8 @@ def _janitor_row(ctx: Context, daemon: Daemon) -> Row:
 def _unit_row(ctx: Context, daemon: Daemon) -> Row:
     last_exit, running = daemon_logs.launchctl_last_run(daemon.label)
     path = expand(daemon.log, ctx.home)
-    result = daemon_logs.newest_result(daemon_logs.read_tail(path).lines, daemon.result_pattern or "")
+    lines = daemon_logs.read_tail(path).lines
+    result = daemon_logs.newest_result(lines, daemon.result_pattern or "")
     exit_text = "never exited" if last_exit is None else f"last exit code {last_exit}"
     result_text = f"newest result: {result}" if result else f"no line of the log matches /{daemon.result_pattern}/"
     value = f"{exit_text}; {result_text}"[:VALUE_CHARS]
@@ -83,6 +86,9 @@ def _unit_row(ctx: Context, daemon: Daemon) -> Row:
     restarted = last_exit == daemon_logs.STOPPED and running
     failed = (last_exit not in (None, 0) and not restarted) or bool(result and daemon_logs.FAILURE_WORD.search(result))
     if failed:
+        detail = daemon_logs.detail_since_success(lines, daemon.result_pattern or "", daemon.detail_pattern) \
+            if daemon.detail_pattern else None
+        value = f"{detail}; {exit_text}; {result_text}"[:VALUE_CHARS] if detail else value
         return Row(ROW_PREFIX + daemon.label, SECTION, Status.FAIL, value, UNIT_TARGET, evidence,
                    action=f"read the end of {daemon.log} and fix what makes {daemon.label} fail")
     return Row(ROW_PREFIX + daemon.label, SECTION, Status.PASS, value, UNIT_TARGET, evidence)

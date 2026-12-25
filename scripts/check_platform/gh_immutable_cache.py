@@ -42,7 +42,7 @@ from typing import Final
 CACHE_ENV: Final = "HSTACK_GH_IMMUTABLE_CACHE"
 CACHE_DIRS: Final = ("hstack", "gh-immutable")
 # UNVALIDATED: board budget choice. A job page is a few KB; 4,096 entries hold more than a week of sampled runs and
-# keep the directory in the low tens of MiB. A review record is under 1 KB per verdict.
+# keep the directory in the low tens of MiB. A review record holds its PR's file list, up to about 10 KB per verdict.
 MAX_ENTRIES: Final = 4096
 PRUNE_TO: Final = 3072
 SCHEMA: Final = 1

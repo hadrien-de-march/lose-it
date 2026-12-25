@@ -234,20 +234,35 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Prepare the toolchain (fresh venv, frontend deps)
+      # From `.hstack.yaml` main_ci.quality_steps, which hold a test step: the full verification runs this
+      # repository's own declared checks, not the generic prepare-env + quality-gate pair, whose `[dev]` install
+      # does not hold every repository's tools (`hstack.main_ci_quality_knobs.full_quality_steps_context`).
+      - name: Name the declared checks this full verification runs
         shell: bash
-        run: bash scripts/main-ci-prepare-env.sh
+        env:
+          DECLARED_CHECKS: 'Install uv; uv sync; Ruff; Ruff format; Pytest (default suite, requires_auth excluded) [runs tests]; Validate changelog fragments'
+        run: |
+          echo "Main CI full verification runs main_ci.quality_steps: ${DECLARED_CHECKS}"
+          printf '## Main CI full verification: declared checks\n\nmain_ci.quality_steps: %s\n' "${DECLARED_CHECKS}" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      - name: 'Install uv'
+        run: 'python3 -m venv .venv-uv && .venv-uv/bin/python -m pip install --quiet uv'
+      - name: 'uv sync'
+        run: '.venv-uv/bin/uv sync --frozen --python 3.12'
+      - name: 'Ruff'
+        run: '.venv-uv/bin/uv run ruff check src tests'
+      - name: 'Ruff format'
+        run: '.venv-uv/bin/uv run ruff format --check src tests'
 
-      - name: Run the repo-local quality gate (complete, host-semaphore bounded)
-        # The SAME invocation as ci.yml's quality lane: this run stands in for
-        # PR lanes a focus window deferred, so it must be the same gate, and it
-        # queues on the host-wide semaphore with every repo's heavy lane.
-        # ``.hstack.yaml: ci_quality_gate_cpu`` renders ``--cpu`` here as in
-        # ci.yml: without it the pool prices this run as an 8-worker lane, which
-        # a 7-CPU pool refuses every time (hstack#3956).
+      - name: 'Pytest (default suite, requires_auth excluded)'
+        # A test step: inside the host semaphore, at background QoS on a Mac, as the generic gate runs.
         id: gate
         shell: bash
-        run: python3 scripts/ci-host-semaphore.py run --cpu 1 -- bash scripts/run-local-quality-gate.sh
+        env:
+          MAIN_CI_DECLARED_STEP: '.venv-uv/bin/uv run pytest'
+        # `bash -e`, the shell the `Main CI quality` job runs the same step in.
+        run: python3 scripts/ci-host-semaphore.py run --cpu 1 -- bash scripts/ci-mac-overflow-lowprio.sh -- bash -e -c "${MAIN_CI_DECLARED_STEP}"
+      - name: 'Validate changelog fragments'
+        run: 'python3 scripts/changelog_fragments.py --check'
 
       - name: Record that every gating step passed
         # MUST stay the last step, with no `if:` and no `continue-on-error`

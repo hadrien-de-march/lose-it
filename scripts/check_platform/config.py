@@ -22,6 +22,7 @@ from pathlib import Path
 
 from check_platform.consumer_config import Consumer as Consumer
 from check_platform.consumer_config import LookedAfter, read_consumers, read_responsible_for
+from check_platform.declared_sections import DeclaredSection, read_sections
 from check_platform.gate_starvation_config import GateStarvation, read_gate_starvation
 from check_platform.room_listener_config import RoomListener, read_owner_members, read_room_listeners
 from disk_runway_format import MAX_HOURS
@@ -60,6 +61,8 @@ class Daemon:
     interval_seconds: int | None = None
     #: ``unit``: the regular expression its result lines match. ``None`` for the merge janitor.
     result_pattern: str | None = None
+    #: ``unit``, optional: the line that names what a FAIL is about (``daemons.detail_since_success``).
+    detail_pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,7 @@ class BoardConfig:
     pool_tier_wait_quality_seconds: int = 120  #: the quality tier's p90 pool wait bound (hstack#4715 P4)
     pool_tier_wait_warn_seconds: int = 600  #: every other tier's p90 pool wait bound (hstack#4715 P4)
     pool_app_coverage: object = None  #: the scaler's App coverage declaration, read by its row; None: no pool
+    medium_inflow: object = None  #: the MEDIUM rows' policy, read by them; None: an older render
     #: The pool mirror stage stamp (hstack#4711), rendered only while ``linux_runners.pool_mirror`` is on; ``None``:
     #: the ``ci_pool_mirror_tag`` row is NA.
     pool_mirror_stamp: str | None = None
@@ -145,6 +149,7 @@ class BoardConfig:
     room_listeners: tuple[RoomListener, ...] = ()  #: the agent-room listeners the host section grades; empty: NA
     programme_ping_owners: tuple[tuple[str, str], ...] = ()  #: the stall ping's (plan owner, room member) pairs
     gate_starvation: GateStarvation | None = None  #: the scaler log and gate kinds of the starvation rows; None: NA
+    sections: tuple[DeclaredSection, ...] = ()  #: the repository's own sections; empty: the built-in ones only
 
 
 def _read_json(path: Path) -> dict[str, object]:
@@ -273,7 +278,23 @@ def _daemon(item: dict[object, object], path: Path) -> Daemon:
             raise BoardConfigError(f"{path}: the 'daemons' entry {label!r} has a 'result_pattern' {pattern!r} "
                                    f"that is not a regular expression ({exc})") from exc
     return Daemon(str(label), str(kind), str(log), interval if isinstance(interval, int) else None,
-                  pattern if isinstance(pattern, str) else None)
+                  pattern if isinstance(pattern, str) else None, _detail_pattern(item, path))
+
+
+def _detail_pattern(item: dict[object, object], path: Path) -> str | None:
+    """A unit's optional ``detail_pattern``; absent (a render older than it, or none declared) is none."""
+    detail = item.get("detail_pattern")
+    if detail is None:
+        return None
+    if not isinstance(detail, str) or not detail or item.get("kind") != "unit":
+        raise BoardConfigError(f"{path}: the 'daemons' entry {item.get('label')!r} has a 'detail_pattern' "
+                               f"{detail!r}: it must be a non-empty regular expression of a 'unit' entry")
+    try:
+        re.compile(detail)
+    except re.error as exc:
+        raise BoardConfigError(f"{path}: the 'daemons' entry {item.get('label')!r} has a 'detail_pattern' "
+                               f"{detail!r} that is not a regular expression ({exc})") from exc
+    return detail
 
 
 def _daemons(payload: dict[str, object], path: Path) -> tuple[Daemon, ...]:
@@ -291,7 +312,7 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         **{key: _positive_int(payload, key, path) for key in (
             "pool_tier_wait_quality_seconds", "pool_tier_wait_warn_seconds", "trusted_source_max_age_hours",
             "pr_no_run_bound_minutes", "review_high_under_min_pr_lines", "section_deadline_seconds")},
-        "pool_app_coverage": payload.get("pool_app_coverage"),
+        **{key: payload.get(key) for key in ("pool_app_coverage", "medium_inflow")},
         **{key: _optional_text(payload, key, path) if key in payload else None
            for key in ("pool_mirror_stamp", "pool_mirror_image_record", "pool_member_ledger")},
         "consumers": read_consumers(payload, path, BoardConfigError),
@@ -303,6 +324,7 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         "daemons": _daemons(payload, path), "room_listeners": read_room_listeners(payload, path, BoardConfigError),
         "programme_ping_owners": read_owner_members(payload, path, BoardConfigError),
         "gate_starvation": read_gate_starvation(payload, path, BoardConfigError),
+        "sections": read_sections(payload, path, BoardConfigError),
         "pr_ci_workflow": _pr_ci_workflow(payload, path), **_disk_runway_knobs(payload, path),
     }
 

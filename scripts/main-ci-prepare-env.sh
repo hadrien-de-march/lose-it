@@ -45,14 +45,23 @@ import sys, tomllib
 from pathlib import Path
 data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 project = data.get("project")
-if not project:
-    print("tool-only")
-elif "dev" in project.get("optional-dependencies", {}) or (
+groups_dev = "dev" in data.get("dependency-groups", {})
+dev_extra = bool(project) and (
+    "dev" in project.get("optional-dependencies", {})
     # A dev extra declared through setuptools dynamic metadata is still the
     # [dev] extra pip installs; missing it would install no dev tools.
-    "optional-dependencies" in project.get("dynamic", [])
-    and "dev" in data.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("optional-dependencies", {})
-):
+    or (
+        "optional-dependencies" in project.get("dynamic", [])
+        and "dev" in data.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("optional-dependencies", {})
+    )
+)
+if groups_dev and not dev_extra:
+    # A PEP 735 dev group is not an extra: neither `pip install -e .` nor the tool-only install holds it, and the
+    # gate then dies with every tool "command not found" (2026-12-24). Named, so the step fails on the cause.
+    print("dependency-groups-dev")
+elif not project:
+    print("tool-only")
+elif dev_extra:
     print("project-with-dev")
 else:
     print("project-no-dev")
@@ -65,6 +74,10 @@ install_deps() {
   case "${shape}" in
     project-with-dev) "${venv}/bin/pip" install --quiet -e "${dir}[dev]" ;;
     project-no-dev) "${venv}/bin/pip" install --quiet -e "${dir}" ;;
+    dependency-groups-dev)
+      echo "::error::main-ci-prepare-env: ${dir}/pyproject.toml declares its dev tools only in the PEP 735 [dependency-groups] dev table, which this script does not install (it installs a [project.optional-dependencies] dev extra). Declare main_ci.quality_steps that install that group and run the tests (e.g. uv sync, then uv run pytest), or a [project.optional-dependencies] dev extra." >&2
+      exit 4
+      ;;
     tool-only)
       "${venv}/bin/pip" install --quiet ruff mypy pytest pytest-asyncio
       if [[ -f "${dir}/requirements.txt" ]]; then

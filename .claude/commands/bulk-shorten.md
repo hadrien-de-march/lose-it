@@ -144,9 +144,17 @@ for i in "${!batches[@]}"; do
 done
 ```
 
-Launch all N agents in parallel (using the recorded branches). Each agent gets a prompt like:
+Launch all N agents in parallel (using the recorded branches). The brief opens with the header lines of the `critical` block of `docs/brief-template.md` (or of the repository's own brief template, where the Reference list of `CLAUDE.md` names one), each alone on its line, every `<...>` filled. Set the model and the effort of the launch, then append the batch and the instructions below.
 
 ```
+Task class: critical
+Owns PR: new: <the batch of files this agent shortens>
+Changes: code
+Handoff: 150 tool calls, PROGRESS.md in <the agent's private scratch folder>
+Failure modes: <each way a split can change behaviour -> the test that holds it>
+Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
+Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
+
 You are a code-shortening agent working on the repository at <repo root from Step 0>.
 
 Your batch of oversized files:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, fields
 from pathlib import Path, PurePosixPath
 
 NON_EXECUTING = frozenset(
@@ -193,6 +194,39 @@ def validate_partitions(count: object, cpu: object, args: list[str]) -> int:
     if count > 1:
         refuse_partition_unsafe_args(args)
     return count
+
+
+@dataclass(frozen=True)
+class PartitionMemory:
+    """``pytest.partition_memory``: what one plain-pytest partition is planned to weigh, in MiB.
+
+    The defaults are the reference consumer's measurements over 30 partitions of one full run: 504 MiB for a
+    partition of one file (interpreter, conftest and application import), and a largest reading of 6.66 MiB
+    per file, taken with 20 % headroom and rounded up to 8. ``os_reserve_mib`` is an estimate of what the
+    kernel, the runner and the page cache need; it was not measured on its own.
+    """
+
+    base_mib: int = 504
+    mib_per_file: int = 8
+    os_reserve_mib: int = 512
+
+
+def partition_memory(raw: object) -> PartitionMemory | None:
+    """The ONE reading of ``pytest.partition_memory``, run at sync and by the executor.
+
+    ``True`` is the default plan, ``False`` runs every requested partition at once (``None``), and a mapping
+    overrides single values of the default.
+    """
+    if isinstance(raw, bool):
+        return PartitionMemory() if raw else None
+    names = [item.name for item in fields(PartitionMemory)]
+    if not isinstance(raw, dict) or not raw or any(key not in names for key in raw):
+        raise ValueError(f"partition_memory must be true, false or a mapping of {', '.join(names)}; got {raw!r}")
+    for key, value in raw.items():
+        least = 0 if key == "os_reserve_mib" else 1
+        if isinstance(value, bool) or not isinstance(value, int) or value < least:
+            raise ValueError(f"partition_memory.{key} must be a whole number of MiB >= {least}; got {value!r}")
+    return PartitionMemory(**{str(key): int(value) for key, value in raw.items()})
 
 
 def declared_duration_source(specification: dict[str, object]) -> str | None:

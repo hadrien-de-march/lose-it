@@ -23,7 +23,8 @@ scripts/check-platform $ARGUMENTS
 - default: every section, a human table, about 20 GitHub calls on a cold cache
   (the footer prints the count). Answers are cached for 5 minutes in the board's
   state directory, so a rerun costs almost none;
-- `--section <name>` (repeatable): `cost`, `ci`, `deploy`, `shards`, `main`, `host`, `programmes`, `backlog`, `consumers`, `daemons`, `looked_after`
+- `--section <name>` (repeatable): `cost`, `ci`, `deploy`, `shards`, `main`, `host`, `programmes`, `backlog`, `consumers`, `daemons`, `looked_after`,
+  or a section this repository declares in `check_platform.sections`
   (`host`: the compute pool's CPU reserve, the disk runway (hours to the floor at the measured fill rate), and each actor's used against its budget from the stored measure history, FAIL when over; `backlog`: open issues without an open PR FAIL, open issues with one WARN, open PRs FAIL, draft PRs FAIL, a ready PR head with no CI run past `pr_no_run_bound_minutes` FAILs; `daemons`: one row per launchd unit of `check_platform.daemons`,
   read-only, a failed newest tick or a nonzero last exit FAILs; `looked_after`: main, open pull requests, issues and
   hstack version of each repository of `check_platform.responsible_for`, one with no session of its own);

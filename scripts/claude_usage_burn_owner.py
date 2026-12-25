@@ -9,11 +9,18 @@ tokens found their account this way.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from bisect import bisect_left
 from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from hashlib import blake2b
 from pathlib import Path
+from typing import BinaryIO
 
+import claude_usage_burn_scan as scan
+from claude_usage_burn_cache import OWNERS_PREFIX, anchors, note
 from claude_usage_burn_model import BurnError, Call
 
 MARK = b'"ownerAccountUuid"'
@@ -38,24 +45,86 @@ def _instant(raw: bytes) -> float | None:
         return None
 
 
-def timeline(path: Path) -> Timeline:
+@dataclass
+class Kept:
+    """What is known of one transcript up to byte ``consumed``: its login changes and the time of its last line."""
+
+    consumed: int = 0
+    found: Timeline = field(default_factory=list)
+    last: float | None = None
+    marks: list[str] = field(default_factory=list)  # the digests of both ends of the read part (``anchors``)
+
+
+def _kept_file(path: Path) -> Path | None:
+    """Where ``path``'s logins are kept: in the scan's own cache directory, nowhere while that cache is off."""
+    name = f"{OWNERS_PREFIX}{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
+    return None if scan.CACHE is None else scan.CACHE.directory / name
+
+
+def _load(where: Path | None, fd: int) -> Kept:
+    """The kept part when the transcript still starts with it, else nothing: the file is then read in full."""
+    if where is None:
+        return Kept()
+    try:
+        raw = json.loads(where.read_bytes())
+        kept = Kept(int(raw["consumed"]), [(float(at), str(owner)) for at, owner in raw["found"]],
+                    None if raw["last"] is None else float(raw["last"]), [str(mark) for mark in raw["marks"]])
+    except FileNotFoundError:
+        return Kept()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        note(f"the kept logins {where} are ignored and rebuilt by a full read ({type(exc).__name__}: {exc})")
+        return Kept()
+    fits = os.fstat(fd).st_size >= kept.consumed and list(anchors(fd, kept.consumed)) == kept.marks
+    return kept if fits else Kept()
+
+
+def _save(where: Path, kept: Kept) -> None:
+    """Atomic, and only ever a time saver: a failure is said and the next read is a full one."""
+    try:
+        handle, temporary = tempfile.mkstemp(prefix=where.stem, suffix=".tmp", dir=where.parent)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(asdict(kept), out)
+        os.replace(temporary, where)
+    except OSError as exc:
+        note(f"the logins could not be kept in {where} ({type(exc).__name__}: {exc})")
+
+
+def _advance(handle: BinaryIO, kept: Kept) -> None:
+    """Read the complete lines after ``kept.consumed`` into ``kept``; a line still being written waits."""
+    handle.seek(kept.consumed)
+    before = b""
+    for raw in handle:
+        if not raw.endswith(b"\n"):
+            break
+        kept.consumed += len(raw)
+        if MARK in raw and (owner := _field(raw, "ownerAccountUuid")):
+            if not kept.found or kept.found[-1][1] != owner:
+                at = _instant(before) if before else kept.last
+                kept.found.append((at if at is not None else (kept.found[-1][0] if kept.found else 0.0), owner))
+        elif STAMP in raw:
+            before = raw
+    if before and (at := _instant(before)) is not None:
+        kept.last = at
+
+
+def timeline(path: Path, *, advance: Callable[[BinaryIO, Kept], None] = _advance) -> Timeline:
     """(from when, account id) at each change of login of one session. An owner line carries no time of its own: it
     takes the time of the line before it, which was still the earlier login's, and the first owner also covers
-    everything above it."""
-    found: Timeline = []
-    before = b""
+    everything above it. A session of several hundred MB is read once; after that, only what it added."""
+    where = _kept_file(path)
     try:
         with path.open("rb") as handle:
-            for raw in handle:
-                if MARK in raw and (owner := _field(raw, "ownerAccountUuid")):
-                    if not found or found[-1][1] != owner:
-                        at = _instant(before) if found and before else None
-                        found.append((at if at is not None else (found[-1][0] if found else 0.0), owner))
-                elif STAMP in raw:
-                    before = raw
+            kept = _load(where, handle.fileno())
+            start = kept.consumed
+            advance(handle, kept)
+            if where is not None and kept.consumed > start:
+                kept.marks = list(anchors(handle.fileno(), kept.consumed))
+                _save(where, kept)
+            elif where is not None and start:
+                os.utime(where)  # used, nothing added: kept from pruning
     except OSError as exc:
         raise BurnError(f"cannot read the account of the session in {path}: {exc}") from exc
-    return found
+    return kept.found
 
 
 def own_calls(

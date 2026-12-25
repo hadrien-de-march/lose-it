@@ -20,6 +20,9 @@ from _own_pr_review_state_dirty import DIRTY_STATE, annotate_conflicting_files, 
 from _own_pr_review_state_parse import JsonObject
 from _own_pr_review_state_policy import ReviewKnobError, git_cwd
 from _own_pr_review_state_round_cap import DEFAULT_ROUND_CAP, operator_logins_matter, post_escalation
+from _own_pr_review_state_test_high import TestOnlyHigh
+from _own_pr_review_state_test_high_route import defer_test_only_highs
+from git_fetch_locked import RepoLookupError, fetch
 
 #: ``(base_ref, pr_url)`` to ``review.round_cap_operator_logins``; *pr_url* is the PR ``url`` or ``None``.
 OperatorLoginsReader = Callable[[str, str | None], frozenset[str]]
@@ -54,6 +57,7 @@ def run(
     classify: _Classify,
     read_round_cap: Callable[[str], int] | None = None,
     read_round_cap_operator_logins: OperatorLoginsReader | None = None,
+    read_test_only_high: Callable[[str], TestOnlyHigh] | None = None,
     annotate_conflicts: Callable[[JsonObject], JsonObject] | None = None,
 ) -> int:
     """The CLI body behind ``own_pr_review_state.main``, with its collaborators handed in.
@@ -61,7 +65,8 @@ def run(
     ``main`` hands in the base-owned ``review.round_cap`` reader; a caller that
     hands in none (a test of another knob) classifies at the canonical default.
     Likewise review.round_cap_operator_logins: none handed in means only the
-    repository owner clears a round cap hold. ``annotate_conflicts`` lists a
+    repository owner clears a round cap hold, and with no ``read_test_only_high``
+    every HIGH blocks. ``annotate_conflicts`` lists a
     ``dirty_no_runs`` head's conflicting files; none handed in reads the local
     checkout (:func:`_local_conflicts`).
     """
@@ -75,7 +80,7 @@ def run(
 
     readers = (read_medium_blocks_merge, read_fix_mediums_with_high, read_round_cap, read_round_cap_operator_logins)
     try:
-        classification = _classification(classify, pr_data, args, readers)
+        classification = _classification(classify, pr_data, args, readers, read_test_only_high)
     except ReviewKnobError as exc:
         sys.stderr.write(f"own_pr_review_state: {exc}\n")
         return 2
@@ -85,13 +90,26 @@ def run(
     return _post_and_emit(args, (annotate_conflicts or _local_conflicts)(classification))
 
 
+def _refresh_base(base_ref: str) -> None:
+    """Bring the ``origin/<base_ref>`` every base-owned knob is read from up to date; a fetch that fails raises."""
+    refspec = f"+refs/heads/{base_ref}:refs/remotes/origin/{base_ref}"
+    try:
+        done = fetch(["-C", git_cwd(), "fetch", "--quiet", "--no-tags", "origin", refspec])
+    except (OSError, RepoLookupError) as exc:  # a lock held too long is an OSError
+        raise ReviewKnobError(f"origin/{base_ref} could not be refreshed: {exc}") from exc
+    if done.returncode != 0:
+        raise ReviewKnobError(f"origin/{base_ref} could not be refreshed, so its review settings may be old: git fetch "
+                              f"exited {done.returncode}: {done.stderr.strip()}")
+
+
 _Readers = tuple[
     Callable[[str], bool], Callable[[str], bool], Callable[[str], int] | None, OperatorLoginsReader | None
 ]
 
 
 def _classification(
-    classify: _Classify, pr_data: JsonObject, args: argparse.Namespace, readers: _Readers
+    classify: _Classify, pr_data: JsonObject, args: argparse.Namespace, readers: _Readers,
+    read_test_only_high: Callable[[str], TestOnlyHigh] | None,
 ) -> JsonObject:
     """*classify* on *pr_data* with every base-owned knob read from the PR base branch.
 
@@ -101,8 +119,25 @@ def _classification(
     (:func:`operator_logins_matter`): the first pass classifies without them. A head that conflicts with its base is
     classified on that alone (``dirty_no_runs``), so no knob is read for it and an unreadable one cannot hide it.
     """
+    if args.refresh_base:
+        _refresh_base(str(pr_data.get("baseRefName") or "main"))
     if is_dirty(pr_data):
         return classify(pr_data, medium_blocks_merge=True, fix_mediums_with_high=True, ci_red_cause=args.ci_red_cause)
+    result = _with_base_knobs(classify, pr_data, args, readers)
+    if read_test_only_high is None:
+        return result
+    return defer_test_only_highs(result, pr_data, functools.partial(_strict, classify, args, readers),
+                                 read_policy=read_test_only_high)
+
+
+def _strict(classify: _Classify, args: argparse.Namespace, readers: _Readers, pr_data: JsonObject) -> JsonObject:
+    """*pr_data* classified as if MEDIUM blocked: a deferred HIGH needs its tracker even where a MEDIUM does not."""
+    return _with_base_knobs(classify, pr_data, args, (lambda _base: True, *readers[1:]))
+
+
+def _with_base_knobs(
+    classify: _Classify, pr_data: JsonObject, args: argparse.Namespace, readers: _Readers
+) -> JsonObject:
     read_medium_blocks_merge, read_fix_mediums_with_high, read_round_cap, read_operator_logins = readers
     base_ref = pr_data.get("baseRefName") or "main"
     knobs = functools.partial(
@@ -178,6 +213,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="json_output",
         help="Emit the full classification (state + counts + rationale) as JSON",
+    )
+    parser.add_argument(
+        "--refresh-base",
+        action="store_true",
+        help="Fetch the base branch first, so its review settings are read as they are now; exit 2 when that fails",
     )
     _add_ci_red_cause(parser)
     _add_post_escalation(parser)

@@ -7,7 +7,8 @@ consumer's ``gated-pytest.sh --remote`` route (``pytest_offload.py``, ``pytest_o
 dispatch whole shards on a pushed branch, it runs the given argv alone and pushes no branch:
 
 1. the argv is read without running pytest (``agent_pytest_argv``): what only this machine can honour is refused,
-   and every test path is made repository-relative;
+   and every test path is made repository-relative. Frontend test files leave the argv for the workflow's own
+   ``frontend_tests`` input (``agent_pytest.frontend``); a workflow without that input refuses the dispatch;
 2. the tracked tree must equal HEAD and every named path must be committed in it: the run tests a commit;
 3. HEAD is pushed as the scratch tag ``agent-pytest/<sha7>-<nonce>``; the request then waits, in FIFO order, for
    one of the repository's ``--max-concurrent`` reservation slots (``agent_pytest_slots``, ``agent_pytest_queue``;
@@ -20,7 +21,9 @@ dispatch whole shards on a pushed branch, it runs the given argv alone and pushe
 5. the result is read from the run's artifact, which must name this SHA and match the seal the run's trusted
    recorder job printed on its own check run (hstack#6124); the scratch tag is deleted unless the run may still be
    alive, and the slot is given back once the run read ``completed`` (or when nothing was dispatched);
-6. after the result is printed, the tags leaked by requests that died are swept (``agent_pytest_sweep``), at most once
+6. a green result is recorded on this host, and any other drops its commit's records (``agent_pytest_green``), so the
+   pre-push guard set does not run the same files again at that commit;
+7. after the result is printed, the tags leaked by requests that died are swept (``agent_pytest_sweep``), at most once
    an hour per host, unless ``--no-sweep`` (``agent_pytest.sweep_scratch_tags: false``).
 
 PREREQUISITE: the default branch's ``agent-pytest.yml`` must be the synced one, with its separate recorder job
@@ -45,7 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent_pytest_argv import ArgvRefused, to_repo_relative  # noqa: E402
+from agent_pytest_argv import ArgvRefused, refuse_namesakes, split_frontend, to_repo_relative  # noqa: E402
 from agent_pytest_github import (  # noqa: E402
     TAG_PREFIX,
     CommandFailed,
@@ -64,6 +67,7 @@ from agent_pytest_github import (  # noqa: E402
     seal_argv,
     state_argv,
 )
+from agent_pytest_green import settle  # noqa: E402
 from agent_pytest_queue import Wait, await_slot, give_back  # noqa: E402
 from agent_pytest_record import RECORDER_JOB  # noqa: E402
 from agent_pytest_slots import (  # noqa: E402
@@ -122,21 +126,25 @@ class Clock:
     slot_wait: float = SLOT_WAIT_SECONDS
 
 
-def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str],
-                         clock: Clock) -> tuple[Result, list[str]]:
+def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str], clock: Clock,
+                         frontend: tuple[str, ...] = ()) -> tuple[Result, list[str]]:
     """Push the tag, hold a slot, dispatch, wait and collect; the result and what the cleanup could not remove. The
-    tag stays on GitHub only while the run may still need it (``RunMayLive``); the sweep removes it later."""
+    tag stays on GitHub only while the run may still need it (``RunMayLive``); the sweep removes it later. Only pytest's
+    ``argv`` is recorded as green, so a push never reuses a run for a ``frontend`` file."""
     repo, ref = gh_repo(run, root)
     request_id = secrets.token_hex(6)
     tag = f"{TAG_PREFIX}/{sha[:7]}-{request_id}"
     may_live = False
+    tests = {"pytest_args": json.dumps(argv)}
+    if frontend:
+        tests["frontend_tests"] = json.dumps(frontend)
     try:
         push_tag(run, root, sha, tag)
         # The slot wait starts once the tag is up: a push that queued behind the host's other scratch pushes must not
         # spend it (scratch-push-queue-and-verdict-cache).
         started = clock.monotonic()
         lane = Lane(run, root, repo, clock.wall, clock.max_concurrent)
-        result, unreleased = reserved_run(lane, ref, make_owner(lane, request_id, sha), argv, clock, started)
+        result, unreleased = reserved_run(lane, ref, make_owner(lane, request_id, sha), tests, clock, started)
         require_tested_head(result, sha)
     except RunMayLive:
         may_live = True
@@ -147,6 +155,7 @@ def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str
         leftovers = delete_tag(run, root, tag, on_github=not may_live)
         for leftover in leftovers:
             say(f"ERROR: scratch tag cleanup failed: {leftover}")
+    settle(run, root, repo, argv, result, clock.wall())
     return result, leftovers + unreleased
 
 
@@ -187,17 +196,17 @@ def require_tested_head(result: Result, head: str) -> None:
                             "is not reported")
 
 
-def _dispatched(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clock) -> int:
+def _dispatched(lane: Lane, ref: str, owner: Owner, tests: dict[str, str], clock: Clock) -> int:
     """Dispatch the run ONCE; its id, looked up by request id when the dispatch's answer names none (GitHub may have
     accepted a request that timed out)."""
-    inputs = {"sha": owner.sha, "request_id": owner.request_id, "pytest_args": json.dumps(argv)}
+    inputs = {"sha": owner.sha, "request_id": owner.request_id, **tests}
     try:
         return dispatch(lane.run, lane.root, lane.repo, ref, inputs)
     except RemoteRefusal as missing:
         return recover_run(lane, owner, missing, clock.sleep, clock.monotonic)
 
 
-def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clock,
+def reserved_run(lane: Lane, ref: str, owner: Owner, tests: dict[str, str], clock: Clock,
                  started: float) -> tuple[Result, list[str]]:
     """Wait for a slot, then dispatch and watch the run under it; the slot is given back once the run read
     ``completed`` or when nothing went out. Returns the result and the slot's release failure, if any. The slot wait
@@ -213,8 +222,8 @@ def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clo
                                 f"{iso(owner.dispatch_cutoff())} passed before the dispatch; not dispatched")
         held.sent = True
         sha, request_id, dispatched_at = owner.sha, owner.request_id, clock.monotonic()
-        run_id = _dispatched(lane, ref, owner, argv, clock)
-        say(f"testing {sha} remotely: https://github.com/{lane.repo}/actions/runs/{run_id} (argv {argv})")
+        run_id = _dispatched(lane, ref, owner, tests, clock)
+        say(f"testing {sha} remotely: https://github.com/{lane.repo}/actions/runs/{run_id} ({tests})")
         wait_run(Watch(read=lambda: run_status_of(checked(lane.run, state_argv(lane.repo, run_id), lane.root,
                                                           f"reading run {run_id}"), run_id, request_id, sha),
                        cancel=lambda: cancel(lane.run, lane.root, lane.repo, run_id), sleep=clock.sleep,
@@ -232,20 +241,25 @@ def reserved_run(lane: Lane, ref: str, owner: Owner, argv: list[str], clock: Clo
 
 
 def run_remote(args: list[str], cwd: Path, run: CappedRunner = run_cmd, clock: Clock | None = None,
-               sweep: bool = False) -> int:
-    """The whole route; returns its exit status (module docstring). ``sweep``: remove leaked scratch tags afterwards."""
+               sweep: bool = False, frontend: tuple[str, tuple[str, ...]] = ("", ())) -> int:
+    """The whole route; returns its exit status (module docstring). ``sweep``: remove leaked scratch tags afterwards.
+    ``frontend``: the directory and the file patterns of ``agent_pytest.frontend``, empty where it is not set."""
     clock = clock or Clock()
     try:
         root = Path(checked(run, ["git", "rev-parse", "--show-toplevel"], cwd, "finding the repository").strip())
         argv, paths = to_repo_relative(args, cwd, root)
+        argv, frontend_files = split_frontend(argv, *frontend)
         sha = require_exact_head(run, root, paths)
-        result, leftovers = dispatch_and_collect(run, root, sha, argv, clock)
+        if frontend_files:
+            listed = checked(run, ["git", "ls-files", "-z", "--", frontend[0]], root, "listing the frontend files")
+            refuse_namesakes(frontend_files, listed.split("\0")[:-1], frontend[0])
+        result, leftovers = dispatch_and_collect(run, root, sha, argv, clock, frontend_files)
     except (RemoteRefusal, ArgvRefused) as exc:
         say(f"REFUSED (exit {EXIT_REFUSED}): {exc}. NO result for this run; retry later.")
         return EXIT_REFUSED
     sys.stderr.write(result.tail)
     say(f"RESULT for {result.sha} (the requested head: tested SHA verified equal) on runner {result.runner}: "
-        f"{result.summary} (pytest exit {result.rc})")
+        f"{result.summary} ({'exit' if frontend_files else 'pytest exit'} {result.rc})")
     if sweep:
         sweep_after_request(run, root, clock.wall)
     if leftovers and result.rc == 0:
@@ -261,15 +275,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--finish-deadline-seconds", type=float, default=FINISH_DEADLINE_SECONDS)
     parser.add_argument("--max-concurrent", type=int, default=DEFAULT_MAX_CONCURRENT)
     parser.add_argument("--no-sweep", action="store_true", help="leave the scratch tags leaked by dead requests")
+    parser.add_argument("--frontend-directory", default="", help="agent_pytest.frontend.directory")
+    parser.add_argument("--frontend-patterns", default="", help="agent_pytest.frontend.patterns, comma-separated")
     known, rest = parser.parse_known_args(argv)
     args = rest[1:] if rest[:1] == ["--"] else rest
     if not args or min(known.start_deadline_seconds, known.finish_deadline_seconds, known.max_concurrent) <= 0:
         say("usage: agent_pytest_remote.py [--start-deadline-seconds S] [--finish-deadline-seconds S] "
-            "[--max-concurrent N] [--no-sweep] -- <pytest args>")
+            "[--max-concurrent N] [--no-sweep] [--frontend-directory D --frontend-patterns P,...] -- <test args>")
         return EXIT_USAGE
     clock = Clock(start_deadline=known.start_deadline_seconds, finish_deadline=known.finish_deadline_seconds,
                   max_concurrent=known.max_concurrent)
-    return run_remote(args, Path.cwd(), run_cmd, clock, sweep=not known.no_sweep)
+    return run_remote(args, Path.cwd(), run_cmd, clock, sweep=not known.no_sweep,
+                      frontend=(known.frontend_directory, tuple(known.frontend_patterns.split(","))))
 
 
 if __name__ == "__main__":

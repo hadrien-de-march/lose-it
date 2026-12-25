@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -68,10 +69,10 @@ def _waiver(entry: object, where: str) -> dict[str, object]:
     return entry
 
 
-def approved_waivers(repo_root: Path, base: str, path: str) -> list[dict[str, object]]:
-    """The waivers ``path`` holds AT ``base``; raises naming what is unreadable."""
+def approved_waivers(repo_root: Path, base: str, path: str, timeout: float | None = None) -> list[dict[str, object]]:
+    """The waivers ``path`` holds AT ``base``; raises naming what is unreadable, ``TimeoutExpired`` past ``timeout``."""
     proc = subprocess.run(["git", "-C", str(repo_root), "show", f"{base}:{path}"],
-                          capture_output=True, text=True, check=False)
+                          capture_output=True, text=True, check=False, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"git show {base}:{path} exited {proc.returncode}: {proc.stderr.strip()[:200]}")
     data = json.loads(proc.stdout)
@@ -80,10 +81,10 @@ def approved_waivers(repo_root: Path, base: str, path: str) -> list[dict[str, ob
     return [_waiver(entry, f"{base}:{path}") for entry in data["waivers"]]
 
 
-def skip_ruling(repo_root: Path, reason: str, base: str, path: str) -> Ruling | str:
+def skip_ruling(repo_root: Path, reason: str, base: str, path: str, timeout: float | None = None) -> Ruling | str:
     """The approved waiver whose reason is exactly ``reason``, or why the reason does not skip (the set runs)."""
     try:
-        waivers = approved_waivers(repo_root, base, path)
+        waivers = approved_waivers(repo_root, base, path, timeout)
     except (RuntimeError, ValueError) as exc:
         return f"the approved-waiver registry is unreadable ({exc}), so the guard set runs"
     for waiver in waivers:
@@ -106,16 +107,43 @@ def _commit_of(repo_root: Path, rev: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
 
 
-def sources_not_at_head(repo_root: Path, push_args: list[str]) -> str | None:
-    """Why the push may send a commit other than the HEAD the guard set tests, or None when it cannot."""
+def _named_refspecs(push_args: list[str]) -> list[str] | None:
+    """The refspecs of the push, or None when it may send branches it does not name: an implicit or matching-branches
+    push (`origin`, `origin :`), a branch-wide option, or an option the reader does not understand."""
     from pr_push_static_preflight import read_shape  # lazy: a render without it refuses loudly (ImportError names it)
 
     shape, positionals = read_shape(push_args)
-    remedy = "; push one branch from its checked-out commit, e.g. `scripts/pr-push.sh origin HEAD:<branch>`"
     specs = positionals[1:]
-    # An implicit or matching-branches push (`origin`, `origin :`) updates branches no guard tested.
     if (shape.unreadable or any(arg in BRANCH_WIDE for arg in push_args) or not specs
             or any(spec.lstrip("+") == ":" for spec in specs)):
+        return None
+    return specs
+
+
+def sent_commits(repo_root: Path, push_args: list[str]) -> list[str]:
+    """The commits the push sends to branches, read from its arguments; ``["HEAD"]``, with a WARN that says why, when
+    they do not settle it (see :func:`_named_refspecs`, or a source git cannot resolve here, such as `refs/heads/*`)."""
+    from pr_push_static_preflight import _refspec_is_tag_or_delete  # lazy, as in _named_refspecs
+
+    named = _named_refspecs(push_args)
+    specs = [spec for spec in named or []
+             if not spec.startswith("^") and not _refspec_is_tag_or_delete(repo_root, spec)]  # `^` only excludes
+    commits = {source: _commit_of(repo_root, source) for source in (s.lstrip("+").partition(":")[0] for s in specs)}
+    missing = [source for source, commit in commits.items() if commit is None]
+    if commits and not missing:
+        return list(dict.fromkeys(commit for commit in commits.values() if commit is not None))
+    why = ("the push's arguments do not name what it sends" if named is None else
+           f"git cannot resolve the push source(s) {', '.join(missing)} here" if missing else
+           "the push's arguments name no branch to send")
+    print(f"prepush-static: WARN {why}, so the checked-out commit (HEAD) is judged", file=sys.stderr, flush=True)
+    return ["HEAD"]
+
+
+def sources_not_at_head(repo_root: Path, push_args: list[str]) -> str | None:
+    """Why the push may send a commit other than the HEAD the guard set tests, or None when it cannot."""
+    specs = _named_refspecs(push_args)
+    remedy = "; push one branch from its checked-out commit, e.g. `scripts/pr-push.sh origin HEAD:<branch>`"
+    if specs is None:
         return f"`git push {shlex.join(push_args)}` may send commits other than the tested HEAD{remedy}"
     head = _commit_of(repo_root, "HEAD")
     for spec in specs:

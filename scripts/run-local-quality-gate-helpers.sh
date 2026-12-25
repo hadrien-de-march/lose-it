@@ -207,41 +207,53 @@ pytest_cpu_spec() {
 # (pinned by ``tests/test_local_gate_xdist_workers.py``): the helper is the one
 # place the fleet's per-lane width is declared, and the measurement behind it
 # lives in ``docs/ci_optimization_audit.md`` ("pytest worker count: -n auto ->
-# -n 8"). Do not retune it here.
+# -n 8"). Do not retune it here. It is a ceiling, cut by the function below.
 QUALITY_GATE_PYTEST_XDIST_WORKERS_FALLBACK=8
+
+fallback_pytest_xdist_workers() {
+  # The ceiling cut to this host's cores: 8 workers used up the memory of a 2-core server (hstack#7511). An
+  # unreadable core count is told and takes 2, the helper's own small width.
+  local cores
+  if ! cores="$(getconf _NPROCESSORS_ONLN 2>&1)" || [[ ! "$cores" =~ ^[1-9][0-9]*$ ]]; then
+    echo "run-local-quality-gate: getconf gave no core count (it said: ${cores:-<no output>}); using 2 workers." >&2
+    cores=2
+  fi
+  (( cores < QUALITY_GATE_PYTEST_XDIST_WORKERS_FALLBACK )) || cores="$QUALITY_GATE_PYTEST_XDIST_WORKERS_FALLBACK"
+  printf '%s\n' "$cores"
+}
 
 default_pytest_xdist_workers() {
   # The default worker count is DERIVED from ``ci-host-semaphore.py`` rather
-  # than declared a second time: the semaphore sizes its host slots as
-  # ``cores // WORKERS_PER_LANE`` on the assumption that every lane it admits
-  # runs that many workers. A local gate defaulting to ``-n auto`` (every
-  # core) broke that arithmetic -- 2 slots x 16 workers on a 16-core Mac --
-  # and ``-n auto`` is also the one value the CI workflow documents as
-  # MEASURED slower than ``-n 8`` on this suite (hstack#1754).
+  # than declared a second time: the semaphore sizes its host slots on that
+  # width, and ``-n auto`` both broke that arithmetic and MEASURED slower than
+  # ``-n 8`` on this suite (hstack#1754).
   local helper="$REPO_ROOT/scripts/ci-host-semaphore.py"
-  local said=""
+  local said="" width=""
   if [[ -f "$helper" ]]; then
     # BOTH streams are captured, not discarded. An outdated copy (usage line
     # on stderr) and a genuinely broken one (syntax error, failed import, no
     # usable ``python3``) both land in the fallback, and dropping the message
     # would send a reader holding a traceback to ``hstack sync``, which does
-    # not fix it. Merging the streams is safe because a WORKING helper prints
-    # the integer and nothing else, so the success test is unchanged; the
-    # merged text is only ever read as the diagnosis.
+    # not fix it. A WORKING helper prints the integer last; what it says before
+    # that (a core count it could not read) goes to the log.
     said="$(python3 "$helper" workers-per-lane 2>&1)" || true
-    if [[ "$said" =~ ^[1-9][0-9]*$ ]]; then
-      printf '%s\n' "$said"
+    width="$(printf '%s\n' "$said" | tail -n 1)"
+    if [[ "$width" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s' "${said%"$width"}" >&2
+      printf '%s\n' "$width"
       return 0
     fi
     echo "run-local-quality-gate: ${helper} did not answer 'workers-per-lane'" \
          "with a positive integer (an outdated pre-hstack#1754 copy prints a" \
          "usage line; anything else is a broken helper or python3). It said:" \
          "$(printf '%s' "${said:-<no output>}" | tr '\n' ' ')." \
-         "Defaulting pytest-xdist to" \
+         "Defaulting pytest-xdist to at most" \
          "-n ${QUALITY_GATE_PYTEST_XDIST_WORKERS_FALLBACK}; if that message is" \
          "a usage line, run 'hstack sync' to refresh the helper." >&2
+  else
+    echo "run-local-quality-gate: ${helper} is missing; pytest workers fit the cores alone, memory not checked." >&2
   fi
-  printf '%s\n' "$QUALITY_GATE_PYTEST_XDIST_WORKERS_FALLBACK"
+  fallback_pytest_xdist_workers
 }
 
 python_pytest_args() {

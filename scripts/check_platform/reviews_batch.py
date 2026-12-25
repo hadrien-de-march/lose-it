@@ -33,6 +33,8 @@ from check_platform.rows import MeasureError
 
 #: Merged PRs per GraphQL call. Measured on 2026-12-22 on this repository: 40 PRs answer in 7 s and 60 in 10 s, GitHub's
 #: own limit, where a call for one trivial field took 5 s on the same loaded host. Larger bodies are halved (above).
+#: The ``files`` list added on 2026-12-24 costs no call: 40 PRs of this repository answered in 8.3 and 4.2 s without it,
+#: 10.2 and 5.2 s with it; 40 of a consumer with large sync PRs in 6.7 and 3.2 s without, 6.6 and 5.9 s with it.
 PRS_PER_CALL = 40
 _COMMENTS = """nodes { createdAt author { login } body }
         pageInfo { hasNextPage endCursor }"""
@@ -47,6 +49,7 @@ __PULLS__
 """
 PR_NODE = """    p__NUMBER__: pullRequest(number: __NUMBER__) {
       mergedAt createdAt headRefName additions deletions
+      files(first: 100) { nodes { path additions deletions } pageInfo { hasNextPage } }
       comments(first: 100) {
         """ + _COMMENTS + """
       }

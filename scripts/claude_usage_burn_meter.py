@@ -24,9 +24,19 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from claude_usage_burn_account import login_readings, usable_reading
+from claude_usage_burn_account import login_calls, login_readings, usable_reading
 from claude_usage_burn_calib import WEEK, Reading, compute_calibration, load_readings, opens_a_week, segment_reset
-from claude_usage_burn_model import EXIT_OK, EXIT_OVER, EXIT_UNCALIBRATED, BurnError, Call, JsonObject, Tally, Weights
+from claude_usage_burn_model import (
+    EXIT_OK,
+    EXIT_OVER,
+    EXIT_UNCALIBRATED,
+    BurnError,
+    Call,
+    JsonObject,
+    ScanResult,
+    Tally,
+    Weights,
+)
 from claude_usage_burn_owner import own_calls
 from claude_usage_burn_report import _n
 from claude_usage_burn_runway import runway_json
@@ -66,17 +76,21 @@ def meter_tally(calls: Iterable[Call], meter: str) -> Tally:
     return tally
 
 
+def refuse_incomplete(result: ScanResult, span: str) -> None:
+    """A partial delta never becomes a reading, which nothing corrects later: no uncounted record and no partial tail
+    (a last line still being written, which may hold usage). The one rule of every command that records a reading."""
+    if result.uncounted() or result.partial_tail:
+        raise BurnError(f"{result.uncounted_report(span)}; first error: {result.first_error or 'none'}; "
+                        "no reading was recorded from an incomplete scan")
+
+
 def effective_span(args: argparse.Namespace, start: datetime, at: datetime, what: str) -> tuple[float, str]:
     """Effective tokens burned from ``start`` (named ``what``) to ``at``, of the meter with ``--meter``, and a note."""
     # Usage only: an empty limit window, so a record carrying a limit alone is never read.
     meter = args.meter
     model = None if meter is None else (lambda name: meter_matches(meter, name))  # its records only (r97)
     result = scan(Path(args.root).expanduser(), start, at, at, model=model)
-    # A partial delta never becomes a reading: no uncounted record, no partial tail.
-    if result.uncounted() or result.partial_tail:
-        span = f"calibration scan of {args.root} from {paris_label(start)} to {paris_label(at)}"
-        raise BurnError(f"{result.uncounted_report(span)}; first error: {result.first_error}; "
-                        "no reading was recorded from an incomplete scan")
+    refuse_incomplete(result, f"calibration scan of {args.root} from {paris_label(start)} to {paris_label(at)}")
     calls, others, unnamed = own_calls(result.calls, Path(args.root).expanduser(), args.account, namer(args.sources))
     delta = Tally()
     for call in calls:
@@ -294,7 +308,8 @@ def _runway_line(meter: str, args: argparse.Namespace, general_rate: float | Non
     if result.uncounted():
         return (f"{head}: unknown ({result.uncounted()} transcript record(s) since the last reading could not be "
                 f"counted, first at {result.uncounted_at}; fix or remove them, then rerun)")
-    used = reading.weekly_percent + meter_tally(result.calls, meter).effective(weights) / rate
+    calls = login_calls(result.calls, Path(args.root).expanduser())
+    used = reading.weekly_percent + meter_tally(calls, meter).effective(weights) / rate
     return _runway_text(head, meter, used, tally.effective(weights) / hours / rate, reset, end)
 
 

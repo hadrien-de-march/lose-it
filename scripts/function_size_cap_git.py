@@ -17,7 +17,9 @@ gate that cannot read the diff must say so, never report a clean run.
 
 from __future__ import annotations
 
+import io
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 #: Sentinel for the WORKING TREE: read the head revision of a file from disk
@@ -85,6 +87,60 @@ def symlinks_in_revision(repo_root: Path, revision: str) -> frozenset[str]:
         if path and meta.split(" ")[0] == SYMLINK_MODE:
             links.add(path)
     return frozenset(links)
+
+
+def source_paths_in_revision(repo_root: Path, revision: str) -> frozenset[str]:
+    """Every path of ``revision`` that is not a symbolic link, from ONE listing."""
+    if revision == WORKING_TREE:
+        raise GitError("the working tree is not a revision; read it from disk instead")
+    paths: set[str] = set()
+    for entry in z_fields(_git(repo_root, "ls-tree", "-r", "-z", revision)):
+        meta, _tab, path = entry.partition("\t")
+        if path and meta.split(" ")[0] != SYMLINK_MODE:
+            paths.add(path)
+    return frozenset(paths)
+
+
+def read_batch(repo_root: Path, names: list[str]) -> dict[str, bytes]:
+    """The content of every blob in ``names`` (object ids, or ``revision:path``), in ONE ``git cat-file --batch``."""
+    completed = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "--batch"],
+        input="".join(f"{name}\n" for name in names).encode(),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise GitError(f"`git cat-file --batch` failed in {repo_root}: {completed.stderr.decode().strip()}")
+    blobs: dict[str, bytes] = {}
+    data, offset = completed.stdout, 0
+    for name in names:
+        header_end = data.find(b"\n", offset)
+        header = data[offset:header_end].decode().rsplit(" ", 2) if header_end >= 0 else []
+        if len(header) != 3 or header[1] != "blob" or not header[2].isdigit():
+            raise GitError(f"`git cat-file --batch` could not read {name} in {repo_root}: {header!r}")
+        start, size = header_end + 1, int(header[2])
+        if len(data) < start + size + 1:
+            raise GitError(f"`git cat-file --batch` stopped inside {name} in {repo_root}")
+        blobs[name] = data[start : start + size]
+        offset = start + size + 1
+    return blobs
+
+
+def read_revisions(repo_root: Path, revision: str, paths: Iterable[str]) -> dict[str, str]:
+    """``path -> text`` at ``revision``: what :func:`read_revision` gives for each path, in ONE git call for all.
+
+    One ``git show`` for each file made a push wait 1 to 2 seconds a file on a busy host (2026-12-23). The caller has
+    already proved that every path exists. A path holding a newline cannot be named on the batch's input, so it is read
+    alone. The text goes through the same decoding as :func:`_git`: locale encoding, ``\\r\\n`` read as ``\\n``.
+    """
+    wanted = list(dict.fromkeys(paths))
+    alone = [path for path in wanted if revision == WORKING_TREE or "\n" in path]
+    names = {f"{revision}:{path}": path for path in wanted if path not in alone}
+    texts = {path: read_revision(repo_root, revision, path) for path in alone}
+    if names:
+        blobs = read_batch(repo_root, list(names))
+        texts.update({names[name]: io.TextIOWrapper(io.BytesIO(blob)).read() for name, blob in blobs.items()})
+    return texts
 
 
 def read_revision(repo_root: Path, revision: str, path: str) -> str:

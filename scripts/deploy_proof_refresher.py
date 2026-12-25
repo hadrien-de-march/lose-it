@@ -23,7 +23,7 @@ the rule a FORWARD question: would every shard still be proven
   since the proofs were read) and the red stays named in the output;
 * otherwise (a shard owed, or the newest complete run ages out within the
   margin) -> dispatch ``producer_workflow`` on ``branch`` WITHOUT waiting,
-  unless a producer run is already queued or in progress (exit 0);
+  unless a producer run is already live, in any status before ``completed`` (exit 0);
 * GitHub unreadable -> exit 3, UNKNOWN and never red: its line starts ``UNREADABLE:`` and says what WAS read; the
   dispatch itself refused -> exit 4.
 

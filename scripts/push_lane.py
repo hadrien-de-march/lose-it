@@ -2,29 +2,30 @@
 """The host-wide push lane: at most N pushes run their CPU-heavy LOCAL phases at once on one host, FIFO.
 
 Ported from lose-it `scripts/push_lane.py` (origin/main 704a013). `scripts/pr-push.sh` runs two phases
-through `run`: the static preflight and the final `git push` (its pre-push hook included). Over the lane new work
-QUEUES; nothing running is ever stopped, signalled or slowed.
+through `run`: the static preflight and the final `git push` (its pre-push hook included), whatever the repository. Over
+the lane new work QUEUES; nothing running is ever stopped, signalled or slowed.
 
-Mechanics, standard library only (PyYAML to read `.hstack.yaml`), under `~/.<repo.slug>/push-lane/`
-(`<repo.env_var_prefix>_PUSH_LANE_DIR` moves it; hstack itself: `~/.hstack/push-lane/`, `HSTACK_PUSH_LANE_DIR`),
-never in a worktree. The names and the directory come from the consuming repository's `.hstack.yaml`
-(`push_lane_settings.py`), so ONE asset serves every consumer (hstack#6309); no `pr_push_config.py` is needed:
+Mechanics, standard library only (PyYAML to read `.hstack.yaml`), under `~/.host/push-lane/`, one folder for every
+repository (`HOST_PUSH_LANE_DIR` moves it; `push_lane_settings.py` reads it and the names):
 
 * A member takes the next ticket under an exclusive `flock` on `lane.lock`, and holds an exclusive `flock` on its own
   ticket file `queue/<ticket>.<pid>` from BEFORE the file is visible until it leaves.
 * Liveness is the lock: the kernel drops a process's `flock` when it dies (SIGKILL included), so a ticket file whose
   lock another process CAN take belongs to a dead member and the next scan reclaims it. No PID is probed.
-* A member is admitted when fewer than N live tickets precede its own and every one of them is admitted already:
-  FIFO even with several slots free, no starvation, at most N at once. Past its deadline it is never admitted.
-* The admitted command inherits the ticket's lock (a killed supervisor leaves the slot taken until it exits) and
-  `<PREFIX>_PUSH_LANE_MEMBER=<its own PID>`: a NESTED `pr-push.sh` under it, even orphaned, takes no second slot.
+* A member is admitted when fewer than N members of any repository, and fewer than `lane_max` of its own, are, and
+  every earlier ticket is admitted already: FIFO even with several places free. One exception: a ticket that waits
+  only for its own repository's `lane_max` holds up no other repository.
+* The admitted command inherits the ticket's lock (a killed supervisor leaves the place taken until it exits) and
+  `HOST_PUSH_LANE_MEMBER` and `<PREFIX>_PUSH_LANE_MEMBER`, both its own PID: a NESTED `pr-push.sh` under it, even
+  orphaned or of another repository, takes no second place.
 
-Config, from `.hstack.yaml` `pr_push` (`lane` = `canonical` (default) or `off`, which makes the lane a no-op for a
-consumer that runs its own; `lane_max`, `lane_max_wait_seconds`, `lane_stale_admitted_seconds`; a bad value is refused
-naming the file): a waiter past `lane_max_wait_seconds` exits 75 ("no result, retry the same command"),
-naming the holders; an admitted member older than `lane_stale_admitted_seconds` is named and no longer counted, so a
-hung `git push` cannot close the lane (it is never stopped). `<PREFIX>_PUSH_LANE_SLOTS` overrides
-`lane_max` for one run.
+N is the number in the `places` file of that folder, set once per host; without it, half the host's cores and at least
+the highest own limit among the live tickets, one N for every waiter. From `.hstack.yaml` `pr_push` (a bad value is
+refused naming the file): `lane` = `canonical` (default) or `off`, a no-op; `lane_max`, this repository's own limit
+(`<PREFIX>_PUSH_LANE_SLOTS` overrides it for one run); `lane_max_wait_seconds`: a waiter that sees no place freed for
+that long exits 75 ("no result, retry the same command"), naming the holders; `lane_stale_admitted_seconds`: a member of
+this repository admitted longer ago is named and no longer counted by anyone (its ticket carries the number; a day at
+most), so a hung `git push` cannot close the lane (it is never stopped).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,70 +47,48 @@ from typing import TextIO
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from push_lane_settings import (  # noqa: E402
+    DEFAULTS,
+    HOST_DIR_ENV,
+    HOST_MEMBER_ENV,
+    MAX_STALE_SECONDS,
+    Config,
     ConfigUnavailableError,
+    LaneError,
     Names,
     find_root,
+    host_places,
+    inherited,
+    lane_dir,
+    load_config,
     read_guards_settings,
-    settings_or_fallback,
 )
 
 #: hstack's own names, and the defaults of a repository with no `.hstack.yaml`.
 MEMBER_ENV = Names().member_env
 DIR_ENV = Names().dir_env
-SLOTS_ENV = Names().slots_env
-POLL_SECONDS = 2.0
-OFF_ENV = "PR_PUSH_STATIC_PREFLIGHT"
 #: The fleet's "no result, retry the same command" status.
 EXIT_RETRY = 75
 EXIT_CONFIG = 2
-_EXEC_MARKED = 'export "$0=$$" && exec "$@"'  # sh, not Python: a Python exec would leave SIGPIPE ignored
-
-
-class LaneError(Exception):
-    """The lane cannot be read or configured; the message names the file and the cause."""
-
-
-@dataclass(frozen=True)
-class Config:
-    slots: int
-    max_wait_seconds: float
-    stale_admitted_seconds: float
-    poll_seconds: float = POLL_SECONDS
-    mode: str = "canonical"
-    names: Names = Names()
+# sh, not Python: a Python exec would leave SIGPIPE ignored
+_EXEC_MARKED = 'export "$0=$$" "$1=$$" && shift && exec "$@"'
 
 
 @dataclass(frozen=True)
 class Ticket:
-    """One live member as a scan sees it."""
+    """One live member as a scan sees it; `limit` is its own repository's `lane_max`, `stale_after` its
+    `lane_stale_admitted_seconds` (None in a ticket of a version that did not write it)."""
 
     number: int
     pid: int
     phase: str
     admitted_at: float | None
+    repo: str = Names().slug
+    limit: int | None = None
+    stale_after: float | None = None
 
-
-def load_config(env: dict[str, str], start: Path | None = None) -> Config:
-    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad value is a LaneError.
-    PR_PUSH_STATIC_PREFLIGHT=off is the escape hatch for an unreadable or removed file, never for a bad value; the push
-    then stays in this repository's own queue (`settings_or_fallback`)."""
-    waiver = f"{OFF_ENV}=off" if env.get(OFF_ENV) == "off" else ""
-    try:
-        names, mode, (slots, max_wait, stale) = settings_or_fallback(start or find_root(), waiver)
-    except ConfigUnavailableError as exc:
-        raise LaneError(f"push-lane: the lane config cannot be read: {exc}") from exc
-    override = env.get(names.slots_env, "")
-    if override:
-        if not override.isdigit() or int(override) < 1:
-            raise LaneError(f"push-lane: {names.slots_env}={override!r} must be a positive integer")
-        slots = int(override)
-    return Config(slots=slots, max_wait_seconds=float(max_wait), stale_admitted_seconds=float(stale), mode=mode,
-                  names=names)
-
-
-def lane_dir(env: dict[str, str], names: Names = Names()) -> Path:
-    override = env.get(names.dir_env, "")
-    return Path(override) if override else names.home
+    def stale_bound(self, readers: float) -> float:
+        """Seconds it counts once admitted: its own number, else the longer of the default and the reader's."""
+        return min(self.stale_after or max(readers, DEFAULTS[2]), MAX_STALE_SECONDS)
 
 
 @contextlib.contextmanager
@@ -151,10 +131,12 @@ def _read_ticket(path: Path) -> Ticket | None:
     if not isinstance(body, dict):  # a ticket is an object; any other JSON value is no live member
         raise LaneError(f"push-lane: cannot read the ticket {path}: expected a JSON object, got "
                         f"{type(body).__name__}")
-    admitted = body.get("admitted_at")
-    phase = body.get("phase")
+    admitted, phase, limit = body.get("admitted_at"), body.get("phase"), body.get("limit")
+    stale = body.get("stale_after", 0)  # `true`, NaN, 0 and a negative number read as not written
     return Ticket(number=int(number), pid=int(pid), phase=str(phase or "?"),
-                  admitted_at=float(admitted) if isinstance(admitted, (int, float)) else None)
+                  admitted_at=float(admitted) if isinstance(admitted, (int, float)) else None,
+                  repo=str(body.get("repo") or "?"), limit=limit if isinstance(limit, int) else None,
+                  stale_after=stale if type(stale) in (int, float) and stale > 0 else None)
 
 
 def scan(root: Path) -> list[Ticket]:
@@ -172,14 +154,27 @@ def scan(root: Path) -> list[Ticket]:
 
 
 def stale_ahead(tickets: list[Ticket], mine: int, now: float, stale_after: float) -> list[Ticket]:
-    """The admitted tickets before `mine` older than `stale_after`: still running, no longer counted against N."""
-    return [t for t in tickets if t.number < mine and t.admitted_at is not None and now - t.admitted_at > stale_after]
+    """The other admitted tickets past their own stale bound: still running, no longer counted against N. `stale_after`
+    is the reader's, used only for a ticket that carries none (`Ticket.stale_bound`)."""
+    return [t for t in tickets if t.number != mine and t.admitted_at is not None
+            and now - t.admitted_at > t.stale_bound(stale_after)]
 
 
 def counted_ahead(tickets: list[Ticket], mine: int, now: float, stale_after: float) -> list[Ticket]:
-    """The live tickets before `mine` that still count against N: an admitted one past `stale_after` does not."""
+    """What `mine` waits behind: the earlier tickets, and a later one another repository was admitted with; an admitted
+    one past its stale bound no longer counts."""
     stale = {t.number for t in stale_ahead(tickets, mine, now, stale_after)}  # once per scan: linear, not quadratic
-    return [t for t in tickets if t.number < mine and t.number not in stale]
+    return [t for t in tickets if t.number not in stale
+            and (t.number < mine or (t.number > mine and t.admitted_at is not None))]
+
+
+def _has_place(ahead: list[Ticket], repo: str, slots: int, places: int) -> bool:
+    """Whether a member of `repo` may start: a place on the host, one of its repository's own, and nobody before it but
+    pushes that wait only for their own repository's limit."""
+    holders = Counter(t.repo for t in ahead if t.admitted_at is not None)
+    return holders.total() < places and holders[repo] < slots and all(
+        t.admitted_at is not None or (t.repo != repo and t.limit is not None and holders[t.repo] >= t.limit)
+        for t in ahead)
 
 
 @dataclass
@@ -192,10 +187,13 @@ class Membership:
     phase: str
     queued_at: float
     lock: Path
+    repo: str
+    limit: int | None
 
-    def write(self, admitted_at: float | None) -> None:
+    def write(self, admitted_at: float | None, stale_after: float | None = None) -> None:
         body = {"pid": os.getpid(), "phase": self.phase, "ticket": self.number,
-                "queued_at": self.queued_at, "admitted_at": admitted_at}
+                "queued_at": self.queued_at, "admitted_at": admitted_at, "repo": self.repo, "limit": self.limit,
+                "stale_after": stale_after}
         self.handle.seek(0)
         self.handle.truncate()
         self.handle.write(json.dumps(body))
@@ -210,7 +208,7 @@ class Membership:
             self.handle.close()  # closing drops the lock
 
 
-def join(root: Path, phase: str) -> Membership:
+def join(root: Path, phase: str, repo: str = Names().slug, limit: int | None = None) -> Membership:
     """Take the next ticket and make it visible already locked, both under lane.lock (see the module doc)."""
     (root / "queue").mkdir(parents=True, exist_ok=True)
     with _locked(root / "lane.lock"):
@@ -220,7 +218,7 @@ def join(root: Path, phase: str) -> Membership:
             raise LaneError(f"push-lane: {counter} holds {text!r}, not a ticket number")
         number = int(text)
         _write_counter(counter, number + 1)
-        return _publish(root, number, phase)
+        return _publish(root, number, phase, repo, limit)
 
 
 def _write_counter(counter: Path, value: int) -> None:
@@ -230,14 +228,15 @@ def _write_counter(counter: Path, value: int) -> None:
     os.replace(temp, counter)
 
 
-def _publish(root: Path, number: int, phase: str) -> Membership:
+def _publish(root: Path, number: int, phase: str, repo: str, limit: int | None) -> Membership:
     """Lock and fill the ticket under a temporary name, then rename it visible; a failure closes and removes it."""
     temp = root / "queue" / f".tmp-{os.getpid()}-{number}"
     handle = temp.open("w", encoding="utf-8")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         member = Membership(number=number, path=root / "queue" / f"{number:012d}.{os.getpid()}",
-                            handle=handle, phase=phase, queued_at=time.time(), lock=root / "lane.lock")
+                            handle=handle, phase=phase, queued_at=time.time(), lock=root / "lane.lock",
+                            repo=repo, limit=limit)
         member.write(admitted_at=None)
         temp.rename(member.path)
     except BaseException:
@@ -248,67 +247,63 @@ def _publish(root: Path, number: int, phase: str) -> Membership:
 
 
 def _describe(ahead: list[Ticket], now: float) -> str:
-    return ", ".join(f"pid {t.pid} ({t.phase}, " + (f"admitted {now - t.admitted_at:.0f}s ago)" if t.admitted_at
-                                                     else "queued)") for t in ahead) or "none"
+    """Who is before a waiter, with the repository of each: the one thing a waiting session cannot see for itself."""
+    def state(t: Ticket) -> str:
+        return f"admitted {now - t.admitted_at:.0f}s ago" if t.admitted_at else "queued"
+
+    return ", ".join(f"pid {t.pid} ({t.repo} {t.phase}, {state(t)})" for t in ahead) or "none"
 
 
 def _name_stale(tickets: list[Ticket], member: Membership, now: float, config: Config) -> None:
     """Name each stale holder an admission passes: it still runs, so the lane may now exceed its slots."""
     for t in stale_ahead(tickets, member.number, now, config.stale_admitted_seconds):
-        print(f"push-lane: {member.phase} admitted past a stale holder: pid {t.pid} ({t.phase}, admitted "
-              f"{now - (t.admitted_at or now):.0f}s ago, over the stale bound of {config.stale_admitted_seconds:g}s); "
+        bound = t.stale_bound(config.stale_admitted_seconds)
+        print(f"push-lane: {member.phase} admitted past a stale holder: pid {t.pid} ({t.repo} {t.phase}, admitted "
+              f"{now - (t.admitted_at or now):.0f}s ago, over the stale bound of {bound:g}s); "
               f"it is never stopped, so the lane may run more than {config.slots} push(es) at once", file=sys.stderr)
 
 
+def _position(ahead: list[Ticket], repo: str, slots: int, places: int) -> int:
+    """The place in the line that moves last, the host's or the repository's; 1 while an earlier ticket holds us."""
+    return max(1, len(ahead) - places + 1, sum(t.repo == repo for t in ahead) - slots + 1)
+
+
+def _host_places(root: Path, tickets: list[Ticket], member: Membership, now: float, config: Config) -> int:
+    """`host_places` over the highest limit in the queue, so every waiter gets one number. A stale holder's limit is
+    left out: a hung push widens the lane for nobody."""
+    stale = stale_ahead(tickets, member.number, now, config.stale_admitted_seconds)
+    return host_places(root, max([config.slots, *(t.limit for t in tickets if t.limit and t not in stale)]))
+
+
 def wait_for_slot(root: Path, member: Membership, config: Config) -> bool:
-    """Block until admitted (True) or past the deadline (False); print the position whenever it changes."""
-    deadline, shown = time.monotonic() + config.max_wait_seconds, -1
+    """Block until admitted (True), or until no place was freed for `max_wait_seconds` (False): a line that moves never
+    times out. Prints the position whenever it changes."""
+    deadline, shown, repo = time.monotonic() + config.max_wait_seconds, -1, config.names.slug
+    holders: set[int] = set()
     while True:
         with _locked(root / "lane.lock"):
             now, tickets = time.time(), scan(root)
+            places = _host_places(root, tickets, member, now, config)
             ahead = counted_ahead(tickets, member.number, now, config.stale_admitted_seconds)
             expired = time.monotonic() >= deadline  # before admitting: a slot freed after the deadline runs nothing
-            if not expired and len(ahead) < config.slots and all(t.admitted_at is not None for t in ahead):
-                member.write(admitted_at=now)
+            if not expired and _has_place(ahead, repo, config.slots, places):
+                member.write(admitted_at=now, stale_after=config.stale_admitted_seconds)
                 _name_stale(tickets, member, now, config)
                 return True
+        limits = f"slots {config.slots} for {repo}, {places} on this host"
         if expired:
-            print(f"push-lane: NOT RUN - {member.phase} waited {config.max_wait_seconds:g}s for a push slot "
-                  f"(slots {config.slots}); ahead: {_describe(ahead, now)}", file=sys.stderr)
+            print(f"push-lane: NOT RUN - {member.phase} waited {config.max_wait_seconds:g}s in which no push slot was "
+                  f"freed ({limits}); ahead: {_describe(ahead, now)}", file=sys.stderr)
             return False
-        position = max(1, len(ahead) - config.slots + 1)  # a queued earlier ticket holds us at 1 with slots free
+        held = {t.number for t in ahead if t.admitted_at is not None}
+        if holders - held:
+            deadline = time.monotonic() + config.max_wait_seconds
+        holders, position = held, _position(ahead, repo, config.slots, places)
         if position != shown:
-            print(f"push-lane: {member.phase} waiting, position {position} in the queue (slots {config.slots}; "
+            print(f"push-lane: {member.phase} waiting, position {position} in the queue ({limits}; "
                   f"ahead: {_describe(ahead, now)})", file=sys.stderr)
             shown = position
         time.sleep(max(0.0, min(config.poll_seconds, deadline - time.monotonic())))
-
-
-def ancestors(pid: int) -> set[int]:
-    """The PIDs above `pid` (its parent, grandparent, ...) from one `ps` listing; a failed `ps` is a LaneError."""
-    proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise LaneError(f"push-lane: `ps -A -o pid=,ppid=` exited {proc.returncode}: {proc.stderr.strip()}")
-    parent = {int(a): int(b) for a, b in (line.split() for line in proc.stdout.splitlines() if line.strip())}
-    found: set[int] = set()
-    current = parent.get(pid, 0)
-    while current > 1 and current not in found:
-        found.add(current)
-        current = parent.get(current, 0)
-    return found
-
-
-def inherited(env: dict[str, str], owner: int, names: Names = Names()) -> bool:
-    """True when an OUTER pr-push.sh (a live ancestor other than `owner`) already holds this subtree's lane."""
-    member_env = names.member_env
-    marker = env.get(member_env, "")
-    if not marker or marker == str(owner):
-        return False
-    if marker.isdigit() and int(marker) in ancestors(os.getpid()):
-        return True
-    print(f"push-lane: WARNING: {member_env}={marker!r} names no live ancestor of this push; taking a slot",
-          file=sys.stderr)
-    return False
 
 
 def _exit_status(returncode: int) -> int:
@@ -322,12 +317,12 @@ def run(command: list[str], phase: str, owner: int, env: dict[str, str], config:
     config = config or load_config(env, repo)
     if config.mode == "off":  # `pr_push.lane: off`: this repository runs its own lane; nothing queues here
         return _exit_status(subprocess.run(command, check=False).returncode)
-    if inherited(env, owner, config.names):
-        print(f"push-lane: {phase} runs in the outer push's lane ({config.names.member_env}="
-              f"{env[config.names.member_env]}); no second slot", file=sys.stderr)
+    outer = inherited(env, owner, config.names)
+    if outer:
+        print(f"push-lane: {phase} runs in the outer push's lane ({outer}); no second slot", file=sys.stderr)
         return _exit_status(subprocess.run(command, check=False).returncode)
     root = lane_dir(env, config.names)
-    member = join(root, phase)
+    member = _join_or_name(root, phase, config)
     try:
         if not wait_for_slot(root, member, config):
             return EXIT_RETRY
@@ -336,9 +331,18 @@ def run(command: list[str], phase: str, owner: int, env: dict[str, str], config:
         member.leave()
 
 
+def _join_or_name(root: Path, phase: str, config: Config) -> Membership:
+    """`join`; a folder that cannot be written (another user's file, a full disk) is named with the way round it."""
+    try:
+        return join(root, phase, config.names.slug, config.slots)
+    except OSError as exc:
+        raise LaneError(f"push-lane: cannot queue in {root}: {exc}; repair it, or name another folder in "
+                        f"{HOST_DIR_ENV}") from exc
+
+
 def _run_admitted(command: list[str], member: Membership, names: Names) -> int:
-    """Run the command holding the ticket lock too; `_EXEC_MARKED` sets the marker to the PID the command keeps."""
-    argv = ["/bin/sh", "-c", _EXEC_MARKED, names.member_env, *command]
+    """Run the command holding the ticket lock too; `_EXEC_MARKED` sets both markers to the PID the command keeps."""
+    argv = ["/bin/sh", "-c", _EXEC_MARKED, HOST_MEMBER_ENV, names.member_env, *command]
     return _exit_status(subprocess.run(argv, check=False, pass_fds=(member.handle.fileno(),)).returncode)
 
 
@@ -350,7 +354,7 @@ def status(env: dict[str, str], repo: Path | None = None) -> int:
         tickets = scan(root)
     for ticket in tickets:
         state = f"admitted {time.time() - ticket.admitted_at:.0f}s ago" if ticket.admitted_at else "queued"
-        print(f"{ticket.number}\tpid {ticket.pid}\t{ticket.phase}\t{state}")
+        print(f"{ticket.number}\tpid {ticket.pid}\t{ticket.repo}\t{ticket.phase}\t{state}")
     return 0
 
 

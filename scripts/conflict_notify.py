@@ -20,6 +20,8 @@ a lost index re-reads the PR's comments, so it can never cause a second notice. 
 ``check_platform.room_listeners`` entry (the programme-stall ping's own poster, ``programme_ping.room_poster``);
 a repository that declares none still gets the comments, marked room ``off``. Every failure (GitHub, git, owner, room,
 a timed-out subprocess) is named and exits 1 after the other PRs; a failed room post stays ``pending`` for next run.
+A post the hub itself refuses for good (HTTP 4xx: a member or room that does not exist) is a wrong setting: it stays
+``pending`` too and is reported once per run with the settings to correct, but it is not a failed run.
 A call the gh quota floor refuses ends the sweep instead, exit 1, and no run reads GitHub again before the reset that
 refusal names (kept beside the index): every later PR and tick would only add refused calls.
 Exit 2: the settings, the room config or the janitor account are wrong, and nothing was written.
@@ -63,6 +65,10 @@ class RoomError(RuntimeError):
     """The room did not take a post; its cause is in the message."""
 
 
+class RoomRefused(RoomError):
+    """The hub refused a post for good (a wrong member, room or token): only a corrected setting delivers it."""
+
+
 @dataclass
 class Deps:
     """Everything a run touches outside this process, injectable for tests."""
@@ -98,6 +104,7 @@ class Pass:
     login: str = ""
     lines: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    refused: dict[str, list[str]] = field(default_factory=dict)  # the hub's refusal -> the PRs whose post it holds
 
     def save(self) -> None:
         """Persist the index now (never in a dry run): a receipt must outlive a later failure in the run."""
@@ -118,6 +125,9 @@ def _room(run: Pass, notice: cn.Notice, pr: PR) -> cn.Notice:
         return replace(notice, room=cn.ROOM_OFF)
     try:
         run.deps.room(notice.member, cn.room_text(notice, pr.number, pr.url, run.deps.now, run.deps.tz))
+    except RoomRefused as exc:  # said once per pass by _report; the notice stays pending and is retried
+        run.refused.setdefault(str(exc), []).append(f"#{pr.number} (to @{notice.member})")
+        return replace(notice, room=cn.ROOM_PENDING)
     except (RoomError, OSError, subprocess.SubprocessError) as exc:  # named below and exit 1, never swallowed
         run.errors.append(f"PR #{pr.number}: room post to {notice.member} failed: {exc}")
         return replace(notice, room=cn.ROOM_PENDING)
@@ -279,6 +289,8 @@ def _report(run: Pass, conflicting: int, total: int) -> int:
     print(f"conflict-notify: {conflicting} conflicting of {total} open PRs at {run.deps.now.isoformat()}")
     for line in run.lines:
         print(f"conflict-notify: {line}")
+    for refusal, held in run.refused.items():  # a wrong setting, not a broken step: named, never exit 1
+        print(f"conflict-notify: REFUSED room post for PR {', '.join(held)}: {refusal}", file=sys.stderr)
     for error in run.errors:
         print(f"conflict-notify: ERROR {error}", file=sys.stderr)
     return 1 if run.errors else 0

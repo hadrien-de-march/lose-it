@@ -11,7 +11,7 @@ Current scripts:
 - `activate-safety-hooks.sh.j2`
 - `agent-review-prompt.md`
 - `agent-review.sh`
-- `codex-fix-issue.sh` (manual `codex:fix` feature: turns a human-labelled `codex:fix` issue into an initial PR, then hands it to the own-PR daemon — unrelated to medium-defer, which is codex-free)
+- `codex-fix-issue.sh` (run by hand, no workflow or label starts it; manual `codex:fix` feature: turns a human-labelled `codex:fix` issue into an initial PR, then hands it to the own-PR daemon — unrelated to medium-defer, which is codex-free)
 - `codex-own-pr-batch.sh` (7-line wrapper → `codex_own_pr` Python package)
 - `codex-own-pr-daemon.sh` (7-line wrapper → `codex_own_pr` Python package)
 - `codex-own-pr.sh` (7-line wrapper → `codex_own_pr` Python package)

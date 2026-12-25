@@ -447,7 +447,8 @@ throwaway boxes and warm floor cost. It measures the boxes the cloud source clas
      there, so the box's busy share is the union of its listeners' jobs, and a listener
      that was stopped by hand shows its last log line. The `Worker_*.log` files are not
      read: they hold each job's steps, and the two listener lines already give its span.
-     A universal-pool guest slot (`/opt/actions-runner-pool-guest[-k]`) is read apart: its
+     A universal-pool guest slot (`/opt/actions-runner-pool-guest[-k]`, or on a review box
+     `/opt/actions-runner-pool-guest-owner[-k]`) is read apart: its
      one-job runner lives in the unit `ci-pool-guest[-k]` and its logs are wiped before every
      job, so its history is the pool scaler's guest record (`pool_guest_record`). It counts
      the time a slot was held, an upper bound of busy time. A guest is no permanent listener:

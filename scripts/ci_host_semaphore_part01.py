@@ -68,6 +68,18 @@ MARKER_FAILED_OPEN = "failed-open"
 WORKERS_PER_LANE = 8
 
 
+# What one lane worker may need, in MiB: ``ci_host_admission.MEASURED_WORKER_RSS_KIB``, the measured resident size of
+# one worker and an upper bound. Repeated here so sizing a lane never depends on that sibling being installed;
+# tests/test_ci_semaphore_default_cpu.py pins the two together.
+WORKER_MEMORY_MIB = 836
+
+
+# The width of a host whose core count cannot be read: the one a 2-core, 4 GB CI server was measured to finish a full
+# gate with, where 8 workers used up its memory and lost it (hstack#7511). Too few workers is a slow lane; too many
+# is a lost server.
+SMALL_HOST_WORKERS = 2
+
+
 # The knob ``run-local-quality-gate.sh`` reads for its ``pytest -n``.
 XDIST_WORKERS_ENV = "QUALITY_GATE_PYTEST_XDIST_WORKERS"
 
@@ -285,6 +297,36 @@ def _host_cores() -> tuple[int | None, str]:
     return None, f"sysconf returned {cores!r}"
 
 
+def _host_memory_mib() -> tuple[int | None, str]:
+    """The machine's physical memory as ``(MiB, "")``, or ``(None, why)``; asked of the kernel, like ``_host_cores``."""
+    try:
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+    except (AttributeError, ValueError, OSError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    return (total, "") if total >= 1 else (None, f"sysconf reported {total} MiB")
+
+
+def _lane_workers() -> int:
+    """How many workers one lane runs on THIS host when nobody declared a width (hstack#7511).
+
+    ``WORKERS_PER_LANE`` is the ceiling, cut to the host's cores and to the workers its memory holds, never below 1.
+    The slot cap keeps dividing by the constant: it is one number for every lane that shares the lock directory.
+    """
+    cores, why = _seam()._host_cores()
+    if cores is None:
+        _warn(f"the OS reported no usable core count ({why}) -- a lane runs {SMALL_HOST_WORKERS} workers at most "
+              f"here. Set {XDIST_WORKERS_ENV} to run another number.")
+        cores = SMALL_HOST_WORKERS
+    width: int = min(WORKERS_PER_LANE, cores)
+    memory, why = _seam()._host_memory_mib()
+    if memory is None:
+        _warn(f"the OS reported no usable memory size ({why}) -- a lane's {width} workers are not checked "
+              "against it.")
+        return width
+    fitting: int = memory // WORKER_MEMORY_MIB
+    return max(1, min(width, fitting))
+
+
 def _derived_slots() -> int:
     """Slots this host can serve concurrently, from its own core count.
 
@@ -345,6 +387,7 @@ __all_moved__ = (
     'ADMISSION_ENV', 'ADMISSION_MEMORY', 'ADMISSION_MODULE', 'ADMISSION_SLOTS', 'DECLARATION_INVALID',
     'FALLBACK_SLOTS', 'GOVERNED_BY_POOL', 'GOVERNED_LOCALLY', 'HELD_MARKER', 'MARKER_FAILED_OPEN',
     'MARKER_SLOT_HELD', 'POOL_DISABLED', 'POOL_DISABLED_VALUES', 'POOL_DOC', 'POOL_REQUIRED',
-    'POOL_REQUIRED_VALUES', 'WORKERS_PER_LANE', 'XDIST_WORKERS_ENV', '_derived_slots', '_exec_with_lock',
-    '_host_cores', '_note', '_positive_int', '_report_inherited_marker', '_resolve_lock_dir', '_run', '_warn',
+    'POOL_REQUIRED_VALUES', 'SMALL_HOST_WORKERS', 'WORKERS_PER_LANE', 'WORKER_MEMORY_MIB', 'XDIST_WORKERS_ENV',
+    '_derived_slots', '_exec_with_lock', '_host_cores', '_host_memory_mib', '_lane_workers', '_note', '_positive_int',
+    '_report_inherited_marker', '_resolve_lock_dir', '_run', '_warn',
 )

@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 from _own_pr_review_state_parse import JsonObject
 from _own_pr_review_state_policy import git_cwd
+from gh_bounded_read import bounded_read
 
 
 class MergeGateKnobsUnreadable(Exception):
@@ -73,10 +74,8 @@ def _base_merge_gate_config(base_ref: str) -> str:
 
     def _git(*args: str) -> subprocess.CompletedProcess[str]:
         try:
-            return subprocess.run(
-                ["git", *args], capture_output=True, text=True, check=False, timeout=30, cwd=git_cwd()
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            return bounded_read(["git", *args], cwd=git_cwd())
+        except OSError as exc:
             raise MergeGateKnobsUnreadable(f"git {' '.join(args)} could not run: {exc}") from exc
 
     verify = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")

@@ -94,7 +94,9 @@
 #                 consumers whose drift is already enforced by the standalone
 #                 ``managed-drift-guard`` CI gate. Default ``1`` (on). Lets one
 #                 canonical reviewer serve both render-mode and lean-mode
-#                 consumers by config instead of a fork (hstack#1087).
+#                 consumers by config instead of a fork (hstack#1087). An
+#                 hstack-sync-labelled diff above the size threshold is
+#                 checked against the render whatever this says (hstack#7543).
 #   CODEX_REVIEW_REASONING_EFFORT — the reasoning-effort CEILING for the WHOLE
 #                 cascade, not just codex: fed to codex as
 #                 ``-c model_reasoning_effort=``, to grok as
@@ -127,6 +129,11 @@
 #                 never spends purchased extra credits. Default 5; any number
 #                 with 0 <= value < 100. See "CODEX WEEKLY-HEADROOM GATE" below
 #                 (and its bypass, AGENT_REVIEW_CODEX_WEEKLY_HEADROOM_GATE=0).
+#   AGENT_REVIEW_GROK_MIN_WEEKLY_HEADROOM_PERCENT — the ``grok`` rung is
+#                 invoked only while MORE than this share of its week is left,
+#                 so Grok stays usable for other things. Default 30; any number
+#                 with 0 <= value < 100. See "GROK WEEKLY RESERVE" below (and its
+#                 bypass, AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE=0).
 #   CODEX_REVIEW_LOW_HEADROOM_PERCENT / _MODEL / _EFFORT — while the codex
 #                 rung's weekly headroom is at or under the percent (default
 #                 30) and above the floor above, it reviews on the model
@@ -1750,6 +1757,8 @@ def section_path(section: list[str]) -> str | None:
     for line in section[1:]:
         if line.startswith("@@"):
             break  # only the lines before the first hunk name files; a removed "-- x" line reads "--- x"
+        if line.rstrip("\n").endswith(" 120000"):
+            return None  # a symbolic link: the proof hashed the file it points to, not the link (hstack#7543)
         if line.startswith(("--- ", "+++ ")):
             ref = line[4:].rstrip("\n").split("\t", 1)[0]
             if ref == "/dev/null":
@@ -1881,6 +1890,39 @@ AGENT_REVIEW_CONSUMER_REMOVALS_UNMEASURED="no"
 #: The text block of the reviewer input, built by consumer_removals_block within its byte budget.
 AGENT_REVIEW_CONSUMER_REMOVALS_CONTEXT=""
 
+# Prints the interpreter that installs and runs a pinned hstack: HSTACK_VERIFY_PYTHON, else python3.12 when present.
+hstack_runtime_python() {
+  local python="${HSTACK_VERIFY_PYTHON:-python3}"
+  if [[ -z "${HSTACK_VERIFY_PYTHON:-}" ]] && command -v python3.12 > /dev/null 2>&1; then python=python3.12; fi
+  printf '%s\n' "$python"
+}
+
+# Logs in to the registry of the private hstack package with HSTACK_PACKAGE_TOKEN, for the wheel pulls that follow
+# (hstack#1068). On failure returns 1 with the cause in $1.
+login_hstack_package_registry() {
+  HSTACK_PACKAGE_REF="${HSTACK_PACKAGE_REF:-ghcr.io/hadrien-de-march/hstack}"
+  HSTACK_PACKAGE_USER="${HSTACK_PACKAGE_USER:-hadrien-de-march}"
+  if ! command -v oras > /dev/null 2>&1; then
+    echo "HSTACK_PACKAGE_TOKEN is set but 'oras' is not on PATH; install oras in the reviewer workflow to pull the wheel." > "$1"
+    return 1
+  fi
+  if ! printf '%s' "$HSTACK_PACKAGE_TOKEN" | oras login ghcr.io -u "$HSTACK_PACKAGE_USER" --password-stdin --registry-config "$WORKDIR/oras-auth.json" > "$WORKDIR/oras-login.out" 2> "$WORKDIR/oras-login.err"; then
+    echo "'oras login ghcr.io' failed (check HSTACK_PACKAGE_TOKEN has read:packages and access to the package)." > "$1"
+    sed 's/^/[oras login] /' "$WORKDIR/oras-login.err" >> "$1"
+    return 1
+  fi
+}
+
+# Writes the ``hstack`` package of tag v$2 of the checkout $1 to the tar $3. A tag may keep its packaged templates as a
+# link to templates/ at its root: that folder is then archived too, or the unpacked link would point at nothing.
+archive_previous_hstack() {
+  local source="$1" ref="refs/tags/v$2" tar="$3" entry
+  local paths=(src/hstack)
+  entry="$(git -C "$source" ls-tree "$ref" -- src/hstack/resources/templates)" || return 1
+  if [[ "$entry" == "120000 "* ]]; then paths+=(templates); fi
+  git -C "$source" archive --format=tar -o "$tar" "$ref" "${paths[@]}"
+}
+
 # Prints the directory holding the ``hstack`` package of version $1, prepared under $2 from the same source as the
 # trusted render (wheel, HSTACK_TRUSTED_SOURCE, or a clone of the MAIN-owned slug). On failure returns 1 with the
 # cause in $3.
@@ -1888,7 +1930,7 @@ previous_hstack_package() {
   local version="$1" dest="$2" err="$3" slug wheel candidate
   mkdir -p "$dest"
   if [[ -n "${HSTACK_PACKAGE_TOKEN:-}" && -z "${HSTACK_TRUSTED_SOURCE:-}" ]]; then
-    # The trusted render logged in to this registry config before it loaded.
+    # login_hstack_package_registry wrote this registry config.
     (cd "$dest" && oras pull "${HSTACK_PACKAGE_REF}:v${version}" --registry-config "$WORKDIR/oras-auth.json") \
       > "$dest.out" 2> "$err" || return 1
     wheel=""
@@ -1905,8 +1947,7 @@ previous_hstack_package() {
     git -C "$HSTACK_TRUSTED_SOURCE" rev-parse --verify --quiet "refs/tags/v${version}" > /dev/null \
       || git -C "$HSTACK_TRUSTED_SOURCE" fetch --quiet origin "refs/tags/v${version}:refs/tags/v${version}" 2> "$err" \
       || return 1
-    git -C "$HSTACK_TRUSTED_SOURCE" archive --format=tar -o "$dest.tar" "refs/tags/v${version}" src/hstack 2> "$err" \
-      || return 1
+    archive_previous_hstack "$HSTACK_TRUSTED_SOURCE" "$version" "$dest.tar" 2> "$err" || return 1
     tar -xf "$dest.tar" -C "$dest" 2> "$err" || return 1
   else
     slug="$(resolve_trusted_hstack_slug "$err")" || return 1
@@ -1960,10 +2001,10 @@ for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         continue
     value = match.group(1).strip("'\"")
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-.][A-Za-z0-9.]+)?", value) is None:
-        sys.exit(f"the merge base's hstack_version is not a plain version: {value!r}")
+        sys.exit(f"the hstack_version of .hstack.yaml is not a plain version: {value!r}")
     print(value)
     sys.exit(0)
-sys.exit("the merge base's .hstack.yaml has no hstack_version")
+sys.exit(".hstack.yaml has no top-level hstack_version")
 PYPIN
 }
 
@@ -1996,7 +2037,7 @@ prove_previous_canonical() {
     return 1
   fi
   if ! version="$(previous_hstack_version "$dir/config/.hstack.yaml" 2> "$err")"; then
-    tail -n 1 "$err" > "$dir/reason"
+    echo "the pin of the merge base ${base} is unreadable: $(tail -n 1 "$err")" > "$dir/reason"
     return 1
   fi
   printf '%s\n' "$version" > "$dir/version"
@@ -2243,7 +2284,7 @@ prepare_consumer_removals() {
   [[ "$summary" == elided\ * && -s "$dir/hidden.json" ]] || return 0
   prove_previous_canonical "$dir" \
     || log "consumer removals: the previous canonical render is not proven: $(cat "$dir/reason")"
-  if ! summary="$(analyse_consumer_removals "$dir" "$PWD" "$COMPLETE_FILES_FILE")" \
+  if ! summary="$(analyse_consumer_removals "$dir" "${TRUSTED_RENDER_TREE:-$PWD}" "$COMPLETE_FILES_FILE")" \
     || [[ ! "$summary" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [01]$ ]]; then
     die "consumer removals: the comparison of the stubbed files with their previous versions failed (cause above, work files in '$dir'); refusing to send the reviewer stubs that may hide a removed safeguard."
   fi
@@ -2416,6 +2457,8 @@ build_consumer_removals_context() {
 
 # Set by prepare_oversize_sync_diff_body; consumed at the cascade + INPUT_FILE.
 AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS="no"
+# hstack#7543: why the hstack-sync label did not pass an oversize diff unread; printed on the verdict.
+AGENT_REVIEW_LABEL_PASS_REFUSAL=""
 AGENT_REVIEW_OVERSIZE_NOTE=""
 # hstack#3416: non-empty = the omission summary of a remainder emptied only by digest-verified generated
 # data could not be built; the reason becomes an INFRASTRUCTURE verdict, never a fall back to the full diff.
@@ -2427,45 +2470,26 @@ AGENT_REVIEW_SCOPE_FILES_FILE=""
 
 # hstack#1190 — context-window size gate (hybrid: subset-then-PASS).
 #
-# hstack#1164 fixed the TRANSPORT cap (gh pr diff's 20k-line API limit) with a
-# local-git fallback, but a large consumer catch-up sync (DS #266: 0.4.30 ->
-# 0.11.57, +65k/-4k) still exceeds the reviewer models' ~1M-token CONTEXT
-# window. Every reviewer in the cascade then returns over-limit/malformed
-# output, the script synthesizes INFRASTRUCTURE (findings=0), the job FAILS, and
-# the merge gate blocks — re-running never helps because the size is
-# deterministic. This runs AFTER the diff body is finalized (post
-# prepare_large_diff_body) and AFTER the sync/managed-path classification, and:
+# A large consumer catch-up sync (DS #266: +65k/-4k) exceeds the reviewer models'
+# ~1M-token CONTEXT window: every reviewer returns malformed output, the verdict
+# is INFRASTRUCTURE, and re-running never helps. This runs AFTER the diff body is
+# finalized and AFTER the sync/managed-path classification, and:
 #
-#   1. SUBSET FIRST. If the oversized diff is a sync whose managed (canonical)
-#      paths are known, drop ONLY the verified-canonical hunks — paths in
-#      MANAGED_PATHS but NOT in DRIFTED_PATHS, i.e. byte-identical to the trusted
-#      hstack render and reviewed upstream. A drifted/edited canonical hunk is
-#      NEVER dropped (it is exactly what the reviewer must flag). If the
-#      remaining non-canonical subset is non-empty AND fits the threshold, the
-#      reviewer reviews THAT — consumer-local findings are still caught.
-#   2. DETERMINISTIC PASS. If no reviewable subset remains (pure-canonical sync,
-#      render-blind so MANAGED_PATHS is empty, or the subset is still too big)
-#      AND the operator asserted pure canonical propagation via the hstack-sync
-#      LABEL, emit a deterministic PASS instead of INFRASTRUCTURE. Canonical
-#      bytes are reviewed upstream; consumer findings redirect upstream per the
-#      hstack-sync merge-gate exemption. Also fixes the bootstrap catch-22 (DS
-#      #258).
-#   3. OTHERWISE unchanged. A non-labeled / non-sync oversized diff keeps the
-#      full diff and the cascade emits INFRASTRUCTURE (loud, actionable: split
-#      the PR or apply the label) — a >context-window non-canonical diff is
-#      genuinely unreviewable and must not silently auto-PASS.
+#   1. SUBSET FIRST. Drop ONLY the verified-canonical hunks: paths in MANAGED_PATHS
+#      but NOT in DRIFTED_PATHS, byte-identical to the trusted hstack render and
+#      reviewed upstream. A drifted/edited canonical hunk is NEVER dropped. If the
+#      rest is non-empty AND fits the threshold, the reviewer reviews THAT.
+#   2. DETERMINISTIC PASS. The hstack-sync LABEL passes the diff unread only when
+#      the trusted render loaded, proves EVERY section canonical, and leaves no
+#      manifest entry unknown (hstack#7543): the label is a claim, not a proof.
+#   3. OTHERWISE keep the full diff for the reviewer cascade, never a silent PASS.
 #
-# Pure text filtering only (no git/gh) — the diff body it receives is already
-# the authoritative reviewed diff (gh pr diff, the #1164 fallback, or the
-# rename summary), each of which is independently trust-gated upstream.
+# Pure text filtering only (no git/gh): the diff body it receives is already the
+# authoritative reviewed diff, trust-gated upstream.
 #
-# Threshold: the diff BODY bytes (the dominant, variable part of the prompt;
-# the prompt template + review context add only ~25K tokens because CLAUDE.md
-# auto-discovery is stripped — see CLAUDE_REVIEW_SCRATCH_DIR above). DS #266's
-# ~2.8MB diff was ~1.33M tokens (~2.1 bytes/token for dense sync diffs), so the
-# default 1.8MB (~0.84M diff tokens + ~25K overhead, ~130K-token headroom under
-# the 1M cap) catches the failure with margin. Override per-runner via
-# AGENT_REVIEW_CONTEXT_WINDOW_DIFF_BYTES.
+# Threshold: the diff BODY bytes, the dominant part of the prompt. DS #266's ~2.8MB
+# diff was ~1.33M tokens, so the default 1.8MB (~0.84M tokens) keeps ~130K tokens of
+# headroom. Override per-runner via AGENT_REVIEW_CONTEXT_WINDOW_DIFF_BYTES.
 prepare_oversize_sync_diff_body() {
   local diff_body_file="$1" subset_file="$2" context_file="$3"
   # $4 (optional): newline-separated review.generated_paths globs, resolved
@@ -2481,18 +2505,20 @@ prepare_oversize_sync_diff_body() {
     generated_globs_file="$WORKDIR/oversize-no-generated-globs.txt"
     : > "$generated_globs_file"
   fi
-  local threshold
+  local threshold remainder_limit
   threshold="$(oversize_threshold_bytes)"
+  remainder_limit="${5:-$threshold}"  # the largest remainder that is reviewed instead of the full diff
   AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS="no"
   AGENT_REVIEW_OVERSIZE_NOTE=""
   AGENT_REVIEW_OVERSIZE_REFUSAL=""
+  AGENT_REVIEW_LABEL_PASS_REFUSAL=""
   AGENT_REVIEW_SCOPE_FILES_FILE=""
   # A subset-filter or parser FAILURE (python crashed / unreadable input) is an
   # integrity error, NOT a verified "no reviewable subset" — it must force the
   # loud INFRASTRUCTURE path, never a deterministic PASS that would skip review
   # of non-canonical hunks (agent-review #1191 MEDIUM).
   local filter_error="no"
-  local generated_emptied="no"
+  local generated_emptied="no" all_proven="no" refusal
 
   local diff_bytes
   if ! diff_bytes="$("$AGENT_REVIEW_PYTHON" -I -c '
@@ -2530,10 +2556,16 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+# A context that reports one of these proves nothing: its MANAGED_PATHS may come from the baked allowlist (hstack#7543).
+UNPROVEN = ("CANONICAL_RENDER_ERROR:", "EXPECTED_HASHES_PARSE_ERROR:", "RENDER_BLIND_ALLOWLIST_FALLBACK:",
+            "UNVERIFIABLE_RENDER_PATHS_READ_ERROR:", "RENDER_ERROR_KIND_READ_ERROR:", "CANONICAL_PATHS_LOAD_ERROR:",
+            "MANIFEST_PARSE_ERROR:", "MANIFEST_SCHEMA_ERROR:")  # the list of _verified_render_elide_py
 managed: list[str] = []
 drifted: list[str] = []
+rows = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()  # a ledger key with line breaks can forge a second list
+proven = [row.strip() for row in rows].count("MANAGED_PATHS:") == 1 and not any(r.startswith(UNPROVEN) for r in rows)
 section = None
-for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+for raw in rows:
     if raw.startswith("  - "):
         value = raw[4:].strip()
         if section == "MANAGED" and value:
@@ -2554,7 +2586,7 @@ for raw in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
 
 drift_set = set(drifted)
 for path in managed:
-    if path not in drift_set:
+    if proven and path not in drift_set:
         print(path)
 PY
   then
@@ -2638,17 +2670,22 @@ if current is not None:
     sections.append(current)
 
 
+# hstack#7543: bytes prove neither a name with spaces (its words may name proven files) nor a mode change or a link.
+def _bytes_prove(section: list[str]) -> bool:
+    return len(section[0].split(" ")) == 4 and not any(
+        re.match(r"old mode |(new file mode|index \S+) 120000", line) for line in section[1:])
+
+
 def _section_paths(section: list[str]) -> set[str]:
-    paths: set[str] = set()
     parts = section[0].rstrip("\n").split(" ")
-    if len(parts) >= 4:
-        paths.add(_norm(parts[2]))
-        paths.add(_norm(parts[3]))
+    same = re.fullmatch(r"diff --git a/(.+) b/\1", section[0].rstrip("\n"))  # the exact name, spaces included
+    paths: set[str] = {same.group(1)} if same else {_norm(part) for part in parts[2:4]} if len(parts) == 4 else set()
     for line in section[1:]:
-        if line.startswith("--- ") or line.startswith("+++ "):
-            ref = line[4:].rstrip("\n").split("\t", 1)[0].strip()
-            if ref and ref != "/dev/null":
-                paths.add(_norm(ref))
+        if line.startswith("@@ "):
+            break  # what follows is content: a deleted SQL comment `-- x` reads `--- x`
+        named = re.match(r"(--- |\+\+\+ |(?:rename|copy) (?:from|to) )([^\t\n]+)", line)
+        if named and named[2].strip() != "/dev/null":  # git puts a/ and b/ before the names of --- and +++ only
+            paths.add(_norm(named[2]) if named[1] in ("--- ", "+++ ") else named[2])
     paths.discard("/dev/null")
     paths.discard("")
     return paths
@@ -2689,13 +2726,12 @@ verified_report: list[dict[str, object]] = []
 kept_paths: set[str] = set()
 for section in sections:
     paths = _section_paths(section)
-    # Drop ONLY a section whose every identified path is omittable — verified
-    # canonical, or matching a base-declared generated glob (hstack#2206) — and
-    # that has at least one identified path. A section we cannot confidently
-    # parse is KEPT — never hide a hunk we could not positively classify.
-    if paths and (_is_proven_section(section) or all(p in omittable or _is_generated(p) for p in paths)):
+    # Drop ONLY a section whose every path is omittable: verified canonical, or matching a base-declared
+    # generated glob (hstack#2206). One whose path cannot be read is KEPT.
+    proven = _bytes_prove(section)
+    if paths and (_is_proven_section(section) or proven and all(p in omittable or _is_generated(p) for p in paths)):
         dropped_files += 1
-        if not paths <= omittable:
+        if not (proven and paths <= omittable):
             generated_dropped += 1
             added, removed = _line_counts(section)
             generated_report.append(f"  - {', '.join(sorted(paths))} (+{added}/-{removed} lines)")
@@ -2744,12 +2780,10 @@ PY
       if [[ "$kept_files" =~ ^[0-9]+$ ]] && [[ "$kept_files" -gt 0 ]] \
         && [[ "$dropped_files" =~ ^[0-9]+$ ]] && [[ "$dropped_files" -gt 0 ]] \
         && [[ "$subset_sha256" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$subset_bytes" =~ ^[0-9]+$ ]] && [[ "$subset_bytes" -le "$threshold" ]]; then
+        && [[ "$subset_bytes" =~ ^[0-9]+$ ]] && [[ "$subset_bytes" -le "$remainder_limit" ]]; then
         AGENT_REVIEW_DIFF_BODY_FILE="$subset_file"
         AGENT_REVIEW_DIFF_BODY_SHA256="$subset_sha256"
-        # Scope reviewer findings against the SHOWN subset files, not the full PR
-        # file list, so a finding on an omitted canonical path is dropped as
-        # off-shown-diff rather than blocking the merge (#1191 MEDIUM).
+        # Scope findings against the SHOWN subset, so one on an omitted canonical path never blocks (#1191 MEDIUM).
         AGENT_REVIEW_SCOPE_FILES_FILE="$subset_scope_file"
         local canonical_dropped=$((dropped_files - generated_dropped))
         AGENT_REVIEW_OVERSIZE_NOTE=""
@@ -2762,6 +2796,10 @@ $AGENT_REVIEW_OVERSIZE_NOTE}"
         fi
         log "oversize diff (${diff_bytes} bytes > ${threshold}): reduced to ${kept_files} file section(s) (${subset_bytes} bytes) by omitting ${canonical_dropped} verified-canonical managed and ${generated_dropped} base-declared generated file section(s) (hstack#1190, hstack#2206)."
         log_oversize_generated_omissions "$generated_report_file"
+        if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" ]]; then
+          AGENT_REVIEW_LABEL_PASS_REFUSAL="oversize diff (${diff_bytes} bytes > ${threshold}): the hstack-sync label cannot pass it unread, because ${kept_files} file section(s) are not proven canonical; those ${subset_bytes} bytes go to the reviewer cascade (hstack#7543)."
+          log "$AGENT_REVIEW_LABEL_PASS_REFUSAL"
+        fi
         return 0
       fi
       # hstack#3416: an EMPTY remainder in which EVERY dropped section is digest-verified generated data (QTP
@@ -2774,12 +2812,13 @@ $AGENT_REVIEW_OVERSIZE_NOTE}"
         log_oversize_generated_omissions "$generated_report_file"
         return 0
       fi
-      # Omitting generated sections must not turn a PR that used to leave a
-      # reviewable remainder into an EMPTY one: that would reach the label PASS
-      # below with generated data nobody reviewed. Canonical bytes are reviewed
-      # upstream; generated data is not (agent-review HIGH on #2228).
+      # A remainder EMPTIED by omitting generated sections must not reach the label PASS below with generated data
+      # nobody reviewed: canonical bytes are reviewed upstream, generated data is not (agent-review HIGH on #2228).
       if [[ "${kept_files:-0}" == "0" && "${generated_dropped:-0}" =~ ^[1-9][0-9]*$ ]]; then
         generated_emptied="yes"
+      fi
+      if [[ "$kept_files $subset_bytes $generated_dropped" == "0 0 0" && "$dropped_files" =~ ^[1-9][0-9]*$ ]]; then
+        all_proven="yes"
       fi
       log "oversize diff (${diff_bytes} bytes > ${threshold}): remaining subset is ${subset_bytes:-unknown} bytes across ${kept_files:-0} file section(s) (dropped ${dropped_files:-0}, of which ${generated_dropped:-0} base-declared generated) — empty or still over the threshold; cannot review the subset."
       log_oversize_generated_omissions "$generated_report_file"
@@ -2791,45 +2830,52 @@ $AGENT_REVIEW_OVERSIZE_NOTE}"
     fi
   fi
 
-  # An integrity failure (parser/filter crash) cannot be trusted to mean "no
-  # reviewable non-canonical subset", so it must reach the cascade as a full diff
-  # and surface a loud INFRASTRUCTURE — never a deterministic PASS, even when the
-  # hstack-sync label is present (#1191 MEDIUM).
+  # An integrity failure (parser/filter crash) never means "no reviewable subset": the full diff reaches the cascade,
+  # and no deterministic PASS is given, even with the hstack-sync label (#1191 MEDIUM).
   if [[ "$filter_error" == "yes" ]]; then
     log "oversize diff (${diff_bytes} bytes > ${threshold}): subset filter/parser integrity failure; keeping full diff so the cascade emits INFRASTRUCTURE (loud). Fix the runner and re-run; do not rely on the hstack-sync label here (hstack#1190)."
     return 0
   fi
 
-  # No reviewable non-canonical subset. Emit a deterministic canonical-sync PASS
-  # ONLY when the operator asserted pure canonical propagation via the
-  # hstack-sync LABEL (the trust signal the merge gate already honors). A
-  # title-only sync or any non-sync PR keeps the full diff and the cascade emits
-  # INFRASTRUCTURE (loud, actionable).
+  # No reviewable non-canonical subset. The hstack-sync LABEL, never the title, passes the diff unread only when every
+  # file is proven canonical (hstack#7543); anything else keeps the full diff for the reviewer cascade.
   if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" && "$generated_emptied" == "yes" ]]; then
     log "oversize diff (${diff_bytes} bytes > ${threshold}): every remaining section was base-declared generated data, so nothing reviewable is left; keeping full diff so the cascade emits INFRASTRUCTURE — the hstack-sync label cannot PASS unreviewed generated data (hstack#2206)."
     return 0
   fi
-  if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" && "${AGENT_REVIEW_GENERATED_UNPROVEN:-no}" == "yes" ]]; then
-    log "oversize diff (${diff_bytes} bytes > ${threshold}): declared generated data is not proven by its committed SHA256SUMS (hstack#3325), so the hstack-sync label cannot pass it; keeping full diff so the cascade emits INFRASTRUCTURE."
-    return 0
-  fi
-  if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" && "${AGENT_REVIEW_CONSUMER_REMOVALS_LISTED:-0}" -gt 0 ]]; then
-    log "oversize diff (${diff_bytes} bytes > ${threshold}): this sync removes lines of ${AGENT_REVIEW_CONSUMER_REMOVALS_LISTED} managed file(s) that a reviewer must read (hstack#6128), so the hstack-sync label cannot pass it unread; keeping the diff for the reviewer cascade."
-    return 0
-  fi
-  if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" && "${AGENT_REVIEW_CONSUMER_REMOVALS_UNMEASURED:-no}" == "yes" ]]; then
-    log "oversize diff (${diff_bytes} bytes > ${threshold}): the lines this sync removes from managed files could not be measured (logged above, hstack#6128), so the hstack-sync label cannot pass it unread; keeping the diff for the reviewer cascade."
-    return 0
-  fi
   if [[ "${HSTACK_SYNC_LABEL:-false}" == "true" ]]; then
+    refusal="$(label_pass_refusal "$all_proven")" || refusal="the check of its proof failed (hstack#7543)"
+    if [[ -n "$refusal" ]]; then
+      AGENT_REVIEW_LABEL_PASS_REFUSAL="oversize diff (${diff_bytes} bytes > ${threshold}): ${refusal}, so the hstack-sync label cannot pass it unread; keeping the diff for the reviewer cascade."
+      log "$AGENT_REVIEW_LABEL_PASS_REFUSAL"
+      return 0
+    fi
     AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS="yes"
-    AGENT_REVIEW_OVERSIZE_NOTE="canonical sync (hstack-sync label): the rendered diff (${diff_bytes} bytes) exceeds the reviewer context-window threshold (${threshold} bytes) and could not be reduced to a reviewable non-canonical subset, so deep review was skipped. Canonical bytes are reviewed upstream in hstack before release; any consumer-local findings redirect upstream per the hstack-sync exemption (hstack#1190)."
-    log "oversize canonical-sync (hstack-sync label): deep review skipped; emitting deterministic PASS (hstack#1190)."
+    AGENT_REVIEW_OVERSIZE_NOTE="canonical sync (hstack-sync label): the rendered diff (${diff_bytes} bytes) exceeds the reviewer context-window threshold (${threshold} bytes), and every file in it is byte-identical to the trusted hstack render of the pinned version, so deep review was skipped. Canonical bytes are reviewed upstream in hstack before release (hstack#1190, hstack#7543)."
+    log "oversize canonical-sync (hstack-sync label): every file proven canonical, deep review skipped; emitting deterministic PASS (hstack#1190)."
     return 0
   fi
 
   log "oversize diff (${diff_bytes} bytes > ${threshold}) is NOT hstack-sync-labeled and has no reviewable non-canonical subset$(oversize_generated_suffix "$generated_report_file"); keeping full diff — the reviewer cascade will emit INFRASTRUCTURE. If this is a pure canonical propagation, apply the hstack-sync label; if its bulk is regenerated data, declare those paths in review.generated_paths and land the hstack sync render of .github/review-generated-paths.txt on the base branch first; otherwise split the PR (hstack#1190, hstack#2206)."
   return 0
+}
+
+# hstack#7543: why the hstack-sync label cannot pass an oversize diff unread; empty when it can. $1: "yes" when the
+# trusted render proves every file section canonical. Anything unknown is a reason.
+label_pass_refusal() {
+  if [[ "${AGENT_REVIEW_GENERATED_UNPROVEN:-no}" == "yes" ]]; then
+    echo "declared generated data is not proven by its committed SHA256SUMS (hstack#3325)"
+  elif [[ "${AGENT_REVIEW_CONSUMER_REMOVALS_LISTED:-0}" -gt 0 ]]; then
+    echo "this sync removes lines of ${AGENT_REVIEW_CONSUMER_REMOVALS_LISTED} managed file(s) that a reviewer must read (hstack#6128)"
+  elif [[ "${AGENT_REVIEW_CONSUMER_REMOVALS_UNMEASURED:-no}" == "yes" ]]; then
+    echo "the lines this sync removes from managed files could not be measured (logged above, hstack#6128)"
+  elif [[ "${AGENT_REVIEW_TRUSTED_RENDER_STATE:-unknown}" != "loaded" ]]; then
+    echo "no trusted hstack render proves its files canonical (render state '${AGENT_REVIEW_TRUSTED_RENDER_STATE:-unknown}', its cause is in the job log, hstack#7543)"
+  elif [[ "${HSTACK_TAMPERED_COUNT:-unread}" != "0" ]]; then
+    echo "its manifest holds entries that are not canonical paths (manifest_tampered=${HSTACK_TAMPERED_COUNT:-unread}, hstack#7543)"
+  elif [[ "$1" != "yes" ]]; then
+    echo "it holds files that the trusted hstack render does not prove canonical (hstack#7543)"
+  fi
 }
 
 # The context-window threshold in bytes: AGENT_REVIEW_CONTEXT_WINDOW_DIFF_BYTES
@@ -2843,6 +2889,39 @@ oversize_threshold_bytes() {
   printf '%s\n' "$threshold"
 }
 
+# The diff size above which declared generated files are left out (hstack#7539): what is left of the single-call bound
+# after the known parts of the request, or the context-window threshold when that is smaller. 40000 bytes are set aside
+# for the schema, the calibration text and the framing, as consumer_removals_budget does.
+generated_omission_limit_bytes() {
+  local limit room="$AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES" file size
+  limit="$(oversize_threshold_bytes)"
+  for file in "$HSTACK_REVIEW_CONTEXT_FILE" "$META_FILE" "$FILES_FILE" "$PROMPT_FILE"; do
+    if ! size="$(wc -c < "$file")"; then
+      log "generated files: the size of '$file' could not be read (cause above), so they are left out only above ${limit} bytes." >&2
+      printf '%s\n' "$limit"
+      return 0
+    fi
+    room=$((room - size))
+  done
+  room=$((room > 40000 ? room - 40000 : 0))
+  printf '%s\n' "$((room < limit ? room : limit))"
+}
+
+# hstack#7539: a diff too large for one reviewer call but within the context window ($1 bytes, measured before any
+# omission) loses its proven generated sections, and nothing else: no managed list is read and the sync label is out,
+# so no canonical section is dropped and no PASS is given. Every changed file stays in finding scope.
+# argv: <full diff bytes> <diff body> <subset out> <proven sections of verify_generated_against_manifests>.
+omit_generated_over_single_call_bound() {
+  local remainder_limit limit
+  remainder_limit="$(oversize_threshold_bytes)"
+  if (( $1 > remainder_limit )) || [[ ! -s "$4" ]]; then return 0; fi
+  limit="$(generated_omission_limit_bytes)"
+  local AGENT_REVIEW_CONTEXT_WINDOW_DIFF_BYTES="$limit" HSTACK_SYNC_LABEL=false
+  local AGENT_REVIEW_OVERSIZE_LIMIT_NAME="diff size one reviewer call can carry"
+  prepare_oversize_sync_diff_body "$2" "$3" /dev/null "$4" "$remainder_limit"
+  AGENT_REVIEW_SCOPE_FILES_FILE=""
+}
+
 # hstack#2206 — reviewer note for base-declared generated sections omitted from
 # an oversize diff. argv: <report-file> <count> <diff-bytes> <threshold>. The
 # report lists one "  - <path> (+A/-R lines)" row per omitted section.
@@ -2850,7 +2929,7 @@ oversize_generated_note() {
   local report_file="$1" count="$2" diff_bytes="$3" threshold="$4" listing
   listing="$(cat "$report_file")" || return 1
   printf '%s\n%s\n%s' \
-    "=== NOTE: ${count} file section(s) were OMITTED from the diff below as BASE-DECLARED GENERATED DATA: each matches a review.generated_paths glob declared on the base branch (.hstack.yaml, rendered by hstack sync into .github/review-generated-paths.txt; a PR cannot widen that list)$(review_generated_lane_clause), and the full PR diff (${diff_bytes} bytes) exceeds the reviewer context-window threshold (${threshold} bytes). Their hunks are not shown; the omitted paths and their line counts are:" \
+    "=== NOTE: ${count} file section(s) were OMITTED from the diff below as BASE-DECLARED GENERATED DATA: each matches a review.generated_paths glob declared on the base branch (.hstack.yaml, rendered by hstack sync into .github/review-generated-paths.txt; a PR cannot widen that list)$(review_generated_lane_clause), and the full PR diff (${diff_bytes} bytes) exceeds the ${AGENT_REVIEW_OVERSIZE_LIMIT_NAME:-reviewer context-window threshold} (${threshold} bytes). Their hunks are not shown; the omitted paths and their line counts are:" \
     "$listing" \
     "The omitted paths are NOT deletions. Their contents were not shown: each one's PR-head bytes were verified against its nearest committed SHA256SUMS manifest instead (hstack#3325); a declared generated file no manifest lists is never omitted, it stays in the diff. Scope still applies: a generated file changing in a PR whose title and description do not say it regenerates that data may be flagged (cite the path; it stays in finding scope). Review every path shown under normal rules (hstack#2206)."
 }
@@ -2882,6 +2961,7 @@ from pathlib import Path
 report_path, proof_path, diff_bytes, threshold = sys.argv[1:]
 # hstack#4675: the words naming the base lane files read, from review_generated_lane_clause; empty without any.
 lane_clause = os.environ.get("AGENT_REVIEW_GENERATED_LANE_CLAUSE", "")
+limit_name = os.environ.get("AGENT_REVIEW_OVERSIZE_LIMIT_NAME") or "reviewer context-window threshold"
 
 
 def load(path: str, what: str) -> object:
@@ -2916,7 +2996,7 @@ print(
     f"=== NOTE: the unified diff below is EMPTY on purpose. All {len(rows)} file section(s) of this PR are "
     f"BASE-DECLARED GENERATED DATA (declared in review.generated_paths on the base branch{lane_clause}, which a PR cannot widen) "
     f"whose PR-head bytes were VERIFIED against their committed SHA256SUMS, and the full PR diff ({diff_bytes} "
-    f"bytes) exceeds the reviewer context-window threshold ({threshold} bytes), so none of it is shown (hstack#3416). "
+    f"bytes) exceeds the {limit_name} ({threshold} bytes), so none of it is shown (hstack#3416). "
     "Omission summary, one row per omitted file (path, +/- line counts, the manifest that lists it, the digest the "
     "runner measured and the manifest confirmed):\n" + "\n".join(lines) + "\n"
     "The omitted files are NOT deletions unless a row says so. Grade the change on this summary, the PR title and "
@@ -2939,7 +3019,7 @@ review_verified_generated_summary() {
   AGENT_REVIEW_DIFF_BODY_FILE="$subset_file"
   AGENT_REVIEW_DIFF_BODY_SHA256="$subset_sha256"
   AGENT_REVIEW_SCOPE_FILES_FILE="$scope_file"
-  if ! note="$(AGENT_REVIEW_GENERATED_LANE_CLAUSE="$(review_generated_lane_clause)" verified_generated_summary_note "$report_file" "$proof_file" "$diff_bytes" "$threshold" 2> "$err_file")"; then
+  if ! note="$(AGENT_REVIEW_GENERATED_LANE_CLAUSE="$(review_generated_lane_clause)" AGENT_REVIEW_OVERSIZE_LIMIT_NAME="${AGENT_REVIEW_OVERSIZE_LIMIT_NAME:-}" verified_generated_summary_note "$report_file" "$proof_file" "$diff_bytes" "$threshold" 2> "$err_file")"; then
     AGENT_REVIEW_OVERSIZE_REFUSAL="Review refused: the oversize diff (${diff_bytes} bytes > ${threshold}) is made only of digest-verified generated data, so it is reviewed as an omission summary, but that summary could not be built: $(tr '\n' ' ' < "$err_file")"
     log "$AGENT_REVIEW_OVERSIZE_REFUSAL The full diff is NOT used; the review ends INFRASTRUCTURE naming this reason (hstack#3416)."
     return 0
@@ -4855,11 +4935,11 @@ fetch_followup_trackers() {
   done <<< "$refs"
 }
 
-# Owner-accepted dismissal (founders' decision 2026-12-17, DECIDED on hadrien-de-march/hstack#6650, comment
-# 7805106824; first form QTP#18222 c7462241331): an original may be graded DISMISSED (NOT WORTH FIXING) only
-# under the PR body's ``Dismissal acceptance:`` DECIDED comment by the repository owner, unedited, naming that
-# original with a reason, AND a ``- NOT WORTH FIXING <id>: <reason>`` line this
-# diff adds (_deferral_original_dismissal). The runner checks both once, here, and tells the reviewer which ids
+# Owner-accepted dismissal (founders' decision 2026-12-17, DECIDED at
+# https://github.com/hadrien-de-march/hstack/pull/6650#issuecomment-7805106824): an original may be graded
+# DISMISSED (NOT WORTH FIXING) only under the PR body's ``Dismissal acceptance:`` DECIDED comment by the
+# repository owner, unedited, naming that original with a reason, AND a ``- NOT WORTH FIXING <id>: <reason>`` line
+# this diff adds (_deferral_original_dismissal). The runner checks both once, here, and tells the reviewer which ids
 # it may dismiss; the render step grades any other DISMISSED as UNRESOLVED (a HIGH). A PR body without the line
 # makes no gh call. argv: <meta.json> <dir>; prints the reviewer block (empty without an acceptance line).
 followup_dismissal_context() {
@@ -4884,8 +4964,8 @@ print(record_context(*sys.argv[1:4]))
 PY
 }
 
-# Fixed-on-main ledger (founders' decision 2026-12-21, ported from QTP's tracker re-grade, DECIDED on
-# hadrien-de-march/lose-it#18222, comment 7462241331): a `- FIXED ON MAIN <id> ...` line this diff adds
+# Fixed-on-main ledger (founders' decision 2026-12-21, ported from QTP's tracker re-grade in hstack#6940): a
+# `- FIXED ON MAIN <id> ...` line this diff adds
 # under review.tracker_regrade_ledger_dir claims a deferred original was fixed on main by a named commit. The runner
 # checks each line once (_deferral_original_main_fix, from trusted main), tells the reviewer, and the render step
 # writes `### Fixed-on-main ledger` with one PROVEN or UNPROVEN row each: an UNPROVEN row is a HIGH. A diff adding no
@@ -5651,12 +5731,12 @@ caused_re = re.compile(r"\A\s*Caused by (deleted )?([^\r\n]+?):(\d+)(?=\.?(?:\s|
 # A previous finding about the PR description: no file, and its text names the description (hstack#4817).
 # hstack#4863: "the request body" is application data; only "PR / pull request ['s] description|body" counts.
 description_re = re.compile(r"\b(?:PR|pull request)(?:['\u2019]s)?\s+(?:description|body)\b", re.I)
-# hstack#7394: a body-only re-review resolves a file-anchored finding only when its text says what the description
-# CLAIMS; "drops the entry in the PR body" is code that processes the body, and a body edit never fixes code.
+# hstack#7394: a body edit resolves a file-anchored finding only when its text OPENS with what the description CLAIMS
+# (after quotation marks and an article): "drops it when the PR body lists two" is code, which no body edit fixes.
 description_claim_re = re.compile(
-    description_re.pattern + r"\s+(?:(?:still|incorrectly|wrongly|currently|now|also|no longer)\s+)*"
-    r"(?:claims?|states?|says?|describes?|misstates?|omits?|promises?|asserts?|lists?|mentions?|names?|cites?)\b",
-    re.I)
+    r"\A[\s`*_]*(?:(?:the|this)\s+)?" + description_re.pattern
+    + r"\s+(?:(?:still|incorrectly|wrongly|currently|now|also|no longer)\s+)*(?:claims?|states?|says?|describes?|"
+    r"misstates?|omits?|promises?|asserts?|lists?|mentions?|names?|cites?)\b", re.I)
 # PYPRIORROUND reads the original back after it (hstack#4782): keep the two strings identical.
 REPOST_MARK = " -- the original finding: "
 # The mark as the renderer may leave it in a citation: its words joined by any run of whitespace (hstack#5159).
@@ -5804,8 +5884,8 @@ def body_only_graded(item, citation, proof):
     """A ``resolved`` on a body-only re-review (the SAME head, a changed PR body: an empty delta), or None when the
     code-citation rules apply. The reviewer read the new body, and no line of an empty delta can prove anything, so a
     previous finding about the description resolves on evidence that names the PR description or body, even when the
-    verdict anchored it at a file (FriendsVibeManager#203). A finding whose text never says what the description
-    claims is code, even when it mentions the PR body, and a body edit never resolves it (hstack#4817, hstack#7394)."""
+    verdict anchored it at a file (FriendsVibeManager#203). A finding that does not OPEN with what the description
+    claims is left to the rules below, whatever it says of the PR body later (hstack#4817, hstack#7394)."""
     if not (proof["body_only"] and proof["body_changed"]):
         return None
     if not description_claim_re.search(item["text"]) or not description_re.search(citation):
@@ -7061,6 +7141,106 @@ else
   claude_api_lock_release() { return 0; }
 fi
 
+# ── GROK WEEKLY RESERVE ─────────────────────────────────────────────────────
+# Founders' decision, 2026-12-24: 30 % of Grok's weekly limit is kept free, so
+# that Grok stays usable for other things. A grok rung is asked for what is left
+# of its week BEFORE it is invoked, by the sibling `grok_weekly_headroom.py`
+# under the rung's own login, and runs only while MORE than the reserve is left.
+#
+#   AGENT_REVIEW_GROK_MIN_WEEKLY_HEADROOM_PERCENT
+#       The reserve, in percent of the week (0 <= value < 100; default 30).
+#       Read and validated by the helper, the single owner of the default.
+#   AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE
+#       `1` (default) enforces. `0` BYPASSES the check, loudly, on every grok rung.
+#
+# The helper reuses a reading under 10 minutes old, gives the meter 20 s, and
+# lets the last good reading decide when the meter does not answer. Its answers:
+#   exit 0  -- more than the reserve is left: the rung runs;
+#   exit 10 -- the reserve is reached: skipped until the week resets. The marker
+#       starts with QUOTA-REFUSED and the line says `resets at <time>`, so the
+#       re-run janitor and the KPI pages read it as they read a spent quota;
+#   anything else -- no reading: skipped as WEEKLY-HEADROOM-UNPROVABLE and the
+#       cascade goes on, as for codex. Unlike codex, no money is at stake here,
+#       only a reserve: when no other rung gave a verdict, grok gets ONE
+#       last-resort turn without a reading, so a silent meter never stops the
+#       reviews. `--healthcheck` probes such a rung for the same reason.
+AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE="${AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE:-1}"
+case "$AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE" in
+  0 | 1) ;;
+  *) die "AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE='$AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE' is not a known value: expected 1 (enforce, the default) or 0 (bypass)." ;;
+esac
+GROK_WEEKLY_HEADROOM_HELPER="$SCRIPT_DIR/grok_weekly_headroom.py"
+#: The line of a grok rung whose weekly reserve is reached, `<name>: <marker> <reading>`.
+HEALTHCHECK_GROK_RESERVE_MARKER='QUOTA-REFUSED (authenticated; the rest of the Grok week is kept free):'
+#: The turn after the last rung, taken only by a grok rung skipped without a reading.
+GROK_LAST_RESORT_TURN="grok-last-resort"
+GROK_LAST_RESORT="no"
+#: Why the cascade skipped grok: empty, `reserve` or `unread`.
+GROK_WEEKLY_SKIP=""
+
+# grok_weekly_headroom_gate <rung> -- exit 0 when the rung MAY be invoked. Exit 1
+# when it must NOT be, printing ONE healthcheck-shaped line on stdout. The
+# verdict is cached in the cascade's WORKDIR, so a silent meter is waited for once.
+grok_weekly_headroom_gate() {
+  local name="$1" summary="" rc=0 cache=""
+  [[ "$(reviewer_cli_binary "$name")" == "grok" ]] || return 0
+  if [[ "$AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE" == "0" ]]; then
+    log_stderr "grok weekly reserve: BYPASSED via AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE=0 -- reviewer '$name' may spend the share of the Grok week that is kept free."
+    return 0
+  fi
+  if [[ -f "$GROK_WEEKLY_HEADROOM_HELPER" ]]; then
+    [[ -n "${WORKDIR:-}" && -d "$WORKDIR" ]] && cache="$WORKDIR/grok-weekly-headroom-$name.json"
+    summary="$(python3 "$GROK_WEEKLY_HEADROOM_HELPER" --rung "$name" --format summary --cache-file "$cache" 2>&1)" || rc=$?
+  else
+    rc=11
+    summary="the helper $GROK_WEEKLY_HEADROOM_HELPER is MISSING beside this script, so what is left of the Grok week cannot be read; hstack sync renders it and the review workflow stages it from main"
+  fi
+  summary="${summary//$'\n'/ }"
+  case "$rc" in
+    0)
+      log_stderr "grok weekly reserve: $summary"
+      return 0
+      ;;
+    10)
+      printf '%s: %s %s\n' "$name" "$HEALTHCHECK_GROK_RESERVE_MARKER" "$summary"
+      return 1
+      ;;
+  esac
+  if [[ "$GROK_LAST_RESORT" == "yes" || "${MODE:-}" == "healthcheck" ]]; then
+    log_stderr "grok weekly reserve: NOT READ, and reviewer '$name' is invoked all the same, because a silent meter must not stop the reviews (helper rc=$rc): $summary"
+    return 0
+  fi
+  printf '%s: %s %s (helper rc=%s)\n' "$name" "$HEALTHCHECK_WEEKLY_HEADROOM_UNPROVABLE_MARKER" "${summary:-<nothing>}" "$rc"
+  return 1
+}
+
+# grok_weekly_headroom_skip <rung> <line> -- records the gate's refusal in the
+# runner log, the verdict's diagnostics and its fallback reason. The reason is
+# ADDED to an earlier rung's, so the verdict names both.
+grok_weekly_headroom_skip() {
+  local name="$1" line="${2//$'\n'/ }"
+  printf '%s\n' "$line"
+  record_cascade_detail "${line:0:500}"
+  if [[ "$line" == "$name: $HEALTHCHECK_GROK_RESERVE_MARKER "* ]]; then
+    GROK_WEEKLY_SKIP="reserve"
+    record_probe_diagnostic "$name" "${line:0:500}"
+    LAST_REVIEWER_FAILURE_REASON="reviewer '$name' was skipped because its weekly reserve is reached: ${line#"$name: $HEALTHCHECK_GROK_RESERVE_MARKER "}"
+  else
+    GROK_WEEKLY_SKIP="unread"
+    LAST_REVIEWER_FAILURE_REASON="reviewer '$name' was skipped because what is left of its week could NOT be read; it is asked last, without a reading, if no other reviewer gives a verdict"
+  fi
+  FALLBACK_REASON="${FALLBACK_REASON:+$FALLBACK_REASON; }$LAST_REVIEWER_FAILURE_REASON"
+  log "$LAST_REVIEWER_FAILURE_REASON; $REVIEWER_FAILURE_ACTION"
+}
+
+# grok_weekly_headroom_last_resort -- exit 0 when the last-resort turn is taken.
+grok_weekly_headroom_last_resort() {
+  [[ "$GROK_WEEKLY_SKIP" == "unread" ]] || return 1
+  GROK_LAST_RESORT="yes"
+  FALLBACK_REASON="${FALLBACK_REASON:+$FALLBACK_REASON; }no other reviewer gave a verdict, so grok is asked without a reading of its week"
+  log "no other reviewer gave a verdict: grok is asked as the last resort, without a reading of its week"
+}
+# ── end GROK WEEKLY RESERVE ─────────────────────────────────────────────────
 # claude_rung_policy_skip <rung> -- record a refusal of the Claude rung policy (one plan account,
 # the plan anti-burst cap, the API key and its daily cap) like the approval gate's skip.
 claude_rung_policy_skip() {
@@ -7976,6 +8156,8 @@ healthcheck_cli() {
   # CODEX WEEKLY-HEADROOM GATE (OPERATOR RULING 2026-10-05): before ANY codex
   # invocation, the probe included. Prints the rung's own line on a refusal.
   codex_weekly_headroom_gate "$name" || return 1
+  # GROK WEEKLY RESERVE (founders' decision 2026-12-24): the same, before any grok invocation.
+  grok_weekly_headroom_gate "$name" || return 1
   # CODEX LOW-HEADROOM MODEL (OPERATOR RULING 2026-11-20): the probe pings the
   # model and effort the review will run at.
   if ! codex_review_model_choice "$name"; then
@@ -11071,10 +11253,9 @@ fi
 # prompt's "Sync PRs and managed-path scoping" section.
 # ---------------------------------------------------------------------------
 
-# Canonical-paths allowlist baked into the runner.
-#
-# Regenerate via: python3 scripts/generate_canonical_paths.py --write
-# CI gate:        python3 scripts/generate_canonical_paths.py --check
+# Canonical-paths allowlist, written into the runner when hstack renders it
+# (src/hstack/canonical_paths.py). hstack's own source keeps it empty, so a new
+# template changes no line here.
 #
 # This list enumerates every consumer-target path the canonical hstack
 # templates can produce (with every template group enabled). It is only
@@ -11087,9 +11268,8 @@ fi
 # Surfaced as hstack#433 round-3 HIGHs on the runner's helper discovery
 # and manifest-trusting drift check.
 #
-# The canonical-paths block below sits between BEGIN/END markers so
-# `scripts/generate_canonical_paths.py --write` can rewrite it in
-# place when a template is added/removed. DO NOT EDIT BY HAND.
+# The list sits between the BEGIN/END markers. DO NOT EDIT BY HAND: a sync
+# writes it, also in a runner the consumer keeps through `sync_exclude`.
 # CANONICAL_PATHS_BEGIN
 HSTACK_CANONICAL_PATHS_JSON='[
   ".claude/commands/README.md",
@@ -11146,6 +11326,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/claude_review_grants_rules.py",
   ".github/codex_token_refresh.py",
   ".github/codex_weekly_headroom.py",
+  ".github/grok_weekly_headroom.py",
   ".github/hstack-execution/ci-host-semaphore.py",
   ".github/hstack-execution/ci_host_admission.py",
   ".github/hstack-execution/ci_host_probe.py",
@@ -11160,6 +11341,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/hstack-execution/ci_lane_partitions.py",
   ".github/hstack-execution/ci_lane_pytest_args.py",
   ".github/hstack-execution/ci_lane_shard_plan.py",
+  ".github/hstack-execution/ci_partition_memory_plan.py",
   ".github/hstack-execution/ci_pool_client.py",
   ".github/hstack-execution/ci_shard_collection.py",
   ".github/hstack-execution/ci_shard_durations.py",
@@ -11184,6 +11366,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/workflows/main-ci-supersede-cancel.yml",
   ".github/workflows/main-ci-tip-quality.yml",
   ".github/workflows/main-ci.yml",
+  ".github/workflows/main-red-issue.yml",
   ".github/workflows/main-verdict-watchdog.yml",
   ".github/workflows/medium-defer-watchdog.yml",
   ".github/workflows/pr-ci-observability-watchdog.yml",
@@ -11203,6 +11386,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/gh_etag_cache.py",
   ".safety-hooks/bin/gh_etag_response.py",
   ".safety-hooks/bin/gh_etag_store.py",
+  ".safety-hooks/bin/gh_porcelain_cache.py",
+  ".safety-hooks/bin/gh_porcelain_repo.py",
   ".safety-hooks/bin/gh_quota_argv.py",
   ".safety-hooks/bin/gh_quota_caller.py",
   ".safety-hooks/bin/gh_quota_credential.py",
@@ -11226,7 +11411,6 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "backend/tests/conftest.py",
   "backend/tests/db_test_utils.py",
   "changelog.d/README.md",
-  "coordination/CODEX_FIX.md",
   "coordination/CURRENT_ACTIONS.md",
   "coordination/README.md",
   "coordination/TEAM_PROTOCOL.md",
@@ -11241,6 +11425,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "docs/agent-rules/trigger-plane.md",
   "docs/agent-rules/trigger-velocity.md",
   "docs/automated-pr-review-guide.md",
+  "docs/brief-template.md",
   "docs/check_platform.md",
   "docs/ci-execution.md",
   "docs/ci-lane-execution.md",
@@ -11249,6 +11434,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "docs/ci_optimization_audit.d/README.md",
   "docs/claude-review-approvals.md",
   "docs/deploy-contracts.md",
+  "docs/deploy-preflight.md",
   "docs/deploy-runbook.md",
   "docs/engineering-standards.md",
   "docs/estimating.md",
@@ -11272,14 +11458,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "frontend/tsconfig.node.json",
   "frontend/vitest.config.ts",
   "roles/README.md",
-  "roles/references/allocator-example-loseit.md",
-  "roles/references/chief-ai-example-loseit.md",
-  "roles/references/cto-example-loseit.md",
-  "roles/references/cto-example-loseit.md",
-  "roles/references/data-example-loseit.md",
-  "roles/references/data-example-loseit.md",
-  "roles/references/researcher-example-loseit.md",
-  "roles/references/researcher-example-loseit.md",
+  "roles/references/allocator-example-qtp.md",
+  "roles/references/chief-ai-example-kllm.md",
+  "roles/references/cto-example-kllm.md",
+  "roles/references/cto-example-qtp.md",
+  "roles/references/data-example-kllm.md",
+  "roles/references/data-example-qtp.md",
+  "roles/references/researcher-example-kllm.md",
+  "roles/references/researcher-example-qtp.md",
   "scripts/README.md",
   "scripts/_changelog_helpers.py",
   "scripts/_ci_audit_body_shape.py",
@@ -11301,9 +11487,11 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_deferral_original_dismissal.py",
   "scripts/_deferral_original_main_fix.py",
   "scripts/_deferral_pickup_partial.py",
+  "scripts/_deferral_pr_diff.py",
   "scripts/_deferral_theme_cap.py",
   "scripts/_deferral_theme_carry.py",
   "scripts/_deferral_theme_close.py",
+  "scripts/_deferral_theme_fold_destination.py",
   "scripts/_deferral_theme_fold_lines.py",
   "scripts/_deferral_theme_fold_place.py",
   "scripts/_deferral_theme_map.py",
@@ -11343,6 +11531,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_own_pr_review_state_rest.py",
   "scripts/_own_pr_review_state_round_cap.py",
   "scripts/_own_pr_review_state_test_high.py",
+  "scripts/_own_pr_review_state_test_high_route.py",
   "scripts/_pick_codex_pr_python.sh",
   "scripts/_pr_daemon_checks.sh",
   "scripts/_runner_self_heal_lock_unload.sh",
@@ -11385,6 +11574,12 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/actor_resources_meters.py",
   "scripts/actor_resources_procs.py",
   "scripts/actor_resources_table.py",
+  "scripts/added_line_config.py",
+  "scripts/added_line_diff.py",
+  "scripts/added_line_partial_write.py",
+  "scripts/added_line_replay.py",
+  "scripts/added_line_silent_failure.py",
+  "scripts/added_line_stale_input.py",
   "scripts/agent-action-audit.sh",
   "scripts/agent-review-claude-api.sh",
   "scripts/agent-review-prompt.md",
@@ -11416,6 +11611,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_effort_gate_window.py",
   "scripts/agent_pytest_argv.py",
   "scripts/agent_pytest_github.py",
+  "scripts/agent_pytest_green.py",
   "scripts/agent_pytest_queue.py",
   "scripts/agent_pytest_record.py",
   "scripts/agent_pytest_remote.py",
@@ -11449,14 +11645,20 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ask_first_browser.py",
   "scripts/ask_first_checks.py",
   "scripts/ask_first_places.py",
+  "scripts/ask_first_production.py",
+  "scripts/ask_first_refused.py",
+  "scripts/ask_first_report.py",
   "scripts/ask_first_rules.json",
   "scripts/ask_first_secrets.py",
   "scripts/ask_first_shell.py",
   "scripts/ask_first_table.py",
+  "scripts/atomic_write.py",
   "scripts/audit_deferral_trackers.py",
   "scripts/backlog_eta_cells.py",
+  "scripts/big_file_growth.py",
   "scripts/board_page.py",
   "scripts/brief_lint.py",
+  "scripts/brief_lint_classes.py",
   "scripts/brief_lint_reclass.py",
   "scripts/brief_lint_repair.py",
   "scripts/brief_lint_shape.py",
@@ -11470,8 +11672,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check-isolation-tokens.sh",
   "scripts/check-isolation.sh",
   "scripts/check-platform",
+  "scripts/check_added_lines.py",
   "scripts/check_alembic_migrations.py",
   "scripts/check_backlog_table.py",
+  "scripts/check_codex_discovery.py",
   "scripts/check_deferral_duplicate.py",
   "scripts/check_directives.py",
   "scripts/check_doc_citations.py",
@@ -11505,12 +11709,15 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/cost.py",
   "scripts/check_platform/daemon_logs.py",
   "scripts/check_platform/daemons.py",
+  "scripts/check_platform/declared_sections.py",
   "scripts/check_platform/deploy.py",
   "scripts/check_platform/disk_runway.py",
   "scripts/check_platform/disk_runway_growers.py",
+  "scripts/check_platform/fixed_runner_idle.py",
   "scripts/check_platform/fleet_boxes.py",
   "scripts/check_platform/fleet_claude_gate.py",
   "scripts/check_platform/fleet_claude_gate_reads.py",
+  "scripts/check_platform/followup_drain_rows.py",
   "scripts/check_platform/gate_starvation.py",
   "scripts/check_platform/gate_starvation_config.py",
   "scripts/check_platform/gate_starvation_watch.py",
@@ -11533,10 +11740,13 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/main_branch.py",
   "scripts/check_platform/main_dispatch_outcomes.py",
   "scripts/check_platform/main_post_merge.py",
+  "scripts/check_platform/main_red_rows.py",
+  "scripts/check_platform/main_red_watch.py",
   "scripts/check_platform/merge_conflicts.py",
   "scripts/check_platform/merge_flow.py",
   "scripts/check_platform/merge_flow_config.py",
   "scripts/check_platform/merge_flow_open.py",
+  "scripts/check_platform/merge_hold_row.py",
   "scripts/check_platform/owner_reader.py",
   "scripts/check_platform/pool_app_coverage.py",
   "scripts/check_platform/pool_blind.py",
@@ -11563,6 +11773,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/reviews.py",
   "scripts/check_platform/reviews_batch.py",
   "scripts/check_platform/reviews_listing.py",
+  "scripts/check_platform/reviews_medium.py",
+  "scripts/check_platform/reviews_medium_history.py",
+  "scripts/check_platform/reviews_medium_verdict.py",
   "scripts/check_platform/reviews_pool.py",
   "scripts/check_platform/reviews_read.py",
   "scripts/check_platform/room_answer.py",
@@ -11599,6 +11812,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_runner_targets.py",
   "scripts/check_runner_targets_expr.py",
   "scripts/check_scripts_mypy_ratchet.py",
+  "scripts/check_source_hygiene.py",
   "scripts/check_standing_programmes.py",
   "scripts/ci-compose-up.sh",
   "scripts/ci-heartbeat-bound.sh",
@@ -11631,6 +11845,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci-janitor-sweeps-slot-marker.sh",
   "scripts/ci-janitor-sweeps-slot-state.sh",
   "scripts/ci-janitor-sweeps-stale-budget.sh",
+  "scripts/ci-janitor-sweeps-sweep0.sh",
   "scripts/ci-janitor-sweeps-sweep1.sh",
   "scripts/ci-janitor-sweeps-sweep2.sh",
   "scripts/ci-janitor-sweeps-sweep3-4.sh",
@@ -11659,6 +11874,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_alert_labels.py",
   "scripts/ci_alert_labels_declared.json",
   "scripts/ci_audit_fragments.py",
+  "scripts/ci_checkout_history.py",
   "scripts/ci_coverage_impact.py",
   "scripts/ci_coverage_impact_db.py",
   "scripts/ci_coverage_impact_fold.py",
@@ -11677,10 +11893,16 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_heartbeat_zombie_backoff.py",
   "scripts/ci_heartbeat_zombie_license.py",
   "scripts/ci_host_admission.py",
+  "scripts/ci_host_leaked_stacks.py",
   "scripts/ci_host_probe.py",
+  "scripts/ci_host_proofs.py",
+  "scripts/ci_host_reclaim.py",
+  "scripts/ci_host_runner_reclaim.py",
   "scripts/ci_host_semaphore_part01.py",
   "scripts/ci_host_semaphore_part02.py",
   "scripts/ci_host_semaphore_part03.py",
+  "scripts/ci_host_tool_reclaim.py",
+  "scripts/ci_image_pull.py",
   "scripts/ci_janitor_attempt.py",
   "scripts/ci_janitor_decision.py",
   "scripts/ci_janitor_head_ownership.py",
@@ -11710,6 +11932,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_lane_window.py",
   "scripts/ci_linux_lane_branch_root_check.py",
   "scripts/ci_linux_lane_select.py",
+  "scripts/ci_partition_memory_plan.py",
   "scripts/ci_pool_client.py",
   "scripts/ci_pool_guest.py",
   "scripts/ci_pool_guest_mirror.py",
@@ -11986,6 +12209,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/codex_own_pr/pr_writer_lease_handoff.py",
   "scripts/codex_own_pr/snapshots.py",
   "scripts/codex_own_pr/state.py",
+  "scripts/codex_prompt_workflow.py",
   "scripts/codex_subagent_stop.py",
   "scripts/codex_token_refresh.py",
   "scripts/codex_usage_burn.py",
@@ -12087,8 +12311,12 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_candidate_still_red.py",
   "scripts/deploy_config.py",
   "scripts/deploy_config.sh",
+  "scripts/deploy_contract_change.py",
+  "scripts/deploy_contract_gate.sh",
+  "scripts/deploy_contract_ledger.py",
   "scripts/deploy_contract_model.py",
   "scripts/deploy_contract_preflight.py",
+  "scripts/deploy_contract_verdict.py",
   "scripts/deploy_evidence_agent_journal.py",
   "scripts/deploy_evidence_agent_lifetime.py",
   "scripts/deploy_evidence_agent_pytest.py",
@@ -12102,6 +12330,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_evidence_gate.py",
   "scripts/deploy_evidence_gh.py",
   "scripts/deploy_evidence_jobs_cache.py",
+  "scripts/deploy_evidence_listing.py",
+  "scripts/deploy_evidence_other_runs.py",
   "scripts/deploy_evidence_partition.py",
   "scripts/deploy_evidence_ratelimit.py",
   "scripts/deploy_evidence_shards.py",
@@ -12114,6 +12344,18 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_lock_identity.sh",
   "scripts/deploy_lock_report.sh",
   "scripts/deploy_postcheck.py",
+  "scripts/deploy_preflight.py",
+  "scripts/deploy_preflight_checks.py",
+  "scripts/deploy_preflight_gap.py",
+  "scripts/deploy_preflight_notice.py",
+  "scripts/deploy_preflight_wait.py",
+  "scripts/deploy_prepare_build.py",
+  "scripts/deploy_prepare_hosts.py",
+  "scripts/deploy_prepare_join.py",
+  "scripts/deploy_prepare_retention.py",
+  "scripts/deploy_prepare_run.py",
+  "scripts/deploy_prepare_state.py",
+  "scripts/deploy_prepare_tick.py",
   "scripts/deploy_proof_refresher.py",
   "scripts/deploy_revision_model.py",
   "scripts/deploy_revision_state.py",
@@ -12122,6 +12364,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_run_worktree.sh",
   "scripts/deploy_ship_images.py",
   "scripts/deploy_status.sh",
+  "scripts/deploy_with_lock.sh",
   "scripts/directives.json",
   "scripts/disk_private_size.py",
   "scripts/disk_runway_fields.py",
@@ -12163,6 +12406,24 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/focus_rollup_rows.py",
   "scripts/focus_shed_green_check.py",
   "scripts/followup_deferral_gate.py",
+  "scripts/followup_dismissals_check.py",
+  "scripts/followup_drain/__init__.py",
+  "scripts/followup_drain/__main__.py",
+  "scripts/followup_drain/batches.py",
+  "scripts/followup_drain/branches.py",
+  "scripts/followup_drain/cli.py",
+  "scripts/followup_drain/config.py",
+  "scripts/followup_drain/decide.py",
+  "scripts/followup_drain/dispatch.py",
+  "scripts/followup_drain/history.py",
+  "scripts/followup_drain/model.py",
+  "scripts/followup_drain/owners.py",
+  "scripts/followup_drain/reading.py",
+  "scripts/followup_drain/render.py",
+  "scripts/followup_drain/store.py",
+  "scripts/followup_drain/tick.py",
+  "scripts/followup_drain/trackers.py",
+  "scripts/fresh_read.py",
   "scripts/function_size_cap.py",
   "scripts/function_size_cap_bash.py",
   "scripts/function_size_cap_cache.py",
@@ -12196,6 +12457,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gc_worktree_locked.sh",
   "scripts/gc_worktree_markers.sh",
   "scripts/gc_worktree_occupancy.sh",
+  "scripts/gc_worktree_read_bound.sh",
   "scripts/gc_worktree_reclaim.sh",
   "scripts/gc_worktree_report.sh",
   "scripts/gc_worktree_rotation.sh",
@@ -12212,6 +12474,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gh-cached-run.sh",
   "scripts/gh_actions_listing.py",
   "scripts/gh_backoff.py",
+  "scripts/gh_bounded_read.py",
   "scripts/gh_cache_proxy.py",
   "scripts/gh_cache_proxy_argv.py",
   "scripts/gh_cache_proxy_budget.py",
@@ -12236,6 +12499,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gpu_training_lease_part05.py",
   "scripts/gpu_training_lease_part06.py",
   "scripts/grok-safe.sh",
+  "scripts/grok_weekly_headroom.py",
   "scripts/guarded-gh-pr-merge.sh",
   "scripts/hcloud-ci-scaler-tick.sh",
   "scripts/hcloud_ci_box_speed.py",
@@ -12264,6 +12528,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_handoff.py",
   "scripts/hcloud_ci_scaler_http.py",
   "scripts/hcloud_ci_scaler_http_cache.py",
+  "scripts/hcloud_ci_scaler_http_direct.py",
   "scripts/hcloud_ci_scaler_identity.py",
   "scripts/hcloud_ci_scaler_kind_floor.py",
   "scripts/hcloud_ci_scaler_labels.py",
@@ -12272,6 +12537,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_listing.py",
   "scripts/hcloud_ci_scaler_match.py",
   "scripts/hcloud_ci_scaler_model.py",
+  "scripts/hcloud_ci_scaler_next_jobs.py",
   "scripts/hcloud_ci_scaler_orphan_gc.py",
   "scripts/hcloud_ci_scaler_plan.py",
   "scripts/hcloud_ci_scaler_pool.py",
@@ -12294,6 +12560,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_reserve.py",
   "scripts/hcloud_ci_scaler_reuse.py",
   "scripts/hcloud_ci_scaler_reuse_admit.py",
+  "scripts/hcloud_ci_scaler_review_lane.py",
+  "scripts/hcloud_ci_scaler_review_loop.py",
   "scripts/hcloud_ci_scaler_router.py",
   "scripts/hcloud_ci_scaler_routing_config.py",
   "scripts/hcloud_ci_scaler_settings.py",
@@ -12339,14 +12607,20 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hstack_pool_mirror_image_cloud.py",
   "scripts/hstack_pool_mirror_image_prune.py",
   "scripts/hstack_pool_mirror_image_record.py",
+  "scripts/hstack_pool_mirror_image_updates.py",
   "scripts/hstack_pool_mirror_review.py",
   "scripts/hstack_pool_mirror_stage.py",
   "scripts/hstack_pool_mirror_stage_checks.py",
   "scripts/hstack_pool_mirror_trust.py",
+  "scripts/image_manifest_check.py",
+  "scripts/image_manifest_config.py",
+  "scripts/image_manifest_contract.py",
+  "scripts/image_manifest_git.py",
   "scripts/install-ao-launchd.sh",
   "scripts/install-ci-heartbeat.sh",
   "scripts/install-ci-pool-guest.sh",
   "scripts/install-ci-ramdisk.sh",
+  "scripts/install-deploy-prepare-launchd.sh",
   "scripts/install-hcloud-ci-scaler-launchd.sh",
   "scripts/install-hcloud-ci-scaler-systemd.sh",
   "scripts/install-host-disk-reclaim-launchd.sh",
@@ -12404,6 +12678,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/lib/linux_runner_disk_readings.sh",
   "scripts/lib/linux_runner_disk_reclaim.sh",
   "scripts/lib/linux_runner_liveness_handoff.sh",
+  "scripts/lib/linux_runner_liveness_joblog.sh",
   "scripts/lib/linux_runner_liveness_readings.sh",
   "scripts/lib/linux_runner_liveness_units.sh",
   "scripts/lib/linux_runner_tmp_reclaim.sh",
@@ -12471,23 +12746,33 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/main_red_attribution.py",
   "scripts/main_red_attribution_report.py",
   "scripts/main_red_bisect.py",
+  "scripts/main_red_evidence.py",
+  "scripts/main_red_files.py",
+  "scripts/main_red_issue.py",
   "scripts/main_red_junit.py",
   "scripts/main_red_probe.py",
+  "scripts/main_red_state.py",
+  "scripts/medium_classes.py",
   "scripts/merge-janitor-tick.sh",
   "scripts/merge_gate_knobs.py",
+  "scripts/merge_hold.py",
+  "scripts/merge_hold_state.py",
   "scripts/merge_janitor_conflicts.py",
   "scripts/merge_janitor_decision.py",
   "scripts/merge_janitor_prefilter.py",
   "scripts/merge_janitor_quota.py",
   "scripts/merge_janitor_repack.py",
   "scripts/merge_janitor_settings.py",
+  "scripts/merge_landing_state.py",
   "scripts/merge_ready_sweep.py",
   "scripts/merge_sweep_common.py",
   "scripts/merge_sweep_deferral.py",
   "scripts/merge_sweep_facts.py",
+  "scripts/merge_sweep_hold.py",
   "scripts/merge_sweep_ledger.py",
   "scripts/merge_sweep_seal.py",
   "scripts/merge_sweep_wrapper.py",
+  "scripts/merge_writer_lease.py",
   "scripts/mint-review-box-tokens.sh",
   "scripts/never_waived_green_check.py",
   "scripts/newest_green_quality_sha.py",
@@ -12495,6 +12780,11 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/operator_signoff.py",
   "scripts/own_pr_review_state.py",
   "scripts/pool_route.py",
+  "scripts/post_merge_build_fingerprint.py",
+  "scripts/post_merge_build_inputs.py",
+  "scripts/post_merge_rebuild.py",
+  "scripts/post_merge_rebuild_record.py",
+  "scripts/post_merge_stack_settled.py",
   "scripts/pr-daemon-runner.sh",
   "scripts/pr-daemon.sh",
   "scripts/pr-finish-deferred-merge-merge.sh",
@@ -12523,6 +12813,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/pr_push_store.py",
   "scripts/pre-merge-checks.d/alembic-union.sh",
   "scripts/pre-merge-checks.d/focus-shed-green.sh",
+  "scripts/pre-merge-checks.d/followup-dismissals.sh",
+  "scripts/pre-merge-checks.d/image-manifest.sh",
   "scripts/pre-merge-checks.d/never-waived-green.sh",
   "scripts/pre-merge-checks.d/retro-finding-closes.sh",
   "scripts/pre-merge-checks.d/retro-findings-valid.sh",
@@ -12533,6 +12825,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/prepush_route.py",
   "scripts/prepush_static_rules.py",
   "scripts/private_patch_scan.py",
+  "scripts/prose_ratchet.py",
   "scripts/provision-linux-ci-runner.d/10-base.sh",
   "scripts/provision-linux-ci-runner.d/20-credentials.sh",
   "scripts/provision-linux-ci-runner.d/30-toolcache.sh",
@@ -12563,11 +12856,13 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/pytest_freshness_watchdog.py",
   "scripts/pytest_lanes.py",
   "scripts/pytest_node_id.py",
+  "scripts/pytest_targeted_report.sh",
   "scripts/python_import_graph.py",
   "scripts/ratchet_base_record.py",
   "scripts/ratchet_inherited_failures.py",
   "scripts/reap-linux-lane-containers.sh",
   "scripts/reap-linux-lane-images.sh",
+  "scripts/reap_orphaned_ci_partitions.py",
   "scripts/reclaim-loopback-timewait.py",
   "scripts/reconcile_deferred_trackers.py",
   "scripts/reconcile_theme_sections.py",
@@ -12576,6 +12871,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/record_coupled_tests.py",
   "scripts/redact_env.py",
   "scripts/redirect_entry_ingest.py",
+  "scripts/regrowth.py",
+  "scripts/regrowth_changes.py",
+  "scripts/regrowth_config.py",
   "scripts/restart-linux-review-runner.sh",
   "scripts/retro/__init__.py",
   "scripts/retro/adapters_claude.py",
@@ -12676,7 +12974,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/review_rung_auth_logs.py",
   "scripts/review_rung_auth_model.py",
   "scripts/review_rung_auth_step.py",
+  "scripts/review_test_high_fold.py",
+  "scripts/review_test_high_gate.sh",
   "scripts/reviewer_key_accounts.py",
+  "scripts/room_lines_hook.sh",
   "scripts/room_reader_stop_hook.py",
   "scripts/ruling_search_comments.py",
   "scripts/ruling_search_core.py",
@@ -12706,6 +13007,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/runner_launchagent_part07.py",
   "scripts/runner_launchagent_part08.py",
   "scripts/runner_launchagent_part09.py",
+  "scripts/runner_launchagent_part10.py",
   "scripts/runner_log_rules.py",
   "scripts/salvage_retention.py",
   "scripts/salvage_retention_compress.py",
@@ -12735,6 +13037,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/shard_wall_budget_reader_contract.py",
   "scripts/shard_wall_budget_render.py",
   "scripts/shard_wall_budget_report.py",
+  "scripts/silent_failure_parse.py",
+  "scripts/source_hygiene.py",
+  "scripts/source_hygiene_patterns.py",
+  "scripts/source_hygiene_text.py",
   "scripts/stacked_pr_notice_status.py",
   "scripts/standing_programmes_kpi.py",
   "scripts/standing_programmes_owner.py",
@@ -12755,6 +13061,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/suite_shard_theme_map.py",
   "scripts/suite_shard_themes.py",
   "scripts/suite_shard_wall_options.py",
+  "scripts/swap-proof.sh",
+  "scripts/swap_proof.py",
+  "scripts/swap_proof_config.py",
   "scripts/sync_redirect_tracker.py",
   "scripts/sync_review_feedback_findings.py",
   "scripts/sync_review_feedback_gh.py",
@@ -12774,6 +13083,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/workspace-volume.sh",
   "scripts/worktree-assert.sh",
   "scripts/worktree-claim-admission.sh",
+  "scripts/worktree-claim-budget-sweep.sh",
   "scripts/worktree-claim-budget.sh",
   "scripts/worktree-claim-classify-diag.sh",
   "scripts/worktree-claim-classify-force.sh",
@@ -12866,23 +13176,14 @@ print((meta.get("title") or "").strip())
 ' "$META_FILE")"
 
 # Sync-PR detection MUST match the merge gate (guarded-gh-pr-merge.sh
-# SYNC_TITLE_RE = ^(chore:\s*hstack sync|Sync HStack) case-insensitive, OR the
-# hstack-sync label). Title-prefix-only detection let a label-only or
-# "Sync HStack"-titled propagation classify as a regular PR, skipping the
-# lean-mode render-blind sentinel so newly-synced canonical paths were
-# mis-flagged MANIFEST_TAMPERED (hstack#1152). The hstack-sync label is
-# operator-applied and already trusted by the merge gate, so honoring it here
-# adds no new smuggle vector beyond what the gate already trusts.
-# Two distinct signals, both needed downstream:
-#   * IS_SYNC_PR        — title OR label; drives the sync (and render-blind)
-#                         review SCOPING (hstack#1152).
-#   * HSTACK_SYNC_LABEL — the operator-applied ``hstack-sync`` LABEL ALONE. The
-#                         oversize-diff deterministic PASS (hstack#1190) gates on
-#                         the label, NOT the title: a title is PR-head content a
-#                         malicious PR could spoof to skip review on a huge diff,
-#                         whereas the label is the operator-applied "pure
-#                         canonical propagation" assertion the merge gate already
-#                         trusts (see CLAUDE.md "hstack-sync label").
+# SYNC_TITLE_RE, case-insensitive, OR the hstack-sync label): title-only
+# detection mis-flagged newly-synced canonical paths MANIFEST_TAMPERED on a
+# label-only propagation (hstack#1152). Two signals, both needed downstream:
+#   * IS_SYNC_PR        — title OR label; drives the review SCOPING.
+#   * HSTACK_SYNC_LABEL — the operator-applied LABEL ALONE, never the title,
+#                         which is PR-head content. It claims pure canonical
+#                         propagation; above the size threshold the claim is
+#                         proven before it skips a review (hstack#7543).
 _SYNC_SIGNALS="$(python3 -c '
 import json, re, sys
 from pathlib import Path
@@ -12914,35 +13215,16 @@ SYNC_AUXILIARY_PATHS=(
 )
 
 # Modified paths for classification come EXCLUSIVELY from the PR's live
-# API file list — never from a local ``git diff``. Local diffs proved
-# unfixably workspace-dependent across three rounds of #1183 review: a
-# stale runner workspace yielded an EMPTY rc=0 list (QTP #2971); a
-# leftover at the right HEAD could carry dirty tracked files; and even a
-# verified reviewed-tree checkout computes against the merge-base of a
-# possibly-STALE local base ref, so a file that current main has since
-# absorbed still appears modified and downgrades a labeled sync PR to
-# regular (#1183 review HIGH, round 4). GitHub's file list is computed
-# server-side against the PR's CURRENT base and is identical for every
-# trigger event, so classification cannot diverge per event or per
-# workspace. Source: the paginated REST list ONLY — ``gh pr view --json
-# files`` is no longer an accepted classification source because it
-# cannot expose rename SOURCE paths (below). Every list source silently
-# truncates (100 entries via gh pr view, 3000 via REST pagination —
-# #1183 review MEDIUMs rounds 2+8), so the list is verified against the
-# PR's authoritative ``changed_files`` COUNT (a server-side scalar, no
-# cap): a mismatch dies loud. Renames: GitHub reports one entry per
-# renamed file whose ``filename`` is the DESTINATION; the renamed-away
-# SOURCE lives in ``previous_filename``. A sync-labeled PR could rename
-# a non-managed consumer file onto a managed/auxiliary destination and
-# the strict sync gate would never see the disappearing source path
-# (#1183 review HIGH, round 9) — so rename sources are fetched and
-# appended to the classification set AFTER the count check (the count
-# covers destination entries only; a rename is one entry). The
-# finding-scope validator's fail-open above is acceptable for finding
-# SCOPING (it keeps every finding); classification GATES the review
-# mode, so it never proceeds on an unverified list. This only feeds
-# (a) the manifest cross-check and (b) PR classification; it never
-# replaces the diff the reviewer reads.
+# paginated REST file list, never from a local ``git diff``: a stale or dirty
+# workspace, or a stale base ref, misread a mixed PR as a sync and the reverse
+# (#1183 rounds 1-4). GitHub computes the list against the PR's CURRENT base, so
+# it is the same for every trigger event. Every list source silently truncates
+# (100 entries via gh pr view, 3000 via REST), so it is verified against the
+# authoritative ``changed_files`` COUNT and a mismatch dies loud. A rename is one
+# entry named by its DESTINATION; its SOURCE (``previous_filename``) is appended
+# AFTER the count check, or a renamed-away consumer file would be invisible to
+# the strict sync gate (#1183 round 9). Classification GATES the review mode, so
+# it never proceeds on an unverified list; it never replaces the diff reviewed.
 MODIFIED_PATHS_FILE="$WORKDIR/modified-paths.txt"
 HSTACK_BASE_REF="${HSTACK_BASE_REF:-origin/main}"
 CHANGED_FILES_COUNT_ERR="$WORKDIR/changed-files-count.err"
@@ -12975,16 +13257,12 @@ MANIFEST_FILE="$WORKDIR/manifest.json"
 HSTACK_MANIFEST_PATH="${HSTACK_MANIFEST_PATH:-.hstack-rendered-hashes.json}"
 HSTACK_CONFIG_PATH="${HSTACK_CONFIG_PATH:-.hstack.yaml}"
 
-# Deferred scoped untracked check (#1183 rounds 8+10, see the identity
-# gate). Untracked files can only poison the working-tree READS below —
-# the manifest copy, the trusted render's .hstack.yaml load, and drift
-# hashing of managed paths (a subset of the PR's modified set). An
-# untracked file at any of THOSE paths (e.g. a leftover shadowing a file
-# the PR deletes) revokes trust; untracked litter elsewhere — including
-# the workflows' own ``.hstack-reviewer/`` overlay — is invisible to
-# every read this script performs and keeps the trusted path. Quoted
-# porcelain entries (paths with special characters) won't string-match;
-# manifest/config/managed paths never carry such characters.
+# Deferred scoped untracked check (#1183 rounds 8+10, see the identity gate).
+# Untracked files can only poison the working-tree READS below: the manifest
+# copy, the render's .hstack.yaml and drift hashing. One at any of THOSE paths
+# revokes trust; litter elsewhere, the workflows' own ``.hstack-reviewer/``
+# included, does not. A quoted porcelain entry (special characters) does not
+# string-match; manifest/config/managed paths never carry such characters.
 if [[ "$CWD_IS_REVIEWED_TREE" == "true" && -s "${CWD_UNTRACKED_PATHS_FILE:-}" ]]; then
   READ_SURFACE_PATHS_FILE="$WORKDIR/read-surface-paths.txt"
   {
@@ -13106,18 +13384,11 @@ EXPECTED_HASHES_FILE="$WORKDIR/expected-hstack-hashes.json"
 # own `.hstack-managed-blocks.json` can be rewritten together with the block.
 EXPECTED_BLOCK_HASHES_FILE="$WORKDIR/expected-hstack-block-hashes.json"
 EXPECTED_HASH_ERROR_FILE="$WORKDIR/expected-hstack-hashes.err"
-# Machine-readable KIND of the render failure, distinct from the human
-# message in EXPECTED_HASH_ERROR_FILE. Exactly ONE site writes
-# ``missing-target-version`` here: the single authoritative remote exact-tag
-# probe at the render-block tail (search "render-blind bootstrap"). That probe
-# marks this ONLY when a REACHABLE canonical source is missing the exact
-# ``refs/tags/v<version>`` — positively proving the pinned tag is unpublished.
-# Every other outcome (tag present, source unreachable/auth, slug unresolvable,
-# or any non-tag render failure: auth, permission, clone-infra, venv, pip,
-# render-code) leaves it empty. The render-blind allowlist fallback (which can
-# redirect canonical findings upstream and flip FAIL->PASS) gates on THIS
-# marker, not on the presence of any render error — a broad or ambiguous render
-# failure must never enable that downgrade; it fails closed (hstack#1352).
+# Machine-readable KIND of the render failure. Exactly ONE site writes
+# ``missing-target-version`` here: the remote exact-tag probe at the render-block
+# tail, when a REACHABLE canonical source lacks ``refs/tags/v<version>``. Any other
+# failure leaves it empty, so the render-blind allowlist fallback, which gates on
+# THIS marker and can flip FAIL->PASS, stays off: it fails closed (hstack#1352).
 EXPECTED_HASH_ERROR_KIND_FILE="$WORKDIR/expected-hstack-hashes.kind"
 POTENTIAL_MANAGED_PATHS_FILE="$WORKDIR/potential-managed-paths.txt"
 # Canonical targets whose rendered BYTES depend on which directory the render
@@ -13275,15 +13546,17 @@ potential = sorted(p for p in modified if p in manifest)
 Path(out_path).write_text("\n".join(potential) + ("\n" if potential else ""), encoding="utf-8")
 PY
 
+# hstack's source keeps the list above empty and the render fills it. A copy that was never rendered would report
+# every new hstack file as an entry the pull request put in the ledger, so a review that has a ledger stops.
+if [[ "$HSTACK_CANONICAL_PATHS_JSON" != *'"'* ]] \
+  && grep -Eq '"[^"]+"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' "$MANIFEST_FILE"; then
+  die "this review script carries no list of canonical paths, so it cannot tell a file of hstack from a path this PR added to ${HSTACK_MANIFEST_PATH}. It is hstack's source, not a rendered copy: run 'hstack sync' on the base branch."
+fi
+
 # Trusted-render opt-out (hstack#1087). A consumer whose managed-path drift is
-# already enforced by the standalone ``managed-drift-guard`` CI gate (manifest +
-# git-diff, no source/wheel) can set AGENT_REVIEW_TRUSTED_RENDER=0 to skip the
-# reviewer's SECOND, redundant render-based drift check. With it off the reviewer
-# runs lean — every modified path is reviewed as ordinary code, exactly the state
-# of a clean application-only PR — so a single canonical reviewer serves both
-# render-mode consumers (e.g. KLLM, cross-org via the wheel-pull) and lean-mode
-# consumers (e.g. QTP) by config, with no fork. Default ON preserves current
-# behavior.
+# already enforced by the standalone ``managed-drift-guard`` CI gate can set
+# AGENT_REVIEW_TRUSTED_RENDER=0 to skip the reviewer's SECOND, render-based drift
+# check: every modified path is then reviewed as ordinary code. Default ON.
 AGENT_REVIEW_TRUSTED_RENDER="${AGENT_REVIEW_TRUSTED_RENDER:-1}"
 #: Round 2 of #5096: whether the modified-path list $1 names the managed-block ledger or a host file it lists
 #: (CLAUDE.md, AGENTS.md). A sync that only repairs a block and its ledger at the same pin changes neither the
@@ -13300,6 +13573,15 @@ sys.exit(0 if isinstance(ledger, dict) and modified.intersection(ledger) else 1)
 ' "$ledger" "$1"
 }
 
+# hstack#7543: whether the hstack-sync label claims pure canonical propagation for a diff above the size threshold: the
+# same bytes and bound as prepare_oversize_sync_diff_body. A size that cannot be read counts as above it.
+labelled_sync_over_threshold() {
+  local bytes=""
+  [[ "${HSTACK_SYNC_LABEL:-false}" == "true" ]] || return 1
+  bytes="$(wc -c < "$DIFF_FILE" | tr -d ' ')" || return 0
+  [[ ! "$bytes" =~ ^[0-9]+$ || "$bytes" -gt "$(oversize_threshold_bytes)" ]]
+}
+
 # Whether the changed paths call for a trusted render, decided before lean mode
 # clears the candidates: trusted_render_state records a lean run that skipped a
 # needed render as ``unavailable``, never as ``not-needed`` (hstack#6835).
@@ -13312,6 +13594,19 @@ if [[ -s "$POTENTIAL_MANAGED_PATHS_FILE" ]] \
 fi
 
 NEEDS_TRUSTED_RENDER=false
+# The clean checkout of REVIEW_SHA that the render and the drift hashes read; empty, the workspace.
+TRUSTED_RENDER_TREE=""
+if labelled_sync_over_threshold; then
+  AGENT_REVIEW_TRUSTED_RENDER=1
+  log "hstack-sync label on a diff above $(oversize_threshold_bytes) bytes: its files are compared with the pinned hstack render, also in lean mode (hstack#7543)."
+  if [[ "$CWD_IS_REVIEWED_TREE" != "true" ]]; then
+    if tree_note="$(validate_agent_review_tree "${AGENT_REVIEW_TREE:-}" 2>&1)"; then
+      TRUSTED_RENDER_TREE="$AGENT_REVIEW_TREE"
+    else
+      log "the workspace is not the reviewed tree and no other checkout stands in for it: $tree_note"
+    fi
+  fi
+fi
 if [[ "$AGENT_REVIEW_TRUSTED_RENDER" == "0" ]]; then
   # Lean mode: drop any managed-path candidates so downstream classification
   # sees the same "nothing managed" state as an app-only PR (no render attempt,
@@ -13319,17 +13614,11 @@ if [[ "$AGENT_REVIEW_TRUSTED_RENDER" == "0" ]]; then
   : > "$POTENTIAL_MANAGED_PATHS_FILE"
   log "AGENT_REVIEW_TRUSTED_RENDER=0: skipping the reviewer's trusted-render drift check (managed-drift-guard CI gate enforces drift instead)."
   # hstack#1128: lean mode has NO ground truth for canonical-path membership,
-  # exactly like a trusted-render FAILURE. On a SYNC PR ONLY (matching the merge
-  # gate: sync title OR the hstack-sync label, via $IS_SYNC_PR — hstack#1152),
-  # emit the render-blind sentinel so the PR classifies as is_sync_pr_render_blind
-  # and the prompt's CANONICAL_RENDER_ERROR sync exception downgrades
-  # new-canonical MANIFEST_TAMPERED entries. A file first shipped in the sync
-  # TARGET version is absent from the baked allowlist (regenerated from the
-  # consumer's CURRENT/base pin), so without this it is falsely flagged
-  # MANIFEST_TAMPERED (QTP #2884: scripts/gc-stale-docker-stacks.sh on a
-  # 0.11.44->0.11.46 sync). Non-sync PRs leave the file EMPTY -> classification
-  # AND tamper-flagging unchanged, preserving the hstack#433 round-2 anti-smuggle
-  # invariant.
+  # exactly like a trusted-render FAILURE. On a SYNC PR ONLY ($IS_SYNC_PR: title
+  # or label, hstack#1152), emit the render-blind sentinel, so a file first shipped
+  # in the sync TARGET version, absent from the baked allowlist, is not falsely
+  # flagged MANIFEST_TAMPERED. Non-sync PRs leave the file EMPTY: tamper-flagging
+  # is unchanged, preserving the hstack#433 round-2 anti-smuggle invariant.
   if [[ "$IS_SYNC_PR" == "true" ]]; then
     printf '%s\n' "trusted hstack render not performed: AGENT_REVIEW_TRUSTED_RENDER=0 (lean mode); managed-path drift is enforced independently by the managed-drift-guard CI gate, so no expected hashes are available for sync-PR manifest scoping (hstack#1128)." > "$EXPECTED_HASH_ERROR_FILE"
     log "AGENT_REVIEW_TRUSTED_RENDER=0 on a sync-titled PR: emitting render-blind sentinel so new-canonical manifest entries are not mis-flagged as MANIFEST_TAMPERED (hstack#1128)."
@@ -13338,32 +13627,24 @@ elif [[ "$RENDER_REQUIRED_BY_PATHS" == "true" ]]; then
   NEEDS_TRUSTED_RENDER=true
 fi
 
-if [[ "$NEEDS_TRUSTED_RENDER" == "true" && "$CWD_IS_REVIEWED_TREE" != "true" ]]; then
-  # The trusted render compares rendered canonical hashes against the LOCAL
-  # working tree (drift hashing runs on $PWD files) and reads the pinned
-  # version from the LOCAL $HSTACK_CONFIG_PATH. With the workspace not at the
-  # reviewed tree those reads would describe the wrong tree, so surface the
-  # no-ground-truth state through the established render-error sentinel
-  # instead of computing garbage drift (hstack#1178). On sync PRs the
-  # classifier then takes the render-blind path; the prompt already treats
-  # CANONICAL_RENDER_ERROR as a non-finding.
+if [[ "$NEEDS_TRUSTED_RENDER" == "true" && "$CWD_IS_REVIEWED_TREE" != "true" && -z "$TRUSTED_RENDER_TREE" ]]; then
+  # The trusted render hashes the LOCAL working tree and reads the pin from the LOCAL
+  # $HSTACK_CONFIG_PATH. With the workspace not at the reviewed tree those reads describe
+  # the wrong tree, so surface the no-ground-truth state through the render-error sentinel
+  # (hstack#1178): a sync PR then takes the render-blind path, never garbage drift.
   printf '%s\n' "trusted hstack render not performed: workspace HEAD (${CWD_HEAD_SHA:-unavailable}) has no lineage to the reviewed SHA (${REVIEW_SHA}), so rendered hashes cannot be compared against the reviewed tree (hstack#1178)." > "$EXPECTED_HASH_ERROR_FILE"
   log "trusted render skipped: workspace is not the reviewed tree (hstack#1178); emitting the render-error sentinel."
   NEEDS_TRUSTED_RENDER=false
 fi
 
-# Resolve the MAIN-owned canonical hstack slug used both for the trusted-render
-# clone fallback AND the render-blind exact-tag probe (hstack#1352). NEVER
-# derived from the PR-head ``.hstack.yaml`` ($HSTACK_CONFIG_PATH): a PR could
-# plant a malicious ``# Source of truth:`` there and redirect the clone + the
-# downstream pip install, or the probe, to attacker-controlled bytes (#1092
-# HIGH). Order: (1) HSTACK_SOURCE_REPO env override; (2) the MAIN-owned
-# HSTACK_TRUSTED_CONFIG_PATH ``# Source of truth:`` comment (only when set) —
-# so a consumer under a different org with an anonymized upstream slug resolves
-# its OWN mirror; (3) the hardcoded canonical default. Echoes the resolved slug
-# on stdout. Returns 2 (writing the lookup stderr to $1) when a provided trusted
-# config cannot be read, so callers fail closed rather than trust a partial
-# resolution.
+# Resolve the MAIN-owned canonical hstack slug of the source clones and of the
+# render-blind exact-tag probe (hstack#1352). NEVER derived from the PR-head
+# ``.hstack.yaml`` ($HSTACK_CONFIG_PATH), where a PR could redirect the clone to
+# attacker-controlled bytes (#1092 HIGH). Order: (1) HSTACK_SOURCE_REPO; (2) the
+# ``# Source of truth:`` comment of the MAIN-owned HSTACK_TRUSTED_CONFIG_PATH, so
+# a consumer resolves its OWN mirror; (3) the canonical default. Prints the slug.
+# Returns 2 (the lookup stderr in $1) when a provided trusted config cannot be
+# read, so callers fail closed rather than trust a partial resolution.
 resolve_trusted_hstack_slug() {
   local lookup_err="$1"
   local slug="${HSTACK_SOURCE_REPO:-}"
@@ -13401,7 +13682,8 @@ PY
 }
 
 if [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
-  if [[ ! -f "$HSTACK_CONFIG_PATH" ]]; then
+  render_config="${TRUSTED_RENDER_TREE:+$TRUSTED_RENDER_TREE/}$HSTACK_CONFIG_PATH"
+  if [[ ! -f "$render_config" ]]; then
     {
       echo "trusted hstack render unavailable: $HSTACK_CONFIG_PATH is missing, but trusted manifest verification is required."
       if grep -Fxq -- "$HSTACK_MANIFEST_PATH" "$MODIFIED_PATHS_FILE"; then
@@ -13416,84 +13698,36 @@ if [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
     } > "$EXPECTED_HASH_ERROR_FILE"
   else
     hstack_version_rc=0
-    hstack_version="$(
-      python3 - "$HSTACK_CONFIG_PATH" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-pattern = re.compile(r"^\s*hstack_version\s*:\s*(.*?)\s*(?:#.*)?$")
-for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
-    match = pattern.match(line)
-    if match is None:
-        continue
-    value = match.group(1).strip().strip("'\"")
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-.][A-Za-z0-9.]+)?", value):
-        print(f"invalid hstack_version value in .hstack.yaml: {value!r}", file=sys.stderr)
-        raise SystemExit(2)
-    print(value)
-    raise SystemExit(0)
-print("missing top-level hstack_version in .hstack.yaml", file=sys.stderr)
-raise SystemExit(2)
-PY
-    )" || hstack_version_rc=$?
+    hstack_version="$(previous_hstack_version "$render_config")" || hstack_version_rc=$?
     if [[ "$hstack_version_rc" -ne 0 ]]; then
       echo "trusted hstack render unavailable: could not parse .hstack.yaml hstack_version." > "$EXPECTED_HASH_ERROR_FILE"
     else
       VERIFY_SRC="$WORKDIR/hstack-v${hstack_version}"
       VERIFY_VENV="$WORKDIR/hstack-verify-venv"
-      HSTACK_VERIFY_PYTHON="${HSTACK_VERIFY_PYTHON:-}"
+      HSTACK_VERIFY_PYTHON="$(hstack_runtime_python)"
       HSTACK_TRUSTED_SOURCE="${HSTACK_TRUSTED_SOURCE:-}"
       HSTACK_TRUSTED_CONFIG_PATH="${HSTACK_TRUSTED_CONFIG_PATH:-}"
-      if [[ -z "$HSTACK_VERIFY_PYTHON" ]]; then
-        if command -v python3.12 >/dev/null 2>&1; then
-          HSTACK_VERIFY_PYTHON="python3.12"
-        else
-          HSTACK_VERIFY_PYTHON="python3"
-        fi
-      fi
       clone_ok=false
       WHEEL_PATH=""
       if [[ -n "${HSTACK_PACKAGE_TOKEN:-}" && -z "$HSTACK_TRUSTED_SOURCE" ]]; then
-        # hstack#1068 Phase 2: pull the pinned wheel from the PRIVATE ghcr
-        # package instead of cloning the source repo. A cross-org consumer
-        # (e.g. KLLM under Datasight-Platform) whose reviewer account cannot
-        # read the private hstack SOURCE sets HSTACK_PACKAGE_TOKEN (a classic
-        # ``read:packages`` PAT) in CI; the wheel bundles ``resources/templates``
-        # + the render engine, which is exactly what the render below needs (it
-        # reads ``hstack.__file__/resources/templates`` from the INSTALLED
-        # package). When HSTACK_PACKAGE_TOKEN is UNSET the behavior is unchanged
-        # (source clone below), so this is inert until a consumer opts in.
-        HSTACK_PACKAGE_REF="${HSTACK_PACKAGE_REF:-ghcr.io/hadrien-de-march/hstack}"
-        HSTACK_PACKAGE_USER="${HSTACK_PACKAGE_USER:-hadrien-de-march}"
-        oras_cfg="$WORKDIR/oras-auth.json"
+        # hstack#1068 Phase 2: a consumer whose reviewer account cannot read the private hstack SOURCE sets
+        # HSTACK_PACKAGE_TOKEN (a classic ``read:packages`` PAT) in CI; the pinned wheel bundles the templates and the
+        # render engine the render below needs. Unset, the source clone below is used.
         pull_dir="$WORKDIR/hstack-wheel"
         mkdir -p "$pull_dir"
-        if ! command -v oras >/dev/null 2>&1; then
-          echo "trusted hstack render unavailable: HSTACK_PACKAGE_TOKEN is set but 'oras' is not on PATH; install oras in the reviewer workflow to pull the wheel." > "$EXPECTED_HASH_ERROR_FILE"
-        elif ! printf '%s' "$HSTACK_PACKAGE_TOKEN" | oras login ghcr.io -u "$HSTACK_PACKAGE_USER" --password-stdin --registry-config "$oras_cfg" > "$WORKDIR/oras-login.out" 2> "$WORKDIR/oras-login.err"; then
-          {
-            echo "trusted hstack render unavailable: 'oras login ghcr.io' failed (check HSTACK_PACKAGE_TOKEN has read:packages and access to the package)."
-            sed 's/^/[oras login] /' "$WORKDIR/oras-login.err"
-          } > "$EXPECTED_HASH_ERROR_FILE"
-        elif ! ( cd "$pull_dir" && oras pull "${HSTACK_PACKAGE_REF}:v${hstack_version}" --registry-config "$oras_cfg" ) > "$WORKDIR/oras-pull.out" 2> "$WORKDIR/oras-pull.err"; then
-          # Deliberately NOT classified missing-target-version: an oras pull
-          # failure does not cleanly separate "package version unpublished"
-          # from a transient/permission registry error, and the safe
-          # direction is to fall back to regular review rather than risk the
-          # render-blind allowlist downgrade (hstack#1352). Consumers that
-          # need the bootstrap fallback use a local HSTACK_TRUSTED_SOURCE,
-          # whose tag-existence check IS an unambiguous positive signal.
+        if ! login_hstack_package_registry "$WORKDIR/hstack-login.txt"; then
+          sed '1s/^/trusted hstack render unavailable: /' "$WORKDIR/hstack-login.txt" > "$EXPECTED_HASH_ERROR_FILE"
+        elif ! ( cd "$pull_dir" && oras pull "${HSTACK_PACKAGE_REF}:v${hstack_version}" --registry-config "$WORKDIR/oras-auth.json" ) > "$WORKDIR/oras-pull.out" 2> "$WORKDIR/oras-pull.err"; then
+          # Deliberately NOT classified missing-target-version (hstack#1352): an oras pull failure does not tell an
+          # unpublished version from a registry error, so it falls back to regular review, never to the render-blind
+          # allowlist. A consumer that needs that bootstrap fallback uses a local HSTACK_TRUSTED_SOURCE.
           {
             echo "trusted hstack render unavailable: 'oras pull ${HSTACK_PACKAGE_REF}:v${hstack_version}' failed."
             sed 's/^/[oras pull] /' "$WORKDIR/oras-pull.err"
           } > "$EXPECTED_HASH_ERROR_FILE"
         else
-          # Pick the pulled wheel via a glob loop, NOT ``ls … | head`` — under
-          # ``set -euo pipefail`` an empty glob makes ``ls`` exit non-zero and
-          # aborts the script before the no-wheel diagnostic below can fire
-          # (KLLM#592 review MEDIUM). The unmatched glob iterates once as the
-          # literal pattern, which ``[[ -e ]]`` skips, leaving WHEEL_PATH empty.
+          # A glob loop, NOT ``ls … | head``: under ``set -euo pipefail`` an empty glob makes ``ls`` abort the
+          # script before the no-wheel diagnostic below. The unmatched glob is the literal pattern, which is skipped.
           WHEEL_PATH=""
           for _candidate_whl in "$pull_dir"/hstack-*.whl; do
             [[ -e "$_candidate_whl" ]] || continue
@@ -13525,26 +13759,17 @@ PY
             echo "trusted hstack render unavailable: HSTACK_TRUSTED_SOURCE '$HSTACK_TRUSTED_SOURCE' does not contain tag v${hstack_version}."
             sed 's/^/[git rev-parse] /' "$WORKDIR/hstack-source-tag.err"
           } > "$EXPECTED_HASH_ERROR_FILE"
-          # NOT a missing-target-version signal here: whether the pinned tag is
-          # genuinely unpublished is decided by the single authoritative remote
-          # exact-tag probe after the render block (hstack#1352), which is
-          # path-independent and immune to local object corruption. A local
-          # rev-parse failure alone (corrupt/unreadable object with the ref
-          # present) must not enable the downgrade.
+          # NOT a missing-target-version signal: only the remote exact-tag probe after the render block decides
+          # that (hstack#1352), since a corrupt local object fails here too and must not enable the downgrade.
         elif ! git clone --local --no-hardlinks --no-checkout "$HSTACK_TRUSTED_SOURCE" "$VERIFY_SRC" > "$WORKDIR/hstack-local-clone.out" 2> "$WORKDIR/hstack-local-clone.err"; then
           {
             echo "trusted hstack render unavailable: failed to clone local HSTACK_TRUSTED_SOURCE '$HSTACK_TRUSTED_SOURCE'."
             sed 's/^/[git clone] /' "$WORKDIR/hstack-local-clone.err"
           } > "$EXPECTED_HASH_ERROR_FILE"
         elif ! git -C "$VERIFY_SRC" checkout --detach "v${hstack_version}" > "$WORKDIR/hstack-local-checkout.out" 2> "$WORKDIR/hstack-local-checkout.err"; then
-          # NOT a missing-target-version signal (hstack#1352 review HIGH): the
-          # ``rev-parse --verify`` above already PROVED the tag exists in
-          # HSTACK_TRUSTED_SOURCE, and this is a ``--local`` clone of that same
-          # source, so the tag is present in VERIFY_SRC too. A checkout failure
-          # here is therefore a filesystem / permission / object-corruption
-          # error, NOT an unpublished tag. Leaving the kind marker empty keeps
-          # the render-blind allowlist fallback DISABLED so the sync fails
-          # closed (regular review blocks), never open.
+          # NOT a missing-target-version signal (hstack#1352): the ``rev-parse --verify`` above PROVED the tag exists
+          # in the source of this ``--local`` clone, so this is a filesystem or object error. The kind marker stays
+          # empty, so the render-blind fallback stays DISABLED and the sync fails closed.
           {
             echo "trusted hstack render unavailable: failed to check out tag v${hstack_version} from HSTACK_TRUSTED_SOURCE '$HSTACK_TRUSTED_SOURCE'."
             sed 's/^/[git checkout] /' "$WORKDIR/hstack-local-checkout.err"
@@ -13553,11 +13778,8 @@ PY
           clone_ok=true
         fi
       else
-        # Resolve the trusted-render clone slug via the shared MAIN-owned
-        # resolver (see resolve_trusted_hstack_slug above; hstack#797 +
-        # hstack#1087 S4). On a trusted-config lookup failure fail closed by
-        # recording the render error, so the clone below is skipped rather than
-        # run against an untrusted/partial slug.
+        # The shared MAIN-owned resolver above names the clone slug. When its lookup fails, the render error is
+        # recorded and the clone is skipped, never run against an untrusted or partial slug.
         source_repo_lookup_err="$WORKDIR/hstack-source-repo.err"
         : > "$source_repo_lookup_err"
         if ! HSTACK_SOURCE_REPO="$(resolve_trusted_hstack_slug "$source_repo_lookup_err")"; then
@@ -13577,9 +13799,6 @@ PY
             echo "  - point the ``# Source of truth:`` comment in the trusted .hstack.yaml at a reachable mirror."
             sed 's/^/[gh repo clone] /' "$WORKDIR/hstack-clone.err"
           } > "$EXPECTED_HASH_ERROR_FILE"
-          # NOTE: whether this failure means the tag is genuinely unpublished
-          # (vs unreachable/auth) is decided by the single authoritative remote
-          # exact-tag probe after the render block (hstack#1352), not here.
         else
           clone_ok=true
         fi
@@ -13600,8 +13819,8 @@ PY
           echo "trusted hstack render unavailable: failed to install hstack v${hstack_version} from '${WHEEL_PATH:-$VERIFY_SRC}'."
           sed 's/^/[pip install] /' "$WORKDIR/hstack-pip.err"
         } > "$EXPECTED_HASH_ERROR_FILE"
-      # The render runs from the neutral $WORKDIR; the checkout is only its first argument ($OLDPWD, set by cd).
-      elif ! (cd "$WORKDIR" && exec "$VERIFY_VENV/bin/python" -I - "$OLDPWD" "$EXPECTED_HASHES_FILE" "$UNVERIFIABLE_RENDER_PATHS_FILE" "$UNVERIFIABLE_RENDER_ERROR_FILE" "$EXPECTED_BLOCK_HASHES_FILE") > "$WORKDIR/hstack-render.out" 2> "$WORKDIR/hstack-render.err" <<'PY'
+      # The render runs from the neutral $WORKDIR; the reviewed tree is only its first argument ($OLDPWD: the workspace).
+      elif ! (cd "$WORKDIR" && exec "$VERIFY_VENV/bin/python" -I - "${TRUSTED_RENDER_TREE:-$OLDPWD}" "$EXPECTED_HASHES_FILE" "$UNVERIFIABLE_RENDER_PATHS_FILE" "$UNVERIFIABLE_RENDER_ERROR_FILE" "$EXPECTED_BLOCK_HASHES_FILE") > "$WORKDIR/hstack-render.out" 2> "$WORKDIR/hstack-render.err" <<'PY'
 import json
 import shutil
 import subprocess
@@ -13867,7 +14086,7 @@ python3 - \
   "$EXPECTED_HASH_ERROR_FILE" \
   "$DRIFT_LIST_FILE" \
   "$HSTACK_REVIEW_CONTEXT_FILE" \
-  "$PWD" \
+  "${TRUSTED_RENDER_TREE:-$PWD}" \
   "${SYNC_AUXILIARY_PATHS[@]}" <<'PY'
 from __future__ import annotations
 
@@ -14249,8 +14468,8 @@ hstack_sync_label = os.environ.get("HSTACK_SYNC_LABEL") == "true"
 # so every canonical-path finding redirects. Security: the allowlist cannot
 # detect drifted (tampered) canonical content the way a trusted render can
 # (hstack#433), so this is a deliberate, label-gated, LOUD trust extension for
-# the bootstrap window only — strictly narrower than the oversize path, which
-# skips deep review entirely under the same label.
+# the bootstrap window only. It only scopes findings: a diff above the size
+# threshold is never passed unread or shortened on this list (hstack#7543).
 #
 # hstack#1352 (agent-review HIGH): gate on `missing_target_version` — the
 # POSITIVE tag-absent marker — NOT on the mere presence of any render error.
@@ -14620,19 +14839,13 @@ HSTACK_MANIFEST_MISSING_COUNT="$(awk -F': ' '/^MANIFEST_MISSING_PATHS_COUNT:/{pr
 HSTACK_MANIFEST_MISMATCHED_COUNT="$(awk -F': ' '/^MANIFEST_HASH_MISMATCHED_PATHS_COUNT:/{print $2; exit}' "$HSTACK_REVIEW_CONTEXT_FILE")"
 log "sync-PR detection: PR_KIND=${HSTACK_PR_KIND}; managed=${HSTACK_MANAGED_COUNT}; drifted=${HSTACK_DRIFT_COUNT}; manifest_tampered=${HSTACK_TAMPERED_COUNT:-0}; manifest_missing=${HSTACK_MANIFEST_MISSING_COUNT:-0}; manifest_hash_mismatched=${HSTACK_MANIFEST_MISMATCHED_COUNT:-0}"
 # The degraded-verification state is decided HERE, by the runner, and it fails
-# the job. An earlier revision delegated it to the reviewer through a prompt
-# instruction, which CANNOT work: the finding-scope validator (hstack#1098)
-# drops every finding citing a file outside the diff, and a runner fault cites
-# no file the PR touched -- so the finding was deleted and, being the only
-# blocking one, took the FAIL down to PASS with it. A defect in our own
-# verification must not depend on a reviewer choosing to report it, still less
-# survive a mechanism built to delete exactly that shape of finding.
+# the job. A reviewer cannot report it: the finding-scope validator (hstack#1098)
+# drops every finding citing a file outside the diff, and a runner fault cites no
+# file the PR touched, so its deletion would turn the FAIL into a PASS.
 #
 # ``sed`` rather than ``awk -F': '``: the reason is prose that contains its own
-# ": " (``OSError: [Errno 2] ...``), and field 2 of that is the word "OSError".
-# No ``| head -n1`` either -- the classifier collapses the reason to ONE line, so
-# a pipe here would buy nothing and put a SIGPIPE inside a command substitution
-# under ``set -o pipefail``.
+# ": ". No ``| head -n1`` either: the classifier already writes ONE line, and a
+# pipe here would risk a SIGPIPE under ``set -o pipefail``.
 HSTACK_UNVERIFIABLE_READ_ERROR="$(sed -n 's/^UNVERIFIABLE_RENDER_PATHS_READ_ERROR: //p' "$HSTACK_REVIEW_CONTEXT_FILE")"
 if [[ -n "$HSTACK_UNVERIFIABLE_READ_ERROR" ]]; then
   AGENT_REVIEW_DEGRADED_SCOPING_NOTE="Canonical-path verification is degraded and this job fails for that reason alone: ${HSTACK_UNVERIFIABLE_READ_ERROR} No paths were excluded from the integrity comparisons, so a checkout-dependent target may report a spurious drift or hash mismatch AND still carries the upstream-redirect privilege that lets tampered canonical content go unscored. The reviewer cascade was skipped because its canonical scoping could not be trusted. Fix the runner (the [hstack render] lines in this job log carry the cause) and re-run this job (hstack#1812)."
@@ -14651,19 +14864,17 @@ prepare_large_diff_body "$DIFF_FILE" "$LARGE_DIFF_SUMMARY_FILE"
 # hstack#6128: measured on the whole diff, before the steps below drop or stub a managed section.
 prepare_consumer_removals "$AGENT_REVIEW_DIFF_BODY_FILE" "$HSTACK_REVIEW_CONTEXT_FILE"
 
-# hstack#1190: if the finalized diff body still exceeds the reviewer context
-# window, shrink it to the non-canonical subset or (for an hstack-sync-labeled
-# pure-canonical sync) mark it for a deterministic PASS — instead of feeding a
-# doomed >1M-token prompt to the cascade and synthesizing INFRASTRUCTURE.
-# hstack#2206: base-declared review.generated_paths globs are fetched ONLY when
-# the body is over the threshold (the function re-measures the authenticated
-# bytes itself), so a normal-size review makes no extra API call.
+# hstack#1190: a finalized diff body over the reviewer context window is reduced to its non-canonical subset or, for
+# an hstack-sync-labeled pure-canonical sync, marked for a deterministic PASS, never fed to the cascade as it is.
+# hstack#2206, hstack#7539: base-declared review.generated_paths globs are fetched ONLY when the body is over what one
+# reviewer call can carry, so a normal-size review makes no extra API call.
 OVERSIZE_SUBSET_FILE="$WORKDIR/oversize-non-canonical-subset.diff"
 OVERSIZE_GENERATED_GLOBS_FILE="$WORKDIR/review-generated-paths.txt"
 : > "$OVERSIZE_GENERATED_GLOBS_FILE"
-if [[ "$(wc -c < "$AGENT_REVIEW_DIFF_BODY_FILE" | tr -d ' ')" -gt "$(oversize_threshold_bytes)" ]]; then
+OVERSIZE_FULL_DIFF_BYTES="$(wc -c < "$AGENT_REVIEW_DIFF_BODY_FILE" | tr -d ' ')"
+if [[ "$OVERSIZE_FULL_DIFF_BYTES" -gt "$(generated_omission_limit_bytes)" ]]; then
   if ! resolve_review_generated_paths "$OVERSIZE_GENERATED_GLOBS_FILE"; then
-    log "oversize diff: review.generated_paths unavailable (logged above); only the canonical-subset arm applies."
+    log "oversize diff: review.generated_paths unavailable (logged above); no generated file is left out."
   fi
 fi
 # hstack#3325: only generated files PROVEN by their committed SHA256SUMS reach the drop below.
@@ -14673,18 +14884,17 @@ verify_generated_against_manifests "$AGENT_REVIEW_DIFF_BODY_FILE" "$OVERSIZE_GEN
   "$OVERSIZE_VERIFIED_GENERATED_FILE" "$GENERATED_MANIFEST_FINDINGS_FILE"
 prepare_oversize_sync_diff_body "$AGENT_REVIEW_DIFF_BODY_FILE" "$OVERSIZE_SUBSET_FILE" \
   "$HSTACK_REVIEW_CONTEXT_FILE" "$OVERSIZE_VERIFIED_GENERATED_FILE"
-# One copy per group of byte-identical mirror files. It runs AFTER the
-# context-window step because the generated-data proofs there hash each producer
-# section exactly; the sealed input and the 900000-byte bound below then measure
-# the deduplicated body. Nothing to do when no diff will be reviewed.
-# The hunks of every managed path proven identical to the trusted render become one stub line each, so the
-# reviewer input and the cost estimate below carry only what the reviewer grades. After the context-window
-# step (whose generated-data proofs hash the producer sections exactly) and before the mirror dedupe.
+omit_generated_over_single_call_bound "$OVERSIZE_FULL_DIFF_BYTES" "$AGENT_REVIEW_DIFF_BODY_FILE" \
+  "$OVERSIZE_SUBSET_FILE" "$OVERSIZE_VERIFIED_GENERATED_FILE"
+# Both steps run AFTER the omissions above, whose generated-data proofs hash each producer section exactly, and
+# before the input is sealed and sized: the hunks of a managed path proven identical to the trusted render become one
+# stub line, and a group of byte-identical mirror files keeps one copy. Nothing to do when no diff will be reviewed.
 if [[ "$AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS" != "yes" && -z "$AGENT_REVIEW_OVERSIZE_REFUSAL" ]]; then
   elide_verified_render_sections "$AGENT_REVIEW_DIFF_BODY_FILE" "$HSTACK_REVIEW_CONTEXT_FILE"
   dedupe_mirror_file_sections "$AGENT_REVIEW_DIFF_BODY_FILE"
 fi
 
+[[ -z "$AGENT_REVIEW_LABEL_PASS_REFUSAL" ]] || record_runner_note "$AGENT_REVIEW_LABEL_PASS_REFUSAL"
 # Runs against the FINALIZED diff body, so the record set it reads is the one
 # the reviewer will actually see. No-op (and no gh call) unless the PR carries a
 # docs/dispositions/ record. hstack#1533.
@@ -14982,7 +15192,7 @@ PY
     echo
     printf '%s\n' "$AGENT_REVIEW_PRIOR_ROUND_CONTEXT"
   fi
-  # Founders' decision 2026-12-21: the class list every MEDIUM finding declares.
+  # Decision of the founders, 2026-12-21: the class list every MEDIUM finding declares.
   echo
   printf '%s\n' "$AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT"
   echo
@@ -15204,7 +15414,7 @@ JSON
 # Invoke reviewer CLIs
 # ---------------------------------------------------------------------------
 
-# Extract the first balanced top-level JSON object from a file AND validate
+# Extract the one JSON object that holds the verdict from a file AND validate
 # it against the required review schema. Returns non-zero if the payload is
 # missing a required field, uses an unknown verdict/severity value, or is
 # otherwise schema-invalid. Any "parseable JSON" that does not match the
@@ -15275,120 +15485,6 @@ if isinstance(outer, dict):
         if isinstance(result, str) and result.strip():
             raw = result
 
-# Walk every ``{`` position in ``text`` and ``raw_decode`` from there.
-# Return the first JSON object that ALSO matches the review schema —
-# not the first syntactically-valid JSON, because prose notes may
-# contain stray JSON-looking payloads (``note {"foo": 1}\n
-# {"verdict": "PASS", "findings": []}``) and we want the review, not
-# the note. hstack#61 flagged both the trailing-prose case AND the
-# leading-prose case; this scan covers both.
-#
-# Applied to BOTH the fenced-block inner text AND the unfenced raw,
-# because a fenced reviewer output like ``\`\`\`json\nnote {"foo": 1}\n
-# {"verdict":"PASS","findings":[]}\n\`\`\``` has the same leading-prose
-# structure as the unfenced case — the old first-``{``-to-last-``}``
-# span heuristic on the fenced inner would pick up the prose noise
-# instead of the review.
-def _looks_like_review(obj: object) -> bool:
-    if not isinstance(obj, dict):
-        return False
-    keys = set(obj)
-    required = {"verdict", "findings"}
-    allowed = required | {"redirect_to_hstack", "deferred_originals", "prior_findings", "prior_redirects"}
-    if not required.issubset(keys):
-        return False
-    if not keys.issubset(allowed):
-        return False
-    if obj.get("verdict") not in ("PASS", "FAIL"):
-        return False
-    if not isinstance(obj.get("findings"), list):
-        return False
-    return True
-
-
-def _scan_for_review_payload(text: str) -> tuple[object | None, object | None]:
-    """Return (schema-shaped payload, first parseable JSON) from text.
-
-    Both slots may be None. Caller prefers schema-shaped when present and
-    falls back to any parseable JSON so schema validation below can emit
-    a specific rejection reason instead of a bare "no JSON found".
-    """
-    decoder = json.JSONDecoder()
-    payload: object | None = None
-    first_valid_json: object | None = None
-    idx = 0
-    while True:
-        brace = text.find("{", idx)
-        if brace == -1:
-            break
-        try:
-            candidate, _end = decoder.raw_decode(text[brace:])
-        except json.JSONDecodeError:
-            idx = brace + 1
-            continue
-        if first_valid_json is None:
-            first_valid_json = candidate
-        if _looks_like_review(candidate):
-            payload = candidate
-            break
-        idx = brace + 1
-    return payload, first_valid_json
-
-
-# Match ANY content between fences, not just content starting with ``{``.
-# A reviewer that writes ``\`\`\`json\nnote {...}\n{"verdict":"PASS",...}
-# \n\`\`\``` has leading prose inside the fence — the old pattern
-# ``(\{[\s\S]*\})`` insisted the captured group start with ``{`` and
-# skipped that case entirely, making the fenced leading-prose scenario
-# unreachable. Capture the raw inner text and let the schema-aware
-# scanner walk every ``{`` position inside.
-fence = re.search(
-    r"```(?:json)?\s*([\s\S]*?)\s*```",
-    raw,
-    flags=re.DOTALL,
-)
-if fence:
-    inner = fence.group(1)
-    if "{" not in inner:
-        # Fenced block matched the outer regex but contains no ``{`` —
-        # reviewer emitted ``\`\`\`json\n<no object>\n\`\`\``` or similar.
-        # Surface the fenced content so CI logs name the cause instead
-        # of silently exiting via ``payload is None``.
-        print(
-            "agent-review extract_json: fenced block contained no '{' character.",
-            file=sys.stderr,
-        )
-        print(
-            "agent-review extract_json: fenced inner (first 500 chars):",
-            file=sys.stderr,
-        )
-        print(inner[:500], file=sys.stderr)
-        payload = None
-    else:
-        payload, fallback = _scan_for_review_payload(inner)
-        if payload is None and fallback is not None:
-            payload = fallback
-        if payload is None:
-            # Fenced block had ``{`` chars but no parseable object from any
-            # of them. Print the inner so the operator can diagnose.
-            print(
-                "agent-review extract_json: fenced block had no parseable JSON object.",
-                file=sys.stderr,
-            )
-            print(
-                "agent-review extract_json: fenced inner (first 500 chars):",
-                file=sys.stderr,
-            )
-            print(inner[:500], file=sys.stderr)
-else:
-    payload, fallback = _scan_for_review_payload(raw)
-    if payload is None and fallback is not None:
-        payload = fallback
-if payload is None:
-    if not fence:
-        print("agent-review extract_json: no parseable JSON object in the reviewer output.", file=sys.stderr)
-    sys.exit(1)
-
 # hstack#5560: every schema refusal below names its rule and the value it saw,
 # on ONE stderr line, before the same silent-stdout exit 1. Without it a JSON
 # that PARSED but failed the schema (ShapeVibeManager#177: a fenced
@@ -15409,6 +15505,62 @@ def _schema_reject(reason: str) -> None:
     print(f"agent-review extract_json: schema: {reason}", file=sys.stderr)
     sys.exit(1)
 
+
+# The JSON decoder says where the verdict ends, never a code fence: a suggested fix quotes code, so a finding's
+# strings hold fences, some never closed. Fences and prose around the verdict are skipped.
+_VERDICT_KEY = re.compile(r'"verdict"\s*:')
+# What tells of another review around the verdict: one of its two keys, or a key whose value the verdict would be.
+_OTHER_REVIEW = re.compile(r'"(?:verdict|findings)"\s*:|"\s*:\s*\Z')
+
+
+def _one_value_per_key(pairs: list) -> dict:
+    """The object of ``pairs``; a verdict or findings given twice is refused, because JSON would keep the last."""
+    names = [name for name, _value in pairs]
+    for key in ("verdict", "findings"):
+        if names.count(key) > 1:
+            _schema_reject(f"one object gives {key} {names.count(key)} times")
+    return dict(pairs)
+
+
+def _json_objects(text: str) -> list:
+    """Each complete JSON object of ``text`` as (value, start, end), without those inside another complete one."""
+    decoder = json.JSONDecoder(object_pairs_hook=_one_value_per_key)
+    found, at = [], text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+            found.append((value, at, end))
+        except json.JSONDecodeError as exc:
+            end = max(exc.pos, at + 1)  # where decoding stopped: an object already read is not read again
+        at = text.find("{", end)
+    return found
+
+
+def _one_verdict(text: str) -> object:
+    """The one object of ``text`` that holds a verdict, for the schema rules below to judge.
+
+    A second review, whole or cut off, is refused: choosing one could turn a FAIL into a PASS. An answer with
+    JSON but no verdict gives its first object, which the schema refuses by name; None is nothing to judge.
+    """
+    objects = _json_objects(text)
+    verdicts = [found for found in objects if "verdict" in found[0]]
+    if len(verdicts) > 1:
+        _schema_reject(f"the answer holds {len(verdicts)} verdicts, so none of them counts")
+    if not verdicts:
+        return objects[0][0] if objects and not _VERDICT_KEY.search(text) else None
+    value, start, end = verdicts[0]
+    if _OTHER_REVIEW.search(text, 0, start) or _OTHER_REVIEW.search(text, end):
+        _schema_reject("the verdict stands beside or inside other review JSON, so it does not count")
+    return value
+
+
+payload = _one_verdict(raw)
+if payload is None:
+    cause = "no JSON object in the reviewer output"
+    if _OTHER_REVIEW.search(raw):
+        cause = "the verdict is not in a complete JSON object (cut off, not valid JSON, or inside another object)"
+    print(f"agent-review extract_json: {cause}; its first 500 characters:\n{raw[:500]}", file=sys.stderr)
+    sys.exit(1)
 
 # Schema validation. Intentionally strict — a reviewer that returns JSON
 # without these fields is treated as malformed so the cascade falls back or
@@ -15994,37 +16146,30 @@ invoke_grok() {
 # ---------------------------------------------------------------------------
 # hstack#3010 stage 1 -- complete bounded review for the claude/grok stages.
 # ---------------------------------------------------------------------------
-# A claude or grok stage whose ONE request is over the engine's input limit
-# ("Prompt is too long" on a 5.5 MB / 154-file consumer diff) used to fail, and
-# the cascade published INFRASTRUCTURE. With ``review.packed_review: true``
-# (rendered as AGENT_REVIEW_PACKED_REVIEW=1; default OFF because it turns one
-# failed call into N+1 billed calls on the stage's own subscription) the SAME
-# stage instead reviews the PR completely in parts plus one cross-contract
-# request, through the canonical adapter ``hstack.review_packing.cli_adapter``.
-# Every part is the unchanged ``invoke_<engine>`` call -- same prompt, schema,
-# model pin, effort check, credential and acceptance rules -- and its reply is
-# accepted only through ``extract_json``. The adapter publishes ONE canonical
-# review only after every part and the cross receipt validated; anything less
-# leaves NO verdict, so this stage fails and the cascade goes on toward
-# INFRASTRUCTURE, never a partial PASS. The adapter is trusted code: it runs
-# from AGENT_REVIEW_PACKING_SRC (a trusted hstack ``src`` directory) or from
-# the pinned, verified hstack install in VERIFY_VENV -- never from the PR tree.
+# A claude or grok stage whose ONE request is over the engine's input limit used
+# to fail. With ``review.packed_review: true`` (AGENT_REVIEW_PACKED_REVIEW=1;
+# default OFF because it turns one failed call into N+1 billed calls) the SAME
+# stage reviews the PR completely in parts plus one cross-contract request,
+# through the canonical adapter ``hstack.review_packing.cli_adapter``. Every part
+# is the unchanged ``invoke_<engine>`` call, and its reply is accepted only
+# through ``extract_json``. The adapter publishes ONE canonical review only after
+# every part and the cross receipt validated; anything less leaves NO verdict,
+# never a partial PASS. The adapter is trusted code: it runs from
+# AGENT_REVIEW_PACKING_SRC (a trusted hstack ``src`` directory, which
+# prepare_packed_review_runtime fetches when it is unset) or from the pinned,
+# verified hstack install in VERIFY_VENV -- never from the PR tree.
 AGENT_REVIEW_PACKED_REVIEW="${AGENT_REVIEW_PACKED_REVIEW:-0}"
 AGENT_REVIEW_PACKING_SRC="${AGENT_REVIEW_PACKING_SRC:-}"
 AGENT_REVIEW_PACKING_PYTHON="${AGENT_REVIEW_PACKING_PYTHON:-}"
-# The account's effective window, a cost knob rather than a safety one: a
-# window declared too LARGE makes the provider refuse a part, which is
-# INFRASTRUCTURE. Unset, the window is the PINNED model's known window, else
-# the conservative standard window (200000 claude, 256000 grok), and every
-# window is capped so each packed request stays under the single-call bound
-# (_packed_review_context_tokens, hstack.review_packing.cli_plan). Before the
-# port of QTP #24609 an unset claude window read 200000 on a 1M-token model.
+# The account's effective window, a cost knob: one declared too LARGE makes the
+# provider refuse a part, which is INFRASTRUCTURE. Unset, it is the PINNED model's
+# known window, else the standard one (200000 claude, 256000 grok), always capped
+# so each packed request stays under the single-call bound (hstack.review_packing.cli_plan).
 AGENT_REVIEW_PACKED_CLAUDE_CONTEXT_TOKENS="${AGENT_REVIEW_PACKED_CLAUDE_CONTEXT_TOKENS:-}"
 AGENT_REVIEW_PACKED_GROK_CONTEXT_TOKENS="${AGENT_REVIEW_PACKED_GROK_CONTEXT_TOKENS:-}"
-# Part requests in flight at once (hstack#3137). Serial parts could not finish a 200-part plan inside the
-# cascade budget (~23 s per claude part). Each part is a remote reviewer call that mostly WAITS on the
-# provider, so the bound trades wall time against the subscription's tolerance for concurrent requests,
-# not against local CPU. The cross request always runs alone, after every part.
+# Part requests in flight at once (hstack#3137): serial parts could not finish a 200-part plan inside the cascade
+# budget. A part mostly WAITS on the provider, so the bound trades wall time against the subscription's tolerance
+# for concurrent requests, not against local CPU. The cross request always runs alone, after every part.
 AGENT_REVIEW_PACKED_CONCURRENCY="${AGENT_REVIEW_PACKED_CONCURRENCY:-8}"
 _PACKED_INPUT_LIMIT_PATTERN='prompt is too long|context.{0,24}(exceed|too long|limit)|input.{0,24}too (long|large)|maximum context length'
 
@@ -16098,6 +16243,62 @@ _packed_review_runtime() {
   fi
   log "packed review: no trusted adapter runtime -- hstack.review_packing.${module} is not importable from VERIFY_VENV='${VERIFY_VENV:-}' and AGENT_REVIEW_PACKING_SRC is unset. Set AGENT_REVIEW_PACKING_SRC to a trusted hstack src directory, or pin an hstack release that ships that module (v0.15.55 or later; hstack#3010)." >&2
   return 1
+}
+
+# Why the pinned runtime could not be prepared, named by the refusal; empty when nothing failed (hstack#7539).
+AGENT_REVIEW_PACKED_RUNTIME_FAILURE=""
+
+# 0 when a claude or grok rung of the cascade would send more than one call can carry. A rung that cannot be sized is
+# left to the size gate, which refuses it by name.
+_packed_review_runtime_needed() {
+  local rung engine bytes
+  for rung in "${REVIEWERS[@]}"; do
+    engine="$(reviewer_cli_binary "$rung")" || continue
+    [[ "$engine" == "claude" || "$engine" == "grok" ]] || continue
+    bytes="$(rung_largest_request_bytes "$rung" "$engine" "$INPUT_FILE")" || continue
+    if (( bytes > AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES )); then return 0; fi
+  done
+  return 1
+}
+
+# Print the hstack version pinned at the PR's BASE commit, read through the GitHub API: a PR never chooses the version
+# that reviews it. On failure return 1 with the cause in $2. argv: <config copy> <error file>.
+_packed_review_base_pin() {
+  local base_sha=""
+  if ! base_sha="$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.base.sha' 2> "$2")" \
+    || ! [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "the base commit of PR #$PR_NUMBER could not be resolved (got '${base_sha:-nothing}')" >> "$2"
+    return 1
+  fi
+  if ! gh api -H 'Accept: application/vnd.github.raw' \
+    "repos/{owner}/{repo}/contents/${HSTACK_CONFIG_PATH}?ref=$base_sha" > "$1" 2> "$2"; then
+    echo "${HSTACK_CONFIG_PATH} could not be read at the base commit $base_sha" >> "$2"
+    return 1
+  fi
+  previous_hstack_version "$1" 2> "$2"
+}
+
+# hstack#7539: the trusted render installs a runtime only for a PR that touches a managed path. For any other request
+# that must be split, fetch the pinned hstack from the same trusted source and import both modules from it, away from
+# the checkout, before it is used. A failure is recorded and never becomes a verdict: the size gate then refuses.
+prepare_packed_review_runtime() {
+  local err="$WORKDIR/packed-runtime.err" version="" src="" python
+  if [[ -n "$AGENT_REVIEW_PACKING_SRC" ]] || ! _packed_review_runtime_needed; then return 0; fi
+  if _packed_review_runtime cli_plan > /dev/null 2> "$err" && _packed_review_runtime cli_adapter > /dev/null 2> "$err"; then
+    return 0
+  fi
+  python="${AGENT_REVIEW_PACKING_PYTHON:-$(hstack_runtime_python)}"
+  if version="$(_packed_review_base_pin "$WORKDIR/packed-runtime-pin.yaml" "$err")" \
+    && { [[ -z "${HSTACK_PACKAGE_TOKEN:-}" || -n "${HSTACK_TRUSTED_SOURCE:-}" ]] || login_hstack_package_registry "$err"; } \
+    && src="$(previous_hstack_package "$version" "$WORKDIR/packed-runtime" "$err")" \
+    && (cd "$WORKDIR" && exec "$python" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from hstack.review_packing import cli_adapter, cli_plan" "$src") 2> "$err"; then
+    AGENT_REVIEW_PACKING_SRC="$src"
+    AGENT_REVIEW_PACKING_PYTHON="$python"
+    log "packed review: hstack v${version}, the version pinned at the base commit, is the runtime of the split review (hstack#7539)."
+    return 0
+  fi
+  AGENT_REVIEW_PACKED_RUNTIME_FAILURE="hstack ${version:+v$version }could not be prepared for the split review: $(tail -n 3 "$err" | tr '\n' ' ')"
+  log "packed review: $AGENT_REVIEW_PACKED_RUNTIME_FAILURE"
 }
 
 # A packed request refused BEFORE its reviewer runs (hstack#5162): the reason is
@@ -17119,8 +17320,8 @@ run_reviewer() {
     *)      die "unknown reviewer '$name'" ;;
   esac
 
-  # extract_json writes targeted diagnostics to stderr (fenced-inner
-  # dumps, parse errors, schema-rejection reasons) so the operator can
+  # extract_json writes targeted diagnostics to stderr (the start of
+  # an answer without a verdict, parse errors, schema-rejection reasons) so the operator can
   # see WHY a reviewer's output was rejected. Previously those were
   # silenced via ``2>/dev/null``, and a failure path here surfaced
   # only as the generic synthetic-HIGH comment "Both reviewers
@@ -17256,13 +17457,10 @@ LAST_REVIEWER_FAILURE_REASON=""
 VERDICT_JSON=""
 
 # hstack#1812: a degraded canonical-scoping state is a deterministic
-# INFRASTRUCTURE failure, settled before any reviewer runs. It pre-empts the
-# cascade rather than annotating it because a review published under
-# untrustworthy MANAGED_PATHS scoping is itself the harm -- that scoping is what
-# decides whether a finding is SCORED or redirected upstream to hstack, so the
-# comment could quietly wave through the tampering the exclusion exists to
-# expose. findings=0 leaves the finding-scope validator nothing to drop, and the
-# aggregator exits 1 on INFRASTRUCTURE regardless of severity counts.
+# INFRASTRUCTURE failure, settled before any reviewer runs: untrustworthy
+# MANAGED_PATHS scoping decides whether a finding is SCORED or redirected upstream,
+# so a review published under it could wave through the tampering it exists to
+# expose. The aggregator exits 1 on INFRASTRUCTURE whatever the counts.
 if [[ -n "$AGENT_REVIEW_DEGRADED_SCOPING_NOTE" ]]; then
   USED_REVIEWER="scoping-gate (canonical-path verification degraded, hstack#1812)"
   VERDICT_JSON="$WORKDIR/degraded-scoping-infrastructure.json"
@@ -17310,17 +17508,11 @@ PY
   log "generated-data manifests: $(grep -o '"severity": "HIGH"' "$GENERATED_MANIFEST_FINDINGS_FILE" | wc -l | tr -d ' ') digest mismatch(es); FAIL synthesized, no reviewer invoked (hstack#3325)."
 fi
 
-# hstack#1190: a deterministic canonical-sync PASS pre-empts the cascade. The
-# diff exceeds the reviewer context window and could not be reduced to a
-# reviewable non-canonical subset, but the operator asserted pure canonical
-# propagation via the hstack-sync label — feeding the doomed >1M-token prompt to
-# the CLIs would only burn the job timeout and end in INFRASTRUCTURE. Synthesize
-# the PASS verdict here; the cascade loop below short-circuits on a set
-# VERDICT_JSON and the existing aggregator renders the comment + exit code.
-#
-# A deterministic canonical-sync PASS must never overwrite the INFRASTRUCTURE
-# above: the very scoping that decides a diff is "pure canonical" is the scoping
-# that came out untrustworthy.
+# hstack#1190: a deterministic canonical-sync PASS pre-empts the cascade: the diff
+# could not be reduced to a reviewable non-canonical subset, and the operator
+# asserted pure canonical propagation via the hstack-sync label. It must never
+# overwrite the INFRASTRUCTURE above: the scoping that decides a diff is "pure
+# canonical" is the scoping that came out untrustworthy.
 if [[ "$AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS" == "yes" && -z "$VERDICT_JSON" ]]; then
   USED_REVIEWER="size-gate (canonical-sync; deep review skipped, hstack#1190)"
   VERDICT_JSON="$WORKDIR/oversize-sync-pass.json"
@@ -17363,6 +17555,11 @@ PY
   log "verified generated-data omission summary could not be built; INFRASTRUCTURE synthesized, no reviewer invoked (hstack#3416)."
 fi
 
+# hstack#7539: a request that must be split needs the runtime that splits it, before the gate below looks for it.
+if [[ -z "$VERDICT_JSON" ]]; then
+  prepare_packed_review_runtime
+fi
+
 # OPERATOR RULING 2026-10-29 ~12:00 Paris (QTP; ported here on the operator's 2026-12-09 order to port it to
 # the other repos): "Take whatever size for the review, what matters is budget control." It SUPERSEDES the
 # 2026-10-22 ~19:45 whole-review size gate ("refuse at all for any reviewer until a good controlled solution
@@ -17372,7 +17569,8 @@ fi
 # to the rungs that split it into packed calls, each under that bound (claude and grok, through the trusted
 # packed-review adapter), and the rungs that cannot (codex takes one call) are SKIPPED, never the review. The
 # review is refused, with an INFRASTRUCTURE verdict naming the size and the bound, only when NO rung of the
-# cascade can split it: always in an engine without the packed path. LuminaSpot #384 (1,257,627 bytes) and
+# cascade can split it and no rung's OWN request is within the bound (the requests differ in size: only codex reads
+# the CODEX-ONLY block, only grok reads the schema inside its prompt). LuminaSpot #384 (1,257,627 bytes) and
 # DatasightCatalog #425 (2,113,654 bytes) were refused for every reviewer on 2026-12-09 by the gate this replaced.
 
 # 0 when <reviewer> can review an over-bound request in packed calls: a claude or grok rung with a trusted
@@ -17398,9 +17596,9 @@ rung_oversize_skip_reason() {
     "$1" "$bytes" "$AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES"
 }
 
-# Prints the refusal reason, or nothing when the request is within the bound or a rung splits it.
+# Prints the refusal reason, or nothing when a rung's own request is within the bound or a rung splits it.
 unbounded_review_reason() {
-  local largest bytes engine reviewer sizing_err="$WORKDIR/unbounded-review-sizing.err"
+  local largest bytes engine reviewer own fits="" left_out="" sizing_err="$WORKDIR/unbounded-review-sizing.err"
   # The LARGEST request a rung sends, as it sends it (grok's prompt carries the schema).
   if ! largest="$(cascade_largest_request "$INPUT_FILE" 2> "$sizing_err")"; then
     printf '%s\n' "Review refused for EVERY reviewer: the review request could not be sized ($(tr '\n' ' ' < "$sizing_err")for '${INPUT_FILE}'), so it cannot be proven bounded."
@@ -17414,7 +17612,16 @@ unbounded_review_reason() {
       return 0
     fi
   done
-  printf '%s\n' "Review refused for EVERY reviewer: the request is ${bytes} bytes (the ${engine} request: diff input, prompt and response schema), above the ${AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES}-byte single-call bound, and no rung of the cascade (${REVIEWERS[*]}) can review it in packed calls: a codex rung takes one call, and a claude or grok rung needs the trusted packed-review runtime with cli_plan and cli_adapter (AGENT_REVIEW_PACKING_SRC or the pinned verified hstack install, v0.15.55 or later)."
+  # No rung splits: each one is judged by its OWN request, so a larger request of another rung refuses only that rung.
+  for reviewer in "${REVIEWERS[@]}"; do
+    own="$(rung_largest_request_bytes "$reviewer" "$(reviewer_cli_binary "$reviewer")" "$INPUT_FILE")" || continue
+    if (( own > AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES )); then left_out+=" ${reviewer} (${own} bytes)"; else fits+=" ${reviewer}"; fi
+  done
+  if [[ -n "$fits" ]]; then
+    log "left out, their own request is above the ${AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES}-byte single-call bound and they cannot split it:${left_out}; within the bound:${fits}. The cascade goes on without the rungs left out." >&2
+    return 0
+  fi
+  printf '%s\n' "Review refused for EVERY reviewer: the request is ${bytes} bytes (the ${engine} request: diff input, prompt and response schema), above the ${AGENT_REVIEW_CODEX_TRANSPORT_MAX_BYTES}-byte single-call bound, and no rung of the cascade (${REVIEWERS[*]}) can review it in packed calls: a codex rung takes one call, and a claude or grok rung needs the trusted packed-review runtime with cli_plan and cli_adapter (AGENT_REVIEW_PACKING_SRC or the pinned verified hstack install, v0.15.55 or later).${AGENT_REVIEW_PACKED_RUNTIME_FAILURE:+ Cause: $AGENT_REVIEW_PACKED_RUNTIME_FAILURE}"
 }
 
 if [[ -z "$VERDICT_JSON" ]]; then
@@ -17896,13 +18103,18 @@ probe_diagnostic_for() {
   done
   return 1
 }
-for reviewer in "${REVIEWERS[@]}"; do
+for reviewer in "${REVIEWERS[@]}" "$GROK_LAST_RESORT_TURN"; do
   # hstack#1190: a verdict synthesized before the cascade (deterministic
   # canonical-sync PASS) pre-empts every reviewer. REVIEWERS is left non-empty
   # (an empty array trips `set -u` on the runner's bash 3.2) and the loop simply
   # breaks on its first iteration.
   [[ -n "$VERDICT_JSON" ]] && break
   out_file="$WORKDIR/${reviewer}.out"
+  if [[ "$reviewer" == "$GROK_LAST_RESORT_TURN" ]]; then
+    grok_weekly_headroom_last_resort || break
+    reviewer="grok"
+    out_file="$WORKDIR/grok.out"
+  fi
   # hstack#3328: no rung starts once the metered spend is over the per-review cap.
   if _review_cost_stop_if_over; then break; fi
   # OPERATOR RULING 2026-10-29: a rung whose request is over the single-call bound and that cannot split it
@@ -17951,6 +18163,11 @@ for reviewer in "${REVIEWERS[@]}"; do
     fi
     [[ -n "$FALLBACK_REASON" ]] || FALLBACK_REASON="$LAST_REVIEWER_FAILURE_REASON"
     log "$LAST_REVIEWER_FAILURE_REASON; $REVIEWER_FAILURE_ACTION"
+    continue
+  fi
+  # GROK WEEKLY RESERVE (founders' decision 2026-12-24): HERE for the reason the codex gate is.
+  if ! reserve_line="$(grok_weekly_headroom_gate "$reviewer")"; then
+    grok_weekly_headroom_skip "$reviewer" "$reserve_line"
     continue
   fi
   # CLAUDE REVIEW APPROVAL GATE (founders' decision 2026-12-16, hstack#6573).
@@ -18015,7 +18232,7 @@ for reviewer in "${REVIEWERS[@]}"; do
     record_stage_budget_margin "$reviewer" "$(( $(date +%s) - stage_started_epoch ))" "$stage_timeout"
     USED_REVIEWER="$reviewer"
     VERDICT_JSON="${out_file%.out}.json"
-    if [[ "$reviewer" != "${REVIEWERS[0]}" ]]; then
+    if [[ "$reviewer" != "${REVIEWERS[0]}" || "$GROK_LAST_RESORT" == "yes" ]]; then
       FALLBACK_USED="yes"
       if [[ -z "$FALLBACK_REASON" ]]; then
         FALLBACK_REASON="earlier reviewer(s) in chain produced invalid output"
@@ -18105,6 +18322,8 @@ if [[ -z "$VERDICT_JSON" ]]; then
   elif (( ${#HEADROOM_GATE_SKIPPED_REVIEWERS[@]} > 0 )); then
     headroom_skipped=$(IFS=,; echo "${HEADROOM_GATE_SKIPPED_REVIEWERS[*]}")
     synth_desc="Codex reviewer rung(s) were skipped at the weekly-headroom gate without invoking codex (weekly limit spent, or headroom unprovable -- the gate fails closed so a review never spends extra credits): ${headroom_skipped}; no other reviewer produced a verdict. See the details below for each rung's reading or cause, then wait for the weekly reset, re-run 'codex login' under the named CODEX_HOME, or fix the other reviewers, and re-run this job."
+  elif [[ "$GROK_WEEKLY_SKIP" == "reserve" ]]; then
+    synth_desc="The Grok reviewer was skipped without invoking grok, because the rest of its week is kept free (AGENT_REVIEW_GROK_MIN_WEEKLY_HEADROOM_PERCENT); no other reviewer produced a verdict. See the details below for the reading and each other rung's cause, then wait for the weekly reset or fix the other reviewers, and re-run this job."
   elif (( ${#CLAUDE_GRANT_SKIPPED_REVIEWERS[@]} > 0 )); then
     claude_skipped=$(IFS=,; echo "${CLAUDE_GRANT_SKIPPED_REVIEWERS[*]}")
     synth_desc="Claude reviewer rung(s) were skipped at the approval gate without invoking claude, because a founders' approval slot could not be proven (fail closed): ${claude_skipped}; no other reviewer produced a verdict. See the details below for the cause (the ledger token file, the approval helper, or the run's identity), fix it or the other reviewers, and re-run this job."
@@ -22223,14 +22442,13 @@ elif overall_fail:
 else:
     if used.startswith("size-gate"):
         # hstack#1190: no reviewer ran — the diff exceeded the context window and
-        # the hstack-sync label authorized skipping deep review. Say so plainly
+        # every file in it is proven canonical (hstack#7543). Say so plainly
         # rather than claiming a reviewer returned PASS.
         lines.append(
             "Deterministic canonical-sync PASS: the diff exceeds the reviewer "
-            "context window and the hstack-sync label asserts pure canonical "
-            "propagation, so deep review was skipped (hstack#1190). Canonical "
-            "bytes are reviewed upstream in hstack; any consumer-local findings "
-            "redirect upstream per the hstack-sync exemption. See the note above."
+            "context window, the PR carries the hstack-sync label and every file "
+            "is byte-identical to the trusted hstack render, so deep review was "
+            "skipped (hstack#1190). Canonical bytes are reviewed upstream in hstack."
         )
     else:
         lines.append("Reviewer returned PASS with no blocking findings.")

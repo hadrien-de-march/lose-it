@@ -6,7 +6,8 @@ ordinary process, a launchd job of ``ProcessType Interactive`` included, and 0.3
 
 * the program's MAIN thread has the priority. It survives ``exec``: a bash script that execs python hands it on;
 * any OTHER thread stays slow (11.3 s) until it calls :func:`foreground_thread` itself (0.3 s). Without the
-  foreground start that call changes nothing;
+  foreground start the class changes nothing, so the call does not ask for it: the threads of a service with
+  ``foreground: false`` stay ordinary;
 * a CHILD process does not inherit it. One the service waits for is started with :func:`child_command` (``top``:
   55 to 67 s became 1.9 s); every other child, an agent's shell or a test run, keeps its ordinary priority.
 
@@ -58,6 +59,7 @@ CONFIG_KEY = "launchd_foreground"
 #: hstack's own services on this priority. Read THE RULE above before adding one.
 DEFAULT_SERVICES: tuple[str, ...] = (
     "com.*.hcloud-ci-scaler-launchd",  # a queued CI job waits for its tick
+    "com.*.hcloud-ci-review-loop-launchd",  # a queued review waits for it
     "com.hstack.agent-room",  # the room hub, its runners and its Telegram relays: a person waits for the message
     "com.hstack.agent-room-runner.*",
     "com.hstack.agent-room-telegram.*",
@@ -155,22 +157,28 @@ def is_foreground() -> bool:
     return role == _ROLE_FOREGROUND
 
 
+def _foreground_or_said(who: str) -> bool:
+    """:func:`is_foreground`; a role the kernel does not tell is said and counts as the ordinary priority."""
+    try:
+        return is_foreground()
+    except OSError as exc:
+        _say_once("getpriority", exc.errno or 0, f"{exc}; {who} the ordinary priority")
+        return False
+
+
 def child_command(argv: Sequence[str]) -> list[str]:
     """The command of a short child this process waits for: with the priority exactly when this process has it. A role
     the kernel does not tell is said, and the child starts at the ordinary priority: slower on a loaded Mac, but the
     memory governor's ``top`` and the scaler's ssh still run."""
-    try:
-        foreground = is_foreground()
-    except OSError as exc:
-        _say_once("getpriority", exc.errno or 0, f"{exc}; {argv[0]} starts at the ordinary priority")
-        return list(argv)
-    return foreground_command(argv) if foreground else list(argv)
+    who = argv[0] if argv else "an empty command"
+    return foreground_command(argv) if _foreground_or_said(f"{who} starts at") else list(argv)
 
 
 def foreground_thread() -> bool:
-    """Give the CALLING thread the priority its process was started with; whether the kernel took it. A refusal is said
-    and leaves the thread as it was: slower on a loaded Mac, never wrong."""
-    if sys.platform != "darwin":
+    """Give the CALLING thread the priority its process was started with; whether the kernel took it. In a process that
+    was not started with it (:func:`is_foreground`) nothing is asked. A refusal is said and leaves the thread as it was:
+    slower on a loaded Mac, never wrong."""
+    if not _foreground_or_said(f"thread {threading.current_thread().name!r} keeps"):
         return False
     code = int(_libc().pthread_set_qos_class_self_np(ctypes.c_uint(_QOS_USER_INITIATED), ctypes.c_int(0)))
     if code:  # a pthread call returns its error, it does not set errno

@@ -1,25 +1,18 @@
 """A follow-up PR's trackers, deferral chain depth and current inventory (hstack#4702).
 
-Split out of ``own_pr_review_state.py`` (kept under its 400-line cap). ONE
-resolver decides which trackers a PR addresses (round 4 of #4704): the UNION of
-its closing references, its ledger-mode ``fix-issue-<n>-*`` branch and its
-``Fix #<n>:`` title, deduplicated by :class:`TrackerRef` ``(owner/repo,
-number)``, each kept only once its title proves it is a deferral tracker; plus
-the THEME trackers a partial follow-up declares in its body (``Sections:`` with
-``Refs #<n>`` or ``Partially addresses #<n> (tracker stays open: <what
-remains>)``, the ruled form of hstack#5641/#5647: a bare ``Partially addresses
-#<n>`` without its remainder resolves nothing), the form lose-it's
-grader reads (its ``agent_review_original_mediums_theme.tracker_refs``). Its
-result, written under :data:`TRACKERS_KEY` for the PR AND for each parent, is
-THE follow-up decision (:func:`is_followup_by`): it feeds the follow-up test,
-the parent lookup (in the TRACKER's repository) and the inventory digest.
-``agent-review.sh`` (``followup_tracker_refs``) enumerates the same union, the
-partial form through the same ``_theme_inventory_scope.partial_tracker_numbers``. The
-digest costs a ``gh`` call per tracker; it is read for EVERY verdict of a
-follow-up (round 6 of #4704: a clean PASS and a verdict with no originals
-section included, so a manifest tracker linked after the review is caught);
-the depth only for a MEDIUM-only verdict whose route it can change
-(``depth_needed``, which reads the review round: hstack#4891).
+Split out of ``own_pr_review_state.py``. ONE resolver decides which trackers a PR addresses (round 4 of #4704): the
+UNION of its closing references, its ledger-mode ``fix-issue-<n>-*`` branch and its ``Fix #<n>:`` title, deduplicated
+by :class:`TrackerRef` ``(owner/repo, number)``, each kept only once its title proves it is a deferral tracker; plus
+the THEME trackers a partial follow-up declares in its body (``Sections:`` with ``Refs #<n>`` or ``Partially addresses
+#<n> (tracker stays open: <what remains>)``, the ruled form of hstack#5641/#5647: a bare ``Partially addresses #<n>``
+without its remainder resolves nothing), the form lose-it's grader reads (its
+``agent_review_original_mediums_theme.tracker_refs``). Its result, written under :data:`TRACKERS_KEY` for the PR AND
+for each parent, is THE follow-up decision (:func:`is_followup_by`): it feeds the follow-up test, the parent lookup (in
+the TRACKER's repository) and the inventory digest. ``agent-review.sh`` (``followup_tracker_refs``) enumerates the same
+union, the partial form through the same ``_theme_inventory_scope.partial_tracker_numbers``. The digest costs a ``gh``
+call per tracker; it is read for EVERY verdict of a follow-up (round 6 of #4704: a clean PASS and a verdict with no
+originals section included, so a manifest tracker linked after the review is caught); the depth only for a MEDIUM-only
+verdict whose route it can change (``depth_needed``, which reads the review round: hstack#4891).
 """
 
 from __future__ import annotations
@@ -29,11 +22,17 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from functools import lru_cache
 
 from _deferral_theme_sections import THEME_TITLE_RE, ThemeSectionError
 from _deferral_theme_sections import repo_permission as theme_repo_permission
 from _own_pr_review_state_bound import depth_needed, read_review_round
-from _own_pr_review_state_fetch import _closing_issue_targets, _fetch_closing_issue_title, gh_pr_view
+from _own_pr_review_state_fetch import (
+    _closing_issue_targets,
+    _fetch_closing_issue_title,
+    closing_issue_titles,
+    gh_parent_views,
+)
 from _own_pr_review_state_followup import (
     CHAIN_DEPTH_KEY,
     EMPTY_INVENTORY,
@@ -62,9 +61,8 @@ from _theme_inventory_scope import (
 from _theme_void_bodies import gh_cli, void_checked_theme_body
 from gh_backoff import run_with_backoff
 
-#: The ``issues.agent_close: ledger_pr`` real-fix branch (``fix-issue-<n>-<slug>``,
-#: last path segment): that PR leaves its tracker OPEN, so it may name the
-#: tracker only here (``tests/test_own_pr_closure_policy.py``).
+#: The ``issues.agent_close: ledger_pr`` real-fix branch (``fix-issue-<n>-<slug>``, last path segment): that PR leaves
+#: its tracker OPEN, so it may name the tracker only here (``tests/test_own_pr_closure_policy.py``).
 _LEDGER_BRANCH_RE = re.compile(r"(?:^|/)fix-issue-(\d+)(?:-[^/]*)?$")
 #: A ``Fix #<n>:`` title names issue <n> of the PR's own repository.
 #: The label put on a pure canonical propagation PR (hstack#6313: such a PR is never a follow-up).
@@ -91,11 +89,10 @@ def _pr_repo(pr_data: JsonObject, repo: str | None) -> str | None:
 def tracker_candidates(pr_data: JsonObject, repo: str | None) -> list[TrackerRef]:
     """The UNION of the issues the PR may resolve, deduplicated by ``(repo, number)``.
 
-    Every closing reference, each in its OWN repository, plus the issue a
-    ledger-mode ``fix-issue-<n>-*`` branch names and the one a ``Fix #<n>:``
-    title names, both in the PR's own repository. A closing reference never
-    erases the branch's tracker. None counts before :func:`resolve_trackers`
-    verifies its title; a named issue whose repository is unknown refuses loudly.
+    Every closing reference, each in its OWN repository, plus the issue a ledger-mode ``fix-issue-<n>-*`` branch names
+    and the one a ``Fix #<n>:`` title names, both in the PR's own repository. A closing reference never erases the
+    branch's tracker. None counts before :func:`resolve_trackers` verifies its title; a named issue whose repository is
+    unknown refuses loudly.
     """
     found = {TrackerRef.of(r, n) for n, r in _closing_issue_targets(pr_data)}
     named = [
@@ -346,14 +343,17 @@ def _body_reader(
 
 
 def _parent_is_followup(
-    titles_key: str, is_tracker: Callable[[str], bool], is_followup: Callable[[JsonObject], bool],
-    fetch_title: TitleFetch,
+    parents: list[TrackerRef], titles_key: str, is_tracker: Callable[[str], bool],
+    is_followup: Callable[[JsonObject], bool], fetch_title: TitleFetch,
 ) -> Callable[[TrackerRef], bool]:
-    """Whether a parent PR is itself a follow-up, resolved by the SAME resolver in its own repository."""
+    """Whether a parent PR (all *parents* are read together) is a follow-up, by the SAME resolver in its repository."""
+    views = gh_parent_views(parents) if parents else {}
 
     def parent_is_followup(parent: TrackerRef) -> bool:
-        parent_data = gh_pr_view(parent.number, parent.repo)
-        found = resolve_trackers(parent_data, parent.repo, is_tracker=is_tracker, fetch_title=fetch_title)
+        parent_data = views[parent]
+        titles = closing_issue_titles(parent_data)
+        found = resolve_trackers(parent_data, parent.repo, is_tracker=is_tracker,
+                                 fetch_title=lambda n, repo: titles.get((n, repo.lower())) or fetch_title(n, repo))
         record_trackers(parent_data, titles_key, found)
         return is_followup(parent_data)
 
@@ -369,31 +369,31 @@ def annotate_followup(
     is_followup: Callable[[JsonObject], bool],
     fetch_title: TitleFetch = _fetch_closing_issue_title,
     fetch_body: Callable[[TrackerRef], str] = fetch_issue_body,
-    fetch_theme_body: Callable[[TrackerRef], str] = fetch_theme_tracker_body,
+    fetch_theme_body: Callable[[TrackerRef], str] | None = None,
 ) -> None:
     """Record the resolver's trackers, the CURRENT inventory, and the depth.
 
-    The inventory is read for every verdict of a follow-up (clean PASS and
-    section-less verdicts included); the depth only for a deferrable MEDIUM-only verdict.
-    The parent is resolved by the SAME resolver, in its tracker's repository.
-    A failed ``gh`` read is a loud ``SystemExit``, never a silent depth of 1; a theme tracker is read
-    via *fetch_theme_body*.
+    The inventory is read for every verdict of a follow-up (clean PASS and section-less verdicts included); the depth
+    only for a deferrable MEDIUM-only verdict. The parent is resolved by the SAME resolver, in its tracker's repository.
+    A failed ``gh`` read is a loud ``SystemExit``, never a silent depth of 1; a theme tracker is read via
+    *fetch_theme_body*, by default :func:`fetch_theme_tracker_body` asking each author's permission once per run.
     """
+    permissions = lru_cache(maxsize=None)(repo_permission)
+    theme_body = fetch_theme_body or (lambda ref: fetch_theme_tracker_body(ref, permissions=permissions))
     trackers = resolve_trackers(pr_data, repo, is_tracker=is_tracker, fetch_title=fetch_title)
-    fetch, bodies = _body_reader(trackers, fetch_body, fetch_theme_body)
+    fetch, bodies = _body_reader(trackers, fetch_body, theme_body)
     record_trackers(pr_data, titles_key, trackers)
     head = str(pr_data.get("headRefOid") or "")
     publications = trusted_publications(pr_data)
     body = _latest_review_at_head(publications, head)
     if body is None or not is_followup(pr_data):
         return
-    # Round 6 of #4704: EVERY verdict, a section-less one included, so a
-    # manifest tracker linked after the review is never closed ungraded.
+    # Round 6 of #4704: EVERY verdict, so a manifest tracker linked after the review is never closed ungraded.
     record_inventory(pr_data, trackers, fetch, body)
     grades = parse_original_grades(body, pr_body=str(pr_data.get("body") or ""))
     round_no = read_review_round(publications, head).number
     if not depth_needed(grades, _review_counts(body), followup_context(pr_data), round_no):
         return
     parents = followup_parents(_pr_repo(pr_data, repo), str(pr_data.get("title") or ""), trackers, bodies)
-    probe = _parent_is_followup(titles_key, is_tracker, is_followup, fetch_title)
+    probe = _parent_is_followup(parents, titles_key, is_tracker, is_followup, fetch_title)
     pr_data[CHAIN_DEPTH_KEY] = chain_depth(parents, probe)

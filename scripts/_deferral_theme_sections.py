@@ -31,7 +31,7 @@ import re
 import subprocess
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 THEME_TITLE_PREFIX = "Deferred MEDIUM findings, theme "
 THEME_NAME_PATTERN = r"[a-z0-9][a-z0-9-]*"
@@ -50,18 +50,55 @@ ORIGINALS_OPENER_PREFIX = "<!-- hstack-deferral-originals"
 BODY_BYTE_LIMIT = 16000
 
 
+#: A record the review graded HIGH, deferred because it lies only in declared test files (``review.test_only_high``).
+_TEST_ONLY_HIGH_RE = re.compile(r"^- \[HIGH\] \[")
+#: When its follow-up is due (founders' decision, 2026-12-23).
+TEST_ONLY_HIGH_DUE = "the follow-up that repairs them is due within 24 h of the merge"
+
+
+def holds_test_only_high(lines: Iterable[str]) -> bool:
+    """Whether the finding *lines* carry a HIGH deferred as test-only: its follow-up comes before any MEDIUM one."""
+    return any(_TEST_ONLY_HIGH_RE.match(line) for line in lines)
+
+
 class ThemeSectionError(ValueError):
     """A theme tracker shape that cannot be read or written; the message names the object."""
 
 
 @dataclass(frozen=True)
 class Section:
-    """One parent's section: the comment's text, its parent PR, its Source SHA and its position."""
+    """One parent's section: the comment's text, its parent PR, its Source SHA, its position and, when the read named
+    it (:class:`CommentBody`), its GitHub comment id, which a deleted earlier comment never shifts."""
 
     parent: int
     source_sha: str
     body: str
     index: int
+    comment_id: int | None = field(default=None, compare=False)
+
+
+#: The comment id at the end of a comment's ``url`` (GraphQL, ``gh issue view --json comments``, REST's
+#: ``html_url``).
+_COMMENT_URL_RE = re.compile(r"#issuecomment-(\d{1,20})\Z")
+
+
+class CommentBody(str):
+    """A comment's text that still knows its GitHub comment id."""
+
+    comment_id: int | None = None
+
+
+def comment_body(row: Mapping[str, object]) -> str:
+    """The text of comment *row*, a :class:`CommentBody` when the end of its ``url`` names its id; a row that names
+    none is read by position. Never GraphQL's ``databaseId``: its schema type is a nullable 32-bit ``Int``, and comment
+    ids are past 7.8 billion."""
+    text = str(row.get("body") or "")
+    found = _COMMENT_URL_RE.search(str(row.get("url") or ""))
+    if found is None:
+        return text
+    body = CommentBody(text)
+    body.comment_id = int(found.group(1))
+    return body
 
 
 def theme_title(theme: str) -> str:
@@ -159,7 +196,8 @@ def render_section(*, parent: int, owner: str, source_sha: str, medium_lines: Se
                 f"section for parent #{parent}: finding line {line!r} would read as a section heading or seal"
             )
     findings = "\n".join(medium_lines)
-    return f"## Parent #{parent}\n\nowner: {owner}\n**Source SHA:** `{source_sha}`\n\n{findings}\n"
+    due = f"**Due:** HIGH in tests only, {TEST_ONLY_HIGH_DUE}\n" if holds_test_only_high(medium_lines) else ""
+    return f"## Parent #{parent}\n\nowner: {owner}\n**Source SHA:** `{source_sha}`\n{due}\n{findings}\n"
 
 
 def _first_line(text: str) -> str:
@@ -191,7 +229,8 @@ def counted_sections(comment_bodies: Sequence[str], void: Iterable[int] = ()) ->
             raise ThemeSectionError(
                 f"section comment {index} for parent #{heading.group(1)} carries no **Source SHA:** line"
             )
-        sections.append(Section(int(heading.group(1)), sha.group(1).lower(), text, index))
+        sections.append(Section(int(heading.group(1)), sha.group(1).lower(), text, index,
+                                getattr(text, "comment_id", None)))
     return sections, None
 
 
@@ -201,7 +240,7 @@ def ordered_comment_bodies(comments: Sequence[Mapping[str, object]]) -> list[str
         if not isinstance(row, Mapping):
             raise ThemeSectionError(f"comment {position} is {type(row).__name__}, not a comment object")
     rows = sorted(enumerate(comments), key=lambda pair: (str(pair[1].get("createdAt") or ""), pair[0]))
-    return [str(row.get("body") or "") for _position, row in rows]
+    return [comment_body(row) for _position, row in rows]
 
 
 #: The repository permissions (GitHub's collaborator ``permission``) that may write a section or a seal.
@@ -214,6 +253,9 @@ ACTIONS_BOT_LOGINS = frozenset({"github-actions", "github-actions[bot]", "app/gi
 #: A GitHub login, or an enterprise managed user's ``<name>_<shortcode>`` (hstack#5483): the lookup, never the
 #: name, decides the permission.
 _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9]+)?")
+#: How a refusal that rests on no answer opens: ``gh_bounded_read.READ_FAILURE``, spelled out because not every loader
+#: of this module stages that file (a test holds the two equal). The merge gate tells such a refusal apart by it.
+READ_FAILURE = "READ FAILURE, not a review finding"
 
 
 def repo_permission(repo: str) -> Callable[[str], str]:
@@ -221,7 +263,9 @@ def repo_permission(repo: str) -> Callable[[str], str]:
 
     The Actions bot (:data:`ACTIONS_BOT_LOGINS`) is ``write`` without a call. Any other login that is not one, or a
     failed ``gh api`` read, is a :class:`ThemeSectionError` naming the author and the repository: never read as
-    "no permission", which would hide a broken lookup behind a refusal.
+    "no permission", which would hide a broken lookup behind a refusal. A read that timed out, lost its transport or
+    was throttled is read again a bounded number of times first (``gh_backoff``, which every loader of this module
+    stages too); one that never got an answer opens with :data:`READ_FAILURE`, a definite answer never does.
     """
     seen: dict[str, str | ThemeSectionError] = {login: "write" for login in ACTIONS_BOT_LOGINS}
     lock = threading.Lock()
@@ -233,12 +277,18 @@ def repo_permission(repo: str) -> Callable[[str], str]:
             if login not in seen:
                 cmd = ["gh", "api", f"repos/{repo}/collaborators/{login}/permission", "--jq", ".permission"]
                 try:
-                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    seen[login] = ThemeSectionError(f"cannot read {login!r}'s permission on {repo}: {exc}")
+                    from gh_backoff import gave_up_line, refusal_line, run_with_backoff
+
+                    result = run_with_backoff(
+                        lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False),
+                        f"gh api {cmd[2]}")
+                except (OSError, ImportError) as exc:
+                    seen[login] = ThemeSectionError(
+                        f"{READ_FAILURE}: cannot read {login!r}'s permission on {repo}: {exc}")
                 else:
+                    unread = f"{READ_FAILURE}: " if gave_up_line(result) or refusal_line(result) else ""
                     seen[login] = result.stdout.strip() if (rc := result.returncode) == 0 else ThemeSectionError(
-                        f"cannot read {login!r}'s permission on {repo} (rc={rc}): {result.stderr.strip()}")
+                        f"{unread}cannot read {login!r}'s permission on {repo} (rc={rc}): {result.stderr.strip()}")
             if isinstance(answer := seen[login], ThemeSectionError):
                 raise ThemeSectionError(str(answer))
             return answer
@@ -287,7 +337,7 @@ def writer_checked_bodies(
             check_writer(position, row, permission_for)
         if seal is not None:
             break
-    return [str(row["body"]) for _position, row in ordered]
+    return [comment_body(row) for _position, row in ordered]
 
 
 def _sha_matches(a: str, b: str) -> bool:

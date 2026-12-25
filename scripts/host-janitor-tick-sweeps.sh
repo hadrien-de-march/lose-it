@@ -266,6 +266,7 @@ run_stack_reaper() {
 }
 run_stack_reaper
 run_checkout_repack
+run_pool_reclaim
 
 if (( sweeps_status == 0 )); then
   tick_ok_suffix=""
@@ -380,6 +381,10 @@ fi
 # the background noise that trains operators to ignore reds.
 if (( slot_reclaim_failed )); then
   fail "${slot_reclaim_detail}"
+fi
+# Raised last, so every gate above has run: a pool this host serves but cannot repair.
+if [[ -n "${pool_reclaim_failure}" ]]; then
+  fail "${pool_reclaim_failure}"
 fi
 if (( coverage_advisory )); then
   echo "host-janitor-tick: PR COVERAGE DIAGNOSIS REQUIRED — an open PR head is genuinely runless (see the ci-janitor advisory above); host self-healing sweeps and heartbeat recovery completed successfully, so this host tick is HEALTHY" >&2

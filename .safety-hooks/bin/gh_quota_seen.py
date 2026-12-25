@@ -18,6 +18,9 @@ one queued behind that request, again and again: 25 to 43 s for a read ``gh`` an
 only the read and the write of the file. One caller at a time refreshes, under a second lock (``<digest>.refresh``);
 the others go on with the last reading less every call counted since, but only while that reading is under
 ``LAST_SECONDS`` old and stands ``LAST_MARGIN`` of the limit above their floor. Nearer to the floor they wait.
+
+An answer that a paginated read outdated during the request admits a call under that same margin only. Nearer to the
+floor the refresher asks again, ``EXPIRED_PROBES`` times in all, then refuses.
 """
 
 from __future__ import annotations
@@ -46,6 +49,8 @@ LAST_SECONDS = 120.0
 #: How far above the caller's floor that reading must stand, as a fraction of the limit: the room for the pages of
 #: running multi-request reads, which nobody has counted yet.
 LAST_MARGIN = 0.10
+#: How many answers in a row may be out of date on arrival before a call near its floor is refused.
+EXPIRED_PROBES = 3
 
 
 def reading_digest(identity: str, host: str) -> str:
@@ -208,13 +213,36 @@ class SharedReading:
                 return verdict
             if latest.get("failed") and latest.get("probes", 0) != before.get("probes", 0):
                 return None  # a second probe would only make the next waiter wait as long again
-            return self._settle(probe(), latest)
+            return self._refresh(probe, latest)
+
+    def _refresh(self, probe: Callable[[], Mapping[str, float] | None], asked: Mapping[str, float]) -> Verdict | None:
+        """The verdict on what ``probe`` answers, asked again while the answer proves nothing (``_unproven``)."""
+        for _ in range(EXPIRED_PROBES):
+            asked, verdict = self._settle(probe(), asked)
+            if verdict is not None or asked.get("failed"):
+                return verdict
+        judged, note = lowest(asked, self.path, self.now)  # the balance that was found too near the floor
+        return False, judged, (f"{note}\nhstack/gh: {EXPIRED_PROBES} rate_limit answers in a row were out of date on "
+                               "arrival: reads of many requests ended meanwhile, and their last requests may "
+                               "be missing from this balance.")
 
     def _ample(self, data: Mapping[str, float]) -> bool:
         """Whether the last reading is recent enough, and far enough above the floor, to go on with it."""
         if not self.now - _taken_at(data) < LAST_SECONDS or not self.now < float(data.get("reset", 0)):
             return False
         return lowest(data, self.path, self.now)[0]["remaining"] > data["limit"] * (self.fraction + LAST_MARGIN)
+
+    def _above(self, judged: Mapping[str, float]) -> bool:
+        return judged["remaining"] > int(judged["limit"] * self.fraction)
+
+    def _unproven(self, expired: Mapping[str, float]) -> bool:
+        """Whether an answer that a read of many requests expired may no longer be above the floor it shows.
+
+        That read's last requests may be missing from it, and nobody knows their number: only ``LAST_MARGIN`` covers
+        them. An answer at the floor already is a refusal whatever they were. A read that is running (it spends
+        nothing here) is judged on the answer it got: its next poll asks again."""
+        return (self.spend > 0 and self._above(lowest(expired, self.path, self.now)[0])
+                and not self._ample(expired))
 
     def _refreshed(self, data: Mapping[str, float], before: Mapping[str, float]) -> bool:
         """Whether the probe this caller waited for answered, with nothing expiring its answer since."""
@@ -232,27 +260,34 @@ class SharedReading:
                 store_reading(handle, {})  # a damaged file is named once, not at every step
             return data, None
 
-    def _settle(self, core: Mapping[str, float] | None, asked: Mapping[str, float]) -> Verdict | None:
-        """Store what the probe answered, less the calls counted since it was ``asked``, then judge it."""
+    def _settle(self, core: Mapping[str, float] | None,
+                asked: Mapping[str, float]) -> tuple[dict[str, float], Verdict | None]:
+        """Store what the probe answered, less the calls counted since it was ``asked``, then judge it: no verdict
+        when the probe failed (``failed`` is set) or when its answer is ``_unproven``."""
         with open(self.path, "a+", encoding="utf-8") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             data = load_reading(handle)
             probes = data.get("probes", 0) + 1
             if core is None:
-                store_reading(handle, {**data, "probes": probes, "failed": 1})
-                return None
+                data = {**data, "probes": probes, "failed": 1}
+                store_reading(handle, data)
+                return data, None
             spent, expiries = data.get("spent", 0), data.get("expiries", 0)
             counted = max(0, spent - asked.get("spent", 0))  # GitHub may have them already: the lower count is safe
             expired, now = expiries != asked.get("expiries", 0), self.now
-            return self._judged(handle, {
+            data = {
                 **core, "remaining": max(0, core["remaining"] - counted), "read_at": 0 if expired else now,
-                "taken_at": now, "spent": spent, "expiries": expiries, "probes": probes, "failed": 0})
+                "taken_at": now, "spent": spent, "expiries": expiries, "probes": probes, "failed": 0}
+            if expired and self._unproven(data):
+                store_reading(handle, data)
+                return data, None
+            return data, self._judged(handle, data)
 
     def _judged(self, handle: TextIO, data: dict[str, float]) -> Verdict:
         """Judge ``data`` (rate_limit can under-report a spent bucket, 2026-12-19) and store the balance it leaves,
         so the next caller of this shared reading starts one call lower."""
         judged, note = lowest(data, self.path, self.now)
-        above = judged["remaining"] > int(judged["limit"] * self.fraction)
+        above = self._above(judged)
         if above:
             data = {**judged, "remaining": judged["remaining"] - self.spend,
                     "spent": data.get("spent", 0) + self.spend}

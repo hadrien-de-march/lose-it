@@ -76,6 +76,23 @@ UNPROVABLE causes, and what each needs:
 * `api_key_billed` — the login is an API key (`OPENAI_API_KEY`, or an `auth_mode` other than `chatgpt`), which has no weekly plan window and meters every call. It is refused rather than guessed at.
 * `no_weekly_window`, `payload_malformed`, `used_percent_not_numeric`, `http_<status>`, `timeout` (10 s), `network_error` — the endpoint did not give a trustworthy reading.
 
+## Grok weekly reserve — part of Grok's week is kept free
+
+Founders' decision, 2026-12-24: 30 % of Grok's weekly limit is kept free, so that Grok stays usable for other things. Before any grok invocation (the `--healthcheck` ping, the pre-stage probe, the review), `agent-review.sh` runs the sibling `grok_weekly_headroom.py` under the runner account's own Grok login. It reads the weekly percentage from `grok agent stdio` (`_x.ai/billing`): no model is called.
+
+| Helper verdict | Exit | What the cascade does |
+| --- | --- | --- |
+| `USABLE`: MORE than the reserve is left | 0 | invokes the rung, and logs the reading |
+| `EXHAUSTED_WEEKLY`: the reserve or less is left (70 % used = 30 % left = NOT usable) | 10 | skips it: `grok: QUOTA-REFUSED (authenticated; the rest of the Grok week is kept free): … resets at <UTC time> (used X%, headroom Y%, reserve Z%, read N min ago)` |
+| `UNPROVABLE`: no reading, and no recent one kept | 11 | skips it as `grok: WEEKLY-HEADROOM-UNPROVABLE …` and goes on to the next rung. When NO other rung gave a verdict, grok gets one last-resort turn without a reading, so a silent meter never stops the reviews |
+
+The verdict's fallback reason names the skip and its cause, after any earlier rung's. A reading takes 4 to 6 s (measured 2026-12-24) and is given 20 s. A good one is kept in `~/.cache/hstack/grok-weekly-headroom.json` (percentages and times only, no login): it is reused unasked for 10 minutes, and when the meter does not answer it decides for up to 6 hours, with its age in the line; at or under the reserve it decides until the week resets.
+
+* `AGENT_REVIEW_GROK_MIN_WEEKLY_HEADROOM_PERCENT`: the reserve, default `30`, any number with `0 <= value < 100`. Another value is refused by the helper (exit 2), and grok is then asked only as the last resort.
+* `AGENT_REVIEW_GROK_WEEKLY_HEADROOM_GATE`: `1` (default) enforces; `0` bypasses the check and says so on every grok rung.
+
+Read it by hand on the runner, as the runner account: `python3 scripts/grok_weekly_headroom.py --format summary`. A login that is refused reads `UNPROVABLE` too: `grok login --device-code` as that account repairs it.
+
 ## Claude review approval gate: a Claude rung runs only on a founders' approval
 
 Founders' decisions, 2026-12-16 (hstack#6573): every Claude rung (`claude`, `claude2`, `claude3`, `claude4`) runs last, and only on a slot of a founders' approval, worth `AGENT_REVIEW_CLAUDE_GRANT_REVIEWS` (20, a policy ceiling the environment may only lower) reviews. One fleet ledger counts them. In the cascade, after the cheaper skips and BEFORE the pre-stage probe (the probe already invokes the account), `claude_review_grant_gate` runs the sibling `claude_review_grants.py claim`. One review takes one slot, however many Claude rungs it tries. `--healthcheck` takes no slot. There is no variable that turns the gate off.

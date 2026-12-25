@@ -77,6 +77,7 @@ class CacheEvents:
         self.failures: dict[str, str] = {}
         self.warned: set[str] = set()
         self.stderr_unterminated = False
+        self.stderr_seen = b""  # the tail of what reached stderr: a rate-limit report keeps an answer out of a cache
 
     def fail(self, outcome: str, operation: str, key: str, cause: str,
              exc: Exception | None = None, host: str = "") -> None:
@@ -103,6 +104,7 @@ class CacheEvents:
     def stream_stderr(self, stderr: bytes) -> None:
         """Forward native progress immediately, remembering whether diagnostics need a separator."""
         if stderr:
+            self.stderr_seen = (self.stderr_seen + stderr)[-65536:]
             sys.stderr.buffer.write(stderr)
             sys.stderr.buffer.flush()
             self.stderr_unterminated = not stderr.endswith(b"\n")
@@ -181,19 +183,34 @@ def _sweep_due(fd: int) -> bool:
 
 
 def _sweep(root: Path, now: float, events: CacheEvents) -> None:
-    entries: list[tuple[float, Path, int]] = []
+    entries: list[tuple[float, Path, os.stat_result]] = []
     for path in root.iterdir():
         if path.name in {".lock", *_DIAGNOSTIC_FILES}:
             continue
         info = _kept(path, now, events)
         if info is not None and not path.name.startswith(_TEMPORARY):  # one being written makes room for nobody
-            entries.append((info.st_mtime, path, info.st_size))
-    total = sum(size for _, _, size in entries)
-    for index, (_, path, size) in enumerate(sorted(entries)):
-        if len(entries) - index <= MAX_ENTRIES and total <= MAX_BYTES:
+            entries.append((info.st_mtime, path, info))
+    count, total = len(entries), sum(info.st_size for _, _, info in entries)
+    for _, path, listed in sorted(entries):
+        if count <= MAX_ENTRIES and total <= MAX_BYTES:
             break
-        path.unlink(missing_ok=True)
-        total -= size
+        kept = _evicted(path, listed)
+        count -= kept is None
+        total += (kept or 0) - listed.st_size
+
+
+def _evicted(path: Path, listed: os.stat_result) -> int | None:
+    """Remove the entry the sweep ``listed``: ``None`` once it is gone, else the size of the newer entry a save put
+    in its place since. That one was just confirmed, so it stays; the listing of a full folder takes long enough
+    for it to happen."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (info.st_dev, info.st_ino, info.st_mtime_ns) != (listed.st_dev, listed.st_ino, listed.st_mtime_ns):
+        return info.st_size
+    path.unlink(missing_ok=True)
+    return None
 
 
 def _kept(path: Path, now: float, events: CacheEvents) -> os.stat_result | None:

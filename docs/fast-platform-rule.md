@@ -28,7 +28,7 @@ and fourth lines (the mandatory and focus-shed lanes) are empty and its fifth re
 The top-level `.hstack.yaml` boolean `fast_platform` defaults to `true`: an
 existing mapping without the key enables the rule. Explicit `false` disables
 it; explicit `true` enables it. Strings, numbers and null are rejected.
-While on, PR test lanes are not run per PR; under `merge.gate: checks`, merges require Agent Review
+While on, the separate PR test lanes are not run per PR (the tests run inside `quality`, see below); under `merge.gate: checks`, merges require Agent Review
 and all `merge_gate.never_waived_checks` (including `quality`). The existing review,
 label, stub, disposition and drift guards still apply. Deploy proofs use the
 per-shard TTL rule and retain exact-SHA quality. The TTL is `deploy_evidence.proof_ttl_hours`, 192 h by default (7 days + 1 day grace; it was 72 h until 2026-11-14), and a shard's green job stays a proof until it expires, whatever test files were edited since.
@@ -41,24 +41,36 @@ created by this rule.
 
 ## PR-time tests under the rule: `fast_platform_pr_tests` (#4475)
 
-By default the rule's PR `quality` job runs the STATIC gate only
-(`run-local-quality-gate.sh --static`: lint, type-check, no test, and the
-consumer hook `scripts/run-local-quality-gate.local.sh` is not called). A
-repository whose suite runs in seconds can opt back in to tests at PR time
-with the top-level boolean `fast_platform_pr_tests: true` in its BASE
-`.hstack.yaml`. The same `quality` job then runs the FULL gate, as it does
-with the rule off: through the host semaphore, the consumer hook when one is
-installed, else the canonical ruff/mypy/pytest body. A repository that wants
-only a quick subset at PR time puts that subset in its hook.
+Tests run on every pull request, in every repository, as a report and not as a merge gate (founders'
+decision, 2026-12-23, hstack#7354). The rule's PR `quality` job runs the FULL gate, as it does with the
+rule off: through the host semaphore, the consumer hook `scripts/run-local-quality-gate.local.sh` when
+one is installed, else the canonical ruff/mypy/pytest and frontend body. A repository that wants only a
+quick subset at PR time puts that subset in its hook. The top-level boolean
+`fast_platform_pr_tests: false` in the BASE `.hstack.yaml` keeps the STATIC gate only
+(`run-local-quality-gate.sh --static`: lint, type-check, no test, the hook not called).
 
-- **Default `false`**: an omitted key changes nothing; strings, numbers and
-  null are rejected by `hstack sync` and by the PR workflow.
+- **Default `true`** since hstack#7354 (it was `false` from hstack#4475); strings, numbers and
+  null are rejected by `hstack sync` and by the PR workflow. It reaches a consumer at its next
+  `hstack sync`, because the default lives in the rendered workflow.
+- **A report.** Under `merge.gate: review_and_no_conflict` a red `quality` refuses no merge. Under
+  `merge.gate: checks` `quality` still gates, tests included.
+- **A merge does not cancel it.** The merged-close canceller keeps a `CI` run whose `quality` job is
+  unfinished, or has no row yet because a job it `needs` still waits for a runner. A run with an
+  unfinished Agent Review is cancelled as before, and so is an abandoned PR. Where the
+  canonical `quality` job reports this way it needs no `merge_gate.run_after_merge_checks` entry.
+  Where the CI janitor (`host-janitor-tick.sh`) is scheduled, its first sweep still cancels the first
+  attempt of a run whose PR is closed or whose branch is gone, `quality` included.
+- **A red does not cancel the run.** The job's fail-fast step leaves the run's Agent Review and its
+  declared `ci_execution` lanes alone, so a red test neither holds the merge nor goes unposted.
+- **A red after the merge is posted.** The `quality (report)` job comments on the merged PR and files
+  one issue. Before the merge the PR's own red row is the report.
+- **To have the merge log name a red `quality`**, list it in `merge_gate.advisory_check_patterns`.
 - **Read from the base**, by the same `focus-review-gate` step that reads
   `fast_platform`, so a PR's own `.hstack.yaml` edit applies from the next PR
   after it merges.
-- **No new check.** The tests run inside the never-waived `quality` job, so
-  the merge gate, its check names and `select-lanes`/`CI gate` (still shed)
-  are unchanged; only the `quality` job's wall grows by the suite's time.
+- **No new gate.** The tests run inside the `quality` job, so the merge gate and
+  `select-lanes`/`CI gate` (still shed) are unchanged; the `quality` job's wall
+  grows by the suite's time.
 - **Only the canonical `quality` job.** A repository whose declared
   `ci_execution` graph owns its quality lane keeps that graph's behaviour.
 - `check-platform` grades the `quality` job wall, tests included, in the
@@ -138,7 +150,7 @@ proof. Packaged templates and synced scripts carry the same implementation.
 | --- | --- |
 | `ci/workflows/ci.yml.j2`: `focus-review-gate` | Reads the PR base SHA's config via the GitHub contents API without reading any window; validates `fast_platform` and `fast_platform_pr_tests` as booleans, both before it writes any output, so a refused key publishes nothing (#4496). No head checkout supplies policy. |
 | Same workflow: `select-lanes`, `ci` | Skip under the rule. No pending deferred status is posted, and no restoration is needed. Native test jobs become terminal skipped through their selector dependency. |
-| Same workflow: quality and declared execution invocations | Run static quality (the full gate when the base sets `fast_platform_pr_tests: true`) or the declared quality owner; the inline quality job fails closed when `focus-review-gate` failed or left `fast_platform_pr_tests` unset under the rule (#4496); pass a complete all-false test-lane receipt to the execution graph. Test jobs skip; non-test gates and exact-SHA aggregates remain. |
+| Same workflow: quality and declared execution invocations | Run the full quality gate (the static one when the base sets `fast_platform_pr_tests: false`) or the declared quality owner; the inline quality job fails closed when `focus-review-gate` failed or left `fast_platform_pr_tests` unset under the rule (#4496); pass a complete all-false test-lane receipt to the execution graph. Test jobs skip; non-test gates and exact-SHA aggregates remain. |
 | Hstack's own `.github/workflows/ci.yml` | Uses the same base reader and skip conditions, including its custom targeted selector. Its standalone `quality`, Agent Review and drift jobs continue. |
 | `guarded-gh-pr-merge.sh`, `merge_gate_knobs.py`, `fast_platform_rule.py` | Read `origin/<base>:.hstack.yaml`. Retain review, drift and every never-waived lane; require successful never-waived rows. All final review, disposition-digest (exit 11), stub, hold-label, conflict and merge-boundary checks remain. |
 | `pr-merge-preflight.sh` | Refreshes the actual base, reads the same blob and filters waived lanes; independently proves exact-head never-waived checks. |

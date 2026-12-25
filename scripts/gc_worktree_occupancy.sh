@@ -136,7 +136,8 @@ occupancy_process_reason() {
     warn live-process-unprovable "$path" "cannot resolve the real path: $real; kept"
     printf 'occupancy-unprovable'; return 0
   fi
-  command -v lsof >/dev/null 2>&1 || {
+  # ``type -P``: gc_worktree_read_bound.sh defines a function of that name, which is no proof of the program.
+  type -P lsof >/dev/null || {
     warn live-process-unprovable "$path" "lsof is not installed, so no process scan can prove the tree unused; kept"
     printf 'occupancy-unprovable'; return 0
   }

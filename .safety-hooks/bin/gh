@@ -155,6 +155,16 @@ if ! _find_real_gh; then
   exit 127
 fi
 
+# A call that skips the floor (the escapes below) still voids every cached porcelain answer when it may write
+# (gh_porcelain_cache.py): the marker's mtime is the write's time, and only a store that exists is marked.
+_porcelain_drop_all() {
+  local _dir="${HSTACK_GH_QUOTA_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/hstack/gh-quota}/porcelain-cache"
+  [ -d "$_dir" ] || return 0
+  case "${2:-}" in view|list|ls|status|checks|diff|watch|download) return 0 ;; esac
+  touch "$_dir/all.dropped" \
+    || echo "hstack/gh: could not mark $_dir/all.dropped; a cached gh run answer may stay up to 60 s old" >&2
+}
+
 # The operator escape passes everything through. The guarded-merge marker is
 # deliberately narrower: it exempts only ``pr merge`` below and MUST NOT exempt
 # PR close/reopen mutations merely because it leaked into a child process.
@@ -162,6 +172,7 @@ fi
 # trust (an agent could set them); the gate is fail-safe against good-faith
 # omission, not an adversary, and full-path gh bypasses regardless.
 if [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]; then
+  _porcelain_drop_all "$@"
   exec "$REAL_GH" "$@"
 fi
 # Replace this shell by the metered call: the quota floor, the call ledger and the ETag cache, then gh. Returns when
@@ -1075,6 +1086,7 @@ if [ -n "$_cls_pr_state_mutation" ]; then
     && _operator_authorization_allows "$_cls_pos1" "$_cls_pos2" "$_cls_auth_target"; then
     echo "hstack/gh: OPERATOR-AUTHORIZED - 'gh $_cls_pos1 $_cls_pos2 $_cls_auth_target' resolves (per gh) to" >&2
     echo "hstack/gh: '${_oa_matched_repo}', which ${OPERATOR_AUTHORIZED_VAR} names; passing through." >&2
+    _porcelain_drop_all "$@"
     exec "$REAL_GH" "$@"
   fi
   _block_pr_state_mutation "$_cls_pr_state_mutation"

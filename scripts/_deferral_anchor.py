@@ -50,7 +50,8 @@ def canonical_medium_section(body: str) -> str:
 
 def governing_section(sections: Sequence[str]) -> str | None:
     """The latest MEDIUM section with at least one finding, ``None`` when no verdict has one: a later clean PASS on
-    the same head leaves the earlier findings in force (the guard's ``same_head_findings_survive``)."""
+    the same head leaves the earlier findings in force (``same_head_findings_survive``, which
+    hstack's own merge gate calls)."""
     for section in reversed(sections):
         header = MEDIUM_HEADER_RE.match(section)
         if header is not None and int(header.group(1)) > 0:

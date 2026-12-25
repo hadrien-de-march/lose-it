@@ -6,7 +6,6 @@ voids the Agent Review and `quality` verdicts of the head it replaces: one full 
 repair. This runs those checks BEFORE the push, behind `scripts/pr-push.sh`, the one path a session pushes through.
 
 Two subcommands, both read-only and network-free:
-
 * ``classify -- <git push args>`` prints ``run`` or ``skip <reason>``. It skips
   ONLY a push it positively recognises as a dry run, a deletion or tags-only,
   and only when every option on the line is spelled exactly as it knows it
@@ -22,8 +21,7 @@ them; ``[]`` switches the preflight off for the repository). The per-push overri
 ``PR_PUSH_STATIC_PREFLIGHT=off``, read by ``pr-push.sh``, which says so loudly when it fires.
 
 WHAT A CHECK MAY DO, in four distinct outcomes:
-
-* PASS: the checker ran and exited 0.
+* PASS: the checker ran and exited 0; what it only warns about (its ``WARN`` lines) is shown under the PASS line.
 * SKIP: its script is not in this repository. Consumers ship different subsets of hstack's scripts, so an absent
   script is not a failure, but it is named on the SKIP line and never counted as a pass.
 * FAIL: it exited non-zero, or could not be started; it refuses the push.
@@ -34,10 +32,9 @@ STRICT AS CI (hstack#4356, #4357): an unreadable ``pr_push.static_preflight`` re
 SPARSE (hstack#4490): ``Check.reads`` names what a check reads from disk; in a sparse worktree whose cone
 lacks one, no check runs and the refusal names the directory and the fixes (``pr_push_sparse_cone.py``).
 
-The checks run in parallel; they take about ten seconds in total on hstack. The size caps and the ratchet measure
-against the PR's own base, fetched into a per-worktree ref (``pr_push_base_ref.py``; ``origin/main`` with a WARNING
-when it cannot be read). The working tree is read as the local checkout holds it, which must match ``HEAD`` (see
-``tree_matches_head``). CI remains the gate; this only moves its cheapest failures in front of the push.
+The checks run in parallel, about ten seconds in total on hstack. The size caps and the ratchets measure against
+the PR's own base, fetched into a per-worktree ref (``pr_push_base_ref.py``; ``origin/main`` with a WARNING when it
+cannot be read). The working tree must match ``HEAD`` (``tree_matches_head``). CI remains the gate.
 """
 
 from __future__ import annotations
@@ -220,6 +217,8 @@ CHECKS: dict[str, Check] = dict(
                "shrink the named unit; the full-tree gate fails only where quality.full_tree_size_gate is true"),
         _check("private_patch_ratchet", "check_private_patch_ratchet.py", _BASE_ARGS,
                "pass the dependency as a parameter instead of patching a private name (docs/engineering-standards.md)"),
+        _check("added_lines", "check_added_lines.py", _BASE_ARGS,
+               "fix the line named above, or give it the reason comment the message names, then commit"),
         _check("doc_citations", "check_doc_citations.py", _BASE_ARGS,
                "write the cited doc or repoint the citation named above (docs/engineering-standards.md), then commit"),
         _check("changelog_fragments", "changelog_fragments.py", ("--check",),
@@ -296,7 +295,8 @@ def run_check(repo_root: Path, check: Check) -> Outcome:
         return Outcome(check.name, "FAIL", time.monotonic() - started, _failure(repo_root, check, reason, ""))
     seconds = time.monotonic() - started
     if proc.returncode == 0:
-        return Outcome(check.name, "PASS", seconds)
+        warned = "\n".join(line for line in proc.stdout.splitlines() if line.startswith("WARN "))
+        return Outcome(check.name, "PASS", seconds, f"WARNING it passes, with:\n{output_excerpt(warned)}" if warned else "")
     if proc.returncode == 1 and check.name == "full_tree_size_cap":
         inherited = _inherited_outcome(repo_root, check, seconds)
         if inherited is not None:

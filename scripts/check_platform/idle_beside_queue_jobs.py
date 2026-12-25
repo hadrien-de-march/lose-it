@@ -17,13 +17,15 @@ retrospective reads the same kept answers offline (:func:`kept_offline`), so it 
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Final, NamedTuple
 
 import deploy_evidence_config
@@ -66,6 +68,8 @@ JOBS_JQ: Final = "[.jobs[]|[.id,.runner_name,.started_at,.completed_at]]"
 KEPT_NAME: Final = "idle-beside-queue.json"
 KEPT_KEY: Final = "runs"
 REASONS_SHOWN: Final = 2
+#: The runner of a config the scaler stored on a box for a later job is ``<box>-n<8 hex>`` (``labels.next_runner``).
+STORED_SUFFIX: Final = re.compile(r"-n[0-9a-f]{8}$")
 
 #: Run key (``<repo>|<run id>``) -> [the epoch it was read at, the jobs as :data:`JOBS_JQ` prints them].
 Kept = dict[str, list[object]]
@@ -103,18 +107,21 @@ def _pages(gh: GhReader, run: Run, size: int) -> list[object]:
     raise MeasureError(f"gh api {run.repo} run {run.id}", f"{MAX_JOBS} jobs or more")
 
 
-def _ask(gh: GhReader, run: Run, shrunk: dict[Run, str]) -> list[object]:
-    """The run's jobs, at a smaller page size when the first one is a server error of a heavy page: ``shrunk`` and
-    stderr then name the run's error and the size it is read at."""
+def _ask(gh: GhReader, run: Run, shrunk: dict[Run, str], epoch_now: Callable[[], float]) -> list[object]:
+    """``[epoch, jobs]`` of the run, at a smaller page size when the first one is a server error of a heavy page:
+    ``shrunk`` and stderr then name the run's error and the size it is read at. The epoch is the start of the attempt
+    that answered, never of a failed one before it."""
     for size, smaller in zip(PAGE_SIZES, PAGE_SIZES[1:], strict=False):
+        asked_at = epoch_now()
         try:
-            return _pages(gh, run, size)
+            return [asked_at, _pages(gh, run, size)]
         except MeasureError as exc:
             if server_status(exc) not in SHRINK_STATUSES:
                 raise
             shrunk[run] = f"HTTP {server_status(exc)} at {size} jobs a page, read again at {smaller}"
             print(f"check-platform: {_key(run)}: {shrunk[run]} ({exc})", file=sys.stderr)
-    return _pages(gh, run, PAGE_SIZES[-1])
+    asked_at = epoch_now()
+    return [asked_at, _pages(gh, run, PAGE_SIZES[-1])]
 
 
 def _instant(value: object, what: str) -> datetime | None:
@@ -134,7 +141,7 @@ def records_of(answer: object, run: Run) -> dict[int, JobRecord]:
     for one in answer:
         if not isinstance(one, list) or len(one) != 4 or isinstance(one[0], bool) or not isinstance(one[0], int):
             raise MeasureError(what, f"expected [id, runner, started, completed], got {one!r}"[:200])
-        runner = one[1] if isinstance(one[1], str) and one[1] else None
+        runner = STORED_SUFFIX.sub("", one[1]) if isinstance(one[1], str) and one[1] else None
         started = _instant(one[2], what)
         # GitHub dates the start of a job no runner took (still queued, or cancelled in the queue) at its creation.
         found[one[0]] = JobRecord(runner, started if runner else None, _instant(one[3], what))
@@ -183,18 +190,24 @@ def _save(store: GhReader, kept: Kept, epoch: float) -> None:
 
 
 def _read_new(gh: GhReader, store: GhReader, runs: Sequence[Run], kept: Kept, epoch: float,
-              shrunk: dict[Run, str]) -> dict[Run, str]:
+              shrunk: dict[Run, str], clock: Callable[[], float]) -> dict[Run, str]:
     """Ask GitHub for ``runs`` into ``kept``; why each run that failed was not read. What was read is saved even when
-    the section's deadline or a signal stops the reading, so a slow host gets further at each board run."""
+    the section's deadline or a signal stops the reading, so a slow host gets further at each board run. An answer
+    is dated just before the attempt that gave it, by ``clock``: the runs before it may have taken minutes."""
     failed: dict[Run, str] = {}
+    began = clock()
+
+    def epoch_now() -> float:
+        return epoch + clock() - began
+
     budget = budget_of(gh)
     try:
         with budget.allowance("core", IDLE_RUN_CORE_CALLS, SCOPE) if budget is not None else nullcontext():
             for run in runs:
                 try:
-                    kept[_key(run)] = [epoch, _ask(gh, run, shrunk)]
+                    kept[_key(run)] = _ask(gh, run, shrunk, epoch_now)
                 except GitHubNotFound:  # kept too: a repository this login cannot read must not cost its calls again
-                    kept[_key(run)] = [epoch, None]
+                    kept[_key(run)] = [epoch_now(), None]
                 except MeasureError as exc:
                     failed[run] = exc.detail[:120]
                     print(f"check-platform: {_key(run)}: job records not read: {exc}", file=sys.stderr)
@@ -213,15 +226,17 @@ def _by_reason(why: Mapping[Run, str]) -> list[str]:
 
 def _still_true(entry: Sequence[object], run: Run, epoch: float) -> dict[int, JobRecord]:
     """What a kept answer still proves at ``epoch``: a start and an end stay true, that a job waits only while the
-    answer is fresh."""
-    records = records_of(entry[1], run)
+    answer is fresh. A job it saw running carries the instant it was read."""
+    read_at = datetime.fromtimestamp(float(str(entry[0])), UTC)
+    records = {job: replace(record, observed_at=read_at) if record.started and record.completed is None else record
+               for job, record in records_of(entry[1], run).items()}
     if epoch - float(str(entry[0])) <= TTL_LIVE_SECONDS:
         return records
     return {job: record for job, record in records.items() if record.started or record.completed}
 
 
 def read_runs(gh: GhReader, store: GhReader, wanted: Mapping[Run, set[int]], now: datetime, *,
-              offline: bool) -> RunsRead:
+              offline: bool, clock: Callable[[], float] = monotonic) -> RunsRead:
     """Each wanted run's job records. ``offline`` takes what is kept, whatever its age. Of an older
     answer (offline, or a new read that failed) only what :func:`_still_true` says is used."""
     kept, epoch = _kept(store), now.timestamp()
@@ -229,7 +244,7 @@ def read_runs(gh: GhReader, store: GhReader, wanted: Mapping[Run, set[int]], now
            if _key(run) not in kept or not (offline or _reusable(kept[_key(run)], run, wanted[run], epoch))]
     shrunk: dict[Run, str] = {}
     why = (dict.fromkeys(due, "not kept by an earlier board run") if offline
-           else _read_new(gh, store, due, kept, epoch, shrunk))
+           else _read_new(gh, store, due, kept, epoch, shrunk, clock))
     records: dict[Run, dict[int, JobRecord]] = {}
     for run in wanted:
         entry = kept.get(_key(run))
@@ -287,8 +302,11 @@ class Beside:
                 f"{self.reading.covered_h:.1f} h of ticks, {self.reading.listings} listing(s)")
 
     def notes(self) -> list[str]:
-        """What the reading worked around: the figure is whole, but GitHub's errors are said."""
-        return [f"smaller pages for {one}" for one in self.shrunk[:REASONS_SHOWN]]
+        """What the reading worked around: the figure is whole, but GitHub's errors are said. A run whose read failed
+        is named here when its kept records resolved every listing, else beside the unresolved ones."""
+        kept = [] if self.reading.unresolved else self.reasons[:REASONS_SHOWN]
+        return [*(f"smaller pages for {one}" for one in self.shrunk[:REASONS_SHOWN]),
+                *(f"kept records used for {one}" for one in kept)]
 
 
 def beside(gh: GhReader, store: GhReader, listings: Sequence[Listing], span: Span, *, unnamed: int, now: datetime,

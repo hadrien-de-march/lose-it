@@ -81,7 +81,7 @@ JANITOR_GUARD_FAILED=93
 #   helper's whole stderr: GitHub's diagnostic AND the janitor's own context
 #   (a run or workflow name, a PR title), and a benign phrase can sit in either.
 #   So every class that reds the tick or fails a mutation -- rate_limited,
-#   api_outage, permission_403 -- is tested before any benign one, and a benign
+#   permission_403, api_outage -- is tested before any benign one, and a benign
 #   phrase can never hide a limit, an outage or a denial behind it: "cannot be
 #   rerun; API rate limit exceeded (HTTP 403)" is rate_limited (the donor's
 #   #8471), "cannot be rerun; Resource not accessible (HTTP 403)" and a denied
@@ -342,6 +342,19 @@ janitor_outcome_summary() {
 # janitor_ledger_failed_count — echo how many `failed` rows the ledger holds.
 janitor_ledger_failed_count() {
   awk -F '\t' '$2 == "failed" { n++ } END { print n + 0 }' "${JANITOR_LEDGER}"
+}
+
+# janitor_probe_outcome <diagnostic>
+# — the word a status probe prints for its failed read: RACED for a count race
+#   (skipped this tick, red only once its streak reaches the limit), FAILED for
+#   anything else. A race tick then writes no FAILED line, so the board row of
+#   the janitor's unit is not red for one (founders' platform owner, 2026-12-24).
+janitor_probe_outcome() {
+  if janitor_is_count_race "$1"; then
+    printf 'RACED (count race)'
+  else
+    printf 'FAILED'
+  fi
 }
 
 # janitor_contain_probe_fault <sweep> <what> [gh_diagnostic]

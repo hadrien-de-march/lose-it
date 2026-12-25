@@ -25,7 +25,8 @@ together.
 
 THE CHANGE'S OWN TESTS, with ``--changed-tests``. After the guards, the test files the change adds or edits run too,
 each in its own pytest process, smallest file first, so a slow file cannot keep the others from running. They share
-the guards' ``TIMEOUT_SECONDS`` and take at most ``MAX_CHANGED_FILES`` files. A failed one fails the step. One that
+the guards' ``TIMEOUT_SECONDS`` and take at most ``MAX_CHANGED_FILES`` files. A failed one fails the step, and stops
+at its first failed test: a slow test after it could otherwise spend the time and hide the failure. One that
 did not run (over the file limit, out of time, no test collected) does not: it is named with its reason in the log
 and in the job summary.
 
@@ -34,8 +35,8 @@ Usage
     python3 scripts/record_coupled_tests.py --merge-commit HEAD           # CI: the PR merge commit
     python3 scripts/record_coupled_tests.py --base origin/main --list     # print the selection, run nothing
 
-Exit codes: 0 no selected guard and no changed test file failed; 1 one failed, or a guard ran out of time; 2 usage,
-git, configuration or interpreter error.
+Exit codes: 0 no selected guard and no changed test file failed; 1 one failed, or the selection or a guard ran out of
+time; 2 usage, git, configuration or interpreter error.
 """
 
 from __future__ import annotations
@@ -48,7 +49,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
@@ -72,8 +74,8 @@ from record_coupled_config import (  # noqa: E402 — same bootstrap
 )
 
 NAME = "record_coupled_tests"
-#: Seconds the selected guards may take together, the change's own test files included. ``quality`` is graded on its
-#: wall time; a guard needing more belongs in a pytest lane.
+#: Seconds the selection, the selected guards and the change's own test files may take together. ``quality`` is graded
+#: on its wall time; a guard needing more belongs in a pytest lane.
 TIMEOUT_SECONDS = 120
 #: Test files of the change ``--changed-tests`` runs at most: the guards' own limit.
 MAX_CHANGED_FILES = MAX_GUARD_FILES
@@ -216,17 +218,17 @@ def _node(repo_root: Path, workdir: Path, test: str) -> str:
 
 
 def _pytest(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args: argparse.Namespace,
-            seconds: float) -> int | None:
+            seconds: float, *, maxfail: int = 0) -> int | None:
     """The exit code of one pytest process over ``tests``, from the policy's ``workdir``; ``None`` when it was stopped
-    after ``seconds``, with every process it started. The caller's ``--python`` replaces the policy's, and
-    ``--basetemp`` keeps two runs on one host apart."""
+    after ``seconds``, with every process it started. It ends at failure ``maxfail`` (0: never). The caller's
+    ``--python`` replaces the policy's, and ``--basetemp`` keeps two runs on one host apart."""
     workdir = repo_root / policy.workdir
     python = args.python.absolute() if args.python else workdir / policy.python
     if not python.is_file():
         named = "--python" if args.python else f"{KEY}.python is {policy.python!r}, but"
         raise KnobError(f"{named} {python} does not exist, so the selected tests "
                         "cannot run; build that environment before this step or correct the path")
-    argv = [str(python), "-m", "pytest", "-q", "--maxfail=0", "-p", "no:cacheprovider", *policy.pytest_args,
+    argv = [str(python), "-m", "pytest", "-q", f"--maxfail={maxfail}", "-p", "no:cacheprovider", *policy.pytest_args,
             *([f"--basetemp={args.basetemp.absolute()}"] if args.basetemp else []),
             *(_node(repo_root, workdir, test) for test in tests)]
     # An inherited PYTEST_ADDOPTS (`-k`, `--deselect`) could narrow a guard to nothing and still exit 0.
@@ -242,12 +244,14 @@ def _pytest(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args
             process.wait()
 
 
-def run_tests(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args: argparse.Namespace) -> int:
-    """Run the guards ``tests`` in one pytest process; 0 only when every one passed."""
+def run_tests(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], args: argparse.Namespace,
+              deadline: float) -> int:
+    """Run the guards ``tests`` in one pytest process until ``deadline``; 0 only when every one passed."""
     started = time.monotonic()
-    code = _pytest(repo_root, policy, tests, args, args.timeout)
+    code = _pytest(repo_root, policy, tests, args, deadline - started)
     if code is None:
-        print(f"{NAME}: the selected guards took over {args.timeout} s and were stopped", file=sys.stderr)
+        print(f"{NAME}: selecting and running the guards took over {args.timeout} s: they were stopped",
+              file=sys.stderr)
         return 1
     print(f"{NAME}: pytest exit {code} in {time.monotonic() - started:.1f} s", file=sys.stderr)
     return 0 if code == 0 else 1
@@ -264,7 +268,7 @@ def changed_test_files(repo_root: Path, base: str, head: str, guards: Iterable[s
 
 def run_changed(repo_root: Path, policy: RecordCoupledPolicy, files: list[str], args: argparse.Namespace,
                 deadline: float) -> int:
-    """Run ``files`` one by one until ``deadline`` and report each; 1 when one failed."""
+    """Run ``files`` one by one until ``deadline``, each up to its first failure; report each, 1 when one failed."""
     ran: list[str] = []
     left = [f"{name}: over the limit of {MAX_CHANGED_FILES} files" for name in files[MAX_CHANGED_FILES:]]
     failed = False
@@ -273,7 +277,7 @@ def run_changed(repo_root: Path, policy: RecordCoupledPolicy, files: list[str], 
         if started >= deadline:
             left.append(f"{name}: not started, the step's {args.timeout} s were spent")
             continue
-        code = _pytest(repo_root, policy, [name], args, deadline - started)
+        code = _pytest(repo_root, policy, [name], args, deadline - started, maxfail=1)
         took = f"{time.monotonic() - started:.1f} s"
         if code is None:
             left.append(f"{name}: stopped unfinished after {took}, the step's {args.timeout} s were spent")
@@ -307,7 +311,8 @@ def _parser() -> argparse.ArgumentParser:
     where.add_argument("--merge-commit", help="compare this merge commit with its first parent (CI)")
     parser.add_argument("--head", default="HEAD", help="the revision judged with --base; it must be checked out to run")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="the repository (default: cwd)")
-    parser.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS, help="seconds for all the tests together")
+    parser.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS,
+                        help="seconds for the selection and all the tests together")
     parser.add_argument("--python", type=Path, help=f"interpreter with pytest, in place of {KEY}.python")
     parser.add_argument("--basetemp", type=Path, help="pytest --basetemp: a folder of this run, which pytest empties")
     parser.add_argument("--changed-tests", action="store_true",
@@ -316,20 +321,44 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+class SelectionTimeout(Exception):
+    """The selection spent the step's whole time. Not a ``TimeoutError``, which an ``except OSError`` would take."""
+
+
+@contextmanager
+def _selection_limit(seconds: float) -> Iterator[None]:
+    """Raise :class:`SelectionTimeout` in the block after ``seconds``, also inside a git call, which is then killed."""
+    def expired(_signum: int, _frame: object) -> None:
+        raise SelectionTimeout
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, max(seconds, 1e-6))  # 0 would mean no limit
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) -> int:
     """Select, then list or run: the guards first, then the change's own test files in the time that is left."""
     deadline = time.monotonic() + args.timeout
-    policy, selected = select(repo_root, base, head)
+    try:
+        with _selection_limit(args.timeout):
+            policy, selected = select(repo_root, base, head)
+            own = changed_test_files(repo_root, base, head, selected) if args.changed_tests else []
+    except SelectionTimeout:
+        print(f"{NAME}: selecting the tests took over {args.timeout} s: none was started", file=sys.stderr)
+        return 1
     for test, hits in selected.items():
         more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
         print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
-    own = changed_test_files(repo_root, base, head, selected) if args.changed_tests else []
     if args.list:
         print("\n".join([*selected, *own[:MAX_CHANGED_FILES]]))
         return 0
     code = 0
     if selected:
-        code = run_tests(repo_root, policy, list(selected), args)
+        code = run_tests(repo_root, policy, list(selected), args, deadline)
     else:
         print(f"{NAME}: the change touches no record-coupled file; nothing to run as a guard", file=sys.stderr)
     return max(code, run_changed(repo_root, policy, own, args, deadline)) if args.changed_tests else code

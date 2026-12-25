@@ -37,7 +37,7 @@ THEME = re.compile(r"^Deferred MEDIUM findings, theme ([a-z0-9][a-z0-9-]*)$")
 PAGE: Final[int] = 100
 #: 5,000 comments: far past any tracker; more pages means the listing never ends, refused.
 MAX_PAGES: Final[int] = 50
-_JQ = "[.[] | {body: .body, createdAt: .created_at, author: {login: .user.login}}]"
+_JQ = "[.[] | {body: .body, createdAt: .created_at, url: .html_url, author: {login: .user.login}}]"
 TARGET = "no open theme deferral tracker took a new section past the 16 KB cap of open sections (2026-12-13)"
 ACTION = ("leave the tracker to drain through its follow-ups, or split it (`deferral_theme_split.py --dry-run`, then "
           "without it); the theme's next deferral files a new tracker; find why the writer's cap was passed (two "

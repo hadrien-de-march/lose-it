@@ -36,6 +36,8 @@ without a single ``gh`` call, and all of them run before the tool's two writes.
 
 from __future__ import annotations
 
+from _own_pr_review_state_policy import ReviewKnobError
+from _own_pr_review_state_test_high_route import deferrable_pr_data
 from deferral_restamp_gates import (
     FULL_SHA_RE,
     NotDeferrableError,
@@ -48,7 +50,7 @@ from deferral_restamp_gates import (
 #: verdict actually arrives in; ``headRefOid`` is the current head
 #: the supplied ``--head`` is proven against. Kept identical to the classifier's
 #: own request so both halves see one payload shape.
-PR_DATA_FIELDS = "comments,reviews,headRefOid,headRefName,baseRefName,title"
+PR_DATA_FIELDS = "comments,reviews,headRefOid,headRefName,baseRefName,title,url"
 
 
 class HeadNotCurrentError(RuntimeError):
@@ -113,6 +115,15 @@ def require_current_head(
         "merge gate cannot match against the live head. Re-read the head and "
         f"re-run: gh api repos/<owner>/<repo>/pulls/{parent_pr} -q .head.sha"
     )
+
+
+def deferrable_payload(pr_data: dict[str, object], state: str, parent_pr: int) -> dict[str, object]:
+    """*pr_data* as a *state* head's deferral reads it: ``test_only_high_defer`` moves the test-only HIGHs into the
+    MEDIUM section, by the base's ``review.test_only_high``; any other state is returned unchanged."""
+    try:
+        return deferrable_pr_data(pr_data, state)
+    except ReviewKnobError as exc:
+        raise RestampError(f"PR #{parent_pr}: {exc}") from exc
 
 
 def verdict_body(pr_data: dict[str, object], *, parent_pr: int, head: str) -> str:

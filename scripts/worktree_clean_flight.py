@@ -12,6 +12,10 @@ inheritable (PEP 446) and the child is started with ``close_fds``, so nothing th
 a ``git`` that leaves a daemon behind) can keep the flight held after the sweep: the flight lasts exactly
 as long as this process. The child learns that it runs inside the flight from
 ``HSTACK_WORKTREE_CLEAN_FLIGHT_PID``, which names this process, its parent.
+
+``--new-session`` before the flight file runs both in a session of their own: a claim's budget sweep
+(``worktree-claim-budget.sh``) outlives the claim that started it, so a signal to that claim's process
+group must not reach it.
 """
 from __future__ import annotations
 
@@ -97,9 +101,19 @@ def _open_private(path: str) -> int:
     return fd
 
 
+def _leave_session() -> None:
+    try:
+        os.setsid()
+    except PermissionError:
+        pass  # already the leader of a process group of its own: a signal to the caller's group misses it
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--new-session"]:
+        _leave_session()
+        argv = argv[1:]
     if len(argv) < 2:
-        print("worktree-clean-flight: usage: worktree_clean_flight.py <flight-file> <command...>", file=sys.stderr)
+        print("worktree-clean-flight: usage: worktree_clean_flight.py [--new-session] <flight-file> <command...>", file=sys.stderr)
         return 2
     path, command = argv[0], argv[1:]
     try:

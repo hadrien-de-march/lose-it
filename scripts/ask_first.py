@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook: four kinds of costly action wait for the user's approval (founders' decision,
 2026-12-23, hstack#7339): a session changing its own live guards, deleting for good, paying or signing, and sending in
-the user's name. Everything else goes on without a question.
+the user's name. Two commands are refused with the way to do it instead, and a stop or a restart on a production server
+runs and is told after it (``ask_first_report.py``). Everything else goes on without a question.
 
 The rules are one table (``ask_first_table``). A match answers ``permissionDecision: ask`` with what changes, the worst
 case and whether it can be undone. Claude Code then asks in every permission mode, ``bypassPermissions`` included, and
@@ -42,7 +43,7 @@ _LOOKS_COSTLY = re.compile(
     r"\.claude/settings|\.safety-hooks|/hooks/|claude-block-dangerous|agent_bash_guards|ask_first|"
     r"\b(?:hcloud|ovhcloud|nebius)\b.*\b(?:delete|rebuild)\b|\bdropdb\b|\bdrop\s+(?:database|schema|table)\b|"
     r"\bvolume\s+(?:rm|prune)\b|\bdown\b.*\s(?:-v|--volumes)\b|\brm\s+-\w*[rR]|\s-delete\b|\brmtree\(|"
-    r"\bgh\s+(?:repo|release|secret)\s+delete\b", re.IGNORECASE)
+    r"\bgh\s+(?:repo|release|secret)\s+delete\b|\b(?:pkill|killall)\b.*\bpython", re.IGNORECASE)
 _NOBODY_TO_ASK = (" This run cannot ask, so the call does not run: leave it, and say in your report that it waits for "
                   "the user's approval in an interactive session.")
 _CODEX = (" Codex cannot raise this question. Do not look for another way: ask the user in your reply, and let them "
@@ -52,7 +53,7 @@ Json = dict[str, object]
 
 def question(payload: Json, folder: Path = FOLDER) -> tuple[Json | None, str]:
     """``(the rule that asks and its three lines, a note for the session)``; no rule: ``None``. May raise."""
-    from ask_first_table import load_table
+    from ask_first_table import REPORTED, load_table
 
     tool, data = str(payload.get("tool_name") or ""), payload.get("tool_input")
     if not isinstance(data, dict):
@@ -60,7 +61,8 @@ def question(payload: Json, folder: Path = FOLDER) -> tuple[Json | None, str]:
     command = data.get("command") if tool in _SHELL_TOOLS else None
     seen_as = "Bash" if isinstance(command, str) else tool
     table = load_table(folder)
-    rules = [rule for rule in table.rules if rule.tools.fullmatch(seen_as)
+    rules = [rule for rule in table.rules if rule.kind != REPORTED
+             and any(tool.fullmatch(seen_as) for tool in rule.tools)
              and (not isinstance(command, str) or any(word in command.lower() for word in rule.words))]
     if not rules:
         return None, table.note
@@ -69,12 +71,12 @@ def question(payload: Json, folder: Path = FOLDER) -> tuple[Json | None, str]:
 
     cwd, home = str(payload.get("cwd") or os.getcwd()), os.path.normpath(os.environ.get("HOME") or str(Path.home()))
     line = read_line(command, cwd, home) if isinstance(command, str) else None
-    call = Call(tool, data, cwd, home, line, _transcript(payload), table.folders)
+    call = Call(tool, data, cwd, home, line, _transcript(payload), table.folders, table.production)
     for rule in rules:
         if target := _touched(rule, call):
             changes = " ".join((rule.changes.replace("{target}", _shown(target)), *_unread(call)))
             return {"rule": rule.id, "kind": rule.kind, "changes": changes, "worst": rule.worst,
-                    "undo": rule.undo}, table.note
+                    "undo": rule.undo, **({"instead": rule.instead} if rule.instead else {})}, table.note
     return None, " ".join(filter(None, (table.note, *_unread(call))))
 
 
@@ -114,6 +116,9 @@ def _shown(target: str) -> str:
 
 
 def _reason(found: Json, payload: Json) -> str:
+    if "instead" in found:
+        return (f"Refused: {found['changes']} Worst case: {found['worst']} Do this instead: {found['instead']} "
+                f"(rule {found['rule']})")
     text = (f"Your approval is needed. {found['changes']} Worst case: {found['worst']} "
             f"Can it be undone: {found['undo']} (rule {found['rule']})")
     if "turn_id" in payload:  # the field only Codex sends
@@ -131,7 +136,7 @@ def answer(payload: Json, folder: Path = FOLDER) -> Json | None:
         found, note = _on_fault(payload, exc)
     if found is None:
         return {"systemMessage": f"{PREFIX}: {note}"} if note else None
-    decision = "deny" if "turn_id" in payload else "ask"
+    decision = "deny" if "turn_id" in payload or "instead" in found else "ask"
     note = " ".join(filter(None, (note, _log(found, payload, decision))))
     output: Json = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                            "permissionDecisionReason": _reason(found, payload)}}

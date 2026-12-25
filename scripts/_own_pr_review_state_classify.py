@@ -45,6 +45,7 @@ ALL_STATES: tuple[str, ...] = (
     "design_conflict",
     "medium_only_defer",
     "medium_only_fix_in_parent",
+    "test_only_high_defer",  # _own_pr_review_state_test_high_route
     "escalate_round_cap",
     "clean_pass",
 )

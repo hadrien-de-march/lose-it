@@ -1,7 +1,7 @@
 """The GitHub reads of the ``looked_after`` section: three counted calls per repository, never more than four.
 
 * one GraphQL query (:func:`snapshot`): the default branch, the open issue count, the open pull requests with their
-  mergeability and the check rollup of their exact head;
+  mergeability and the check rollup of their exact head, with whether its check listing was cut;
 * one REST page of the default branch's finished workflow runs (:func:`finished_runs`);
 * one REST contents read of its ``.hstack.yaml`` pin (``consumers.github_pin``), sent by the section itself.
 
@@ -39,7 +39,7 @@ query($owner: String!, $name: String!) {
     pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount
       nodes { number createdAt mergeable commits(last: 1) { nodes { commit { statusCheckRollup {
-        state contexts(first: 100) { nodes {
+        state contexts(first: 100) { pageInfo { hasNextPage } nodes {
           ... on CheckRun { completedAt } ... on StatusContext { createdAt } } } } } } } }
     }
   }

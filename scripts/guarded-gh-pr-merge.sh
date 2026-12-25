@@ -382,14 +382,15 @@ state still indicates blockers.
 
 Merge method (hstack#1766): when the passthrough args name none of
 --merge/--squash/--rebase, the merge runs with --squash (the fleet merges one
-squash commit per PR). After gh returns, the PR state is read back and exit 12
-means the PR is NOT merged, whatever gh reported; a bare --disable-auto un-arm
-is forwarded as-is and neither defaulted nor read back.
+squash commit per PR). After gh returns, the PR state is read back, and an
+ambiguous answer is proven by merge_landing_state.py. Exit 12 means the PR is
+NOT merged, or not proven merged (the message says UNKNOWN); a bare
+--disable-auto un-arm is forwarded as-is and neither defaulted nor read back.
 
 Lost commits (hstack#3119): after a confirmed merge the PR head branch is
 re-read. Exit 14 means the PR MERGED but the branch has moved past the merged
 head (commits pushed during the merge did NOT reach the base), or the branch
-could not be re-read so that cannot be ruled out. The merge stands; wrappers
+could not be re-read (after bounded retries), so that cannot be ruled out. The merge stands; wrappers
 run their post-merge steps and then exit 14. A deleted branch (HTTP 404) is
 not a loss. Every merge read back as MERGED is checked, --auto included.
 
@@ -406,7 +407,8 @@ stdout differs.
 
 THE EXIT STATUS IS THE CONTRACT, and it matches what a real run would have
 done: 0 would merge, 9 held by do-not-merge, 10 stub follow-up, 11 a stale
-issue-disposition clearance, 13 a consumer pre-merge check refused, 1 blocked.
+issue-disposition clearance, 13 a consumer pre-merge check refused, 16 the
+repository's merges are held (scripts/merge_hold.py show), 1 blocked.
 Status 0 is reported only after EVERY gate has passed, including the
 --match-head-commit pin, the focus-review generation check and the operator
 sign-off boundary re-check -- so this mode can never be more permissive than
@@ -488,7 +490,7 @@ in merge_gate.pre_merge_checks_dir (default scripts/pre-merge-checks.d, read
 from the BASE branch .hstack.yaml) runs LAST, after every other gate, from the
 repository root, as <hook> <owner/repo> <pr> <validated-head-sha> <base-ref>,
 with the base-owned never-waived names in HSTACK_MERGE_GATE_NEVER_WAIVED_CHECKS
-and the focus-shed names in HSTACK_MERGE_GATE_FOCUS_SHED_CHECKS.
+and the focus-shed names in HSTACK_MERGE_GATE_FOCUS_SHED_CHECKS (HSTACK_MERGE_GATE_BASE_READ_REF: the base ref read).
 Any non-zero exit refuses the merge. No waiver knob reaches these hooks: the
 focus and deferral routes run them exactly like the full gate. An absent
 directory declares no hooks; a present one holding no *.sh, or a hook that is
@@ -512,8 +514,8 @@ The never-waived, focus-shed and fast_platform mandatory lanes (quality,
 managed-drift-guard) and the tests-green gate stop gating; whatever is red is
 fixed after the merge. A HIGH, a DESIGN_CONFLICT, a verdict for another head, a
 MEDIUM-only verdict without its validated deferral, a conflict and a
-do-not-merge hold still refuse here; pr-merge-preflight.sh and the merge
-janitor still refuse a live writer lease of another handler. checks keeps the
+do-not-merge hold still refuse here; so does a live writer lease of another
+handler, read again right before the merge (exit 6). checks keeps the
 lane gates described above. Any other value refuses, naming the file.
 
 --urgent-lane (danger plan row H2, founders' decision 2026-12-17): ask for the
@@ -976,30 +978,11 @@ base_read_ref() {
 }
 
 resolve_medium_blocks_merge() {
-  # hstack#1331: resolve ``review.medium_blocks_merge`` from the BASE branch
-  # config ONLY (``git show origin/<base-ref>:.hstack.yaml``), never the PR
-  # working tree — so a PR cannot lower its own merge gate by editing
-  # ``.hstack.yaml`` in its own diff. The own-pr daemon and interactive
-  # sessions run this from a worktree that HAS the PR branch checked out; a
-  # working-tree read would let the PR turn the knob off for itself, which is
-  # exactly the fail-open hole this base-only read closes (hstack#1331 review
-  # HIGH). ``$1`` is the PR base ref name (branch merged INTO), defaulting to
-  # ``main``. A missing config at a RESOLVABLE ``origin/<base>`` takes the
-  # canonical strict default (``1``). ``origin/<base>`` is ALWAYS refreshed first
-  # (when an origin remote is configured) via a targeted fetch INTO AN EXPLICIT
-  # tracking ref, so the knob reflects the CURRENT remote base rather than a stale
-  # local ref (hstack#1407) — and so a shallow/partial clone that never fetched
-  # the base still resolves it (hstack#1351/#1357). When the refresh FAILS or the
-  # config is STILL unreadable afterward, ``ls-remote`` disambiguates: a
-  # genuinely-absent base branch takes strict ``1``; a base that EXISTS on the
-  # remote but could not be fetched/read (a real fetch/auth/network failure)
-  # fails LOUD instead of silently disabling an opted-in gate OR resolving it from
-  # a possibly-stale ref (hstack#1357 DESIGN_CONFLICT / hstack#1407). Prints ``1`` (enabled), ``0`` (advisory), or
-  # ``INVALID:<detail>`` — either the key is present with a value that is not a
-  # clean YAML boolean, OR the base ref exists but is unreadable. The caller
-  # turns INVALID into a LOUD merge refusal so the gate can never silently
-  # disagree with the authoritative PyYAML ``load_config`` (which raises on a
-  # non-bool) nor silently drop an opted-in base value — hstack#1331/#1357.
+  # hstack#1331: ``review.medium_blocks_merge`` from the BASE branch config ONLY, never the PR working tree, which may
+  # hold the PR's own ``.hstack.yaml``. ``$1`` is the PR base ref name, default ``main``. The base is ALWAYS refreshed
+  # first (hstack#1407, #1351). Prints ``1`` (enabled, also for a base with no config or an absent base branch), ``0``
+  # (advisory), or ``INVALID:<detail>`` for a value that is no YAML boolean or a base that exists but cannot be read:
+  # the caller refuses the merge on it, as the PyYAML ``load_config`` would (hstack#1357).
   local repo_root base_ref base_config probe lsr_rc show_err fetch_err fetch_rc tree_names tree_rc read_ref
   fetch_err=""
   fetch_rc=0
@@ -1108,31 +1091,33 @@ resolve_medium_blocks_merge() {
   # on a runner WITHOUT PyYAML, fails CLOSED to the strict default rather than
   # guess — matching the own-pr classifier's no-PyYAML path. Prints
   # ``1`` (enabled) | ``0`` (advisory) | ``INVALID:<detail>``.
-  READ_REF="$read_ref" REPO_ROOT="$repo_root" python3 - <<'PY'
+  READ_REF="$read_ref" REPO_ROOT="$repo_root" \
+    GH_BOUNDED_READ_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_bounded_read.py" python3 - <<'PY'
+import sys
+sys.path[:] = [entry for entry in sys.path if entry]  # never the checkout: its argparse.py would run as this gate
+import importlib.util
 import os
 import subprocess
-import sys
 
 read_ref = os.environ["READ_REF"]
 repo_root = os.environ["REPO_ROOT"]
 
 try:
-    proc = subprocess.run(
-        ["git", "-C", repo_root, "show", f"{read_ref}:.hstack.yaml"],
-        capture_output=True,
-        timeout=30,
-        check=False,
+    spec = importlib.util.spec_from_file_location("gh_bounded_read", os.environ["GH_BOUNDED_READ_PY"])
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    proc = reader.bounded_read(
+        ["git", "-C", repo_root, "show", f"{read_ref}:.hstack.yaml"], f"git show {read_ref}:.hstack.yaml", raw=True
     )
-except (OSError, subprocess.SubprocessError) as exc:
-    # The bash pre-check already proved the config present; a failure re-reading
-    # it now is a real error, surfaced loudly rather than silently defaulting.
+except (OSError, ImportError, subprocess.SubprocessError) as exc:
+    # The bash pre-check proved the config present, so a failure here is a real error: said, never defaulted.
     print("INVALID:base-config-read-failed:" + " ".join(str(exc).split()))
     sys.exit(0)
 if proc.returncode != 0:
-    stderr = proc.stderr.decode("utf-8", "replace").strip()[:200]
+    stderr = reader.read_failure(proc) or proc.stderr.strip()[:200]
     print(f"INVALID:base-config-read-failed:git show rc={proc.returncode}: {stderr!r}")
     sys.exit(0)
-raw = proc.stdout
+raw = proc.stdout.encode("utf-8", "surrogateescape")  # the very bytes git printed
 if b"\x00" in raw:
     print(
         "INVALID:base-config-contains-nul:base .hstack.yaml contains a NUL byte, "
@@ -1637,11 +1622,12 @@ resolve_merge_gate_knobs() {
 #   <hook> <owner/repo> <pr> <validated-head-sha> <base-ref>
 # from the repository root, with the base-owned never-waived names in
 # ``HSTACK_MERGE_GATE_NEVER_WAIVED_CHECKS`` and the focus-shed names in
-# ``HSTACK_MERGE_GATE_FOCUS_SHED_CHECKS``. No waiver variable is consulted.
+# ``HSTACK_MERGE_GATE_FOCUS_SHED_CHECKS``; ``HSTACK_MERGE_GATE_BASE_READ_REF``
+# names the base ref this run reads. No waiver variable is consulted.
 #
 # The directory's ABSENCE declares no hooks. Its PRESENCE is a declaration: a
-# directory holding no ``*.sh``, or a hook that is not an executable file,
-# refuses rather than being skipped. Hooks must be READ-ONLY -- they also run
+# directory holding no ``*.sh``, or a hook that is not an executable file, refuses. They run in name
+# order, followup-dismissals.sh after all others (its answer is live). Hooks must be READ-ONLY -- they also run
 # under --check-only -- and their stdout is sent to stderr so the check-only
 # JSON on stdout stays the only thing there.
 list_pre_merge_hooks() {
@@ -1651,7 +1637,7 @@ list_pre_merge_hooks() {
     return 1
   fi
   local listed
-  listed="$(find "$hooks_dir" -maxdepth 1 -name '*.sh' | LC_ALL=C sort)" || return 1
+  listed="$(find "$hooks_dir" -maxdepth 1 -name '*.sh' | LC_ALL=C sort | awk '/\/followup-dismissals\.sh$/ {live = $0; next} {print} END {if (live != "") print live}')" || return 1
   if [[ -z "$listed" ]]; then
     printf 'REFUSED: %s exists but holds no *.sh check -- a declared check directory that runs nothing is a guard silently removed.\n' "$hooks_dir" >&2
     return 1
@@ -1670,6 +1656,7 @@ run_one_pre_merge_hook() {
   local hook_rc=0
   (cd "$repo_root" && HSTACK_MERGE_GATE_NEVER_WAIVED_CHECKS="$never_waived" \
     HSTACK_MERGE_GATE_FOCUS_SHED_CHECKS="$focus_shed" \
+    HSTACK_MERGE_GATE_BASE_READ_REF="$(base_read_ref "$repo_root" "$base_ref")" \
     "$hook" "$repo_full_name" "$pr_number" "$head_sha" "$base_ref" >&2) || hook_rc=$?
   if [[ "$hook_rc" -ne 0 ]]; then
     printf 'REFUSED: pre-merge check %s exited %s for PR #%s @ %s -- see its report above. No waiver applies to it.\n' \
@@ -1692,6 +1679,34 @@ run_consumer_pre_merge_checks() {
     run_one_pre_merge_hook "$hook" "$repo_root" "$repo_full_name" "$pr_number" "$head_sha" "$base_ref" "$never_waived" \
       "$focus_shed" || return 1
   done <<<"$listed"
+}
+
+# The repository's merge hold (merge_hold.py), read last: it can only add a wait to a merge every gate accepted.
+# Returns 1 when the merge waits. A reader that is missing or breaks is named and holds nothing: refusing there
+# would stop every merge for good. merge_hold_state.py says what an unreadable hold means.
+merge_hold_lets_through() {
+  local helper rc=0
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_hold.py"
+  if [[ ! -f "$helper" ]]; then
+    printf 'guarded-gh-pr-merge: NOTE %s is missing (re-run hstack sync); merges are not checked against a merge hold\n' "$helper" >&2
+    return 0
+  fi
+  python3 "$helper" --repo "$1" check --pr "$2" --head "$3" >/dev/null || rc=$?
+  [[ "$rc" -ne 16 ]] || return 1
+  [[ "$rc" -eq 0 ]] || printf 'WARNING: the merge hold check of PR #%s broke (exit %s); no hold is applied\n' "$2" "$rc" >&2
+}
+
+# The PR's writer lease, read once more: the preflight and the janitor read it before this script starts, and the gates
+# take minutes. merge_writer_lease.py holds the rule and prints the refusal; a missing one is named and refuses nothing.
+writer_lease_lets_through() {
+  local helper root
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_writer_lease.py"
+  if [[ ! -f "$helper" ]]; then
+    printf 'guarded-gh-pr-merge: NOTE %s is missing (re-run hstack sync); the writer lease is not read again\n' "$helper" >&2
+    return 0
+  fi
+  root="$(git rev-parse --show-toplevel)" || return 1
+  python3 "$helper" "$1" "$root"
 }
 
 # Detects an explicit caller-supplied ``--match-head-commit`` among the
@@ -1834,7 +1849,7 @@ merge_readback_state() {
   # REST first, in the gh pr view shape (hstack#6502 PR C slice 2): see pr_view_json_read.
   state_json="$(pr_view_json_read "$pr_number" "$repo_full_name" state,mergedAt 2>"$tmp_stderr")" || gh_rc=$?
   if [[ "$gh_rc" != 0 ]]; then
-    printf 'REFUSED: PR #%s: gh pr merge exited %s and the PR state could not be read back (gh pr view exit=%s): %s\n' \
+    printf 'NOTE: PR #%s: gh pr merge exited %s and the PR state could not be read back (gh pr view exit=%s): %s\n' \
       "$pr_number" "$merge_rc" "$gh_rc" "$(cat "$tmp_stderr")" >&2
     rm -f "$tmp_stderr"
     return 12
@@ -1845,8 +1860,8 @@ merge_readback_state() {
   state="$(printf '%s' "$state_json" | python3 -c 'import json,sys
 print((json.load(sys.stdin).get("state") or "").strip())' 2>"$tmp_stderr")" || parse_rc=$?
   if [[ "$parse_rc" != 0 ]]; then
-    printf 'REFUSED: PR #%s: gh pr merge exited %s and the read-back payload could not be parsed (python3 exit=%s): %s; payload: %s. Whether the PR merged is UNKNOWN -- check gh pr view %s --json state before re-running (hstack#1927)\n' \
-      "$pr_number" "$merge_rc" "$parse_rc" "$(tr '\n' ' ' <"$tmp_stderr")" "${state_json:0:300}" "$pr_number" >&2
+    printf 'NOTE: PR #%s: gh pr merge exited %s and the read-back payload could not be parsed (python3 exit=%s): %s; payload: %s. This read says nothing about the merge (hstack#1927)\n' \
+      "$pr_number" "$merge_rc" "$parse_rc" "$(tr '\n' ' ' <"$tmp_stderr")" "${state_json:0:300}" >&2
     rm -f "$tmp_stderr"
     return 12
   fi
@@ -1858,25 +1873,22 @@ print((json.load(sys.stdin).get("state") or "").strip())' 2>"$tmp_stderr")" || p
 # run of this script passed every gate, ``gh pr merge`` merged nothing, and
 # the run still ended with status 0 -- a daemon loop that reads only the
 # status would have recorded a merge that never happened. So after gh returns
-# the PR state is read back, and anything but MERGED is exit 12, whatever gh
-# said: the same ``gh pr view`` every gate above trusted, which cannot be
-# satisfied by a usage dump. A non-zero gh status on a PR that IS merged
-# (a failed branch deletion after the merge) is reported, not treated as a
-# refusal -- the caller asked whether the PR merged, and it did.
+# the PR state is read back. A zero gh status with a clean MERGED is a merge.
+# Anything else (a timeout after GitHub took the merge, a failed branch deletion, a queued --auto) is ambiguous:
+# merge_landing_state.py proves it by reads, from a checkout of that repository only; unproven is exit 12, never sent again.
 verify_merge_consummated() {
-  local repo_full_name="$1" pr_number="$2" merge_rc="$3"
-  local state
-  state="$(merge_readback_state "$repo_full_name" "$pr_number" "$merge_rc")" || exit 12
-  if [[ "$state" == "MERGED" ]]; then
-    if [[ "$merge_rc" != 0 ]]; then
-      printf 'guarded-gh-pr-merge: PR #%s is MERGED although gh pr merge exited %s (a post-merge step such as branch deletion failed; the merge itself happened).\n' \
-        "$pr_number" "$merge_rc" >&2
-    fi
+  local repo_full_name="$1" pr_number="$2" merge_rc="$3" head_sha="$4" base_ref="$5"
+  local state="" readback_rc=0
+  state="$(merge_readback_state "$repo_full_name" "$pr_number" "$merge_rc")" || readback_rc=$?
+  if [[ "$readback_rc" != 0 ]]; then
+    state="unread"
+  elif [[ "$merge_rc" == 0 && "$state" == "MERGED" ]]; then
     return 0
   fi
-  printf 'REFUSED: PR #%s is NOT merged after gh pr merge (state=%s, gh pr merge exit=%s). Every gate passed; the merge call itself did not merge. Fix the gh invocation and re-run: bash scripts/guarded-gh-pr-merge.sh %s --squash (hstack#1766)\n' \
-    "$pr_number" "${state:-empty}" "$merge_rc" "$pr_number" >&2
-  exit 12
+  { { assert_checkout_repo_matches_target "$repo_full_name" || { printf 'REFUSED: this checkout is not proven to be one of %s, so its base branch proves nothing. Whether PR #%s merged is UNKNOWN: read it on GitHub before any new merge attempt.\n' "$repo_full_name" "$pr_number" >&2; false; }; } &&
+    "$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_landing_state.py" \
+    --repo "$repo_full_name" --pr "$pr_number" --head "$head_sha" --base "$base_ref" \
+    --merge-exit "$merge_rc" --read-back "${state:-empty}" >&2; } || { printf 'guarded-gh-pr-merge: exit 12: the merge of PR #%s is not proven; the reason is above.\n' "$pr_number" >&2; exit 12; }
 }
 
 # Post-merge lost-commit check (hstack#3119, ported from QTP #15066 after the
@@ -1906,8 +1918,7 @@ verify_no_commit_lost_after_merge() {
   # Reached only once verify_merge_consummated read the PR back as MERGED, so
   # every merge it sees has happened -- an ``--auto`` merge GitHub completed
   # immediately included (a still-queued one already exited 12 there).
-  local pr_number="$1" pr_json="$2" merged="$3"
-  local slug ref branch_sha api_err rc=0
+  local pr_number="$1" pr_json="$2" merged="$3" slug ref branch_sha api_err rc=0
   if ! slug="$(pr_head_branch_slug "$pr_json")"; then
     echo "ERROR: PR #${pr_number} was MERGED at ${merged}, but its JSON lacks headRepositoryOwner/headRepository/headRefName, so the branch head cannot be re-read: a commit pushed during the merge would go UNDETECTED. Check the branch by hand." >&2
     exit "$LOST_COMMITS_RC"
@@ -1915,9 +1926,10 @@ verify_no_commit_lost_after_merge() {
   ref="${slug#* }"
   slug="${slug%% *}"
   api_err="$(mktemp)"
-  branch_sha="$(gh api "repos/${slug}/git/ref/heads/${ref}" --jq .object.sha 2>"$api_err")" || rc=$?
+  branch_sha="$("$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_backoff.py" --timeout 60 -- \
+    gh api "repos/${slug}/git/ref/heads/${ref}" --jq .object.sha 2>"$api_err")" || rc=$?
   if [[ "$rc" -ne 0 ]] && grep -q "HTTP 404" "$api_err"; then
-    rm -f "$api_err"
+    sed -n '/^gh-backoff: /p' "$api_err" >&2; rm -f "$api_err"
     echo "INFO: PR #${pr_number} merged at ${merged}; branch ${slug}:${ref} no longer exists (deleted on merge), so no commit survives on it." >&2
     return 0
   fi
@@ -1926,7 +1938,7 @@ verify_no_commit_lost_after_merge() {
     rm -f "$api_err"
     exit "$LOST_COMMITS_RC"
   fi
-  rm -f "$api_err"
+  cat "$api_err" >&2; rm -f "$api_err"  # a read that needed a retry says so
   if [[ "$branch_sha" != "$merged" ]]; then
     echo "ERROR: LOST COMMITS on PR #${pr_number}: merged head ${merged} but branch ${slug}:${ref} is now at ${branch_sha}. The commits in ${merged}..${branch_sha} were pushed after the gate verified the head and did NOT reach the base. The merge stands (not undone); land those commits in a follow-up PR." >&2
     exit "$LOST_COMMITS_RC"
@@ -2260,129 +2272,44 @@ print(json.dumps(rows))' "$here" "$1")" || rc=$?
   gh api --paginate --slurp "$1?per_page=100"
 }
 
-fetch_issue_comments_json() {
-  local repo_full_name="$1"
-  local pr_number="$2"
-  local raw_pages normalized_json gh_rc gh_stderr py_rc py_stderr tmp_stderr
-
+# The REST list ``$1`` of PR ``$2`` as one flat JSON array on stdout; ``$3`` names the list in an error.
+flat_rows_json() {
+  local raw_pages flat tmp_stderr said rc=0
   tmp_stderr="$(mktemp)"
-  cleanup_issue_comments_stderr() {
-    rm -f "${tmp_stderr:-}"
-  }
-  trap cleanup_issue_comments_stderr RETURN EXIT
+  raw_pages="$(paged_rows_read "$1" 2>"$tmp_stderr")" || rc=$?
+  said="$(cat "$tmp_stderr")"
+  if [[ $rc -ne 0 ]]; then
+    rm -f "$tmp_stderr"
+    echo "ERROR: failed to fetch $3 for PR #$2 via gh api --paginate (exit=$rc): ${said:-no stderr}" >&2
+    return 1
+  fi
+  relay_paged_rows_note "$said"
+  flat="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")" || rc=$?
+  said="$(cat "$tmp_stderr")"
+  rm -f "$tmp_stderr"
+  if [[ $rc -ne 0 ]]; then
+    echo "ERROR: failed to normalize paginated $3 for PR #$2 (exit=$rc): ${said:-no stderr}" >&2
+    return 1
+  fi
+  printf '%s' "$flat"
+}
 
-  # Fetch every issue-comment page so an older review comment for the
-  # current head SHA cannot disappear behind >100 newer comments on a
-  # busy PR. ``--slurp`` yields a JSON array of pages, which we
-  # normalize into one flat array for the Python validator below.
-  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/issues/${pr_number}/comments" 2>"$tmp_stderr")"; then
-    gh_rc=0
-  else
-    gh_rc=$?
-  fi
-  gh_stderr="$(cat "$tmp_stderr")"
-  if [[ $gh_rc -ne 0 ]]; then
-    echo "ERROR: failed to fetch issue comments for PR #${pr_number} via gh api --paginate (exit=$gh_rc): ${gh_stderr:-no stderr}" >&2
-    cleanup_issue_comments_stderr
-    trap - RETURN EXIT
-    exit 1
-  fi
-  relay_paged_rows_note "$gh_stderr"
-  if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
-    py_rc=0
-  else
-    py_rc=$?
-  fi
-  py_stderr="$(cat "$tmp_stderr")"
-  cleanup_issue_comments_stderr
-  trap - RETURN EXIT
-  if [[ $py_rc -ne 0 ]]; then
-    echo "ERROR: failed to normalize paginated issue comments for PR #${pr_number} (exit=$py_rc): ${py_stderr:-no stderr}" >&2
-    exit 1
-  fi
-  printf '%s' "$normalized_json"
+# Every page: an older review comment for the current head must not disappear behind newer comments on a busy PR.
+fetch_issue_comments_json() {
+  flat_rows_json "repos/$1/issues/$2/comments" "$2" "issue comments" || exit 1
 }
 
 fetch_pr_reviews_json() {
-  # Some consumer repos (e.g. lose-it) post their Agent
-  # Review verdict as a PR REVIEW object (``/pulls/N/reviews``) with a
-  # body prefix like ``Automated <agent>/<engine> review for #N`` rather
-  # than as a top-level issue comment with the canonical
-  # ``## Agent Review — FAIL/PASS`` header. The script's Rule-3
-  # deferral check needs to see that verdict too, so fetch reviews
-  # alongside issue comments. hstack#651.
-  local repo_full_name="$1"
-  local pr_number="$2"
-  local raw_pages normalized_json gh_rc gh_stderr py_rc py_stderr tmp_stderr
-
-  tmp_stderr="$(mktemp)"
-  cleanup_pr_reviews_stderr() {
-    rm -f "${tmp_stderr:-}"
-  }
-  trap cleanup_pr_reviews_stderr RETURN EXIT
-
-  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/pulls/${pr_number}/reviews" 2>"$tmp_stderr")"; then
-    gh_rc=0
-  else
-    gh_rc=$?
-  fi
-  gh_stderr="$(cat "$tmp_stderr")"
-  if [[ $gh_rc -ne 0 ]]; then
-    echo "ERROR: failed to fetch PR reviews for PR #${pr_number} via gh api --paginate (exit=$gh_rc): ${gh_stderr:-no stderr}" >&2
-    cleanup_pr_reviews_stderr
-    trap - RETURN EXIT
-    exit 1
-  fi
-  relay_paged_rows_note "$gh_stderr"
-  if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
-    py_rc=0
-  else
-    py_rc=$?
-  fi
-  py_stderr="$(cat "$tmp_stderr")"
-  cleanup_pr_reviews_stderr
-  trap - RETURN EXIT
-  if [[ $py_rc -ne 0 ]]; then
-    echo "ERROR: failed to normalize paginated PR reviews for PR #${pr_number} (exit=$py_rc): ${py_stderr:-no stderr}" >&2
-    exit 1
-  fi
-  printf '%s' "$normalized_json"
+  # Some consumer repos post their Agent Review verdict as a PR REVIEW object with a body prefix like
+  # ``Automated <agent>/<engine> review for #N``, not as an issue comment with the canonical header. The Rule-3
+  # deferral check needs to see that verdict too. hstack#651.
+  flat_rows_json "repos/$1/pulls/$2/reviews" "$2" "PR reviews" || exit 1
 }
 
 fetch_pr_review_comments_json() {
-  # Inline diff-thread comments are an author-controlled PR-thread surface.
-  # Fetch the REST review-comments collection separately from top-level review
-  # bodies: a forged authorization claim hidden only in an inline thread must
-  # still engage the sign-off gate (hstack#1427).
-  local repo_full_name="$1"
-  local pr_number="$2"
-  local raw_pages normalized_json gh_rc gh_stderr py_rc py_stderr tmp_stderr
-
-  tmp_stderr="$(mktemp)"
-  if raw_pages="$(paged_rows_read "repos/${repo_full_name}/pulls/${pr_number}/comments" 2>"$tmp_stderr")"; then
-    gh_rc=0
-  else
-    gh_rc=$?
-  fi
-  gh_stderr="$(cat "$tmp_stderr")"
-  if [[ $gh_rc -ne 0 ]]; then
-    rm -f "$tmp_stderr"
-    echo "ERROR: failed to fetch inline review comments for PR #${pr_number} via gh api --paginate (exit=$gh_rc): ${gh_stderr:-no stderr}" >&2
-    return 1
-  fi
-  relay_paged_rows_note "$gh_stderr"
-  if normalized_json="$(printf '%s' "$raw_pages" | "$OPERATOR_SIGNOFF_PYTHON" -I -c 'import json,sys; data=json.load(sys.stdin); out=[]; [out.extend(page) if isinstance(page, list) else out.append(page) for page in data]; print(json.dumps(out))' 2>"$tmp_stderr")"; then
-    py_rc=0
-  else
-    py_rc=$?
-  fi
-  py_stderr="$(cat "$tmp_stderr")"
-  rm -f "$tmp_stderr"
-  if [[ $py_rc -ne 0 ]]; then
-    echo "ERROR: failed to normalize paginated inline review comments for PR #${pr_number} (exit=$py_rc): ${py_stderr:-no stderr}" >&2
-    return 1
-  fi
-  printf '%s' "$normalized_json"
+  # Inline diff-thread comments are an author-controlled PR-thread surface: a forged authorization claim hidden
+  # only in an inline thread must still engage the sign-off gate (hstack#1427).
+  flat_rows_json "repos/$1/pulls/$2/comments" "$2" "inline review comments"
 }
 
 
@@ -2465,8 +2392,10 @@ verify_disposition_issue_digests() {
   # The payload is a Python program, not shell: every step it performs (verdict
   # collection, authoritative-attempt resolution, digest parsing, live re-fetch,
   # comparison) is its own named function, each well under the code-size cap.
-  python3 -I - "${BASH:-bash}" "$repo_full_name" "$pr_number" "$pr_json_file" \
+  GH_BOUNDED_READ_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_bounded_read.py" \
+    python3 -I - "${BASH:-bash}" "$repo_full_name" "$pr_number" "$pr_json_file" \
     "$digest_tool" "$@" >"$report_file" 2>&1 <<'PY' || rc=$?
+import importlib.util
 import json
 import os
 import re
@@ -2988,12 +2917,19 @@ def review_job_fingerprint(job):
     return values if all(isinstance(value, str) and value for value in values) else None
 
 
+def bounded_read_module():
+    # gh_bounded_read.py beside this script, by the path bash resolved: python3 -I has no script directory.
+    spec = importlib.util.spec_from_file_location("gh_bounded_read", os.environ["GH_BOUNDED_READ_PY"])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def review_actions_json(endpoint, paginate=False):
     command = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else [])
-    result = subprocess.run(command + [f"repos/{repo_full_name}/{endpoint}"],
-                            capture_output=True, text=True, timeout=45)
+    result = bounded_read_module().bounded_read(command + [f"repos/{repo_full_name}/{endpoint}"], f"gh api {endpoint}")
     if result.returncode:
-        raise ValueError(f"{endpoint}: {result.stderr.strip()[:200]}")
+        raise ValueError(f"{endpoint}: {result.stderr.strip()[:700]}")
     return json.loads(result.stdout)
 
 
@@ -4750,6 +4686,7 @@ print(name+"|"+oid)' 2>"$base_identity_stderr")"; then
     [[ -z "${pr_body_file:-}" ]] || rm -f "$pr_body_file"
     [[ -z "${operator_signers_file:-}" ]] || rm -f "$operator_signers_file"
     [[ -z "$operator_signoff_temp_dir" ]] || rm -rf "$operator_signoff_temp_dir"
+    [[ -z "${test_high_dir:-}" ]] || rm -rf "$test_high_dir"
   }
   trap cleanup_validation_files RETURN EXIT
   printf '%s' "$required_checks_json" >"$required_checks_file"
@@ -4958,6 +4895,14 @@ sys.stdout.write(value or "")')"; then
       "$gh_backoff_py" >&2
     exit 1
   fi
+  # The one bounded read of this gate: a slow host is told as a read failure, never as an unhandled finding.
+  local gh_bounded_read_py
+  gh_bounded_read_py="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_bounded_read.py"
+  if [[ ! -f "$gh_bounded_read_py" ]]; then
+    printf 'REFUSED: the shared bounded read helper %s is missing, so this gate cannot read the deferral targets. Re-run hstack sync to restore it.\n' \
+      "$gh_bounded_read_py" >&2
+    exit 1
+  fi
   # hstack#1616: the ONE parser and issue-body matcher of REDIRECT_TO_HSTACK
   # entries, shared with hstack-sync-review-feedback.py so the filer and this
   # gate cannot read one comment two ways. Refused by name when missing.
@@ -5018,8 +4963,23 @@ sys.stdout.write(value or "")')"; then
     printf 'NOTICE: base merge.gate is review_and_no_conflict (origin/%s:.hstack.yaml, hstack#6696): a green Agent Review on the exact head plus no conflict merges; quality, managed-drift-guard and the test lanes are not merge gates, and whatever is red is fixed after the merge.\n' \
       "$base_ref_name" >&2
   fi
+  # review.test_only_high (founders' decision 2026-12-23), only where the base names it: a deferrable HIGH is read as a
+  # MEDIUM that needs its deferral, also where the base leaves MEDIUM advisory. In copies: the operator sign-off hashed
+  # the files as GitHub served them. Without the helper nothing moves, so every HIGH blocks.
+  local test_high_dir="" test_high_moved=0 verdict_comments_file="$issue_comments_file" verdict_reviews_file="$pr_reviews_file"
+  local test_high_gate test_high_root
+  test_high_gate="$(dirname "${BASH_SOURCE[0]}")/review_test_high_gate.sh"
+  if [[ -f "$test_high_gate" ]]; then
+    test_high_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+    test_high_dir="$(mktemp -d)"
+    test_high_moved="$(bash "$test_high_gate" moved "$(base_read_ref "$test_high_root" "$base_ref_name")" "$test_high_root" \
+      "$pr_number" "$repo_full_name" "$base_ref_name" "$pr_json_file" "$issue_comments_file" "$pr_reviews_file" "$test_high_dir")" || exit 1
+  fi
+  if [[ "$test_high_moved" -gt 0 ]]; then
+    medium_blocks_merge_raw=1 verdict_comments_file="$test_high_dir/comments.json" verdict_reviews_file="$test_high_dir/reviews.json"
+  fi
   local validation
-  validation="$(FAST_PLATFORM_RULE="$fast_platform_rule" MERGE_GATE_MODE="$merge_gate_mode" GH_BACKOFF_PY="$gh_backoff_py" REDIRECT_ENTRY_INGEST_PY="$redirect_entry_ingest_py" VERDICT_FINDING_RECORDS_PY="$verdict_finding_records_py" DEFERRAL_THEME_SECTIONS_PY="$deferral_theme_sections_py" DEFERRAL_ANCHOR_PY="$deferral_anchor_py" TESTS_GREEN_PREDICATE_PY="$tests_green_predicate_py" MERGE_GATE_NEVER_WAIVED="$merge_gate_never_waived" MERGE_GATE_ADVISORY="$merge_gate_advisory" MERGE_GATE_FOCUS_SHED="$merge_gate_focus_shed" VERDICT_HELPERS_PY="$VERDICT_HELPERS_PY" MEDIUM_BLOCKS_MERGE="$medium_blocks_merge_raw" OPERATOR_SIGNOFF_VERIFIED="$OPERATOR_SIGNOFF_VERIFIED" URGENT_LANE_ACCEPTED="$urgent_lane_accepted" python3 - "$required_checks_file" "$pr_json_file" "$review_threads_file" "$issue_comments_file" "$repo_full_name" "$pr_reviews_file" "$tests_green_presence_raw" "$env_var_prefix" "$tests_green_exempt_raw" "$tests_green_waive_failed_raw" <<'PY'
+  validation="$(FAST_PLATFORM_RULE="$fast_platform_rule" MERGE_GATE_MODE="$merge_gate_mode" GH_BACKOFF_PY="$gh_backoff_py" REDIRECT_ENTRY_INGEST_PY="$redirect_entry_ingest_py" VERDICT_FINDING_RECORDS_PY="$verdict_finding_records_py" DEFERRAL_THEME_SECTIONS_PY="$deferral_theme_sections_py" DEFERRAL_ANCHOR_PY="$deferral_anchor_py" TESTS_GREEN_PREDICATE_PY="$tests_green_predicate_py" MERGE_GATE_NEVER_WAIVED="$merge_gate_never_waived" MERGE_GATE_ADVISORY="$merge_gate_advisory" MERGE_GATE_FOCUS_SHED="$merge_gate_focus_shed" VERDICT_HELPERS_PY="$VERDICT_HELPERS_PY" MEDIUM_BLOCKS_MERGE="$medium_blocks_merge_raw" OPERATOR_SIGNOFF_VERIFIED="$OPERATOR_SIGNOFF_VERIFIED" URGENT_LANE_ACCEPTED="$urgent_lane_accepted" python3 - "$required_checks_file" "$pr_json_file" "$review_threads_file" "$verdict_comments_file" "$repo_full_name" "$verdict_reviews_file" "$tests_green_presence_raw" "$env_var_prefix" "$tests_green_exempt_raw" "$tests_green_waive_failed_raw" <<'PY'
 import base64
 import binascii
 import hashlib
@@ -5062,6 +5022,12 @@ _ghb_spec = importlib.util.spec_from_file_location("gh_backoff", os.environ["GH_
 _ghb = importlib.util.module_from_spec(_ghb_spec)
 sys.modules["gh_backoff"] = _ghb
 _ghb_spec.loader.exec_module(_ghb)
+# The one bounded read of this gate, beside the retry helper bash resolved (its presence was checked above).
+_gbr_spec = importlib.util.spec_from_file_location(
+    "gh_bounded_read", os.path.join(os.path.dirname(os.environ["GH_BACKOFF_PY"]), "gh_bounded_read.py")
+)
+_gbr = importlib.util.module_from_spec(_gbr_spec)
+_gbr_spec.loader.exec_module(_gbr)
 # Round 6 of #4704: the ONE finding-record extraction, shared with the
 # deferral originals manifest. Loaded by the path bash resolved beside this
 # script, never from sys.path.
@@ -5291,7 +5257,7 @@ _ACTIONS_JOB_ID_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
 # run), which is strictly better than dropping to the time-window when attempts
 # overlap. A job-id match, when both sides carry one, always takes precedence.
 _ACTIONS_RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
-# hstack#1392 (HIGH): the comment's job/run id MUST be read ONLY from the
+# hstack#1392 (HIGH): the job/run id of the comment MUST be read ONLY from the
 # dedicated ``**Run:**`` metadata line that agent-review.sh emits — never from
 # the whole verdict body. The body also contains LLM-authored FINDINGS that can
 # QUOTE an unrelated ``.../actions/runs/<r>/job/<j>`` URL (e.g. a finding citing
@@ -5302,7 +5268,7 @@ _ACTIONS_RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
 # (agent-review.sh), so anchoring on ``^\*\*Run:\*\*`` isolates the
 # authoritative link and ignores job/run ids appearing anywhere else. ``(.+)``
 # already stops at the newline (``.`` excludes it), so no ``$`` end-anchor is
-# needed — and omitting it avoids a literal ``$"`` sequence that the macOS
+# needed — and omitting it avoids a dollar sign before a double quote, which the macOS
 # /bin/bash 3.2 command-substitution+heredoc scanner mis-reads as a locale string.
 _RUN_METADATA_LINE_RE = re.compile(r"^\*\*Run:\*\*[ \t]+(.+)", re.MULTILINE)
 # hstack#1182: the tests-green gate iterates EVERY raw rollup row, not
@@ -5823,9 +5789,9 @@ def _parse_source_sha(text: str) -> str:
 
 def _gh_stdout(argv: list) -> str:
     """Run gh at the class this gate exports (HSTACK_GH_CLASS=critical); a failed call raises naming it."""
-    proc = subprocess.run(["gh", *argv], capture_output=True, text=True, check=False, timeout=30)
+    proc = _gbr.bounded_read(["gh", *argv], f"gh {argv[0]} {argv[-1]}"[:200])
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:200]
+        detail = _gbr.read_failure(proc) or (proc.stderr or proc.stdout or "").strip()[:200]
         raise RuntimeError(f"gh {argv[0]} {argv[-1]} exited {proc.returncode}: {detail}")
     return proc.stdout
 
@@ -5927,6 +5893,7 @@ def _closed_by_current_merged_pr(
             "merge the parent (hstack#1104 HIGH-2)"
         )
     seen: list[str] = []
+    unread_prs: list[str] = []
     for ref in closing_prs:
         if not isinstance(ref, dict):
             continue
@@ -5934,16 +5901,18 @@ def _closed_by_current_merged_pr(
         if pr_number is None:
             continue
         try:
-            view = subprocess.run(
+            view = _gbr.bounded_read(
                 ["gh", "pr", "view", str(pr_number), "--repo", ref.get("repo") or repo_full,
                  "--json", "state,mergedAt,createdAt"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=20,
+                f"gh pr view {pr_number}",
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except OSError as exc:
             seen.append(f"#{pr_number}[view-failed {exc}]")
+            continue
+        unread = _gbr.read_failure(view)
+        if unread:
+            unread_prs.append(unread)
+            seen.append(f"#{pr_number}[view-failed {unread}]")
             continue
         if view.returncode != 0:
             err_clip = (view.stderr or view.stdout or "").strip()[:200]
@@ -5985,6 +5954,11 @@ def _closed_by_current_merged_pr(
                       f"before it: {earlier}", file=sys.stderr)
             return True, None
     seen_render = ", ".join(seen) or "none"
+    if unread_prs:  # a closing PR nobody could read may be the very one that proves the fix: refuse, and say so
+        return False, (
+            f"could not read the closing PRs of deferred-medium issue #{target}, so the close is not proven "
+            f"(closing PRs: {seen_render}); refusing to merge the parent until the read succeeds"
+        )
     return False, (
         f"Agent Review for head {head_sha[:8]} has {severity_label} "
         f"and a [{deferred_shape}] cross-link to deferred-medium issue #{target} "
@@ -6001,8 +5975,8 @@ def _theme_parent_section(deferred, *, parent_pr: str, source_sha: str, tracker:
     (_deferral_theme_sections.writer_checked_bodies with _own_pr_review_state_chain.repo_permission): a
     section or seal up to the first seal by an author without write, maintain or admin permission on
     *repo_full*, or a permission lookup that fails, is a ValueError naming the author and the repository.
-    Only the theme branch calls it, so a per-parent tracker never asks for a permission. A partial follow-up's
-    VOID seal is read past exactly as the deferral poster reads it (_theme_void_bodies.counted_parent_section,
+    Only the theme branch calls it, so a per-parent tracker never asks for a permission. The VOID seal
+    of a partial follow-up is read past exactly as the deferral poster reads it (_theme_void_bodies.counted_parent_section,
     QTP #26756): a section posted after it counts; a genuine seal still ends the counted sections."""
     if not str(parent_pr).isdigit():
         raise ValueError(f"the parent PR number is unknown ({parent_pr!r})")
@@ -6161,17 +6135,14 @@ def _verify_deferral_target(
         ]
     )
     try:
-        result = subprocess.run(
-            view_args,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
+        result = _gbr.bounded_read(view_args, f"gh {gh_subcmd} view {target}")
     except Exception as exc:  # pragma: no cover - surface JIT
         return False, (
             f"could not verify deferral {obj_word} #{target} state: {exc!r}"
         )
+    unread = _gbr.read_failure(result)
+    if unread:
+        return False, f"could not read deferral {obj_word} #{target}, so the merge is refused for now. {unread}"
     if result.returncode != 0:
         stderr_text = (result.stderr or "").strip() or "no stderr"
         return False, (
@@ -6288,12 +6259,12 @@ def _verify_deferral_target(
                     tracker=int(target), repo_full=repo_full,
                 )
             except ValueError as exc:
+                if _gbr.READ_FAILURE in str(exc):  # no answer says nothing about the section
+                    return False, f"could not read theme tracker #{target}, so the merge is refused for now. {exc}"
                 return False, (
-                    f"Agent Review for head {head_sha[:8]} has {severity_label} "
-                    f"and a [{deferred_shape}] cross-link to theme tracker "
-                    f"#{target} in {repo_full} which is {deferred_state}, but {exc}; post this "
-                    "parent section with codex_own_pr.deferral_theme_tracker "
-                    "before merging (theme-medium-trackers)"
+                    f"Agent Review for head {head_sha[:8]} has {severity_label} and a [{deferred_shape}] cross-link to "
+                    f"theme tracker #{target} in {repo_full} which is {deferred_state}, but {exc}; post this parent "
+                    "section with codex_own_pr.deferral_theme_tracker before merging (theme-medium-trackers)"
                 )
             deferred_body = _theme_section.body
         issue_source_sha = _parse_source_sha(deferred_body)
@@ -6445,8 +6416,8 @@ def _has_ultramerge_label(pr: dict) -> bool:
 def _has_hstack_sync_label(pr: dict) -> bool:
     # ``hstack-sync`` is an explicit operator (or hstack-sync tooling)
     # assertion that a PR is pure canonical propagation — accepted as
-    # an ALTERNATIVE to the sync-title + manifest-files heuristic (OR'd,
-    # not AND'd) so an operator can mark a propagation PR whose title is
+    # an ALTERNATIVE to the sync-title + manifest-files heuristic (either
+    # one is enough) so an operator can mark a propagation PR whose title is
     # not the conventional ``chore: hstack sync`` shape. The branch (c)
     # preconditions below (redirect-only review, HIGH=MEDIUM=
     # DESIGN_CONFLICT=0, verified upstream issues) still gate the actual
@@ -6488,12 +6459,11 @@ def _hstack_issue_body(number: int, pr_url: str) -> tuple[Optional[list[str]], O
         "--json",
         "number,body,comments",
     ]
-    result = _ghb.run_with_backoff(
-        lambda: subprocess.run(
-            issue_view_argv, check=False, capture_output=True, text=True, timeout=30, env=verify_env
-        ),
+    result = _gbr.bounded_read(
+        issue_view_argv,
         f"gh issue view {HSTACK_REPO}#{number}",
-        # The quota of the account that made the read, never the merge account's (hstack#6676 review).
+        env=verify_env,
+        # The quota of the account that made the read, never that of the merge account (hstack#6676 review).
         probe=lambda: _ghb.graphql_bucket(
             lambda argv: subprocess.run(
                 argv, check=False, capture_output=True, text=True, timeout=30, env=verify_env
@@ -6502,9 +6472,14 @@ def _hstack_issue_body(number: int, pr_url: str) -> tuple[Optional[list[str]], O
     )
     if result.returncode != 0:
         stderr = (result.stderr or "").strip() or "no stderr"
+        reader_note = "" if verify_token else (
+            ". HSTACK_REVIEW_VERIFY_TOKEN is not set, so the merge account made this read; when that account cannot "
+            f"read {HSTACK_REPO}, set it to a token that can, or merge a sync PR through "
+            "scripts/pr-finish-sync-redirect-merge.sh, which resolves one"
+        )
         error = (
             f"failed to verify hstack#{number} for {pr_url or '<unknown PR URL>'} "
-            f"in {HSTACK_REPO}: {stderr}"
+            f"in {HSTACK_REPO}: {stderr}{reader_note}"
         )
         _hstack_issue_body_cache[cache_key] = (None, error)
         return None, error
@@ -6548,22 +6523,17 @@ def _verify_hstack_sync_redirect_issues(
     pr_url: str,
     redirect_entries: list[_rei.RedirectEntry],
 ) -> tuple[int, list[str]]:
-    # The body-wide lossy flag used to be a parameter here. It is gone: the
-    # cause is per entry and each entry carries its own, so a caller can no
-    # longer hand this function a fact that is true of the body but false of the
-    # entry it gets attached to (hstack#1507 round 27).
     matched_entries: dict[int, int] = {}
     issue_errors: list[str] = []
+    unread: list[str] = []
     for number in sorted(issue_numbers):
         blocks, issue_error = _hstack_issue_body(number, pr_url)
-        if issue_error:
-            issue_errors.append(issue_error)
-            continue
-        if blocks is None:
-            issue_errors.append(
+        if issue_error or blocks is None:
+            unread.append(f"hstack#{number}")
+            issue_errors.append(issue_error or (
                 f"failed to verify hstack#{number} for {pr_url or '<unknown PR URL>'} "
                 f"in {HSTACK_REPO}: empty issue body payload"
-            )
+            ))
             continue
         # The SAME matcher the filer uses (hstack#1616), over the SAME entry
         # blocks (hstack#4841): EVERY entry is matched to a block of its own,
@@ -6573,26 +6543,25 @@ def _verify_hstack_sync_redirect_issues(
         ):
             matched_entries[index] = number
 
+    # An issue that could not be read may hold the entry: "no match" is said only when every cited one was read.
+    finding = (
+        f"{', '.join(unread)} could not be read, so nothing verifies" if unread else "no cited hstack issue matches"
+    )
     for index, entry in enumerate(redirect_entries):
         if index in matched_entries:
             continue
-        # PER-ENTRY, not body-wide (hstack#1507 round 27). Attaching this to an
-        # entry whose title was empty, or whose title the per-title bound
-        # withheld, names a cause that did not apply to it: it never had exact
-        # bytes for the sizing to drop. The producer states which entries lost
-        # one and redirect_entry_ingest records that per entry.
+        # PER-ENTRY, never body-wide (hstack#1507 round 27): an entry with an empty or withheld title had no exact bytes
+        # for the sizing to drop. redirect_entry_ingest records which entries lost theirs.
         lossy_note = (
-            " NOTE: this verdict comment dropped the exact-bytes suggested-issue "
-            "title channels for size, and THIS entry is one of those that lost "
-            "one, so the title above is the LOSSY rendered cell (a literal | "
-            "renders as &#124;). An issue filed from an earlier body that still "
-            "carried the channel holds the reviewer exact title, which is why it "
-            "may not match."
+            " NOTE: this verdict comment dropped the exact-bytes suggested-issue title channels for size, and THIS "
+            "entry is one of those that lost one, so the title above is the LOSSY rendered cell (a literal | renders "
+            "as &#124;). An issue filed from an earlier body that still carried the channel holds the reviewer exact "
+            "title, which is why it may not match."
             if entry.title_from_lossy_cell
             else ""
         )
         issue_errors.append(
-            "no cited hstack issue matches current REDIRECT_TO_HSTACK entry "
+            f"{finding} current REDIRECT_TO_HSTACK entry "
             f"{entry.entry_index} for {pr_url or '<unknown PR URL>'} in {HSTACK_REPO}: "
             f"path={entry.path!r}, title={entry.title!r}.{lossy_note}"
         )
@@ -6781,8 +6750,8 @@ for source_index, comment in enumerate(_iter_sources):
     )
     # hstack#1392 (HIGH): read the job/run id ONLY from the dedicated
     # ``**Run:**`` metadata line, never the whole body — a finding quoting a
-    # different ``/actions/runs/<r>/job/<j>`` URL must not be mistaken for this
-    # comment's own attempt id. When no ``**Run:**`` line exists (legacy comment
+    # different ``/actions/runs/<r>/job/<j>`` URL must not be mistaken for the
+    # attempt id of this comment. When no ``**Run:**`` line exists (legacy comment
     # / GITHUB_RUN_ID unset locally) both ids stay empty and the publication
     # window governs, exactly as before.
     _run_meta_m = _RUN_METADATA_LINE_RE.search(body)
@@ -6995,7 +6964,7 @@ def _latest_finding_verdict(reviews):
 # on body B never hides an earlier one on the very body the PASS re-read (#6126).
 #
 # Except when the PR BODY changed: the reviewer reads the body too, so a clean
-# re-review whose ``**Body SHA256:**`` differs from the finding verdict's judged
+# re-review whose ``**Body SHA256:**`` differs from that of the finding verdict judged
 # different input and replaces those findings (lose-it#24668: a
 # MEDIUM fixed in the body, the job rerun on the same head, PASS). Whether the
 # findings survive is ``_vfr.same_head_findings_survive``, the ONE function the
@@ -7073,8 +7042,8 @@ if unbound_same_sha_review_comments and matching_review_body is None:
 # ALL same-SHA reviews whose MEDIUM section matches the LATEST review
 # body. Rationale (hstack#481, tightening hstack#461):
 #
-# A deferral cross-link is only valid if it was posted AFTER every
-# matching review's MEDIUM section was observable. We CANNOT prove
+# A deferral cross-link is only valid if it was posted AFTER the
+# MEDIUM section of every matching review was observable. We CANNOT prove
 # an older same-SHA review carried this MEDIUM section at creation
 # time — an in-place edit could have introduced it after the fact.
 #
@@ -7099,7 +7068,7 @@ if unbound_same_sha_review_comments and matching_review_body is None:
 # The hstack#461 contract is preserved for the legitimate case it
 # was designed for (no edits at all on the older review): when no
 # matching review has been edited, ``effective_at == created_at`` and
-# the anchor lands on the older review's creation time, so the
+# the anchor lands on the creation time of the older review, so the
 # deferral that already covered the latest findings still satisfies
 # the gate.
 deferral_anchor_effective_at = matching_review_effective_at
@@ -8429,6 +8398,13 @@ if tests_green_presence_names:
 # token and the row identity (rather than a "was discharged" boolean) means the
 # second check re-derives the answer from the signature instead of trusting this
 # one.
+# The refusal ends on this line when a read behind it failed, because the review row that follows from the unread
+# deferral would otherwise be the last word. It only ever extends a list that already refuses.
+if any(_gbr.READ_FAILURE in str(_error) for _error in errors):
+    errors.append(
+        "At least one read above FAILED (not a review finding), so nothing was judged from it and the other refusals "
+        "may only follow from it: run the merge again once this machine and GitHub answer"
+    )
 _payload = {
     "ok": not errors,
     "design_conflict_discharge_pending": design_conflict_discharge_pending,
@@ -8695,6 +8671,16 @@ print(sha)')"; then
         || printf 'WARNING: the recorded pre-merge refusal of PR #%s could not be cleared (hstack#6181)\n' "$pr_number" >&2
     fi
   fi
+  if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]] && ! run_merge_boundary_verifier \
+    "$boundary_diag_file" merge_hold_lets_through "$repo_full_name" "$pr_number" "$validated_head_sha"; then
+    late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
+    late_blocker_rc=16
+  fi
+  if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]] \
+    && ! run_merge_boundary_verifier "$boundary_diag_file" writer_lease_lets_through "$pr_number"; then
+    late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
+    late_blocker_rc=6
+  fi
   if [[ -n "$boundary_diag_file" ]]; then
     rm -f "$boundary_diag_file"
   fi
@@ -8768,32 +8754,13 @@ for item in payload["errors"]:
     exit 1
   fi
 
-  # Set the consumer's ``<PREFIX>_GUARDED_PR_MERGE=1`` env var so any
-  # downstream pre-merge guard hook scoped to that prefix can detect
-  # it ran via this script. The KLLM-only prefix used to be hardcoded
-  # here (hstack#333), which broke other consumers (QTP, DS) whose
-  # guard hooks watched their own prefix env var. Resolve from
-  # ``.hstack.yaml``.
-  #
-  # ALWAYS set the generic ``GUARDED_PR_MERGE=1`` ALONGSIDE it, not only as a
-  # fallback when the prefix cannot be resolved. Consumers are checked out side
-  # by side on one workstation and each puts a ``gh`` shim on PATH, so the
-  # wrapper that adjudicates a merge is whichever ``.safety-hooks/bin`` sorts
-  # FIRST — not the one belonging to the repo being merged. Each wrapper
-  # hardcodes its own ``GUARDED_VAR`` (``VTM_GUARDED_PR_MERGE`` in vtm_repo,
-  # ``LOSEIT_GUARDED_PR_MERGE`` in qtp_repo, ...), so a prefixed-only sentinel is
-  # invisible to a foreign wrapper and a FULLY GATED merge is refused exactly
-  # like a bare ``gh pr merge`` — pointing the operator at the very script that
-  # just ran. Observed on the shared Mac 2026-08-02: a qtp_repo merge blocked by
-  # vtm_repo's wrapper, identifiable only by the ``VTM_`` prefix in the
-  # "Operator override" line of the refusal.
-  #
-  # Every wrapper already honours the generic name
-  # (``[ "${!GUARDED_VAR:-0}" = "1" ] || [ "${GUARDED_PR_MERGE:-0}" = "1" ]``),
-  # so setting both makes the sentinel readable by whichever wrapper wins PATH
-  # while keeping the prefixed var for consumers whose own pre-merge hooks watch
-  # it. The generic name is not a weaker claim: both mean exactly "this merge
-  # came through THIS script", and this script is the gate.
+  # Set the consumer's ``<PREFIX>_GUARDED_PR_MERGE=1`` (resolved from ``.hstack.yaml``, hstack#333) so its pre-merge
+  # guard hook can tell the merge came through this script, and ALWAYS the generic ``GUARDED_PR_MERGE=1`` beside it.
+  # Checkouts sit side by side on one workstation and the ``gh`` shim that judges a merge is whichever
+  # ``.safety-hooks/bin`` sorts FIRST on PATH, often another repo's, which reads its own prefix: with the prefixed
+  # name alone it refused a FULLY GATED merge like a bare ``gh pr merge`` (observed 2026-08-02: a qtp_repo merge
+  # blocked by vtm_repo's wrapper). Every wrapper honours the generic name, and both mean exactly "this merge came
+  # through THIS script", which is the gate.
   local merge_guard_var
   if [[ -n "$env_var_prefix" ]]; then
     merge_guard_var="${env_var_prefix}_GUARDED_PR_MERGE"
@@ -8848,7 +8815,7 @@ for item in payload["errors"]:
   if [[ "$merge_is_unarm" == 1 ]]; then
     exit "$merge_rc"
   fi
-  verify_merge_consummated "$repo_full_name" "$pr_number" "$merge_rc"
+  verify_merge_consummated "$repo_full_name" "$pr_number" "$merge_rc" "$validated_head_sha" "$base_ref_name"
   local urgent_lane_audit_rc=0 urgent_lane_scratch=""
   if [[ -n "$urgent_lane_reservation" ]]; then
     urgent_lane_scratch="$(mktemp)"

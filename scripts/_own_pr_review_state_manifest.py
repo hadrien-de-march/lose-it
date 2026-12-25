@@ -43,10 +43,16 @@ from typing import TypedDict
 from _deferral_theme_sections import BODY_BYTE_LIMIT as BODY_BYTE_LIMIT  # the review size cap, re-exported
 from _deferral_theme_sections import ORIGINALS_OPENER_PREFIX as _OPENER_PREFIX  # opener start, malformed if not exact
 from _deferral_theme_sections import Section, ThemeSectionError, counted_sections, writer_checked_bodies
-from _deferral_tracker_grammar import drop_plain_proposals, heading_kind, numbered_records, statement_before_proposal
+from _deferral_tracker_grammar import (
+    drop_plain_proposals,
+    fence_after,
+    heading_kind,
+    numbered_records,
+    statement_before_proposal,
+)
 from _own_pr_review_state_citations import _severity_findings_text
 from _own_pr_review_state_parse import _review_counts
-from _own_pr_review_state_records import finding_record_spans
+from _own_pr_review_state_records import Beside, finding_record_spans, numbered_beside
 from _theme_inventory_scope import SECTION_ROW_RE, section_rows
 
 MARKER = "hstack-deferral-originals v1"
@@ -64,8 +70,6 @@ _OPENER_LINE_RE = re.compile(r"^[ \t]*(?:-[ \t]+)?\[", re.MULTILINE)
 _DETAILS_RE = re.compile(r"(?m)^[ \t]*<details")
 #: The line that closes a fix proposal, alone on its line (``_proposal_rows`` in agent-review.sh).
 _PROPOSAL_CLOSER = "</details>"
-#: A code fence line (three or more backticks or tildes) inside a fix proposal.
-_FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 #: The header ``_proposal_rows`` (agent-review.sh) renders. Snippet text passes through ``_html_inert``
 #: there, so this line never appears INSIDE a fence of a rendered verdict: met in an open fence, it
 #: means the block before it was cut, and it ends that block (hstack#5039).
@@ -209,21 +213,6 @@ def _original(ident: str, raw: str) -> Original:
     return {"id": ident, "file": cited, "line": None, "text": text}
 
 
-def _fence_after(line: str, fence: str) -> str:
-    """The code fence open after *line*, given the one open before it (``""`` for none).
-
-    CommonMark's rule: a fence closes on a run of the same character, at least as long, with nothing after it.
-    """
-    marker = _FENCE_RE.match(line)
-    if marker is None:
-        return fence
-    run = marker.group(1)
-    if not fence:
-        return run
-    closes = run[0] == fence[0] and len(run) >= len(fence) and not line[marker.end():].strip()
-    return "" if closes else fence
-
-
 def _opener_count(section: str) -> int:
     """The finding-opener lines of *section*, the lines of each CLOSED fix proposal left out (hstack#4766).
 
@@ -255,7 +244,7 @@ def _outside_closed_proposals(section: str) -> list[str]:
             kept, held, inside, fence = kept + held, [line], True, ""
         elif inside:
             held.append(line)
-            fence = _fence_after(line, fence)
+            fence = fence_after(line, fence)
         else:
             kept.append(line)
     return kept + held if inside else kept
@@ -273,8 +262,10 @@ def verdict_originals(verdict: str, round_no: int) -> list[Original]:
     return _record_originals(section, round_no, declared, "the verdict's MEDIUM section")
 
 
-def _record_originals(section: str, round_no: int, declared: int | None, where: str) -> list[Original]:
-    """Entries ``<round_no>.<n>`` of *section*'s records; a partial read refuses (``declared`` None: openers only)."""
+def _record_originals(section: str, round_no: int, declared: int | None, where: str,
+                      beside: Beside = Beside()) -> list[Original]:
+    """Entries ``<round_no>.<n>`` of *section*'s records and of the numbered findings *beside* them, as written (a
+    record after the statement of the item holding it); a partial read refuses (``declared`` None: openers only)."""
     spans = finding_record_spans(section)
     if not spans:
         raise ManifestError(f"{where} carries no `[<file>:<line>] <text>` record to record")
@@ -285,8 +276,14 @@ def _record_originals(section: str, round_no: int, declared: int | None, where: 
             f"{where} declares {declared} finding(s) and opens {openers} line(s) with a "
             f"bracket, but {len(spans)} record(s) parse; refusing a partial originals manifest"
         )
-    return [_original(f"{round_no}.{n}", section[match.start(1):match.end()] + raw)
-            for n, (match, raw) in enumerate(spans, start=1)]
+    rows, stated = [*beside.rows], dict(beside.stated)
+    for match, raw in spans:  # a record's text ends where the next item of its own starts
+        end = min([match.end() + len(raw), *(at for at in beside.starts if at >= match.end())])
+        found = _original("", section[match.start(1):end])
+        text = f"{stated.get(match.start(1), '')} {found['text']}".strip()
+        rows.append((match.start(1), found["file"], found["line"], text))
+    return [{"id": f"{round_no}.{n}", "file": path, "line": line, "text": text}
+            for n, (_at, path, line, text) in enumerate(sorted(rows, key=lambda row: row[0]), start=1)]
 
 
 def add_round(body: str, round_no: int, verdict: str, *, create: bool) -> str:
@@ -339,24 +336,27 @@ def _theme_finding_text(text: str) -> str:
                 low_level = None
         if low_level is None:
             kept.append(line)
-        fence = _fence_after(line, fence)
+        fence = fence_after(line, fence)
     return "\n".join(kept)
 
 
 def section_originals(section: Section, ordinal: int) -> list[Original]:
     """Section *ordinal*'s originals ``<ordinal>.<n>``: its MEDIUM records after the Source SHA line, closed fix
-    proposals left out (their code is not a record), every record matching a finding-opener line or refused."""
+    proposals left out (their code is not a record), every record matching a finding-opener line or refused. A section
+    of numbered items only and one mixing them with bracket records both keep every finding."""
     sha_line = _SECTION_SHA_LINE_RE.search(section.body)
     if sha_line is None:
         raise ManifestError(f"section {ordinal} (parent #{section.parent}) carries no **Source SHA:** line")
     where = f"section {ordinal} (parent #{section.parent}, Source SHA {section.source_sha[:12]})"
     findings = _theme_finding_text(section.body[sha_line.end():])
-    try:  # no bracket record: its numbered ``N. ... `<file>[:<line>]` ...`` items (QTP #23136, hstack#5769)
-        numbered = [] if finding_record_spans(findings) else numbered_records(findings, path_only=True)
+    spans = finding_record_spans(findings)
+    try:  # its numbered ``N. ... `<file>[:<line>]` ...`` items, alone (QTP #23136, hstack#5769) or beside records
+        beside = numbered_beside(findings, spans) if spans else Beside()
+        numbered = [] if spans else numbered_records(findings, path_only=True)
     except ValueError as exc:
         raise ManifestError(f"{where}: {exc}") from exc
     return [{"id": f"{ordinal}.{n}", "file": path, "line": line, "text": text} for n, (path, line, text)
-            in enumerate(numbered, start=1)] or _record_originals(findings, ordinal, None, where)
+            in enumerate(numbered, start=1)] or _record_originals(findings, ordinal, None, where, beside)
 
 
 def theme_tracker_body(

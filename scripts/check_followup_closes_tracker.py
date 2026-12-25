@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """A deferral follow-up PR must close its tracker, or declare that it is only a partial (hstack#4371).
 
-Port of lose-it's ``check_followup_closes_tracker.py``. A deferral follow-up is titled ``Fix #<N>: ...``
-(the real-fix PR of a ``deferred-medium`` tracker) or ``Follow-up <severity> from #<parent>``. One whose body forgets
-``Fixes #<N>`` would merge and leave the tracker open although the fix has landed.
+A deferral follow-up is titled ``Fix #<N>: ...`` (the real fix of a tracker) or ``Follow-up <severity> from #<parent>``.
+One whose body forgets ``Fixes #<N>`` would merge and leave the tracker open although the fix has landed.
 
 THE SIGNAL. GitHub's own parse of the closing keywords (and sidebar links), the GraphQL field
-``PullRequest.closingIssuesReferences``, never a Markdown parser written here (it kept missing CommonMark corners;
-coordinator decision on hstack#4373).
+``PullRequest.closingIssuesReferences``, never a Markdown parser written here (hstack#4373).
 
 * ``Fix #<N>: ...``: passes when ``N`` is among the closed issues.
 * ``Follow-up <severity> from #<parent>``: the parent is a PR, so the PR must close SOME issue other than the parent.
-* A declared partial passes: a line ``Partial: <what remains>`` at the start of a line plus ``Refs #<tracker>``.
-  That match is ADVISORY: it is a plain line match on the body, not GitHub's reading, and a partial leaves the tracker
-  open on purpose.
+* A declared partial passes: a line ``Partial: <what remains>`` plus ``Refs #<tracker>``, an ADVISORY line match on the
+  body's prose (``body_prose``, not GitHub's reading); it leaves the tracker open on purpose.
 
 THEME TRACKERS (theme-medium-trackers PR 3, ``review.medium_trackers.mode: theme`` at the BASE). A theme tracker holds
 one section per parent PR and closes ONCE, when the follow-up naming it with ``Fixes #N`` merges (hstack#5572). In
@@ -24,18 +21,17 @@ TRACKER (``Follow-up MEDIUMs from #<tracker>``) reads that number as the tracker
 named WITHOUT being closed (the title's number, or a ``Refs #N`` of a follow-up or of a PR with a ``Sections:`` line)
 is a partial: ``Refs #N`` plus ``Partial:`` when the title names it, a ``Sections:`` line covered by the named trackers
 together, and a seal (``_deferral_theme_close.follow_up_refusal``); a ``Sections:`` line naming no tracker is refused.
-A fold ledger PR closing legacy per-parent trackers must fold each one (``_deferral_theme_fold_lines``, #5474).
-The other trackers of the theme are never read: trackers close in any order (founders' decision, 2026-12-22,
-hstack#5728).
-In ``per_parent`` mode (the default) none of this runs. A plain PR passes untouched, and so does a PR whose title
-mentions a follow-up anywhere but at its START. ONE MATCHER: ``own_pr_review_state._FOLLOWUP_TITLE_RE``, imported.
+A fold ledger PR closing legacy per-parent trackers must fold each (``_deferral_theme_fold_lines``, #5474) into an OPEN
+tracker of the source's theme (``_deferral_theme_fold_destination``). The theme's other trackers are never read: they
+close in any order (founders' decision, 2026-12-22, hstack#5728).
+In ``per_parent`` mode (the default) none of this runs. A plain PR passes untouched, and so does one whose title only
+mentions a follow-up past its START (ONE MATCHER: ``own_pr_review_state._FOLLOWUP_TITLE_RE``).
 
 WHERE IT READS FROM. per_parent mode reads the title and body from the ``pull_request`` event (``--title-env`` /
 ``--body-env``, never interpolated into a shell); theme mode reads title, body and closing references from ONE fetched
-snapshot, so a retitle after the event cannot skip a lookup. The API is called with ``GH_TOKEN`` for
-``GITHUB_REPOSITORY`` and the PR in ``--pr-env``. No PR number (a push event) is a no-op that says so; an API error or
-an unreadable answer (a null field included) exits 2 naming it, never a pass. ``quality.followup_closes_tracker``
-(default ``true``) is read from the BASE ``.hstack.yaml``; needing the event, it is not in ``pr_push.static_preflight``.
+snapshot, so a retitle after the event cannot skip a lookup. No PR number (a push event) is a no-op that says so; an API
+error or an unreadable answer (a null field included) exits 2 naming it, never a pass. The knob
+``quality.followup_closes_tracker`` is read from the BASE; needing the event, it is not in ``pr_push.static_preflight``.
 
 Exit codes: 0 satisfied / not a follow-up / disabled / no PR, 1 refused, 2 usage / git / config / API error.
 """
@@ -60,13 +56,15 @@ from _deferral_theme_close import (  # noqa: E402 — same bootstrap
     PARTIAL_LINE_RE,
     REFS_RE,
     PermissionFor,
+    body_prose,
     follow_up_refusal,
     has_sections_line,
     titled_partial_declared,
 )
+from _deferral_theme_fold_destination import PLACE_QUERY, Place, destination_problems, parse_place  # noqa: E402
 from _deferral_theme_fold_lines import per_parent_number  # noqa: E402 — same bootstrap
 from _deferral_theme_map import ThemeMapError, read_policy  # noqa: E402 — same bootstrap
-from _deferral_theme_sections import is_theme_tracker, repo_permission  # noqa: E402
+from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
 from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # noqa: E402 — the classifier's grammar
 from _theme_void_bodies import gh_cli, void_trusted_bodies  # noqa: E402 — a partial's seal is void
 from function_size_cap_config import (  # noqa: E402 — sys.path bootstrap must precede the import
@@ -90,17 +88,16 @@ _KIND_QUERY = (  # a theme tracker is an ISSUE whose title or body marks it (``i
     "{issueOrPullRequest(number:$number){__typename ... on Issue{title body}}}}"
 )
 _KINDS = ("Issue", "PullRequest")  # the only ``__typename`` values ``_KIND_QUERY`` may answer
-#: A theme tracker's comment stream: its sections, its seal and its done comments.
+#: A theme tracker's comments: sections, seal, done ticks. ``url`` ends with the comment id (``comment_body``).
 _COMMENTS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-    "{issue(number:$number){comments(first:100){totalCount nodes{body createdAt author{login}}}}}}"
+    "{issue(number:$number){comments(first:100){totalCount nodes{url body createdAt author{login}}}}}}"
 )
 
 
 @dataclass(frozen=True)
 class PullRequest:
     """What one GraphQL call returns: the PR text and the numbers of THIS repository's issues it closes."""
-
     title: str
     body: str
     closed: frozenset[int]
@@ -113,8 +110,9 @@ class PullRequest:
 PullRequestFetcher = Callable[[str, str, int], PullRequest]
 #: ``(owner, name, issue number) -> the issue's comment bodies in posting order``; raises ``ApiError``.
 CommentsFetcher = Callable[[str, str, int], list[str]]
-#: ``(owner, name, number) -> whether that number is a theme tracker``; raises ``ApiError``.
+#: ``(owner, name, number) -> whether that number is a theme tracker``, or its state and theme; raise ``ApiError``.
 KindFetcher = Callable[[str, str, int], bool]
+PlaceFetcher = Callable[[str, str, int], Place]
 
 
 class ApiError(Exception):
@@ -127,8 +125,7 @@ def gh_pull_request(owner: str, name: str, number: int) -> PullRequest:
 
 
 def gh_issue_comments(owner: str, name: str, number: int) -> list[str]:
-    """Issue ``number``'s comment bodies in posting order, writer-checked on ``owner/name`` (the one lookup);
-    more than one page of comments is refused."""
+    """Issue ``number``'s comment bodies in posting order, writer-checked on ``owner/name``; one page at most."""
     text, repo = _graphql(_COMMENTS_QUERY, owner, name, number), f"{owner}/{name}"
     return parse_issue_comments(text, number, repo_permission(repo), repo)
 
@@ -136,6 +133,14 @@ def gh_issue_comments(owner: str, name: str, number: int) -> list[str]:
 def gh_is_theme_tracker(owner: str, name: str, number: int) -> bool:
     """Whether ``number`` of ``owner/name`` is a theme tracker (an issue, by title or body marker)."""
     return parse_issue_kind(_graphql(_KIND_QUERY, owner, name, number), number)
+
+
+def gh_place(owner: str, name: str, number: int) -> Place:
+    """The state and theme of tracker ``number`` of ``owner/name``: a fold line's source or destination."""
+    try:
+        return parse_place(_graphql(PLACE_QUERY, owner, name, number), number)
+    except ThemeSectionError as error:
+        raise ApiError(str(error)) from error
 
 
 def parse_issue_kind(text: str, number: int) -> bool:
@@ -192,9 +197,8 @@ def _required_text(node: Mapping[str, object], key: str) -> str:
 def parse_pull_request(text: str, repo: str) -> PullRequest:
     """The PR text and the numbers of the issues of ``repo`` (owner/name, any case) the answer says it closes.
 
-    ``closingIssuesReferences`` also lists issues of OTHER repositories (``Fixes other/repo#12``); a same-numbered
-    one must not satisfy ``Fix #12:`` here, so only this repository's nodes are kept. An answer that does not name
-    each node's repository is unreadable, hence an ``ApiError``.
+    ``closingIssuesReferences`` also lists issues of OTHER repositories (``Fixes other/repo#12``): only this
+    repository's nodes are kept, and an answer that does not name each node's repository is an ``ApiError``.
     """
     try:
         pr = json.loads(text)["data"]["repository"]["pullRequest"]
@@ -212,8 +216,7 @@ def parse_pull_request(text: str, repo: str) -> PullRequest:
         raise ApiError(f"unreadable pull request answer ({error!r}): {text[:300]!r}") from error
 
 
-_EMPTY_HINT = ("  GitHub listed NO closing issue at all: if the body does carry a closing keyword, the token may lack\n"
-               "  `issues: read` (on a private repository the API then answers an empty list, not an error).\n")
+_EMPTY_HINT = "  GitHub listed NO closing issue: if the body has a closing keyword, the token lacks `issues: read`.\n"
 
 
 def _expectation(title: str, number: int) -> tuple[str, str]:
@@ -231,10 +234,7 @@ def follow_up_number(title: str) -> int | None:
 
 
 def refusal(title: str, body: str, fetch_closed: Callable[[], set[int]]) -> str | None:
-    """The refusal text, or ``None`` when the PR is not a follow-up, closes its tracker or declares a partial.
-
-    ``fetch_closed`` is only called for a follow-up title, so a plain PR makes no API call.
-    """
+    """The refusal text, or ``None``: no follow-up (``fetch_closed`` never called), a closed tracker or a partial."""
     title = title.strip()
     number = follow_up_number(title)
     if number is None:
@@ -243,13 +243,14 @@ def refusal(title: str, body: str, fetch_closed: Callable[[], set[int]]) -> str 
     is_fix = _FIX_TITLE.match(title) is not None
     if (number in closed) if is_fix else bool(closed - {number}):
         return None
-    refs = {int(ref) for ref in REFS_RE.findall(body)}
-    if (number in refs if is_fix else bool(refs - {number})) and PARTIAL_LINE_RE.search(body):
+    prose = body_prose(body)  # an example or a quote declares nothing
+    refs = {int(ref) for ref in REFS_RE.findall(prose)}
+    if (number in refs if is_fix else bool(refs - {number})) and PARTIAL_LINE_RE.search(prose):
         return None
     what, line = _expectation(title, number)
+    closes = ", ".join(f"#{n}" for n in sorted(closed)) or "nothing"
     return (
-        f"title '{title}' is a deferral follow-up, but GitHub says this PR does not close {what} "
-        f"(closes: {', '.join(f'#{n}' for n in sorted(closed)) or 'nothing'}).\n"
+        f"title '{title}' is a deferral follow-up, but GitHub says this PR does not close {what} (closes: {closes}).\n"
         f"{_EMPTY_HINT if not closed else ''}"
         f"  Add the line '{line}' to the PR body, or, when only part of the tracker is fixed,\n"
         f"  'Refs #<tracker>' plus a line 'Partial: <what remains>' (an advisory line match). Merging as is leaves\n"
@@ -258,17 +259,17 @@ def refusal(title: str, body: str, fetch_closed: Callable[[], set[int]]) -> str 
 
 
 def theme_referenced(title: str, pr: PullRequest, is_theme: Callable[[int], bool]) -> frozenset[int]:
-    """The theme trackers the PR names WITHOUT closing them: a follow-up title's number, and the partials the body's
-    prose names by THE classifier's grammar (``partial_tracker_numbers``), else a follow-up's raw ``Refs #N``."""
+    """The theme trackers the PR names WITHOUT closing them: a follow-up title's number, and the partials of its body
+    (``partial_tracker_numbers``), else a follow-up's prose ``Refs #N``."""
     number = follow_up_number(title)
     named = set(partial_tracker_numbers(pr.body)) | (set() if number is None else {number})
     if number is not None and not has_sections_line(pr.body):
-        named.update(int(ref) for ref in REFS_RE.findall(pr.body))
+        named.update(int(ref) for ref in REFS_RE.findall(body_prose(pr.body)))
     return frozenset(n for n in sorted(named - pr.closed) if is_theme(n))
 
 
 def _title_partial(title: str, pr: PullRequest, referenced: frozenset[int]) -> str | None:
-    """A follow-up titled after a theme tracker it does not close must declare the partial (``Refs`` + ``Partial:``)."""
+    """A follow-up titled after a theme tracker it does not close must declare the partial."""
     number = follow_up_number(title)
     if number not in referenced or titled_partial_declared(number, pr.body) or number in declared_partials(pr.body):
         return None
@@ -290,15 +291,13 @@ def _parser() -> argparse.ArgumentParser:
 
 def _knob_off(args: argparse.Namespace) -> bool:
     """Is ``quality.followup_closes_tracker`` false in the BASE (first parent of the merge commit) config?"""
-    base = f"{args.merge_commit}^1"
-    config = read_revision_if_present(args.repo_root.resolve(), base, CONFIG_PATH)
+    config = read_revision_if_present(args.repo_root.resolve(), base := f"{args.merge_commit}^1", CONFIG_PATH)
     return not followup_enabled_from_config_text(config, f"{CONFIG_PATH} at {base}")
 
 
 def _theme_mode(args: argparse.Namespace) -> bool:
     """Is ``review.medium_trackers.mode`` ``theme`` in the BASE config? No config means ``per_parent``."""
-    base = f"{args.merge_commit}^1"
-    config = read_revision_if_present(args.repo_root.resolve(), base, CONFIG_PATH)
+    config = read_revision_if_present(args.repo_root.resolve(), base := f"{args.merge_commit}^1", CONFIG_PATH)
     if config is None:
         return False
     return read_policy(base, show_base=lambda _ref: config).mode == "theme"
@@ -316,7 +315,6 @@ def _event_problem(args: argparse.Namespace) -> str:
 
 class _Lazy:
     """One GraphQL call at most, made the first time the PR is needed (``get``, cached)."""
-
     def __init__(self, fetcher: PullRequestFetcher, owner: str, name: str, number: int) -> None:
         self.get: Callable[[], PullRequest] = cache(lambda: fetcher(owner, name, number))
 
@@ -340,13 +338,14 @@ def _early_exit(args: argparse.Namespace) -> int | None:
 
 
 def _event_text(args: argparse.Namespace, pr: _Lazy) -> tuple[str, str]:
-    """The PR title and body: the event's, or, on a workflow_dispatch run that carries none, the GraphQL answer's."""
+    """The PR title and body: the event's, or, on a dispatched run that carries none, the GraphQL answer's."""
     title, body = os.environ[args.title_env], os.environ[args.body_env]
     return (title, body) if title else (pr.get().title, pr.get().body)
 
 
 def _judge(
-    args: argparse.Namespace, pr: _Lazy, fetch_comments: Callable[[int], list[str]], is_theme: Callable[[int], bool]
+    args: argparse.Namespace, pr: _Lazy, fetch_comments: Callable[[int], list[str]], is_theme: Callable[[int], bool],
+    place_for: Callable[[int], Place],
 ) -> str | None:
     """The per-parent refusal (event text); theme mode judges ONE snapshot by the theme rules (hstack#5521, #5664)."""
     if not _theme_mode(args):
@@ -360,13 +359,16 @@ def _judge(
         return message
     problems = (_title_partial(current.title, current, referenced),
                 follow_up_refusal(current.body, closed=current.theme_closed, referenced=referenced,
-                                  comments_for=fetch_comments, per_parent=current.per_parent_closed))
+                                  comments_for=fetch_comments, per_parent=current.per_parent_closed),
+                *destination_problems(current.body, current.theme_closed | frozenset(current.per_parent_closed),
+                                      place_for))
     return "\n  ".join(p for p in problems if p) or None
 
 
 def main(
     argv: list[str] | None = None, fetcher: PullRequestFetcher = gh_pull_request,
     comments_fetcher: CommentsFetcher = gh_issue_comments, kind_fetcher: KindFetcher = gh_is_theme_tracker,
+    place_fetcher: PlaceFetcher = gh_place,
 ) -> int:
     args = _parser().parse_args(argv)
     early = _early_exit(args)
@@ -376,7 +378,8 @@ def main(
     pr = _Lazy(fetcher, owner, name, int(os.environ[args.pr_env]))
     try:
         message = _judge(args, pr, lambda tracker: comments_fetcher(owner, name, tracker),
-                         lambda number: kind_fetcher(owner, name, number))
+                         lambda number: kind_fetcher(owner, name, number),
+                         lambda number: place_fetcher(owner, name, number))
     except (GitError, ThemeMapError) as error:
         print(f"check_followup_closes_tracker: cannot read review.medium_trackers at the base: {error}",
               file=sys.stderr)

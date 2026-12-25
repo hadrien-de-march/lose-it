@@ -265,8 +265,8 @@ def _what(kind: int, label: str) -> str:
     if kind == FORMS.FILE:
         return (f"`{label}` reads an env file, and env files are never readable by agents, in any form, not even "
                 "their key names through the redactor (shell quoting and line continuations cannot be bounded "
-                "safely; OPERATOR DECISION on hstack#6211); a secret an agent needs comes through the broker of "
-                "hstack#6212")
+                "safely; OPERATOR DECISION on hstack#6211); a command that needs a secret is started with "
+                "`hstack secret run <name> -- <command>` (hstack#6212)")
     if kind == FORMS.UNFRAMED:
         return (f"`{label}` prints environment records whose boundaries no redactor can see (a dump one variable per "
                 "line, where a multi-line secret such as a private key cannot be told from the next variable; a "

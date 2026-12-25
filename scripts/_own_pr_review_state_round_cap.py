@@ -49,6 +49,7 @@ from _own_pr_review_state_cycle_table import (
 from _own_pr_review_state_locate import _publication_created_at, latest_review_at_head
 from _own_pr_review_state_parse import _TRUSTED_AGENT_REVIEW_LOGINS, JsonObject
 from _own_pr_review_state_policy import ReviewKnobError, _fix_policy_review_mapping, git_cwd
+from gh_bounded_read import bounded_read, read_failure
 
 DEFAULT_ROUND_CAP = 5
 ROUND_CAP_STATE = "escalate_round_cap"
@@ -59,7 +60,6 @@ OPERATOR_LOGINS_KNOB = "round_cap_operator_logins"
 _PR_URL_OWNER = re.compile(r"^https://[^/]+/([^/]+)/[^/]+/pull/\d+")
 #: ``(host, owner/name)`` of a PR ``url``: the repository whose base owns its operator list.
 _PR_URL_PARTS = re.compile(r"^https://([^/]+)/([^/]+/[^/]+)/pull/\d+")
-_PROBE_TIMEOUT_SECONDS = 30
 #: The status line ``gh api --include`` prints first, e.g. ``HTTP/2.0 404 Not Found``.
 _HTTP_STATUS_LINE = re.compile(r"^HTTP/\S+ (\d{3})\b")
 #: Runs an argv to completion; a ``str`` names why it could not run at all (:func:`run_command`).
@@ -165,10 +165,10 @@ def operator_logins_matter(result: JsonObject, pr_data: JsonObject) -> bool:
 def run_command(argv: list[str]) -> subprocess.CompletedProcess[str] | str:
     """*argv* run to completion in this checkout (hstack#5809), or why it could not run at all (the :data:`Runner`)."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, check=False, timeout=_PROBE_TIMEOUT_SECONDS,
-                              cwd=git_cwd())
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        done = bounded_read(argv, cwd=git_cwd())
+    except FileNotFoundError as exc:
         return f"{argv[0]} could not run: {exc}"
+    return read_failure(done) or done
 
 
 def pr_config_source(pr_url: str | None, run: Runner = run_command) -> BaseConfigSource:

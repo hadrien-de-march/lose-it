@@ -68,7 +68,7 @@ from gh_quota_credential import credential_class  # noqa: E402 - ditto
 
 KEEP_HOURS = 48
 CACHE_OUTCOMES = {"hit-304", "hit-floor", "miss", "bypass", "damaged", "store-error", "credential-unresolved",
-                  "unavailable"}
+                  "unavailable", "hit-porcelain", "shadow-same", "shadow-differ", "shadow-miss"}
 CACHE_CAUSES = {"corrupt-json", "schema", "base64", "checksum", "permission", "oserror", "timeout",
                 "exit-nonzero", "empty-credential", "execution", "oversize", "future-mtime", "import-error"}
 MAX_FIELD_CHARS = 300
@@ -256,12 +256,15 @@ def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, r
            env: Mapping[str, str], now: float | None = None, parent_pid: int | None = None, cache: str = "bypass",
            cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
            revalidated_304: bool = False, real_gh: str = "", http_status: int | None = None,
-           stopped_mid_run: bool = False) -> None:
-    """Append one call to its hourly file in one O_APPEND write; ``real_gh`` answers ``credential_class``."""
+           stopped_mid_run: bool = False, caller: tuple[str, str] | None = None) -> None:
+    """Append one call to its hourly file in one O_APPEND write; ``real_gh`` answers ``credential_class``.
+
+    ``caller`` is :func:`parent_script`'s answer when the caller has it already: that function starts a process,
+    which a program that records call after call cannot pay each time."""
     if env.get("HSTACK_GH_LEDGER", "").strip() == "0":
         return
     now = time.time() if now is None else now
-    parent, via = parent_script(os.getppid() if parent_pid is None else parent_pid)
+    parent, via = caller or parent_script(os.getppid() if parent_pid is None else parent_pid)
     line = entry_line(argv, klass=klass, rest_read=rest_read, refused=refused, env=env, now=now, parent=parent,
                       cache=cache, cache_cause=cache_cause, cache_log_error=cache_log_error, remaining=remaining,
                       revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv, root),

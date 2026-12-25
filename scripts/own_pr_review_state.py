@@ -47,17 +47,14 @@ States:
 * ``design_conflict`` — latest review at HEAD has DESIGN_CONFLICT >= 1
   (auto-escalates per CLAUDE.md Agent PR Review Rule 11).
 * ``medium_only_defer`` — HIGH = 0, DESIGN_CONFLICT = 0, MEDIUM >= 1,
-  and (for a deferral follow-up PR) no hstack#4702 safeguard refuses. LOW does NOT
-  reach this state: a LOW-only verdict is ``clean_pass`` (operator ruling
-  2026-09-18). Emitted
-  under BOTH ``review.medium_blocks_merge`` policies: strict means "MEDIUM
-  blocks UNLESS a VALIDATED medium-only deferral discharges it" (what
-  ``guarded-gh-pr-merge.sh`` implements), so the deferral is precisely what the
-  automation must produce. The policy only sharpens the rationale — under
-  strict the cross-link is mandatory and gate-validated; under the advisory
-  opt-out it is non-blocking bookkeeping. A REPEAT round (``defer_round >= 1``)
+  and (for a deferral follow-up PR) no hstack#4702 safeguard refuses. A LOW-only verdict is ``clean_pass``
+  (operator ruling 2026-09-18). Emitted under BOTH ``review.medium_blocks_merge`` policies: strict means
+  "MEDIUM blocks UNLESS a VALIDATED medium-only deferral discharges it" (``guarded-gh-pr-merge.sh``), and the
+  advisory opt-out makes the cross-link non-blocking bookkeeping. A REPEAT round (``defer_round >= 1``)
   stays in this state and RE-STAMPS the existing tracker to the current head —
   it never escalates (operator ruling 2026-09-08).
+* ``test_only_high_defer`` — HIGH >= 1, every one only in files the base's ``review.test_only_high`` declares
+  as tests, on a parent (never a follow-up) that may still defer: routed like ``medium_only_defer``.
 * ``medium_only_fix_in_parent`` — the same shape as ``medium_only_defer`` but
   ``defer_round >= 3``: three deferral rounds on one parent stop deferring and
   fix the MEDIUMs in the parent in ONE batched push. No further deferral, and
@@ -291,6 +288,7 @@ try:
     from _own_pr_review_state_round_cap import (  # noqa: E402
         read_round_cap_operator_logins as read_round_cap_operator_logins,
     )
+    from _own_pr_review_state_test_high import read_test_only_high  # noqa: E402
 except ModuleNotFoundError as _exc:  # noqa: E402
     if not (_exc.name or "").startswith("_own_pr_review_state_"):
         raise
@@ -392,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         classify=classify,
         read_round_cap=read_review_round_cap,
         read_round_cap_operator_logins=read_round_cap_operator_logins,
+        read_test_only_high=read_test_only_high,
     )
 
 

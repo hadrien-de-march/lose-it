@@ -5,8 +5,10 @@ run, every deploy proof and every hourly refresher tick, all against ONE shared
 REST bucket. A conditional GET (``If-None-Match``) that GitHub answers ``304 Not
 Modified`` costs no core quota, and it means the body is byte-identical to the
 one cached. So the cache only ever replays what GitHub has just confirmed
-unchanged: it never answers a request by itself and has no TTL that could stand
-in for a read.
+unchanged, and has no TTL that could stand in for a read. One kind of path is answered by the cache alone
+(:func:`immutable`): the recursive tree or the blob of a full Git SHA, and the compare of two full commit SHAs.
+Git names those by their content, so asking again can only return the same bytes, and every pass of the gate used
+to spend one request per ancestor on each.
 
 Entries are keyed by the request path AND the token's identity (a SHA-256 of the
 credential, never the credential), so two accounts never share an entry. An
@@ -37,6 +39,9 @@ MAX_AGE_SECONDS = 3 * 86400
 _ETAG = re.compile(r'(?:W/)?"[^"\r\n]*"')
 _BLANK_LINE = re.compile(r"\r?\n\r?\n")
 _STATUS_LINE = re.compile(r"HTTP/\S+ (\d{3})(?: .*)?")
+_SHA = "[0-9a-f]{40}"
+_IMMUTABLE = re.compile(rf"repos/[^/?]+/[^/?]+/(?:git/trees/{_SHA}\?recursive=1|git/blobs/{_SHA}|"
+                        rf"compare/{_SHA}\.\.\.{_SHA})")
 
 
 @dataclass(frozen=True)
@@ -80,6 +85,11 @@ def parse_response(output: str) -> Response | None:
 
 def valid_etag(value: str) -> bool:
     return _ETAG.fullmatch(value) is not None
+
+
+def immutable(path: str) -> bool:
+    """Whether ``path`` names Git content by full SHAs only: a branch, a tag or a short SHA may move."""
+    return _IMMUTABLE.fullmatch(path) is not None
 
 
 class EtagCache:
