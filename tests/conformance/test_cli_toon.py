@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from lose_it.cli import app
 
 from . import _food_search_wire as wire
+from .test_account_db import DAY, goals_database
 
 SERVICE_URL = "https://www.loseit.com/web/service"
 SEARCH_RE = re.compile(r"https://gateway\.loseit\.com/foods/search\?.*")
@@ -129,18 +130,13 @@ def test_search_toon_is_more_compact_than_json(env, runner: CliRunner, httpx_moc
 
 def test_diary_toon_output(env, runner: CliRunner, httpx_mock) -> None:
     """``-o toon diary`` round-trips and carries the same entries as JSON."""
-    # 4 responses total (2× init + 2× daily) — one pair per CLI invocation.
+    # One account-database download per CLI invocation.
     for _ in range(2):
         httpx_mock.add_response(
-            url=SERVICE_URL,
-            text=(FIXTURES / "get_initialization_data.txt").read_text(),
+            url="https://www.loseit.com/user/database", method="GET", content=goals_database()
         )
-        httpx_mock.add_response(
-            url=SERVICE_URL,
-            text=(FIXTURES / "get_daily_details_with_tortilla.txt").read_text(),
-        )
-    json_result = runner.invoke(app, ["-o", "json", "diary", "--date", "2026-06-08"])
-    toon_result = runner.invoke(app, ["-o", "toon", "diary", "--date", "2026-06-08"])
+    json_result = runner.invoke(app, ["-o", "json", "diary", "--date", DAY.isoformat()])
+    toon_result = runner.invoke(app, ["-o", "toon", "diary", "--date", DAY.isoformat()])
     assert toon_result.exit_code == 0, toon_result.output
     assert _decode_toon(toon_result.output) == json.loads(json_result.output)
 

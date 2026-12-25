@@ -237,6 +237,16 @@ def feed_food_rows(
     return foods, servings
 
 
+def stored_second(epoch_ms: int) -> int:
+    """``epoch_ms`` as the server keeps a ``lastUpdated``: cut to the whole second.
+
+    Since Lose It's build of 2026-12-24 the change feed carries every row's
+    ``lastUpdated`` without its milliseconds (sent ``...828276``, stored
+    ``...828000``), while ``created`` keeps them.
+    """
+    return epoch_ms - epoch_ms % 1000
+
+
 def missing_food_rows(http: HttpClient, sent: Sequence[NewFoodRows], since_ms: int) -> list[str]:
     """The foods of ``sent`` whose rows the change feed (read-only) does not carry as sent."""
     foods, servings = feed_food_rows(fetch_changes(http, since_ms).transactions)
@@ -244,7 +254,8 @@ def missing_food_rows(http: HttpClient, sent: Sequence[NewFoodRows], since_ms: i
     for rows in sent:
         uid = rows.active_food.food.unique_id
         stored = foods.get(uid)
-        ok = stored is not None and stored.last_updated >= rows.active_food.last_updated
+        sent_at = stored_second(rows.active_food.last_updated)
+        ok = stored is not None and stored_second(stored.last_updated) >= sent_at
         if not ok or any((uid, s.measure_id) not in servings for s in rows.servings):
             missing.append(uid.hex())
     return missing

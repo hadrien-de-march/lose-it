@@ -12,7 +12,7 @@ from ._cli_output import (
     _emit_error,
     _emit_structured,
     _output_format,
-    _print_diary,
+    _print_day,
     _print_search_results,
     _resolve_pick,
 )
@@ -20,6 +20,7 @@ from ._cli_session import open_client as _open_loseit
 from ._logging import logger
 from .core._dates import parse_date_arg
 from .core._portion import PortionError, validate_portion_args
+from .core.account_db import DayEntry
 from .core.food_search import AppFood, parse_food_id
 from .enums import MealType, ServingUnit
 
@@ -242,23 +243,35 @@ def diary(
         str | None, typer.Option("--date", help="Target date YYYY-MM-DD (default: today)")
     ] = None,
 ) -> None:
-    """List the diary for a given date (default: today)."""
+    """List the diary for a given date (default: today), with its calorie budget.
+
+    Read from the account database (one download, read-only): the web service
+    the diary came from is gone since 2026-12-17.
+    """
     fmt = _output_format(ctx)
     when = parse_date_arg(on_date)
     logger.info("cli.diary: date={d}", d=when.isoformat())
     with _open_loseit(ctx) as li:
-        es = li.diary(when)
+        es, goals = li.diary_with_goals(when)
     if fmt is not OutputFormat.text:
         _emit_structured(
             fmt,
             {
                 "date": when.isoformat(),
                 "count": len(es),
-                "entries": [e.to_dict() for e in es],
+                "entries": [_diary_row(e) for e in es],
+                "goals": goals.to_dict(),
             },
         )
     else:
-        _print_diary(es, when)
+        _print_day(es, goals, when)
+
+
+def _diary_row(entry: DayEntry) -> dict[str, object]:
+    """An entry as ``loseit diary`` has always printed it: lower-case meal, no entry key."""
+    row = {key: value for key, value in entry.to_dict().items() if key != "entry_id"}
+    row["meal"] = str(row["meal"]).lower()
+    return row
 
 
 @app.command(name="describe-food")

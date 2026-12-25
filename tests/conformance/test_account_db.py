@@ -177,3 +177,52 @@ def test_to_dict_shape_matches_the_mcp_diary_entries():
     assert data["meal_label"] == "Morning Snacks"
     assert data["calories"] == 45.0
     assert data["meal"] == "Snacks", "the base meal stays Snacks; the section is meal_label"
+
+
+# ── the day panel (DailyLogEntries) ─────────────────────────────────────────
+
+_PANEL_SCHEMA = """
+CREATE TABLE DailyLogEntries (
+    Date INTEGER, CurrentWeight REAL, CurrentEER REAL, CurrentActivityLevel INTEGER,
+    BudgetCalories REAL, FoodCalories REAL, ExerciseCalories REAL, LastUpdated INTEGER
+);
+CREATE TABLE ExerciseLogEntries (Date INTEGER, CaloriesBurned REAL, Deleted INTEGER);
+"""
+
+
+def goals_database(*, budget_row: bool = True) -> bytes:
+    """The day database plus the panel tables: the app last summed the day before two entries landed."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.deserialize(_database())
+        connection.executescript(_PANEL_SCHEMA)
+        if budget_row:
+            connection.execute(
+                "INSERT INTO DailyLogEntries VALUES (?, 170.0, 2500.0, 2, 2100.5, 150.0, 300.0, 1)",
+                (DAY_NUM,),
+            )
+        connection.executemany(
+            "INSERT INTO ExerciseLogEntries VALUES (?, ?, ?)",
+            [(DAY_NUM, 300.0, 0), (DAY_NUM, 120.0, 4), (DAY_NUM, 500.0, 1), (DAY_NUM - 1, 50.0, 0)],
+        )
+        connection.commit()
+        return connection.serialize()
+    finally:
+        connection.close()
+
+
+def test_day_goals_read_the_budget_and_sum_the_live_entries():
+    goals = account_db.day_goals(goals_database(), DAY)
+    assert goals.calorie_budget == 2100.5
+    assert goals.calories_consumed == 275.0, "150 + 80 + 45; the deleted 999 is left out"
+    assert goals.exercise_calories == 420.0, (
+        "flag 4 is live; the deleted 500 and the other day are out"
+    )
+    assert goals.calories_remaining == 2100.5 - 275.0 + 420.0
+
+
+def test_day_goals_without_the_app_row_have_no_budget():
+    goals = account_db.day_goals(goals_database(budget_row=False), DAY)
+    assert goals.calorie_budget is None and goals.calories_remaining is None
+    assert goals.calories_consumed == 275.0
+    assert goals.to_dict()["exercise_calories"] == 420.0

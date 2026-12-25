@@ -10,8 +10,9 @@ import toon_format
 import typer
 
 from .core._config import MEAL_NAMES
+from .core.account_db import DayEntry
 from .core.food_search import AppFood
-from .models import FoodLogEntry, FoodSearchResult
+from .models import DailyGoals, FoodLogEntry, FoodSearchResult
 
 
 class OutputFormat(enum.StrEnum):
@@ -131,6 +132,35 @@ def _print_diary(entries: list[FoodLogEntry], when: Any) -> None:
             cal = e.calories
             cal_str = f"  [{cal:.0f} cal]" if cal is not None else ""
             typer.echo(f"    {i + 1}. {e.food_name}{brand}  × {_portion_text(e)}{cal_str}")
+
+
+def _panel_text(goals: DailyGoals) -> str:
+    """The day's calorie line, as the app adds it up: budget - food + exercise = left."""
+
+    def kcal(value: float | None) -> str:
+        return "unknown" if value is None else f"{value:.0f}"
+
+    return (
+        f"  Budget {kcal(goals.calorie_budget)}  Food {kcal(goals.calories_consumed)}"
+        f"  Exercise {kcal(goals.exercise_calories)}  Left {kcal(goals.calories_remaining)}"
+    )
+
+
+def _print_day(entries: list[DayEntry], goals: DailyGoals, when: Any) -> None:
+    """Render an account-database day for ``--output text``: entries by section, then the panel."""
+    typer.echo(f"\n📅 Diary for {when.isoformat()}:")
+    if not entries:
+        typer.echo("  (no entries)")
+    section = None
+    for e in entries:
+        if e.meal_label != section:
+            section = e.meal_label
+            typer.echo(f"\n  {section}:")
+        brand = f" ({e.food_brand})" if e.food_brand else ""
+        amount = f"{e.amount:g} {e.unit or ''}".strip() if e.amount is not None else "?"
+        cal = f"  [{e.calories:.0f} cal]" if e.calories is not None and e.calories >= 0 else ""
+        typer.echo(f"    - {e.food_name or '(food not named)'}{brand}  × {amount}{cal}")
+    typer.echo("\n" + _panel_text(goals))
 
 
 def _resolve_pick(picked: int | None, prompt: str, n: int) -> int:

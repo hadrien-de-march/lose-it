@@ -127,6 +127,19 @@ delete_food_entry(http, written.entry_id)
    the right deleted flag.
 3. A snack-section row sent with the entry must be in the change feed with its value.
 
+### What the server keeps (build of 2026-12-24)
+
+Read from the change feed and the account database after the first writes on that build:
+
+- **`lastUpdated` to the whole second.** An entry, an `ActiveFoods` row and an
+  `ActiveFoodServings` row sent with `lastUpdated = ...828276` come back as `...828000`;
+  `created` keeps its milliseconds. The new-food check compares `lastUpdated` at the second
+  (`food_rows.stored_second`).
+- **Quantity and base units to 6 significant digits.** 179.349032 ml is stored as 179.349 and
+  base units 0.7580648 as 0.758065 (older rows read 21.3636 and 0.0527518 the same way); the
+  calories keep full precision. `new_food_entry` sends both at that precision
+  (`food_log_write.stored_precision`) and the read-back compares them at it.
+
 A failed check, or a transport error once the request has left, raises `FoodLogWriteError` naming the entry ids. **Nothing is ever
 resent automatically**: an unacknowledged write may still have landed, so read the
 day before deciding to write again.

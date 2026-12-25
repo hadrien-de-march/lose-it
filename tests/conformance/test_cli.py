@@ -18,8 +18,10 @@ from typer.testing import CliRunner
 from lose_it.cli import app
 
 from . import _food_search_wire as wire
+from .test_account_db import DAY, goals_database
 
 SERVICE_URL = "https://www.loseit.com/web/service"
+DATABASE_URL = "https://www.loseit.com/user/database"
 SEARCH_RE = re.compile(r"https://gateway\.loseit\.com/foods/search\?.*")
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -122,29 +124,29 @@ def test_search_json_output_verbose_includes_pk_bytes(env, runner: CliRunner, ht
 # ── diary ───────────────────────────────────────────────────────────────────
 
 
-def test_diary_json_output(env, runner: CliRunner, httpx_mock) -> None:
-    # 2 responses: getInitializationData (for day_key) + daily details.
-    httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "get_initialization_data.txt").read_text(),
-    )
-    httpx_mock.add_response(
-        url=SERVICE_URL,
-        text=(FIXTURES / "get_daily_details_with_tortilla.txt").read_text(),
-    )
-    result = runner.invoke(app, ["-o", "json", "diary", "--date", "2026-06-08"])
+def test_diary_json_output_reads_the_account_database(env, runner: CliRunner, httpx_mock) -> None:
+    """The diary and its calorie panel come from ONE account-database download, no web RPC."""
+    httpx_mock.add_response(url=DATABASE_URL, method="GET", content=goals_database())
+    result = runner.invoke(app, ["-o", "json", "diary", "--date", DAY.isoformat()])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload["date"] == "2026-06-08"
-    assert payload["count"] == len(payload["entries"])
-    assert payload["count"] > 0
-    for e in payload["entries"]:
-        assert "food_name" in e and "ortilla" in e["food_name"]
-        assert e["meal"] in {"breakfast", "lunch", "dinner", "snacks"}
-        assert len(e["food_id"]) == 32
-        assert "entry_id" not in e
-        assert "entry_pk" not in e
-        assert "food_pk" not in e
+    assert payload["date"] == DAY.isoformat() and payload["count"] == 3
+    assert payload["entries"][0]["food_name"] == "Greek Yogurt, Plain"
+    for entry in payload["entries"]:
+        assert entry["meal"] in {"breakfast", "lunch", "dinner", "snacks"}
+        assert "entry_id" not in entry and len(entry["food_id"]) == 32
+    assert payload["goals"]["calorie_budget"] == 2100.5
+    assert payload["goals"]["calories_consumed"] == 275.0
+    assert payload["goals"]["exercise_calories"] == 420.0
+    assert payload["goals"]["calories_remaining"] == 2245.5
+
+
+def test_diary_text_output_prints_the_budget_line(env, runner: CliRunner, httpx_mock) -> None:
+    httpx_mock.add_response(url=DATABASE_URL, method="GET", content=goals_database())
+    result = runner.invoke(app, ["diary", "--date", DAY.isoformat()])
+    assert result.exit_code == 0, result.output
+    assert "Morning Snacks" in result.output
+    assert "Budget 2100  Food 275  Exercise 420  Left 2246" in result.output
 
 
 # ── log --dry-run ───────────────────────────────────────────────────────────

@@ -59,6 +59,8 @@ KNOWN_NUTRIENTS = frozenset(FIXED_NUTRIENTS) | {name for _, name in NUTRIENT_MAP
 READBACK_ATTEMPTS = 3
 READBACK_PAUSE_S = 2.0
 _DAY_MS = 24 * 3600_000
+#: Significant digits the server keeps of an entry's quantity and base units.
+STORED_DIGITS = 6
 
 
 class FoodLogWriteError(FoodLogError):
@@ -80,6 +82,16 @@ def _check_nutrients(nutrients: Mapping[str, float]) -> None:
         raise ValueError(f"unknown nutrient names {unknown}; known: {sorted(KNOWN_NUTRIENTS)}")
     if nutrients.get("calories") is None or nutrients["calories"] < 0:
         raise ValueError("nutrients must carry a non-negative 'calories' total")
+
+
+def stored_precision(value: float) -> float:
+    """``value`` as the server stores a quantity or base units: 6 significant digits.
+
+    Sent 179.349032 ml, the change feed and the account database both hold 179.349
+    (and 0.0527518, 21.3636): an entry is sent at that precision so its read-back
+    matches what was sent.
+    """
+    return float(f"{value:.{STORED_DIGITS}g}")
 
 
 def new_food_entry(
@@ -116,7 +128,9 @@ def new_food_entry(
         last_updated=now,
         created=now,
     )
-    serving = Serving(amount, base_units, UNITS[unit], dict(nutrients))
+    serving = Serving(
+        stored_precision(amount), stored_precision(base_units), UNITS[unit], dict(nutrients)
+    )
     return FoodLogEntry(context, food, serving)
 
 
@@ -208,7 +222,7 @@ def _matches(sent: FoodLogEntry, stored: FoodLogEntry) -> bool:
         and stored.context.meal == sent.context.meal
         and stored.food.unique_id == sent.food.unique_id
         and a.measure[0] == b.measure[0]
-        and abs(a.quantity - b.quantity) < 1e-6
+        and stored_precision(a.quantity) == stored_precision(b.quantity)
         and abs(a.nutrients.get("calories", -1) - b.nutrients.get("calories", -1)) < 1e-6
     )
 
