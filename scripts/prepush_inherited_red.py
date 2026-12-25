@@ -14,8 +14,14 @@ THE RULE. The failing tests of a guard's run are INHERITED when all of these hol
 2. every red is a ``FAILED`` entry: an ``ERROR`` (setup, teardown, collection) always refuses;
 3. the diff touches neither a failing test's file, nor a path the guard selects, nor a ``conftest.py``, nor pytest
    configuration, nor an ``inputs`` prefix the guard declares;
-4. the probe at the merge base fails the same test ids, read from a complete short summary like HEAD's (a probe with
-   no result, a clipped summary, or a pass, refuses).
+4. the probe at the merge base, run with the guard's own pytest options, fails the same test ids, read from a complete
+   short summary like HEAD's (a probe with no result, a clipped summary, or a pass, refuses);
+5. each of those tests fails THE SAME WAY in both runs (loseit-reference-2026-12/n25): the same places
+   (``tests/test_x.py:12: ...``) and the same error lines (``E ...``), in order, of its section of pytest's
+   ``FAILURES``. The same id is not enough: a diff can break a test the base already fails, in another place.
+   What two runs of one failure never share is masked (``_MASKS``) and nothing else. A test with no readable section
+   (clipped, ``--tb=no``, ``line`` or ``native``, or two failing tests of one name) has no signature, and refuses.
+   The lines are compared as pytest prints them: a difference pytest itself leaves out of them is not seen.
 Anything unreadable refuses, naming it: fail closed. The WARN names the base run.
 """
 
@@ -25,6 +31,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -37,6 +44,25 @@ PYTEST_CONFIG: Final = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")
 #: bracket never closes is taken with the rest of the line, so it names no real test and nothing is waived on it.
 _ENTRY = re.compile(r"^(FAILED|ERROR) ((?:(?! -(?: |$))[^\[])+(?:\[.*?\])?(?= -(?: |$)|$)|.+)")
 _SUMMARY_HEADING = re.compile(r"^=+ short test summary info =+\s*$", re.MULTILINE)
+#: The address in an object's repr, pytest's numbered temporary folder, xdist workers, and the folder the runner works
+#: in. A hexadecimal number anywhere else is a value: two of them are two failures.
+_MASKS: Final = (
+    (re.compile(r"\bat 0x[0-9a-fA-F]+"), "at 0x?"),
+    (re.compile(r"pytest-of-[^/\s]+/pytest-\d+"), "pytest-of-?/pytest-?"),
+    (re.compile(r"\bgw\d+\b"), "gw?"),
+    (re.compile(r"/[^\s'\":]*/_work/"), "?/_work/"),
+)
+_RULE = re.compile(r"^=+ (.+?) =+$")
+#: A failure's header, ``____ TestC.test_x[p] ____``. The long traceback's ``_ _ _ _`` between two frames is not one.
+_HEADER = re.compile(r"^_+ (?=.*[^_ ])(.+?) _+$")
+_CAPTURED = re.compile(r"^-+ .+ -+$")
+_PLACE = re.compile(r"^\S[^:]*\.py:\d+:(?: |$)")
+_ERROR_LINE = re.compile(r"^E(?: |$)")
+#: Characters of one line a refusal quotes, around the first one that differs.
+_QUOTED = 200
+
+#: How one test failed: the masked place and error lines of its section, in order.
+Signature = tuple[str, ...]
 
 
 class Run(Protocol):
@@ -75,6 +101,48 @@ def red_entries(tail: str) -> tuple[set[str], set[str]]:
     return failed, errors
 
 
+def failure_sections(output: str) -> dict[str, list[Signature]]:
+    """The signature of each section under pytest's ``FAILURES`` title, by header name.
+
+    A captured-output block ends a signature: it is log text, not the failure."""
+    found: dict[str, list[list[str]]] = {}
+    inside = False
+    current: list[str] | None = None
+    for line in output.split("\n"):  # LF only: str.splitlines also cuts an error line at a form feed or U+2028
+        rule = _RULE.match(line)
+        header = _HEADER.match(line) if inside else None
+        if rule:
+            inside, current = rule.group(1) == "FAILURES", None
+        elif header:
+            current = []
+            found.setdefault(header.group(1), []).append(current)
+        elif _CAPTURED.match(line):
+            current = None
+        elif current is not None and (_ERROR_LINE.match(line) or _PLACE.match(line)):
+            for pattern, masked in _MASKS:
+                line = pattern.sub(masked, line)
+            current.append(line)
+    return {name: [tuple(lines) for lines in sections] for name, sections in found.items()}
+
+
+def _node_name(header: str) -> str:
+    """``TestC.test_x[a.b]``, a section's header, as its node id writes it: ``TestC::test_x[a.b]``."""
+    name, bracket, parameters = header.partition("[")
+    return name.replace(".", "::") + bracket + parameters
+
+
+def signatures(output: str, failed: set[str]) -> dict[str, Signature]:
+    """How each of ``failed`` failed. An id is left out unless exactly one section is its own, holding at least one
+    place and one error line: without both, two different failures could read as one."""
+    by_name = {_node_name(header): found for header, found in failure_sections(output).items()}
+    read: dict[str, Signature] = {}
+    for node_id in failed:
+        found = by_name.get(node_id.partition("::")[2], [])
+        if len(found) == 1 and any(map(_PLACE.match, found[0])) and any(map(_ERROR_LINE.match, found[0])):
+            read[node_id] = found[0]
+    return read
+
+
 def merge_base(repo_root: Path, base: str) -> str:
     proc = subprocess.run(["git", "-C", str(repo_root), "merge-base", base, "HEAD"],
                           capture_output=True, text=True, check=False)
@@ -96,33 +164,64 @@ def touched_by_diff(guard: PrePushGuard, failed: set[str], changed: tuple[str, .
     return None
 
 
-def _reds(run: Run) -> tuple[set[str], str]:
-    """The FAILED ids of a red run (HEAD's or the base's), or why it proves no inheritance (then no id)."""
+def _reds(run: Run) -> tuple[dict[str, Signature], str]:
+    """How each FAILED test of a red run (HEAD's or the base's) failed, or why it proves no inheritance (then none)."""
     where = f"(run {run.url or run.runner})"
     heading = _SUMMARY_HEADING.search(run.tail)
     if heading is None:  # the route keeps a bounded tail: without the heading an earlier failure may be clipped
-        return set(), f"the complete pytest short summary is unavailable {where}"
+        return {}, f"the complete pytest short summary is unavailable {where}"
     failed, errors = red_entries(run.tail[heading.end():])
     if errors:
-        return set(), f"an ERROR entry is among the reds {where}"
+        return {}, f"an ERROR entry is among the reds {where}"
     if run.rc != TESTS_FAILED:
-        return set(), f"pytest exit {run.rc}, not a plain test failure {where}"
-    return failed, "" if failed else f"no FAILED id in the output {where}"
+        return {}, f"pytest exit {run.rc}, not a plain test failure {where}"
+    if not failed:
+        return {}, f"no FAILED id in the output {where}"
+    read = signatures(run.tail[:heading.start()], failed)
+    unread = sorted(failed - read.keys())
+    if unread:
+        return {}, (f"the place and error lines of {len(unread)} failing test(s), {unread[0]} first, cannot be read in "
+                    f"the output {where}")
+    return read, ""
 
 
-def _base_verdict(failed: set[str], probe: Run, origin: str) -> Judgement:
-    """Inherited only when the base probe's complete summary lists exactly the same FAILED ids and no error."""
+def _difference(node_id: str, head: Signature, base: Signature) -> str:
+    """The first line where two failures of one test part, as a refusal quotes it: of a long line, the part around the
+    first character that differs, so that the two quotes are never the same."""
+    ours, theirs = next(pair for pair in zip_longest(head, base, fillvalue="(nothing more)") if pair[0] != pair[1])
+    at = next(index for index, pair in enumerate(zip_longest(ours, theirs)) if pair[0] != pair[1])
+    start = max(0, at - _QUOTED // 2)
+    mark = "..." if start else ""
+    head_part, base_part = (mark + line[start:start + _QUOTED] for line in (ours, theirs))
+    return f"{node_id}: HEAD {head_part!r}, base {base_part!r}"
+
+
+def _base_verdict(failed: dict[str, Signature], probe: Run, origin: str) -> Judgement:
+    """Inherited only when the base probe fails exactly the same tests, each the same way, and has no error."""
     run = probe.url or probe.runner
     if probe.rc == 0:
         return Judgement(False, f"the base probe at {origin[:7]} (run {run}) passed, so the red is not inherited")
     base_failed, why = _reds(probe)
     if why:
         return Judgement(False, f"the base probe at {origin[:7]}: {why}; not inherited")
-    if failed == base_failed:
-        return Judgement(True, f"red INHERITED from the base: {len(failed)} test(s) fail at HEAD and at the merge base "
-                               f"{origin[:7]} (base run {run}); the push goes on")
-    return Judgement(False, f"the base probe at {origin[:7]} (run {run}) failed other tests, so the red is not "
-                            "inherited")
+    if failed.keys() != base_failed.keys():
+        return Judgement(False, f"the base probe at {origin[:7]} (run {run}) failed other tests, so the red is not "
+                                "inherited")
+    changed = [node_id for node_id in sorted(failed) if failed[node_id] != base_failed[node_id]]
+    if changed:
+        first = _difference(changed[0], failed[changed[0]], base_failed[changed[0]])
+        return Judgement(False, f"the base probe at {origin[:7]} (run {run}) fails {len(changed)} of these tests in "
+                                f"another way, so the red is not inherited ({first})")
+    return Judgement(True, f"red INHERITED from the base: {len(failed)} test(s) fail the same way at HEAD and at the "
+                           f"merge base {origin[:7]} (base run {run}); the push goes on")
+
+
+def _options(argv: tuple[str, ...]) -> list[str]:
+    """The options of a guard's selection. The probe needs them: ``--tb`` alone changes how a failure is printed."""
+    from agent_pytest_argv import positional_indexes  # on demand: a repository with no guard may not ship it
+
+    paths = set(positional_indexes(list(argv)))
+    return [arg for index, arg in enumerate(argv) if index not in paths]
 
 
 def judge_red(guard: PrePushGuard, head: Run, changed: tuple[str, ...], repo_root: Path, base: str,
@@ -131,12 +230,12 @@ def judge_red(guard: PrePushGuard, head: Run, changed: tuple[str, ...], repo_roo
     failed, why = _reds(head)
     if why:
         return Judgement(False, f"RED at {head.sha[:7]}: {why}; not judged inheritable")
-    own = touched_by_diff(guard, failed, changed)
+    own = touched_by_diff(guard, set(failed), changed)
     if own:
         return Judgement(False, f"RED at {head.sha[:7]}: the diff touches {own}, so the red is the diff's own")
     try:
         origin = merge_base(repo_root, base)
-        probe = dispatch(origin, sorted(failed))
+        probe = dispatch(origin, [*sorted(failed), *_options(guard.pytest)])
     except NoResult as exc:
         return Judgement(False, f"RED at {head.sha[:7]} and the base probe gave NO result ({exc}); fail closed")
     verdict = _base_verdict(failed, probe, origin)

@@ -35,7 +35,7 @@ LISTENER_COMMANDS = ("listen", "wait")
 #: The program the listener runs, and the folder of its stable shim (``hstack.agent_room.listen.SHIM``). Kept apart
 #: so this canonical file carries no ``/<repository>`` path: the board census refuses one in every canonical file.
 PROGRAM, SHIM_DIR = "hstack", "~/.local/bin"
-#: What a session runs to listen: the stable shim, never a build path (``docs/agent-room.md``).
+#: What a session runs to listen: the stable shim, never a build path (hstack's ``docs/agent-room/sessions.md``).
 LISTEN_COMMAND = f"{SHIM_DIR}/{PROGRAM} room listen"
 #: An interpreter's file name (``python3.14``, macOS's ``Python``), and its option words: the flags before the first one
 #: that takes a value (``-c``, ``-m``, ``-W``, ``-X``), that letter, and the value when it is in the same word.

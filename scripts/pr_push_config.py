@@ -168,6 +168,23 @@ def configured_lane(target_root: Path) -> tuple[int, int, int]:
     return policy.lane_max, policy.lane_max_wait_seconds, policy.lane_stale_admitted_seconds
 
 
+def configured_reuse_green_hours(target_root: Path) -> int:
+    """``agent_pytest.reuse_green_hours`` of ``target_root``'s ``.hstack.yaml``: how long a push may reuse a run.
+
+    Raises :class:`ConfigUnavailableError` when it cannot be read, or when the installed ``hstack`` predates the
+    key: the caller then reuses nothing.
+    """
+    config_path = target_root / ".hstack.yaml"
+    _bridge_hstack_package()
+    try:
+        from hstack.config import load_config
+
+        return int(load_config(config_path).agent_pytest.reuse_green_hours)
+    except Exception as exc:
+        raise ConfigUnavailableError(f"could not resolve agent_pytest.reuse_green_hours from {config_path}: "
+                                     f"{exc}") from exc
+
+
 def configured_prepush(target_root: Path) -> tuple[tuple[PrePushGuard, ...], str]:
     """``pr_push.prepush_guards`` and ``pr_push.prepush_skip_rulings`` of ``target_root``'s ``.hstack.yaml``.
 

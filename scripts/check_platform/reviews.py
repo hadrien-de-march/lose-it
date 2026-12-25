@@ -30,12 +30,19 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
   reviews of each rung on those PRs, else NA with the counts shown (never PASS on a thin sample). Both rows read the
   verdict history of ``review_rung_high``/``review_rung_medium``: those two already carry the 0.15-0.25 HIGH band and
   the MEDIUM target, so they are not duplicated.
+* ``review_medium_inflow`` and ``review_medium_class_recurrence``: ``reviews_medium.py``.
 * The HIGH row's two sides grade different samples (DECIDED on hstack#4783, audit in its comment 7272288203): OVER
   the band reads every fresh verdict; UNDER it WARNs only when BOTH the all-PR rate and the rate on PRs of at least
   ``review_high_under_min_pr_lines`` changed lines (additions plus deletions, from :data:`MIN_REVIEWS` of them) are
   below the band (rule A, DECIDED on hstack#5472), so no rung that passed before turns WARN. The audit measured sol
   at 0.03 HIGH per review under 400 lines and 0.12 over, grok at 0.07-0.10 and 0.22, with 5 true HIGHs missed by
   sol and 6 by grok over 14 days, nearly all caught on the next head: a clean, small diff has few HIGHs to find.
+* For that UNDER side only, a PR's size counts the changed lines of the files that the checkout's
+  ``.hstack-rendered-hashes.json`` does not name, the manifest itself left out too. The review prompt forbids a
+  finding on a synced file, so an hstack sync PR of thousands of lines could hardly give a HIGH and still counted as
+  large: a repository that syncs daily and has few large PRs of its own warned by construction. This refines the size
+  of #4783 and #5472, not their rule. A PR whose file list GitHub cut (over 100 files) has an unknown size and is not
+  large. The value counts both kinds left out. Without a manifest every line counts.
 """
 
 from __future__ import annotations
@@ -44,11 +51,13 @@ import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from itertools import combinations
+from pathlib import Path
 
-from check_platform import reviews_listing, reviews_pool, reviews_read
+from check_platform import reviews_listing, reviews_medium, reviews_pool, reviews_read
+from check_platform.consumer_census import MANIFEST, managed_paths
 from check_platform.context import Context
 from check_platform.reviews_read import UNNAMED, Review
-from check_platform.rows import Row, Status, unknown_row
+from check_platform.rows import MeasureError, Row, Status, unknown_row
 
 SECTION = "reviews"
 ROW_ROUNDS = "review_rounds_median"
@@ -88,7 +97,7 @@ RUBRIC = ("scripts/agent-review-prompt.md's severity rubric (OPERATOR RULINGS 20
 def target_high(large_lines: int) -> str:
     """The HIGH row's target, naming the PR size its low side is graded from (hstack#4783)."""
     return (f"{HIGH_BAND[0]:.2f}-{HIGH_BAND[1]:.2f} HIGH per review (graded from n >= {MIN_REVIEWS}; the low side "
-            f"on PRs of >= {large_lines} lines)")
+            f"on PRs of >= {large_lines} lines, synced files not counted)")
 
 
 def _rounds_row(reviews: Sequence[Review]) -> Row:
@@ -155,22 +164,59 @@ def _rate_value(rows: Sequence[Review], severity: str) -> tuple[float, str]:
     return total / n, value
 
 
-def _large(rows: Sequence[Review], large_lines: int) -> list[int]:
-    """The HIGH count of each verdict on a PR of at least ``large_lines`` changed lines."""
-    return [review.high for review in rows if review.size >= large_lines]
+def synced_paths(repo_root: Path) -> frozenset[str]:
+    """The paths whose lines do not count toward a large PR: the checkout's synced files and their manifest; none
+    without a manifest. One that is there and cannot be read fails, naming it."""
+    manifest = repo_root / MANIFEST
+    try:
+        return managed_paths(manifest.read_text(encoding="utf-8")) | {MANIFEST}
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeDecodeError, MeasureError) as exc:
+        why = exc.detail if isinstance(exc, MeasureError) else str(exc)
+        raise MeasureError(f"read {manifest}", f"{manifest} is unreadable: {why}") from exc
 
 
-def _high_row(row_id: str, rows: Sequence[Review], large_lines: int) -> Row:
+def _own_lines(review: Review, synced: frozenset[str]) -> int | None:
+    """The PR's changed lines outside ``synced``; None when its file list was cut."""
+    if not synced:
+        return review.size
+    if review.files is None:
+        return None
+    return sum(lines for path, lines in review.files if path not in synced)
+
+
+def _large(rows: Sequence[Review], large_lines: int, synced: frozenset[str]) -> tuple[list[int], str]:
+    """The HIGH count of each verdict on a PR of at least ``large_lines`` changed lines outside ``synced``, and the
+    words for the verdicts on PRs that large in total which are left out."""
+    high: list[int] = []
+    mostly = cut = 0
+    for review in (r for r in rows if r.size >= large_lines):
+        own = _own_lines(review, synced)
+        if own is None:
+            cut += 1
+        elif own >= large_lines:
+            high.append(review.high)
+        else:
+            mostly += 1
+    why = [f"{mostly} on PRs under {large_lines} lines once synced files are left out"] if mostly else []
+    why += [f"{cut} on PRs whose file list GitHub cut at 100 files, so their size is unknown"] if cut else []
+    return high, f"; {mostly + cut} left out as large: {', '.join(why)}" if why else ""
+
+
+def _high_row(row_id: str, rows: Sequence[Review], large_lines: int, synced: frozenset[str]) -> Row:
     """WARN over the band on every fresh verdict; under it only when the verdicts of PRs of at least ``large_lines``
-    changed lines (from :data:`MIN_REVIEWS` of them) AND all verdicts are under it (#4783, rule A of #5472)."""
+    changed lines outside ``synced`` (from :data:`MIN_REVIEWS` of them) AND all verdicts are under it (#4783, rule A
+    of #5472)."""
     high, value = _rate_value(rows, "high")
-    large = _large(rows, large_lines)
+    large, left_out = _large(rows, large_lines, synced)
     target, under = target_high(large_lines), False
     if len(large) >= MIN_REVIEWS:  # rule A (DECIDED on #5472): BOTH rates under the band, so no PASS turns WARN
         under = high < HIGH_BAND[0] and sum(large) / len(large) < HIGH_BAND[0]
         value += f"; {sum(large) / len(large):.2f} on PRs of >= {large_lines} lines (n={len(large)})"
     else:
         value += f"; {len(large)} on PRs of >= {large_lines} lines, under {MIN_REVIEWS}: low side not graded"
+    value += left_out
     if high > HIGH_BAND[1]:
         return Row(row_id, SECTION, Status.WARN, value, target, (), f"re-read this rung's HIGHs against {RUBRIC}, "
                    "and record each mislabelled one on hstack#4783 with the PR and the finding")
@@ -181,17 +227,18 @@ def _high_row(row_id: str, rows: Sequence[Review], large_lines: int) -> Row:
     return Row(row_id, SECTION, Status.PASS, value, target)
 
 
-def _rung_rows(rung: str, rows: Sequence[Review], large_lines: int) -> list[Row]:
+def _rung_rows(rung: str, rows: Sequence[Review], large_lines: int, synced: frozenset[str]) -> list[Row]:
     medium, medium_value = _rate_value(rows, "medium")
     ids = (f"{ROW_HIGH}/{rung}", f"{ROW_MEDIUM}/{rung}")
     if len(rows) < MIN_REVIEWS:
         small = f"; n under {MIN_REVIEWS}, not graded"
-        count = f"; {len(_large(rows, large_lines))} on PRs of >= {large_lines} lines"
+        large, left_out = _large(rows, large_lines, synced)
+        count = f"; {len(large)} on PRs of >= {large_lines} lines{left_out}"
         return [Row(ids[0], SECTION, Status.NA, _rate_value(rows, "high")[1] + count + small,
                     target_high(large_lines)),
                 Row(ids[1], SECTION, Status.NA, medium_value + small, TARGET_MEDIUM)]
     return [
-        _high_row(ids[0], rows, large_lines),
+        _high_row(ids[0], rows, large_lines, synced),
         Row(ids[1], SECTION, Status.PASS if medium <= MEDIUM_MAX else Status.WARN, medium_value, TARGET_MEDIUM, (),
             "" if medium <= MEDIUM_MAX else f"re-read this rung's MEDIUMs against {RUBRIC}, and record each "
             "mislabelled one on hstack#4783 with the PR and the finding"),
@@ -285,13 +332,15 @@ def _pool(ctx: Context, reviews: Sequence[Review]) -> reviews_pool.Pool:
     return reviews_pool.answered(ctx, known, MIN_HEALTHY_RUNGS - reviews_pool.engine_count(known))
 
 
-def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool) -> list[Row]:
-    """Every row; ``large_lines`` is ``review_high_under_min_pr_lines``, the PR size the HIGH low side grades."""
+def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool,
+         synced: frozenset[str]) -> list[Row]:
+    """Every row; ``large_lines`` is ``review_high_under_min_pr_lines``, the PR size the HIGH low side grades, counted
+    without the files of ``synced`` (:func:`synced_paths`)."""
     by_rung: dict[str, list[Review]] = defaultdict(list)
     for review in reviews:
         if review.fresh:
             by_rung[review.rung].append(review)
-    rung_rows = [row for rung in sorted(by_rung) for row in _rung_rows(rung, by_rung[rung], large_lines)]
+    rung_rows = [row for rung in sorted(by_rung) for row in _rung_rows(rung, by_rung[rung], large_lines, synced)]
     if not rung_rows:
         rung_rows = [Row(ROW_RUNGS, SECTION, Status.NA, f"no fresh verdict on a PR {WINDOW}",
                          target_high(large_lines))]
@@ -303,10 +352,13 @@ def collect(ctx: Context) -> list[Row]:
     """One read. A failed read is UNKNOWN, one row per fixed id (exit 2, a stderr line), like ``guarded``."""
     large_lines = ctx.board.review_high_under_min_pr_lines
     try:
+        synced = synced_paths(ctx.repo_root)
         reviews = reviews_read.read(ctx)
         pool = _pool(ctx, reviews)
     except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
         targets = ((ROW_ROUNDS, TARGET_ROUNDS), (ROW_WAIT, TARGET_WAIT), (ROW_RUNGS, target_high(large_lines)),
-                   (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT))
+                   (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT),
+                   (reviews_medium.ROW_INFLOW, reviews_medium.TARGET_INFLOW),
+                   (reviews_medium.ROW_RECURRENCE, reviews_medium.TARGET_RECURRENCE))
         return [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
-    return rows(reviews, large_lines, pool)
+    return rows(reviews, large_lines, pool, synced) + reviews_medium.rows(ctx, reviews)

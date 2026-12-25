@@ -309,6 +309,7 @@ def _parser() -> argparse.ArgumentParser:
     health_parser.add_argument("--launchagents-dir", type=Path, required=True)
     health_parser.add_argument("--label-prefix", required=True)
     health_parser.add_argument("--require-keepalive", action="store_true")
+    _seam()._add_pass_parsers(subparsers)
     return parser
 
 

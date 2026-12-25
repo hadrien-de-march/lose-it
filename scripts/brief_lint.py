@@ -11,6 +11,7 @@ with N <= 150; ``Waits: foreground chunks of at most <N<=150> s on <exit conditi
 investigation adds ``Scope: <the one question>``; mechanical adds ``Runbook: <commands>``. ``Programme: <id>[/<row>]``,
 when present, must be well formed, and ``Shape: <shape id>`` must match the plan's ``plan_shape`` when the plan declares
 one (``brief_lint_shape.py``, row a2). A weekday-date pair wrong in Europe/Paris is refused (``brief_lint_weekday.py``).
+A code brief without the week's ``Class checks:`` block is warned, never refused (``brief_lint_classes.py``).
 
 Rollout mode, ``agent_rules.brief_lint_mode`` in ``.hstack.yaml`` (or ``$HSTACK_BRIEF_LINT_MODE``): ``warn`` (the
 default) lets the launch through and shows every defect as a warning; ``refuse`` refuses it with exit 2 and FAILS CLOSED
@@ -38,9 +39,7 @@ from pathlib import Path
 from types import ModuleType
 
 MAX_TURNS = 150
-MODES = ("off", "warn", "refuse")
-DEFAULT_MODE = "warn"
-MODE_ENV = "HSTACK_BRIEF_LINT_MODE"
+MODES, DEFAULT_MODE, MODE_ENV = ("off", "warn", "refuse"), "warn", "HSTACK_BRIEF_LINT_MODE"
 TEXT_LIMIT, LIST_LIMIT = 402, 1200  # characters of a free-text value; `Failure modes:` is naturally a list
 _TEXT = r"\S(?:.{0,400}\S)?"  # a bounded, non-blank, single-line value, at most TEXT_LIMIT characters
 #: The value grammar of every key the lint reads; each pattern must match the WHOLE value.
@@ -62,24 +61,16 @@ GRAMMAR: dict[str, re.Pattern[str]] = {
     "Brief lint override": re.compile(_TEXT),
 }
 #: What precedes the free text of a structured value (the limit binds that text only), and the keys that hold none.
-TEXT_AFTER = {
-    "Handoff": re.compile(r"[0-9]{1,3} tool calls, PROGRESS\.md in "),
-    "Owns PR": re.compile(r"new: "),
-    "Changes": re.compile(r"(?:code|docs|none): "),
-}
+TEXT_AFTER = {"Handoff": re.compile(r"[0-9]{1,3} tool calls, PROGRESS\.md in "),
+              "Owns PR": re.compile(r"new: "), "Changes": re.compile(r"(?:code|docs|none): ")}
 NO_TEXT = frozenset({"Task class", "Programme", "Shape"})
 LINE = re.compile(r"(?P<key>[A-Z][A-Za-z ]{1,30}):(?: (?P<value>.*))?")
-REQUIRED = {
-    "Task class": "the launch gate's class",
-    "Handoff": "a resumable agent states its tool-call cap and its PROGRESS.md folder",
-    "Waits": "a subagent states how it waits, never under Monitor",
-}
+REQUIRED = {"Task class": "the launch gate's class",
+            "Handoff": "a resumable agent states its tool-call cap and its PROGRESS.md folder",
+            "Waits": "a subagent states how it waits, never under Monitor"}
 BY_CLASS = {
-    "critical": {
-        "Owns PR": "one PR per critical agent",
-        "Changes": "a critical brief declares code",
-        "Failure modes": "the modes the work must survive and their guard tests",
-    },
+    "critical": {"Owns PR": "one PR per critical agent", "Changes": "a critical brief declares code",
+                 "Failure modes": "the modes the work must survive and their guard tests"},
     "investigation": {"Scope": "the one question or PR"},
     "mechanical": {"Runbook": "the commands to run"},
 }
@@ -213,6 +204,14 @@ def lint(text: str, model: str | None = None, root: Path | None = None) -> list[
     return defects
 
 
+def class_note(text: str) -> str:
+    """The warning about the brief's ``Class checks:`` block, its own failure included; it never refuses."""
+    try:
+        return str(load_sibling("brief_lint_classes").warning(text, Path(__file__).resolve().parent))
+    except Exception as error:  # noqa: BLE001 - not swallowed: the warning names it
+        return f"brief_lint: the `Class checks:` block was not checked ({type(error).__name__}: {error})."
+
+
 def file_mode(root: Path) -> str:
     """``agent_rules.brief_lint_mode`` of ``root/.hstack.yaml`` as PyYAML reads it (an unquoted ``off`` is False there);
     warn when absent. PyYAML is imported only for a config that names the key: none is guessed without it."""
@@ -287,16 +286,16 @@ def refusal(defects: list[str], *, warn: bool) -> str:
 def hook_verdict(raw: str, mode: str, log: Path, root: Path | None = None) -> tuple[int, str]:
     """The hook's exit code and message for one payload under ``mode``; an error raises."""
     launch = None if mode == "off" else hook_launch(raw)
-    defects = lint(*launch, root) if launch else []
+    defects, note = (lint(*launch, root), class_note(launch[0])) if launch else ([], "")
     if not defects:
-        return 0, ""
+        return 0, note
     override = honoured_override(launch[0]) if launch else None
     if mode == "warn":
-        return 0, refusal(defects, warn=True)
+        return 0, f"{refusal(defects, warn=True)}\n{note}".rstrip()
     if override is None:
         return 2, refusal(defects, warn=False)
     log_override(override, defects, log)
-    return 0, ""
+    return 0, note
 
 
 def honoured_override(text: str) -> str | None:
@@ -348,17 +347,16 @@ def repaired_hook(raw: str, root: Path, log: Path | None = None) -> tuple[int, s
     code, message = run_hook(repaired_raw, root, log)
     if code:
         return code, f"{message}\n{load_sibling('brief_lint_reclass').retry_hint(keys)}", None
-    return 0, load_sibling("brief_lint_repair").note(keys), tool_input
+    return 0, f"{load_sibling('brief_lint_repair').note(keys)} {message}".rstrip(), tool_input
 
 
 def hook_output(message: str, updated: dict[str, object] | None) -> str:
     """The hook's stdout JSON: an allow with the corrected input, or a warning shown to the user and the model."""
-    if updated is not None:
-        return json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": message,
-            "updatedInput": updated, "additionalContext": message}})
-    return json.dumps({"systemMessage": message, "hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "additionalContext": message}})
+    output: dict[str, object] = {"hookEventName": "PreToolUse", "additionalContext": message}
+    if updated is None:
+        return json.dumps({"systemMessage": message, "hookSpecificOutput": output})
+    allowed = {"permissionDecision": "allow", "permissionDecisionReason": message, "updatedInput": updated}
+    return json.dumps({"hookSpecificOutput": {**output, **allowed}})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -392,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     defects = lint(text, args.model)
     for defect in defects:
         print(f"brief_lint: {args.brief}: {defect}", file=sys.stderr)
+    if note := class_note(text):
+        print(note, file=sys.stderr)
     return 1 if defects else 0
 
 

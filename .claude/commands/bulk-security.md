@@ -91,9 +91,17 @@ For fewer agents, merge batches. For more agents, split API endpoints by domain 
 
 ### Step 2 — Spawn N Agents
 
-Each agent gets their batch and the full checklist. Agent prompt:
+Each agent gets their batch and the full checklist. The brief opens with the header lines of the `critical` block of `docs/brief-template.md` (or of the repository's own brief template, where the Reference list of `CLAUDE.md` names one), each alone on its line, every `<...>` filled. Set the model and the effort of the launch, then append the batch and the instructions below.
 
 ```
+Task class: critical
+Owns PR: new: <the attack surface this agent audits and fixes>
+Changes: code
+Handoff: 150 tool calls, PROGRESS.md in <the agent's private scratch folder>
+Failure modes: <each way a fix can fail -> its guard test>
+Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
+Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
+
 You are a security auditor for lose-it at $LOSEIT_REPO.
 This is a quantitative trading platform with a live broker connection.
 

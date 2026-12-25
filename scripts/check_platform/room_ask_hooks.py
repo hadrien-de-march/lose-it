@@ -2,7 +2,7 @@
 
 OPERATOR ORDER 2026-12-09 ~08:35 Paris, verbatim: *"another if the questions are not reported in telegram"*. A
 session's question to the operator reaches the room, hence Telegram, only through its runtime's ask hook
-(``docs/agent-room.md``, "Questions to the operator"): Claude Code's ``PreToolUse`` hook on ``AskUserQuestion`` in
+(hstack's ``docs/agent-room/questions.md``): Claude Code's ``PreToolUse`` hook on ``AskUserQuestion`` in
 its ``settings.json`` (``hstack room ask-hook install``), Codex's top-level ``notify`` in ``config.toml`` (``hstack
 room ask-notify install codex``), Grok's hook file ``hstack-room-ask.json`` in ``~/.grok/hooks`` (``hstack room
 ask-notify install grok``). A runtime without it asks in its own window only, and nothing said so.

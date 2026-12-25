@@ -12,7 +12,7 @@ record of the verdict in the parent's section (hstack#1428), so the carry is res
 
 The superseded section is ticked by a comment whose first line names the superseding comment,
 ``**Sections superseded by:** #<tracker> comment <j>``, then one ``- Parent #<p> at <sha> comment <i>`` line per
-superseded section and, under each, where every original went. Like a section, it counts only from a writer
+superseded section and, under each, its GitHub comment id and where every original went. It counts only from a writer
 (``_deferral_theme_close.trusted_comment_bodies`` blanks any other author's); it covers a section only when posted
 after it, and on the same tracker only when comment ``<j>`` is a later counted section of the same parent
 (``superseded_cover``, which lives in ``_deferral_theme_fold_lines`` because every review overlay already stages
@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, Tuple  # noqa: UP035 -- aliases evaluated at import, on Python 3.8
 
 from _deferral_theme_fold_lines import SUPERSEDE_RE as SUPERSEDE_RE  # the reader half (staged for the review)
+from _deferral_theme_fold_lines import id_line
 from _deferral_theme_fold_lines import superseded_cover as superseded_cover
 from _deferral_theme_sections import Section, ThemeSectionError
 
@@ -34,7 +35,9 @@ from _deferral_theme_sections import Section, ThemeSectionError
 CARRY_RE = re.compile(r"^`*\s*Previous-round MEDIUM (\d+) \(verdict on ([0-9a-f]{7,40})[);]")
 _CARRY_ANYWHERE_RE = re.compile(r"Previous-round MEDIUM \d+ \(verdict on [0-9a-f]{7,40}")
 _PRIOR_HEAD_RE = re.compile(r"(?m)^### PREVIOUS ROUND \(\d+\)[ \t]*$")
-_PRIOR_SHA_RE = re.compile(r"against the verdict on `([0-9a-f]{7,40})`")
+#: A review renderer writes the previous verdict's SHA in backticks or plain; an unclosed quote or a longer token is
+#: no SHA.
+_PRIOR_SHA_RE = re.compile(r"against the verdict on (`?)(?P<sha>[0-9a-f]{7,40})\1(?![\w`])")
 _PRIOR_ROW_RE = re.compile(r"(?m)^- item (\d+) \(MEDIUM\): (resolved|withdrawn);")
 
 #: (Source SHA of the section that first recorded it, its 1-based position there).
@@ -95,7 +98,7 @@ def prior_grades(verdict: str) -> tuple[str, frozenset[int]] | None:
     sha = _PRIOR_SHA_RE.search(block)
     if sha is None:
         return None
-    return sha.group(1).lower(), frozenset(int(m.group(1)) for m in _PRIOR_ROW_RE.finditer(block))
+    return sha["sha"].lower(), frozenset(int(m.group(1)) for m in _PRIOR_ROW_RE.finditer(block))
 
 
 def _graded_roots(placed: Sequence[Placed], roots: Mapping[Key, Key], grades: tuple[str, frozenset[int]] | None,
@@ -137,14 +140,17 @@ def superseded_by(placed: Sequence[Placed], new_at: int, originals_of: Originals
     return out
 
 
-def render_supersede(*, tracker: int, comment: int, new_sha: str, superseded: Sequence[Supersede]) -> str:
-    """The tick for *superseded* (all on one tracker), naming the superseding comment ``#tracker comment <j>``."""
+def render_supersede(*, tracker: int, comment: int, new_sha: str, superseded: Sequence[Supersede],
+                     comment_id: int | None = None) -> str:
+    """The tick for *superseded* (all on one tracker), naming the superseding comment ``#tracker comment <j>`` and,
+    when the read named them, its GitHub *comment_id* and each superseded section's."""
     if not superseded or tracker <= 0 or comment < 0:
         raise ThemeSectionError(f"a supersede tick needs sections and a superseding comment: #{tracker} {comment}")
     lines = [f"**Sections superseded by:** #{tracker} comment {comment}", ""]
+    lines += [f"- superseding section comment id: {comment_id}"] if comment_id is not None else []
     for item in superseded:
         s = item.earlier.section
-        lines.append(f"- Parent #{s.parent} at {s.source_sha} comment {s.index}")
+        lines.append(f"- Parent #{s.parent} at {s.source_sha} comment {s.index}{id_line(s)}")
         lines += [f"  - original {n}: {fate} of the section at {new_sha[:12]}"
                   for n, fate in enumerate(item.fates, start=1)]
     return "\n".join(lines) + "\n"

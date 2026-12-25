@@ -124,8 +124,9 @@ gc_locked_remove_body() {
     printf 'kept:commit-unverified\n'
     return 0
   fi
-  if reason="$(locked_recheck_reason "$path")"; then
-    printf 'kept:%s\n' "$reason"
+  # A cut read keeps the worktree whatever the others answered (gc_worktree_read_bound.sh, hstack#7502).
+  if reason="$(locked_recheck_reason "$path")" || [ -s "${GC_READS_CUT_FILE:-}" ]; then
+    printf 'kept:%s\n' "${reason:-undetermined}"
     return 0
   fi
   gc_detach_worktree "$root" "$path"
@@ -149,6 +150,8 @@ gc_locked_remove_main() {
   KEEP_MARKER_STALE_DAYS="${11}"
   AFTER_MERGE_FORCE="${12}"
   AFTER_MERGE_MARKERS="${13}"
+  # shellcheck disable=SC2034  # read by gc_worktree_read_bound.sh: this step's reads are limited too
+  GC_READ_PATH="$3"
   gc_locked_remove_body "$2" "$3" "$4" "$5"
   exit 0
 }

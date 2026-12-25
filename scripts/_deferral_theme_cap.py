@@ -28,7 +28,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from _deferral_theme_close import DONE_RE, SectionState, covered_sections, section_state
-from _deferral_theme_sections import ACTIONS_BOT_LOGINS, BODY_BYTE_LIMIT, ThemeSectionError, counted_sections
+from _deferral_theme_sections import (
+    ACTIONS_BOT_LOGINS,
+    BODY_BYTE_LIMIT,
+    ThemeSectionError,
+    comment_body,
+    counted_sections,
+)
 
 #: The citation every reader of the cap names.
 CAP_RULING = "OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666382663)"
@@ -67,7 +73,7 @@ def tick_trusted(comments: Sequence[Mapping[str, object]]) -> tuple[list[Mapping
     ``_deferral_theme_sections.repo_permission``). Sections and seals are NOT writer-checked here: every
     caller (the append path, the fold, the board) reads them through ``writer_checked_bodies`` first."""
     ordered = [row for _at, row in sorted(enumerate(comments), key=lambda p: (str(p[1].get("createdAt") or ""), p[0]))]
-    bodies = [str(row.get("body") or "") for row in ordered]
+    bodies = [comment_body(row) for row in ordered]  # with their ids: a tick names its section by it
     return ordered, ["" if DONE_RE.match(body.lstrip("\n").split("\n", 1)[0].strip())
                      and _login(row) not in ACTIONS_BOT_LOGINS else body for row, body in zip(ordered, bodies)]
 

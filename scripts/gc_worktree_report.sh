@@ -6,6 +6,8 @@
 
 note_kept() {
   local reason="$1" path="$2" branch="$3"
+  # A read of this worktree was cut (gc_worktree_read_bound.sh): whatever was concluded, it was not judged.
+  [ ! -s "${GC_READS_CUT_FILE:-}" ] || reason=not-judged
   keep_counter_for "$reason"
   printf -v "$KEEP_COUNTER" '%d' "$((${!KEEP_COUNTER} + 1))"
   GC_WORKTREE_OUTCOME="kept:$reason"
@@ -23,7 +25,7 @@ keep_counter_for() {
     keep-marker=skipped_marker keep-marker-stale=skipped_marker_stale live-process=skipped_live claimed=skipped_claimed \
     occupancy-unprovable=undetermined pr-finish-unreadable=undetermined merged-recently=skipped_recent \
     branch-elsewhere=skipped_elsewhere recent-activity=skipped_recent_activity \
-    activity-unprovable=skipped_activity_unprovable; do
+    activity-unprovable=skipped_activity_unprovable not-judged=skipped_not_judged; do
     if [ "${pair%%=*}" = "$1" ]; then
       KEEP_COUNTER="${pair#*=}"
       return 0
@@ -51,7 +53,7 @@ note_kept_explain() {
 # questions they answer, and record their keeps through ``note_kept`` above.
 
 # REFUSED and UNVERIFIED are two sentences because they are two facts: only the
-# first was OBSERVED to have changed nothing (three-state contract in
+# first changed nothing, OBSERVED or never attempted (three-state contract in
 # ``gc_worktree_reclaim.sh``). Neither adds to the freed total, and neither
 # restates git own EXIT STATUS: the specifics come from the observed detail.
 note_not_reclaimed() {
@@ -60,7 +62,7 @@ note_not_reclaimed() {
   if [ "$GC_RECLAIM_STATE" = "refused" ]; then
     refused=$((refused + 1))
     warn remove-refused "$path" \
-      "git declined it and the checkout was RE-READ afterwards and found unchanged, so nothing was deleted ($branch): $GC_RECLAIM_DETAIL"
+      "nothing was deleted: git declined it and the checkout was RE-READ afterwards and found unchanged, or the removal was not attempted ($branch): $GC_RECLAIM_DETAIL"
     log "REFUSED $state  $path ($branch, left in place)"
     return 0
   fi

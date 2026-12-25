@@ -20,10 +20,26 @@
 # tick through probe_indeterminate. Each listing keeps its own streak: races that
 # move from one listing to another between ticks are separate races, not one that
 # lasts.
+#
+# A race the listing can EXPLAIN is no longer refused: when the second read's
+# rows fall short and runs that changed state account for the gap (a run in the
+# status that the newest unfiltered page shows and the filtered rows do not list
+# yet, or a run the first read listed that has left the status since),
+# gh_actions_listing.py returns the listing with every run still in the status
+# added and appends one `gh_actions_listing: count race settled: ` line to
+# count-race-settled.log in the state directory; the gate below prints those
+# lines (janitor_count_race_settled_report). An unexplained race is refused as
+# before, and the sweep it feeds acts on nothing.
 
 #: The listings that raced this tick, one per line: the request path without its
 #: page number, so every sweep that reads one listing counts it once.
 janitor_count_race_listings=""
+#: What each listing that raced this tick last read, one "<listing> <seen> of <total>" line per
+#: listing (janitor_count_race_reading), so the streak lines name the pattern, not only the listing.
+janitor_count_race_reads=""
+#: The listings gh_actions_listing.py settled this tick, one per line: their streak is carried as it
+#: stands, neither extended nor ended (janitor_count_race_streak_settled).
+janitor_count_race_settled_listings=""
 #: 1 once this tick could not carry or clear the streak record: the gate then
 #: leaves the record untouched (the fault is already counted), never overwrites it.
 janitor_count_race_streak_unusable=0
@@ -65,17 +81,48 @@ janitor_count_race_listing() {
   printf '%s' "${listing}"
 }
 
+# janitor_count_race_reading <diagnostic>
+# — echo what the second read of the tagged refusal saw: "<seen> of <total>" for
+#   an incomplete listing or for rows over the total, else the refusal's own words.
+janitor_count_race_reading() {
+  local refusal="${1##*gh_actions_listing: count race: gh api }"
+  refusal="${refusal#*: }"
+  refusal="${refusal%% (read twice, *}"
+  refusal="${refusal%%; not explained: *}"
+  if [[ "${refusal}" =~ ^incomplete\ listing\ \(([0-9]+)\ of\ ([0-9]+)\)$ ]]; then
+    printf '%s of %s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  elif [[ "${refusal}" =~ ^([0-9]+)\ rows\ exceed\ total_count=([0-9]+)$ ]]; then
+    printf '%s of %s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "${refusal//$'\n'/ }"
+  fi
+}
+
+# janitor_count_race_last_read <listing> — what that listing read this tick (janitor_count_race_reads).
+janitor_count_race_last_read() {
+  local row
+  while IFS= read -r row; do
+    [[ "${row%% *}" != "$1" ]] || { printf '%s' "${row#* }"; return 0; }
+  done <<< "${janitor_count_race_reads}"
+  printf 'unknown'
+}
+
 # janitor_note_count_race <sweep> <what> <diagnostic>
 # — record a settled count race as skipped(indeterminate) WITHOUT counting it in
 #   probe_indeterminate, and note its listing for the end-of-tick streak gate.
 #   Never called in a subshell: it extends a global list.
 janitor_note_count_race() {
-  local sweep="$1" what="$2" listing
+  local sweep="$1" what="$2" listing reading row kept=""
   listing="$(janitor_count_race_listing "$3")"
+  reading="$(janitor_count_race_reading "$3")"
   janitor_record "${sweep}" skipped indeterminate
   if [[ $'\n'"${janitor_count_race_listings}" != *$'\n'"${listing}"$'\n'* ]]; then
     janitor_count_race_listings+="${listing}"$'\n'
   fi
+  while IFS= read -r row; do
+    [[ -z "${row}" || "${row%% *}" == "${listing}" ]] || kept+="${row}"$'\n'
+  done <<< "${janitor_count_race_reads}"
+  janitor_count_race_reads="${kept}${listing} ${reading}"$'\n'
   printf 'ci-janitor: %s: %s — skipped (indeterminate): COUNT RACE, the listing disagreed with its own total_count on both reads (diagnostic above); this sweep decides nothing from it this tick and the next tick reads it again. The tick does not exit non-zero for it unless this listing (%s) races on %s consecutive ticks\n' \
     "${sweep}" "${what}" "${listing}" "${CI_JANITOR_COUNT_RACE_STREAK_LIMIT:-3}" >&2
 }
@@ -240,24 +287,73 @@ janitor_count_race_streak_write() {
 # — say where each listing's streak stands; at the limit it is no longer a race:
 #   red. Never called in a subshell: it bumps a global counter.
 janitor_count_race_streak_report() {
-  local limit="$2" streak listing
+  local limit="$2" streak listing reading
   while read -r streak listing; do
     [[ -n "${listing}" ]] || continue
+    reading="$(janitor_count_race_last_read "${listing}")"
     if [[ "${streak}" -ge "${limit}" ]]; then
-      printf 'ci-janitor: COUNT RACE PERSISTS: the listing %s has disagreed with its own total_count on %s consecutive ticks (limit %s) — that is not a transient race but a run GitHub counts and never lists, or a broken listing; every sweep that met the race decided nothing from it; operator diagnosis, the tick exits non-zero\n' \
-        "${listing}" "${streak}" "${limit}" >&2
+      printf 'ci-janitor: COUNT RACE PERSISTS: the listing %s has disagreed with its own total_count on %s consecutive ticks (limit %s), last read %s — that is not a transient race but a run GitHub counts and never lists, or a broken listing; every sweep that met the race decided nothing from it; operator diagnosis, the tick exits non-zero\n' \
+        "${listing}" "${streak}" "${limit}" "${reading}" >&2
       probe_indeterminate=$((probe_indeterminate + 1))
     else
-      printf 'ci-janitor: count race on the listing %s this tick; consecutive race ticks %s of %s before the tick reds\n' \
-        "${listing}" "${streak}" "${limit}" >&2
+      printf 'ci-janitor: count race on the listing %s this tick; consecutive race ticks %s of %s before the tick reds (last read %s)\n' \
+        "${listing}" "${streak}" "${limit}" "${reading}" >&2
     fi
+  done <<< "$1"
+}
+
+# janitor_count_race_settled_report
+# — print each count race gh_actions_listing.py explained and accepted since the
+#   last gate (count-race-settled.log in the state directory, written by the
+#   listing transport of the gh-guard part), one line each, so the board can
+#   count settled races; then remove the log. An accepted listing is not a race:
+#   it neither extends nor ends a streak, so each one is noted in
+#   janitor_count_race_settled_listings for the gate. A log that cannot be read or removed is
+#   named and reds the tick. A dry run prints it and removes nothing.
+janitor_count_race_settled_report() {
+  local file="${JANITOR_STATE_DIR:-}/count-race-settled.log" lines="" line err
+  [[ -n "${JANITOR_STATE_DIR:-}" && ( -e "${file}" || -L "${file}" ) ]] || return 0
+  if [[ -L "${file}" || ! -f "${file}" ]] || ! lines="$(cat "${file}" 2>&1)"; then
+    printf 'ci-janitor: FAILED to read the settled count-race log %s: %s; this tick exits non-zero\n' \
+      "${file}" "${lines:-a link or not a regular file}" >&2
+    probe_indeterminate=$((probe_indeterminate + 1))
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    printf 'ci-janitor: %s\n' "${line}" >&2
+    [[ "${line}" == 'gh_actions_listing: count race settled: gh api '* ]] || continue
+    janitor_count_race_settled_listings+="$(janitor_count_race_listing "${line/count race settled:/count race:}")"$'\n'
+  done <<< "${lines}"
+  [[ -z "${DRY_RUN}" ]] || return 0
+  if ! err="$(rm -f "${file}" 2>&1)"; then
+    printf 'ci-janitor: FAILED to remove the settled count-race log %s: %s; this tick exits non-zero\n' \
+      "${file}" "${err}" >&2
+    probe_indeterminate=$((probe_indeterminate + 1))
+  fi
+}
+
+# janitor_count_race_streak_settled <recorded rows> <this tick's raced rows>
+# — echo the record to write: the raced rows, then the recorded rows of the
+#   listings settled this tick that did not also race (an accepted listing keeps
+#   its streak as it stands).
+janitor_count_race_streak_settled() {
+  local row listing
+  [[ -z "$2" ]] || printf '%s\n' "$2"
+  while IFS= read -r row; do
+    [[ -n "${row}" ]] || continue
+    listing="${row#* }"
+    [[ $'\n'"${janitor_count_race_settled_listings}" == *$'\n'"${listing}"$'\n'* ]] || continue
+    [[ $'\n'"${janitor_count_race_listings}" != *$'\n'"${listing}"$'\n'* ]] || continue
+    printf '%s\n' "${row}"
   done <<< "$1"
 }
 
 # janitor_count_race_streak_gate
 # — at the end of the tick: each listing that raced extends its own streak
 #   carried from the last tick (janitor_count_race_streak_open), and a listing
-#   that did not race ends its streak. At CI_JANITOR_COUNT_RACE_STREAK_LIMIT
+#   that did not race ends its streak, unless it was settled this tick: then its
+#   streak is carried unchanged (janitor_count_race_streak_settled). At CI_JANITOR_COUNT_RACE_STREAK_LIMIT
 #   consecutive race ticks of ONE listing it is no longer a race: say so loudly,
 #   naming it, and red the tick. A count stops at janitor_count_race_streak_max,
 #   so the reader accepts every count written here and every accepted limit can
@@ -266,7 +362,8 @@ janitor_count_race_streak_report() {
 #   harness that splices one sweep out may leave it unset, and a tick with no
 #   race then has no record to end. A race with nowhere to count it reds.
 janitor_count_race_streak_gate() {
-  local dir="${JANITOR_STATE_DIR:-}" limit="${CI_JANITOR_COUNT_RACE_STREAK_LIMIT:-3}" rows="" file source
+  local dir="${JANITOR_STATE_DIR:-}" limit="${CI_JANITOR_COUNT_RACE_STREAK_LIMIT:-3}" rows="" raced="" file source
+  janitor_count_race_settled_report
   if [[ ! "${limit}" =~ ^[1-9][0-9]{0,8}$ ]]; then
     printf 'ci-janitor: FATAL: CI_JANITOR_COUNT_RACE_STREAK_LIMIT=%q is not a count from 1 to %s\n' \
       "${limit}" "${janitor_count_race_streak_max}" >&2
@@ -282,14 +379,15 @@ janitor_count_race_streak_gate() {
   file="${dir}/count-race-streak"
   source="${file}.carried"
   [[ -z "${DRY_RUN}" ]] || source="${file}"
-  if [[ -n "${janitor_count_race_listings}" ]]; then
+  if [[ -n "${janitor_count_race_listings}${janitor_count_race_settled_listings}" ]]; then
     if ! rows="$(janitor_count_race_streak_read "${source}")"; then
       janitor_count_race_streak_keep "${source}" "${file}"
       probe_indeterminate=$((probe_indeterminate + 1))
       return 0
     fi
-    rows="$(janitor_count_race_streak_next "${rows}")"
+    raced="$(janitor_count_race_streak_next "${rows}")"
+    rows="$(janitor_count_race_streak_settled "${rows}" "${raced}")"
   fi
   janitor_count_race_streak_write "${file}" "${rows}"
-  janitor_count_race_streak_report "${rows}" "${limit}"
+  janitor_count_race_streak_report "${raced}" "${limit}"
 }

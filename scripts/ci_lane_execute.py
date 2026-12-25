@@ -9,15 +9,29 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
+import ci_partition_memory_plan as memory_plan
 from ci_lane_pytest_args import (
     compose_pytest_markers,
     declared_duration_source,
+    partition_memory,
     validate_partitions,
     validate_pytest_args,
 )
 from ci_unit_shard_files import assign_shards
+
+
+def actions_run(env: Mapping[str, str]) -> str:
+    """``owner__name__run`` of this job's Actions run, or empty: how the orphan reaper knows whose a process is."""
+    repository, run = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")
+    return f"{repository.replace('/', '__')}__{run}" if repository.count("/") == 1 and run.isdigit() else ""
+
+
+def scratch_prefix(run: str) -> str:
+    """The shard's scratch directory name; every partition carries it on its command line."""
+    return f"hstack-lane-collection-{run}-" if run else "hstack-lane-collection-"
 
 
 def _paths(raw: object, repo: Path) -> list[str]:
@@ -117,6 +131,8 @@ def _run(args: argparse.Namespace) -> int:
         raise ValueError(f"pytest allow_empty_selection must be a boolean; got {args.allow_empty_selection!r}")
     args.duration_source = declared_duration_source(specification)
     args.partitions = validate_partitions(specification.get("partitions", 1), specification["cpu"], extra)
+    args.partition_memory = partition_memory(specification.get("partition_memory", True))
+    args.memory_mib = int(specification["memory_mib"])
     return _collect_execute(args, repo, command, paths)
 
 
@@ -145,7 +161,7 @@ def _cwd_paths(paths: list[str], workdir: PurePosixPath) -> list[str]:
 
 
 def _collect_execute(args: argparse.Namespace, repo: Path, command: list[str], paths: list[str]) -> int:
-    with tempfile.TemporaryDirectory(prefix="hstack-lane-collection-") as scratch:
+    with tempfile.TemporaryDirectory(prefix=scratch_prefix(args.actions_run)) as scratch:
         receipt = Path(scratch) / "nodes.json"
         env = {**os.environ, "PYTEST_ADDOPTS": ""}
         env.pop("HSTACK_EXECUTION_SELECTED_NODES_FILE", None)
@@ -208,15 +224,28 @@ def _execute_shard(args: argparse.Namespace, repo: Path, command: list[str], nod
 
 def _run_shard_nodes(args: argparse.Namespace, repo: Path, command: list[str], mine: list[str],
                      env: dict[str, str], durations: dict[str, float] | None, sizes: dict[str, float]) -> int:
-    """One pytest process, or the declared ``pytest.partitions`` concurrent ones (hstack#2745)."""
-    from ci_lane_partitions import run_partitions, split
+    """One pytest process, or the declared ``pytest.partitions`` ones (hstack#2745) within the shard's memory."""
+    from ci_lane_partitions import run_partitions, split, split_within_memory
 
-    groups = split(mine, args.partitions, durations, sizes) if args.partitions > 1 else [mine]
+    plan = None
+    if args.partitions == 1:
+        groups = [mine]
+    elif args.partition_memory is None:
+        groups = split(mine, args.partitions, durations, sizes)
+    else:
+        groups, plan = split_within_memory(mine, args.partitions, durations, sizes, args.memory_mib,
+                                           args.partition_memory)
+    kills = memory_plan.oom_kills() if plan else None
     if len(groups) == 1:
-        return _execute_nodes(repo / args.workdir, command, mine, env, args.workdir)
-    print(f"ci_lane_execute: shard {args.shard}/{args.total} runs {len(groups)} pytest partitions", flush=True)
-    return run_partitions(_execute_nodes, repo / args.workdir, command, groups, env, args.workdir,
-                          "HSTACK_EXECUTION_DURATION_FILE")
+        result = _execute_nodes(repo / args.workdir, command, mine, env, args.workdir)
+    else:
+        print(f"ci_lane_execute: shard {args.shard}/{args.total} runs {len(groups)} pytest partitions", flush=True)
+        result = run_partitions(_execute_nodes, repo / args.workdir, command, groups, env, args.workdir,
+                                "HSTACK_EXECUTION_DURATION_FILE", plan.slots if plan else None)
+    if plan:
+        print("\n".join(memory_plan.report(plan, args.partition_memory, memory_plan.peak_child_mib(), kills,
+                                           memory_plan.oom_kills())), flush=True)
+    return result
 
 
 def _arguments_file(env: dict[str, str], selection: list[str]) -> str:
@@ -253,6 +282,7 @@ def _execute_nodes(cwd: Path, command: list[str], mine: list[str], env: dict[str
 def _admit(args: argparse.Namespace, argv: list[str]) -> int:
     specification = json.loads(args.spec)
     gate = Path(__file__).with_name("ci-host-semaphore.py")
+    run = actions_run(os.environ)
     return subprocess.run(
         [
             sys.executable,
@@ -268,13 +298,14 @@ def _admit(args: argparse.Namespace, argv: list[str]) -> int:
             sys.executable,
             str(Path(__file__).resolve()),
             "--admitted",
+            *(["--actions-run", run] if run else []),
             *argv,
         ],
         check=False,
     ).returncode
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--sha", required=True)
@@ -288,8 +319,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="a shard_plan job: run the planner's partition, weighing unmeasured files at this")
     parser.add_argument("--plan-weights", default="", help="the planner's weights digest a planned shard must match")
     parser.add_argument("--admitted", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--actions-run", default="", help=argparse.SUPPRESS)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
     actual = sys.argv[1:] if argv is None else argv
-    args = parser.parse_args(actual)
+    args = _parser().parse_args(actual)
     try:
         if not 1 <= args.shard <= args.total:
             raise ValueError("shard must lie in 1..total")

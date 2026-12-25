@@ -15,6 +15,10 @@ the shard, and the report names it: a partition that never finished can never
 pass silently. Duration rows from every partition are merged into the shard's
 one rows file, so recording is unchanged.
 
+N is a request: how many partitions there are and how many run at once is derived from the
+shard's memory (``ci_partition_memory_plan.py``) unless ``pytest.partition_memory: false``. A
+free slot takes the next partition no slot has started; every partition runs, whatever failed before it.
+
 Guard test: tests/test_ci_lane_partitions.py
 """
 
@@ -25,6 +29,8 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
+import ci_partition_memory_plan as memory_plan
+from ci_lane_pytest_args import PartitionMemory
 from ci_unit_shard_files import assign_shards
 
 #: The executor's single-process runner: (cwd, command, nodes, env, workdir) -> pytest exit code.
@@ -37,6 +43,17 @@ def split(nodes: Sequence[str], count: int, durations: dict[str, float] | None,
     files = sorted({node.split("::", 1)[0] for node in nodes})
     groups = [set(group) for group in assign_shards(files, count, durations, sizes, workers=1) if group]
     return [[node for node in nodes if node.split("::", 1)[0] in group] for group in groups]
+
+
+def split_within_memory(nodes: Sequence[str], requested: int, durations: dict[str, float] | None,
+                        sizes: dict[str, float], admitted_mib: int, knobs: PartitionMemory,
+                        ) -> tuple[list[list[str]], memory_plan.MemoryPlan]:
+    """The groups of the memory plan and the plan, both from the one balancer :func:`split` uses."""
+    files = sorted({node.split("::", 1)[0] for node in nodes})
+    available = memory_plan.available_mib(admitted_mib, memory_plan.host_memory_mib(), knobs)
+    plan = memory_plan.build_plan(files, requested, available, knobs, durations, sizes)
+    print(f"ci_lane_execute: {memory_plan.describe(plan, len(files), requested, knobs)}", flush=True)
+    return split(nodes, plan.partitions, durations, sizes), plan
 
 
 def _partition_env(env: dict[str, str], index: int, duration_env: str) -> dict[str, str]:
@@ -98,10 +115,13 @@ def _merge_rows(env: dict[str, str], partition_envs: list[dict[str, str]], durat
 
 
 def run_partitions(run: Runner, cwd: Path, command: list[str], groups: list[list[str]], env: dict[str, str],
-                   workdir: PurePosixPath, duration_env: str) -> int:
-    """Run every group concurrently; 0 only when every partition finished, passed and executed bodies."""
+                   workdir: PurePosixPath, duration_env: str, slots: int | None = None) -> int:
+    """Run every group, ``slots`` at once (``None``: all of them).
+
+    0 only when every partition finished, passed and executed bodies.
+    """
     envs = [_partition_env(env, index, duration_env) for index in range(1, len(groups) + 1)]
-    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+    with ThreadPoolExecutor(max_workers=len(groups) if slots is None else slots) as pool:
         futures = [pool.submit(_one, run, cwd, _partition_command(command, index), group, own, workdir)
                    for index, (group, own) in enumerate(zip(groups, envs), start=1)]
         outcomes = [future.result() for future in futures]

@@ -9,8 +9,8 @@ THE RULE, every fact read from GitHub for the target SHA ``X`` itself, never fro
 
 1. **A run counts only through its sealed artifact.** Its run-name is ``agent-pytest <request> X``, it was
    dispatched on the evidence branch, and ``agent_pytest_github.collect`` accepts its artifact: the artifact names
-   ``X`` and matches the seal the trusted recorder job printed. A run on another SHA is never read; a run on ``X``
-   dispatched on another branch is untrusted, NAMED, and counts nothing either way.
+   ``X`` and matches the seal the trusted recorder job printed. A run on another SHA proves nothing here (but see
+   rule 4); one on ``X`` dispatched on another branch is untrusted, NAMED, and counts nothing either way.
 1b. **An unreadable run is evidence AGAINST ``X``** (hstack#6306, ``deploy_evidence_agent_lifetime``): a run on
    ``X`` in the window whose sealed result cannot be read may have been red: the gate refuses and names it until a
    complete all-green full run on ``X`` created after its last update; no agent-pytest green clears it.
@@ -27,9 +27,10 @@ THE RULE, every fact read from GitHub for the target SHA ``X`` itself, never fro
    (rule 2). The map is hstack's ``pytest-targeted`` rule (:func:`targeted_mapper`): the path itself when it is a
    test module, the test modules naming it or a gateway of it, and the declared tree-scan tests. Nothing is
    guessed: an unmapped path, a path only a full run proves (``pyproject.toml``, a ``conftest.py``...), or a map
-   that cannot be built (no selector here, a checkout not at ``X``) leaves the ancestor rejected, naming it.
+   that cannot be built (no selector here, a checkout not at ``X``) leaves the ancestor rejected, naming it. A module
+   no run on ``X`` proves may be green on a commit whose content is ``X``'s for it (``deploy_evidence_other_runs``).
 1c. **Every run on ``X`` counts, in every status; a deleted red still blocks** (``deploy_evidence_agent_journal``).
-With no agent-pytest run on ``X`` the verdict is unchanged; ``HSTACK_DEPLOY_EVIDENCE_AGENT_PYTEST=off`` skips this.
+With no agent-pytest run the verdict is unchanged; ``HSTACK_DEPLOY_EVIDENCE_AGENT_PYTEST=off`` skips this.
 """
 
 from __future__ import annotations
@@ -49,10 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deploy_evidence_agent_journal as journal  # noqa: E402
 import deploy_evidence_agent_lifetime as lifetime  # noqa: E402
 from deploy_evidence_agent_lifetime import Unreadable  # noqa: E402
-from deploy_evidence_api import (  # noqa: E402
-    EvidenceUnavailableError,
-    field_int,
-)
+from deploy_evidence_api import EvidenceUnavailableError, field_int  # noqa: E402
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
 from deploy_evidence_gh import gh  # noqa: E402
 
@@ -103,6 +101,8 @@ class AgentEvidence:
     #: Rule 1c: one line per trusted run on ``X`` not completed yet; every trusted run listed, with its last update.
     live: tuple[str, ...] = ()
     listed: tuple[tuple[int, datetime], ...] = ()
+    #: The trusted runs on OTHER commits, unread (``deploy_evidence_agent_journal.on_others``).
+    others: tuple[dict[str, object], ...] = ()
 
 
 def enabled(environ: Mapping[str, str] = os.environ) -> bool:
@@ -193,9 +193,10 @@ def unanswered_reds(evidence: AgentEvidence, sha: str) -> list[str]:
     return reds
 
 
-def judge_credit(changed: Sequence[str], evidence: AgentEvidence, tests_for: TestsFor) -> tuple[str, list[str]]:
+def judge_credit(changed: Sequence[str], evidence: AgentEvidence, tests_for: TestsFor,
+                 elsewhere: Mapping[str, str] | None = None) -> tuple[str, list[str]]:
     """Rule 4, PURE: ``("", one line per credited path)``, or ``(why the credit is refused, [])``."""
-    green = green_files(evidence)
+    green = {**(elsewhere or {}), **green_files(evidence)}
     refused: list[str] = []
     credited: list[str] = []
     for path in changed:
@@ -224,12 +225,13 @@ class Credit:
     granted: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     _tests_for: TestsFor | None = None
+    elsewhere: dict[str, str] = field(default_factory=dict)
 
     def __call__(self, head: str, changed: tuple[str, ...]) -> str:
         """``""`` when ``changed`` (``head..sha``) is covered, else why not."""
         if self._tests_for is None:
             self._tests_for = self.mapper()
-        reason, credited = judge_credit(changed, self.evidence, self._tests_for)
+        reason, credited = judge_credit(changed, self.evidence, self._tests_for, self.elsewhere)
         if reason:
             self.refused.append(f"ancestor {head}: {reason}")
         else:
@@ -295,8 +297,9 @@ def _tests_of(select: ModuleType, index: object, path: str) -> tuple[frozenset[s
     return found, "" if found else "no test module names it or a code file that names it"
 
 
-def _runs_on(config: EvidenceConfig, sha: str, now: datetime) -> list[dict[str, object]] | None:
-    """The agent-pytest runs naming ``sha``, in EVERY status (rule 1c), newest first; ``None`` without the workflow."""
+def _runs_on(config: EvidenceConfig, sha: str, now: datetime) -> tuple[list[dict[str, object]],
+                                                                       tuple[dict[str, object], ...]] | None:
+    """The runs naming ``sha`` in EVERY status (rule 1c), and the others; ``None`` without the workflow."""
     since = now - timedelta(hours=config.proof_ttl_hours)  # the proof window, never the commit date
     window = f"created=>={since - timedelta(days=lifetime.LOOKBACK_DAYS):%Y-%m-%dT%H:%M:%SZ}"
     try:
@@ -305,7 +308,8 @@ def _runs_on(config: EvidenceConfig, sha: str, now: datetime) -> list[dict[str, 
         collected = journal.on_sha(exc.collected, sha, since, TITLE_RE, unrendered=False)
         seen, stamps = journal.unread_rows(collected, config.branch, f"unread: {exc}")
         raise journal.PartialRead(exc, AgentEvidence(unreadable=tuple(seen), listed=stamps)) from exc
-    return None if listing is None else journal.on_sha(listing, sha, since, TITLE_RE)
+    return None if listing is None else (journal.on_sha(listing, sha, since, TITLE_RE),
+                                         journal.on_others(listing, config.branch, sha, since, TITLE_RE))
 
 
 def _read_run(config: EvidenceConfig, run: dict[str, object], sha: str, client: ModuleType) -> AgentRun:
@@ -333,11 +337,12 @@ def read_evidence(config: EvidenceConfig, sha: str, now: datetime) -> AgentEvide
     if not enabled():
         return AgentEvidence(read=False, notes=(f"{SWITCH_VAR}=off: agent-pytest evidence not read",))
     client = _import("agent_pytest_github")
-    listing = _runs_on(config, sha, now)
-    if listing is None:
+    found = _runs_on(config, sha, now)
+    if found is None:
         return AgentEvidence(read=False, notes=(f"{config.repo} has no {WORKFLOW} workflow",))
     runs: list[AgentRun] = []
     unreadable: list[Unreadable] = []
+    listing, others = found
     trusted = [run for run in listing if run.get("head_branch") == config.branch]
     notes = [f"agent-pytest run {run.get('id')} on {sha[:12]} counts nothing: it was dispatched on "
              f"{run.get('head_branch')!r}, not {config.branch!r}" for run in listing if run not in trusted]
@@ -354,7 +359,7 @@ def read_evidence(config: EvidenceConfig, sha: str, now: datetime) -> AgentEvide
             unreadable.append(Unreadable(*stamp, why))
             notes.append(f"agent-pytest run {run.get('id')} on {sha[:12]} is unreadable: {why}")
     return AgentEvidence(tuple(runs), tuple(notes), unreadable=tuple(unreadable),
-                         live=tuple(journal.live_lines(trusted, sha)), listed=listed)
+                         live=tuple(journal.live_lines(trusted, sha)), listed=listed, others=others)
 
 
 def _unreadable_why(config: EvidenceConfig, run: dict[str, object], sha: str, client: ModuleType | None,

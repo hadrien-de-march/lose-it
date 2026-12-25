@@ -289,8 +289,10 @@ verify_disposition_issue_digests() {
   # The payload is a Python program, not shell: every step it performs (verdict
   # collection, authoritative-attempt resolution, digest parsing, live re-fetch,
   # comparison) is its own named function, each well under the code-size cap.
-  python3 -I - "${BASH:-bash}" "$repo_full_name" "$pr_number" "$pr_json_file" \
+  GH_BOUNDED_READ_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_bounded_read.py" \
+    python3 -I - "${BASH:-bash}" "$repo_full_name" "$pr_number" "$pr_json_file" \
     "$digest_tool" "$@" >"$report_file" 2>&1 <<'PY' || rc=$?
+import importlib.util
 import json
 import os
 import re
@@ -812,12 +814,19 @@ def review_job_fingerprint(job):
     return values if all(isinstance(value, str) and value for value in values) else None
 
 
+def bounded_read_module():
+    # gh_bounded_read.py beside this script, by the path bash resolved: python3 -I has no script directory.
+    spec = importlib.util.spec_from_file_location("gh_bounded_read", os.environ["GH_BOUNDED_READ_PY"])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def review_actions_json(endpoint, paginate=False):
     command = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else [])
-    result = subprocess.run(command + [f"repos/{repo_full_name}/{endpoint}"],
-                            capture_output=True, text=True, timeout=45)
+    result = bounded_read_module().bounded_read(command + [f"repos/{repo_full_name}/{endpoint}"], f"gh api {endpoint}")
     if result.returncode:
-        raise ValueError(f"{endpoint}: {result.stderr.strip()[:200]}")
+        raise ValueError(f"{endpoint}: {result.stderr.strip()[:700]}")
     return json.loads(result.stdout)
 
 
@@ -1115,17 +1124,10 @@ PY
   return "$rc"
 }
 
-# The ``merge_gate`` knobs from the BASE branch (hstack#2126), as the four lines
-# of the gate's own reader, merge_gate_knobs.py, so the two cannot disagree:
-#   * ``advisory_check_patterns`` (line 3): the merge gate never refuses an
-#     advisory row, so this preflight must not either, or a deferral merge
-#     through pr-finish-deferred-merge.sh stalls on a row the gate would have
-#     merged over;
-#   * ``focus_shed_checks`` (line 4): required unless the base fast_platform rule shed
-#     them, proven below by the same checker the gate's pre-merge hook runs.
-# Read through the API (never the PR's own tree). A base without .hstack.yaml
-# (HTTP 404) has no knobs; any other failure is loud and refuses. The same base
-# text also yields the fast_platform rule (line 5), so both come from one read.
+# The ``merge_gate`` knobs from the BASE branch (hstack#2126), printed by the gate's own reader so the two agree: line 3
+# ``advisory_check_patterns`` (rows neither may refuse), line 4 ``focus_shed_checks`` (required unless the base
+# fast_platform rule, line 5, shed them), line 7 whether the base names review.test_only_high. One API read of the base,
+# never the PR's own tree; no .hstack.yaml there (HTTP 404) means no knobs, any other failure refuses.
 preflight_merge_gate_knob_lines() {
   local base_ref="$1" helper config api_err
   helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fast_platform_rule.py"
@@ -1142,7 +1144,8 @@ preflight_merge_gate_knob_lines() {
     fi
     config=""
   fi
-  printf '%s' "$config" | python3 "$helper" --merge-knobs --source "${REPO}@${base_ref}:.hstack.yaml"
+  printf '%s' "$config" | python3 "$helper" --merge-knobs --source "${REPO}@${base_ref}:.hstack.yaml" || return 1
+  [[ "$config" != *test_only_high* ]] || echo "test_only_high" # line 7
 }
 
 # Every non-review rollup row that is not COMPLETED with SUCCESS, SKIPPED or
@@ -2671,19 +2674,25 @@ else
   daemon_authored_summary="not daemon-authored"
 fi
 
+test_only_high_summary="not set on the base (every HIGH blocks)"
+if [[ "$(sed -n 7p <<<"$merge_gate_knob_lines")" == "test_only_high" ]] && ! test_only_high_summary="$(bash "$(dirname "${BASH_SOURCE[0]}")/review_test_high_gate.sh" summary "$PR" "$REPO")"; then
+  echo "PRE-MERGE FAIL: PR #$PR: the base names review.test_only_high but the head could not be classified by it (cause above)." >&2
+  exit 1
+fi
 cat <<EOF
 PRE-MERGE OK: PR #$PR is safe to merge against head SHA $head_sha
   - all required CI checks: SUCCESS or SKIPPED (legitimate)
   - Agent PR Review check: COMPLETED ($ar_conclusion)
   - verdict comment(s) for current SHA: $verdict_count
   - ultramerge label: $ultramerge_summary
+  - review.test_only_high: $test_only_high_summary
   - daemon-authored gate: $daemon_authored_summary
 
 This script does NOT decide whether the VERDICT allows merge — that
 is governed by CLAUDE.md Rules 1, 2, 3, and the ultramerge rule:
   - PASS / PASS-with-MEDIUMs: defer MEDIUMs via Rule 3, merge parent.
   - FAIL with HIGH ≥ 1: blocked by Rule 1 UNLESS the PR carries the
-    ``ultramerge`` label, in which case HIGHs defer via Rule 3.
+    ``ultramerge`` label or review.test_only_high above says DEFERRABLE.
   - DESIGN_CONFLICT ≥ 1: always escalate via USER DECISION REQUIRED.
 
 Ultramerge is HANDLER-AGNOSTIC: any caller (daemon, interactive

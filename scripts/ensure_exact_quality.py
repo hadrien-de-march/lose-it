@@ -142,9 +142,9 @@ def _quality_run(config: EvidenceConfig, run: dict[str, object], *, timed: bool 
 def created_filter(repo: str, sha: str, login: str) -> str:
     """The runs-listing filter ``created>=`` the commit's committer date less :data:`COMMIT_CLOCK_SKEW`.
 
-    No run of a commit predates it. GitHub serves at most 1,000 runs to a filtered listing and
-    ``workflow_runs`` refuses a truncated one, so an unbounded lookup broke every check once the
-    branch passed 1,000 dispatches (hstack#3920). Read once per commit, however often it is polled.
+    No run of a commit predates it. GitHub serves at most 1,000 runs to a filtered listing and ``workflow_runs`` reads
+    a longer one in slices, so an unbounded lookup would page through the branch's whole history at every check
+    (before the slices, it broke every check: hstack#3920). Read once per commit, however often it is polled.
     """
     path = f"repos/{repo}/commits/{sha}"
     commit = as_mapping(as_mapping(gh_api(path, login=login), path).get("commit"), f"{path} .commit")

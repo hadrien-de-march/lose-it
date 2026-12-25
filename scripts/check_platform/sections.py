@@ -1,10 +1,13 @@
-"""The section registry: the ONE file a new section touches besides its own module.
+"""The registry of the sections every board has: the ONE file a new one touches besides its own module.
 
 APPEND-ONLY. A section is one module exposing ``collect(ctx) -> list[Row]``
 plus one line at the END of :data:`SECTIONS`; the dictionary's order is the
 order the board prints. Nothing else changes: ``cli.py``, ``render.py``,
 ``rows.py`` and ``context.py`` read the registry and never name a section, so
 two sections added in parallel conflict on at most this one line.
+
+A section only ONE repository needs is not added here: that repository declares it
+in ``check_platform.sections`` of its ``.hstack.yaml`` (``declared_sections.py``).
 
 Frozen: the names below and the row ids each section emits. A report compares
 runs by row id, so a renamed id reads as one row gone and another one new.
@@ -27,6 +30,7 @@ from check_platform import (
     deploy,
     disk_runway,
     fleet_claude_gate,
+    followup_drain_rows,
     gh_callers,
     gh_rest_floor,
     host_pool,
@@ -34,6 +38,7 @@ from check_platform import (
     launchd_background,
     looked_after,
     main_branch,
+    main_red_rows,
     merge_flow,
     programmes,
     reviewer_auth,
@@ -88,12 +93,22 @@ def _ci(ctx: Context) -> list[Row]:
     return ci.collect(ctx) + schedule_cadence.collect(ctx)
 
 
+def _issues(ctx: Context) -> list[Row]:
+    """The ``issues`` section: the declared sources, then the drain of the open MEDIUM sections (n14)."""
+    return issue_flow_rows.collect(ctx) + followup_drain_rows.collect(ctx)
+
+
+def _main(ctx: Context) -> list[Row]:
+    """The ``main`` section: the branch's proof rows, then one row per job red on it (loseit-reference-2026-12/n3b)."""
+    return main_branch.collect(ctx) + main_red_rows.collect(ctx)
+
+
 SECTIONS: dict[str, Collector] = {
     "cost": cost.collect,
     "ci": _ci,
     "deploy": deploy.collect,
     "shards": shards.collect,
-    "main": main_branch.collect,
+    "main": _main,
     "host": _host,
     "programmes": programmes.collect,
     "backlog": backlog.collect,
@@ -110,7 +125,7 @@ SECTIONS: dict[str, Collector] = {
     # claude-review-budget-2026-12/8: each repository's readiness for gated Claude reviews, apart from its rotation.
     "fleet_claude_gate": fleet_claude_gate.collect,
     # loseit-reference-2026-12/a27: the declared sources of the open issues, apart from ``backlog``'s row per issue.
-    "issues": issue_flow_rows.collect,
+    "issues": _issues,
     # OPERATOR REQUEST 2026-12-23: the repositories without a session of their own that this one looks after.
     "looked_after": looked_after.collect,
 }

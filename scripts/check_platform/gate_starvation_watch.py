@@ -1,8 +1,9 @@
 """One room notification per CI starvation episode, from the hourly ``--archive-tick`` (hstack-reference-2026-12, a31).
 
 ``ci_pr_gate_wait`` and ``ci_box_busy_ratio`` (``gate_starvation.py``) FAIL on a live episode, but a board nobody reads
-told nobody for half a day. After each archive this tick grades the same two rows (the same ``grade``, so the
-notification and the board can never disagree) and posts ONE message to ``check_platform.gate_starvation.notify_member``
+told nobody for half a day. After each archive this tick grades the same two rows, and ``ci_fixed_runner_idle``
+(``fixed_runner_idle.py``), with the board's own ``grade`` functions, so the notification and the board can never
+disagree, and posts ONE message to ``check_platform.gate_starvation.notify_member``
 through the first ``room_listeners`` entry, the programme-stall ping's own poster.
 
 An EPISODE is a row's span of FAIL ticks. ``gate-starvation.json`` in the board's state directory remembers the rows
@@ -25,7 +26,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from check_platform.gate_starvation import GATE_ROW, grade
+from check_platform import fixed_runner_idle
+from check_platform.gate_starvation import BUSY_ROW, GATE_ROW, grade
 from check_platform.gate_starvation_config import GateStarvation
 from check_platform.programme_ping import EXIT_DEFERRED, PingError, room_poster, write_state
 from check_platform.room_listener_config import RoomListener
@@ -35,15 +37,20 @@ STATE_NAME = "gate-starvation.json"
 LOCK_NAME = "gate-starvation.lock"
 SCHEMA = 1
 LINE_CHARS = 190  #: the room's readability lint refuses a line over 200 characters
+WHAT = {
+    GATE_ROW: "A PR gate kind has no runner or box serving its queued jobs",
+    BUSY_ROW: "A paid CI box sits awaiting its config beside queued jobs",
+    fixed_runner_idle.ROW: "A permanent runner was idle at every reading beside a job it can take",
+}
 Poster = Callable[[str, str], None]
 
 
 def message(row: Row) -> str:
     """The notification, one point per line (the room's readability lint)."""
-    what = ("A PR gate kind has no runner or box serving its queued jobs" if row.id == GATE_ROW
-            else "A paid CI box sits awaiting its config beside queued jobs")
     readings = [f"Reading: {part}"[:LINE_CHARS] for part in row.value.split("; ")]
-    return "\n".join((f"CI starvation: {what}.", f"Row: {row.id}.", *readings, f"Do now: {row.action}"[:LINE_CHARS]))
+    what = WHAT.get(row.id, f"{row.id} fails")
+    return "\n".join((f"CI starvation: {what}.", f"Row: {row.id}.", *readings,
+                      f"Do now: {row.action}"[:LINE_CHARS]))
 
 
 def load_open(path: Path) -> dict[str, dict[str, object]]:
@@ -101,8 +108,10 @@ def _locked(path: Path, rows: Sequence[Row], now: datetime, post: Poster, member
 
 
 def board_tick(state_dir: Path, now: datetime, cfg: GateStarvation | None, listeners: Sequence[RoomListener],
-               home: Path, when: Callable[[datetime], str]) -> int:
-    """The archive tick's watch: off (0, said on stderr) without a declaration, a member or a room, else one tick."""
+               home: Path, when: Callable[[datetime], str],
+               ledger: tuple[str | None, str | None] = (None, None)) -> int:
+    """The archive tick's watch: off (0, said on stderr) without a declaration, a member or a room, else one tick.
+    ``ledger`` is ``pool_queue_wait.ledger_of``: where the scaler's readings are, and the one repository to grade."""
     if cfg is None or cfg.notify_member is None:
         return 0
     if not listeners:
@@ -116,5 +125,6 @@ def board_tick(state_dir: Path, now: datetime, cfg: GateStarvation | None, liste
         except BlockingIOError:
             print("gate starvation watch deferred: another tick holds its lock", file=sys.stderr)
             return EXIT_DEFERRED
-        return _locked(state_dir / STATE_NAME, grade(cfg, now, home, when), now,
+        rows = [*grade(cfg, now, home, when), *fixed_runner_idle.grade(ledger, now, home, when)]
+        return _locked(state_dir / STATE_NAME, rows, now,
                        room_poster(listeners[0]), cfg.notify_member)

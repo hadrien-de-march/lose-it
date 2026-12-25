@@ -62,9 +62,9 @@ PRIMARY_MARKERS = ("api rate limit exceeded",)
 TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
 #: Waits before each retry of a secondary-limited call (issue #6433), about four minutes in all.
 SECONDARY_BACKOFF_SECONDS = (20.0, 60.0, 120.0)
-#: Transport failures past :data:`TRANSIENT_MARKERS` (hstack#6720): a refused dial, a bare ``EOF`` closing gh's line,
-#: and a 502/503/504 from GitHub's front end, in gh's stderr (``HTTP 502``) or an ``--include`` header (``HTTP/2 502``).
-TRANSPORT_PATTERNS = (r"connection refused", r":[ \t]*eof[ \t\r]*$", r"\bhttp(?:/[\d.]+)? 50[234]\b")
+#: Transport failures past :data:`TRANSIENT_MARKERS` (hstack#6720): a refused or timed-out call, a bare EOF, 502-504.
+TRANSPORT_PATTERNS = (r"connection refused|operation timed out|context deadline exceeded", r":[ \t]*eof[ \t\r]*$",
+                      r"\bhttp(?:/[\d.]+)? 50[234]\b")
 #: A GraphQL error or a 4xx is GitHub's answer, never a transport failure: it vetoes every transient match.
 _NOT_TRANSPORT_RE = re.compile(r"^\s*(?:gh:\s*)?graphql:|\bhttp(?:/[\d.]+)? 4\d\d\b", re.M)
 #: Waits before each retry of a call that timed out or lost its transport (hstack#6720: three retries, 22 s in all).

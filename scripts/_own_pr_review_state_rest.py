@@ -332,22 +332,26 @@ def closing_refs(repo: str, pr: int, updated_at: str, head: str, run: Runner = r
     return refs
 
 
-def _query_closing_refs(repo: str, pr: int, run: Runner) -> list[object]:
-    """The query under the shared backoff; a throttle is :class:`RestRateLimited`, so no caller answers it with one
-    more GraphQL read of the same limited account (hstack#6676 review)."""
-    owner, name = repo.split("/", 1)
-    argv = ["gh", "api", "graphql", "-f", f"query={_CLOSING_REFS_QUERY}", "-f", f"owner={owner}",
-            "-f", f"name={name}", "-F", f"number={pr}"]
-    done = run_with_backoff(lambda: run(argv), f"gh api graphql closingIssuesReferences of {repo}#{pr}",
-                            probe=lambda: graphql_bucket(run))
+def graphql_answer(fields: list[str], what: str, run: Runner = run_gh) -> str:
+    """stdout of one GraphQL query under the shared backoff; a throttle is :class:`RestRateLimited`, so no caller
+    answers it with one more read of the same limited account (hstack#6676 review), and any error of the answer, a
+    partial one included, is :class:`RestUnavailable`."""
+    argv = ["gh", "api", "graphql", *fields]
+    done = run_with_backoff(lambda: run(argv), f"gh api graphql {what}", probe=lambda: graphql_bucket(run))
     limited = refusal_line(done)
     if limited is not None:
-        raise RestRateLimited(f"closingIssuesReferences of {repo}#{pr}: {limited}")
+        raise RestRateLimited(f"{what}: {limited}")
     if done.returncode != 0:
-        raise RestUnavailable(f"closingIssuesReferences of {repo}#{pr}: gh api graphql exited {done.returncode}: "
-                              f"{(done.stderr or '').strip()[:200]}")
+        raise RestUnavailable(f"{what}: gh api graphql exited {done.returncode}: {(done.stderr or '').strip()[:200]}")
+    return done.stdout
+
+
+def _query_closing_refs(repo: str, pr: int, run: Runner) -> list[object]:
+    owner, name = repo.split("/", 1)
+    answer = graphql_answer(["-f", f"query={_CLOSING_REFS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                             "-F", f"number={pr}"], f"closingIssuesReferences of {repo}#{pr}", run)
     try:
-        nodes = json.loads(done.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        nodes = json.loads(answer)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
     except (ValueError, KeyError, TypeError) as exc:
         raise RestUnavailable(f"closingIssuesReferences of {repo}#{pr}: unreadable answer ({exc})") from exc
     if not isinstance(nodes, list):

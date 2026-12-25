@@ -5,7 +5,9 @@ OPERATOR REQUEST 2026-12-23: "In check platform, add the repos of which the repo
 
 * ``looked_after_main/<name>``: the newest decided run of each workflow on its default branch. A red one FAILs.
 * ``looked_after_prs/<name>``: its open pull requests and the oldest one's age. One that conflicts, or whose exact head
-  has been green for more than :data:`GREEN_HOURS` h without a merge, WARNs.
+  has been green for more than :data:`GREEN_HOURS` h without a merge, WARNs. A green one whose checks were not all
+  listed, and one whose mergeability GitHub has not settled, is named beside them, and without them the row is no
+  PASS either.
 * ``looked_after_issues/<name>``: its open issues against the fleet goal, under :data:`ISSUE_GOAL`.
 * ``looked_after_version/<name>``: its hstack pin against the newest release (``consumers.up_to_date_row``). A
   repository with no ``.hstack.yaml`` is UNMEASURED with the action to adopt hstack.
@@ -43,6 +45,7 @@ UNDECIDED: Final = frozenset({"cancelled", "skipped", "neutral", "stale", "actio
 MAIN_TARGET: Final = "the newest decided run of every workflow on its default branch is green"
 PRS_TARGET: Final = f"no conflicting open pull request, none green for more than {GREEN_HOURS} h without a merge"
 ISSUES_TARGET: Final = f"< {ISSUE_GOAL} open issues"
+RERUN: Final = "rerun this section in 5 minutes: GitHub computes a mergeability on demand"
 Run = Mapping[str, object]
 
 
@@ -93,14 +96,18 @@ def green_since(pr: Mapping[str, object]) -> datetime | None:
     """When the last check of the pull request's exact head finished, if every check is green; else ``None``."""
     commits = as_list(as_object(pr.get("commits"), "commits").get("nodes"), "head commit")
     if len(commits) != 1:
-        raise MeasureError("gh api graphql", f"pull request #{pr.get('number')} lists {len(commits)} head commits")
+        raise MeasureError("gh api graphql", f"{len(commits)} head commits were listed, not one")
     rollup = as_object(commits[0].get("commit"), "commit").get("statusCheckRollup")
     if rollup is None or as_object(rollup, "check rollup").get("state") != "SUCCESS":
         return None
-    checks = as_list(as_object(as_object(rollup, "check rollup").get("contexts"), "checks").get("nodes"), "checks")
+    contexts = as_object(as_object(rollup, "check rollup").get("contexts"), "checks")
+    checks = as_list(contexts.get("nodes"), "checks")
+    if as_object(contexts.get("pageInfo"), "check pagination").get("hasNextPage") is not False:
+        raise MeasureError("gh api graphql", f"only the first {len(checks)} checks were listed, so when the last one "
+                                             "finished is not known")
     ends = [str(end) for check in checks if (end := check.get("completedAt") or check.get("createdAt"))]
     if not ends:
-        raise MeasureError("gh api graphql", f"pull request #{pr.get('number')} is green with no dated check")
+        raise MeasureError("gh api graphql", "it is green with no dated check")
     return max(parse_instant(end) for end in ends)
 
 
@@ -109,17 +116,30 @@ def age(span: timedelta) -> str:
     return f"{hours:.1f} h" if hours < 48 else f"{hours / 24:.1f} days"
 
 
-def pr_problems(ctx: Context, prs: tuple[Mapping[str, object], ...]) -> list[str]:
-    """One line per pull request that conflicts or has been green too long."""
+def pr_problems(ctx: Context, prs: tuple[Mapping[str, object], ...]) -> tuple[list[str], list[str]]:
+    """One line per pull request that conflicts or has been green too long, and one per pull request whose checks
+    could not be judged (a green head with a cut listing, say): that one never hides the others. A conflicting one can
+    be in both, and is not named green."""
     problems: list[str] = []
+    unread: list[str] = []
     for pr in prs:
-        if pr.get("mergeable") == "CONFLICTING":
+        conflicts = pr.get("mergeable") == "CONFLICTING"
+        if conflicts:
             problems.append(f"#{pr.get('number')} conflicts with its base")
+        try:
+            since = green_since(pr)
+        except MeasureError as exc:
+            unread.append(f"#{pr.get('number')} checks not judged: {exc.detail}")
             continue
-        since = green_since(pr)
-        if since is not None and ctx.now - since > timedelta(hours=GREEN_HOURS):
+        if not conflicts and since is not None and ctx.now - since > timedelta(hours=GREEN_HOURS):
             problems.append(f"#{pr.get('number')} green for {age(ctx.now - since)} and not merged")
-    return problems
+    return problems, unread
+
+
+def unsettled_line(prs: tuple[Mapping[str, object], ...]) -> list[str]:
+    """The line naming the pull requests GitHub has not told the mergeability of, or no line."""
+    named = [f"#{pr.get('number')}" for pr in prs if pr.get("mergeable") not in ("MERGEABLE", "CONFLICTING")]
+    return [f"GitHub has not settled whether {', '.join(named)} conflicts"] if named else []
 
 
 def prs_row(ctx: Context, entry: LookedAfter, name: str, seen: Snapshot) -> Row:
@@ -131,17 +151,18 @@ def prs_row(ctx: Context, entry: LookedAfter, name: str, seen: Snapshot) -> Row:
     oldest = seen.prs[0]
     value = (f"{seen.prs_total} open; oldest #{oldest.get('number')}, "
              f"{age(ctx.now - parse_instant(str(oldest.get('createdAt'))))} old")
-    problems = pr_problems(ctx, seen.prs)
+    problems, unread = pr_problems(ctx, seen.prs)
+    unsettled = unsettled_line(seen.prs)
     if seen.prs_total > len(seen.prs):
         problems.append(f"only the oldest {PRS_READ} were read")
-    if problems:
-        return Row(row_id, SECTION, Status.WARN, f"{value}; {'; '.join(problems)}"[:VALUE_CHARS], PRS_TARGET,
-                   tuple(problems), f"in {where(entry)}, resolve each conflict and merge or close each green one")
-    unsettled = [f"#{pr.get('number')}" for pr in seen.prs if pr.get("mergeable") != "MERGEABLE"]
-    if unsettled:
-        return Row(row_id, SECTION, Status.UNMEASURED,
-                   f"{value}; GitHub has not settled whether {', '.join(unsettled)} conflicts"[:VALUE_CHARS],
-                   PRS_TARGET, (), "rerun this section in 5 minutes: GitHub computes it on demand")
+    lines = [*problems, *unread, *unsettled]
+    if lines:
+        status = Status.WARN if problems else Status.UNKNOWN if unread else Status.UNMEASURED
+        steps = [f"in {where(entry)}, resolve each conflict and merge or close each green one"] if problems else []
+        steps += [f"check by hand in {where(entry)} each one whose checks were not judged"] if unread else []
+        steps += [RERUN] if unsettled else []
+        return Row(row_id, SECTION, status, f"{value}; {'; '.join(lines)}"[:VALUE_CHARS], PRS_TARGET, tuple(lines),
+                   "; ".join(steps))
     return Row(row_id, SECTION, Status.PASS, value, PRS_TARGET)
 
 

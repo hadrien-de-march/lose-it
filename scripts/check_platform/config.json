@@ -33,6 +33,44 @@
     ".claude/commands/*"
   ],
   "kept_retired": [],
+  "medium_inflow": {
+    "checks": [
+      [
+        "C3",
+        "for every doc, docstring, comment, report or PR-body sentence your diff adds or leaves next to changed code: does it say exactly what the code or the data shows now? Rerun the command behind each figure and compare; name no behaviour the diff does not have."
+      ],
+      [
+        "C4",
+        "for every file, snapshot, cache, API answer or timestamp your diff reads, and every wait, poll or subprocess it starts: is the input's age checked against a declared limit, and does every wait carry a timeout that fails naming what it waited for?"
+      ],
+      [
+        "C5",
+        "for every file your diff writes that another process or a later run reads (state, cache, ledger): is it written whole or not at all, and under a lock where two writers can run, so an interrupt or a second run never leaves it partial or loses an update?"
+      ],
+      [
+        "C6",
+        "for every subprocess call, except, `|| true`, `2>/dev/null`, default or fallback your diff adds: is the failure raised, or returned and logged naming the object and the cause, never turned into success or an empty answer?"
+      ],
+      [
+        "C7",
+        "for every claim of your PR body and every behaviour your diff adds: which test fails when that line is reverted? A test that would still pass, or that exercises only a fixture or a mock of the changed code, does not count: add one that fails."
+      ],
+      [
+        "C9",
+        "for every error, warning, refusal or log line your diff adds: does it name the object (file, PR, row id), what was observed against what was expected, and the remedy?"
+      ]
+    ],
+    "first_after_days": 28,
+    "first_per_review": 0.8,
+    "fixed_share_at_most": 0.1,
+    "fixes": {},
+    "graded_after_days": 7,
+    "recurrence_fail_at_least": 1.0,
+    "recurrence_pass_at_most": 0.5,
+    "second_after_days": 56,
+    "second_per_review": 0.7,
+    "target_from": null
+  },
   "pool_member_ledger": null,
   "pool_prices_eur_per_hour": {},
   "pool_queue_wait_warn_seconds": 600,

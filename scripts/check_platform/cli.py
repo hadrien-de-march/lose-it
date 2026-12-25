@@ -11,7 +11,8 @@
                                               # the programme-stall ping (one room post per stall)
     scripts/check-platform --print-schedule   # the launchd agent that runs --archive-tick every interval
 
-The sections come from ``check_platform.sections.SECTIONS``; this file names none.
+The sections come from ``check_platform.sections.SECTIONS`` and from the ones the repository declares
+(``check_platform.declared_sections``); this file names none.
 """
 
 from __future__ import annotations
@@ -26,11 +27,13 @@ import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
-from check_platform import gh_floor_stop, kpi_schedule, programme_ping
+from check_platform import gh_floor_stop, kpi_schedule, main_red_watch, programme_ping
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.context import CACHE_NAME, Context, GhReader, pinned_gh, state_dir
+from check_platform.declared_sections import SectionError, board_registry, without_repeated_ids
 from check_platform.gh_callers import declare_board_caller
+from check_platform.pool_queue_wait import ledger_of
 from check_platform.render import board_payload, render_json, render_table
 from check_platform.rows import BOARD_COMMAND, EXIT_UNKNOWN, MeasureError, Row, Status, exit_code, unknown_row
 from check_platform.section_clock import SectionClock, SectionDeadline, deadline_row
@@ -41,11 +44,20 @@ OWN_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PR_SAMPLE = 10
 
 
-def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+def known_sections() -> list[str] | None:
+    """The names ``--section`` accepts. ``None``, any name, when the rendered config is unusable: the run then
+    refuses in :func:`build_context`, naming the defect, instead of calling a declared section unknown."""
+    try:
+        return list(board_registry(SECTIONS, board_config.load().sections))
+    except (board_config.BoardConfigError, SectionError):
+        return None
+
+
+def _parse_args(argv: list[str] | None, names: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="check-platform", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo-root", type=Path, default=OWN_REPO_ROOT)
-    parser.add_argument("--section", action="append", choices=list(SECTIONS), help="repeatable; default: all")
+    parser.add_argument("--section", action="append", choices=names, help="repeatable; default: all")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--offline", action="store_true", help="answer from the board's cache only")
     parser.add_argument("--live", action="store_true", help="also run the configured fleet reader (production)")
@@ -82,7 +94,7 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
                      clock: SectionClock | None = None) -> dict[str, list[Row]]:
     """Run each section, timed and bounded by ``clock`` (hstack#6443); one that raises, returns nothing or runs past
     its deadline is ONE UNKNOWN row, never a crash, and the next section runs."""
-    registry = SECTIONS if registry is None else registry
+    registry = board_registry(SECTIONS, ctx.board.sections) if registry is None else registry
     clock = SectionClock(ctx.board.section_deadline_seconds) if clock is None else clock
     out: dict[str, list[Row]] = {}
     for name in names:
@@ -96,7 +108,7 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
         except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
             rows = [unknown_row(f"{name}_section", name, "the section runs", exc)]
         out[name] = rows
-    return out
+    return without_repeated_ids(out, ctx.board.sections)
 
 
 def not_ready(ctx: Context) -> str:
@@ -182,8 +194,10 @@ def build_context(args: argparse.Namespace, now: datetime) -> Context:
     # One throttle-retry budget per board run, shared by the owner runners through the reader (hstack#6443).
     throttle = gh_throttle.ThrottleBudget()
     try:
+        board_registry(SECTIONS, board.sections)
         budget = api_budget.CallBudget()  # every call is admitted against the run's ceilings before it is sent (a37)
-    except MeasureError as exc:  # a ceiling variable that is no positive integer: named at startup, exit 2
+    except (MeasureError, SectionError) as exc:  # a ceiling variable that is no positive integer, or declared
+        # sections that do not fit the built-in ones: named at startup, exit 2
         raise board_config.BoardConfigError(str(exc)) from exc
 
     def uncount_refused() -> None:
@@ -230,15 +244,15 @@ def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
 def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
     the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
-    row a31) unless the archive deferred. The exit is the first FAILURE in that order; a deferral (75) of one never
-    hides a failure of the next."""
+    row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b), unless the archive deferred. The exit is the
+    first FAILURE in that order; a deferral (75) of one never hides a failure of the next."""
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
         runner = pinned_gh(evidence.github_login)
         code = kpi_schedule.locked_tick(
             archive.directory(state_dir(board, Path.home())), now, settings, board.timezone,
             account_refusal(evidence, offline=False), lambda: kpi_schedule.read_quota(runner),
-            lambda: main(["--archive"]), list(SECTIONS))
+            lambda: main(["--archive"]), list(board_registry(SECTIONS, board.sections)))
     except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
             KeyError, TypeError) as exc:
         print(f"check-platform --archive-tick: FAILED: {exc}", file=sys.stderr)
@@ -251,8 +265,14 @@ def tick_main(now: datetime, repo_root: Path) -> int:
                                      evidence.repo, evidence.branch, board.room_listeners, runner,
                                      dict(board.programme_ping_owners))
     watch = gate_starvation_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), board.gate_starvation,
-                                             board.room_listeners, Path.home(), gate_starvation.when_in(board.timezone))
-    return programme_ping.after_archive(programme_ping.after_archive(code, ping), watch)
+                                             board.room_listeners, Path.home(), gate_starvation.when_in(board.timezone),
+                                             ledger_of(board, evidence.repo))
+    red = main_red_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), Path(repo_root).resolve(),
+                                    evidence.repo, board.room_listeners, runner,
+                                    gate_starvation.when_in(board.timezone))
+    for watched in (ping, watch, red):
+        code = programme_ping.after_archive(code, watched)
+    return code
 
 
 def print_schedule_main(repo_root: Path) -> int:
@@ -303,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     # The board's gh calls carry its own caller name, so its host_gh_callers row can show them without grading
     # them (hstack#5396). A caller name the parent already set wins, as for the class.
     declare_board_caller(os.environ)
-    args = _parse_args(argv)
+    args = _parse_args(argv, known_sections())
     mode = _mode_main(args)
     if mode is not None:
         return mode
@@ -317,7 +337,9 @@ def main(argv: list[str] | None = None) -> int:
         print(refusal, file=sys.stderr)
         return EXIT_UNKNOWN
     clock = SectionClock(ctx.board.section_deadline_seconds)
-    sections, saved = measured(ctx, args.section or list(SECTIONS), clock)
+    # A repeated --section runs once: a second run would spend its GitHub calls again.
+    names = list(dict.fromkeys(args.section or board_registry(SECTIONS, ctx.board.sections)))
+    sections, saved = measured(ctx, names, clock)
     print(clock.summary(), file=sys.stderr)
     every = [row for rows in sections.values() for row in rows]
     print(render_json(ctx, sections) if args.as_json else render_table(ctx, sections))

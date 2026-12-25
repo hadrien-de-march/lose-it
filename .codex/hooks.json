@@ -29,6 +29,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=$(git rev-parse --show-toplevel) && test -r \"$root/scripts/codex_prompt_workflow.py\" || { echo \"hstack/codex-prompt-routing: the repository has no routing script; find the procedure this request names in CLAUDE.md yourself\" >&2; exit 0; }; python3 -I \"$root/scripts/codex_prompt_workflow.py\" || { echo \"hstack/codex-prompt-routing: the routing script failed; find the procedure this request names in CLAUDE.md yourself\" >&2; exit 0; }",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

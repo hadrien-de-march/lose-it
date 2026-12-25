@@ -68,6 +68,8 @@ SEGMENT_PERMISSIONS = {"": "metadata", "actions": "actions", "issues": "issues",
                        "compare": "contents", "releases": "contents", "tags": "contents", "labels": "issues",
                        "milestones": "issues", "check-runs": "checks", "check-suites": "checks",
                        "statuses": "statuses", "collaborators": "metadata"}
+#: ``actions/<this>`` reads another permission than the runs and workflows.
+ACTIONS_CHILD_PERMISSIONS = {"runners": "administration", "variables": "actions_variables", "secrets": "secrets"}
 #: ``commits/<sha>/<this>`` reads another permission than the commit itself.
 COMMIT_CHILD_PERMISSIONS = {"check-runs": "checks", "check-suites": "checks", "status": "statuses",
                             "statuses": "statuses", "pulls": "pull_requests"}
@@ -322,6 +324,8 @@ def required_permission(endpoint: str) -> str | None:
     head = segments[3] if len(segments) > 3 else ""
     if head == "commits" and len(segments) > 5:
         return COMMIT_CHILD_PERMISSIONS.get(segments[5])
+    if head == "actions" and len(segments) > 4:
+        return ACTIONS_CHILD_PERMISSIONS.get(segments[4], "actions")
     return SEGMENT_PERMISSIONS.get(head)
 
 
@@ -337,6 +341,15 @@ def ledger_caller(env: Mapping[str, str]) -> str:
     return caller_label(env, parent_script(os.getppid())[0])
 
 
+def path_owner(named: Sequence[str], gh_args: Sequence[str], env: Mapping[str, str]) -> str:
+    """The owner a path names, ``{owner}/{repo}`` and ``:owner/:repo`` filled as gh fills them; ``""`` in doubt."""
+    if not any(sign in part for part in named for sign in "{:"):
+        return named[0].lower()
+    from gh_porcelain_repo import _PLACEHOLDER_PAIRS, resolved_repo
+    repo = resolved_repo(gh_args, env) if list(named) in _PLACEHOLDER_PAIRS else None
+    return repo[1].split("/")[0] if repo is not None and repo[0] == "github.com" else ""
+
+
 def eligible(config: AppConfig, gh_args: Sequence[str], env: Mapping[str, str]) -> str | None:
     """The permission this call needs when it may go out as the App (a ``gh api`` GET on github.com under one of the
     App's owners), else ``None``."""
@@ -345,7 +358,7 @@ def eligible(config: AppConfig, gh_args: Sequence[str], env: Mapping[str, str]) 
         return None
     hosts = {rules._normal_host(host) or "github.com" for host in rules.destination_hosts(gh_args, env)}
     segments = shape["endpoint"].strip("/").split("/")
-    if hosts != {"github.com"} or len(segments) < 3 or segments[1].lower() not in config.owners:
+    if hosts != {"github.com"} or len(segments) < 3 or path_owner(segments[1:3], gh_args, env) not in config.owners:
         return None
     return required_permission(shape["endpoint"])
 

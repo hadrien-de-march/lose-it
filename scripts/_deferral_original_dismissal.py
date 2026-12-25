@@ -1,19 +1,17 @@
 """A tracker original the repository owner accepted as NOT WORTH FIXING: the ``DISMISSED`` grade.
 
-Founders' decision, 2026-12-17 (DECIDED on hadrien-de-march/hstack#6650, comment 7805106824; programme
-loseit-reference-2026-12 row b9): a deferred original MEDIUM is graded dismissed only when a top-level ``DECIDED:``
-comment by the repository owner accepts it, naming the finding and a reason. An agent's comment never dismisses a
-finding, whatever its wording; without such an acceptance every deferred MEDIUM is still fixed in its follow-up.
-This tightens the first form of the grade (QTP tracker re-grade U1, DECIDED on
-hadrien-de-march/lose-it#18222, comment 7462241331), which a DECIDED comment by any writer accepted as a
-class.
+Founders' decision, 2026-12-17, DECIDED at
+https://github.com/hadrien-de-march/hstack/pull/6650#issuecomment-7805106824:
+a deferred original MEDIUM is graded dismissed only when a top-level ``DECIDED:`` comment by the repository owner
+accepts it, naming the finding and a reason. An agent's comment never dismisses a finding, whatever its wording;
+without such an acceptance every deferred MEDIUM is still fixed in its follow-up.
 
 A ``DISMISSED`` grade is valid only when ALL hold, and every check fails closed (anything short of it grades the
 original UNRESOLVED, which stays a HIGH; a HIGH or a ``DESIGN_CONFLICT`` finding is never a deferred original, so it
 is never dismissable):
 
-* **The acceptance.** The PR body's prose (outside fences and blockquotes) declares exactly one line
-  ``Dismissal acceptance: <URL>``, the URL of a top-level issue or PR comment
+* **The acceptance.** The PR body's prose (outside code blocks and blockquotes) declares exactly one line
+  ``Dismissal acceptance: <URL>`` (:func:`declarations`: malformed ones count), the URL of a top-level comment
   (``https://github.com/<owner>/<repo>/(issues|pull)/<n>#issuecomment-<id>``). The comment is read through the API
   and only its API fields are trusted: it must sit on that issue or PR, start with ``DECIDED:``, never have been
   edited (``updated_at`` equal to ``created_at``), and its author login must be the repository owner
@@ -31,12 +29,10 @@ decision text (quoted data) and the identifiers it may dismiss, refuses any othe
 UNRESOLVED, and records in the verdict the :func:`fingerprint` of the acceptance it graded (:data:`REVIEWED_RE`).
 The merge gate and the Medium Defer Watchdog re-check every ``DISMISSED`` grade live (:func:`dismissal_problems`)
 AND require the comment to still hash to that fingerprint, so a comment edited or deleted, or the body pointed at
-another decision, after the review authorizes neither a merge nor a tick. A PR whose body carries no acceptance
-line makes no API call and dismisses nothing: no change for it.
+another decision, after the review authorizes neither a merge nor a tick. No acceptance line: no API call, no change.
 
 Residual risk, named: the API cannot tell the owner typing a comment from an agent posting through the owner's own
-credentials, so this module closes every other path (bots, agent accounts, other writers, edits, deletions, text
-in a body) and leaves that one to the rule that an agent never writes a dismissal acceptance.
+credentials. Every other path is closed (bots, agent accounts, other writers, edits, deletions, text in a body).
 
 Stdlib only (``review.dismissal_owner`` is read without PyYAML where the interpreter has none), Python 3.8 (the review
 runner's interpreter): the runner, the gate and the watchdog load it from ``scripts/``.
@@ -61,6 +57,9 @@ ACCEPTANCE_RE = re.compile(
     r"^Dismissal acceptance:[ \t]+(https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/(\d{1,20})"
     r"#issuecomment-(\d{1,20}))[ \t]*$"
 )
+#: A line that MEANS to declare an acceptance, readable or not: a list item, a heading, bold, in another case.
+_DECLARATION_RE = re.compile(
+    r"(?i)^(?:(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ x]\])[ \t]+)*[*_`]*Dismissal[ \t]+acceptance[*_`]*[ \t]*:")
 #: One ledger line, as the PR ADDS it (the leading ``+`` of the diff stripped).
 LEDGER_RE = re.compile(r"^- NOT WORTH FIXING ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+\.\d+\.\d+): (\S.*)$")
 #: A comment body that records an operator decision (the hstack#943 sentinel).
@@ -90,12 +89,17 @@ class Acceptance(NamedTuple):
     comment_id: int
 
 
+def declarations(pr_body: str) -> list[str]:
+    """Every ``Dismissal acceptance:`` line of the PR body's prose (``body_prose``: no code example and no quote
+    declares anything), readable or not, in order, repeats included: exactly one is allowed, and it must be valid."""
+    return [line.strip() for line in body_prose(pr_body or "").splitlines() if _DECLARATION_RE.match(line.strip())]
+
+
 def acceptances(pr_body: str) -> list[Acceptance]:
-    """Every ``Dismissal acceptance:`` declaration in the PR body's prose (``body_prose``: no fenced example and no
-    quote declares anything), in order, repeats included: exactly one is allowed."""
+    """The :func:`declarations` that read as an :class:`Acceptance`."""
     found: list[Acceptance] = []
-    for line in body_prose(pr_body or "").splitlines():
-        match = ACCEPTANCE_RE.match(line.strip())
+    for line in declarations(pr_body):
+        match = ACCEPTANCE_RE.match(line)
         if match is not None:
             url, repo, number, comment = match.groups()
             found.append(Acceptance(url, repo.lower(), int(number), int(comment)))
@@ -103,8 +107,8 @@ def acceptances(pr_body: str) -> list[Acceptance]:
 
 
 def has_acceptance_line(pr_body: str) -> bool:
-    """Whether *pr_body* declares exactly one acceptance: the classifier's pure, network-free precondition."""
-    return len(acceptances(pr_body)) == 1
+    """Whether *pr_body* declares exactly one acceptance, a readable one: the classifier's network-free precondition."""
+    return len(declarations(pr_body)) == len(acceptances(pr_body)) == 1
 
 
 def _diff_target(header: str) -> str | None:
@@ -212,11 +216,15 @@ def read_acceptance(pr_body: str, read_comment: CommentReader, permissions: Perm
                     owner_of: OwnerReader | None = None) -> AcceptanceRead:
     """Validate the PR body's ONE acceptance, reading its comment once. No line or several reads nothing; a read
     failure raises. *owner_of* defaults to :func:`repo_dismissal_owner`, looked up at call time."""
-    found = acceptances(pr_body)
-    if not found:
+    declared, found = declarations(pr_body), acceptances(pr_body)
+    if not declared:
         return AcceptanceRead("the PR body carries no `Dismissal acceptance: <URL of a DECIDED comment>` line")
-    if len(found) > 1:
-        return AcceptanceRead(f"the PR body declares {len(found)} dismissal acceptances; exactly one is allowed")
+    if len(declared) > 1:
+        return AcceptanceRead(f"the PR body declares {len(declared)} dismissal acceptances ({len(found)} of them "
+                              "readable); exactly one is allowed")
+    if not found:
+        return AcceptanceRead(f"the PR body's line {declared[0][:200]!r} is not `Dismissal acceptance: <URL of a "
+                              "DECIDED comment>`, nothing else on the line")
     row = read_comment(found[0].repo, found[0].comment_id)
     body = row.get("body")
     return AcceptanceRead(_comment_problem(found[0], row, permissions, owner_of or repo_dismissal_owner),
@@ -346,7 +354,7 @@ def context(pr_body: str, diff: str, read_comment: CommentReader = gh_comment_re
     ``None``), the decision text and its :func:`fingerprint` (valid only), and the identifiers it may dismiss: each
     with a ledger line in the diff, of the acceptance's repository and named by the acceptance itself (empty while
     refused). No acceptance line, no read."""
-    if not acceptances(pr_body):
+    if not declarations(pr_body):
         return {"acceptance": None, "refused": None, "dismissible": {}}
     read = read_acceptance(pr_body, read_comment, permissions, owner_of)
     valid, named = read.problem is None, named_findings(read.decision or "")

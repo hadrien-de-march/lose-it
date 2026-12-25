@@ -8,7 +8,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from claude_usage_burn_account import account_lines
+from claude_usage_burn_account import account_lines, login_calls
 from claude_usage_burn_calib import (
     Reading,
     append_reading,
@@ -193,12 +193,12 @@ def _account_block(args: argparse.Namespace, rate: float | None, hours: float, e
 
 
 def _account_aggregate(args: argparse.Namespace, hours: float, end: datetime) -> tuple[Aggregate, int]:
-    """(every transcript of the root over the gauge window, its uncounted records); empty is a zero rate."""
+    """(the login's calls of the root over the gauge window, the scan's uncounted records); empty is a zero rate."""
     start = end - timedelta(hours=hours)
     result = scan(Path(args.root).expanduser(), start, end, end - timedelta(hours=LIMIT_LOOKBACK_HOURS))
     if result.uncounted():
         print(result.uncounted_report("gauge account line (every session of the root)"), file=sys.stderr)
-    return aggregate(result.calls, start, end), result.uncounted()
+    return aggregate(login_calls(result.calls, Path(args.root).expanduser()), start, end), result.uncounted()
 
 
 def _cold_wake_block(args: argparse.Namespace, drill: Drilldown, rate: float | None, hours: float) -> list[str]:
@@ -303,8 +303,9 @@ def _avg_uncalibrated(args: argparse.Namespace, agg: Aggregate, labels: LabelSet
 
 def _avg_detail(args: argparse.Namespace, agg: Aggregate, labels: LabelSet, meters: list[Figure],
                 per_session_hour: float, rate: float | None) -> str:
-    account = [*_account_block(args, rate, args.hours, agg.window_end, agg),
-               *runway_lines(args, rate, agg.window.by_model, args.hours, agg.window_end)]
+    own, bad = _account_aggregate(args, args.hours, agg.window_end)
+    account = [*_account_block(args, rate, args.hours, agg.window_end, own, bad),
+               *runway_lines(args, rate, own.window.by_model, args.hours, agg.window_end, bad)]
     lines = meter_lines(meters, per_session_hour, rate, args)
     return "\n".join([*lines, *session_table(agg, labels, args.weights, rate), *account])
 

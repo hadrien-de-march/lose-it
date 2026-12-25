@@ -177,12 +177,17 @@ incomplete_text() {
 }
 
 # Prints the times of the repairs of the last 24 h before $1, one a line; returns 1, logged, when they cannot be read,
-# one malformed time included: a count without it would be a guess.
+# one malformed time included: a count without it would be a guess. A last line without its newline is malformed: the
+# first digits of a time read as an old repair.
 recent_repairs() {
   local stamp
   [ -e "${REPAIRS}" ] || return 0
   if [ ! -f "${REPAIRS}" ] || [ ! -r "${REPAIRS}" ]; then complain "ERROR cannot read ${REPAIRS}"; return 1; fi
-  while read -r stamp || [ -n "${stamp}" ]; do  # also a last line cut before its newline
+  while :; do
+    if ! IFS= read -r stamp; then
+      [ -n "${stamp}" ] || return 0
+      complain "ERROR unreadable repair time '${stamp}' in ${REPAIRS}: cut before its newline"; return 1
+    fi
     case "${stamp}" in
       ''|*[!0-9]*) complain "ERROR unreadable repair time '${stamp}' in ${REPAIRS}"; return 1 ;;
       *) if [ $(( $1 - stamp )) -lt 86400 ]; then printf '%s\n' "${stamp}"; fi ;;
@@ -190,26 +195,34 @@ recent_repairs() {
   done < "${REPAIRS}"
 }
 
-# Keeps the repair times $1, one a line; returns 2 when it cannot, the writer's own words on stderr and in the log.
+# Keeps the repair times $1, one a line; returns 2 when it cannot, the writer's own words on stderr and in the log. They
+# are written beside the file and moved over it: a write that fails leaves the times kept before.
 write_repairs() {
-  local cause status=0
-  cause="$({ printf '%s\n' "$1" | sed '/^$/d' > "${REPAIRS}"; } 2>&1)" || status=$?
+  local cause staged status=0
+  if [ -d "${REPAIRS}" ]; then complain "ERROR cannot write ${REPAIRS}: it is a folder"; return 2; fi
+  if ! staged="$(mktemp "${REPAIRS}.XXXXXX" 2>&1)"; then
+    complain "ERROR cannot write ${REPAIRS}: no temporary file beside it: ${staged:-no reason given}"
+    return 2
+  fi
+  cause="$({ printf '%s\n' "$1" | sed '/^$/d' > "${staged}" && mv -f "${staged}" "${REPAIRS}"; } 2>&1)" || status=$?
   if [ "${status}" -eq 0 ]; then return 0; fi
   complain "ERROR cannot write ${REPAIRS} (exit ${status}): ${cause:-no reason given}"
+  rm -f "${staged}" || complain "ERROR cannot remove ${staged}"
   return 2
 }
 
 # 0 when this repair is the QUIET_REPAIRS-th in 24 h (the count then starts again); 1: nothing to tell the founders;
-# 2: the count could not be read (it starts again from this repair, where the file can be written) or kept.
+# 2: the count could not be read (it starts again from this repair, where the file can be written) or kept (the times
+# kept before stay).
 repairs_to_tell() {
-  local now times seen
+  local now times seen=0
   now="$(epoch_now)"
   if ! times="$(recent_repairs "${now}")"; then
     write_repairs "${now}"
     return 2
   fi
   times="${times:+${times}$'\n'}${now}"
-  seen="$(printf '%s\n' "${times}" | wc -l | tr -d ' ')"
+  for _ in ${times}; do seen=$(( seen + 1 )); done  # digits only; no command that could fail unseen
   if [ "${seen}" -ge "${QUIET_REPAIRS}" ]; then times=""; fi
   write_repairs "${times}" || return 2
   if [ -z "${times}" ]; then return 0; fi

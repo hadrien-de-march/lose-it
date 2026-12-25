@@ -9153,31 +9153,6 @@ _CONTROL_WORDS = {
     "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "!", "case", "esac", "{", "}",
     "coproc", "end", "foreach", "repeat",
 }
-# The env short-option letters, restated here because this classifier is an
-# independent embedded program: it cannot import from the module above, so the
-# letters are duplicated rather than shared. Both copies are pinned against the
-# documented BSD+GNU union by ``tests/test_claude_block_dangerous.py``.
-_ENV_VALUE_LETTERS = "CPSau"
-_ENV_FLAG_LETTERS = "0iv"
-# The env long options, duplicated here for the same reason the letters are. The
-# VALUELESS list is load-bearing: it is what makes an option this classifier does
-# not model distinguishable from one it does, and therefore refusable.
-_ENV_VALUE_WORDS = {"--argv0", "--chdir", "--split-string", "--unset"}
-_ENV_FLAG_WORDS = {
-    "--block-signal",
-    "--debug",
-    "--default-signal",
-    "--help",
-    "--ignore-environment",
-    "--ignore-signal",
-    # --list-signal-handling is the spelling GNU env actually has; the table
-    # carried --list-signals, which it does not, so the real option was refused
-    # as unmodelled (agent-review HIGH on #1558). Both tables are transcribed
-    # from the longopts array of GNU coreutils src/env.c.
-    "--list-signal-handling",
-    "--null",
-    "--version",
-}
 
 
 def _grammar(
@@ -9232,12 +9207,12 @@ _WRAPPER_OPTION_GRAMMARS = {
     # weigh in when an abbreviation is tested for ambiguity. The split refusal
     # runs first, so the value path is never reached for it.
     "env": _grammar(
-        _ENV_VALUE_LETTERS,
-        _ENV_FLAG_LETTERS,
-        _ENV_VALUE_WORDS,
+        ENV_SHORT_OPTIONS_WITH_VALUES,
+        ENV_SHORT_OPTIONS_WITHOUT_VALUES,
+        ENV_LONG_OPTIONS_WITH_VALUES,
         {"-S", "--split-string"},
         "S",
-        _ENV_FLAG_WORDS,
+        ENV_LONG_OPTIONS_WITHOUT_VALUES,
     ),
     # POSIX command [-p] [-v] [-V]: no option of it takes a value.
     "command": _grammar(flag_letters="pvV"),
@@ -10842,19 +10817,6 @@ def _is_redirection_operator(token) -> bool:
     # operator consumed the next word -- the actual command -- as its redirection
     # target (agent-review HIGH on #1680).
     return not token.dynamic and not token.quoted and token.text in _REDIRECTION_OPERATORS
-
-
-def _argv_texts(tokens: list) -> list:
-    # The texts the classifier reads, with a word that carries an EXPANSION
-    # marked so it can never be the EXACT spelling of a literal. The text of
-    # such a word is only its static part: ``--disable-auto"$(printf =false)"``
-    # reads as ``--disable-auto`` and was graded the bare un-arm, while bash
-    # runs ``--disable-auto=false`` and merges (agent-review HIGH on #1680,
-    # round 26). A trailing ``$`` keeps every prefix-based reading the parity
-    # rule already makes -- the verbs, the flags, the subcommands -- and makes
-    # an exact-match test false, which is the fail-closed answer for a word
-    # this program cannot finish reading. A static word is passed untouched.
-    return [token.text + "$" if token.dynamic else token.text for token in tokens]
 
 
 def _without_redirections(tokens: list) -> list:
@@ -22520,12 +22482,7 @@ inspect_command_for_forbidden_shapes() {
     # version had these patterns; v0.10.91-93 silently narrowed to the
     # bare-positional forms only, leaving HEAD:main, :main delete-refs,
     # and refs/heads/main refspecs as a working force-push bypass
-    # (hstack#824). The patterns below are mirrored across three copies:
-    #   - ``scripts/claude-block-dangerous.sh`` (canonical)
-    #   - ``templates/agent-safety/scripts/claude-block-dangerous.sh.j2``
-    #   - ``src/hstack/resources/templates/agent-safety/scripts/claude-block-dangerous.sh.j2``
-    # Keep all three in lockstep — narrowing on any copy re-opens the
-    # bypass; consumers receive the fix on next ``hstack sync``.
+    # (hstack#824). Narrowing them again re-opens the bypass.
     case " $cmd " in
       # ``git push --force origin main`` (bare positional)
       *" main "*|*" master "*|*" origin main"*|*" origin master"*) block "force-push to main/master is forbidden" ;;
@@ -22555,11 +22512,6 @@ inspect_command_for_forbidden_shapes() {
     # operator-applied only; operator directive 2026-07-14). Daemon auto-heal is the authoritative catch
     # for non-CLI paths (web UI, GitHub API, connector).
     #
-    # The patterns below are mirrored across three copies — keep in
-    # lockstep:
-    #   - ``scripts/claude-block-dangerous.sh`` (canonical)
-    #   - ``templates/agent-safety/scripts/claude-block-dangerous.sh.j2``
-    #   - ``src/hstack/resources/templates/agent-safety/scripts/claude-block-dangerous.sh.j2``
     # ``gh`` accepts both bare flag forms (``--draft`` / ``-d``) and
     # ``=value`` forms (``--draft=true`` / ``-d=true``). The bare patterns
     # below are token-anchored (space + separator); the ``=`` patterns
@@ -22652,9 +22604,6 @@ inspect_transported_scripts() {
   done
 }
 
-# Every guard this hook applies, on one command text. The text the agent typed
-# is depth 0; a transported text is inspected by the SAME function one level
-# down, so no guard can be added for one and forgotten for the other.
 # The two payload fields the fence reads beside the command: the Claude Code transcript, whose operator
 # turns may name a repository to open for this session, and the operator prompts the hllm OpenCode plugin
 # passes. Neither is written by the agent. Read once.
@@ -22805,6 +22754,9 @@ hook_answer_every_mode() {
   _HOOK_ANSWERED=yes
 }
 
+# Every guard this hook applies, on one command text. The text the agent typed
+# is depth 0; a transported text is inspected by the SAME function one level
+# down, so no guard can be added for one and forgotten for the other.
 inspect_command_text() {
   fence_note_gh_repos "$1"
   hook_answer_every_mode "$1"

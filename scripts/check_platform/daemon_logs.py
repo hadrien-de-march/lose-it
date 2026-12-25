@@ -120,6 +120,20 @@ def newest_result(lines: Sequence[str], pattern: str) -> str | None:
     return None
 
 
+def detail_since_success(lines: Sequence[str], result_pattern: str, detail_pattern: str) -> str | None:
+    """The newest line matching ``detail_pattern``, from its match on, among the lines after the newest result
+    line that names no failure word; ``None`` when there is none, so a detail from before a success never
+    explains a later failure."""
+    result, detail = re.compile(result_pattern), re.compile(detail_pattern)
+    for line in reversed(lines):
+        found = detail.search(line)
+        if found:
+            return line[found.start():].strip()
+        if result.search(line) and not FAILURE_WORD.search(line):
+            return None
+    return None
+
+
 def launchctl_last_run(label: str) -> tuple[int | None, bool]:
     """(last exit, running) of ``label`` in this user's GUI domain, read by ``launchctl print``; see
     :func:`printed_last_run`.

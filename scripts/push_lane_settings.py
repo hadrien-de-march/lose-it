@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""What the push lane reads from `.hstack.yaml`: its env names, state directory and `pr_push.lane*` knobs.
+"""What the push lane reads: the host's folder and number of places, and each repository's names and `pr_push.lane*`.
 
-Split out of ``push_lane.py`` (400-line cap, hstack#6309). The names come from `repo.env_var_prefix` and `repo.slug`, so
-ONE asset serves every consumer: `<PREFIX>_PUSH_LANE_MEMBER` / `_DIR` / `_SLOTS` and `~/.<slug>/push-lane/` (hstack
-itself: `HSTACK_*`, `~/.hstack/push-lane/`). It imports no other canonical script, so a consumer that excludes
-`pr_push_config.py` (hstack#6309) still works.
+Split out of ``push_lane.py`` (400-line cap, hstack#6309). The HOST has one queue, `~/.host/push-lane/`, and one number
+of places, the `places` file in it. A REPOSITORY has its env names, `<PREFIX>_PUSH_LANE_MEMBER` / `_DIR` / `_SLOTS` from
+`repo.env_var_prefix`, and its own limit inside that queue, `pr_push.lane_max`, counted under `repo.slug`. This file
+imports no other canonical script, so a consumer that excludes `pr_push_config.py` (hstack#6309) still works.
 
 A repository that has no `.hstack.yaml` at all uses the defaults under hstack's names. A file that HEAD tracks and the
-checkout lacks is NOT that case: it reads as unavailable, like an unparsable one, so a push never leaves its own
-repository's queue for hstack's in silence. Under the caller's waiver, `settings_or_fallback` finds the queue again.
+checkout lacks is NOT that case: it reads as unavailable, like an unparsable one, so a push never counts against
+hstack's limit instead of its own in silence. Under the caller's waiver, `settings_or_fallback` finds the names again.
 """
 
 from __future__ import annotations
@@ -32,12 +32,22 @@ PR_PUSH_KEYS = ("record_dir", "static_preflight", "lane", "lane_max", "lane_max_
 _PREFIX_SHAPE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SLUG_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 HEAD_LABEL = "HEAD:.hstack.yaml"
+#: The host's own names, the same in every repository. The folder is per user account, like a user's checkouts.
+HOST_DIR_ENV = "HOST_PUSH_LANE_DIR"
+HOST_MEMBER_ENV = "HOST_PUSH_LANE_MEMBER"
+PLACES_FILE = "places"
+OFF_ENV = "PR_PUSH_STATIC_PREFLIGHT"
+POLL_SECONDS = 2.0
+#: The longest an admitted push counts, whatever its ticket says: that number binds every repository, so a mistyped one
+#: must not close the host's queue for good.
+MAX_STALE_SECONDS = 86400.0
 GIT_TIMEOUT_SECONDS = 30
 #: git's words when HEAD holds no `.hstack.yaml`: no such path, a path only on disk, no commit yet, or no repository
 #: found from here up. A NAMED git directory that is broken reads "not a git repository: <path>": that is a failure.
 _NOT_IN_HEAD = ("does not exist in 'HEAD'", "exists on disk, but not in 'HEAD'", "invalid object name 'HEAD'",
                 "not a git repository (or any ")
 _REPO_LINE = re.compile(r"""(["']?)repo\1\s*:\s*(?:#.*)?""")
+_REPO_KEY = re.compile(r"""(["']?)repo\1\s*:""")
 _NAME_KEY = re.compile(r"""(?P<indent>\s+)(?P<quote>["']?)(?P<key>slug|env_var_prefix)(?P=quote)\s*:""")
 _NAME_VALUE = re.compile(r"""\s+(["']?)([A-Za-z0-9._-]+)\1\s*(?:\s#.*)?""")
 
@@ -57,7 +67,7 @@ class InvalidSettingError(ConfigUnavailableError):
 
 @dataclass(frozen=True)
 class Names:
-    """The env names and the state directory of one repository: from `repo.env_var_prefix` and `repo.slug`."""
+    """The env names of one repository, from `repo.env_var_prefix`, and the `repo.slug` its pushes count under."""
 
     prefix: str = "HSTACK"
     slug: str = "hstack"
@@ -78,9 +88,42 @@ class Names:
     def prepush_env(self) -> str:
         return f"{self.prefix}_PREPUSH_GUARDS"
 
-    @property
-    def home(self) -> Path:
-        return Path.home() / f".{self.slug}" / "push-lane"
+
+class LaneError(Exception):
+    """The lane cannot be read or configured; the message names the file and the cause."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """One repository's side of the lane: `slots` is its own limit (`pr_push.lane_max`), never the host's places."""
+
+    slots: int
+    max_wait_seconds: float
+    stale_admitted_seconds: float
+    poll_seconds: float = POLL_SECONDS
+    mode: str = "canonical"
+    names: Names = Names()
+
+
+def lane_dir(env: dict[str, str], names: Names = Names()) -> Path:
+    """The host's one queue. `HOST_PUSH_LANE_DIR` moves it; `<PREFIX>_PUSH_LANE_DIR` takes one repository out of it."""
+    override = env.get(names.dir_env, "") or env.get(HOST_DIR_ENV, "")
+    return Path(override) if override else Path.home() / ".host" / "push-lane"
+
+
+def host_places(root: Path, floor: int) -> int:
+    """How many pushes the host runs at once: the integer in `<root>/places`, else half its cores (a push's local
+    phases hold about one core), never under `floor`, the highest own limit in the queue: that repository keeps it."""
+    path = root / PLACES_FILE
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return max(floor, (os.cpu_count() or 1) // 2)
+    except (OSError, ValueError) as exc:
+        raise LaneError(f"push-lane: cannot read the host's number of places in {path}: {exc}") from exc
+    if not text.isdecimal() or int(text) < 1:
+        raise LaneError(f"push-lane: {path} holds {text!r}, not a positive number of places; correct or remove it")
+    return int(text)
 
 
 #: What the lane reads: the names, `pr_push.lane`, and (lane_max, max wait, stale bound).
@@ -222,24 +265,34 @@ def _settings(path: Path | str, data: dict[str, object]) -> Settings:
 def _names_in_text(label: str, text: str) -> Names | None:
     """The names in the top-level `repo:` block of a config that does not parse (bad YAML elsewhere in it, or no
     PyYAML), read line by line; None when the block does not give them, or gives one in a form not read here: a name
-    is never derived over one that was written."""
+    is never derived over one that was written. What was written and not read is said on stderr."""
     found: dict[str, object] = {}
     inside, indent = False, ""
     for line in text.splitlines():
         if line[:1] not in ("", " ", "\t", "#"):
             inside, indent = _REPO_LINE.fullmatch(line.rstrip()) is not None, ""
+            if not inside and _REPO_KEY.match(line):
+                _say_unread(label, "repo", line.partition(":")[2])
         elif inside and line.strip() and not line.lstrip().startswith("#"):
             indent = indent or line[:len(line) - len(line.lstrip())]
             key = _NAME_KEY.match(line)
             if key and key["indent"] == indent:
                 value = _NAME_VALUE.fullmatch(line, key.end())
                 if value is None:
+                    _say_unread(label, f"repo.{key['key']}", line[key.end():])
                     return None
                 found[key["key"]] = value[2]
     try:
         return _names(label, {"repo": found})
-    except ConfigUnavailableError:
+    except ConfigUnavailableError as exc:
+        if found:
+            print(f"push-lane: WARNING {exc}", file=sys.stderr)
         return None
+
+
+def _say_unread(label: str, key: str, written: str) -> None:
+    print(f"push-lane: WARNING {label}: {key} is written as {written.strip()!r}, a form this line-by-line reading "
+          "does not take: write a plain name on the key's own line", file=sys.stderr)
 
 
 def _fallback(root: Path, cause: ConfigUnavailableError) -> tuple[Settings, str]:
@@ -287,3 +340,48 @@ def read_guards_settings(root: Path) -> tuple[Names, str]:
         raise InvalidSettingError(
             f"{path}: `pr_push.prepush_guards_mode` must be one of {', '.join(MODES)}; got {mode!r}")
     return _names(path, data), str(mode)
+
+
+def load_config(env: dict[str, str], start: Path | None = None) -> Config:
+    """The lane's config from `.hstack.yaml` `pr_push.lane*`; an unreadable file or a bad value is a LaneError.
+    PR_PUSH_STATIC_PREFLIGHT=off is the escape hatch for an unreadable or removed file, never for a bad value; the push
+    then still counts as this repository's (`settings_or_fallback`)."""
+    waiver = f"{OFF_ENV}=off" if env.get(OFF_ENV) == "off" else ""
+    try:
+        names, mode, (slots, max_wait, stale) = settings_or_fallback(start or find_root(), waiver)
+    except ConfigUnavailableError as exc:
+        raise LaneError(f"push-lane: the lane config cannot be read: {exc}") from exc
+    override = env.get(names.slots_env, "")
+    if override:
+        if not override.isdigit() or int(override) < 1:
+            raise LaneError(f"push-lane: {names.slots_env}={override!r} must be a positive integer")
+        slots = int(override)
+    return Config(slots=slots, max_wait_seconds=float(max_wait), stale_admitted_seconds=float(stale), mode=mode,
+                  names=names)
+
+
+def ancestors(pid: int) -> set[int]:
+    """The PIDs above `pid` (its parent, grandparent, ...) from one `ps` listing; a failed `ps` is a LaneError."""
+    proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise LaneError(f"push-lane: `ps -A -o pid=,ppid=` exited {proc.returncode}: {proc.stderr.strip()}")
+    parent = {int(a): int(b) for a, b in (line.split() for line in proc.stdout.splitlines() if line.strip())}
+    found: set[int] = set()
+    current = parent.get(pid, 0)
+    while current > 1 and current not in found:
+        found.add(current)
+        current = parent.get(current, 0)
+    return found
+
+
+def inherited(env: dict[str, str], owner: int, names: Names = Names()) -> str:
+    """The marker `<name>=<pid>` of an OUTER pr-push.sh (a live ancestor other than `owner`) that already holds this
+    subtree's place, else "". The host's marker counts for every repository, the repository's own for an older outer."""
+    name = HOST_MEMBER_ENV if env.get(HOST_MEMBER_ENV) else names.member_env
+    marker = env.get(name, "")
+    if not marker or marker == str(owner):
+        return ""
+    if marker.isdigit() and int(marker) in ancestors(os.getpid()):
+        return f"{name}={marker}"
+    print(f"push-lane: WARNING: {name}={marker!r} names no live ancestor of this push; taking a slot", file=sys.stderr)
+    return ""

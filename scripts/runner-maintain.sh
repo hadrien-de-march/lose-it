@@ -1064,6 +1064,53 @@ runner_label_candidates() {
   fi
 }
 
+# One ownership pass: ONE helper process answers for every line of
+# $entries_file, one row per line and in order, into $answers_file. A pass that
+# fails, dies or answers for another number of entries proves nothing, whatever
+# its first rows say, so it is refused before any of them is read. So is a pass
+# whose entries or answers cannot be counted.
+ownership_pass() {
+  local pass_operation="$1" pass="$2" pass_rc=0 given answered
+  shift 2
+  "$RUNNER_MAINTAIN_PYTHON" -I "$PERSISTENCE_TOOL" "$pass" --entries "$entries_file" \
+    --runner-root "$runner_dir" "$@" >"$answers_file" || pass_rc=$?
+  given="$(awk '$0 != "" { n++ } END { print n + 0 }' "$entries_file")" || pass_rc=$?
+  answered="$(awk 'END { print NR }' "$answers_file")" || pass_rc=$?
+  answer_number=0
+  [[ "$pass_rc" -ne 0 || "$given" != "$answered" ]] || return 0
+  printf 'runner-maintain: %s REFUSED — ownership pass %s for %s returned %s answers for %s entries (rc=%s); ownership is UNKNOWN.\n' \
+    "$pass_operation" "$pass" "$runner_name" "${answered:-uncounted}" "${given:-uncounted}" "$pass_rc" >&2
+  rm -f "$entries_file" "$answers_file"
+  exit 1
+}
+
+# Read the next row (fd 4) into the caller's verify_rc, identity_output and
+# verify_text: what the verifier's exit code, stdout and stderr were when each
+# entry had a process of its own.
+next_answer() {
+  local number=""
+  answer_number=$((answer_number + 1))
+  IFS=$'\037' read -r number verify_rc identity_output verify_text <&4 || number=""
+  if [[ "$number" != "$answer_number" ]]; then
+    printf 'runner-maintain: REFUSED — ownership answer %s for %s is numbered %q; ownership is UNKNOWN.\n' \
+      "$answer_number" "$runner_name" "$number" >&2
+    rm -f "$entries_file" "$answers_file"
+    exit 1
+  fi
+  # bash 3.2 leaves the LAST text it formatted in the variable when the new one is empty.
+  [[ -z "$identity_output" ]] || printf -v identity_output '%b' "$identity_output"
+  [[ -z "$verify_text" ]] || printf -v verify_text '%b' "$verify_text"
+}
+
+# Every line of $2 on stderr behind the prefix $1, without starting a process.
+print_prefixed() {
+  local text_line
+  [[ -n "$2" ]] || return 0
+  while IFS= read -r text_line; do
+    printf '%s%s\n' "$1" "$text_line" >&2
+  done <<<"$2"
+}
+
 # refresh_service_metadata's helpers share its locals (all_search_results,
 # owned_search_results, candidate_plist, ...) through bash's dynamic scoping.
 refresh_service_metadata_scan() {
@@ -1112,32 +1159,26 @@ refresh_service_metadata_refuse_candidate() {
     printf 'runner-maintain: failed to verify LaunchAgent candidate %s for %s (verify-identity rc=%s; only a proven-foreign rc=3, an inert rc=4 or an out-of-scope rc=6 may be skipped).\n' \
       "$candidate_plist" "$runner_name" "$verify_rc" >&2
   fi
-  sed 's/^/verify-identity stderr: /' "$identity_err" >&2
-  rm -f "$identity_err" "$all_search_results" "$owned_search_results"
+  print_prefixed 'verify-identity stderr: ' "$verify_text"
+  rm -f "$answers_file" "$all_search_results" "$owned_search_results"
   exit 1
 }
 
 refresh_service_metadata_classify() {
-  identity_err="$(mktemp)"
-  set +e
-  "$RUNNER_MAINTAIN_PYTHON" -I "$PERSISTENCE_TOOL" verify-identity \
-    --plist "$candidate_plist" --runner-root "$runner_dir" \
-    >/dev/null 2>"$identity_err"
-  verify_rc=$?
-  set -e
+  next_answer
   case "$verify_rc" in
     0) printf '%s\n' "$candidate_plist" >>"$owned_search_results" ;;
     # A skip is a policy decision, so it is reported rather than silent: the
     # verifier names WHY the plist was skipped, including the operator skip
     # list and the line that declared it when a declaration is what spared
     # the agent.
-    3) sed 's/^/verify-identity skipped: /' "$identity_err" >&2 ;;
+    3) print_prefixed 'verify-identity skipped: ' "$verify_text" ;;
     # 6 = OUT OF SCOPE: the plist neither carries an actions.runner.* Label
     # nor mentions a runner root or runsvc.sh anywhere, so it is not a
     # plausible runner service (hstack#1537, operator-decided option 3).
     # That is a scope decision, not a foreignness proof, and it is reported
     # under its own prefix so the two are never confused.
-    6) sed 's/^/verify-identity out of scope: /' "$identity_err" >&2 ;;
+    6) print_prefixed 'verify-identity out of scope: ' "$verify_text" ;;
     # 4 = readable but launchd can never load it (no Label), so it manages
     # nothing and is equally safe to skip; see
     # runner_launchagent.RunnerLaunchAgentInertError (hstack#1536). Unlike a
@@ -1147,11 +1188,10 @@ refresh_service_metadata_classify() {
     4)
       printf 'runner-maintain: skipping INERT LaunchAgent %s while scanning for %s — it parses but launchd can never load it, so it manages no runner. Maintenance continues; the file itself is worth fixing or removing.\n' \
         "$candidate_plist" "$runner_name" >&2
-      sed 's/^/verify-identity stderr: /' "$identity_err" >&2
+      print_prefixed 'verify-identity stderr: ' "$verify_text"
       ;;
     *) refresh_service_metadata_refuse_candidate ;;
   esac
-  rm -f "$identity_err"
 }
 
 refresh_service_metadata_select_owned() {
@@ -1183,13 +1223,17 @@ refresh_service_metadata_discover() {
     rm -f "$all_search_results"
     exit 1
   }
+  entries_file="$all_search_results"
+  answers_file="$(mktemp)"
+  ownership_pass "DISCOVERY" verify-identities
   owned_search_results="$(mktemp)"
-  exec 3<"$all_search_results"
+  exec 3<"$all_search_results" 4<"$answers_file"
   while IFS= read -r candidate_plist <&3; do
     [[ -n "$candidate_plist" ]] || continue
     refresh_service_metadata_classify
   done
-  exec 3<&-
+  exec 3<&- 4<&-
+  rm -f "$answers_file"
   refresh_service_metadata_select_owned
 }
 
@@ -1218,7 +1262,8 @@ refresh_service_metadata_verify_label() {
 
 refresh_service_metadata() {
   local identity_output service_plist search_errors find_rc match_count
-  local all_search_results owned_search_results candidate_plist identity_err verify_rc
+  local all_search_results owned_search_results candidate_plist verify_rc
+  local entries_file answers_file answer_number verify_text
 
   plist=""
   label=""
@@ -1244,185 +1289,10 @@ refresh_service_metadata() {
 
 refresh_service_metadata
 
-# The launchctl-snapshot identity verifier run by verify_loaded_launchagent_snapshot.
-load_embedded_program SNAPSHOT_IDENTITY_PY <<'PY'
-import sys
-from pathlib import Path
-
-snapshot = Path(sys.argv[1])
-runner_root = Path(sys.argv[2]).resolve(strict=True)
-require_keepalive = sys.argv[3] == "1"
-allow_unrelated = sys.argv[4] == "1"
-managed_root = Path(sys.argv[5]).resolve(strict=True)
-keys = ("program", "working directory")
-values = {key: [] for key in keys}
-properties: list[str] = []
-
-try:
-    lines = snapshot.read_text(encoding="utf-8").splitlines()
-except (OSError, UnicodeError) as exc:
-    raise SystemExit(f"cannot read launchctl service snapshot {snapshot}: {exc}") from exc
-
-for raw_line in lines:
-    line = raw_line.strip()
-    properties_prefix = "properties ="
-    if line == properties_prefix or line.startswith(f"{properties_prefix} "):
-        properties.extend(
-            item.strip().lower()
-            for item in line[len(properties_prefix) :].split("|")
-            if item.strip()
-        )
-    for key in keys:
-        prefix = f"{key} ="
-        if line == prefix or line.startswith(f"{prefix} "):
-            values[key].append(line[len(prefix) :].strip())
-
-
-def canonical_field(key: str) -> Path:
-    observed = values[key]
-    if len(observed) != 1 or not observed[0]:
-        raise SystemExit(
-            f"launchctl snapshot must contain exactly one non-empty {key!r} field; "
-            f"observed {observed!r}"
-        )
-    value = observed[0]
-    if value[0] in {'"', "'"}:
-        if len(value) < 2 or value[-1] != value[0]:
-            raise SystemExit(f"launchctl snapshot has malformed quoted {key}: {value!r}")
-        value = value[1:-1]
-    path = Path(value)
-    if not path.is_absolute():
-        raise SystemExit(f"launchctl snapshot has non-absolute {key}: {value!r}")
-    try:
-        return path.resolve(strict=True)
-    except OSError as exc:
-        raise SystemExit(
-            f"launchctl snapshot {key} cannot be resolved: {value!r}: {exc}"
-        ) from exc
-
-
-def job_arguments(snapshot_lines: list[str]) -> list[str]:
-    """Return the entries of the job's `arguments = { ... }` block."""
-
-    collected: list[str] = []
-    inside = False
-    for raw_line in snapshot_lines:
-        line = raw_line.strip()
-        if not inside:
-            inside = line == "arguments = {"
-        elif line == "}":
-            return collected
-        else:
-            collected.append(line)
-    return collected
-
-
-# The user launchd domain contains many non-runner services. For an
-# unselected label, skip only a job whose program, arguments and working
-# directory neither name nor resolve into the canonical managed pool and that
-# is not shaped like a runner service. Ownership is judged from those three
-# fields ONLY: a non-runner job (e.g. a CI heartbeat) may keep its stdout/stderr
-# logs or environment values under the runner root without running a runner,
-# so scanning the whole snapshot refused restarts over a log path. Resolving
-# the observed fields catches an out-of-pool symlink alias whose raw spelling
-# does not contain the managed root; scanning the arguments also catches a
-# custom wrapper whose ProgramArguments name the runner.
-if allow_unrelated:
-    values["arguments"] = job_arguments(lines)
-    snapshot_text = "\n".join(
-        value for observed_values in values.values() for value in observed_values
-    )
-
-    def snapshot_references_managed_path(text: str, root: Path) -> bool:
-        """Match the managed root as a path component, never a prefix."""
-
-        needle = str(root)
-        offset = 0
-        before_delimiters = " \t\r\n=\"'([{|"
-        after_delimiters = "/ \t\r\n\"')]}|,;"
-        while True:
-            index = text.find(needle, offset)
-            if index < 0:
-                return False
-            end = index + len(needle)
-            before_ok = index == 0 or text[index - 1] in before_delimiters
-            after_ok = end == len(text) or text[end] in after_delimiters
-            if before_ok and after_ok:
-                return True
-            offset = index + 1
-
-    references_managed_root = snapshot_references_managed_path(
-        snapshot_text, managed_root
-    )
-    runner_shaped = False
-    for observed_values in values.values():
-        for raw_value in observed_values:
-            value = raw_value
-            if value and value[0] in {'"', "'"} and len(value) >= 2 and value[-1] == value[0]:
-                value = value[1:-1]
-            path = Path(value)
-            runner_shaped = runner_shaped or path.name == "runsvc.sh"
-            if not path.is_absolute():
-                continue
-            try:
-                resolved = path.resolve(strict=True)
-            except OSError:
-                continue
-            if resolved == managed_root or managed_root in resolved.parents:
-                references_managed_root = True
-    if not references_managed_root and not runner_shaped:
-        sys.exit(5)
-
-
-program = canonical_field("program")
-working_directory = canonical_field("working directory")
-expected_program = (runner_root / "runsvc.sh").resolve(strict=True)
-if program != expected_program or working_directory != runner_root:
-    if working_directory != runner_root:
-        try:
-            foreign_program = (working_directory / "runsvc.sh").resolve(strict=True)
-        except OSError as exc:
-            raise SystemExit(
-                "retained launchd service has an unverifiable foreign working directory: "
-                f"working_directory={working_directory}: {exc}"
-            ) from exc
-        if program == foreign_program and program != expected_program:
-            print(
-                "retained launchd service is proven foreign: "
-                f"program={program}, working_directory={working_directory}",
-                file=sys.stderr,
-            )
-            sys.exit(3)
-        # program == foreign_program == expected_program means the foreign
-        # WorkingDirectory's runsvc.sh symlinks back to THIS runner's executable,
-        # so the service actually runs this runner: ambiguous ownership, not
-        # proven foreign. Fall through to the exit-2 path below rather than emit
-        # the skippable exit-3, matching runner_launchagent.py's _service_identity
-        # (hstack#1457): assert_no_other_loaded_runner_owner skips only exit 3, so
-        # an exit-3 here would let the missing-metadata install create a duplicate
-        # service over a live second owner.
-    print(
-        "retained launchd service identity is ambiguous for selected runner: "
-        f"program={program}, expected_program={expected_program}, "
-        f"working_directory={working_directory}, expected_working_directory={runner_root}",
-        file=sys.stderr,
-    )
-    sys.exit(2)
-if require_keepalive and "keepalive" not in properties:
-    print(
-        "retained launchd service is not persistent: "
-        f"properties={properties!r}, expected keepalive",
-        file=sys.stderr,
-    )
-    sys.exit(4)
-PY
-
+# 0: the snapshot in $1 is this runner's service; with $2, also a persistent one.
 verify_loaded_launchagent_snapshot() {
-  local snapshot_file="$1"
-  local require_keepalive="${2:-0}"
-  local allow_unrelated="${3:-0}"
-
-  "$RUNNER_MAINTAIN_PYTHON" -I - "$snapshot_file" "$runner_dir" "$require_keepalive" "$allow_unrelated" "$RUNNERS_ROOT" <<<"$SNAPSHOT_IDENTITY_PY"
+  "$RUNNER_MAINTAIN_PYTHON" -I "$PERSISTENCE_TOOL" verify-snapshot --snapshot "$1" \
+    --runner-root "$runner_dir" --managed-root "$RUNNERS_ROOT" ${2:+--require-keepalive}
 }
 
 # A failed ``launchctl print`` of the selected label is ``unloaded`` ONLY when
@@ -1538,83 +1408,34 @@ loaded_launchagent_persistence_is_valid() {
 }
 
 # assert_no_other_loaded_runner_owner's helpers share its locals (operation,
-# list_contents, loaded_label, snapshot_file, ...) through dynamic scoping.
+# loaded_label, entries_file, verify_rc, ...) through dynamic scoping.
+assert_no_other_loaded_runner_owner_refuse() {
+  printf 'runner-maintain: %s REFUSED — %s\n' "$operation" "$1" >&2
+  print_prefixed "${2:-launchctl stderr: }" "$verify_text"
+  rm -f "$entries_file" "$answers_file"
+  exit 1
+}
+
 assert_no_other_loaded_runner_owner_list() {
-  list_output="$(mktemp)"
-  list_error="$(mktemp)"
-  set +e
-  launchctl list >"$list_output" 2>"$list_error"
-  list_rc=$?
-  set -e
-  if [[ "$list_rc" -ne 0 ]]; then
-    printf 'runner-maintain: %s REFUSED — failed to enumerate retained LaunchAgents for %s (launchctl list rc=%s).\n' \
-      "$operation" "$runner_name" "$list_rc" >&2
-    sed 's/^/launchctl stderr: /' "$list_error" >&2
-    rm -f "$list_output" "$list_error"
-    exit 1
-  fi
-  rm -f "$list_error"
-  list_contents="$(<"$list_output")"
-  rm -f "$list_output"
+  local list_rc=0
+  launchctl list >"$entries_file" 2>"$answers_file" || list_rc=$?
+  verify_text="$(<"$answers_file")"
+  [[ "$list_rc" -eq 0 ]] || assert_no_other_loaded_runner_owner_refuse \
+    "failed to enumerate retained LaunchAgents for $runner_name (launchctl list rc=$list_rc)."
+  list_contents="$(<"$entries_file")"
 }
 
-assert_no_other_loaded_runner_owner_snapshot() {
-  snapshot_file="$(mktemp)"
-  snapshot_err="$(mktemp)"
-  set +e
-  launchctl print "gui/$(id -u)/$loaded_label" >"$snapshot_file" 2>"$snapshot_err"
-  print_rc=$?
-  set -e
-  if [[ "$print_rc" -ne 0 ]]; then
-    printf 'runner-maintain: %s REFUSED — loaded launchd service %s could not be inspected for retained ownership of %s (launchctl print rc=%s).\n' \
-      "$operation" "$loaded_label" "$runner_name" "$print_rc" >&2
-    sed 's/^/launchctl stderr: /' "$snapshot_err" >&2
-    rm -f "$snapshot_file" "$snapshot_err"
-    exit 1
-  fi
-  rm -f "$snapshot_err"
-}
-
-assert_no_other_loaded_runner_owner_classify() {
-  assert_no_other_loaded_runner_owner_snapshot
-  verify_err="$(mktemp)"
-  set +e
-  verify_loaded_launchagent_snapshot "$snapshot_file" 0 1 2>"$verify_err"
-  verify_rc=$?
-  set -e
-  rm -f "$snapshot_file"
-  case "$verify_rc" in
-    0)
-      printf 'runner-maintain: %s REFUSED — retained loaded launchd service %s also owns runner %s; unload the duplicate label before mutation.\n' \
-        "$operation" "$loaded_label" "$runner_name" >&2
-      rm -f "$verify_err"
-      exit 1
-      ;;
-    3)
-      rm -f "$verify_err"
-      ;;
-    5)
-      rm -f "$verify_err"
-      ;;
-    *)
-      printf 'runner-maintain: %s REFUSED — retained loaded launchd service %s has unknown ownership while inspecting %s.\n' \
-        "$operation" "$loaded_label" "$runner_name" >&2
-      sed 's/^/retained launchd state: /' "$verify_err" >&2
-      rm -f "$verify_err"
-      exit 1
-      ;;
-  esac
-}
-
-assert_no_other_loaded_runner_owner() {
-  local operation="${1:-STOP}"
-  local list_output list_error list_rc list_contents list_line loaded_label snapshot_file snapshot_err
+# One entry per listed job. ``launchctl list`` mixes the services of gui/<uid>
+# and user/<uid>, and ``launchctl print`` finds a service only in its own
+# domain: ask gui, and user only when gui has no such service. A label whose gui
+# job is accounted for (the selected one, which launchagent_loaded reads, or an
+# earlier row) is asked in user alone: another row for it is another job.
+assert_no_other_loaded_runner_owner_entries() {
+  local list_line gui_answered=" $label "
   # Read into locals now that the header test reads all three fields, so no
   # value survives past this function.
   local _pid _status _rest
-  local print_rc verify_err verify_rc
-
-  assert_no_other_loaded_runner_owner_list
+  : >"$entries_file"
   while IFS= read -r list_line; do
     # A blank line carries no job. Anything else MUST yield a label: the
     # whitespace-delimited read below returns an EMPTY one for a job whose
@@ -1638,11 +1459,66 @@ assert_no_other_loaded_runner_owner() {
     if [[ -z "$loaded_label" ]]; then
       printf 'runner-maintain: %s REFUSED — launchctl list row %q names no parseable label while proving %s is singly owned; a whitespace-only label loads as a job this scan cannot identify, so ownership is UNKNOWN. Unload or rename that job before mutating service state.\n' \
         "$operation" "$list_line" "$runner_name" >&2
+      rm -f "$entries_file" "$answers_file"
       exit 1
     fi
-    [[ -z "$label" || "$loaded_label" != "$label" ]] || continue
-    assert_no_other_loaded_runner_owner_classify
+    # A label that holds a blank is cut by the read above, and could then pass
+    # for a duplicate of another job's label: only a whole label is looked up.
+    if [[ "$list_line" != "$_pid"$'\t'"$_status"$'\t'"$loaded_label" ]]; then
+      printf 'runner-maintain: %s REFUSED — launchctl list row %q is not one pid, one status and one label without blanks while proving %s is singly owned; the scan cannot tell which job it is, so ownership is UNKNOWN. Unload or rename that job before mutating service state.\n' \
+        "$operation" "$list_line" "$runner_name" >&2
+      rm -f "$entries_file" "$answers_file"
+      exit 1
+    fi
+    if [[ "$gui_answered" == *" $loaded_label "* ]]; then
+      printf 'user %s\n' "$loaded_label" >>"$entries_file"
+    else
+      printf 'gui,user %s\n' "$loaded_label" >>"$entries_file"
+      gui_answered+="$loaded_label "
+    fi
   done <<<"$list_contents"
+}
+
+# The answer's first text is the domains asked and what each returned.
+assert_no_other_loaded_runner_owner_classify() {
+  local uninspected="loaded launchd service $loaded_label could not be inspected for retained ownership of $runner_name"
+  case "$verify_rc" in
+    3|5) ;;
+    # The user domain has no namesake of a job already accounted for.
+    none) ;;
+    ended)
+      printf 'runner-maintain: %s — launchd service %s ended during the ownership scan for %s: no longer listed (launchctl print: %s).\n' \
+        "$operation" "$loaded_label" "$runner_name" "$identity_output" >&2
+      ;;
+    uninspected) assert_no_other_loaded_runner_owner_refuse "$uninspected (launchctl print: $identity_output)." ;;
+    listed) assert_no_other_loaded_runner_owner_refuse \
+      "$uninspected: still listed, and no domain shows it (launchctl print: $identity_output)." ;;
+    list-failed) assert_no_other_loaded_runner_owner_refuse \
+      "failed to enumerate retained LaunchAgents for $runner_name (launchctl list rc=$identity_output)." ;;
+    0) assert_no_other_loaded_runner_owner_refuse \
+      "retained loaded launchd service $loaded_label also owns runner $runner_name; unload the duplicate label before mutation (launchctl print: $identity_output)." ;;
+    *) assert_no_other_loaded_runner_owner_refuse \
+      "retained loaded launchd service $loaded_label has unknown ownership while inspecting $runner_name." 'retained launchd state: ' ;;
+  esac
+}
+
+assert_no_other_loaded_runner_owner() {
+  local operation="${1:-STOP}"
+  local list_contents loaded_label entries_file answers_file answer_number _domains
+  local verify_rc identity_output verify_text
+
+  entries_file="$(mktemp)"
+  answers_file="$(mktemp)"
+  assert_no_other_loaded_runner_owner_list
+  assert_no_other_loaded_runner_owner_entries
+  ownership_pass "$operation" verify-loaded --managed-root "$RUNNERS_ROOT"
+  exec 3<"$entries_file" 4<"$answers_file"
+  while read -r _domains loaded_label <&3; do
+    next_answer
+    assert_no_other_loaded_runner_owner_classify
+  done
+  exec 3<&- 4<&-
+  rm -f "$entries_file" "$answers_file"
 }
 
 assert_still_idle() {
@@ -2294,11 +2170,11 @@ reconcile_quiesced_listener_after_mutation() {
 }
 
 # assert_listener_is_unmanaged's helpers share its locals (operation,
-# candidate_list, candidate_plist, verify_rc, err_file, identity_output)
+# entries_file, candidate_plist, verify_rc, verify_text, identity_output)
 # through dynamic scoping. Each per-candidate helper either returns (the
 # candidate is accounted for, scan the next one) or exits (STOP refused).
 assert_listener_is_unmanaged_scan() {
-  candidate_list="$(mktemp)"
+  entries_file="$(mktemp)"
   scan_err="$(mktemp)"
   set +e
   # Filenames are not launchd identities: a runner service can be renamed to
@@ -2307,21 +2183,20 @@ assert_listener_is_unmanaged_scan() {
   # readable, provably foreign service -- or one that is out of scope because
   # it never mentions a runner at all (hstack#1537).
   find "$launchagents" -maxdepth 1 -name '*.plist' -print \
-    >"$candidate_list" 2>"$scan_err"
+    >"$entries_file" 2>"$scan_err"
   scan_rc=$?
   set -e
   if [[ "$scan_rc" -ne 0 ]]; then
     printf 'runner-maintain: %s REFUSED — failed to inspect LaunchAgents for %s (find rc=%s).\n' \
       "$operation" "$runner_name" "$scan_rc" >&2
     sed 's/^/find stderr: /' "$scan_err" >&2
-    rm -f "$candidate_list" "$scan_err"
+    rm -f "$entries_file" "$scan_err"
     exit 1
   fi
   rm -f "$scan_err"
 }
 
 assert_listener_is_unmanaged_owned() {
-  rm -f "$err_file"
   # The exact discovered plist is safe only because its verified internal
   # label is the service stop_service will mutate. Any second plist for the
   # same runner leaves ownership ambiguous and must block every STOP path.
@@ -2330,7 +2205,7 @@ assert_listener_is_unmanaged_owned() {
   fi
   printf 'runner-maintain: %s REFUSED — LaunchAgent plist %s claims its runner dir for %s in addition to the %s service; repair duplicate or hidden service ownership before mutating service state.\n' \
     "$operation" "$candidate_plist" "$runner_name" "${plist:-undiscovered}" >&2
-  rm -f "$candidate_list"
+  rm -f "$entries_file" "$answers_file"
   exit 1
 }
 
@@ -2338,21 +2213,20 @@ assert_listener_is_unmanaged_foreign() {
   if [[ -z "$identity_output" || "$identity_output" == *$'\n'* ]]; then
     printf 'runner-maintain: %s REFUSED — proven-foreign LaunchAgent plist %s returned an invalid internal Label %q; refusing to skip an identity that cannot be compared with selected label %s.\n' \
       "$operation" "$candidate_plist" "$identity_output" "${label:-<missing>}" >&2
-    sed 's/^/verify-identity stderr: /' "$err_file" >&2
-    rm -f "$err_file" "$candidate_list"
+    print_prefixed 'verify-identity stderr: ' "$verify_text"
+    rm -f "$entries_file" "$answers_file"
     exit 1
   fi
   if [[ -n "$label" && "$identity_output" == "$label" ]]; then
     printf 'runner-maintain: %s REFUSED — proven-foreign LaunchAgent plist %s reuses selected launchd Label %s; label ownership is ambiguous and mutation could target the foreign runner.\n' \
       "$operation" "$candidate_plist" "$label" >&2
-    sed 's/^/verify-identity stderr: /' "$err_file" >&2
-    rm -f "$err_file" "$candidate_list"
+    print_prefixed 'verify-identity stderr: ' "$verify_text"
+    rm -f "$entries_file" "$answers_file"
     exit 1
   fi
   # Same reason as the discovery loop above: a skipped plist says so, with
   # the skip list and declaring line when a declaration is what spared it.
-  sed 's/^/verify-identity skipped: /' "$err_file" >&2
-  rm -f "$err_file"
+  print_prefixed 'verify-identity skipped: ' "$verify_text"
 }
 
 assert_listener_is_unmanaged_out_of_scope() {
@@ -2364,12 +2238,11 @@ assert_listener_is_unmanaged_out_of_scope() {
   if [[ -n "$label" && "$identity_output" == "$label" ]]; then
     printf 'runner-maintain: %s REFUSED — out-of-scope LaunchAgent plist %s reuses selected launchd Label %s; label ownership is ambiguous and mutation could target it.\n' \
       "$operation" "$candidate_plist" "$label" >&2
-    sed 's/^/verify-identity stderr: /' "$err_file" >&2
-    rm -f "$err_file" "$candidate_list"
+    print_prefixed 'verify-identity stderr: ' "$verify_text"
+    rm -f "$entries_file" "$answers_file"
     exit 1
   fi
-  sed 's/^/verify-identity out of scope: /' "$err_file" >&2
-  rm -f "$err_file"
+  print_prefixed 'verify-identity out of scope: ' "$verify_text"
 }
 
 assert_listener_is_unmanaged_inert() {
@@ -2382,8 +2255,7 @@ assert_listener_is_unmanaged_inert() {
   # ~/Library/LaunchAgents with nothing pointing at it.
   printf 'runner-maintain: %s skipping INERT LaunchAgent plist %s while proving %s is singly owned — it parses but launchd can never load it, so it manages no runner and has no label to compare. The file itself is worth fixing or removing.\n' \
     "$operation" "$candidate_plist" "$runner_name" >&2
-  sed 's/^/verify-identity stderr: /' "$err_file" >&2
-  rm -f "$err_file"
+  print_prefixed 'verify-identity stderr: ' "$verify_text"
 }
 
 assert_listener_is_unmanaged_refuse() {
@@ -2393,18 +2265,13 @@ assert_listener_is_unmanaged_refuse() {
   # launchd/kernel checks observed reaching this runner root (hstack#1542).
   printf 'runner-maintain: %s REFUSED — failed to inspect LaunchAgent plist %s while proving %s is singly owned (verify-identity rc=%s; only a proven-foreign rc=3, an inert rc=4 or an out-of-scope rc=6 may be skipped, and rc=5 means the operator skip list disagrees with what was observed: a live finding that contradicts a declaration, a declared plist that is gone, or a declared label the plist no longer carries).\n' \
     "$operation" "$candidate_plist" "$runner_name" "$verify_rc" >&2
-  sed 's/^/verify-identity stderr: /' "$err_file" >&2
-  rm -f "$err_file" "$candidate_list"
+  print_prefixed 'verify-identity stderr: ' "$verify_text"
+  rm -f "$entries_file" "$answers_file"
   exit 1
 }
 
 assert_listener_is_unmanaged_classify() {
-  err_file="$(mktemp)"
-  set +e
-  identity_output="$("$RUNNER_MAINTAIN_PYTHON" -I "$PERSISTENCE_TOOL" verify-identity \
-    --plist "$candidate_plist" --runner-root "$runner_dir" 2>"$err_file")"
-  verify_rc=$?
-  set -e
+  next_answer
   case "$verify_rc" in
     0) assert_listener_is_unmanaged_owned ;;
     3) assert_listener_is_unmanaged_foreign ;;
@@ -2419,8 +2286,8 @@ assert_listener_is_unmanaged() {
   # this runner. Even a loaded, discovered service can have a second loaded
   # plist that would survive stopping the selected label.
   local operation="${1:-STOP}"
-  local launchagents candidate_list scan_err scan_rc
-  local candidate_plist verify_rc err_file identity_output
+  local launchagents entries_file answers_file answer_number scan_err scan_rc
+  local candidate_plist verify_rc verify_text identity_output
 
   require_persistence_helper
   launchagents="$HOME/Library/LaunchAgents"
@@ -2436,13 +2303,15 @@ assert_listener_is_unmanaged() {
   fi
 
   assert_listener_is_unmanaged_scan
-  exec 3<"$candidate_list"
+  answers_file="$(mktemp)"
+  ownership_pass "$operation" verify-identities
+  exec 3<"$entries_file" 4<"$answers_file"
   while IFS= read -r candidate_plist <&3; do
     [[ -n "$candidate_plist" ]] || continue
     assert_listener_is_unmanaged_classify
   done
-  exec 3<&-
-  rm -f "$candidate_list"
+  exec 3<&- 4<&-
+  rm -f "$entries_file" "$answers_file"
   # On-disk plists are not a complete ownership inventory: launchd retains a
   # loaded job after its plist is deleted or replaced. Classify every other
   # live label by its retained Program and WorkingDirectory. Labels are not a

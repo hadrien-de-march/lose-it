@@ -1,4 +1,4 @@
-"""The macOS LaunchAgent that runs ``issue_flow hourly``: its plist, its install and its state.
+"""The macOS LaunchAgent that runs ``issue_flow hourly``, or another package's verb: its plist, install and state.
 
 ``install`` is a person's command; no agent and no sync loads it. The plist carries the interpreter, this checkout, a
 PATH and one log file: no token, no login, and no name that is not read from the repository's own config. The label
@@ -33,10 +33,26 @@ class Agent:
     home: Path
     shell: Shell
     minute: int = DEFAULT_MINUTE
+    #: Another job of this checkout names itself, its ``scripts/`` package and its verb.
+    job: str = "issue-flow"
+    script: str = "issue_flow"
+    verb: str = "hourly"
+    #: Set: run every so many seconds in place of once an hour at ``minute``.
+    every_seconds: int | None = None
 
     @property
     def label(self) -> str:
-        return f"com.hstack.issue-flow.{self.repo.rpartition('/')[2]}"
+        return f"com.hstack.{self.job}.{self.repo.rpartition('/')[2]}"
+
+    @property
+    def schedule(self) -> dict[str, object]:
+        if self.every_seconds is not None:
+            return {"StartInterval": self.every_seconds}
+        return {"StartCalendarInterval": {"Minute": self.minute}}
+
+    @property
+    def cadence(self) -> str:
+        return f"every hour at minute {self.minute}" if self.every_seconds is None else f"every {self.every_seconds} s"
 
     @property
     def plist(self) -> Path:
@@ -68,7 +84,7 @@ def _tool_folders() -> list[str]:
 
 
 def plist_bytes(agent: Agent) -> bytes:
-    """The whole job: once an hour at ``minute``, never at load."""
+    """The whole job on its schedule, never at load."""
     root = agent.config.parent
     folders = [str(root / QUOTA_SHIM), *_tool_folders(), *SYSTEM_PATH]
     environment = {"HOME": str(agent.home), "PATH": ":".join(folders)}
@@ -76,11 +92,11 @@ def plist_bytes(agent: Agent) -> bytes:
         environment["GH_CONFIG_DIR"] = agent.shell.env["GH_CONFIG_DIR"]
     job = {
         "Label": agent.label,
-        "ProgramArguments": [sys.executable, str(root / "scripts" / "issue_flow"), "--config", str(agent.config),
-                             "hourly"],
+        "ProgramArguments": [sys.executable, str(root / "scripts" / agent.script), "--config", str(agent.config),
+                             agent.verb],
         "EnvironmentVariables": environment,
         "WorkingDirectory": str(root),
-        "StartCalendarInterval": {"Minute": agent.minute},
+        **agent.schedule,
         "RunAtLoad": False,
         # launchd's default class runs a job below the user's own work, and on a loaded host its calls then stall.
         "ProcessType": "Interactive",
@@ -106,7 +122,7 @@ def install(agent: Agent) -> None:
     if loaded:
         agent.ctl("bootout", agent.service)
     agent.ctl("bootstrap", agent.service.rsplit("/", 1)[0], str(plist))
-    print(f"installed and loaded {agent.label}: every hour at minute {agent.minute}; log {agent.log}")
+    print(f"installed and loaded {agent.label}: {agent.cadence}; log {agent.log}")
 
 
 def uninstall(agent: Agent) -> None:

@@ -13,14 +13,12 @@ name: Medium Defer Watchdog
 # ``draft-watchdog.yml`` uses for the analogous draft-bypass problem.
 #
 # On a merged PR it reuses the canonical codex-daemon deferral producer to
-# FILE the ``codex:fix`` tracking issue the merge should have produced (owner
-# stamped so ``codex-fix-issue.sh`` accepts it) and then dispatches
-# ``codex-fix.yml`` — a GITHUB_TOKEN-created issue does NOT fire that
-# workflow's ``issues`` trigger (GitHub suppresses GITHUB_TOKEN-originated
-# events), but its ``workflow_dispatch`` entrypoint IS honored. The real-fix
-# PR is produced off post-merge ``main`` (A1b parent-own-code flow).
+# FILE the ``deferred-medium`` tracking issue the merge should have produced.
+# It starts no fixer: the OPEN issue is the whole durable artifact, and the
+# finding is fixed later by a normal follow-up PR off post-merge ``main``
+# (A1b parent-own-code flow).
 #
-# Idempotent: a PR already carrying a ``codex:fix`` tracking issue for the
+# Idempotent: a PR already carrying a ``deferred-medium`` tracking issue for the
 # deferral is a no-op, so the per-merge trigger and the daily sweep are safe
 # to run together.
 
@@ -49,8 +47,8 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
-  # ``workflow_dispatch`` of codex-fix.yml needs actions:write — the
-  # GITHUB_TOKEN-created tracking issue can't fire codex-fix's issue trigger.
+  # The embedded "cancel a closed PR's runs" step cancels workflow runs, which
+  # needs actions:write.
   actions: write
   # The open-stale sweep reads each open PR's ``statusCheckRollup``, which needs
   # both scopes; an explicit block zeroes every scope it omits, so without them
@@ -179,6 +177,44 @@ jobs:
           # the newline is literal and no YAML block indentation leaks in.
           keep_workflows=$'CI Cancel On Close\nMedium Defer Watchdog'
 
+          # merge_gate.run_after_merge_checks (hstack#3856, hstack#6696): on a MERGE, a run of the merged head
+          # with at least one of these advisory lanes unfinished keeps running, so the lane's result still
+          # reports after the merge: the merge gate is review + no conflict, so a PR often merges while its test
+          # lanes (and `quality`) still run. A run with an unfinished agent-review job (it would spend review
+          # budget on a head that already merged), no unfinished job, or jobs that cannot be read is cancelled.
+          run_after_merge_lanes=$'quality'
+          # GitHub creates the `quality` row only once the jobs it `needs` have finished. On a busy pool a PR often
+          # merges before that, so in the `CI` workflow one of those jobs unfinished keeps the run too (hstack#7354).
+          run_after_merge_waits=$'select-runner\nresolve-pr\nfocus-review-gate\nselect-lanes'
+          after_merge_lanes_left() {
+            local jobs jobs_err name lane any_lane review_left
+            jobs_err="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-jobs.XXXXXX")"
+            if ! jobs="$(gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" --paginate \
+                          --jq '.jobs[] | select(.status != "completed") | .name' 2>"$jobs_err")"; then
+              echo "::warning::ci-cancel-on-close: could not read the jobs of run $1 — $(cat "$jobs_err"); cancelling it as before." >&2
+              rm -f "$jobs_err"
+              return 1
+            fi
+            rm -f "$jobs_err"
+            [[ -n "$jobs" ]] || return 1
+            # Both loops read their input to the end, with no break or return inside: leaving a
+            # `< <(printf ...)` early makes printf write into a closed pipe, and a step (SIGPIPE ignored)
+            # then logs `printf: Broken pipe` once per early exit.
+            any_lane=0
+            review_left=0
+            while IFS= read -r name; do
+              while IFS= read -r lane; do
+                if [[ -n "$lane" && ( "$name" == "$lane" || "$name" == "$lane ("* ) ]]; then any_lane=1; fi
+              done < <(printf '%s\n' "$run_after_merge_lanes")
+              while IFS= read -r lane; do
+                # `select-runner` calls a workflow, so its row reads `select-runner / <called job>`.
+                if [[ "$2" == "CI" && ( "$name" == "$lane" || "$name" == "$lane / "* ) ]]; then any_lane=1; fi
+              done < <(printf '%s\n' "$run_after_merge_waits")
+              if [[ "$name" == *[Aa][Gg][Ee][Nn][Tt]*[Rr][Ee][Vv][Ii][Ee][Ww]* ]]; then review_left=1; fi
+            done < <(printf '%s\n' "$jobs")
+            [[ "$any_lane" -eq 1 && "$review_left" -eq 0 ]]
+          }
+
           cancelled=0
           failures=0
           for status in queued in_progress; do
@@ -222,6 +258,23 @@ jobs:
               fi
               if printf '%s\n' "$keep_workflows" | grep -qxF "$wfname"; then
                 echo "keeping run $rid (workflow '$wfname' is close-triggered cleanup)"
+                continue
+              fi
+              # Manual PR CI checks out refs/pull/<pr>/merge, which disappears
+              # at close. It cannot finish as after-merge evidence (#4033).
+              manual_pr_ci=0
+              if [[ "$run_event" == "workflow_dispatch" && "$run_title" == "hstack-manual-pr pr=$PR_NUMBER" ]]; then
+                manual_pr_ci=1
+              fi
+              # A run DISPATCHED on the merged head (the remote test route, scripts/remote-tests.sh) was asked
+              # for as test evidence on that exact commit, which stays fetchable after the branch is deleted
+              # (refs/pull/<pr>/head): it runs to the end, and a red result reports after the merge.
+              if [[ "$live_state" == "MERGED" && "$run_event" == "workflow_dispatch" && "$manual_pr_ci" -eq 0 ]]; then
+                echo "keeping run $rid (workflow '$wfname'): dispatched on the merged head, its test result reports after the merge"
+                continue
+              fi
+              if [[ "$live_state" == "MERGED" && "$manual_pr_ci" -eq 0 ]] && after_merge_lanes_left "$rid" "$wfname"; then
+                echo "keeping run $rid (workflow '$wfname'): a merge_gate.run_after_merge_checks lane is unfinished, and it reports after the merge"
                 continue
               fi
               echo "cancelling run $rid (workflow '$wfname', branch '$HEAD_REF', head '$EVENT_HEAD_SHA', status $status) — PR #$PR_NUMBER $close_reason"

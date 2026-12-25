@@ -106,6 +106,7 @@ _remove_lock_dir_nonrecursive() {
     "$slot_dir/failed_at" \
     "$slot_dir/fail_reason" \
     "$slot_dir/blocked_by_path" \
+    "$slot_dir/blocked_by_path.new" \
     "$slot_dir/session_pid" \
     "$slot_dir/session_pid_start" \
     "$slot_dir/session_id" \

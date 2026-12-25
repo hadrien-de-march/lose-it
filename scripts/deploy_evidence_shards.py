@@ -80,6 +80,7 @@ from deploy_evidence_partition import PartitionFence, by_assignment, recorded_as
 from deploy_evidence_walk import COMPLETE_EVENTS as COMPLETE_EVENTS  # noqa: E402  (re-exported)
 from deploy_evidence_walk import TARGETED_RUN_MARK as TARGETED_RUN_MARK  # noqa: E402  (re-exported)
 from deploy_evidence_walk import accept_at_ttl, note_read, older_partition, quality_only, whole_matrix  # noqa: E402
+from deploy_evidence_walk import outranks  # noqa: E402
 from deploy_evidence_walk import parse_time as _parse_time  # noqa: E402
 
 #: Conclusions of a shard job that actually RAN (a skip or a cancel never did).
@@ -199,12 +200,13 @@ def _truncated(workflow: str) -> str:
 
 
 def _runs(config: EvidenceConfig, source: _Source, query: str) -> Iterator[dict[str, object]]:
-    """The runs the TTL proofs look at: every producer run (read up front), and a caller's runs over the WHOLE
-    window, paged lazily (hstack#6323 deferral: a cap at the newest :data:`MAX_CALLER_RUNS` hid older proofs);
-    a listing cut short raises (UNKNOWN). The red guard walks its own lazy streams (:func:`_walk`)."""
+    """The runs the TTL proofs look at: every producer run (read up front, so sorted), and a caller's runs over the
+    WHOLE window, paged lazily (hstack#6323: a cap at the newest :data:`MAX_CALLER_RUNS` hid older proofs); a listing
+    cut short raises (UNKNOWN). The red guard walks its own lazy streams (:func:`_walk`)."""
     if source.job_prefix:
         return iter_workflow_runs(config.repo, source.workflow, query, login=config.github_login)
-    return iter(workflow_runs(config.repo, source.workflow, query, login=config.github_login))
+    runs = workflow_runs(config.repo, source.workflow, query, login=config.github_login)
+    return iter(sorted(runs, key=lambda run: _newest_first((run, source))))
 
 
 def _ran_whole(config: EvidenceConfig, run: dict[str, object], jobs: list[ShardJob]) -> bool:
@@ -301,8 +303,8 @@ def read_producer_jobs(config: EvidenceConfig, sha: str, now: datetime, *, satis
 
 def _walk(config: EvidenceConfig, source: _Source, query: str) -> Iterator[tuple[dict[str, object], _Source]]:
     """``source``'s runs, lazily, page by page, each tagged with ITS source; :func:`read_newest_per_shard` caps."""
-    for run in iter_workflow_runs(config.repo, source.workflow, query, login=config.github_login):
-        yield run, source
+    yield from ((run, source) for run in iter_workflow_runs(config.repo, source.workflow, query,
+                                                            login=config.github_login))
 
 
 def _newest_first(item: tuple[dict[str, object], _Source]) -> int:
@@ -342,7 +344,7 @@ def _adds_nothing(config: EvidenceConfig, run: dict[str, object], source: _Sourc
     jobs = jobs or _shard_jobs(config, run)
     if jobs and jobs[0].complete and all(job.name in newest for job in jobs):
         return False  # it may end the walk
-    return not any(job.assignment and digests.get(job.name) == job.assignment and job.name not in newest for job in jobs)
+    return not any(job.assignment and digests.get(job.name) == job.assignment and outranks(job, newest) for job in jobs)
 
 
 def read_newest_per_shard(config: EvidenceConfig, sha: str, now: datetime) -> tuple[ShardJob, ...]:
@@ -378,8 +380,7 @@ def read_newest_per_shard(config: EvidenceConfig, sha: str, now: datetime) -> tu
     seen: dict[_Source, int] = {}
     boundary = ""
     capped: _Source | None = None  # the first caller whose cap the walk passed, past a boundary
-    # Lazy on every stream: stopping early reads no further page.
-    for run, source in heapq.merge(*walks, key=_newest_first):
+    for run, source in heapq.merge(*walks, key=_newest_first):  # lazy: stopping early reads no further page
         if _past_cap(seen, source) and capped is None:
             if not boundary:
                 raise HistoryTruncatedError(_truncated(source.workflow))
@@ -392,8 +393,7 @@ def read_newest_per_shard(config: EvidenceConfig, sha: str, now: datetime) -> tu
         jobs, older = _read_run(config, run, source, sha, cache, fences[source], base)
         if older and not boundary:
             boundary = older_partition(base, run, source.workflow)
-        for job in (job for job in jobs if job.counts):  # a job assigned otherwise is no evidence either way
-            newest.setdefault(job.name, job)
+        newest |= {job.name: job for job in jobs if outranks(job, newest)}
         if jobs and jobs[0].complete and all(job.name in newest for job in jobs):  # a job assigned otherwise reads on
             break
     return tuple(newest.values())

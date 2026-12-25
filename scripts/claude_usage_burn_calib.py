@@ -122,10 +122,11 @@ class Calibration:
 def _week_segments(readings: Sequence[Reading]) -> list[list[Reading]]:
     """Consecutive readings of ONE week; a weekly reset between two readings starts a new segment.
 
-    A reset is known three ways: a reading at or after the latest reset instant recorded in the segment, a
+    A reset is known four ways: a reading at or after the latest reset instant recorded in the segment, a
     LOWER weekly percent (hstack#3327), and a reading a full week after the previous one (hstack#3921). The
     second alone misses a reset that is followed by more usage than the week before had (5% Monday, reset
     Tuesday, 8% Thursday). The third catches that case when no reset instant was recorded.
+    The fourth is a reading whose own reset instant puts the start of its week after the previous reading.
     """
     segments: list[list[Reading]] = []
     rollover: datetime | None = None
@@ -157,7 +158,9 @@ def _week_apart(previous: Reading, reading: Reading) -> bool:
 
 
 def _another_week(previous: Reading, reading: Reading) -> bool:
-    return reading.weekly_percent < previous.weekly_percent or _week_apart(previous, reading)
+    began = None if reading.week_resets_at is None else reading.week_resets_at.astimezone(UTC) - WEEK
+    return (reading.weekly_percent < previous.weekly_percent or _week_apart(previous, reading)
+            or (began is not None and previous.at < began))
 
 
 def opens_a_week(readings: Sequence[Reading], reading: Reading) -> bool:
@@ -174,8 +177,7 @@ def _implicit_pair(first: Reading, weights: Weights) -> tuple[float, float] | No
 
 
 def own_readings(readings: Sequence[Reading], account: str | None) -> list[Reading]:
-    """The readings of ``account`` (None: of the newest reading's), in order; none when that names no account."""
-    account = account or (readings[-1].account if readings else None)
+    """The readings of ``account``, in order; none for an account that is not known (None)."""
     return [reading for reading in readings if account is not None and reading.account == account]
 
 
@@ -205,11 +207,13 @@ def _segment_rate(segment: list[Reading], weights: Weights, week: int) -> tuple[
 
 
 def compute_calibration(readings: Sequence[Reading], weights: Weights, as_of: datetime | None = None,
-                        account: str | None = None) -> Calibration:
+                        account: str | None = "") -> Calibration:
     """Pool one account's consecutive readings per week segment; a lower reading (week reset) starts a new one.
     ``as_of`` is the instant the label describes (a reading just recorded, a gauge's now); without one, no expiry is
-    judged. ``account`` is whose rate is wanted (the login in use); None takes the newest reading's account."""
-    account = account or (readings[-1].account if readings else None)
+    judged. ``account`` is whose rate is wanted: None is a login that is not known, so no rate; left out, it is the
+    newest reading's account."""
+    if account == "":
+        account = readings[-1].account if readings else None
     readings = own_readings(readings, account)
     segments: list[SegmentRate] = []
     ignored = 0

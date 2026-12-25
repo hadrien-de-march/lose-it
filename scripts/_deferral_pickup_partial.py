@@ -17,9 +17,10 @@ fold line per moved section instead of a ``Sections:`` line. Its pickup seals th
 each open section the ``Sections:`` line does not name must have a fold line that verifies on its destination
 (``_deferral_theme_fold_lines.fold_problems``, the close check's own test). A fold that left a section unmoved, or
 one the destination does not count, or a ledger PR that does not close its source or also closes the destination,
-is a partial: NOT sealed, each problem named on stderr; an unreadable destination or closing list fails the pickup
-(exit 1). The destination of a verified fold line holds the same ``(parent, Source SHA)`` by construction, so it
-is not a competing sibling tracker for that pickup (:func:`fold_destinations`). Before hstack#5740 the pickup read
+is a partial: NOT sealed, each problem named on stderr; an unreadable or CLOSED destination, or an unreadable
+closing list, fails the pickup (exit 1). The destination of a verified fold line holds the same
+``(parent, Source SHA)`` by construction, so it is no competing sibling tracker for that pickup
+(:func:`fold_destinations`). Before hstack#5740 the pickup read
 only the ``Sections:`` line, so every fold ledger PR needed a hand seal to pass the close check.
 
 Stdlib only, like its siblings: ``deferral_pickup`` loads it from ``scripts/``.
@@ -87,9 +88,10 @@ def partial_follow_up(repo: str, state: SectionState, follow_up: int) -> str | N
 
 
 def destination_reader(repo: str) -> CountedFor:
-    """The counted sections of a fold destination, read once per tracker. A sealed or CLOSED destination is a
-    ``ThemeSectionError`` (``fold_problems`` names it, as the close check's ``counted_reader`` does); an unreadable
-    one is a ``PickupCheckError`` (exit 1): a failed read never passes as a partial fold."""
+    """The counted sections of a fold destination, read once per tracker. A sealed destination is a
+    ``ThemeSectionError`` (``fold_problems`` names it, as the close check's ``counted_reader`` does); an unreadable or
+    CLOSED one is a ``PickupCheckError`` (exit 1): neither a failed read nor a fold whose destination nobody works any
+    more passes as a partial fold, whose exit 0 a script running the printed seal command takes for success."""
 
     @cache
     def read(tracker: int) -> Sequence[Section]:
@@ -101,8 +103,8 @@ def destination_reader(repo: str) -> CountedFor:
             raise ThemeSectionError(f"theme tracker #{tracker} is sealed by #{state.sealed_by}, so it takes no "
                                     "section; fold into an open tracker of the theme instead")
         if not _is_open(repo, tracker):  # closed by hand it carries no seal, and nobody works its sections
-            raise ThemeSectionError(f"theme tracker #{tracker} is closed, so the sections moved there would be "
-                                    "dropped; fold into an open tracker of the theme instead")
+            raise PickupCheckError(f"theme tracker #{tracker} is closed, so the sections moved there would be "
+                                   "dropped; fold into an open tracker of the theme instead")
         return state.counted
 
     return read

@@ -833,7 +833,7 @@ jobs:
           # partial write still publishes the lines it wrote, so a refused
           # fast_platform_pr_tests used to leave fast_platform=true live (hstack#4496).
           rule = {"fast_platform": raw.get("fast_platform", True),
-                  "fast_platform_pr_tests": raw.get("fast_platform_pr_tests", False)}
+                  "fast_platform_pr_tests": raw.get("fast_platform_pr_tests", True)}
           bad = [f"base .hstack.yaml: {key} must be a boolean (true/false); got {value!r}"
                  for key, value in rule.items() if not isinstance(value, bool)]
           if bad:
@@ -1885,16 +1885,17 @@ jobs:
             echo "Expected scripts/run-local-quality-gate.sh when templates.scripts is enabled."
             exit 1
           fi
-          # The base fast_platform rule runs the static gate only, unless the
-          # base also sets fast_platform_pr_tests: true. Then the full gate
-          # below runs (the consumer hook run-local-quality-gate.local.sh
-          # included) inside this same never-waived quality job (hstack#4475).
+          # Under the base fast_platform rule the full gate below runs, tests
+          # and the consumer hook run-local-quality-gate.local.sh included
+          # (hstack#7354). The base key fast_platform_pr_tests: false keeps
+          # the static gate only (hstack#4475). Under merge.gate:
+          # review_and_no_conflict a red result is a report, not a merge gate.
           if [[ "$FAST_PLATFORM" == "true" && "$FAST_PLATFORM_PR_TESTS" != "true" ]]; then
             bash scripts/run-local-quality-gate.sh --static
             exit $?
           fi
           if [[ "$FAST_PLATFORM" == "true" ]]; then
-            echo "fast platform rule ON with fast_platform_pr_tests: true (base .hstack.yaml): running the PR-time tests."
+            echo "fast platform rule ON, fast_platform_pr_tests not false (base .hstack.yaml): running the PR-time tests."
           fi
           # Cap concurrent HEAVY lanes across EVERY repo sharing this
           # self-hosted host. GitHub ``concurrency`` groups are per-repository,
@@ -2039,6 +2040,9 @@ jobs:
         # The seventh call is the ALEMBIC check: a change that adds or edits a migration declares its class and
         # leaves the graph at one head. A repository with no alembic environment prints nothing. The ``alembic``
         # block's ``migration_classes: false`` and ``single_head: false`` at the base relax it.
+        # The eighth call reads the lines this PR ADDS under ``quality.added_line_rules.paths``: a failure nothing
+        # reports, a non-atomic write of shared state, a snapshot a scheduled job reads with no age check. Each rule
+        # is ``fail``, ``warn`` (default) or ``off`` at the base; byte-exact hstack renders are skipped.
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -2047,7 +2051,7 @@ jobs:
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
         run: |
           set -euo pipefail
-          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py check_alembic_migrations.py ratchet_inherited_failures.py ratchet_base_record.py; do
+          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py check_alembic_migrations.py check_added_lines.py ratchet_inherited_failures.py ratchet_base_record.py; do
             if [ ! -f "scripts/${gate}" ]; then
               echo "Expected scripts/${gate} when templates.scripts is enabled."
               exit 1
@@ -2082,6 +2086,7 @@ jobs:
           python3.12 scripts/check_followup_closes_tracker.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_runner_targets.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_alembic_migrations.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
+          python3.12 scripts/check_added_lines.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
 
       - name: Record-coupled guard tests
         # The guard tests ``quality.record_coupled_tests`` of ``.hstack.yaml`` couples to the files this PR changes: a
@@ -2104,6 +2109,18 @@ jobs:
             export PYTHONPATH="${record_deps}${PYTHONPATH:+:$PYTHONPATH}"
           fi
           python3.12 scripts/record_coupled_tests.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Interface contract versions
+        # A change that breaks a field of a declared interface contract gives the interface a new version
+        # (``docs/deploy-contracts.md``). The opt-in ``deploy`` group ships the script, and turning that group on moves
+        # no file of another group, so the step is always here and looks for the script: a repository without the
+        # group runs nothing. One that declares no contract gets no output. A finding is a warning annotation under
+        # ``report_only``, the default, until ``deploy.contracts.change_check: enforce`` is on the base.
+        run: |
+          set -euo pipefail
+          if [ -f scripts/deploy_contract_change.py ]; then
+            python3.12 scripts/deploy_contract_change.py --merge-commit HEAD
+          fi
 
 
       - name: Fail-fast — cancel run on failure to free sibling runners
@@ -2128,7 +2145,10 @@ jobs:
         # sibling a cancel frees is the queued Agent Review, whose verdict then
         # waited for exact-job reruns (hstack: 8 of the 43 slowest first verdicts
         # over 7 days, 175 of their 758 min, measured 2026-12-06). Declared PR
-        # lanes run under the rule too, so a render that has them keeps the cancel.
+        # lanes run under the rule too, so a render that has them keeps the cancel,
+        # unless this lane is a report (hstack#7354): the cancel would then take the
+        # Agent Review with it and let a red test hold the merge, and it would stop
+        # `quality (report)` from posting the red of a PR that has already merged.
         # An empty output (the reader failed, or was skipped outside a PR) cancels
         # too, and a warning names how the reader ended.
         if: failure()
@@ -2138,15 +2158,16 @@ jobs:
           FAST_PLATFORM: ${{ needs.focus-review-gate.outputs.fast_platform }}
           FOCUS_REVIEW_GATE_RESULT: ${{ needs.focus-review-gate.result }}
           DECLARED_PR_LANES: "false"
+          QUALITY_REPORTS: "true"
         run: |
           lane="quality"
           if [ -z "$FAST_PLATFORM" ]; then
             echo "::warning title=Fail-fast read no base rule::focus-review-gate ended '${FOCUS_REVIEW_GATE_RESULT}' with no fast_platform output, so fail-fast requests a cancel, as without the rule."
             printf '**Fail-fast read no base `fast_platform` rule:** `focus-review-gate` ended `%s` with no output, so fail-fast requests a cancel, as without the rule.\n\n' "$FOCUS_REVIEW_GATE_RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$FAST_PLATFORM" = "true" ] && [ "$DECLARED_PR_LANES" = "false" ]; then
-            echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. The run is NOT cancelled: under the base fast_platform rule no PR test lane runs, so there is no test lane to free. If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. Open the '${lane}' log."
-            printf '## CI failed in the `%s` lane\n\nThe run was **not** cancelled: under the base `fast_platform` rule no PR test lane runs, so there is no test lane to free. If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FAST_PLATFORM" = "true" ] && { [ "$DECLARED_PR_LANES" = "false" ] || [ "$QUALITY_REPORTS" = "true" ]; }; then
+            echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. The run is NOT cancelled: under the base fast_platform rule this lane is a report, not a merge gate (hstack#7354). If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. Open the '${lane}' log."
+            printf '## CI failed in the `%s` lane\n\nThe run was **not** cancelled: under the base `fast_platform` rule this lane is a report, not a merge gate (hstack#7354). If this run has an Agent Review (a draft PR has none), wait for its verdict and fix both in one push. **The real failure is in `%s`.**\n' "$lane" "$lane" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "::error title=CI failed in the ${lane} lane::The '${lane}' lane FAILED. Requesting a cancel of the run to free sibling self-hosted runners (fleet-wide fail-fast). If GitHub accepts it, the OTHER lanes show 'cancelled' as a SIDE EFFECT — they did not independently fail. The real failure is in '${lane}' — open its log."
@@ -2158,6 +2179,58 @@ jobs:
             printf '\n**The cancel request failed** for `%s` run `%s` (gh exited %s): the sibling lanes were **not** cancelled. **The real failure is still in `%s`.**\n' "${{ github.repository }}" "${{ github.run_id }}" "$cancel_rc" "$lane" >> "$GITHUB_STEP_SUMMARY"
             exit "$cancel_rc"
           fi
+
+
+  quality-report:
+    # A red `quality` on a PR that has ALREADY MERGED (hstack#7354): the merge gate is review + no conflict, so a PR
+    # can merge while its tests still run, and nobody reads its rows any more. Before the merge the red row IS the
+    # report, so the script posts nothing then. The name is the lane's matrix spelling, which the merged-close
+    # canceller and the merge gate read like `quality`.
+    name: quality (report)
+    needs: [quality]
+    if: ${{ !cancelled() && needs.quality.result == 'failure' && github.event_name == 'pull_request' }}
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: runner-self-hosted-${{ github.workflow }}-quality-report-${{ github.event.pull_request.number || github.run_id }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Isolate $TMPDIR for this CI job
+        # See ``quality`` job for the full rationale (hstack#652).
+        shell: bash
+        run: |
+          JOB_TMP="${RUNNER_TEMP}/hstack-job-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+          mkdir -p "$JOB_TMP"
+          echo "TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+          echo "HSTACK_WORKTREE_LOCK_TMPDIR=$JOB_TMP" >> "$GITHUB_ENV"
+          echo "Isolated TMPDIR=$JOB_TMP for job ${{ github.job }} (run ${{ github.run_id }} attempt ${{ github.run_attempt }})"
+
+      - uses: actions/checkout@v4
+        with:
+          # Only the reporter, in a directory of its own: a sparse checkout at the workspace root would leave a
+          # persistent runner's shared workspace partial (hstack#3882).
+          path: quality-report
+          sparse-checkout: scripts/pytest_targeted_report.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Post the red result on the merged PR and file it as an issue
+        working-directory: quality-report
+        env:
+          LANE: quality
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/pytest_targeted_report.sh
+
 
   shellcheck:
     name: shellcheck safety hooks
@@ -4023,7 +4096,15 @@ jobs:
           else
             echo "::warning title=Codex weekly-headroom helper missing on main::${reviewer_src_headroom} is absent on main, so every codex reviewer rung will be skipped as WEEKLY-HEADROOM-UNPROVABLE (fail closed). Run hstack sync to render it beside agent-review.sh."
           fi
-          # Its token refresher (hstack#6072), loaded by path from beside the helper
+          # The Grok weekly-reserve helper (founders' decision 2026-12-24), staged from TRUSTED MAIN for
+          # the same reason. A main without it leaves none: grok is then asked only as the last resort.
+          reviewer_src_grok_headroom="$(dirname "${reviewer_src_sh}")/grok_weekly_headroom.py"
+          if [[ -f "${reviewer_src_grok_headroom}" ]]; then
+            cp "${reviewer_src_grok_headroom}" .hstack-reviewer/grok_weekly_headroom.py
+          else
+            echo "::warning title=Grok weekly-reserve helper missing on main::${reviewer_src_grok_headroom} is absent on main, so the grok reviewer rung is asked only when no other reviewer gives a verdict. Run hstack sync to render it beside agent-review.sh."
+          fi
+          # The codex helper's token refresher (hstack#6072), loaded by path from beside the helper
           # after a 401: it reads and REWRITES auth.json and posts the refresh token,
           # so it too comes from TRUSTED MAIN only. A main without it leaves none:
           # a 401 then stays WEEKLY-HEADROOM-UNPROVABLE, as before.
@@ -4063,7 +4144,7 @@ jobs:
           # _theme_inventory_scope.theme_scope and their import closure), staged from TRUSTED MAIN's scripts/ like the helper above, never from the
           # PR head. A main without them leaves none: a theme tracker is then an INCOMPLETE row, so its
           # follow-up cannot defer (fail closed).
-          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_ledger_lines _deferral_original_main_fix _own_pr_review_state_followup _deferral_theme_tick_bound gh_backoff; do
+          for reviewer_module in _deferral_theme_sections _own_pr_review_state_manifest _own_pr_review_state_citations _own_pr_review_state_parse _own_pr_review_state_records _deferral_tracker_grammar _deferral_theme_fold_lines _deferral_theme_close _theme_inventory_scope _theme_void_bodies _deferral_original_dismissal _deferral_ledger_lines _deferral_original_main_fix _own_pr_review_state_followup _deferral_theme_tick_bound _deferral_pr_diff gh_backoff; do
             if [[ -f "_reviewer_main/scripts/${reviewer_module}.py" ]]; then
               cp "_reviewer_main/scripts/${reviewer_module}.py" ".hstack-reviewer/${reviewer_module}.py"
             else

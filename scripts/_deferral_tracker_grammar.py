@@ -1,54 +1,33 @@
 """THE grammar of a deferral tracker's text, read alike by every tool that folds, hashes or grades it (hstack#5769).
 
-Before hstack#5769 three readers each carried their own copy and disagreed on real QTP trackers, parking two fold
-ledger PRs (QTP #23681 and #23682):
+Before hstack#5769 three readers each carried their own copy and disagreed on real QTP trackers:
 
-* the per-parent TITLE: the fold tool read ``Deferred MEDIUM findings from #<parent>`` (end anchored) and
-  ``deferred-medium: #<parent> ...``, while QTP's review verifier (``agent_review_original_mediums_fold``) read
-  ``(Deferred|Follow-up) MEDIUM(s| findings) from #<parent>``. :func:`per_parent_number` accepts the union, and the
-  fold tool, the close check and a consumer's verifier import it;
-* the per-parent RECORDS: the fold tool kept only what follows the ``**Source SHA:**`` line, so QTP #22252's opening
-  record line ``Deferred MEDIUMs from #22247 ...`` never reached its section and the verifier refused the fold.
-  :func:`per_parent_records` keeps every line of the body verbatim but the ``owner:`` and ``**Source SHA:**`` header;
-* a LOW HEADING: the originals manifest skipped only ``LOW`` / ``LOW (n)``, so QTP #23139's ``## LOW (advisory,
-  carried for the same follow-up)`` item read as an original (115) where the review's item grammar read 114, and
-  the review failed closed. :func:`heading_kind` is the item grammar's reading (a LOW, advisory or "also carried"
-  heading opens a non-originals block; a MEDIUM or HIGH one reopens the originals);
-* a NUMBERED section: QTP #23136's section for #22109 lists ``1. **<title>** (`<file>:<line>`). <text>`` items and
-  no ``- [<file>:<line>]`` bullet, which the manifest refused. :func:`numbered_records` reads each top-level numbered
-  item whose first line cites a ``path:line`` as one record, and refuses a numbered item that cites none;
-* a PATH-ONLY numbered item: QTP #23136's section for #22271 opens ``1. **MEDIUM** `<file>` `<symbol>`: ...``, a
-  file and no line, so every follow-up of that tracker failed its review with no verdict (QTP #24125, 2026-12-06).
-  With ``path_only`` (the theme section reader's mode, which the writer proves a section with, so the writer and
-  every reader agree) such an item is a record of the file alone, line ``None``, exactly as a ``[<file>]`` bracket
-  record already is; it stays bound to its section's Source SHA. An item citing neither is still refused;
-* a PLAIN fix proposal: a local shadow review writes a record's fix as a ``Fix proposal:`` line (optionally bold) and
-  a code fence, with no ``<details>`` line, so the manifest took the proposal into the finding text while the
-  review's item grammar stopped at the statement (QTP #25688, tracker #25203). :data:`PROPOSAL_START_RE` is THE end
-  of a statement for both, and :func:`drop_plain_proposals` takes such a proposal out of the opener count.
+* the per-parent TITLE: :func:`per_parent_number` accepts the union of the shapes the fold tool and QTP's review
+  verifier read (the per-parent RECORDS: ``_deferral_theme_fold_lines.per_parent_records``);
+* a LOW HEADING: :func:`heading_kind` is the item grammar's reading (QTP #23139's ``## LOW (advisory, carried for the
+  same follow-up)`` item read as an original where the review read none, and the review failed closed);
+* a NUMBERED section (QTP #23136, parent #22109: ``1. **<title>** (`<file>:<line>`). <text>``): :func:`numbered_records`
+  reads each top-level numbered item as one record and refuses one that cites nothing. With ``path_only``, the mode of
+  the theme section's reader and writer, an item may cite a file and no line (parent #22271). A file that OPENS the item
+  is its citation whatever ``path:line`` comes later (:func:`clear_citation`); a slash in prose (``and/or``) is no file;
+* a PLAIN fix proposal (``Fix proposal:`` and a code fence, no ``<details>``; QTP #25688): :data:`PROPOSAL_START_RE` is
+  THE end of a statement for both readers, and :func:`drop_plain_proposals` leaves it out of the opener count.
 
-It also holds :func:`review_setting`, the ``review.*`` text settings of ``.hstack.yaml`` those tools obey: every review
-runner already stages this module, so a runner whose Python has no PyYAML can read them.
-
-Stdlib only (PyYAML when present) and runner-Python compatible (3.8), like its siblings: the review runner loads it from
-``scripts/``.
+It also holds :func:`review_setting`, the ``review.*`` text settings of ``.hstack.yaml`` those tools obey. Stdlib only
+(PyYAML when present) and Python 3.8 compatible: every review runner stages this module from ``scripts/``.
 """
 
 from __future__ import annotations
 
 import re
 import sys
-from typing import Dict, List, Optional, Tuple  # noqa: UP035 -- evaluated on the review runner's Python 3.8
+from typing import Dict, List, NamedTuple, Optional, Tuple  # noqa: UP035 -- evaluated on the review runner's Python 3.8
 
 #: A per-parent tracker title: the filer's ``Deferred MEDIUM findings from #P``, a session's summarised
 #: ``Deferred MEDIUMs from #P: ...`` / ``Follow-up MEDIUM from #P: ...``. A theme tracker never matches.
 PER_PARENT_TITLE_RE = re.compile(r"^(?:Deferred|Follow-up) MEDIUM(?:s|\s+findings)?\s+from\s+#(\d+)\b")
 #: The older label-prefixed shape, ``deferred-medium: #<parent> <summary>`` (QTP #22252, hstack#5756).
 LABELLED_PER_PARENT_TITLE_RE = re.compile(r"^deferred-medium: #(\d+)\b")
-#: The per-parent writers' header lines: ``owner: <who>`` (the daemon's shell writer spells it ``Owner:``) and
-#: ``**Source SHA:** `<sha>```, each alone on its line.
-PER_PARENT_OWNER_RE = re.compile(r"^[Oo]wner: (.+)$")
-PER_PARENT_SHA_RE = re.compile(r"^\*\*Source SHA:\*\* `([0-9a-fA-F]{7,40})`[ \t]*$")
 #: A heading that opens (or reopens) a block of originals: its text starts with MEDIUM or HIGH.
 ORIGINALS_HEADING_RE = re.compile(r"\A(?:(?:source|deferred)\s+)?(?:MEDIUM|HIGH)S?\b", re.IGNORECASE)
 #: A heading that opens a block of non-originals. Inside a longer title ``LOW`` is upper case only ("why it is low
@@ -64,15 +43,20 @@ _NUMBERED_RE = re.compile(r"^ {0,3}\d{1,4}[.)][ \t]+(\S.*)$")
 #: The first ``path:line`` a numbered item's first line cites: the path holds a ``/`` or a ``.``.
 _PATH_LINE_RE = re.compile(r"([^\s:\[\]`*()]*[./][^\s:\[\]`*()]*):(\d+)\b")
 #: The first backticked file a numbered item's first line names without a line: a ``/`` in it, or a short extension
-#: (``date.fromisoformat`` is a call, not a file: its 13-letter suffix is no extension).
-#: The whole backtick run delimits it, so a double-backtick code span starts at its first backtick (review of #5876).
+#: (``date.fromisoformat`` is a call). The whole backtick run delimits it: a double-backtick span starts at its first.
 _PATH_ONLY_RE = re.compile(
     r"(?<!`)(?P<run>`+)(?P<path>(?:[\w.-]+/)+[\w.-]+|[\w-][\w./-]*\.[A-Za-z][A-Za-z0-9]{0,7})(?P=run)(?!`)"
 )
-#: What may precede a bare file name (no ``/``) in the citation position: nothing, a bold label (with one ``:``,
-#: ``-`` or em-dash separator after it, review of #5876), then an optional opening parenthesis. Further into the
-#: prose, ``date.today`` is a call, not the item's file (review of #5875).
+#: What may precede a file name in the citation position: nothing, or a bold label (one ``:``, ``-`` or em-dash after
+#: it), then an optional opening parenthesis. Further into the prose, ``date.today`` is a call, not the item's file.
 _CITATION_PREFIX_RE = re.compile(r"\s*(?:\*\*[^*]+\*\*\s*[:—-]?\s*(?:\(\s*)?)?")
+#: Suffixes that make a bare name a file (``c`` may end an attribute, ``json`` a reply's), bare names, media types.
+_SOURCE_SUFFIXES = frozenset(
+    "py pyi sh bash zsh j2 md yml yaml toml cfg ini txt ts tsx js jsx mjs css html sql ipynb go rs".split())
+_BARE_JSON_RE = re.compile(r"(?!(?:.*\.)?(?:r|re[qs]|resp|request|response)\.json\Z)[^/]+\.json", re.IGNORECASE)
+_BARE_FILE_NAMES = frozenset({"Dockerfile", "Makefile", "CODEOWNERS", "LICENSE", "Procfile", "Justfile"})
+_MEDIA_TYPES = frozenset("application audio font image message model multipart text video".split())
+_NO_FOLDERS = _MEDIA_TYPES | {"and", "origin", "refs"}  # before a slash, yet no folder: ``and/or``, a git reference
 #: A plain fix proposal's opening line: ``Fix proposal:`` alone on its line, optionally bold, optionally indented.
 _PLAIN_PROPOSAL = r"(?:\*\*Fix proposal(?::\*\*|\*\*:)|Fix proposal:)[ \t]*$"
 PLAIN_PROPOSAL_RE = re.compile(r"^[ \t]*" + _PLAIN_PROPOSAL)
@@ -80,17 +64,27 @@ PLAIN_PROPOSAL_RE = re.compile(r"^[ \t]*" + _PLAIN_PROPOSAL)
 #: ``Fix proposal:`` line. The originals manifest (``_own_pr_review_state_manifest._original``) and
 #: :func:`numbered_records` both end a statement here, so a record reads the same text on either side.
 PROPOSAL_START_RE = re.compile(r"(?m)^[ \t]*(?:<details|" + _PLAIN_PROPOSAL + ")")
-#: What ends a numbered item's statement: a sub-bullet (its fix steps), a heading, or a fix proposal.
-_STATEMENT_END_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]|#{1,6}[ \t]|<details|" + _PLAIN_PROPOSAL + ")")
+#: What ends a numbered item's statement: a sub-bullet (its fix steps), a bracket record, a heading, a fix proposal.
+_STATEMENT_END_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]|\[[^\]\n]*\][ \t]|#{1,6}[ \t]|<details|" + _PLAIN_PROPOSAL + ")")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 #: A line that only OPENS a code fence, so it ends a numbered statement. A backtick fence's info string holds no
 #: backtick (CommonMark): a line starting with an inline triple-backtick span is still the finding's text.
 _FENCE_OPENER_RE = re.compile(r"^ {0,3}(?:`{3,}[^`]*|~{3,}.*)$")
-#: A code fence line at any indent: a fix proposal's fence sits under its bullet (the manifest's own ``_FENCE_RE``).
+#: A code fence line at any indent: a fix proposal's fence sits under its bullet.
 _ANY_FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 
 #: One numbered record: its cited file, its line (``None`` for a path-only citation), and its statement.
 NumberedRecord = Tuple[str, Optional[int], str]  # noqa: UP006, UP045 -- evaluated at import, on the runner's Python 3.8
+
+
+class NumberedItem(NamedTuple):
+    """One top-level numbered item (:func:`numbered_items`)."""
+
+    at: int
+    indent: int
+    first: str
+    statement: str
 
 
 def per_parent_number(title: str) -> Optional[int]:  # noqa: UP045
@@ -98,35 +92,6 @@ def per_parent_number(title: str) -> Optional[int]:  # noqa: UP045
     text = (title or "").strip()
     found = PER_PARENT_TITLE_RE.match(text) or LABELLED_PER_PARENT_TITLE_RE.match(text)
     return int(found.group(1)) if found is not None else None
-
-
-def per_parent_records(body: str) -> Tuple[Optional[str], str, str]:  # noqa: UP006, UP045
-    """``(owner, Source SHA, records)`` of a per-parent tracker body: the records are EVERY line of the body, in
-    order and verbatim, but the ``**Source SHA:**`` line and the one ``owner:`` line before it, with the blank line
-    each leaves behind folded into its neighbour and the edges stripped. Raises ``ValueError`` naming the defect
-    unless the body carries exactly one Source SHA line, at most one ``owner:`` line before it, and a record."""
-    lines = body.replace("\r\n", "\n").split("\n")
-    shas = [n for n, line in enumerate(lines) if PER_PARENT_SHA_RE.match(line)]
-    if len(shas) != 1:
-        raise ValueError(f"carries {len(shas)} `**Source SHA:**` lines, not one")
-    owners = [n for n in range(shas[0]) if PER_PARENT_OWNER_RE.match(lines[n])]
-    if len(owners) > 1:
-        raise ValueError(f"carries {len(owners)} `owner:` lines, not one")
-    header = {shas[0], *owners}
-    kept: List[str] = []  # noqa: UP006
-    after_header = False
-    for n, line in enumerate(lines):
-        if n in header:
-            after_header = True
-        elif not (after_header and not line.strip() and (not kept or not kept[-1].strip())):
-            after_header = after_header and not line.strip()
-            kept.append(line)
-    records = "\n".join(kept).strip()  # the edges as the pre-#5769 reader cut them, so a folded section re-reads
-    if not records:
-        raise ValueError("carries no record besides its `owner:` and `**Source SHA:**` lines")
-    owner = PER_PARENT_OWNER_RE.match(lines[owners[0]]) if owners else None
-    sha = PER_PARENT_SHA_RE.match(lines[shas[0]])
-    return (owner.group(1).strip() if owner else None), (sha.group(1).lower() if sha else ""), records
 
 
 def heading_kind(title: str) -> Optional[bool]:  # noqa: UP045
@@ -137,7 +102,9 @@ def heading_kind(title: str) -> Optional[bool]:  # noqa: UP045
     return False if NON_ORIGINALS_HEADING_RE.search(title) else None
 
 
-def _fence_after(line: str, fence: str, pattern: re.Pattern[str] = _FENCE_RE) -> str:
+def fence_after(line: str, fence: str, pattern: re.Pattern[str] = _ANY_FENCE_RE) -> str:
+    """The code fence open after *line*, given the one open before it (``""`` for none): it closes on a run of the
+    same character, at least as long, with nothing after it (CommonMark)."""
     marker = pattern.match(line)
     if marker is None:
         return fence
@@ -148,47 +115,79 @@ def _fence_after(line: str, fence: str, pattern: re.Pattern[str] = _FENCE_RE) ->
     return "" if closes else fence
 
 
-def _item_citation(first_line: str, path_only: bool) -> Tuple[str, Optional[int]]:  # noqa: UP006, UP045
-    """The ``(file, line)`` a numbered item's first line cites: its first ``path:line``, else (*path_only*) a
-    backticked file with line ``None``: one holding a ``/`` anywhere on the line, a bare file name only in the
-    citation position (:data:`_CITATION_PREFIX_RE`); ``ValueError`` naming the item when it cites neither."""
+def _names_file(path: str) -> bool:
+    """Whether a backticked *path* can only be a file: a source suffix, a file name that takes none, or a folder and a
+    short extension. ``and/or``, ``origin/main`` and ``application/json`` hold a slash and name no file."""
+    folder, _, name = path.rpartition("/")
+    suffix = name.rpartition(".")[2].lower() if "." in name[1:] else ""
+    if suffix in _SOURCE_SUFFIXES or name in _BARE_FILE_NAMES or _BARE_JSON_RE.fullmatch(path):
+        return True
+    return bool(folder and folder not in _MEDIA_TYPES and re.fullmatch(r"[a-z][a-z0-9]{0,7}", suffix))
+
+
+def _opening_file(first_line: str) -> Optional[str]:  # noqa: UP045
+    """The backticked name in the citation position (:data:`_CITATION_PREFIX_RE`) of a numbered item's first line."""
+    return next((named.group("path") for named in _PATH_ONLY_RE.finditer(first_line)
+                 if _CITATION_PREFIX_RE.fullmatch(first_line[:named.start()])), None)
+
+
+def clear_citation(first_line: str) -> Optional[Tuple[str, Optional[int]]]:  # noqa: UP006, UP045
+    """The ``(file, line)`` a numbered item's first line cites beyond doubt: the file that opens it (line ``None``), and
+    not a ``path:line`` of ANOTHER file further on (the cause, or the fix), else its first ``path:line``."""
+    opening, cited = _opening_file(first_line), _PATH_LINE_RE.search(first_line)
+    if opening is not None and (cited is None or cited.group(1) != opening) and (
+            _names_file(opening) or ("/" in opening and opening.partition("/")[0] not in _NO_FOLDERS)):
+        return opening, None
+    return (cited.group(1), int(cited.group(2))) if cited is not None else None
+
+
+def item_citation(first_line: str, path_only: bool) -> Tuple[str, Optional[int]]:  # noqa: UP006, UP045
+    """The ``(file, line)`` a numbered item's first line cites: its first ``path:line``, or with *path_only* its
+    :func:`clear_citation`, then a backticked name in the citation position, then a backticked file further on
+    (:func:`_names_file`); ``ValueError`` naming the item when it cites none."""
     cited = _PATH_LINE_RE.search(first_line)
-    if cited is not None:
-        return cited.group(1), int(cited.group(2))
+    found = clear_citation(first_line) if path_only else cited and (cited.group(1), int(cited.group(2)))
+    if found:
+        return found
+    opening = _opening_file(first_line) if path_only else None
+    if opening is not None and opening.partition("/")[0] not in _NO_FOLDERS:
+        return opening, None
     for named in _PATH_ONLY_RE.finditer(first_line) if path_only else ():
-        path = named.group("path")
-        if "/" in path or _CITATION_PREFIX_RE.fullmatch(first_line[:named.start()]):
-            return path, None
+        if "/" in named.group("path") and _names_file(named.group("path")):
+            return named.group("path"), None
     wanted = "`path:line` or a backticked file" if path_only else "`path:line`"
     raise ValueError(f"numbered item {first_line[:120]!r} cites no {wanted}")
 
 
-def numbered_records(text: str, *, path_only: bool = False) -> List[NumberedRecord]:  # noqa: UP006
-    """Each top-level numbered item of *text* (outside code fences) as ``(file, line, statement)``: the first
-    ``path:line`` its first line cites (with *path_only*, else its first backticked file, line ``None``), and its
-    first line with its continuation up to a blank line, a sub-bullet, a heading, a code fence, a fix proposal or
-    the next item.
-    ``[]`` when *text* has no numbered item; ``ValueError`` naming the item when one cites nothing, so an original is
-    never silently dropped."""
-    records: List[NumberedRecord] = []  # noqa: UP006
+def numbered_items(text: str) -> List[NumberedItem]:  # noqa: UP006
+    """Each top-level numbered item of *text* (outside code fences): where its line starts, that line's indent, its
+    first line, and its statement: the first line with its continuation up to a blank line, a sub-bullet, a bracket
+    record, a heading, a code fence, a fix proposal or the next item."""
+    items: List[NumberedItem] = []  # noqa: UP006
     open_item: Optional[List[str]] = None  # noqa: UP006, UP045
-    fence = ""
+    fence, at = "", 0
     for line in text.split("\n"):
         opens_fence = not fence and _FENCE_OPENER_RE.match(line) is not None
         item = None if fence else _NUMBERED_RE.match(line)
         if item is not None:
-            path, number = _item_citation(item.group(1), path_only)
             open_item = [item.group(1)]
-            records.append((path, number, ""))
+            items.append(NumberedItem(at, len(line) - len(line.lstrip(" ")), item.group(1), ""))
         elif fence or not line.strip() or opens_fence or _STATEMENT_END_RE.match(line):
             open_item = None
         elif open_item is not None:
             open_item.append(line)
         if open_item is not None:
-            records[-1] = (records[-1][0], records[-1][1], " ".join(" ".join(open_item).split()))
+            items[-1] = items[-1]._replace(statement=" ".join(" ".join(open_item).split()))
         if fence or opens_fence:  # an inline triple-backtick span opens none: the next items are still read
-            fence = _fence_after(line, fence)
-    return records
+            fence = fence_after(line, fence, _FENCE_RE)
+        at += len(line) + 1
+    return items
+
+
+def numbered_records(text: str, *, path_only: bool = False) -> List[NumberedRecord]:  # noqa: UP006
+    """Each :func:`numbered_items` item of *text* as ``(file, line, statement)`` (:func:`item_citation`); ``[]`` when
+    it has none; ``ValueError`` naming the item when one cites nothing, so an original is never silently dropped."""
+    return [(*item_citation(item.first, path_only), item.statement) for item in numbered_items(text)]
 
 
 def _plain_proposal_end(lines: List[str], start: int) -> Optional[int]:  # noqa: UP006, UP045
@@ -199,9 +198,9 @@ def _plain_proposal_end(lines: List[str], start: int) -> Optional[int]:  # noqa:
         after += 1
     if after == len(lines) or _ANY_FENCE_RE.match(lines[after]) is None:
         return start
-    fence = _fence_after(lines[after], "", _ANY_FENCE_RE)
+    fence = fence_after(lines[after], "")
     for index in range(after + 1, len(lines)):
-        fence = _fence_after(lines[index], fence, _ANY_FENCE_RE)
+        fence = fence_after(lines[index], fence)
         if not fence:
             return index
     return None
@@ -216,14 +215,15 @@ def statement_before_proposal(text: str) -> str:
         if not fence and PROPOSAL_START_RE.match(line):
             break
         kept.append(line)
-        fence = _fence_after(line, fence, _ANY_FENCE_RE)
+        fence = fence_after(line, fence)
     return "\n".join(kept)
 
 
 def drop_plain_proposals(lines: List[str]) -> List[str]:  # noqa: UP006
     """*lines* without each CLOSED plain fix proposal (:data:`PLAIN_PROPOSAL_RE` outside a code fence, then its own
     fence through its close): its code is not a finding, so a ``- [<file>:<line>]`` line in it opens no record. The
-    header line itself is kept, so the statement still ends there for both readers. A proposal whose fence never closes keeps its lines, as an unclosed ``<details>`` proposal's are kept."""
+    header line itself is kept, so the statement still ends there for both readers. A proposal whose fence never
+    closes keeps its lines, as an unclosed ``<details>`` proposal's are kept."""
     kept: List[str] = []  # noqa: UP006
     fence, index = "", 0
     while index < len(lines):
@@ -233,7 +233,7 @@ def drop_plain_proposals(lines: List[str]) -> List[str]:  # noqa: UP006
             index = end + 1
             continue
         kept.append(lines[index])
-        fence = _fence_after(lines[index], fence, _ANY_FENCE_RE)
+        fence = fence_after(lines[index], fence)
         index += 1
     return kept
 

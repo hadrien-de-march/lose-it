@@ -10,12 +10,13 @@ read, which a reader that still runs out reports (:func:`tracking`).
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from deploy_evidence_ancestor import ShardJob
 from deploy_evidence_api import field_int, field_text
 from deploy_evidence_config import EvidenceConfig
 from deploy_evidence_partition import PartitionFence
@@ -86,6 +87,14 @@ def quality_only(config: EvidenceConfig, workflow: str, run: dict[str, object], 
     return (workflow == config.quality_workflow and config.quality_run_title == CANONICAL_QUALITY_TITLE
             and run.get("event") == "workflow_dispatch"
             and run.get("display_title") == CANONICAL_QUALITY_TITLE.format(sha=head))
+
+
+def outranks(job: ShardJob, newest: Mapping[str, ShardJob]) -> bool:
+    """Whether the red guard keeps ``job`` over the one held for its shard: a run that entered the listing while it was
+    paged comes late (``deploy_evidence_listing``), and its red must not lose to an older green. A job assigned
+    otherwise (``counts`` false) is no evidence either way."""
+    held = newest.get(job.name)
+    return job.counts and (held is None or job.run_id >= held.run_id)
 
 
 def older_partition(base: PartitionFence, run: dict[str, object], workflow: str) -> str:

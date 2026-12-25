@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from function_size_cap import _walk_functions, executable_lines, is_exempt_path, violates_function_cap
-from function_size_cap_git import WORKING_TREE, GitError, _git, read_revision, z_fields
+from function_size_cap_git import WORKING_TREE, GitError, _git, read_revisions, z_fields
 
 
 class Snapshot(NamedTuple):
@@ -49,16 +49,15 @@ def _deleted_python_paths(repo: Path, base: str, head: str, base_paths: frozense
 def read_snapshots(repo: Path, base: str, head: str, paths: list[str], base_paths: frozenset[str],
                    renamed: dict[str, str], read_head: Callable[[Path, str, str], str | None],
                    exempt_prefixes: tuple[str, ...] = ()) -> list[Snapshot]:
-    snapshots = []
-    for path in paths:
-        base_path = renamed.get(path, path)
-        before = read_revision(repo, base, base_path) if base_path in base_paths else None
-        snapshots.append(Snapshot(path, base_path, before, read_head(repo, head, path)))
-    for path in _deleted_python_paths(repo, base, head, base_paths):
-        if is_exempt_path(path, exempt_prefixes):
-            continue
-        snapshots.append(Snapshot(path, path, read_revision(repo, base, path), None))
-    return snapshots
+    deleted = [p for p in _deleted_python_paths(repo, base, head, base_paths) if not is_exempt_path(p, exempt_prefixes)]
+    sources = [renamed.get(path, path) for path in paths]
+    before = read_revisions(repo, base, [p for p in [*sources, *deleted] if p in base_paths])
+    after = {} if head == WORKING_TREE else read_revisions(repo, head, paths)
+    snapshots = [
+        Snapshot(path, source, before.get(source), after[path] if path in after else read_head(repo, head, path))
+        for path, source in zip(paths, sources, strict=True)
+    ]
+    return snapshots + [Snapshot(path, path, before[path], None) for path in deleted]
 
 
 class RelocationDebt:

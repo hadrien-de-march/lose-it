@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# host-janitor-tick.sh, part 5 of 8: slot ownership verdicts, the leaked-slot reclaim and the checkout repack.
+# host-janitor-tick.sh, part 5 of 8: slot ownership verdicts, the leaked-slot reclaim, the checkout repack and the pool reclaim.
 # Sourced by host-janitor-tick.sh at top level, in file order (split for the size cap, #1489), so it runs in
 # that script's shell: same variables, options and traps. Not executable on its own.
 
@@ -248,4 +248,44 @@ run_checkout_repack() {
   (( status == 0 )) || echo "host-janitor-tick: WARNING — checkout repack exited ${status}; see its lines above, it runs again in ${REPACK_EVERY_SECONDS}s" >&2
   [[ -z "${DRY_RUN}" ]] || return 0
   date +%s > "${REPACK_STAMP}" || echo "host-janitor-tick: WARNING — could not write ${REPACK_STAMP}, so the next tick repacks again" >&2
+}
+
+pool_reclaim_failure=""
+pool_is_reclaimable() {
+  # Status 1: nothing to run. Only broken WIRING sets pool_reclaim_failure, kept for the end of the tick: it leaves this
+  # repair dark until somebody fixes the path.
+  if [[ ! -f "${POOL_CONFIG}" ]]; then
+    if [[ -z "${HSTACK_COMPUTE_CONFIG:-}" ]]; then
+      echo "host-janitor-tick: no compute pool on this host (no ${POOL_CONFIG}), so no admission to reclaim"
+      return 1
+    fi
+    pool_reclaim_failure="HSTACK_COMPUTE_CONFIG names ${POOL_CONFIG}, which does not exist, so the pool's abandoned admissions are NOT reclaimed on this host"
+  elif [[ ! -x "${HOST_COMPUTE_BIN}" ]]; then
+    pool_reclaim_failure="host-compute is missing or not executable at ${HOST_COMPUTE_BIN} (HSTACK_COMPUTE_BIN) although ${POOL_CONFIG} exists, so the pool's abandoned admissions are NOT reclaimed on this host"
+  fi
+  if [[ -n "${pool_reclaim_failure}" ]]; then
+    echo "host-janitor-tick: ERROR — ${pool_reclaim_failure}" >&2
+    return 1
+  fi
+}
+
+run_pool_reclaim() {
+  # host-compute owns every rule: it asks the completion hook only for an admission whose custody is provably gone, and
+  # names each reading that is missing. Its JSON report is dropped because each orphan also gets a line on stderr.
+  # A retained admission, a busy pool or an older runtime is said and tried again at the next tick.
+  local marker detail status=0
+  local -a pool_args=(reclaim-orphans --config "${POOL_CONFIG}")
+  pool_is_reclaimable || return 0
+  [[ -n "${DRY_RUN}" ]] || pool_args+=(--apply --max-seconds "$(( POOL_MAX_SECONDS - POOL_SELF_STOP_MARGIN_SECONDS ))")
+  marker="$(mktemp)" || fail "mktemp failed for the pool reclaim timeout marker"
+  with_timeout "${POOL_MAX_SECONDS}" "${marker}" "${HOST_COMPUTE_BIN}" "${pool_args[@]}" >/dev/null 8<&- 9>&- || status=$?
+  if probe_ended_by_bound "${status}" "${marker}"; then
+    detail="$(bound_outcome_detail "${status}" "${marker}")"
+    echo "host-janitor-tick: WARNING — the pool reclaim did not finish within ${_ov_pool_max_seconds}=${POOL_MAX_SECONDS}s (${detail}); what it sealed stays sealed and the next tick goes on" >&2
+  elif (( status == 2 )); then
+    echo "host-janitor-tick: WARNING — ${HOST_COMPUTE_BIN} refused 'reclaim-orphans' (exit 2, usage above): the installed runtime predates it. Install a current one with 'hstack compute-pool install-runtime'; until then only a queued job frees an abandoned admission" >&2
+  elif (( status != 0 && status != 3 )); then
+    echo "host-janitor-tick: WARNING — the pool reclaim exited ${status} and judged nothing (its cause is above); the next tick retries it" >&2
+  fi
+  rm -f "${marker}"
 }

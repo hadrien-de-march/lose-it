@@ -24,13 +24,16 @@ ACCOUNT_ENV = "HSTACK_CLAUDE_ACCOUNT"
 
 
 def _login_record() -> dict[str, object]:
-    """Claude Code's record of the login in use; empty when there is none or it cannot be read."""
+    """Claude Code's record of the login in use; empty when there is none. One that cannot be read is
+    named, never taken for no login."""
     folder = os.environ.get("CLAUDE_CONFIG_DIR")
     path = (Path(folder) if folder else Path.home()) / ".claude.json"
     try:
         raw: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise BurnError(f"cannot read which Claude account is logged in from {path}: {type(exc).__name__}") from exc
     login = raw.get("oauthAccount") if isinstance(raw, dict) else None
     return login if isinstance(login, dict) else {}
 

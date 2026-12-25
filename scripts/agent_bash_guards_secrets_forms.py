@@ -30,7 +30,8 @@ The forms (hstack#6210):
   ``.envrc`` or a ``/proc/<pid>/environ``; a template (``.env.example``, ``.sample``, ``.template``, ``.dist``) passes;
 * each of these run through ``sudo`` / ``doas``, the shared reader's transparent wrappers, ``bash -c`` (any shell),
   ``eval``, ``ssh <host> <command>``, or ``docker`` / ``podman`` / ``nerdctl`` / ``docker-compose`` / ``kubectl`` /
-  ``oc`` ``exec`` / ``run`` / ``debug`` (any later word may start the command it runs there).
+  ``oc`` ``exec`` / ``run`` / ``debug`` (any later word may start the command it runs there), or
+  ``hstack secret run <name>... --`` (hstack#6212), which starts its command with secrets in the environment.
 
 A word holding a command substitution (``$(...)``, a backtick) whose text names one of these forms is unreadable here,
 so it counts as ``LEAKS``: the guard fails closed.
@@ -53,6 +54,7 @@ REDACTOR = "redact_env.py"
 CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _PYTHON = re.compile(r"python(?:\d+(?:\.\d+)*)?")
+_HSTACK = re.compile(r"(?:-[A-Za-z]*m)?hstack(?:\.cli)?")
 _SYSTEM_BIN = frozenset({"/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"})
 _ABSOLUTE = ("/", "~", "$HOME", "${HOME}")
 _PYTHON_FLAGS = frozenset({"-I", "-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-P"})
@@ -274,8 +276,22 @@ def _unreadable_substitution(words: Sequence[str]) -> bool:
     return any(("$(" in w or "`" in w) and SECRET_WORDS.search(w) for w in words)
 
 
+def _secret_run_command(words: Sequence[str]) -> list[str]:
+    """The command ``hstack secret run <name>... -- <command>`` starts, else none. Python may run hstack too: as a
+    module (``python3 -m hstack``, ``-mhstack``, ``-Im hstack.cli``) or by the path of its script."""
+    name = name_of(words)
+    if name != "hstack" and not _PYTHON.fullmatch(name):
+        return []
+    for i, word in enumerate(words):
+        rest = list(words[i + 1:])
+        if _HSTACK.fullmatch(os.path.basename(word)) and rest[:2] == ["secret", "run"] and "--" in rest:
+            return rest[rest.index("--") + 1:]
+    return []
+
+
 def _wrapped_kind(name: str, words: list[str], script_kind: ScriptKind, remote: bool) -> int:
-    """The kind of a command another command runs: a shell ``-c`` script, ``eval``, ``ssh`` or a container exec."""
+    """The kind of a command another command runs: a shell ``-c`` script, ``eval``, ``ssh``, a container exec or
+    ``hstack secret run``."""
     if name in _SHELLS:
         script = inner_script(words)
         return script_kind(script, remote) if script is not None else NONE
@@ -285,7 +301,8 @@ def _wrapped_kind(name: str, words: list[str], script_kind: ScriptKind, remote: 
         return script_kind(_ssh_script(words[1:]), True)
     if name in _RUNNERS and _RUNNERS[name] & set(words[1:]):
         return max((stage_kind(words[i:], script_kind, True) for i in range(2, len(words))), default=NONE)
-    return NONE
+    launched = _secret_run_command(words)
+    return stage_kind(launched, script_kind, remote) if launched else NONE
 
 
 def stage_kind(raw: Sequence[str], script_kind: ScriptKind, remote: bool = False) -> int:
@@ -317,4 +334,5 @@ def interprets_stdin(raw: Sequence[str]) -> bool:
     name = name_of(words)
     if name in _SHELLS:
         return inner_script(words) is None
-    return name == "ssh" or name in _RUNNERS
+    launched = _secret_run_command(words)
+    return interprets_stdin(launched) if launched else name == "ssh" or name in _RUNNERS

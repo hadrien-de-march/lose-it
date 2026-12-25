@@ -1637,10 +1637,10 @@ if [ "$_allow_medium_push" != "1" ] \
       echo "hstack/pre-push: BLOCKED - PR #${pr_number} is past review.round_cap (state escalate_round_cap, DECIDED on hstack#4783 part c). Post the escalation once with: python3 ${classifier} ${pr_number} --post-escalation ; then wait for a DECIDED: comment on the PR. Bypass with ${ALLOW_MEDIUM_PUSH_ADVICE}=1 only on the word of the operator." >&2
       exit 1
     fi
-    # ``high_findings`` / ``design_conflict`` / ``clean_pass`` / ``no_review``
-    # deliberately proceed: those are fixed in this parent (or are not findings
-    # at all), and the pushed head receives a fresh review.
-    if [ "$state" = "medium_only_defer" ]; then
+    # ``high_findings`` / ``design_conflict`` / ``clean_pass`` / ``no_review`` deliberately proceed: fixed in this
+    # parent (or no findings), and the pushed head gets a fresh review. ``test_only_high_defer``
+    # (review.test_only_high) is held like a MEDIUM: the change merges, the test is repaired in the follow-up.
+    if [ "$state" = "medium_only_defer" ] || [ "$state" = "test_only_high_defer" ]; then
       # Every branch of the deferral guidance below ends in "defer, then merge
       # the parent", so this gate assumes THREE things about a
       # medium_only_defer parent: that the parent CAN be merged, that the
@@ -2717,7 +2717,7 @@ except Exception as exc:
         fi
         continue
       fi
-      echo "hstack/pre-push: BLOCKED - PR #${pr_number} latest Agent Review has HIGH=0 + MEDIUM/LOW >= 1; Rule 2/3 deferral applies (do NOT amend-fix the parent)." >&2
+      echo "hstack/pre-push: BLOCKED - PR #${pr_number} latest Agent Review is deferrable (${state}: HIGH=0 + MEDIUM/LOW >= 1, or every HIGH only in test files its base names); Rule 2/3 deferral applies (do NOT amend-fix the parent)." >&2
       if [ -n "$named_check_note" ]; then
         echo "hstack/pre-push: the named-pre-merge-check exemption did NOT apply - ${named_check_note}" >&2
       fi

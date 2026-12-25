@@ -11,9 +11,12 @@ which were its own guard list in code. Here the list is declared in ``.hstack.ya
   (``origin HEAD:topic`` reads ``topic``'s PR, whatever is checked out; ``pr_push_base_ref``).
 * **Parallel groups.** Guards of one ``group`` run at once, one runner job each; groups run in ascending order, and a
   red group stops the later ones (they are named NOT RUN).
+* **Reused green** (``agent_pytest_green``, loseit-reference-2026-12/n8): a guard whose files a run this host recorded
+  already proved green at HEAD is a PASS naming that run, with no second run and no slot.
 * **Skip rulings** (``prepush_route``): ``HSTACK_PREPUSH_GUARDS=skip:<reason>`` skips only an approved waiver of the
   base ref's registry, and every skipped guard is named.
-* **Inherited red** (``prepush_inherited_red``): a guard red on the PR's merge base too is a WARN naming the base run.
+* **Inherited red** (``prepush_inherited_red``): a guard whose tests fail the same way (place and error lines) on the
+  PR's merge base too is a WARN naming the base run.
 
 Exit status: 0 (nothing red; WARN, SKIP and NOT SELECTED lines name what was not run); 4 a guard is red and the push
 is refused; 75 a guard has NO result (no runner, a refusal: nothing was pushed, retry); 2 a usage or config error.
@@ -125,6 +128,8 @@ class Backend:
     dispatch: Dispatch
     head: Callable[[list[str]], str]
     base: Callable[[Path], str]
+    #: The URL of a recorded run that proves this selection green at this commit, or an empty string.
+    reuse: Callable[[str, list[str]], str] = lambda _sha, _argv: ""
 
 
 def say(line: str) -> None:
@@ -154,6 +159,9 @@ def run_guard(guard: PrePushGuard, sha: str, changed: tuple[str, ...], repo_root
               backend: Backend) -> Verdict:
     """One guard at ``sha``; a red is judged for inheritance, a missing result is NO RESULT."""
     try:
+        reused = backend.reuse(sha, list(guard.pytest))
+        if reused:
+            return Verdict(guard.name, "PASS", f"REUSED run {reused}: already green at {sha[:7]}, not run again")
         head: Run = backend.dispatch(sha, list(guard.pytest))
         if head.rc == 0:
             return Verdict(guard.name, "PASS", f"run {head.url or head.runner}")
@@ -314,7 +322,12 @@ def lazy_backend(root: Path, push_args: list[str]) -> Backend:
 
         return head_sha(root, argv)
 
-    return Backend(dispatch=dispatch, head=head, base=lambda repo_root: guard_base(repo_root, push_args))
+    def reuse(sha: str, argv: list[str]) -> str:
+        from prepush_remote import reused_run
+
+        return reused_run(root, sha, argv)
+
+    return Backend(dispatch=dispatch, head=head, base=lambda repo_root: guard_base(repo_root, push_args), reuse=reuse)
 
 
 def guards_env(root: Path, backend: Backend | None = None) -> tuple[str, str]:

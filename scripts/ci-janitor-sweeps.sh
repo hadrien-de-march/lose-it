@@ -33,6 +33,9 @@
 #     exists.
 #
 # Sweeps (order preserved from the workflow):
+#   0. ORPHANED pytest partitions of a declared-lane job that ended: processes
+#      of THIS host that no runner is above any more and whose Actions run is
+#      completed (scripts/reap_orphaned_ci_partitions.py).
 #   1. SUPERSEDED/orphaned queued PR `CI` runs — cancel (wedged concurrency
 #      groups; GitHub's cancel-in-progress misses these under backlog). An
 #      orphan (branch deleted, or every PR closed) that is an explicit rerun
@@ -81,6 +84,10 @@
 #   JANITOR_DRY_RUN when non-empty: every MUTATING call (cancel, rerun) is
 #                   replaced by an echo of what WOULD happen;
 #                   read-only probes still execute for real.
+#   CI_JANITOR_ORPHAN_MIN_AGE_SECONDS  how old an orphaned partition must be
+#                   before sweep 0 asks whose run it is (default 1800, floor 60).
+#   CI_JANITOR_ORPHAN_REAPER_DISABLED  when non-empty, sweep 0 is NOT RUN
+#                   (announced on stdout every tick, never silently).
 #   CI_JANITOR_RETRIGGER_MAX_CANCELS   K for the sweep-2 cancel-thrash breaker
 #                   (default 3; mirrors MAIN_CI_SUPERSEDE_MAX_CANCELS).
 #   CI_JANITOR_SHARED_READ  `on` (the default) or `off`. On, sweep 2 answers "this
@@ -259,7 +266,7 @@ gh_api_slurp_jq() {
 # The rest of the janitor lives in sibling parts (size cap, #1489), sourced below in their original order,
 # so every definition and every sweep runs exactly as before, in this shell. Every part is checked before
 # any runs: a missing one stops the tick (exit 1) instead of running some sweeps and silently not others.
-for _sweeps_part in gh-guard run-probes cancel cancel-steps ledger count-race rerun rerun-checks stale-budget slot-state slot-marker review-gate lane-gates sweep1 shared-read sweep2 sweep3-4 sweep4b slot-adopt sweep5 sweep5-handoff; do
+for _sweeps_part in gh-guard run-probes cancel cancel-steps ledger count-race rerun rerun-checks stale-budget slot-state slot-marker review-gate sweep0 lane-gates sweep1 shared-read sweep2 sweep3-4 sweep4b slot-adopt sweep5 sweep5-handoff; do
   if [[ ! -f "${SWEEPS_DIR}/ci-janitor-sweeps-${_sweeps_part}.sh" ]]; then
     printf 'ci-janitor-sweeps: required part %s is missing; refusing to run partially\n' \
       "${SWEEPS_DIR}/ci-janitor-sweeps-${_sweeps_part}.sh" >&2
@@ -291,6 +298,8 @@ source "${SWEEPS_DIR}/ci-janitor-sweeps-slot-state.sh"
 source "${SWEEPS_DIR}/ci-janitor-sweeps-slot-marker.sh"
 # shellcheck source=ci-janitor-sweeps-review-gate.sh
 source "${SWEEPS_DIR}/ci-janitor-sweeps-review-gate.sh"
+# shellcheck source=ci-janitor-sweeps-sweep0.sh
+source "${SWEEPS_DIR}/ci-janitor-sweeps-sweep0.sh"
 # shellcheck source=ci-janitor-sweeps-lane-gates.sh
 source "${SWEEPS_DIR}/ci-janitor-sweeps-lane-gates.sh"
 # shellcheck source=ci-janitor-sweeps-sweep1.sh

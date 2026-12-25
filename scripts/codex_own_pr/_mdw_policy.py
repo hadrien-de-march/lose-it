@@ -5,7 +5,6 @@ re-exports these names.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
 
 import yaml
 
@@ -22,10 +21,8 @@ from codex_own_pr._mdw_config import (
     _atx_heading_text,
     _fence_mask,
     _verdict_severity_header,
+    _without_declared_counts,
 )
-
-if TYPE_CHECKING:
-    pass
 
 
 def _markdown_sections(
@@ -326,6 +323,7 @@ def _tracker_record_parses(block: str) -> tuple[tuple[str, ...], ...]:
     """
 
     parses = []
+    block = _without_declared_counts(block)
     readings = (block, _without_final_tracker_footer(block), _without_trailing_prose(block))
     for candidate in dict.fromkeys(readings):
         records = _finding_records(candidate, tolerate_placeholders=True)

@@ -230,6 +230,41 @@ no git credential, so the reaper runs from the scheduled workflow
 PER BOX, pinned by the per-box label. Enable it with
 `linux_runners.stack_reaper` (`runs_on` must name `{host}` exactly once).
 
+## Disk a runner host gets back while it works
+
+The root janitor above reclaims only while NOTHING runs on the box, which a box
+with several runners rarely is. Two more steps of `ci-stack-reaper.yml` judge
+each thing on its own proofs. They are on with `linux_runners.stack_reaper` and
+are a **dry run** until `host_reclaim.apply: true`: the job log then lists every
+path as "would remove", with its size.
+
+| Step | What it gives back | What must be proven first |
+| --- | --- | --- |
+| `scripts/ci_host_leaked_stacks.py`, every tick | containers of a finished remote test run (`<slug>-agent-pytest[-<lane>]-<run id>-<attempt>[-app]`), the untagged images only they ran from, then every dangling anonymous volume, theirs included | GitHub reads the run `completed`; every container, and every volume, is older than 8 h; no process on the box carries the run's id. One unreadable run removes nothing |
+| `scripts/ci_host_reclaim.py`, only below `free_floor_mib` | `bin.<v>`/`externals.<v>` older than the version the listener runs, `_diag` files older than 7 days, superseded `uv` and `Python` versions, the bytecode caches | the runner is on no job, by the box's processes AND GitHub's busy flag; nothing holds the path (process, open file, container mount), a log's included. A tool cache also waits 30 min after the last job |
+
+The version a listener runs from, a staged newer version, the newest `_diag`
+logs, a `python_toolcache` that provisioning placed, named volumes and tagged
+images are never removed. The runner that runs the job counts as idle: its one
+job is the reclaim.
+
+```yaml
+linux_runners:
+  stack_reaper:
+    host_reclaim:
+      apply: true            # default false: print, remove nothing
+      free_floor_mib: 6144
+      project_prefixes: ["{slug}-agent-pytest"]
+      bytecode_caches: ["{slug}-pycache"]
+      runners_token_secret: RUNNER_HEALTH_WATCHDOG_ADMIN_TOKEN
+```
+
+GitHub's busy flag needs a token with Administration read, which a job's
+`GITHUB_TOKEN` cannot have. Without the secret, only the runner that runs the
+job is reclaimed; every other one is kept and the log says why. To look at a box
+above the floor, run the script there without `--apply` and with a high
+`--free-floor-mib`. `enabled: false` drops both steps.
+
 ## Review-pool failover
 
 GitHub has no runner priority, so a review label carried by both the Linux

@@ -76,10 +76,11 @@ BYPASS_FLAGS = {"-i": "--include", "-t": "--template", "-p": "--preview", **{fla
 #: Why the ETag cache let a call by, the call ledger's ``bypass_cause`` (2026-12-08): fixed words only, so no
 #: caller text reaches the ledger. ``header:if-none-match`` is a caller's own conditional request (a 304 it gets is
 #: already free); ``field`` a ``-f``/``-F`` the key cannot hold (``@file``, stdin, a ``{repo}`` placeholder).
+PORCELAIN_WHY = "never critical merge-path caller-unknown flag option arguments repo terminal".split()
 BYPASS_CAUSES = frozenset({
     "not-api", "disabled", "terminal", "method", "endpoint", "endpoint-count", "host", "url", "free-endpoint",
     "header", "header:if-none-match", "jq", "field", "flag-value", "flag:other", "quota-refused",
-    *(f"flag:{flag}" for flag in BYPASS_FLAGS.values())})
+    *(f"flag:{flag}" for flag in BYPASS_FLAGS.values()), *(f"porcelain:{why}" for why in PORCELAIN_WHY)})
 #: Flags that never take a value wherever they sit before the command words.
 _BOOL_FLAGS = {"-h", "--help", "--version"}
 _HOST_FLAGS = {"-R", "--repo", "--hostname"}  # the flags that name the host a call reaches
@@ -383,14 +384,16 @@ def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | No
 
 def refusal(klass: str, floor: int, data: Mapping[str, float], now: float, *, mid_run: bool = False,
             host: str = "") -> str:
-    """The loud, actionable message a refused or stopped read prints."""
-    reset = int(data["reset"])
+    """The loud, actionable message a refused or stopped read prints. A balance above the ``floor`` is refused only
+    when every answer was out of date on arrival (``SharedReading``): that one need not wait for the reset."""
+    reset, above = int(data["reset"]), data["remaining"] > floor
     stamp = time.strftime("%H:%M:%S %Z", time.localtime(reset))
     what = ("this command was stopped mid-run (its earlier requests were already sent)" if mid_run
             else "this read was refused before it was sent")
     return (f"hstack/gh: QUOTA FLOOR - {int(data['remaining'])} of {int(data['limit'])} REST calls left on "
-            f"{host or 'the default host'}, under "
+            f"{host or 'the default host'}, {'too near' if above else 'under'} "
             f"the '{klass}' floor of {floor}; {what}, to keep the reserve for merges and CI scalers "
             f"(hstack#3982). The bucket resets at {stamp} (in {max(0, reset - int(now))} s). "
-            "Retry after the reset; set HSTACK_GH_CLASS=critical only for a merge-gate, CI-capacity or "
+            f"Retry {'in a minute' if above else 'after the reset'}; "
+            "set HSTACK_GH_CLASS=critical only for a merge-gate, CI-capacity or "
             "PRODUCTION DEPLOY call (deploy preflight, a production roll or rollback).")

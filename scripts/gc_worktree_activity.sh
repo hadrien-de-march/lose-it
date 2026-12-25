@@ -40,6 +40,7 @@ recent_activity_start() {
 
 # recent_activity_vetoes <path> <branch>: records the keep and returns 0 when the tree was active within the grace or
 # its activity cannot be read; returns 1 when it has been idle for the whole grace, or the grace is 0 (off).
+# A worktree with a cut read is counted as not judged (note_kept), so it is in neither list of paths here.
 recent_activity_vetoes() {
   local path="$1" branch="$2" out rc=0 detail
   [ -n "$GC_REAP_GRACE_MINUTES" ] || die "internal error: recent_activity_start did not run before the survey"
@@ -52,14 +53,14 @@ recent_activity_vetoes() {
       detail="${out#recent }"
       note_kept recent-activity "$path" "$branch"
       log "      active within the ${GC_REAP_GRACE_MINUTES} min reap grace: $detail"
-      GC_ACTIVITY_PATHS+=("$path") ;;
+      [ "$GC_WORKTREE_OUTCOME" = kept:not-judged ] || GC_ACTIVITY_PATHS+=("$path") ;;
     *)
       detail="${out#unprovable }"
       [ "$rc" -eq 0 ] || detail="gc_recent_activity.py failed (rc=$rc): $out"
       warn activity-unprovable "$path" "its last activity could not be read: $detail; kept"
       note_kept activity-unprovable "$path" "$branch"
       log "      its last activity could not be read, so it is kept: $detail"
-      GC_ACTIVITY_UNPROVABLE_PATHS+=("$path") ;;
+      [ "$GC_WORKTREE_OUTCOME" = kept:not-judged ] || GC_ACTIVITY_UNPROVABLE_PATHS+=("$path") ;;
   esac
   return 0
 }

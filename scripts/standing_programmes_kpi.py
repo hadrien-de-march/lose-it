@@ -16,8 +16,9 @@ programme keeps the check's other findings on the lines under its stall line.
 Exit 0 when no programme is STALLED or FAIL, 1 when one is, 2 when an input cannot be read: a failed read is
 never a clean block, it prints one ``UNREADABLE`` line naming the cause. Every nonzero exit also prints the block's
 lines on stderr, so a caller that saves the ``--json`` stdout as a report still logs which programme stalled or
-failed; stdout stays the report alone, and exit 0 prints nothing on stderr. A ``plan row stale`` WARN (a merged PR
-built a row the plan still reads unbuilt) is printed too, under the stalls.
+failed; stdout stays the report alone, and exit 0 prints nothing on stderr. Every WARN is printed too, with its
+programme and its reason, a stalled programme's under its stall line: at most ``MAX_WARN_LINES`` in all, then one line
+counting the others and naming their programmes.
 """
 
 from __future__ import annotations
@@ -61,7 +62,6 @@ from standing_programmes_prs import (
 )
 from standing_programmes_reader import (
     MERGED_HELP,
-    STALE_ROW,
     evidence_commands,
     evidence_reader,
     fetch_merged_prs,
@@ -73,6 +73,8 @@ TIME_ZONE = ZoneInfo("Europe/Paris")
 STALLED = "STALLED"
 LEVELS = (STALLED, "FAIL", "WARN", "OK")
 BASE_REF = "origin/main"
+#: WARN lines the KPI block prints, those under a stall included, before it only counts and names the others.
+MAX_WARN_LINES = 10
 
 #: ``(repo root, ref, plan path) -> the instant of the last commit that touched it on ref``, or ``None``.
 LastTouch = Callable[[Path, str, str], datetime | None]
@@ -88,7 +90,8 @@ class ProgrammeVerdict:
     reasons: tuple[str, ...]
     next_pr: str | None = None
     quiet_since: datetime | None = None
-    #: For a stall: the check's other (level, reason) findings on the same plan, shown under the stall line.
+    #: The check's (level, reason) findings on the plan, the stall's own left out: shown under a stall line, and the
+    #: source of the WARN lines of every other programme.
     others: tuple[tuple[str, str], ...] = ()
     #: The session the plan declares as its driver (``standing_programmes_owner.py``), ``None`` when it declares none.
     owner: str | None = None
@@ -163,10 +166,10 @@ def verdict_of(rel: str, text: str, open_prs: Mapping[int, str], now: datetime,
     level = next((severity for severity in ("FAIL", "WARN") if severity in reported), lines[0][0])
     reasons = tuple(reason for _, reason in lines)
     shape = _shape(programme, merged)
-    if not any(reason.startswith(STALLED) for reason in reasons):
-        return ProgrammeVerdict(rel, programme.ident, level, reasons, owner=owner, **shape)
-    unbuilt = _next_unbuilt(programme, merged)
     others = tuple((found, reason) for found, reason in lines if not reason.startswith(STALLED))
+    if not any(reason.startswith(STALLED) for reason in reasons):
+        return ProgrammeVerdict(rel, programme.ident, level, reasons, others=others, owner=owner, **shape)
+    unbuilt = _next_unbuilt(programme, merged)
     return ProgrammeVerdict(rel, programme.ident, STALLED, reasons, unbuilt.key, _quiet_since(programme, touched()),
                             others, owner, **shape)
 
@@ -245,19 +248,36 @@ def _ordered_stalls(verdicts: Sequence[ProgrammeVerdict], now: datetime) -> list
     return sorted((v for v in verdicts if v.level == STALLED), key=lambda v: _oldest_first(v, now))
 
 
+def _warnings(verdict: ProgrammeVerdict) -> list[str]:
+    return [reason for level, reason in verdict.others if level == "WARN"]
+
+
 def programme_lines(verdicts: Sequence[ProgrammeVerdict], now: datetime, ref: str = BASE_REF) -> list[str]:
-    """The KPI block: a count line, then one line per STALLED programme (oldest first), then every other FAIL."""
+    """The KPI block: a count line, one line per STALLED programme (oldest first) with its other findings under it,
+    every other FAIL, then the other WARNs. ``MAX_WARN_LINES`` bounds the WARN lines of the whole block."""
     counts = {level: sum(v.level == level for v in verdicts) for level in LEVELS}
     head = ", ".join(f"{count} {level}" for level, count in counts.items())
     lines = [f"standing programmes at {ref} ({len(verdicts)} plan headers, check_standing_programmes): {head}"]
-    for verdict in _ordered_stalls(verdicts, now):
+    stalls, rest = _ordered_stalls(verdicts, now), [v for v in verdicts if v.level != STALLED]
+    warned = [(v, reason) for v in (*stalls, *rest) for reason in _warnings(v)]
+    shown = {(v.path, reason) for v, reason in warned[:MAX_WARN_LINES]}
+    for verdict in stalls:
         lines.append(_stall_line(verdict, now))
-        lines += [f"    {found} {verdict.ident}: {reason}" for found, reason in verdict.others]
-    lines += [f"  FAIL {v.ident}: {'; '.join(r for r in v.reasons if not r.startswith(STALE_ROW))}"
-              for v in verdicts if v.level == "FAIL"]  # a stale row is a WARN: printed once, on its own line below
-    lines += [f"  WARN {v.ident}: {reason}" for v in verdicts if v.level != STALLED
-              for reason in v.reasons if reason.startswith(STALE_ROW)]
-    return lines
+        lines += [f"    {found} {verdict.ident}: {reason}" for found, reason in verdict.others
+                  if found != "WARN" or (verdict.path, reason) in shown]
+    lines += [f"  FAIL {v.ident}: {'; '.join(r for r in v.reasons if r not in _warnings(v))}"
+              for v in rest if v.level == "FAIL"]  # its WARNs are printed once, on their own lines below
+    lines += [f"  WARN {v.ident}: {reason}" for v in rest for reason in _warnings(v) if (v.path, reason) in shown]
+    return lines + _hidden_line([v.ident for v, _ in warned[MAX_WARN_LINES:]])
+
+
+def _hidden_line(idents: Sequence[str]) -> list[str]:
+    """One line counting the WARNs left out and naming their programmes. It points at this command's own JSON: another
+    command would grade another ref, listing or instant than the block did."""
+    if not idents:
+        return []
+    return [f"  {len(idents)} more WARN not shown, on {', '.join(dict.fromkeys(idents))}: run this same command with "
+            "--json and read programmes[].reasons"]
 
 
 def programme_block(repo_root: Path, now: datetime, ref: str = BASE_REF,

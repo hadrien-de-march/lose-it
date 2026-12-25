@@ -71,8 +71,7 @@ PUSH_LOCK_WAIT_SECONDS = 6 * PUSH_TIMEOUT_SECONDS
 PUSH_LOCK_POLL_SECONDS = 2.0
 #: A wait at least this long is said on stderr, with where it queued and for how long.
 PUSH_LOCK_REPORT_SECONDS = 5.0
-#: The prefix of every line the route says on stderr.
-PREFIX = "gated-pytest remote:"
+PREFIX = "gated-pytest remote:"  #: The prefix of every line the route says on stderr.
 
 Runner = Callable[[list[str], Path], subprocess.CompletedProcess[str]]
 
@@ -98,8 +97,9 @@ class Result:
     tail: str
     #: The dispatched pytest argv the recorder printed beside the seal, or None when it printed none.
     selection: tuple[str, ...] | None = None
-    #: The recorder said the consumer declared ``agent_pytest.whole_file_credit`` (``recorded_credit``).
-    whole_file_credit: bool = False
+    whole_file_credit: bool = False  #: The consumer declared ``agent_pytest.whole_file_credit`` (``recorded_credit``).
+    run_id: int = 0  #: The GitHub run the result was read from.
+    output: str = ""  #: All of the output the recorder kept; ``tail`` is the end of it, the part shown.
 
 
 def run_cmd(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -314,7 +314,7 @@ def read_result(folder: Path, run_id: int, sha: str) -> Result:
     if rc_text not in PYTEST_EXIT_CODES:
         raise RemoteRefusal(f"run {run_id}'s rc.txt reads {rc_text!r}, none of pytest's exit statuses "
                             f"{sorted(PYTEST_EXIT_CODES)} (a signal or a crash is not a result)")
-    return Result(tested, int(rc_text), summary, runner, output[-OUTPUT_TAIL_CHARS:])
+    return Result(tested, int(rc_text), summary, runner, output[-OUTPUT_TAIL_CHARS:], run_id=run_id, output=output)
 
 
 def seal_argv(repo: str, run_id: int) -> list[str]:

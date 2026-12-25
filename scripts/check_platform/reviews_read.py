@@ -36,9 +36,10 @@ from check_platform.gh_immutable_cache import ImmutableCache, shared
 from check_platform.reviews_batch import PRS_PER_CALL, HeadOf, attempts, first_run, read_heads, read_prs
 from check_platform.reviews_listing import as_object as _dict
 from check_platform.reviews_listing import fail as _fail
-from check_platform.reviews_listing import merged_since
+from check_platform.reviews_listing import merged_since, page_info
 from check_platform.reviews_listing import objects as _objects
 from check_platform.reviews_listing import whole as _whole
+from check_platform.reviews_medium_verdict import carried_of, classes_of, from_record
 from check_platform.rows import MeasureError
 
 #: Which start a verdict's wait counts from (definition of 2026-11-27): the head's first verdict from its
@@ -74,12 +75,18 @@ class Review:
     #: The rule that chose the start: ``first`` (the head's pull_request CI run) or ``rereview`` (its own attempt).
     rule: str = "first"
     #: The PR's changed lines (additions plus deletions, from the PR object): the HIGH row grades its low side only
-    #: on PRs this large or larger (hstack#4783).
+    #: on PRs this large or larger (hstack#4783), without the synced files of ``files``.
     size: int = 0
     #: The Actions run id of the verdict's ``**Run:**`` line, ``""`` when it has none; the claude_review_unclaimed
     #: row matches it to the ledger's claims. ``at`` is the verdict's publication time (ISO 8601).
     run_id: str = ""
     at: str = ""
+    #: The class of each MEDIUM, None for a verdict without the line; and how many MEDIUMs a previous round raised.
+    medium_classes: tuple[str, ...] | None = None
+    carried_medium: int = 0
+    #: ``(path, changed lines)`` per changed file; None when GitHub cut the list (over 100 files), so the PR's lines
+    #: outside the synced files are unknown and never guessed from the first 100.
+    files: tuple[tuple[str, int], ...] | None = None
 
 
 #: The rung of a verdict that names no reviewer.
@@ -90,8 +97,9 @@ FAMILY = "reviews"
 #: hstack#5014): #4999's records carry no reason, v2's waits count from the head's first check suite (before
 #: 2026-11-27), v3's can count from a pull_request run created after the verdict (hstack#5292), v4's from another PR's
 #: run on a head two PRs share (hstack#5069), v5's carry no PR size (hstack#4783), v6's carry no run id (programme
-#: claude-review-budget-2026-12 row 7), so none is read and every PR in the window is read again once.
-CACHE_KEY = "reviews-pr:v7"
+#: claude-review-budget-2026-12 row 7), v7's no MEDIUM class, v8's no file list, which the HIGH row's low side reads
+#: to leave synced files out (hstack#4783), so none is read and every PR in the window is read again once.
+CACHE_KEY = "reviews-pr:v9"
 
 #: Why a fresh verdict's wait was not measured, as the wait row words it (hstack#5008: the two are different facts).
 #: A start that cannot be read is never guessed: the verdict is counted here instead.
@@ -165,16 +173,31 @@ def _start(head: str, at: datetime, previous: datetime | None, starts: dict[str,
     return rule, (max(own) if own else None), (None if own else "no_trigger")
 
 
-def _size(pr: dict[str, object], number: int) -> int:
-    """The PR's changed lines, additions plus deletions; a missing or negative count is refused, never a 0."""
-    counts = (pr.get("additions"), pr.get("deletions"))
+def _size(node: dict[str, object], what: str) -> int:
+    """A PR's or a file's changed lines, additions plus deletions; a missing or negative count is refused, never 0."""
+    counts = (node.get("additions"), node.get("deletions"))
     if not all(isinstance(c, int) and not isinstance(c, bool) and c >= 0 for c in counts):
-        raise _fail(f"PR #{number} has unreadable additions or deletions {counts!r}; its size cannot be graded")
+        raise _fail(f"{what} has unreadable additions or deletions {counts!r}; its size cannot be graded")
     return sum(c for c in counts if isinstance(c, int))
 
 
+def _files(pr: dict[str, object], number: int) -> list[list[object]] | None:
+    """``[path, changed lines]`` per changed file; None when GitHub listed only the first 100."""
+    what = f"PR #{number} files"
+    if page_info(pr.get("files"), what)[0]:
+        return None
+    files: list[list[object]] = []
+    for node in _objects(pr.get("files"), what):
+        path = node.get("path")
+        if not isinstance(path, str) or not path:
+            raise _fail(f"a changed file of PR #{number} carries no path ({path!r}); it cannot be told from a synced "
+                        "one")
+        files.append([path, _size(node, f"file {path} of PR #{number}")])
+    return files
+
+
 def _review(number: int, publication: dict[str, object], start: tuple[str, datetime | None, str | None],
-            size: int) -> dict[str, object]:
+            size: int, files: list[list[object]] | None) -> dict[str, object]:
     """One verdict publication as a review record."""
     body = str(publication.get("body") or "")
     at, head, counts = _published_at(publication), _head(number, publication), _review_counts(body)
@@ -182,7 +205,7 @@ def _review(number: int, publication: dict[str, object], start: tuple[str, datet
     return {"pr": number, "head": head, "rung": _rung(body), "high": counts["high"], "medium": counts["medium"],
             "fresh": _REUSED.search(body) is None, "at": at.isoformat(), "unmeasured": gap, "rule": rule,
             "wait_seconds": None if began is None else (at - began).total_seconds(), "size": size,
-            "run": _run_id(body)}
+            "files": files, "run": _run_id(body), "classes": classes_of(body), "carried": carried_of(body)}
 
 
 @dataclass(frozen=True)
@@ -225,8 +248,9 @@ def _records(ctx: Context, number: int, pr: dict[str, object], verdicts: Sequenc
         starts[oid] = first_run(ctx, commits[oid], HeadOf(oid, branch, parse_instant(str(pr.get("createdAt")))))
     again = {v.head for v in verdicts if v.previous is not None and v.head in starts}
     tries = {oid: attempts(commits[oid], oid) for oid in sorted(again)}
-    size = _size(pr, number)
-    return [_review(number, v.publication, _start(v.head, v.at, v.previous, starts, tries), size) for v in verdicts]
+    size, files = _size(pr, f"PR #{number}"), _files(pr, number)
+    return [_review(number, v.publication, _start(v.head, v.at, v.previous, starts, tries), size, files)
+            for v in verdicts]
 
 
 def _read_batch(ctx: Context, numbers: Sequence[int]) -> dict[int, list[dict[str, object]]]:
@@ -242,6 +266,20 @@ def _read_batch(ctx: Context, numbers: Sequence[int]) -> dict[int, list[dict[str
                 heads[verdict.head] = heads.get(verdict.head, False) or verdict.previous is not None
     commits = read_heads(ctx, heads)
     return {number: _records(ctx, number, pr, verdicts[number], commits) for number, (pr, _) in prs.items()}
+
+
+def _kept_files(row: dict[str, object], where: str) -> tuple[tuple[str, int], ...] | None:
+    """A record's file list; null is a list GitHub cut, so an omitted field is refused."""
+    if "files" not in row:
+        raise _fail(f"{where} has no files field; an omitted file list is not a cut one")
+    files = row["files"]
+    if files is None:
+        return None
+    if not isinstance(files, list) or not all(
+            isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and type(item[1]) is int
+            and item[1] >= 0 for item in files):
+        raise _fail(f"{where} has files {str(files)[:200]}, not [path, changed lines] pairs or null")
+    return tuple((str(path), int(lines)) for path, lines in files)
 
 
 def _as_review(record: object) -> Review:
@@ -266,7 +304,8 @@ def _as_review(record: object) -> Review:
     if not isinstance(run, str) or not isinstance(at, str):
         raise _fail(f"{where} has run {run!r} and at {at!r}, not two texts")
     return Review(int(str(row["pr"])), str(row["head"]), str(row["rung"]), int(str(row["high"])),
-                  int(str(row["medium"])), row.get("fresh") is True, measured, reason, str(rule), size, run, at)
+                  int(str(row["medium"])), row.get("fresh") is True, measured, reason, str(rule), size, run, at,
+                  *from_record(row, where), files=_kept_files(row, where))
 
 
 def _key(ctx: Context, number: int, updated: str) -> str:

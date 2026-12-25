@@ -11,6 +11,7 @@ import json
 import posixpath
 import re
 import shlex
+from itertools import dropwhile
 
 from .docker_files import BuildFiles, requirement_files
 from .model import Inventory
@@ -21,8 +22,21 @@ _VALUE_OPTIONS = frozenset({"-r", "--requirement", "-c", "--constraint", "-e", "
 _INDEX_OPTIONS = ("-i", "-f", "--index-url", "--extra-index-url", "--find-links")
 #: Also behind a path or an opening quote (``/venv/bin/pip``, ``sh -c "pip ..."``), and with options before the verb.
 _PIP = re.compile(r"""(?:^|[\s"'/])pip[\d.]*(?:\s+-\S+)* install\s+(.*)""")
-_SHELL = re.compile(r"\s*(?:RUN\s+(?:--\S+\s+)*)?(?:/\S*/)?(?:ba|da)?sh\s+-\w*c\s+(.+)", re.IGNORECASE)
+#: ``sh -c <text>``: also behind a path, another command (``sudo``) or a bracket, with options before ``-c``, and with
+#: the ``$`` of a ``$'...'`` text, which is no part of what the shell runs.
+_SHELL = re.compile(
+    r"""([^'"\\]*?(?:^|[\s(/]))(?:ba|da)?sh(?:\s+[-+][\w-]+(?:\s+\w+)?)*?\s+-\w*c\s+(?:\$(?=['"]))?(.+)""",
+    re.IGNORECASE)
+#: The Dockerfile instructions that run a command, and the words a shell command may stand behind.
+_INSTRUCTIONS = frozenset({"RUN", "CMD", "ENTRYPOINT"})
+_OPENERS = frozenset({"{", "(", "!", "if", "then", "else", "do"})
 _NPM = re.compile(r"(?:^|\s)npm (?:install|i|add)\s+(.*)")
+#: Text the shell reads as it stands: an operator or a space in it separates nothing.
+_QUOTED = r"""'[^']*'|"(?:\\.|[^"\\])*"|\\."""
+#: What parts two commands. The ``&`` of a redirection (``2>&1``, ``&>log``) parts nothing.
+_BETWEEN = r"&&|\|\||[;|]|(?<![<>])&(?!>)"
+_OPERATOR = re.compile(rf"({_QUOTED})|{_BETWEEN}")
+_WORD = re.compile(rf"""(?:{_QUOTED}|[^\s'"\\()<>;&|])+""")
 
 
 def read_dockerfile(manifest: str, text: str, files: BuildFiles) -> tuple[Inventory, list[Wanted]]:
@@ -42,22 +56,62 @@ def read_dockerfile(manifest: str, text: str, files: BuildFiles) -> tuple[Invent
 
 
 def _read_line(found: Inventory, wanted: Wanted, line: str, files: BuildFiles) -> None:
-    folder = files.workdir
-    for command in _commands(line):
-        words = command.split()
-        if words[-2:-1] == ["cd"]:
-            folder = posixpath.join(folder, words[-1])
+    _read_shell(found, wanted, _shell_text(line), files, files.workdir)
+
+
+def _read_shell(found: Inventory, wanted: Wanted, text: str, files: BuildFiles, folder: str) -> None:
+    """Take in the commands of a shell text. A quote it never closes is named when the text
+    installs, also from behind an operator, where the install reads as a command of its own."""
+    if _PIP.search(text):
         try:
-            references = _read_command(found, wanted, " ".join(words))
+            shlex.split(text)
         except ValueError as exc:
-            found.unresolved.append((wanted.manifest, f"an install command cannot be split into words: {exc}"))
+            _name_broken(found, wanted, exc)
+    _read_commands(found, wanted, _split(text), files, folder)
+
+
+def _name_broken(found: Inventory, wanted: Wanted, exc: ValueError) -> None:
+    problem = (wanted.manifest, f"an install command cannot be split into words: {exc}")
+    if problem not in found.unresolved:
+        found.unresolved.append(problem)
+
+
+def _read_commands(found: Inventory, wanted: Wanted, commands: list[str], files: BuildFiles, folder: str) -> None:
+    """Take in the commands of one shell, which starts in ``folder``; a shell inside it keeps its own ``cd``."""
+    for command in commands:
+        folder = _entered(command, folder)
+        try:
+            script, rest = _inner_shell(" ".join(command.split()))
+            references = _read_command(found, wanted, rest)
+        except ValueError as exc:
+            parts = re.split(_BETWEEN, command)
+            if len(parts) > 1:  # text quoted for another program (``su app -c '...'``): read what each part states
+                _read_commands(found, wanted, parts, files, folder)
+            else:
+                _name_broken(found, wanted, exc)
             continue
+        if script:
+            _read_shell(found, wanted, script, files, folder)
         problems = [files.problem(reference, folder) for reference in references]
         found.unresolved += [(wanted.manifest, problem) for problem in problems if problem]
 
 
-def _commands(line: str) -> list[str]:
-    """The commands of one line. Docker runs a JSON array as one command, and what is not JSON as shell text."""
+def _entered(command: str, folder: str) -> str:
+    """The folder after ``command``: another one only when it is a ``cd``, not when it quotes or prints one."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return folder
+    if words and words[0].upper() in _INSTRUCTIONS:
+        words = list(dropwhile(lambda word: word.startswith("--"), words[1:]))
+    words = list(dropwhile(_OPENERS.__contains__, words))
+    if words[:1] != ["cd"]:
+        return folder
+    return posixpath.join(folder, next((word for word in words[1:] if not word.startswith("-")), "~"))
+
+
+def _shell_text(line: str) -> str:
+    """One line as shell text. Docker runs a JSON array as one command, which is quoted here so that it stays one."""
     array = re.match(r"\s*RUN\s+(?:--\S+\s+)*(\[.*)", line, re.IGNORECASE)
     try:
         words = json.loads(array.group(1)) if array else None
@@ -65,15 +119,38 @@ def _commands(line: str) -> list[str]:
         words = None
     if isinstance(words, list) and all(isinstance(word, str) for word in words):
         if len(words) < 3 or not re.fullmatch(r"-\w*c", words[1]):
-            return [shlex.join(words)]
-        line = words[2]  # ``["sh", "-c", "<shell text>"]``
-    shell = _SHELL.fullmatch(line)
-    if shell:
-        try:
-            [line] = shlex.split(shell.group(1))
-        except ValueError:
-            pass  # more than the one quoted text, or a broken quote: read as it stands, which names a broken install
-    return re.split(r"&&|\|\||[;|]", line)
+            return shlex.join(words)
+        return str(words[2])  # ``["sh", "-c", "<shell text>"]``
+    return line
+
+
+def _split(text: str) -> list[str]:
+    """The commands of a shell text; a broken quote hides no operator after it."""
+    commands, start = [], 0
+    for piece in _OPERATOR.finditer(text):
+        if piece.group(1) is None:
+            commands.append(text[start:piece.start()])
+            start = piece.end()
+    return [*commands, text[start:]]
+
+
+def _inner_shell(command: str) -> tuple[str, str]:
+    """The text that a ``sh -c '<text>'`` command runs, and what else the command holds: its arguments and redirections.
+
+    Raises ``ValueError`` on a broken quote around a pip install; without one there is nothing to look up.
+    """
+    shell = _SHELL.fullmatch(command)
+    if shell is None:
+        return "", command
+    before, after = shell.groups()
+    try:
+        shlex.split(after)
+    except ValueError:
+        if _PIP.search(command):
+            raise
+        return "", command
+    script = _WORD.match(after)
+    return (shlex.split(script.group())[0], before + after[script.end():]) if script else ("", command)
 
 
 def _read_command(found: Inventory, wanted: Wanted, command: str) -> list[str]:

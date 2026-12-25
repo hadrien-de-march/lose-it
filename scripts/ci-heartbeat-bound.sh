@@ -15,37 +15,46 @@
 #     remediation is never recorded as successful when nothing ran.
 # The watchdog is a process group of its own too, so ONE signal disarms it along
 # with its `sleep`, and neither holds a caller's $(...) pipe open.
+# On a loaded host bash itself loses the race to put a new child in its group and says so on stderr ("child
+# setpgid (689 to 689): Operation not permitted", seen at load 420) although the command runs normally. A caller
+# that captures stderr must not read that line as the command's: the shell's own stderr is /dev/null while it
+# forks, and the command gets the caller's back (fd 8). The swap is an `exec`, not a redirection of the braces: bash
+# keeps a saved copy of what braces redirect, and the watchdog would hold the caller's stderr open through it for the
+# whole bound when this shell is killed.
+# The bound marker says "stopped" by being GONE: a removal needs no free space, while a word written into it could
+# fail on a full disk and the stopped command would read as one that failed by itself. A marker that cannot be
+# removed (its directory became read-only) must not read that way either: the watchdog then says "stopped" by its
+# own status, 125, through a trap set BEFORE it signals the command, since the end of the command disarms it.
+# EXIT is in the trap for a command that ignores SIGTERM: the watchdog then runs to its own end.
 with_timeout() { # with_timeout <seconds> <cmd...>
-  local secs="$1" status=0 fired cmd_pgid dog kill_grace=2
-  shift
+  local secs="$1" status=0 said=0 fired cmd_pgid dog kill_grace=2
   if ! fired="$(mktemp "${TMPDIR:-/tmp}/ci-heartbeat-bound.XXXXXX")"; then
     echo "with_timeout: cannot create the bound marker in ${TMPDIR:-/tmp}" >&2
     return 127
   fi
   set -m
-  "$@" &
-  cmd_pgid=$!
+  { exec 8>&2 2>/dev/null
+  "${@:2}" 2>&8 8>&- & cmd_pgid=$!
   # `set +m` inside: with job control on, the watchdog's `sleep` would get a
   # process group of its own and escape the one signal that disarms it.
   ( set +m
     sleep "$secs"
-    if kill -0 -"$cmd_pgid" 2>/dev/null; then
-      echo fired > "$fired"
-      kill -TERM -"$cmd_pgid" 2>/dev/null
-      sleep "$kill_grace"
-      kill -KILL -"$cmd_pgid" 2>/dev/null
-    fi ) >/dev/null 2>&1 &
-  dog=$!
+    kill -0 -"$cmd_pgid" 2>/dev/null || exit 0
+    rm -f "$fired" || trap 'exit 125' TERM EXIT
+    kill -TERM -"$cmd_pgid" 2>/dev/null
+    sleep "$kill_grace"
+    kill -KILL -"$cmd_pgid" 2>/dev/null ) >/dev/null 8>&- &
+  dog=$!; exec 2>&8 8>&-; } 8>&-  # a caller's own fd 8 is put back
   set +m
   # stderr of `wait` only: job control makes it print "Terminated: 15" for a
   # group the bound stopped, which callers would capture as the command's error.
   wait "$cmd_pgid" 2>/dev/null || status=$?
   kill -TERM -"$dog" 2>/dev/null || true
-  wait "$dog" 2>/dev/null || true
+  wait "$dog" 2>/dev/null || said=$?
   # Again once it is gone: a `sleep` forked while the first signal was in
   # flight is still in that group and would otherwise outlive the call.
   kill -TERM -"$dog" 2>/dev/null || true
-  if [ -s "$fired" ]; then
+  if [ ! -e "$fired" ] || [ "$said" -eq 125 ]; then
     # `wait` returned when the LEADER died: a member that ignored SIGTERM may
     # outlive it, and the disarmed watchdog will no longer SIGKILL it.
     kill -KILL -"$cmd_pgid" 2>/dev/null || true

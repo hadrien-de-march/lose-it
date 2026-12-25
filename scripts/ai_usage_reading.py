@@ -15,7 +15,8 @@ FIELDS = ("level", "provider", "account", "window", "session", "label", "group",
           "sessions_1h", "sessions_3h", "per_session_1h", "per_session_3h", "rate_1h", "rate_3h", "ci_1h", "ci_3h",
           "vs_budget", "budget", "kind", "incomplete", "note", "at", "review", "unit",
           "reviews_1h", "reviews_3h", "per_review_1h", "per_review_3h", "percent_1h", "percent_3h",
-          "tokens_1h", "tokens_3h", "executions_1h", "executions_3h", "scale", "live_note", "weekly_read")
+          "tokens_1h", "tokens_3h", "executions_1h", "executions_3h",  # gitleaks:allow (field names)
+          "scale", "live_note", "weekly_read")
 # Fields added after a row format was saved: a saved row may lack them, which reads as None.
 ADDED_FIELDS = ("scale", "live_note", "weekly_read")
 PROVIDER_LEVEL, SESSION_LEVEL = "provider", "session"

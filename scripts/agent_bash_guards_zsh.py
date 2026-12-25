@@ -85,7 +85,9 @@ def expanded_text(command: str) -> str:
 
 def _expansion(text: str, start: int) -> str | None:
     """The ``${...}`` that opens at ``start``, up to its own closing brace; None when only inner ones close. A brace
-    inside a command substitution or backquotes belongs to that command."""
+    inside a command substitution or backquotes belongs to that command. A bare brace given as a flag's separator does
+    close it, as in zsh: ``"${(j:}:)x}"`` is an error there. Only an escaped one separates, and ``expanded_text`` has
+    dropped it before this reads."""
     closers, double, i = ["}"], [False], start + 2
     while i < len(text):
         if text.startswith("${", i):

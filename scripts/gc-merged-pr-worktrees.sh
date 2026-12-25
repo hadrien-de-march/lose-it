@@ -98,6 +98,8 @@
 # and the removal, never across the survey and its per-worktree ``gh`` network calls (``gc_worktree_locked.sh``).
 # ``--deadline-epoch E`` stops the sweep BETWEEN worktrees once the clock passes E, never inside one
 # (``gc_worktree_report.sh``): the worktrees not examined are counted, and the run is not INCOMPLETE for them.
+# READS: one read inside a worktree runs at most ``worktrees.gc_read_limit_seconds`` (default 120), then is killed;
+# the worktree is kept and counted as not judged, and the run is INCOMPLETE (``gc_worktree_read_bound.sh``).
 #
 # With --rotation-state FILE, read the supplied versioned path cursor and visit paths in byte order after it.
 # An apply sweep saves the last examined candidate atomically. The default continues to use the offset cursor.
@@ -123,9 +125,8 @@ freed_kb=0
 
 GC_SWEEP_NAME="gc-merged-pr-worktrees"
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The readability test is not redundant: ``.`` on a MISSING file exits the shell outright, so the ``||`` handler
-# never runs and bash says only "No such file or directory". The handler covers a module that exists and fails.
-for _dep in gc_sweep_lib.sh gc_worktree_verdict.sh gc_worktree_reclaim.sh gc_worktree_report.sh gc_worktree_locked.sh gc_worktree_tombstone.sh gc_worktree_occupancy.sh gc_worktree_aftermerge.sh gc_worktree_markers.sh gc_worktree_rotation.sh gc_worktree_activity.sh worktree-mutation-lock.sh; do
+# The readability test is needed: ``.`` on a MISSING file exits the shell outright, so the ``||`` never runs.
+for _dep in gc_sweep_lib.sh gc_worktree_verdict.sh gc_worktree_reclaim.sh gc_worktree_report.sh gc_worktree_locked.sh gc_worktree_tombstone.sh gc_worktree_occupancy.sh gc_worktree_aftermerge.sh gc_worktree_markers.sh gc_worktree_rotation.sh gc_worktree_activity.sh worktree-mutation-lock.sh ci-heartbeat-bound.sh gc_worktree_read_bound.sh; do
   [ -r "${_self_dir}/${_dep}" ] || {
     printf '%s: cannot read the required module %s/%s; it is installed beside this script\n' \
       "$GC_SWEEP_NAME" "$_self_dir" "$_dep" >&2
@@ -165,11 +166,8 @@ done
 marker_knobs_check
 [[ "$FREE_AFTER_MERGE_HOURS" =~ ^(0|[1-9][0-9]*)$ ]] || die "--free-after-merge-hours must be a whole number of hours (0 = off)" 2
 
-# Git own diagnostic is KEPT rather than discarded: an unreadable ``.git``, a
-# broken safe.directory ownership check and a genuinely absent repository all
-# make this command fail, and only the first two are actionable -- collapsing
-# them into "not inside a git repository" sends the operator looking for the
-# wrong problem.
+# Git own diagnostic is KEPT: an unreadable ``.git``, a broken safe.directory ownership check and an absent
+# repository all fail here, and one "not inside a git repository" for the three hides the actionable ones.
 if [ -z "$REPO_ROOT" ]; then
   _root_rc=0
   _root_err="$(scratch_file)"
@@ -180,7 +178,7 @@ if [ -z "$REPO_ROOT" ]; then
   rm -f "$_root_err"
 fi
 [ -d "$REPO_ROOT" ] || die "repo root does not exist: $REPO_ROOT" 3
-command -v gh >/dev/null 2>&1 || die "gh CLI is required to resolve PR state" 3
+type -P gh >/dev/null || die "gh CLI is required to resolve PR state" 3
 
 if [ -z "$SLUG" ]; then
   SLUG="$(derive_slug)" || die "could not derive owner/name from origin; pass --slug" 3
@@ -197,6 +195,7 @@ resolve_main_checkout \
   || die "could not resolve the main checkout of $REPO_ROOT; see the WARN above" 3
 PRIMARY="$MAIN_CHECKOUT"
 recent_activity_start "$PRIMARY"
+gc_read_bound_start "$PRIMARY"
 
 DEFAULT_REF="$(resolve_default_ref)"
 
@@ -230,8 +229,6 @@ PR_NUMBER=""
 LOCK_INFO=""
 AUTHORIZED_HEAD=""
 
-# ``note_kept`` (one KEEP, by reason) and ``note_not_reclaimed`` live in ``gc_worktree_report.sh``.
-
 # The removal itself -- a fresh re-read of the HEAD commit and of the worktree state under the mutex, a move
 # to a tombstone, then ``reclaim_worktree`` of it unlocked -- is gc_worktree_locked.sh and gc_worktree_tombstone.sh.
 # The re-read is NOT the guarantee for tracked or untracked content -- git checks that itself, right before its
@@ -239,12 +236,16 @@ AUTHORIZED_HEAD=""
 # and what ties the removal to the commit the PR verdict was about. It does not close git own window, and
 # nothing here can. There is deliberately no lock re-read: git refuses to remove a locked worktree even forced.
 
-# ``du`` here feeds the REPORT only, never a removal decision, so a partial
-# figure cannot cause a wrong deletion. It is still never coerced to 0.
+# The size feeds the REPORT only, so a failed or partial figure decides nothing (it is never coerced to 0). A CUT
+# read, of the size or of anything before it, does: that worktree was not judged, so it is not removed.
 dispose() {
   local path="$1" branch="$2" state="$3" size_kb=""
   size_kb="$(measure_kb "$path")" || size_kb=""
   [ -n "$size_kb" ] || unmeasured=$((unmeasured + 1))
+  if [ -s "$GC_READS_CUT_FILE" ]; then
+    note_kept not-judged "$path" "$branch"
+    return 0
+  fi
   if [ "$APPLY" -eq 0 ]; then
     removed=$((removed + 1))
     add_freed "$size_kb"
@@ -254,7 +255,7 @@ dispose() {
   gc_locked_remove "$path" "$branch" "$state" "$size_kb"
 }
 
-consider() {
+consider_worktree() {  # called by ``consider`` (gc_worktree_read_bound.sh), which limits its reads
   local path="$1" branch="$2" lock="$3" state reason detached=0
   AUTHORIZED_HEAD=""
 
@@ -324,13 +325,12 @@ consider_by_pr_state() {
   occupancy_dispose "$path" "$branch" "$state"
 }
 
-# The worktree list is materialised BEFORE the sweep and its exit status is
-# checked. A process substitution would hide a ``git worktree list`` failure as
-# an empty candidate set, i.e. a successful zero-work sweep.
+# The worktree list is materialised BEFORE the sweep and its exit status checked: a process substitution would
+# hide a ``git worktree list`` failure as an empty candidate set, i.e. a successful zero-work sweep.
 WORKTREE_LIST="$(scratch_file)"
 GC_MARKER_PROOF_FILE="$(scratch_file)"
 GC_MARKER_REPORT_FILE="$(scratch_file)"
-trap 'rm -f "$WORKTREE_LIST" "$GC_PROBLEMS_FILE" "$GC_MARKER_PROOF_FILE" "$GC_MARKER_REPORT_FILE"' EXIT
+trap 'rm -f "$WORKTREE_LIST" "$GC_PROBLEMS_FILE" "$GC_MARKER_PROOF_FILE" "$GC_MARKER_REPORT_FILE" "$GC_READS_CUT_FILE"' EXIT
 # The refusal below names the cause -- git failed, the stream was truncated, or a record could not be WRITTEN (a full
 # disk, on the command an operator runs BECAUSE the disk is full); this names the partial list's file and stops.
 # Repository-wide git runs from the main checkout: a --repo-root that is a tombstone is removed by the resume (#5446).
@@ -367,7 +367,7 @@ if [ "$JSON" -eq 1 ]; then
     "$skipped_marker" "$skipped_live" "$skipped_claimed"
   printf '"kept_recent":%d,"kept_branch_elsewhere":%d,"decided_by_commit":%d,' \
     "$skipped_recent" "$skipped_elsewhere" "$decided_by_commit"
-  marker_report_json; claim_release_json; recent_activity_json
+  marker_report_json; claim_release_json; recent_activity_json; gc_read_bound_json
   gc_cap_json
   gc_rotation_json
   printf '"incomplete":%d,"problems":[%s]}\n' \
@@ -378,12 +378,12 @@ else
   # refused 7" and "reclaimed 0, refused 0" are very different runs.
   log "$([ "$APPLY" -eq 1 ] && printf 'reclaimed' || printf 'would reclaim') $removed worktree(s), $((freed_kb / 1024)) MB; refused (left in place): $refused; unverified (outcome unconfirmed): $unverified; PR found by commit: $decided_by_commit"
   log "kept: dirty=$skipped_dirty ignored=$skipped_ignored unreadable=$skipped_unreadable open=$skipped_open locked=$skipped_locked no-PR=$skipped_nopr detached=$skipped_detached commit-unverified=$skipped_unverified keep-marker=$skipped_marker keep-marker-stale=$skipped_marker_stale live-process=$skipped_live claimed=$skipped_claimed merged-recently=$skipped_recent branch-elsewhere=$skipped_elsewhere"
-  marker_report_log; claim_release_log; recent_activity_log
+  marker_report_log; claim_release_log; recent_activity_log; gc_read_bound_log
   gc_cap_log
   gc_rotation_log
   log "problems: query-failed=$query_failed undetermined=$undetermined unmeasured=$unmeasured refused=$refused unverified=$unverified"
   if [ "$refused" -gt 0 ]; then
-    log "$refused worktree(s) were LEFT IN PLACE: git declined to remove them, each was re-read afterwards and found unchanged, and this collector never deletes a worktree itself. Each path and the reason git gave are in the WARN lines above."
+    log "$refused worktree(s) were LEFT IN PLACE: git declined to remove them and each was re-read afterwards and found unchanged, or the removal was not attempted because its registration could not be read; this collector never deletes a worktree itself. Each path and its reason are in the WARN lines above."
   fi
   if [ "$unverified" -gt 0 ]; then
     log "$unverified worktree(s) have an UNCONFIRMED outcome: the removal could not be verified either way, so each of them may already be partly or wholly deleted and none is counted as reclaimed. Check the paths in the WARN lines above."

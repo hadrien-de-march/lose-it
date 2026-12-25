@@ -65,7 +65,9 @@
 #   * ``removed``     -- git removed it AND the registration is confirmed gone.
 #   * ``refused``     -- git DECLINED and the checkout was re-read afterwards:
 #                        still registered, still present, tracked files all
-#                        still there. Nothing was deleted.
+#                        still there; or the removal was NOT ATTEMPTED, because
+#                        the registration could not be read right before it.
+#                        Nothing was deleted.
 #   * ``unverified``  -- the outcome could not be confirmed either way. Covers a
 #                        SUCCESS whose unregistration could not be verified AND
 #                        a FAILURE that had already unregistered or already
@@ -323,6 +325,16 @@ unchanged_removal_failure_why() {
   fi
 }
 
+# 0 when <pre>, the observation made right before <act> (a move or a delete), could not read the registration:
+# <act> is then not attempted and the state is ``refused``. Going on would act on a worktree nobody could read,
+# with nothing left to compare its outcome against (hstack#7502).
+gc_removal_not_attempted() {
+  local pre="$1" act="$2"
+  [ "${pre%% *}" -eq 2 ] || return 1
+  GC_RECLAIM_STATE=refused
+  GC_RECLAIM_DETAIL="$act was not attempted, so nothing was moved or deleted: whether git still registers the worktree could not be read right before it: $(printf '%s' "$pre" | cut -d' ' -f3-)"
+}
+
 # Sets GC_RECLAIM_STATE and GC_RECLAIM_DETAIL per the three-state contract in
 # the header. Always returns 0: neither a refusal nor an unverifiable removal is
 # an error of this collector, and neither aborts the sweep.
@@ -337,6 +349,7 @@ reclaim_worktree() {
   GC_RECLAIM_STATE="refused"
   GC_RECLAIM_DETAIL=""
   pre="$(observe_worktree "$root" "$path")"
+  gc_removal_not_attempted "$pre" "git worktree remove" && return 0
   out="$(run_worktree_remove "$root" "$path")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     removal_failure_state "$root" "$path" "$rc" "$out" "$pre"

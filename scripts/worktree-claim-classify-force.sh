@@ -82,30 +82,47 @@ _postcondition_git() {
   return $(( rc != 0 ))
 }
 
+# Move the slot to its home branch $1 at ONE reading of origin/main, kept in the caller's reset_base. Given the name,
+# `checkout -B` reads the ref twice, once for the files and once for the branch: when a peer's fetch moved it in
+# between, the branch started on the newer commit with the older files staged. A commit id sets no upstream, so a claim
+# that wants one (no CLAIM_SPLIT_TRACK_FLAG) gets it set here. Runs in _claim_bring_to_origin_main's scope.
+_claim_checkout_home_at_one_reading() {
+  reset_base="$(git -C "$wt_path" rev-parse --verify 'origin/main^{commit}')" || return 1
+  git -C "$wt_path" checkout -f -B "$1" "$reset_base" || return 1
+  [[ -n "$CLAIM_SPLIT_TRACK_FLAG" ]] || git -C "$wt_path" branch --set-upstream-to=origin/main "$1"
+}
+
 # The post-conditions a successful claim promises its caller: the slot is
-# on its own home branch with a clean tree. Prints the first violation and
+# on its own home branch, at commit $3 when given, with a clean tree. Prints the first violation and
 # returns 0; returns 1 when both hold. Checked AFTER the reset so a reset
 # that exits 0 without doing its job can never hand out a peer's branch or
 # leftover files (hstack#1682).
 _worktree_claim_postcondition_violation() {
-  local wt_path="$1" home_branch="$2" branch status_out
+  local wt_path="$1" home_branch="$2" expected="${3:-}" branch head status_out why="" tree=""
   if ! _postcondition_git branch "$wt_path" branch --show-current; then
-    printf 'branch probe failed: %s\n' "$branch"
-    return 0
+    why="branch probe failed: $branch"
+  elif [[ "$branch" != "$home_branch" ]]; then
+    why="HEAD is on '${branch:-detached HEAD}', not the slot home branch '$home_branch'"
   fi
-  if [[ "$branch" != "$home_branch" ]]; then
-    printf "HEAD is on '%s', not the slot home branch '%s'\n" "${branch:-detached HEAD}" "$home_branch"
+  if [[ -n "$why" && -z "$expected" ]]; then
+    printf '%s\n' "$why"
     return 0
   fi
   if ! _postcondition_git status_out "$wt_path" status --porcelain --untracked-files=all; then
-    printf 'status probe failed: %s\n' "$status_out"
+    tree="status probe failed: $status_out"
+  elif [[ -n "$status_out" ]]; then
+    tree="tree not clean: $(printf '%s\n' "$status_out" | tr '\n' ';')"
+  fi
+  if [[ -z "$expected" ]]; then
+    [[ -n "$tree" ]] || return 1
+    printf '%s\n' "$tree"
     return 0
   fi
-  if [[ -n "$status_out" ]]; then
-    printf 'tree not clean: %s\n' "$(printf '%s\n' "$status_out" | tr '\n' ';')"
-    return 0
-  fi
-  return 1
+  # With the commit the reset was given, one line says all three: a checkout whose ref moved shows in any of them.
+  _postcondition_git head "$wt_path" rev-parse HEAD || head="unreadable: $head"
+  [[ -n "$why$tree" || "$head" != "$expected" ]] || return 1
+  printf '%s%s (HEAD is %s, the reset was given %s from origin/main)\n' \
+    "${why:+$why; }" "${tree:-tree clean}" "$head" "$expected"
 }
 
 _worktree_lock_is_safe_to_reclaim() {

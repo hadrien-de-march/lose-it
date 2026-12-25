@@ -68,11 +68,20 @@ def remeasure(desk: Desk, planned: ledger_pr.Ledger) -> ledger_pr.Ledger:
 
 
 def commit(desk: Desk, worktree: Path, ledger: ledger_pr.Ledger) -> None:
-    """Commit exactly one new file on a new branch off ``origin/main``."""
+    """Commit exactly one new file on a new branch off ``origin/main``.
+
+    The branch starts from ONE reading of ``origin/main``: given the name, git reads the ref twice, and a fetch in
+    between starts the branch on the newer commit with the older files staged.
+    """
     def git(*args: str) -> str:
         return desk.shell.ok("commit", ["git", "-C", str(worktree), *args], worktree)
 
-    git("switch", "--quiet", "--no-track", "-c", ledger.branch, "origin/main")
+    base = git("rev-parse", "--verify", "origin/main^{commit}").strip()
+    git("switch", "--quiet", "--no-track", "-c", ledger.branch, base)
+    head, dirty = git("rev-parse", "HEAD").strip(), git("status", "--porcelain", "--untracked-files=all").strip()
+    if head != base or dirty:
+        raise StepError(f"commit: {ledger.branch} did not start as a clean checkout of {base} (origin/main): HEAD is "
+                        f"{head}, git status says {clip(dirty, 400) or 'clean'}; refusing to commit")
     target = worktree / ledger.fragment
     if target.exists():
         raise StepError(f"commit: {ledger.fragment} already exists on origin/main; refusing to overwrite it")

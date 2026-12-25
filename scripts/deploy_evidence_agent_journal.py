@@ -36,6 +36,7 @@ from deploy_evidence_agent_lifetime import Unreadable, full_run_after, last_upda
 from deploy_evidence_api import EvidenceUnavailableError, field_int  # noqa: E402
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
 from deploy_evidence_shards import ShardJob  # noqa: E402
+from disk_runway_record import ledger_lock  # noqa: E402
 
 JOURNAL_DIR = "agent-pytest-reds"
 #: GitHub's run statuses before ``completed``, in the order a run moves through them; each is listed with no
@@ -44,6 +45,11 @@ LIVE_STATUSES = ("requested", "queued", "waiting", "pending", "in_progress")
 #: Passes over :data:`LIVE_STATUSES`, united: a run that moved backwards (a retry re-queued) between two requests of
 #: one pass is seen by the next one.
 LIVE_PASSES = 2
+
+
+def live_queries(query: str) -> list[tuple[str, str]]:
+    """``(status, listing query)`` of every request that together find each run of ``query`` not completed yet."""
+    return [(status, f"{query}&status={status}") for _pass in range(LIVE_PASSES) for status in LIVE_STATUSES]
 
 
 class PartialRead(EvidenceUnavailableError):
@@ -84,16 +90,15 @@ def with_live(config: EvidenceConfig, workflow: str, query: str, window: str) ->
     runs = listing(config, workflow, f"{query}&{window}")
     if runs is None:
         return None
-    by_id = {run.get("id"): run for run in runs}
-    for _pass in range(LIVE_PASSES):
-        for status in LIVE_STATUSES:  # a live row replaces a completed one read earlier: the run was re-queued since
-            try:
-                rows = listing(config, workflow, f"{query}&status={status}")
-                if rows is None:
-                    raise EvidenceUnavailableError(f"{workflow} disappeared while its {status} runs were listed")
-            except EvidenceUnavailableError as exc:
-                raise PartialListing(exc, list(by_id.values())) from exc
-            by_id.update((run.get("id"), run) for run in rows)
+    by_id = {run.get("id"): run for run in runs}  # of a run listed twice, the later reading stays
+    for status, asked in live_queries(query):  # a live row replaces a completed one read earlier: re-queued since
+        try:
+            rows = listing(config, workflow, asked)
+            if rows is None:
+                raise EvidenceUnavailableError(f"{workflow} disappeared while its {status} runs were listed")
+        except EvidenceUnavailableError as exc:
+            raise PartialListing(exc, list(by_id.values())) from exc
+        by_id.update((run.get("id"), run) for run in rows)
     return list(by_id.values())
 
 
@@ -115,6 +120,17 @@ def on_sha(listing: Iterable[dict[str, object]], sha: str, since: datetime, titl
     return kept
 
 
+def on_others(listing: Iterable[dict[str, object]], branch: str, sha: str, since: datetime,
+              title_re: re.Pattern[str]) -> tuple[dict[str, object], ...]:
+    """The trusted runs naming a commit OTHER than ``sha`` (dispatched on ``branch``; live, or last updated inside
+    the window), newest first: ``deploy_evidence_other_runs`` reads them only for a file no run on ``sha`` proves.
+    ``listing`` is :func:`with_live`'s: each run once, in the last version served, so a re-queued green is live here."""
+    kept = [run for run in listing if run.get("head_branch") == branch
+            and (match := title_re.fullmatch(str(run.get("display_title") or ""))) and match["sha"] != sha
+            and (run.get("status") != "completed" or last_update(run, "an agent-pytest run") >= since)]
+    return tuple(sorted(kept, key=lambda run: -field_int(run, "id", "an agent-pytest run")))
+
+
 def live_lines(runs: Iterable[dict[str, object]], sha: str) -> list[str]:
     """One line per trusted run on ``sha`` that is not completed (a live run, or a red one re-queued for a retry)."""
     return [f"agent-pytest run {run.get('id')} on {sha[:12]} is {run.get('status')} (attempt "
@@ -129,34 +145,50 @@ def journal_path(config: EvidenceConfig, sha: str) -> Path:
 def load(config: EvidenceConfig, sha: str) -> list[Unreadable]:
     """The red or unreadable runs recorded for ``sha``; an unreadable journal raises (the gate's UNKNOWN)."""
     path = journal_path(config, sha)
-    if not path.exists():
-        return []
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(rows, list):
             raise TypeError(f"expected a list of runs, got {type(rows).__name__}")
         return [Unreadable(int(row["run_id"]), datetime.fromisoformat(str(row["updated_at"])), str(row["why"]))
                 for row in rows]
+    except FileNotFoundError:  # only a missing file is an empty journal; exists() also answers False on other errors
+        return []
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise EvidenceUnavailableError(f"the agent-pytest red journal {path} cannot be read ({exc}); it may hold a "
                                        "deleted red run on this commit") from exc
 
 
-def remember(config: EvidenceConfig, sha: str, seen: Sequence[Unreadable]) -> list[Unreadable]:
-    """Record ``seen`` beside what the journal holds (the latest update per run id); returns the whole journal."""
-    merged = {item.run_id: item for item in load(config, sha)}
+def _merged(known: Iterable[Unreadable], seen: Iterable[Unreadable]) -> list[Unreadable]:
+    """``known`` and ``seen`` as one list by run id, the latest update of each run."""
+    merged = {item.run_id: item for item in known}
     for item in seen:
-        known = merged.get(item.run_id)
-        if known is None or item.updated_at > known.updated_at:
+        held = merged.get(item.run_id)
+        if held is None or item.updated_at > held.updated_at:
             merged[item.run_id] = item
-    entries = sorted(merged.values(), key=lambda item: item.run_id)
-    if seen:
-        path = journal_path(config, sha)
+    return sorted(merged.values(), key=lambda item: item.run_id)
+
+
+def remember(config: EvidenceConfig, sha: str, seen: Sequence[Unreadable]) -> list[Unreadable]:
+    """Record ``seen`` beside what the journal holds; returns the whole journal.
+
+    The read, the merge and the replacement run under one exclusive lock on a sibling file, so of two gate processes
+    on one commit the second merges into what the first wrote (hstack#7460). A journal that cannot be locked, read or
+    written raises (the gate's UNKNOWN): these runs would be forgotten once deleted."""
+    if not seen:
+        return load(config, sha)
+    path = journal_path(config, sha)
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps([{"run_id": item.run_id, "updated_at": item.updated_at.isoformat(),
-                                    "why": item.why} for item in entries], indent=1), encoding="utf-8")
-        tmp.replace(path)
+        with ledger_lock(path):
+            entries = _merged(load(config, sha), seen)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps([{"run_id": item.run_id, "updated_at": item.updated_at.isoformat(),
+                                        "why": item.why} for item in entries], indent=1), encoding="utf-8")
+            tmp.replace(path)
+    except (OSError, ValueError) as exc:  # ValueError: the lock's name is a link or not a regular file
+        raise EvidenceUnavailableError(f"the agent-pytest red journal {path} cannot be locked or written ({exc}); "
+                                       "red or unreadable runs on this commit are not recorded: "
+                                       f"{', '.join(str(item.run_id) for item in seen)}") from exc
     return entries
 
 

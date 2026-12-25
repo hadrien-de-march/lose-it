@@ -3,10 +3,17 @@
 Registered as the Codex PostToolUse hook for ``apply_patch`` by ``.codex/hooks.json``. The edit has already
 happened, so a failure is feedback to the agent (exit 2), never a rollback. Ruff finds the configuration of each
 file by walking up from that file, so a consumer whose Python lives in a subdirectory needs no knob.
+
+Which files (plan row n21): a session may patch a file of another worktree of the same repository, so any
+worktree of it is linted, each with its own configuration. The worktree is the one the path AS WRITTEN is in, and the
+file it resolves to must be in that same worktree. A symlink that leaves it, for another worktree included, is refused
+before Ruff runs: ``ruff --fix`` would rewrite a file the patch never named. A file of another repository is refused
+too. A scratch file that is in no repository is not this repository's to lint, and is left alone.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +23,8 @@ TOOLS = ("apply_patch",)
 # --force-exclude: without it Ruff rewrites an excluded (generated, vendored) file that is named on its command line.
 # --exit-non-zero-on-fix and --show-fixes: Codex reads the output of a failed hook only, and must hear of a rewrite.
 RUFF = ("ruff", "check", "--fix", "--force-exclude", "--exit-non-zero-on-fix", "--show-fixes")
+# Inherited from a caller that is itself a git command, any of these would answer for another repository.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 
 def patch_destinations(command: str) -> list[str]:
@@ -41,21 +50,72 @@ def patch_destinations(command: str) -> list[str]:
     return list(dict.fromkeys(targets))
 
 
+def common_git_dir(folder: Path) -> Path:
+    """The git directory every worktree of ``folder``'s repository shares; ValueError when git does not name one."""
+    argv = ["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    env = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION_ENV}
+    done = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise ValueError(f"git rev-parse --git-common-dir exited {done.returncode} in {folder}: {done.stderr.strip()}")
+    return Path(done.stdout.strip()).resolve()
+
+
+def written_worktree(path: Path) -> Path | None:
+    """The deepest folder above ``path`` that is a worktree (it holds ``.git``, or it is this hook's checkout), or None.
+
+    The walk goes down from the filesystem's root and, once inside a worktree, stops at a symlinked folder: a link
+    never chooses the worktree, it is only judged by where it leads."""
+    found = None
+    for folder in reversed(path.parents):
+        if found is not None and folder.is_symlink():
+            break
+        if (folder / ".git").exists() or folder.resolve() == ROOT:
+            found = folder
+    return found
+
+
+def worktree_of(written: Path, target: Path) -> Path | None:
+    """The worktree of this repository whose Ruff run may take ``target``, the file ``written`` resolves to.
+
+    None for a file in no repository. ValueError for a symlink across a worktree's edge, and for another repository."""
+    problem = f"Python edit points outside this worktree: {target} (this hook's checkout is {ROOT})"
+    found = written_worktree(written)
+    if found is None:
+        if written_worktree(target) is None:
+            return None
+        raise ValueError(f"{problem}; {written} is in no worktree itself and leads into one")
+    root = found.resolve()
+    target_worktree = written_worktree(target)  # not "is it under root": a nested worktree is, and is another one
+    if target_worktree is None or target_worktree.resolve() != root:
+        raise ValueError(f"{problem}; {written} is written in the worktree {root} and leads out of it")
+    if root != ROOT and common_git_dir(root) != common_git_dir(ROOT):
+        raise ValueError(f"{problem}; {root} is a worktree of another repository")
+    return root
+
+
 def lint_patch(command: str, cwd: Path) -> None:
-    """Run ``ruff check --fix`` on the existing Python destinations of ``command``, all inside ``ROOT``. A file the
-    configuration excludes is left alone; a file Ruff rewrote fails the run, so the agent is told which one and why."""
-    files = []
+    """Run ``ruff check --fix`` on the existing Python destinations of ``command``, once per worktree they are in.
+
+    One refused destination stops the hook before any run. A file the configuration excludes is left alone; a file
+    Ruff rewrote fails the run, so the agent is told which one and why. Every worktree is run before a failure is
+    raised."""
+    groups: dict[Path, list[str]] = {}
     for name in patch_destinations(command):
         if not name.endswith(".py"):
             continue
         target = (cwd / name).resolve()
-        if not target.is_relative_to(ROOT):
-            raise ValueError(f"Python edit points outside this worktree: {target}")
-        if target.is_file():
-            files.append(str(target))
-    if files:
-        # Ruff prints its diagnostics on stdout; Codex reads only stderr of a failed hook, so route them there.
-        subprocess.run([*RUFF, "--", *files], cwd=ROOT, stdout=sys.stderr, check=True)
+        root = worktree_of(Path(os.path.abspath(cwd / name)), target)
+        if root is not None and target.is_file():
+            groups.setdefault(root, []).append(str(target))
+    failure: subprocess.CalledProcessError | None = None
+    for root, files in groups.items():
+        try:
+            # Ruff prints its diagnostics on stdout; Codex reads only stderr of a failed hook, so route them there.
+            subprocess.run([*RUFF, "--", *files], cwd=root, stdout=sys.stderr, check=True)
+        except subprocess.CalledProcessError as error:
+            failure = failure or error
+    if failure is not None:
+        raise failure
 
 
 def handle(event: dict[str, object]) -> None:

@@ -1,0 +1,144 @@
+"""What a change did to each hand-written file: its text before and after, read once for both regrowth checks.
+
+Left out, because their size is decided elsewhere: files hstack renders here (``.hstack-rendered-hashes.json``), files
+joined from the parts in ``shipped_sources/``, symbolic links, and the byte-identical copies of a file.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from collections.abc import Callable, Iterable
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from function_size_cap_git import (  # noqa: E402
+    WORKING_TREE,
+    GitError,
+    _git,
+    _untracked_files,
+    read_revision_if_present,
+    z_fields,
+)
+from function_size_cap_ledger import CONFIG_PATH, LEDGER_PATH, parse_ledger  # noqa: E402
+from function_size_cap_tree import read_blobs  # noqa: E402
+
+#: Git modes of a side with no text of its own: absent, a symbolic link, a submodule.
+NO_TEXT = ("000000", "120000", "160000")
+ASSEMBLIES = "shipped_sources"
+VERSION = re.compile(r"^hstack_version:\s*(\S+)", re.MULTILINE)
+
+
+class Change(NamedTuple):
+    """One file: its path, its path before a rename, and both texts (``""`` where it does not exist)."""
+
+    path: str
+    source: str
+    before: str
+    after: str
+    copies: int = 0
+
+
+class _Row(NamedTuple):
+    """One line of ``git diff --raw``; ``None`` for a side with no text."""
+
+    path: str
+    source: str
+    before: str | None
+    after: str | None
+
+
+def _rows(repo: Path, base: str, head: str) -> list[_Row]:
+    args = ["diff", "--raw", "--no-abbrev", "-M", "-z", base, *([] if head == WORKING_TREE else [head])]
+    fields = iter(z_fields(_git(repo, *args)))
+    rows: list[_Row] = []
+    for meta in fields:
+        old_mode, new_mode, old, new, status = meta.removeprefix(":").split(" ")
+        source = next(fields)
+        path = next(fields) if status[0] in "RC" else source
+        rows.append(_Row(path, source, None if old_mode in NO_TEXT else old, None if new_mode in NO_TEXT else new))
+    if head == WORKING_TREE:
+        rows += [_Row(path, path, None, "") for path in _untracked_files(repo) if not (repo / path).is_symlink()]
+    return rows
+
+
+def _setup_files(repo: Path, revision: str) -> dict[str, str]:
+    """The text of the files that say what is generated in ``revision``: ledger, version pin, lists of parts."""
+    wanted = (LEDGER_PATH, CONFIG_PATH)
+    if revision == WORKING_TREE:
+        paths = [repo / name for name in wanted] + list((repo / ASSEMBLIES).glob("*/assembly.json"))
+        return {str(path.relative_to(repo)): path.read_text(encoding="utf-8") for path in paths if path.is_file()}
+    listing = z_fields(_git(repo, "ls-tree", "-r", "-z", "--full-tree", revision, "--", *wanted, f"{ASSEMBLIES}/"))
+    shas = {path: meta.split(" ")[2] for meta, _tab, path in (entry.partition("\t") for entry in listing)
+            if path in wanted or path.endswith("/assembly.json")}
+    blobs = read_blobs(repo, sorted(set(shas.values()))) if shas else {}
+    return {path: blobs[sha].decode("utf-8") for path, sha in shas.items()}
+
+
+def _version(files: dict[str, str]) -> str | None:
+    found = VERSION.search(files.get(CONFIG_PATH, ""))
+    return found.group(1) if found else None
+
+
+def written_here(repo: Path, base: str, head: str) -> Callable[[str], bool]:
+    """Whether a path is written in this repository. The head's own ledger counts only in a sync (new version pin)."""
+    old, new = _setup_files(repo, base), _setup_files(repo, head)
+    ledgers = [old] if _version(old) == _version(new) else [old, new]
+    rendered = {path for files in ledgers for path in parse_ledger(files.get(LEDGER_PATH, "{}"), LEDGER_PATH)}
+    joined = {_plain_name(target) for target in _targets(new).values()}
+    return lambda path: path not in rendered and _plain_name(path) not in joined
+
+
+def text_before_parts(repo: Path, base: str, head: str, changed: Iterable[str]) -> list[str]:
+    """The base text of each file this change cuts into parts: cutting adds no words of its own. A file that was joined
+    from parts before gives none: the base text of its changed parts already holds its lines."""
+    folders = {path.split("/")[1] for path in changed if path.startswith(f"{ASSEMBLIES}/") and path.count("/") > 1}
+    if not folders:
+        return []
+    joined = set(_targets(_setup_files(repo, base)).values())
+    return [read_revision_if_present(repo, base, target) for path, target in _targets(_setup_files(repo, head)).items()
+            if path.split("/")[1] in folders and target not in joined]
+
+
+def _plain_name(path: str) -> str:
+    """The name of a file; a rendered copy of it carries the same one."""
+    return PurePosixPath(path).name.removesuffix(".j2")
+
+
+def _targets(files: dict[str, str]) -> dict[str, str]:
+    """The file each list of parts makes, by the path of the list."""
+    try:
+        return {path: str(json.loads(text)["target"]) for path, text in files.items()
+                if path.startswith(f"{ASSEMBLIES}/")}
+    except (ValueError, KeyError, TypeError) as error:
+        raise GitError(f"an assembly.json under {ASSEMBLIES}/ names no target: {error!r}") from error
+
+
+def _after(repo: Path, head: str, row: _Row, blobs: dict[str, str]) -> str:
+    if row.after is None:
+        return ""
+    if head != WORKING_TREE:
+        return blobs[row.after]
+    path = repo / row.path
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def read_changes(repo: Path, base: str, head: str, judged: Callable[[str], bool]) -> list[Change]:
+    """Every changed file written here whose path ``judged`` accepts, byte-identical copies counted once."""
+    ours = written_here(repo, base, head)
+    rows = [row for row in _rows(repo, base, head) if judged(row.path) and ours(row.path)]
+    sides = [row.before for row in rows] + ([] if head == WORKING_TREE else [row.after for row in rows])
+    shas = sorted({sha for sha in sides if sha})
+    blobs = {sha: blob.decode("utf-8", "replace") for sha, blob in read_blobs(repo, shas).items()} if shas else {}
+    groups: dict[tuple[str, str], list[Change]] = {}
+    for row in rows:
+        before, after = blobs[row.before] if row.before else "", _after(repo, head, row, blobs)
+        groups.setdefault((before, after), []).append(Change(row.path, row.source, before, after))
+    return sorted(_shortest(group)._replace(copies=len(group) - 1) for group in groups.values())
+
+
+def _shortest(group: list[Change]) -> Change:
+    return min(group, key=lambda change: (len(change.path), change.path))

@@ -287,7 +287,7 @@ sweep1_rows=""
 for sweep1_status in queued in_progress pending waiting requested; do
   if ! rows="$(gh api "repos/${REPO}/actions/runs?status=${sweep1_status}&per_page=100" --paginate \
       --jq '.workflow_runs[] | select((((.path // "") | split("@")[0]) == ".github/workflows/ci.yml") and .event=="pull_request") | if ((.head_sha | type)=="string" and (.head_sha | test("^[0-9a-fA-F]{40}$")) and (.head_branch | type)=="string" and (.head_branch | length)>0 and (.head_repository.full_name | type)=="string") then "\(.id) \(.head_sha) \(.head_branch) \(.status) \(.head_repository.full_name) \(.run_attempt // "MISSING") \(.run_started_at // "MISSING") \([.pull_requests[]?.number | tostring] | join(",") | if . == "" then "-" else . end) \(.display_title // "")" else error("malformed live CI run identity for id=\(.id)") end' 2>"${probe_err}")"; then
-    echo "ci-janitor: ${sweep1_status}-runs probe FAILED for ${REPO}: $(tr '\n' ' ' < "${probe_err}") — no ${sweep1_status} run is swept this tick; the other statuses and the later sweeps still run" >&2
+    echo "ci-janitor: ${sweep1_status}-runs probe $(janitor_probe_outcome "$(cat "${probe_err}")") for ${REPO}: $(tr '\n' ' ' < "${probe_err}") — no ${sweep1_status} run is swept this tick; the other statuses and the later sweeps still run" >&2
     janitor_contain_probe_fault superseded "${sweep1_status}-runs listing" "$(cat "${probe_err}")"
     continue
   fi

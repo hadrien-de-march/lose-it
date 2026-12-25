@@ -27,6 +27,7 @@ import math
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from check_platform.config import BoardConfig
 from check_platform.context import Context, as_list, expand, guarded, parse_instant
 from check_platform.rows import MeasureError, Row, Status
 
@@ -93,9 +94,14 @@ def pool_ledger(ctx: Context) -> tuple[str | None, str | None]:
 
     ``pool_served_ledger`` is the pool host's (every member); ``pool_member_ledger`` a consumer's (its own repository
     only). The policy refuses both set, so neither silently wins."""
-    if ctx.board.pool_served_ledger is not None:
-        return ctx.board.pool_served_ledger, None
-    return ctx.board.pool_member_ledger, None if ctx.board.pool_member_ledger is None else ctx.repo.lower()
+    return ledger_of(ctx.board, ctx.repo)
+
+
+def ledger_of(board: BoardConfig, repo: str) -> tuple[str | None, str | None]:
+    """:func:`pool_ledger` for a caller with no board run (the hourly room notice)."""
+    if board.pool_served_ledger is not None:
+        return board.pool_served_ledger, None
+    return board.pool_member_ledger, None if board.pool_member_ledger is None else repo.lower()
 
 
 def _row(ctx: Context, path: Path, warn: int, target: str, member: str | None = None) -> Row:

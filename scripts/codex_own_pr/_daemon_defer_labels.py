@@ -92,11 +92,11 @@ def _migrate_reused_tracker_labels(*, repo: str, number: int) -> None:
     Why not ``gh issue edit --add-label X --remove-label Y``: gh performs the add
     and the remove as SEPARATE GraphQL mutations with no ordering guarantee, so an
     add-first execution emits the ``deferred-medium`` ``issues.labeled`` event
-    while ``codex:fix`` is still attached — and ``codex-fix.yml`` (which gates on
-    ``codex:fix`` being in the event's label set) re-launches the auto-fixer this
-    decouple removes. A single ``PATCH /repos/{owner}/{repo}/issues/{n}`` that
-    SETS the full ``labels`` array is atomic: GitHub applies the final set in one
-    operation, so the ``labeled`` event's issue payload already reflects a
+    while ``codex:fix`` is still attached — and a repo that still has a workflow
+    gating on ``codex:fix`` in the event's label set (hstack retired its own on
+    2026-12-10) re-launches the auto-fixer this decouple removes. A single
+    ``PATCH /repos/{owner}/{repo}/issues/{n}`` that SETS the full ``labels`` array is atomic: GitHub
+    applies the final set in one operation, so the ``labeled`` event's issue payload already reflects a
     ``codex:fix``-free set. No race, and no label-less window. Idempotent: a
     no-op when the set already matches.
 

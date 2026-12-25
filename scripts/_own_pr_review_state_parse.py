@@ -93,8 +93,8 @@ def _establishes_findings(body: str) -> bool:
     same three severities with its own parser (``_verdict_blocking_counts`` in
     ``guarded-gh-pr-merge.sh``). LOW is advisory, so a LOW-only verdict
     establishes nothing a later PASS could erase. WHETHER earlier findings
-    survive a later clean verdict of the same head is decided by ONE function
-    both sides call, ``same_head_findings_survive`` in
+    survive a later clean verdict of the same head is decided by ONE function,
+    which hstack's own merge gate calls too, ``same_head_findings_survive`` in
     ``_own_pr_review_state_records.py``: they survive a re-review of the same
     PR body, and a re-review of a changed body replaces them.
     """

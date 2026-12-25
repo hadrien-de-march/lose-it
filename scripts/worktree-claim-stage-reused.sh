@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # worktree-claim helpers: the way of a REUSED slot to its private staging path, the second look at it there, and its way
-# back when somebody works in it; and the rename every staged tree reaches a slot path with. Sourced by
+# back when somebody works in it; the rename every staged tree reaches a slot path with; and what becomes of a staged
+# tree that must outlive its claim (quarantined in place, or kept beside its staging path). Sourced by
 # worktree-claim-stage.sh, which says why a slot is staged and holds the rest (split out for the size cap).
 
 # Rename directory $1 to $2 in one step that FAILS when $2 exists: a check followed by `mv` nests the tree inside a
@@ -93,6 +94,89 @@ _claim_stage_cut_off() {
   printf '%s\n' "$link" > "$new" && mv -f -- "$new" "$1/.git" && return 0
   rm -f -- "$new"
   return 1
+}
+
+# Under the mutex, before slot path $1 is built again or its registration released: try once more to cut the git link
+# of every tree kept from it. Returns 1, said, while one cannot be cut.
+_claim_stage_kept_are_cut() {
+  local kept slot="${1##*/}"
+  for kept in "${1%/*}/${CLAIM_STAGING_DIRNAME}/${slot}."*.kept/"$slot"; do
+    [[ -d "$kept" && ! -L "$kept" ]] || continue
+    _claim_stage_cut_off "$kept" && continue
+    echo "ERROR: worktree-claim: the git link of the kept tree '${kept}' cannot be cut (above): until it is, its registration stays and slot '${slot}' is not built again, since git in that tree would act on the slot's next owner." >&2
+    return 1
+  done
+}
+
+# 0 when lock $ld records an in-place quarantine of exactly the staged tree $wt_path, 1 when it does not, 2 when what it
+# records cannot be read (cat's message is above). Sets the caller's blocked_path.
+_claim_stage_records_quarantine() {
+  [[ -s "${ld}/fail_reason" && -f "${ld}/blocked_by_path" ]] || return 1
+  blocked_path="$(cat -- "${ld}/blocked_by_path")" || return 2  # `$(<file)` would end the step under set -e
+  [[ "$blocked_path" == "$wt_path" || "$blocked_path" -ef "$wt_path" ]]
+}
+
+# Under the mutex, before the staging dir of slot $1 and claim process $2 is set aside to be deleted: when that slot's
+# lock quarantines the tree in it, the tree is the evidence the lock names, so it goes where the claim that was stopped
+# would have put it (_claim_stage_settle). Any other staged tree is left alone. Returns 1, said, when it stays there or
+# the lock cannot be read.
+_claim_stage_spare() {
+  local sname="$1" slot_path="${WORKTREE_ROOT%/}/$1" wt_path="" ld="" blocked_path="" CLAIM_STAGE_ADMIN="" recorded=0
+  wt_path="$(_claim_stage_path "$1" "$2")" && ld="$(_lock_dir "$1")" || return 1
+  [[ -d "$wt_path" && ! -L "$wt_path" ]] || return 0
+  _claim_stage_records_quarantine || recorded=$?
+  [[ "$recorded" -ne 1 ]] || return 0
+  if [[ "$recorded" -ne 0 ]]; then
+    echo "ERROR: worktree-claim: cannot read '${ld}/blocked_by_path' (above), which says whether the staged tree '${wt_path}' is quarantined; the tree and its lock stay." >&2
+    return 1
+  fi
+  _claim_stage_settle
+}
+
+# 0, said, when lock $1 of slot $2 quarantines a tree that is not at the slot path, or cannot be read: a migration would
+# take whatever stands at the slot path for the evidence, and drop the lock that names it. The tree is kept beside its
+# staging path, or a claim still running has staged it: that claim moves it back in its next hold of the mutex and needs
+# the lock for it, and a tree no lock names is deleted once its claim has ended. Asked after _claim_stage_reap, which has
+# put a dead claim's quarantined tree back. A lock that names a staging path which is gone may not have been told that
+# the tree was kept (_claim_stage_keep_quarantined was killed, or the disk was full): the kept name is looked at too.
+_claim_stage_quarantine_elsewhere() {
+  local blocked=""
+  [[ -s "$1/fail_reason" && -f "$1/blocked_by_path" ]] || return 1
+  if ! blocked="$(cat -- "$1/blocked_by_path")"; then
+    echo "ERROR: worktree-claim: cannot read '$1/blocked_by_path' (above), which says where the quarantined tree of slot '$2' is; its lock stays." >&2
+    return 0
+  fi
+  [[ "$blocked" == */"${CLAIM_STAGING_DIRNAME}/$2."*"/$2" ]] || return 1
+  [[ -d "$blocked" ]] || blocked="${blocked%/*}.kept/$2"
+  [[ -d "$blocked" ]] || return 1
+  if [[ "$blocked" == *.kept/"$2" ]]; then
+    echo "WARNING: worktree-claim: the quarantined tree of slot '$2' is kept at '${blocked}', not at the slot path; its lock '$1' stays until somebody has looked at that tree and moved it away." >&2
+  else
+    echo "NOTE: worktree-claim: the quarantined tree of slot '$2' is still staged at '${blocked}' by a claim that runs; its lock '$1' stays until that claim has moved it back." >&2
+  fi
+}
+
+# Make lock $ld name $1 as the place of its quarantined tree, through a file renamed over `blocked_by_path`: a write that
+# fails (a full disk) is said and leaves the old name whole.
+_claim_stage_name_quarantined() {
+  printf '%s\n' "$1" > "${ld}/blocked_by_path.new" && mv -f -- "${ld}/blocked_by_path.new" "${ld}/blocked_by_path" && return 0
+  rm -f -- "${ld}/blocked_by_path.new"
+  echo "WARNING: worktree-claim: '${ld}/blocked_by_path' does not name '$1' (above); it names the staging path the tree left." >&2
+}
+
+# In _claim_stage_settle's scope: the quarantined tree staged at wt_path cannot go back to its slot path (why: $1). Keep
+# it at `<slot>.<pid>.kept`, a name no claim reaps, name that place in the slot's lock and cut its git link. Returns 1,
+# said, when it cannot be renamed.
+_claim_stage_keep_quarantined() {
+  local kept="${wt_path%/*}.kept"
+  if ! _claim_stage_rename "${wt_path%/*}" "$kept" >&2; then
+    echo "ERROR: worktree-claim: slot '${sname}', quarantined while staged, can neither go back to '${slot_path}' ($1) nor be kept beside its staging path (above). It stays at '${wt_path}', and the next claim tries again once this process has ended." >&2
+    return 1
+  fi
+  _claim_stage_name_quarantined "${kept}/${sname}"
+  echo "WARNING: worktree-claim: slot '${sname}', quarantined while staged, cannot go back to '${slot_path}': $1. Its files are kept at '${kept}/${sname}', which no claim removes." >&2
+  _claim_stage_cut_off "${kept}/${sname}" ||
+    echo "WARNING: worktree-claim: the git link of '${kept}/${sname}' is not cut (above); the slot is not built again until it is." >&2
 }
 
 # Under the mutex: the tree staged at $1, in use (why: $2), is at wt_path now. At the slot path: skip or quarantine the

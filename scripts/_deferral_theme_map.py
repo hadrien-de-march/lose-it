@@ -115,11 +115,14 @@ def theme_of(paths: Sequence[str], policy: TrackerPolicy) -> str:
 
 def read_policy(base_ref: str, *, show_base: Callable[[str], str | None] | None = None) -> TrackerPolicy:
     """``review.medium_trackers`` of ``origin/<base_ref>:.hstack.yaml``; an unreadable base raises."""
-    from _own_pr_review_state_policy import _fix_policy_review_mapping, _show_base
+    from _own_pr_review_state_policy import ReviewKnobError, _fix_policy_review_mapping, _show_base
 
     # The CALLER's checkout, unlike the classifier's own base reads (hstack#5809): the gh wrapper serves
     # whichever repository it is run in.
-    config_text = show_base(base_ref) if show_base is not None else _show_base(base_ref, cwd=".")
+    try:
+        config_text = show_base(base_ref) if show_base is not None else _show_base(base_ref, cwd=".")
+    except ReviewKnobError as exc:  # git never answered
+        raise ThemeMapError(f"cannot read origin/{base_ref}:.hstack.yaml to resolve {KEY}: {exc}") from exc
     if config_text is None:
         raise ThemeMapError(
             f"cannot read origin/{base_ref}:.hstack.yaml to resolve {KEY} (fetch origin first); refusing to guess"

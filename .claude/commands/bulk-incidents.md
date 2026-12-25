@@ -52,9 +52,17 @@ and fix recent runtime errors from the monitoring feed.
 
 ## Agent Prompt Template
 
-Fill in the delegation brief for the authorized incident task class. If this repository contains `docs/agent_rules/brief_template.md`, use that template. Otherwise follow the delegation instructions in `AGENTS.md` and `CLAUDE.md`. Set the runtime model and effort, then append the incident cluster and instructions below.
+The brief opens with the header lines of the `critical` block of `docs/brief-template.md` (or of the repository's own brief template, where the Reference list of `CLAUDE.md` names one), each alone on its line, every `<...>` filled. Set the model and the effort of the launch, then append the incident cluster and the instructions below.
 
 ```
+Task class: critical
+Owns PR: new: <the incident cluster this agent fixes>
+Changes: code
+Handoff: 150 tool calls, PROGRESS.md in <the agent's private scratch folder>
+Failure modes: <each way the fix can fail -> its regression test>
+Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
+Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
+
 You are an incident-response agent for lose-it at $LOSEIT_REPO.
 
 Your assigned incident cluster:

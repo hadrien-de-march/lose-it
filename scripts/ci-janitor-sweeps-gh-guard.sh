@@ -5,12 +5,16 @@
 # Keep the mutation guard and diagnostic ledger around every listing. Only the
 # transport changes: individual plain GETs can use the quota wrapper's ETags.
 # Split out of gh for the size cap (#1489) and called in place, so it runs in gh's scope.
+# A count race the adapter explains and accepts is also appended to count-race-settled.log in the state directory:
+# the sweep discards the stderr of a listing that succeeds, so the end-of-tick gate prints that file instead.
 _gh_listing_transport() {
   local item
   if [[ "${1:-}" == api && "${api_method}" == GET ]]; then
     for item in "$@"; do
       if [[ "${item}" =~ ^repos/[^/]+/[^/]+/actions/(runs|runs/[0-9]+/jobs)(\?|$) ]]; then
-        HSTACK_GH_CALLER="${HSTACK_GH_CALLER:-ci-janitor-sweeps.sh}" python3 "${SWEEPS_DIR}/gh_actions_listing.py" "$@"
+        HSTACK_GH_CALLER="${HSTACK_GH_CALLER:-ci-janitor-sweeps.sh}" \
+          HSTACK_LISTING_SETTLED_LOG="${JANITOR_STATE_DIR:+${JANITOR_STATE_DIR}/count-race-settled.log}" \
+          python3 "${SWEEPS_DIR}/gh_actions_listing.py" "$@"
         return
       fi
     done

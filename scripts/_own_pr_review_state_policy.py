@@ -15,6 +15,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from gh_bounded_read import READ_FAILURE, bounded_read, read_failure, read_limit_seconds
+
 #: hstack#5742: the fetch-on-miss lands the base in this worktree's OWN ref, refs/worktree/<this tool>/<base>
 #: (``git_fetch_locked.private_base_ref``), never the shared ``refs/remotes/origin/<base>`` a sibling
 #: worktree's fetch races on (``cannot lock ref``).
@@ -85,21 +87,24 @@ def _read_review_medium_blocks_merge(base_ref: str = "main") -> bool:
     state fails closed to True with a loud diagnostic so automation never routes
     a blocking MEDIUM toward merge-now."""
 
-    config_text = _show_base(base_ref)
-    if config_text is None:
-        # origin/<base> not present locally (a shallow/partial clone). The gate
-        # fetches-on-miss, so a classifier that gave up here would emit
-        # medium_only_defer while the gate fetches the same base, reads true, and
-        # refuses — the exact disagreement this read exists to prevent
-        # (hstack#1357). Fetch into an EXPLICIT ref (a plain fetch in a
-        # single-branch clone updates only FETCH_HEAD), this worktree's own
-        # (hstack#5742), and retry once from it.
-        fetched = _fetch_base(base_ref)
-        if isinstance(fetched, bool):
-            return fetched
-        config_text = _show_base(base_ref, fetched)
+    try:
+        config_text = _show_base(base_ref)
         if config_text is None:
-            return _unreadable_after_fetch(base_ref, fetched)
+            # origin/<base> not present locally (a shallow/partial clone). The gate
+            # fetches-on-miss, so a classifier that gave up here would emit
+            # medium_only_defer while the gate fetches the same base, reads true, and
+            # refuses — the exact disagreement this read exists to prevent
+            # (hstack#1357). Fetch into an EXPLICIT ref (a plain fetch in a
+            # single-branch clone updates only FETCH_HEAD), this worktree's own
+            # (hstack#5742), and retry once from it.
+            fetched = _fetch_base(base_ref)
+            if isinstance(fetched, bool):
+                return fetched
+            config_text = _show_base(base_ref, fetched)
+            if config_text is None:
+                return _unreadable_after_fetch(base_ref, fetched)
+    except ReviewKnobError as exc:  # git never answered: a fetch would not say more
+        return _fail_closed(base_ref, str(exc))
     return _medium_blocks_from_yaml(base_ref, config_text)
 
 
@@ -113,18 +118,18 @@ def _fail_closed(base_ref: str, detail: str) -> bool:
 
 
 def _show_base(base_ref: str, ref: str | None = None, *, cwd: str | None = None) -> str | None:
-    """``<ref or origin/<base_ref>>:.hstack.yaml`` in *cwd*, by default :func:`git_cwd`; ``None`` when unreadable."""
+    """``<ref or origin/<base_ref>>:.hstack.yaml`` in *cwd*, by default :func:`git_cwd`; ``None`` when git answers that
+    it cannot show it (the ref or the file is not there). A git that never answered, or never started, is no such
+    answer: it raises :class:`ReviewKnobError` naming the read failure, so no caller advises a fetch of a base that is
+    there."""
+    shown, folder = f"{ref or f'origin/{base_ref}'}:.hstack.yaml", git_cwd() if cwd is None else cwd
     try:
-        return subprocess.run(
-            ["git", "show", f"{ref or f'origin/{base_ref}'}:.hstack.yaml"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-            cwd=git_cwd() if cwd is None else cwd,
-        ).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+        done = bounded_read(["git", "show", shown], cwd=folder)
+    except OSError as exc:
+        raise ReviewKnobError(f"{READ_FAILURE}: git show {shown} could not start in {folder}: {exc}") from exc
+    if (unread := read_failure(done)) is not None:
+        raise ReviewKnobError(unread)
+    return done.stdout if done.returncode == 0 else None
 
 
 def _fetch_base(base_ref: str) -> bool | str:
@@ -135,25 +140,19 @@ def _fetch_base(base_ref: str) -> bool | str:
     from git_fetch_locked import fetch_private_base  # the one private-ref fetch of every read-only gate
 
     try:
-        return fetch_private_base(git_cwd(), base_ref, _PRIVATE_REF_TOOL, timeout=30)
+        return fetch_private_base(git_cwd(), base_ref, _PRIVATE_REF_TOOL, timeout=read_limit_seconds())
     except subprocess.CalledProcessError as exc:
         return _fetch_refused(base_ref, exc)
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return _fail_closed(base_ref, f"git fetch failed: {exc}")
 
 
 def _fetch_refused(base_ref: str, exc: subprocess.CalledProcessError) -> bool:
     """A refused fetch: an absent remote base is the strict default, anything else fails closed."""
     try:
-        remote_probe = subprocess.run(
-            ["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{base_ref}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-            cwd=git_cwd(),
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as probe_exc:
+        remote_probe = bounded_read(
+            ["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{base_ref}"], cwd=git_cwd())
+    except OSError as probe_exc:
         return _fail_closed(base_ref, f"fetch failed and remote probe failed: {probe_exc}")
     if remote_probe.returncode == 2:
         return True
@@ -184,15 +183,9 @@ def _unreadable_after_fetch(base_ref: str, ref: str) -> bool:
 def _base_tree_lacks_config(base_ref: str, ref: str) -> bool | None:
     """``True`` when the fetched base tree has no ``.hstack.yaml`` (or is unreadable); ``None`` when it has one."""
     try:
-        tree_probe = subprocess.run(
-            ["git", "ls-tree", "--name-only", ref, "--", ".hstack.yaml"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-            cwd=git_cwd(),
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        tree_probe = bounded_read(["git", "ls-tree", "--name-only", ref, "--", ".hstack.yaml"], cwd=git_cwd())
+        tree_probe.check_returncode()
+    except (subprocess.CalledProcessError, OSError) as exc:
         # ``CalledProcessError.__str__`` reports only the command + rc, so
         # surface the CAPTURED ``git ls-tree`` stderr (a partial-clone,
         # network, or auth cause) instead of a generic message despite
@@ -217,15 +210,8 @@ def _show_base_stderr(ref: str) -> str:
     (hstack#1381 review HIGH).
     """
     try:
-        show_probe = subprocess.run(
-            ["git", "show", f"{ref}:.hstack.yaml"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-            cwd=git_cwd(),
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        show_probe = bounded_read(["git", "show", f"{ref}:.hstack.yaml"], cwd=git_cwd())
+    except OSError as exc:
         return f"diagnostic git show failed: {exc}"
     return (show_probe.stderr or "").strip() or (
         f"git show exited {show_probe.returncode} with no stderr"
@@ -335,7 +321,11 @@ def read_review_grades_originals(
 
 def _strict_review_bool(base_ref: str, key: str, default: bool, show_base: Callable[[str], str | None]) -> bool:
     """``review.<key>`` of the base config; :class:`ReviewKnobError` instead of any guess."""
-    config_text = show_base(base_ref)
+    try:
+        config_text = show_base(base_ref)
+    except ReviewKnobError as exc:
+        raise ReviewKnobError(
+            f"cannot read origin/{base_ref}:.hstack.yaml to resolve review.{key}: {exc}") from exc
     if config_text is None:
         raise ReviewKnobError(
             f"cannot read origin/{base_ref}:.hstack.yaml to resolve review.{key} "

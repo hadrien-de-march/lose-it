@@ -105,7 +105,8 @@ def supersede_after_append(
     new = placed[mine[-1]].section
     for tracker in sorted({item.earlier.tracker for item in found}):
         group = [item for item in found if item.earlier.tracker == tracker]
-        tick = render_supersede(tracker=number, comment=new.index, new_sha=new.source_sha, superseded=group)
+        tick = render_supersede(tracker=number, comment=new.index, new_sha=new.source_sha, superseded=group,
+                                comment_id=new.comment_id)
         run_gh(["issue", "comment", str(tracker), "--repo", repo, "--body", tick])
     return [(item.earlier.tracker, item.earlier.section.index) for item in found]
 

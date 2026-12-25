@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from importlib import import_module
@@ -32,9 +33,19 @@ from conflict_notify_gh import gh_caller  # noqa: E402
 
 OWNER_TIMEOUT_SECONDS: Final = 120
 NO_MEMBER: Final = "unassigned"
+BoardModules = tuple[ModuleType, ModuleType]
+# `hstack room post` relaying the hub's own answer (agent_room/client.py); a hub it cannot reach has no HTTP status.
+HUB_ANSWER: Final = re.compile(r"(?:^|: )hstack room: POST \S+: HTTP (\d{3}): (.+)", re.MULTILINE)
+# The poster's words when the command timed out or never started: they quote its arguments, the notice's text included.
+NEVER_ANSWERED: Final = re.compile(r"hstack room post --to \S+ could not run: ")
+PASSING_STATUSES: Final = frozenset({408, 425, 429})  # a timeout or a rate limit: the same post may pass later
+SETTINGS_TO_CORRECT: Final = (
+    "The sender is `member` of the first check_platform.room_listeners entry; the recipient comes from "
+    "conflict_notify (worktree_roots, worktree_prefixes, fallback_member; by default the sender). Correct the one the "
+    "hub names in .hstack.yaml and render the board config again; the notice stays pending until then")
 
 
-def _board_modules() -> tuple[ModuleType, ModuleType] | None:
+def _board_modules() -> BoardModules | None:
     """The board's config reader and the programme-stall ping, beside this script when the repository renders the
     board (a dynamic import: the ``check_platform`` package is not part of the scripts group); else None."""
     try:
@@ -46,9 +57,18 @@ def _board_modules() -> tuple[ModuleType, ModuleType] | None:
             f"cannot import check_platform.config or check_platform.programme_ping: {exc}") from exc
 
 
-def board_room() -> tuple[notify.Room | None, str]:
+def room_error(sender: str, cause: str) -> notify.RoomError:
+    """A lasting refusal by the hub (HTTP 4xx) as ``RoomRefused``, naming the settings; any other failure as it is."""
+    answer = None if NEVER_ANSWERED.match(cause) else HUB_ANSWER.search(cause)
+    if answer is None or not answer[1].startswith("4") or int(answer[1]) in PASSING_STATUSES:
+        return notify.RoomError(cause)
+    return notify.RoomRefused(f"the hub answered HTTP {answer[1]} to @{sender}: {answer[2].strip()}. "
+                              f"{SETTINGS_TO_CORRECT}")
+
+
+def board_room(load_modules: Callable[[], BoardModules | None] = _board_modules) -> tuple[notify.Room | None, str]:
     """(the room poster, its member) of the first ``check_platform.room_listeners`` entry, or (None, why it is off)."""
-    modules = _board_modules()
+    modules = load_modules()
     if modules is None:
         return None, "no check_platform package beside this script: room posts are off"
     board_config, ping = modules
@@ -61,13 +81,14 @@ def board_room() -> tuple[notify.Room | None, str]:
         return None, "check_platform.room_listeners declares no room: room posts are off"
     post: notify.Room = ping.room_poster(listeners[0])
     ping_error: type[Exception] = ping.PingError
+    sender = str(getattr(listeners[0], "member"))
 
     def room(member: str, text: str) -> None:
         try:
             post(member, text)
         except ping_error as exc:
-            raise notify.RoomError(str(exc)) from exc
-    return room, str(getattr(listeners[0], "member"))
+            raise room_error(sender, str(exc)) from exc
+    return room, sender
 
 
 def run_owner(argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:

@@ -1,8 +1,7 @@
 """A tracker original that main had already fixed before the PR closing its section: the fixed-on-main ledger.
 
 Founders' decision, 2026-12-21 ("A, port the fixed-on-main ledger"), ported from QTP's
-``agent_review_original_mediums_main_fix.py`` (QTP plan ``tracker_regrade`` section 2, DECIDED on
-hadrien-de-march/lose-it#18222, comment 7462241331). Before it, an agent that found a deferred MEDIUM
+``agent_review_original_mediums_main_fix.py`` in hstack#6940. Before it, an agent that found a deferred MEDIUM
 already fixed on main had no way to record the proof: only the owner's DECIDED comment dismisses a finding.
 
 A ledger PR names the sections (``Sections: #<parent>, ...``) and their theme trackers like any follow-up, and ADDS

@@ -287,6 +287,20 @@ _claim_preserve_unsafe_stale() {
   return 0
 }
 
+# In _claim_migrate_legacy_quarantine's scope, before its lock moves: a tree that a dead claim quarantined while staged
+# goes back to the slot path, to be migrated with the lock; once the lock is gone, nothing says the tree is evidence.
+# Returns 1 when the claim stops (that failed, said) or skips the slot (the tree is not at the slot path, said).
+_claim_unstage_legacy_quarantine() {
+  if ! _claim_stage_reap; then
+    __r__claim_try_slot=1
+    return 1
+  fi
+  _claim_stage_quarantine_elsewhere "$ld" "$sname" || return 0
+  slot_skip_reasons+=("  - $sname: quarantined (fail_reason=$qreason), and its worktree is not at the slot path (above); left as it is")
+  __r__claim_migrate_legacy_quarantine=0
+  return 1
+}
+
 # A lock still carrying a pre-sidecar fail_reason: migrate it to the incident sidecar and retake the lock, or
 # record why the slot is skipped
 # Split out of _claim_try_slot for the size cap (#1489) and called in place, so it runs in _claim_try_slot's
@@ -297,6 +311,7 @@ _claim_migrate_legacy_quarantine() {
   qpath="$(cat "$ld/worktree_path" 2>/dev/null || echo "?")"
   qfailed_at="$(cat "$ld/failed_at" 2>/dev/null || echo "?")"
   if [[ "${HSTACK_WORKTREE_SIDECAR:-1}" != "0" ]]; then
+    _claim_unstage_legacy_quarantine || return 0
     local legacy_expected_slot_root="${WORKTREE_ROOT}/${sname}"
     local legacy_path_arg="$qpath"
     if [[ -z "$legacy_path_arg" || "$legacy_path_arg" == "?" ]]; then
@@ -308,9 +323,7 @@ _claim_migrate_legacy_quarantine() {
     fi
     local _legacy_mig_rc=0
     _migrate_slot_to_incident "$ld" "$legacy_path_arg" "$qreason" "$legacy_path_arg" || _legacy_mig_rc=$?
-    _claim_apply_legacy_migration_result
-    [[ -z "$__r__claim_migrate_legacy_quarantine" ]] || return 0
-    [[ -z "$__r__claim_try_slot" ]] || return 0
+    _claim_apply_legacy_migration_result  # its answer is in the __r__ variables
   else
     slot_skip_reasons+=("  - $sname: auto-quarantined (fail_reason=$qreason, failed_at=$qfailed_at) — inspect '$qpath' then clear with 'bash ${_wc_entry} release $sname --force' after remediation (HSTACK_WORKTREE_SIDECAR=0 opted out of the default sidecar auto-migration; unset it or set to 1 to re-enable)")
     { __r__claim_migrate_legacy_quarantine=0; return 0; }

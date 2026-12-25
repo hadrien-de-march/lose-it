@@ -174,14 +174,23 @@ def _login_state(env: Mapping[str, str], root: Path) -> tuple[Path, str]:
 
 
 def _recorded_class(env: Mapping[str, str], root: Path) -> str:
-    """The class recorded for this login under ``LOGIN_CLASS_SECONDS`` ago and since its last change, else ``""``."""
+    """The class recorded for this login under ``LOGIN_CLASS_SECONDS`` ago and since its last change, else ``""``.
+    A record that is there and cannot be used is named on stderr, never its content."""
+    path = root
     try:
         path, state = _login_state(env, root)
         age = time.time() - path.stat().st_mtime
         recorded, _, found = path.read_text(encoding="ascii").strip().partition(" ")
-    except (OSError, ValueError):
+        if found not in rules.CREDENTIAL_CLASSES:
+            raise ValueError("no known class")
+    except (FileNotFoundError, NotADirectoryError):
         return ""  # nothing recorded, or no hosts.yml: gh is asked, as before
-    return found if recorded == state and 0 <= age < LOGIN_CLASS_SECONDS and found in rules.CREDENTIAL_CLASSES else ""
+    except (OSError, ValueError) as exc:
+        cause = exc.strerror if isinstance(exc, OSError) else "damaged"
+        print(f"hstack/gh: could not read the recorded class of the gh login in {path} ({cause}); asking gh again",
+              file=sys.stderr)
+        return ""
+    return found if recorded == state and 0 <= age < LOGIN_CLASS_SECONDS else ""
 
 
 def _record_class(env: Mapping[str, str], root: Path, before: tuple[Path, str], found: str) -> None:
@@ -200,7 +209,11 @@ def _login_class(real_gh: str, env: Mapping[str, str], root: Path | None) -> str
     used for: what a read is judged and cached under is always the token gh answers (``auth_token``)."""
     try:
         before = _login_state(env, root) if root is not None else None
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
+        before = None
+    except OSError as exc:
+        print(f"hstack/gh: could not read the state of the gh login in {exc.filename} ({exc.strerror}); asking gh, "
+              "and recording nothing", file=sys.stderr)
         before = None
     if root is not None and before is not None and (known := _recorded_class(env, root)):
         return known

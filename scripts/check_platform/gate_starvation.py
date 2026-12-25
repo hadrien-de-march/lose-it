@@ -218,7 +218,7 @@ def longest_wait(ticks: list[Tick]) -> tuple[str, str, Streak] | None:
     return box, ticks[-1].stuck_candidates()[box], Streak(start, _at(ticks[-1]))
 
 
-def _tail(path: Path) -> tuple[list[str], bool]:
+def tail(path: Path) -> tuple[list[str], bool]:
     """The log's last :data:`TAIL_BYTES` as lines, and whether the read began mid-file (its first line is cut)."""
     try:
         with path.open("rb") as handle:
@@ -236,7 +236,7 @@ def read(cfg: GateStarvation, now: datetime, home: Path) -> tuple[Path, list[Tic
     """The scaler log's complete ticks up to ``now``, oldest first; an unreadable file raises naming it, and
     so does a newest tick, when fresh, without a configured gate kind (a stale one is the rows' UNMEASURED)."""
     path = expand(cfg.scaler_log, home)
-    lines, cut = _tail(path)
+    lines, cut = tail(path)
     ticks = [tick for tick in parse_ticks(lines, cut=cut) if _at(tick) <= now]
     if ticks and now - _at(ticks[-1]) <= MAX_GAP:
         absent = [kind for kind in cfg.gate_kinds if kind not in ticks[-1].kinds]

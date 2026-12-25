@@ -9,8 +9,7 @@
 # else the shared checkout of the repository this script belongs to. hstack itself (prefix HSTACK) is unchanged.
 #
 # HSTACK_WORKTREE_ROOT stays the fallback pool root of every repository: it is the fleet-wide override that
-# codex-fix-issue.sh and the rendered codex-fix workflow export for consumers, and src/hstack/worktree/resolver.py
-# reads it the same way.
+# codex-fix-issue.sh exports for consumers, and src/hstack/worktree/resolver.py reads it the same way.
 
 # ``_claim_canonical_root <dir>``: the shared checkout that owns <dir>. A linked worktree resolves to its main
 # checkout, like canonical_repo_root in src/hstack/repo_paths.py, so a claim made from inside a slot keys the same

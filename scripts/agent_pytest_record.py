@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -149,10 +150,14 @@ def refuse_the_tested_runner(environ: Mapping[str, str]) -> None:
 def print_selection(environ: Mapping[str, str]) -> None:
     """Print the dispatched ``pytest_args`` (a dispatch input, never a value of the tested job) as a notice on this
     job's own check run, hex-encoded (nothing when it is empty or longer than :data:`MAX_SELECTION_CHARS`), so a
-    red run names the files it failed in. Beside it, only when the rendered ``AGENT_PYTEST_WHOLE_FILE_CREDIT`` is
-    ``true``, the :data:`CREDIT_TITLE` notice: the consumer declared (``agent_pytest.whole_file_credit``) that its
+    red run names the files it failed in. The dispatched frontend files are part of that selection, so the run is
+    whole-file evidence for no test file: another runner ran some of it. Beside it, only when the rendered
+    ``AGENT_PYTEST_WHOLE_FILE_CREDIT`` is ``true``, the :data:`CREDIT_TITLE` notice: the consumer declared
+    (``agent_pytest.whole_file_credit``) that its
     pytest command keeps a whole file's suite selection, so a green run may claim the whole files it ran."""
-    raw = environ.get("AGENT_PYTEST_ARGS", "")
+    raw, frontend = environ.get("AGENT_PYTEST_ARGS", ""), environ.get("AGENT_PYTEST_FRONTEND_TESTS", "")
+    if frontend:
+        raw = json.dumps([*json.loads(raw), *json.loads(frontend)])
     if raw and len(raw) <= MAX_SELECTION_CHARS:
         print(f"::notice title={SELECTION_TITLE}::hex={raw.encode('utf-8').hex()}", flush=True)
     if environ.get("AGENT_PYTEST_WHOLE_FILE_CREDIT", "") == "true":

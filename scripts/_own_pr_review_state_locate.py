@@ -174,7 +174,8 @@ def _latest_review_and_anchor_at_head(
     newest such finding-bearing review instead (hstack#1798), leaving out each
     one whose ``**Body SHA256:**`` differs from the clean re-review's (it judged
     a changed PR body, so it replaces those findings). The decision, per review,
-    is ``same_head_findings_survive``, the function the merge gate calls too.
+    is ``same_head_findings_survive``, which hstack's own merge gate calls too
+    (a repository that keeps a gate of its own: see that function).
 
     ``deferral_anchor`` is the EARLIEST same-head review creation time, and it
     is deliberately NOT an attempt to reproduce the gate's anchor. The gate
@@ -236,9 +237,9 @@ def _surviving_finding_body(
 
     Then it is the NEWEST SURVIVING finding-bearing body: a finding on another PR
     body never hides an earlier one on the body the clean re-review read (#6126).
-    Whether each one survives is ``same_head_findings_survive``, the merge gate's
-    own call, so ``clean_pass`` here never routes to a merge the gate refuses
-    and the gate never merges a head this reads as still failing.
+    Whether each one survives is ``same_head_findings_survive``. hstack's own merge
+    gate makes the same call, so with that gate ``clean_pass`` here never routes to
+    a merge it refuses and it never merges a head this reads as still failing.
     """
     if _establishes_findings(latest_body):
         return latest_body

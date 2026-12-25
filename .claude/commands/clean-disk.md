@@ -349,13 +349,19 @@ cleanliness check, so a later refusal would leave a dirty worktree *relocated*
 instead of untouched). See `docs/disk_hygiene.md` for the full argument.
 
 Three counts are always on both surfaces — reclaimed, `refused` (git declined
-and the checkout was re-read afterwards and found unchanged) and `unverified`
+and the checkout was re-read afterwards and found unchanged, or the removal was
+not attempted because its registration could not be read) and `unverified`
 (the outcome could not be confirmed either way — a success whose unregistration
 could not be verified, or a failure that had already unregistered or already
 deleted part of the checkout — so it is neither counted as reclaimed nor
 described as left in place) — with each affected path and git's own reason, so a
 run that reclaimed nothing looks different from one that had nothing to reclaim.
 Any worktree it could not decide or reclaim makes the exit status `1`.
+
+One hung read does not hold the sweep: inside a worktree each read runs for at
+most `worktrees.gc_read_limit_seconds` (default 120), then is killed with its
+children, and the worktree is left in place and counted in `not_judged`. A high
+`not_judged` means the host is overloaded: rerun later, never remove by hand.
 
 ### Tier 2b — bloated CI checkout `.git`
 

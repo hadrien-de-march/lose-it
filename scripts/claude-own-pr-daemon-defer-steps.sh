@@ -161,7 +161,7 @@ _defer_refresh_reused_issue() {
 _defer_migrate_issue_labels() {
   # ONE REST PATCH sets the full label set (current minus codex:fix, plus deferred-medium): gh issue edit's
   # --add-label + --remove-label are two unordered mutations, so an add-first run would emit the labeled event
-  # with codex:fix still attached and re-launch codex-fix.yml. FAIL CLOSED on a lookup failure (a false
+  # with codex:fix still attached and could re-launch a label-driven fixer. FAIL CLOSED on a lookup failure (a false
   # "no labels" could drop the migration silently).
   local desired_labels_json="" desired_labels_lines=""
   if ! desired_labels_json="$(gh issue view "${issue_number}" --repo "$REPO" --json labels --jq '([.labels[].name] - ["codex:fix"] + ["deferred-medium"]) | unique' 2>&1)"; then
