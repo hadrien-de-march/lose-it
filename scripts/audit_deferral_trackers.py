@@ -290,6 +290,7 @@ def summarise(report: AuditReport) -> str:
         "deferral-tracker audit: "
         f"{counts['pull-request']} closed by a merged PR, "
         f"{counts['disposition']} closed on a reviewed disposition, "
+        f"{counts['sections-done']} closed with every section marked done, "
         f"{counts['commit-closer']} closed by a commit (review status unverifiable), "
         f"{counts['other-closer']} closed by another kind of closer, "
         f"{counts['manual']} closed with no closing reference, "

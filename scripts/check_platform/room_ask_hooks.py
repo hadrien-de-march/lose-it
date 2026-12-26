@@ -1,6 +1,6 @@
 """``host`` rows ``room_ask/hook/<runtime>``: does each agent runtime on this host carry its ask hook?
 
-OPERATOR ORDER 2026-12-09 ~08:35 Paris, verbatim: *"another if the questions are not reported in telegram"*. A
+OPERATOR ORDER 2026-12-09 ~08:35 Paris: the board FAILs when a question is not reported in Telegram. A
 session's question to the operator reaches the room, hence Telegram, only through its runtime's ask hook
 (hstack's ``docs/agent-room/questions.md``): Claude Code's ``PreToolUse`` hook on ``AskUserQuestion`` in
 its ``settings.json`` (``hstack room ask-hook install``), Codex's top-level ``notify`` in ``config.toml`` (``hstack

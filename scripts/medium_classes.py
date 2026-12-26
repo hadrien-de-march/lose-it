@@ -4,7 +4,8 @@
 
 The counts are the ones of the board's ``review_medium_inflow`` row: one Agent Review verdict per head of the PRs merged
 in the last 7 days, by the class each verdict's ``**MEDIUM classes:**`` line gives. The question asked for a class is
-``check_platform.medium_inflow.checks``. A MEDIUM without a class is counted apart, never guessed.
+``check_platform.medium_inflow.checks``. A MEDIUM without a class is counted apart, never guessed: one whose review
+was not asked for a class (no such line in the verdict) apart from one that was asked and carries none.
 ``brief_lint_classes.py`` warns about a code brief without a fresh block. Exit 2, naming the cause, when the window
 cannot be read.
 """
@@ -15,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,8 +25,8 @@ from check_platform import cli
 from check_platform.context import Context
 from check_platform.gh_callers import declare_board_caller
 from check_platform.reviews_listing import LISTING_KEY
-from check_platform.reviews_medium import KNOB, class_counts, one_per_head, policy
-from check_platform.reviews_medium_verdict import UNLABELLED
+from check_platform.reviews_medium import KNOB, class_counts, one_per_head, policy, without_class
+from check_platform.reviews_medium_verdict import NOT_ASKED, UNLABELLED
 from check_platform.reviews_read import read
 
 #: How many classes the block names.
@@ -35,24 +37,37 @@ STAMP_FORMAT = "%Y-%m-%dT%H:%MZ"
 COMMAND = "python3 scripts/medium_classes.py top --block"
 
 
-def top(counts: Mapping[str, int], checks: Mapping[str, str]) -> list[tuple[str, int]]:
-    """The :data:`TOP_N` classes with a check that gave the most MEDIUMs; a tie keeps the declared order."""
-    ranked = sorted(checks, key=lambda cid: counts.get(cid, 0), reverse=True)
-    return [(cid, counts.get(cid, 0)) for cid in ranked[:TOP_N]]
+def mostly_not_asked(counts: Counter[str]) -> bool:
+    """Whether over half of the MEDIUMs come from reviews nobody asked for a class: the rest ranks no week."""
+    return 2 * counts[NOT_ASKED] > sum(counts.values())
+
+
+def top(counts: Counter[str], checks: Mapping[str, str]) -> list[tuple[str, int]]:
+    """The :data:`TOP_N` classes with a check that gave the most MEDIUMs; a tie keeps the declared order, and so does a
+    window that was :func:`mostly_not_asked`."""
+    ranked = list(checks) if mostly_not_asked(counts) else sorted(checks, key=lambda cid: counts[cid], reverse=True)
+    return [(cid, counts[cid]) for cid in ranked[:TOP_N]]
+
+
+def _which(ranked: list[tuple[str, int]], counts: Counter[str]) -> str:
+    """What the named checks are: the week's classes, or only the first of the list and why."""
+    if mostly_not_asked(counts):
+        return (f"the first {len(ranked)} checks of the list, NOT the week's classes, as most MEDIUMs were not asked "
+                "for a class")
+    if any(count for _, count in ranked):
+        return f"the {len(ranked)} classes with the most MEDIUMs"
+    return f"the first {len(ranked)} checks, none of their classes was given to a MEDIUM"
 
 
 def render_block(ranked: list[tuple[str, int]], checks: Mapping[str, str], at: datetime, reviews: int,
-                 unlabelled: int) -> str:
+                 counts: Counter[str]) -> str:
     """The stamped header, then one line per class; the header alone when no class has a check."""
-    apart = f", {unlabelled} MEDIUMs without a class" if unlabelled else ""
-    source = f"({reviews} reviews{apart}; `{COMMAND}`)"
+    source = f"({'; '.join([f'{reviews:,} reviews', *without_class(counts), f'`{COMMAND}`'])})"
     stamp = f"{BLOCK_KEY} as of {at.astimezone(UTC).strftime(STAMP_FORMAT)}"
     if not ranked:
         return f"{stamp}, no class has a check in `{KNOB}.checks`: nothing to answer {source}."
-    which = (f"the {len(ranked)} classes with the most MEDIUMs" if any(count for _, count in ranked)
-             else f"the first {len(ranked)} checks, none of their classes was given to a MEDIUM")
-    header = (f"{stamp}, {which} over the last 7 days {source}. Before your single push, answer each on your own diff "
-              "and fix what it finds:")
+    header = (f"{stamp}, {_which(ranked, counts)} over the last 7 days {source}. Before your single push, answer each "
+              "on your own diff and fix what it finds:")
     return "\n".join([header, *(f"- {cid} ({count}): {checks[cid]}" for cid, count in ranked)])
 
 
@@ -72,10 +87,11 @@ def answer(ctx: Context, *, block: bool) -> str:
         raise ValueError(f"the rendered board config predates `{KNOB}`; run `hstack sync`")
     reviews = one_per_head(read(ctx))
     counts, at = class_counts(reviews), _read_at(ctx)
-    ranked, unlabelled = top(counts, rules.checks), counts.get(UNLABELLED, 0)
+    ranked = top(counts, rules.checks)
     if block:
-        return render_block(ranked, rules.checks, at, len(reviews), unlabelled)
-    return json.dumps({"as_of": at.isoformat(), "reviews": len(reviews), "unlabelled": unlabelled, "top": [
+        return render_block(ranked, rules.checks, at, len(reviews), counts)
+    return json.dumps({"as_of": at.isoformat(), "reviews": len(reviews), "not_asked": counts[NOT_ASKED],
+                       "unlabelled": counts[UNLABELLED], "mostly_not_asked": mostly_not_asked(counts), "top": [
         {"class": cid, "count": count, "check": rules.checks[cid]} for cid, count in ranked]}, indent=2)
 
 

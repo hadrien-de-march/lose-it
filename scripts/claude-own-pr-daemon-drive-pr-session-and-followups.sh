@@ -97,6 +97,8 @@ _drive_pr_use_active_token() {
   if [[ -n "$_active_token" ]]; then
     export CLAUDE_CODE_OAUTH_TOKEN="$_active_token"
   fi
+  # The agent wrapper drops the login of a session unless its launcher names it.
+  export HSTACK_AGENT_KEEP_VARIABLES="CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY"
   return 0
 }
 

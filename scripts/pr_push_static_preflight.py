@@ -50,8 +50,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pr_push_base_ref import DEFAULT_BASE, resolve_base  # noqa: E402
+from pr_push_base_ref import DEFAULT_BASE, preflight_exit, resolve_push_base  # noqa: E402
 from pr_push_config import ConfigUnavailableError, configured_static_preflight  # noqa: E402
+from pr_push_declared_checks import declared_checks, run_declared  # noqa: E402
 from pr_push_preflight_ratchet import base_ref_of, run_ratchet  # noqa: E402
 from pr_push_sparse_cone import refuse_outside_cone  # noqa: E402
 
@@ -61,20 +62,11 @@ CHECK_TIMEOUT_SECONDS = 600
 OUTPUT_LINES_SHOWN = 12
 _BASE_ARGS = ("--base", DEFAULT_BASE, "--head", "HEAD", "--repo-root", ".")
 
-# THE CLASSIFIER READS AN ALLOW-LIST, NOT THE FULL GRAMMAR OF `git push`. Git
-# accepts unique prefixes of long options, negations (`--no-delete`), options that
-# take the next token and more; enumerating all of that did not converge over four
-# review rounds on the donor version. So only an exactly spelled option known to
-# leave the decision alone, or one that sets a flag the skip depends on, is
-# understood. Any other option makes the push `run`: a spelling this reader does
-# not know costs a needless preflight, never a skipped one.
+# AN ALLOW-LIST, NOT THE GRAMMAR OF `git push`: an option not known exactly makes the push `run`, never a skipped one.
 FLAG_OPTIONS = {
-    "--dry-run": ("dry_run", True),
-    "--no-dry-run": ("dry_run", False),
-    "--delete": ("delete", True),
-    "--no-delete": ("delete", False),
-    "--tags": ("tags", True),
-    "--no-tags": ("tags", False),
+    "--dry-run": ("dry_run", True), "--no-dry-run": ("dry_run", False),
+    "--delete": ("delete", True), "--no-delete": ("delete", False),
+    "--tags": ("tags", True), "--no-tags": ("tags", False),
 }
 #: Long options that change neither which refs move nor whether the remote moves.
 NEUTRAL_LONG = frozenset(
@@ -212,7 +204,7 @@ def _check(name: str, script: str, args: tuple[str, ...], remedy: str, *reads: s
 CHECKS: dict[str, Check] = dict(
     [
         _check("function_size_cap", "check_function_size_cap.py", _BASE_ARGS,
-               "shrink the named function or file below the cap (docs/engineering-standards.md), then commit"),
+               "do what each refusal above asks: a smaller unit, or a line without residue; then commit"),
         _check("full_tree_size_cap", "check_function_size_cap.py", ("--full-tree", *_BASE_ARGS),
                "shrink the named unit; the full-tree gate fails only where quality.full_tree_size_gate is true"),
         _check("private_patch_ratchet", "check_private_patch_ratchet.py", _BASE_ARGS,
@@ -248,6 +240,7 @@ class Outcome:
     status: str  # PASS | SKIP | FAIL | NO-ANSWER
     seconds: float
     detail: str = ""
+    started: bool = True  # False: it could not run, so it measured nothing against any base
 
 
 def reproduce_command(repo_root: Path, check: Check) -> str:
@@ -291,8 +284,8 @@ def run_check(repo_root: Path, check: Check) -> Outcome:
                        f"no answer in {CHECK_TIMEOUT_SECONDS} s: it did not finish, so its result is unknown (busy host?)\n"
                        f"{output_excerpt(printed)}\n      reproduce: {reproduce_command(repo_root, check)}")
     except OSError as exc:
-        reason = f"could not run: {type(exc).__name__}: {exc}"
-        return Outcome(check.name, "FAIL", time.monotonic() - started, _failure(repo_root, check, reason, ""))
+        detail = _failure(repo_root, check, f"could not run: {type(exc).__name__}: {exc}", "")
+        return Outcome(check.name, "FAIL", time.monotonic() - started, detail, started=False)
     seconds = time.monotonic() - started
     if proc.returncode == 0:
         warned = "\n".join(line for line in proc.stdout.splitlines() if line.startswith("WARN "))
@@ -340,7 +333,7 @@ def tree_matches_head(repo_root: Path) -> Outcome:
 
 
 def selected_names(repo_root: Path) -> tuple[str, ...]:
-    """The configured names, or the defaults with no `.hstack.yaml`; an unreadable one raises."""
+    """The names `.hstack.yaml` lists, or this script's own defaults when it lists none; unreadable raises."""
     configured = configured_static_preflight(repo_root)
     return DEFAULT_CHECK_NAMES if configured is None else configured
 
@@ -351,34 +344,41 @@ def print_outcome(outcome: Outcome) -> None:
     print(f"static-preflight: {outcome.status} {outcome.name}{timing}{detail}")
 
 
+def _verdict(failed: list[str], silent: list[str], skipped: int, ran: int) -> str:
+    said = f"FAILED check(s): {', '.join(failed)}" if failed else f"no check failed ({ran} passed, {skipped} skipped)"
+    late = f"; no answer in {CHECK_TIMEOUT_SECONDS} s from {', '.join(silent)}: push refused" if silent else ""
+    return said + late
+
+
 def run_all(repo_root: Path) -> int:
     started = time.monotonic()
     try:
-        names = selected_names(repo_root)
+        names, declared = selected_names(repo_root), declared_checks(repo_root)
     except ConfigUnavailableError as exc:
         print(f"static-preflight: FAIL config — policy unreadable, push refused: {exc}\n"
               "      remedy: fix .hstack.yaml, or PR_PUSH_STATIC_PREFLIGHT=off for this one push")
         return 1
-    if not names:
+    if not names and not declared:
         print("static-preflight: not run: pr_push.static_preflight is an empty list in .hstack.yaml")
         return 0
-    if refuse_outside_cone(repo_root, [(n, (CHECKS[n].script, *CHECKS[n].reads)) for n in names if n in CHECKS]):
+    known = [CHECKS[name] for name in names if name in CHECKS]
+    reads = [(c.name, (c.script, *c.reads)) for c in known] + [(c.name, c.reads) for c in declared]
+    if refuse_outside_cone(repo_root, reads):
         return 1
     results = [tree_matches_head(repo_root)]
-    base = resolve_base(repo_root)
+    base = resolve_push_base(repo_root)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results.extend(pool.map(lambda name: run_named(repo_root, name, base), names))
+        results.extend(pool.map(lambda name: run_named(repo_root, name, base.ref), names))
+    results.extend(run_declared(repo_root, declared, base.ref, base.unanswered))
     for outcome in results:
         print_outcome(outcome)
     failed, silent, skipped = ([o.name for o in results if o.status == s] for s in ("FAIL", "NO-ANSWER", "SKIP"))
     ran = sum(1 for o in results[1:] if o.status == "PASS")
     if not failed and not silent and ran == 0:
         print("static-preflight: WARNING no check ran: every configured check was skipped, so nothing was judged")
-    verdict = f"FAILED check(s): {', '.join(failed)}" if failed else f"no check failed ({ran} passed, {len(skipped)} skipped)"
-    if silent:
-        verdict += f"; no answer in {CHECK_TIMEOUT_SECONDS} s from {', '.join(silent)}: push refused"
-    print(f"static-preflight: {verdict} ({time.monotonic() - started:.1f} s)")
-    return 1 if failed or silent else 0
+    print(f"static-preflight: {_verdict(failed, silent, len(skipped), ran)} ({time.monotonic() - started:.1f} s)")
+    measured = {c.name for c in known if DEFAULT_BASE in c.args} | {c.name for c in declared if c.uses_base}
+    return preflight_exit(base, failed, silent, measured & {o.name for o in results if o.started})
 
 
 def main(argv: list[str]) -> int:

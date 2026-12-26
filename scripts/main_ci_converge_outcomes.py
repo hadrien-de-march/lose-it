@@ -168,8 +168,8 @@ def record_outcome(path: Path, entry: dict[str, object]) -> None:
         # Raising cannot make the outcome durable, but it stops the process
         # CLAIMING it did: the child dies non-zero with a traceback naming the
         # path and the errno, which is the loudest signal still available once
-        # the only durable channel is gone (CLAUDE.md, "fail more — no hidden
-        # failures").
+        # the only durable channel is gone (fail more, no hidden
+        # failures).
         raise
 
 

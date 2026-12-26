@@ -5,8 +5,9 @@ here, and each word of ``WORDS`` whose procedure is here leads to one. The skill
 registers and enables each ``.codex/skills/<name>/SKILL.md`` of the repository; a skill of the same name installed for
 the user proves nothing.
 
-``python3 scripts/check_codex_discovery.py [--words]``: one line per phrase and skill; exit 0 when all are found, 1 when
-one is missing, 2 when the check could not run. ``--words`` leaves out the second half, which needs Codex installed.
+``python3 scripts/check_codex_discovery.py [--words]``: one line per phrase and skill, a missing one on stderr; exit 0
+when all are found, 1 when one is missing, 2 when the check could not run. ``--words`` leaves out the second half, which
+needs Codex installed.
 """
 from __future__ import annotations
 
@@ -118,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_codex_discovery: could not run: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     for found, text in rows:
-        print(f"{'PASS' if found else 'MISSING'} {text}")
+        print(f"{'PASS' if found else 'MISSING'} {text}", file=sys.stdout if found else sys.stderr)
     return 0 if all(found for found, _text in rows) else 1
 
 

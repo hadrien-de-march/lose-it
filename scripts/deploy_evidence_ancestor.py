@@ -183,14 +183,18 @@ def fenced_note(config: EvidenceConfig, head: str, sha: str, cache: CompareCache
     return f"{note or f'the full run on ancestor {head} is rejected'}; it ran under another partition contract"
 
 
-def fenced_row(config: EvidenceConfig, run: dict[str, object], sha: str, cache: CompareCache) -> ShardJob:
+def fenced_row(config: EvidenceConfig, run: dict[str, object], sha: str, cache: CompareCache, *,
+               named: bool = False) -> ShardJob:
     """A row that only names ``run`` in a MISSING message: not complete, not counted, no conclusion, so it can neither
-    define the shard set nor prove a shard, and it never reaches :func:`apply` (no credit can lift it)."""
+    define the shard set nor prove a shard, and it never reaches :func:`apply` (no credit can lift it). ``named``: the
+    run tested ``sha`` itself, dispatched from another head, which is then no ancestor to compare."""
     head = str(field_text(run, "head_sha", "a producer run"))
     created = datetime.fromisoformat(str(field_text(run, "created_at", "a producer run")).replace("Z", "+00:00"))
     run_id = field_int(run, "id", "a producer run")
+    note = (f"the full run dispatched for {sha} from {head} is rejected; it ran under another partition contract"
+            if named else fenced_note(config, head, sha, cache))
     return ShardJob(FENCED_RUN, run_id, False, created, None, None, "", counts=False, head_sha=head,
-                    stale=f"run {run_id}: {fenced_note(config, head, sha, cache)}", covered_diff=True)
+                    stale=f"run {run_id}: {note}", covered_diff=True)
 
 
 def apply(  # noqa: UP047 (a 3.12-only type-parameter list would break the group on older hosts)

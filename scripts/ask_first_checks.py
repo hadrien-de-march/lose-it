@@ -227,7 +227,7 @@ def database_drop(call: Call) -> str:
 
 
 def database_write(call: Call) -> str:
-    return ask_first_production.rows_written(call.line, call.production) if call.line else ""
+    return ask_first_production.rows_written(call.line, call.production, call.notes) if call.line else ""
 
 
 def production_stop(call: Call) -> str:

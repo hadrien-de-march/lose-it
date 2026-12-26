@@ -73,6 +73,7 @@ key = os.environ.get("ANTHROPIC_API_KEY", "").encode()
 mark = os.environ.get("CLAUDE_API_REDACTED", "").encode()
 if not key or not mark:
     sys.exit("claude-api shim: ANTHROPIC_API_KEY or CLAUDE_API_REDACTED is unset; the CLI is not run")
+os.environ["PATH"] = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if p != os.path.dirname(__file__))  # else the claude wrapper finds this shim again
 cli = subprocess.Popen([os.environ["CLAUDE_API_REAL_CLI"], *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 def stop(signum, _frame):  # forward, then kill a survivor inside _run_with_timeout's 1 s grace before its KILL
     cli.send_signal(signum)
@@ -106,7 +107,7 @@ claude_api_run() {
     unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FALLBACK CLAUDE_CODE_OAUTH_TOKEN_FALLBACK2 \
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK3 ANTHROPIC_AUTH_TOKEN
     export CLAUDE_CONFIG_DIR="$config_dir" CLAUDE_API_REAL_CLI="$real_cli" CLAUDE_API_REDACTED
-    export PATH="$shim_dir:$PATH" ANTHROPIC_API_KEY="$_CLAUDE_API_KEY"
+    export PATH="$shim_dir:$PATH" ANTHROPIC_API_KEY="$_CLAUDE_API_KEY" HSTACK_AGENT_KEEP_VARIABLES=ANTHROPIC_API_KEY
     "$@"
   ) || rc=$?
   rm -rf -- "$config_dir" "$shim_dir"

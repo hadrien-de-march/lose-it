@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refuse a backlog table whose ETA cells do not all hold a time.
 
-OPERATOR RULING 2026-11-25, verbatim: "I DO NOT unsderstand the ETA of 1, for the after dep, you have ETA
-of the dep and prio of all, give ETA consequently", then "set a rule so that it is done properly in the
-future". The "backlog" trigger of the managed rules block states the rule: a row another session, pool or
+OPERATOR RULING 2026-11-25: every row gives its ETA as a time, one that waits for others included, since the ETA of
+its dependency and the priority of all rows are known; a rule and a check enforce it.
+The "backlog" trigger of the managed rules block states the rule: a row another session, pool or
 batch runs prints its owner's stated ETA tagged ``ext``; a row that depends on others prints the time its
 dependencies and its rank give, tagged ``dep`` (``≥`` when an input is an earliest date). "external",
 "after <it>" and "no ETA" are unfilled cells, and this check fails on them.

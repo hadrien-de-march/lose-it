@@ -51,6 +51,7 @@ Exit codes: 0 clean (or disabled), 1 violations found, 2 usage / git / config er
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -266,14 +267,12 @@ def collect_violations(
     """
     notes = [] if notes is None else notes
     violations: list[Violation] = []
-    # A path that was a SYMLINK at the base has no source there: its blob is a
-    # link target. Excluding it from the base set makes a symlink replaced by a
-    # regular file read as NEWLY ADDED source, so both caps apply to it.
+    # A SYMLINK at the base has no source there: left out of the base set, a regular file replacing it reads as NEW.
     in_base = source_paths_in_revision(repo_root, base)
     renamed_from = rename_sources(repo_root, base, head)
     paths = [path for path in changed_python_files(repo_root, base, head, policy) if path not in managed]
     snapshots = read_snapshots(repo_root, base, head, paths, in_base, renamed_from, _head_text, policy.exempt_prefixes)
-    debt = RelocationDebt(snapshots, policy.function_cap)
+    moved = functools.cache(lambda: RelocationDebt(snapshots, policy.function_cap))  # costly: only when asked
     for path, base_path, base_text, head_text in snapshots:
         if head_text is None:
             _note_deleted_base(base, base_path, base_text, notes)
@@ -284,7 +283,7 @@ def collect_violations(
         try:
             found = _function_violations(path, base_path, base_text, head_text, policy.function_cap, notes)
             violations.extend(v for v in found if not v.reason.startswith("introduced by this change")
-                              or not debt.excuses(path, v.unit))
+                              or not moved().excuses(path, v.unit))
         except SyntaxError as error:
             raise GitError(f"{path} does not parse at the head revision: {error}") from error
     return violations
@@ -313,18 +312,11 @@ def resolve_range(repo_root: Path, args: argparse.Namespace) -> tuple[str, str]:
     return base, head
 
 
-def _report(violations: list[Violation], policy: SizeCapPolicy) -> None:
+def _report(violations: list[Violation]) -> None:
     print(f"::error::{len(violations)} code-size cap violation(s) introduced by this change")
-    for violation in violations:
-        print(violation.render())
-    print(
-        "\nThe caps are stated in docs/engineering-standards.md, 'Code size limits'.\n"
-        f"The boundary is INCLUSIVE: exactly {policy.function_cap} executable lines "
-        f"(test functions: {function_cap_for('tests/x.py', cap=policy.function_cap)}) / exactly "
-        f"{MAX_FILE_PHYSICAL_LINES} physical lines\nalready violates. Remediate by extracting "
-        "named helpers by RESPONSIBILITY — validation, payload\nconstruction, selection, "
-        "reporting — never by slicing at the count and never by deleting behaviour."
-    )
+    print("\n".join(violation.render() for violation in violations))
+    print("How to split: one part with a job of its own (checking, building, choosing, reporting) becomes a function or "
+          "a file with its own name; drop no behaviour. Limits: docs/engineering-standards.md, 'Code size limits'.")
 
 
 def _head_policy(repo_root: Path, head: str) -> SizeCapPolicy:
@@ -354,17 +346,18 @@ def _run(repo_root: Path, args: argparse.Namespace) -> int:
     # ratchet only, never `--enforce` or `quality.full_tree_size_gate: true`.
     if args.full_tree:
         return _run_full_tree(repo_root, args, base, head, policy)
-    regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes)
     if not policy.enabled:
+        regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes)
         print(f"function-size-cap: DISABLED by {CONFIG_PATH} quality.function_size_cap: false at {base[:12]}")
         return regrown
     notes: list[str] = []
     managed = verified_managed_paths(repo_root, base, head, required=args.require_managed_ledger, notes=notes)
     violations = collect_violations(repo_root, base=base, head=head, policy=policy, notes=notes, managed=managed)
+    regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes, refused=bool(violations))
     for note in notes:
         print(f"::warning::function-size-cap: {note}")
     if violations:
-        _report(violations, policy)
+        _report(violations)
         return 1
     head_label = "working tree" if head == WORKING_TREE else head[:12]
     verdict = "REFUSED: no function or file over its cap, but see the refusal(s) above" if regrown else "clean"

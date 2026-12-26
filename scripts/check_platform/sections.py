@@ -21,6 +21,8 @@ from check_platform import (
     actor_budget_remote_rows,
     actor_budget_rows,
     actor_budget_storage_rows,
+    agent_stalls,
+    api_spend,
     backlog,
     ci,
     claude_reviews,
@@ -32,15 +34,21 @@ from check_platform import (
     fleet_claude_gate,
     followup_drain_rows,
     gh_callers,
+    gh_first_wrapper,
     gh_rest_floor,
+    github_growth,
     host_pool,
+    hygiene,
     issue_flow_rows,
     launchd_background,
     looked_after,
+    machine_use,
     main_branch,
     main_red_rows,
     merge_flow,
+    pr_runs_pending,
     programmes,
+    review_delivery,
     reviewer_auth,
     reviews,
     room_answer,
@@ -52,6 +60,7 @@ from check_platform import (
     room_listeners,
     room_telegram,
     schedule_cadence,
+    scheduled_jobs,
     shards,
     voice_call_service,
     weekly_freshness,
@@ -67,7 +76,8 @@ def _host(ctx: Context) -> list[Row]:
     """The ``host`` section: the compute pool's CPU reserve, the disk runway (hstack#4684), who spends this
     host's GitHub REST calls (hstack#4872), whether the REST floor refused calls in 24 h (gh_rest_floor),
     each actor's used against its budget (actor-budgets-2026-12/5), the remote CI hosts' actors against theirs
-    (actor-budgets-2026-12/8), the storage targets and their writers (actor-budgets-2026-12/9), then
+    (actor-budgets-2026-12/8), the storage targets and their writers (actor-budgets-2026-12/9), then each
+    measured machine's free disk, free RAM and use against its declared share (rows a32 and a33), then
     each agent-room listener the repository declares (operator order 2026-12-07), then whether each of those
     rooms' messages provably reached Telegram (the mirror's send log, 2026-12-07), then whether the
     operator's Telegram messages still reach them (the mirror's inbound health file), then whether each room is
@@ -75,22 +85,34 @@ def _host(ctx: Context) -> list[Row]:
     reported in Telegram (the ask audit and hooks; operator order 2026-12-09), then each gated room member's heavy
     lifts and how often the real-risk verdict was right (room-handler-tiers/4), then whether the voice call
     bridge's service is up (voice-call PR 6), then the loaded launchd jobs in the
-    Background class. The room answer latency rows (a13) follow the listener rows and reuse their hub reads."""
+    Background class, then the subagents the stream watchdog killed, then what is left lying around the shared
+    checkout (both retire-check-platform). The room answer latency rows (a13) follow the listener rows
+    and reuse their hub reads."""
     rooms: Rooms = {}
     return (host_pool.collect(ctx) + disk_runway.collect(ctx) + gh_callers.collect(ctx) + gh_rest_floor.collect(ctx)
+            + gh_first_wrapper.collect(ctx)
             + actor_budget_rows.collect(ctx) + actor_budget_remote_rows.collect(ctx)
-            + actor_budget_storage_rows.collect(ctx)
+            + actor_budget_storage_rows.collect(ctx) + machine_use.collect(ctx)
             + room_listeners.collect(ctx, rooms) + room_answer.collect(ctx, rooms)
             + room_delivery.collect(ctx) + room_inbound.collect(ctx) + room_telegram.collect(ctx)
             + room_flood.collect(ctx)
             + room_ask.collect(ctx)
             + room_lifts.collect(ctx)
-            + voice_call_service.collect(ctx) + launchd_background.collect(ctx))
+            + voice_call_service.collect(ctx) + launchd_background.collect(ctx)
+            + agent_stalls.collect(ctx) + hygiene.collect(ctx))
 
 def _ci(ctx: Context) -> list[Row]:
     """The ``ci`` section: the lane, review and pool rows, then the scheduled-workflow cadence rows and the catch-up
-    tick row (loseit-reference-2026-12/a34), read from one shared listing."""
-    return ci.collect(ctx) + schedule_cadence.collect(ctx)
+    tick row (loseit-reference-2026-12/a34), read from one shared listing, then the reviews that gave no verdict and the
+    pull request runs GitHub holds pending (retire-check-platform)."""
+    return (ci.collect(ctx) + schedule_cadence.collect(ctx) + review_delivery.collect(ctx)
+            + pr_runs_pending.collect(ctx))
+
+
+def _daemons(ctx: Context) -> list[Row]:
+    """The ``daemons`` section: the declared units, then the last success of each scheduled job found on this host
+    (retire-check-platform)."""
+    return daemons.collect(ctx) + scheduled_jobs.collect(ctx)
 
 
 def _issues(ctx: Context) -> list[Row]:
@@ -113,7 +135,7 @@ SECTIONS: dict[str, Collector] = {
     "programmes": programmes.collect,
     "backlog": backlog.collect,
     "consumers": consumers.collect,
-    "daemons": daemons.collect,
+    "daemons": _daemons,
     "reviews": reviews.collect,
     "reviewer_auth": reviewer_auth.collect,
     "archive": weekly_freshness.collect,
@@ -128,4 +150,9 @@ SECTIONS: dict[str, Collector] = {
     "issues": _issues,
     # OPERATOR REQUEST 2026-12-23: the repositories without a session of their own that this one looks after.
     "looked_after": looked_after.collect,
+    # loseit-reference-2026-12/n16: what piles up on GitHub, with its change over a day and a week.
+    "github": github_growth.collect,
+    # loseit-reference-2026-12/n15: who spent the board's own GitHub call budget, and which rows it starved. It is
+    # collected after every other section, a declared one included, whatever its place here.
+    "api_budget": api_spend.collect,
 }

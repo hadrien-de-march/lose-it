@@ -183,6 +183,15 @@ _worktree_capture_collect() {
   fi
 }
 
+# Run a command with at most 4096 open files allowed to it, or the caller's own limit when that is lower. For lsof: it
+# closes every descriptor up to the limit before it starts, and a CI box allows 1,048,576, so each call took 1.18 s
+# there against 0.07 s (run 51739497226). The subshell body keeps the limit from everything else the claim runs.
+_wc_few_files() (
+  own="$(ulimit -Sn)"
+  if [[ "$own" == unlimited || "$own" -gt 4096 ]]; then ulimit -Sn 4096; fi
+  "$@"
+)
+
 # The marker files a claim writes into every slot (worktree-claim-prepare.sh, _claim_stamp_session).
 # src/hstack/claim_marker_exclude.py CLAIM_MARKER_FILES mirrors this list for `hstack sync` (hstack#6564); a test pins it.
 _CLAIM_MARKER_FILES=".hstack-session-token .hstack-claim-pid"

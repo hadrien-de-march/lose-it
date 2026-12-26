@@ -5,12 +5,14 @@
 (``gh_quota_argv.token_class``) and never logs any part of a token. Only a call whose every destination is
 github.com is classified: gh sends another host its own token (``GH_ENTERPRISE_TOKEN``), so a github.com token never
 speaks for it. An explicit ``Authorization`` header on ``gh api`` is the credential the call sends, so it wins over
-the environment. A separate file because ``gh_quota_argv.py`` sits at the fleet's 400-line cap.
+the environment. ``login_tag`` tells two logins of one class apart, as each has its own bucket. A separate file
+because ``gh_quota_argv.py`` sits at the fleet's 400-line cap.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +41,8 @@ _TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPR
 LOGIN_CLASS_SECONDS = 3600.0
 #: What this one gh call already looked up (``one_call``); None outside a call, so no answer outlives it.
 _LOOKUPS: dict[tuple[str, ...], object] | None = None
+#: The digest (``credential_identity``'s) of the gh login this process already read for github.com, else empty.
+SEEN_LOGIN: list[str] = []
 
 
 @contextmanager
@@ -76,9 +80,43 @@ def auth_token(real_gh: str, env: Mapping[str, str], host: str, timeout: float) 
     given = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")
     if given and (rules._normal_host(host) == "github.com" or (not host and _default_is_github(env))):
         return subprocess.CompletedProcess(argv, 0, given + "\n", "")
-    return once((*argv, *(f"{name}={env.get(name, '')}" for name in _TOKEN_ENV)),
+    done = once((*argv, *(f"{name}={env.get(name, '')}" for name in _TOKEN_ENV)),
                 lambda: subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=dict(env),
                                        check=False))
+    if done.returncode == 0 and done.stdout.strip() and bucket_host(host, env) == "":
+        SEEN_LOGIN[:] = [_identity(done.stdout.strip())]
+    return done
+
+
+def _identity(token: str) -> str:
+    """``gh_quota_argv.credential_identity``'s digest of ``token``: one login keeps one name in both places."""
+    import hashlib
+
+    return hashlib.sha256(f"token:{token}".encode()).hexdigest()
+
+
+def ledger_fields(credential: str, bucket: str) -> dict[str, str]:
+    """The two fields of a ledger line about its credential, each only in the shape the ledger allows. A call of an
+    unknown credential names no login: it may have gone to another host."""
+    if credential not in rules.CREDENTIAL_CLASSES or credential == "unknown":
+        return {"credential": "unknown"}
+    return {"credential": credential, **({"bucket": bucket} if re.fullmatch("[0-9a-f]{16}", bucket) else {})}
+
+
+def login_tag(env: Mapping[str, str], argv: Sequence[str]) -> str:
+    """Which github.com login a call was sent with: the name of that login's quota reading (``reading_digest``), never
+    any part of its token. An App's token is new every hour, and so is its name.
+
+    Empty for a call that sends its own ``Authorization`` header, and for one of the gh login whose token nothing in
+    this process has read: a ledger field starts no process of its own. Every judged read has read it.
+    """
+    from gh_quota_seen import reading_digest
+
+    if header_class(argv) is not None:
+        return ""
+    token = env.get("GH_TOKEN", "").strip() or env.get("GITHUB_TOKEN", "").strip()
+    seen = _identity(token) if token else "".join(SEEN_LOGIN)
+    return reading_digest(seen, "") if seen else ""
 
 
 def _default_is_github(env: Mapping[str, str]) -> bool:

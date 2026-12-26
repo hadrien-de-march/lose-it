@@ -235,21 +235,33 @@ def _shell_fed(head: str, cwd: str, home: str) -> tuple[str, Where] | None:
     return last.cwd, last.where
 
 
-def inputs(line: Line) -> list[tuple[str, tuple[Run, ...]]]:
+def _which(text: str, where: Where, passed: list[tuple[str, Where]]) -> str:
+    """How a note names one of the scripts ``passed`` as arguments: by its place in the call among those that run in the
+    same ``where`` (equal ones count once), never by its text."""
+    same = list(dict.fromkeys(script for script, at in passed if at == where))
+    if len(same) < 2 or text not in same:
+        return "a script"
+    return f"script {same.index(text) + 1} of the {len(same)} given as arguments"
+
+
+def inputs(line: Line, notes: list[str]) -> list[tuple[str, tuple[Run, ...]]]:
     """``(text, the commands that can read it)`` of each text printed into a pipe and of each heredoc: of the call, and
-    of every script in it that ``ssh`` or a shell runs."""
-    texts = [(line.command, _HERE), *zip(line.scripts, line.scripts_at)]
+    of every script in it that ``ssh`` or a shell runs. A script that cannot be read is said in ``notes``, and the
+    others are read all the same."""
+    passed: list[tuple[str, Where]] = []
     for run in line.runs:
         if run.words[0] == "ssh":
-            texts.append((ssh_script(run.words), _through(run)))
+            passed.append((ssh_script(run.words), _through(run)))
         elif script := inner_script(list(run.words)):
-            texts.append((script, run.where))
+            passed.append((script, run.where))
     found: list[tuple[str, tuple[Run, ...]]] = []
-    for text, where in texts:
+    for text, where in [(line.command, _HERE), *zip(line.scripts, line.scripts_at), *passed]:
         try:
             found += _printed(text, where) + _fed_text(text, where)
-        except ShellReadError:  # why: a script in a container, which `read_line` does not open: its text is not read
-            continue
+        except ShellReadError as exc:  # why: a script in a container, which `read_line` does not open
+            place = "in a container on" if where[0] == CONTAINER else "on"
+            notes.append(f"Not checked: what {_which(text, where, passed)} {place} {where[1] or 'this computer'} gives "
+                         f"to a database client, its text cannot be read ({exc}).")
     return found
 
 

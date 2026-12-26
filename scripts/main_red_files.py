@@ -1,17 +1,19 @@
 """When the red of a job of NAMED test files ends: once a run of ``main`` ran those files green, in any job.
 
-Such a job is called ``... files k/n (<digest>)``, the digest of its one list of files. The next run of the same tests
-is another list or a whole shard, under another name, so "a green run of the job" never came: on 24 Dec 2026 the reds of
-two merged pull requests (hstack#7388) could only leave at a complete run without a single red. Here each failure ends
-by its FILE, at a run of ``main`` that holds every commit of the red:
+Such a job is called ``... files k/n (<digest>)``, or ``... whole tree k/n (<digest>)`` for the whole-tree tests that
+run beside the named ones: the digest of its one list of files. The next run of the same tests is another list or a
+whole shard, under another name, so "a green run of the job" never came: on 24 Dec 2026 the reds of two merged pull
+requests (hstack#7388) could only leave at a complete run without a single red. Here each failure ends by its FILE, at a
+run of ``main`` that holds every commit of the red:
 
 * a complete run whose jobs all reached their end ran every file: one it does not call red was green;
-* any other run proves the files its jobs list, of a red job those it does not call red;
+* a run of some shards or of named files proves the files its jobs list, of a red job those it does not call red;
 * a file that the run's commit no longer has can never run again: its failure ends, and the issue says why;
 * a failure that names no file (an unreadable log, a job that died before its tests) and those only counted end at a
   complete run: it showed the state of every file, and a red one has its own shard's section.
 
-Anything less leaves the red where it is: a job that was cut, a log that lists no file.
+Anything less leaves the red where it is: a log that lists no file, and any run with a judged job that was cut or
+whose log is unreadable, whatever its other jobs show. Its own job, green again, ends it as it ends any job's red.
 """
 
 from __future__ import annotations
@@ -42,14 +44,15 @@ class Ran:
     red: frozenset[str]
 
 
-def what_ran(reader: Reader, run: Run, jobs: Sequence[Job]) -> Ran:
-    """In a complete run a green job's log is not read: its files are in the suite, and there are over a hundred."""
+def what_ran(reader: Reader, run: Run, jobs: Sequence[Job]) -> Ran | None:
+    """``None`` for a run with a job that did not reach its end: it proves nothing. In a complete run a green job's
+    log is not read: its files are in the suite, and there are over a hundred."""
     complete = TARGETED_MARK not in run.title
     read = [reader.tested(job) for job in jobs if job.conclusion in RED or not complete]
+    if run.run_id in reader.cut or not all(job.end for job in read):
+        return None
     red = frozenset[str]().union(*(job.red for job in read))
-    if complete and run.run_id not in reader.cut and all(job.end for job in read):
-        return Ran(None, red)
-    return Ran(frozenset[str]().union(*(job.given for job in read if job.end)), red)
+    return Ran(None if complete else frozenset[str]().union(*(job.given for job in read)), red)
 
 
 def why_over(reader: Reader, run: Run, ran: Ran, path: str) -> str:
@@ -69,7 +72,8 @@ def settle_named_files(tick: Tick, run: Run, jobs: Sequence[Job]) -> None:
         prefix = tick.prefix(entry.job)
         kin = [job for job in jobs if tick.prefix(job.name) == prefix]
         if kin and all(tick.settles(run, sha, entry.newest.at) for sha in sorted(entry.shas)):
-            _settle(tick, run, entry, what_ran(tick.reader, run, kin))
+            if (ran := what_ran(tick.reader, run, kin)) is not None:
+                _settle(tick, run, entry, ran)
 
 
 def _settle(tick: Tick, run: Run, entry: Entry, ran: Ran) -> None:

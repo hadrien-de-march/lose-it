@@ -22,8 +22,9 @@ a repository that declares none still gets the comments, marked room ``off``. Ev
 a timed-out subprocess) is named and exits 1 after the other PRs; a failed room post stays ``pending`` for next run.
 A post the hub itself refuses for good (HTTP 4xx: a member or room that does not exist) is a wrong setting: it stays
 ``pending`` too and is reported once per run with the settings to correct, but it is not a failed run.
-A call the gh quota floor refuses ends the sweep instead, exit 1, and no run reads GitHub again before the reset that
-refusal names (kept beside the index): every later PR and tick would only add refused calls.
+A call the gh quota floor refuses ends the sweep instead, exit 75 (deferred), and no run reads GitHub again before the
+reset that refusal names (kept beside the index): every later PR and tick would only add refused calls. A run inside
+that wait exits 75 too: its notices are still owed.
 Exit 2: the settings, the room config or the janitor account are wrong, and nothing was written.
 """
 
@@ -57,6 +58,8 @@ from conflict_notify_gh import (  # noqa: E402
 )
 
 EXIT_CONFIG: Final = 2
+#: Only a spent GitHub bucket stopped the run: a deferral. The merge janitor's tick reads it as one.
+EXIT_DEFERRED: Final = 75
 Room = Callable[[str, str], None]
 Index = dict[str, dict[str, object]]
 
@@ -105,6 +108,7 @@ class Pass:
     lines: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     refused: dict[str, list[str]] = field(default_factory=dict)  # the hub's refusal -> the PRs whose post it holds
+    deferred: str = ""  # the refusal that ended the run, when a spent GitHub bucket was its cause
 
     def save(self) -> None:
         """Persist the index now (never in a dry run): a receipt must outlive a later failure in the run."""
@@ -232,6 +236,15 @@ def _grade(run: Pass, pr: PR, fetched: bool) -> None:
         run.lines.append(f"PR #{pr.number}: mergeability {pr.mergeable!r} still computing; not graded this run")
 
 
+def _stop(run: Pass, why: str, refused: GhRefused) -> None:
+    """End the run at a refused call: a spent bucket defers it, a quota nobody could read fails it."""
+    if refused.spent:
+        run.deferred = why
+    else:
+        run.errors.append(why)
+    _hold(run, refused.reset)
+
+
 def sweep(run: Pass, prs: list[PR], *, fetched: bool = True) -> None:
     """Every open PR, up to the first call the quota floor refuses.
 
@@ -244,8 +257,7 @@ def sweep(run: Pass, prs: list[PR], *, fetched: bool = True) -> None:
         try:
             _grade(run, pr, fetched)
         except GhRefused as exc:
-            run.errors.append(f"PR #{pr.number}: {exc}; stopped, {len(prs) - done} more PR(s) not read")
-            _hold(run, exc.reset)
+            _stop(run, f"PR #{pr.number}: {exc}; stopped, {len(prs) - done} more PR(s) not read", exc)
             return
         except PR_FAILURES as exc:
             run.errors.append(f"PR #{pr.number}: {type(exc).__name__}: {exc}")
@@ -291,9 +303,16 @@ def _report(run: Pass, conflicting: int, total: int) -> int:
         print(f"conflict-notify: {line}")
     for refusal, held in run.refused.items():  # a wrong setting, not a broken step: named, never exit 1
         print(f"conflict-notify: REFUSED room post for PR {', '.join(held)}: {refusal}", file=sys.stderr)
+    return _exit(run)
+
+
+def _exit(run: Pass) -> int:
+    """What went wrong, on stderr, and the exit it means."""
     for error in run.errors:
         print(f"conflict-notify: ERROR {error}", file=sys.stderr)
-    return 1 if run.errors else 0
+    if run.deferred:
+        print(f"conflict-notify: DEFERRED {run.deferred}", file=sys.stderr)
+    return 1 if run.errors else EXIT_DEFERRED if run.deferred else 0
 
 
 def execute(deps: Deps, state: Path, min_age: timedelta, *, dry_run: bool = False) -> int:
@@ -301,9 +320,13 @@ def execute(deps: Deps, state: Path, min_age: timedelta, *, dry_run: bool = Fals
     if held is not None:
         print(f"conflict-notify: the gh quota floor refused an earlier run; nothing read before its reset at "
               f"{held.isoformat()} (delete {hold_path(state)} to run now)")
-        return 0
+        return EXIT_DEFERRED
     run = Pass(deps, load_index(state), min_age, dry_run, state)
-    run.login, prs = open_prs(deps.gh, deps.repo, deps.sleep)
+    try:
+        run.login, prs = open_prs(deps.gh, deps.repo, deps.sleep)
+    except GhRefused as exc:
+        _stop(run, f"the open PRs were not listed: {exc}", exc)
+        return _exit(run)
     if run.login != deps.login:
         print(f"conflict-notify: ERROR gh runs as {run.login!r}, not the janitor account {deps.login!r} "
               "(repo.github_login) whose notices the board reads; nothing written", file=sys.stderr)

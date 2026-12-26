@@ -15,7 +15,7 @@ Rendered by `hstack sync` from hstack's `templates/agent-rules/AGENTS.md.j2`; ch
 - **Precedence.** System and runtime instructions, then direct user instructions, then this repo's own `AGENTS.md` content, then `CLAUDE.md`, then the matching playbook.
 
 ### Model and effort (every delegated run)
-- **Model and effort:** for every subagent, choose the model and effort that maximise value delivered per unit of AI budget, not the cheapest or the strongest by default (OPERATOR ORDER 2026-11-24: *"Put this in Claude.md and propagate to all hstack repos"*, then *"propagate also to codex instructions"*).
+- **Model and effort:** for every subagent, choose the model and effort that maximise value delivered per unit of AI budget, not the cheapest or the strongest by default (OPERATOR ORDER 2026-11-24, for every hstack repository and for the Codex instructions too).
   - Price a launch by the whole task: a cheaper model that needs extra review rounds, a re-run or a rescue costs more than a stronger one that finishes right the first time. The task class sets the ceiling (`CLAUDE.md` "Subagent launches"): the strongest model and high effort for code on the repository's critical path, operator-ruling changes and anything reviewed before merge; a mid model at medium effort for read-only investigation and measurement; the cheapest model at low effort for mechanical work (polling, PR mechanics, data staging).
   - Always set model AND effort explicitly; never inherit the session's.
   - Gate on the burn averaged over max(3 h, expected run / cap): over budget, lower the effort of new launches first, then the model, and hold only if that is not enough. Say which.

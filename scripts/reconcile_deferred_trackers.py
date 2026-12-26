@@ -34,7 +34,7 @@ tracker open, so every uncertain case must land in ``UNVERIFIABLE``.
 
 Nor does it close anything. Closing is permitted (hstack#1875), but a
 resolution claim that rests on reading the code is CONTESTABLE, and
-``CLAUDE.md`` "Issue-disposition PRs" routes a contestable close through a
+the "Issue-disposition PRs" rule routes a contestable close through a
 doc-only disposition PR the reviewer judges; this tool only nominates the
 candidates such a PR would argue.
 

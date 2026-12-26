@@ -49,6 +49,8 @@ _OWN_STATEMENT = {"psql": re.compile(r"-[aAbeEHnqsStwWxXz01]*c.*|--command(=.*)?
 _OWN_STATEMENT["mariadb"] = _OWN_STATEMENT["mysql"]
 # Unless a word may name the input as well: `-f -`, `-f-`, `--file=-`, `/dev/stdin`, `/dev/fd/0`, a variable.
 _MAY_NAME_INPUT = re.compile(r"-(?=\s|$)|stdin|/fd/|[$`]", re.IGNORECASE)
+# The quotes of a PostgreSQL text, `$$ok$$` or `$tag$ok$tag$`, are no variable; what stands between them is still read.
+_DOLLAR_QUOTED = re.compile(r"(\$(?:[A-Za-z_]\w*)?\$)(.*?)\1", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -114,13 +116,14 @@ def _opener(head: str) -> str:
     return re.split(r";|&&|\|\|", before)[-1] + " " + re.split(r";|&&|\|\|", after)[0]
 
 
-def rows_written(line: Line, production: Production) -> str:
-    """The production table whose rows the call changes or deletes: only what a production client is given counts."""
+def rows_written(line: Line, production: Production, notes: list[str]) -> str:
+    """The production table whose rows the call changes or deletes: only what a production client is given counts.
+    ``notes`` gets what could not be read."""
     said = [run.text for run in line.runs if _is_live(run, line, production)]
     if not said:
         return ""
-    said += [text for text, readers in inputs(line) if any(_is_live(run, line, production) and _reads_input(run, readers)
-                                                       for run in readers)]
+    said += [text for text, readers in inputs(line, notes)
+             if any(_is_live(run, line, production) and _reads_input(run, readers) for run in readers)]
     found = next(filter(None, (_WRITE.search(_EXPLAINED.sub("", text)) for text in said)), None)
     if found is None:
         return ""
@@ -134,7 +137,8 @@ def _reads_input(run: Run, readers: tuple[Run, ...]) -> bool:
     own = _OWN_STATEMENT.get(run.words[0])
     if own is None or any(one.words[0] == "xargs" for one in readers):
         return True
-    if any(_MAY_NAME_INPUT.search(word) for word in run.words[1:]):
+    words = [_DOLLAR_QUOTED.sub(r"\2", word) if run.words[0] == "psql" else word for word in run.words[1:]]
+    if any(map(_MAY_NAME_INPUT.search, words)):
         return True
     return not any(own.fullmatch(word) for word in run.words[1:])
 

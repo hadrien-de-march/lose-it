@@ -287,7 +287,7 @@ def announce(review: Review, path: Path) -> None:
         _announce_entry(entry)
     log("  A DETACHED converger reached these terminal states and NOBODY has answered them.")
     log("  A verified RED means an untested waiver merge is broken on main: fix forward now,")
-    log("  or request a revert (CLAUDE.md forbids auto-reverts of merged work).")
+    log("  or request a revert (merged work is never auto-reverted).")
     log("  Once you have ACTED on them, ack THIS review by its token:")
     log(f"    bash scripts/main-ci-batch-converge.sh ack --token {review.token}")
 

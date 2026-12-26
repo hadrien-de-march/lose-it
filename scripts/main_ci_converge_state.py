@@ -162,7 +162,7 @@ class ConvergeRun:
         #: SHAs discharged in a round whose flush returned a RED verdict. Every
         #: one of them sits UNDER that failed run, so naming them is what makes
         #: the outcome actionable: "a merge is broken" with no SHA is the
-        #: generic-error defect CLAUDE.md forbids, and it is what a detached
+        #: generic error nobody can act on, and it is what a detached
         #: converger would otherwise hand its reader.
         self.red_shas: list[str] = []
         self.slot: SlotReading = []

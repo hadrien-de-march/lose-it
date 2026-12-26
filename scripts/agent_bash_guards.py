@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook (Bash): three guards that keep agents from starving or racing a shared host, and one
-that keeps a secret out of the transcript.
+"""Claude Code PreToolUse hook (Bash): guards against starving or racing a shared host, and against showing a secret.
 
 * search (hstack#5070, ``agent_bash_guards_search``): no ``find`` / ``grep -r`` / ``rg`` / ``ag`` over ``/``,
   ``$HOME`` or a configured heavy root (``agent_hooks.search_heavy_roots``, rendered into ``agent_bash_guards.json``);
@@ -8,6 +7,8 @@ that keeps a secret out of the transcript.
 * stash (hstack#4791, ``agent_bash_guards_stash``): no ``git stash``, in any form;
 * secrets (hstack#6210, ``agent_bash_guards_secrets``): no ``env`` / ``printenv`` / ``docker inspect`` / env-file
   read whose output does not go straight into ``scripts/redact_env.py``;
+* store (hstack#6212, ``agent_bash_guards_store``): no read of a value of the host's secret store (the Keychain, the
+  secrets folder), which ``hstack secret run`` hands to the command that needs it; no override line;
 * grants (hstack#6573, :func:`grant_refusal`): no command whose text spells a name of the Claude review grant
   ledger (a ``crg-`` slot label, the grant label, the approval line), none that sends a file holding the approval
   line to GitHub, and no GitHub issue, label, comment or API command holding a value the guard cannot read;
@@ -17,18 +18,16 @@ that keeps a secret out of the transcript.
   ``remote-tests.sh`` call with no test file, a ``deploy-candidate.yml`` dispatch, a consumer's own rules from
   ``full_rerun_rules``) unless the segment carries ``<PREFIX>_FULL_RUN_REASON="<why>"``; the guard never raises.
 
-A refusal exits 2 (Claude Code shows stderr to the agent and blocks the call) and names the safer form. Each guard
-has an override line for the Bash call's ``description``: ``Search scope override: <reason>``,
-``Pgrep pattern override: <reason>``, ``Stash override: <reason>`` or ``Secret-output override: <reason>``; the
-grants guard has ``Grant ledger override: <reason>`` for its doubts only (an unreadable value, prose about the ledger
-in a file), never for a spelled ledger name or an approval file. A
-non-empty reason allows the call and appends one JSON line to ``bash-guard-overrides.jsonl`` beside the Agent effort
-gate's log (``$HSTACK_AGENT_AUDIT_DIR``, default ``~/.hstack/agent-audit``). The first three protect the host from
-slow or racy commands; they are NOT a security boundary, so an input or a command they cannot read is ALLOWED, with a
-note on stderr. The secrets guard is a leak guard and fails CLOSED: a command it cannot read that names an
-env-printing form is refused. The grants guard is defense in depth, not the security boundary (the founders accepted
-that an agent acting under their account could approve): it reads the command text only, parses no shell, and refuses
-on doubt, so a few honest commands are refused.
+A refusal exits 2 (Claude Code shows stderr to the agent and blocks the call) and names the safer form. A line of the
+Bash call's ``description`` overrides one: ``Search scope override: <reason>``, ``Pgrep pattern override: <reason>``,
+``Stash override: <reason>``, ``Secret-output override: <reason>``, and ``Grant ledger override: <reason>`` for the
+doubts of the grants guard only (an unreadable value, prose about the ledger in a file). A non-empty reason allows the
+call and appends one JSON line to ``bash-guard-overrides.jsonl`` beside the Agent effort gate's log
+(``$HSTACK_AGENT_AUDIT_DIR``, default ``~/.hstack/agent-audit``). The first three protect the host from slow or racy
+commands; they are NOT a security boundary, so an input or a command they cannot read is ALLOWED, with a note on stderr.
+The secrets and store guards fail CLOSED: a command they cannot read that names what they refuse is refused. The grants
+guard is defense in depth, not the security boundary (an agent acting under the founders' account could approve): it
+reads the command text only and refuses on doubt.
 """
 
 from __future__ import annotations
@@ -51,6 +50,7 @@ try:
     import agent_bash_guards_search as SEARCH
     import agent_bash_guards_secrets as SECRETS
     import agent_bash_guards_stash as STASH
+    import agent_bash_guards_store as STORE
     import agent_bash_guards_zsh as ZSH
     from agent_bash_guards_shell import ShellReadError, Simple, resolve_dir, simple_commands
 except ModuleNotFoundError as _absent:
@@ -268,12 +268,12 @@ def refusals(command: str, cwd: str, home: str, heavy: tuple[str, ...]) -> list[
 
 
 def _closed_refusals(command: str, cwd: str, home: str) -> list[tuple[str, str, str]]:
-    """The guards that read the whole command text and never raise: grants and secrets (closed on doubt), then zsh."""
-    grant = grant_refusal(command, cwd)
-    reason, form = SECRETS.refusal(command, cwd, home), ZSH.refusal(command)
-    return ([] if grant is None else [("grants", grant[1], grant[0])]) + (
-        [] if reason is None else [("secrets", SECRETS.OVERRIDE_KEY, reason)]) + (
-        [] if form is None else [("zsh", ZSH.OVERRIDE_KEY, form)])
+    """The guards that read the whole command text and never raise: all but zsh are closed on doubt."""
+    grant, key = grant_refusal(command, cwd) or (None, NO_OVERRIDE)
+    found = [("grants", key, grant), ("store", NO_OVERRIDE, STORE.refusal(command, cwd, home)),
+             ("secrets", SECRETS.OVERRIDE_KEY, SECRETS.refusal(command, cwd, home)),
+             ("zsh", ZSH.OVERRIDE_KEY, ZSH.refusal(command))]
+    return [(name, line, reason) for name, line, reason in found if reason]
 
 
 def _join(*parts: str) -> str:
@@ -316,9 +316,9 @@ def _settle(refused: list[tuple[str, str, str]], payload: dict[str, object], log
     description = tool_input.get("description") if isinstance(tool_input, dict) else None
     overridden: list[str] = []
     command = str(tool_input.get("command") if isinstance(tool_input, dict) else "")
-    # Decided ONCE for the request: when the secrets guard refused any part of it, the command may hold the very
+    # Decided ONCE for the request: when a guard of secrets refused any part of it, the command may hold the very
     # value it guards, so EVERY entry (another guard's override too) logs its masked label, never the raw text.
-    masked = any(name == "secrets" for name, _key, _reason in refused)
+    masked = any(name in ("secrets", "store") for name, _key, _reason in refused)
     logged = SECRETS.logged_command(command) if masked else command[:500]
     for name, key, reason in refused:
         given = override_reason(description, key) if key else None  # NO_OVERRIDE: no line allows it

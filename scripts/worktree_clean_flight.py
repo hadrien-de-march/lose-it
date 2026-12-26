@@ -7,7 +7,8 @@ lost the mutex again and again and waited 30-50 minutes. A second sweep finds no
 not find, so it now exits at once, naming the running one, with ``ALREADY_RUNNING_RC``.
 
 ``worktree_clean_flight.py <flight-file> <command...>`` takes an exclusive, NON-blocking ``flock`` on the
-flight file, writes who holds it, and runs the command as its child until it ends. The descriptor is not
+flight file, writes who holds it (a record that cannot be written, on a full disk, is said and stops nothing: the
+lock decides), and runs the command as its child until it ends. The descriptor is not
 inheritable (PEP 446) and the child is started with ``close_fds``, so nothing the sweep starts (a ``gh``,
 a ``git`` that leaves a daemon behind) can keep the flight held after the sweep: the flight lasts exactly
 as long as this process. The child learns that it runs inside the flight from
@@ -35,12 +36,25 @@ FLIGHT_PID_ENV = "HSTACK_WORKTREE_CLEAN_FLIGHT_PID"
 _FORWARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
+def _say(text: str) -> None:
+    """One line on stderr, else on stdout, and never an exception (step_deadline.say has the reason): a line that finds
+    no room on a full disk changes neither whether the sweep runs nor the exit code."""
+    line = f"{text}\n".encode(errors="replace")
+    for stream in (2, 1):
+        try:
+            if os.write(stream, line) == len(line):
+                return
+        except OSError:  # why: the other stream is tried next; when both refuse, there is nobody left to tell
+            continue
+
+
 def _holder(fd: int) -> str:
     """The running sweep's record, read from the flight file the lock is on."""
     raw = os.pread(fd, 4096, 0).decode("utf-8", "replace").strip()
-    pid = raw.split(" ", 1)[0].removeprefix("pid=")
-    if not pid.isdigit():
-        return "its holder record is not written yet: it started a moment ago"
+    field, space, _rest = raw.partition(" ")
+    pid = field.removeprefix("pid=")
+    if not space or not pid.isdigit():  # without the space the pid may be cut: another process
+        return "it has no holder record: it started a moment ago, or could not write one"
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
@@ -54,8 +68,21 @@ def _holder(fd: int) -> str:
 def _record(fd: int, command: list[str]) -> None:
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     text = f"pid={os.getpid()} started={started} command={shlex.join(command)}\n".encode()
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, text, 0)
+    try:
+        os.ftruncate(fd, 0)
+        done = 0
+        while done < len(text):  # a disk that fills up takes a part of it
+            put = os.pwrite(fd, text[done:], done)
+            if put == 0:
+                raise OSError(f"the write stopped at {done} of {len(text)} bytes")
+            done += put
+        return
+    except OSError as exc:  # why: a full disk is what the sweep is there to end
+        _say(f"worktree-clean-flight: the sweep runs, but who holds the flight could not be written: {exc}")
+    try:
+        os.ftruncate(fd, 0)  # a part of a pid would name another process
+    except OSError as exc:  # why: as above
+        _say(f"worktree-clean-flight: a part of that record stays in the flight file: {exc}")
 
 
 def _run(command: list[str]) -> int:
@@ -113,22 +140,21 @@ def main(argv: list[str]) -> int:
         _leave_session()
         argv = argv[1:]
     if len(argv) < 2:
-        print("worktree-clean-flight: usage: worktree_clean_flight.py [--new-session] <flight-file> <command...>", file=sys.stderr)
+        _say("worktree-clean-flight: usage: worktree_clean_flight.py [--new-session] <flight-file> <command...>")
         return 2
     path, command = argv[0], argv[1:]
     try:
         fd = _open_private(path)
     except OSError as exc:
-        print(f"worktree-clean-flight: cannot open the flight file {path}: {exc}; no sweep was started.",
-              file=sys.stderr)
+        _say(f"worktree-clean-flight: cannot open the flight file {path}: {exc}; no sweep was started.")
         return 1
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print(f"worktree-claim clean: another clean of this repository is already running ({_holder(fd)}; "
-              f"flight file {path}). This run exits at once and surveyed nothing: a second sweep would only "
-              "queue beside the first on the worktree mutex every claim waits on. Read that sweep's output, "
-              "or run clean again once it has ended.", file=sys.stderr)
+        _say(f"worktree-claim clean: another clean of this repository is already running ({_holder(fd)}; "
+             f"flight file {path}). This run exits at once and surveyed nothing: a second sweep would only "
+             "queue beside the first on the worktree mutex every claim waits on. Read that sweep's output, "
+             "or run clean again once it has ended.")
         return ALREADY_RUNNING_RC
     _record(fd, command)
     return _run(command)

@@ -2,7 +2,7 @@
 # Sourced by gc-merged-pr-worktrees.sh: when an EMPTY keep marker stops protecting a worktree, and what then
 # became of that worktree (hstack#4478). Split out beside gc_worktree_occupancy.sh at the fleet file-size cap.
 #
-# OPERATOR RULING 2026-11-17 ~14:05 Paris, verbatim: "Expire empty after 14 d" (DECIDED on hstack#4478).
+# OPERATOR RULING 2026-11-17 ~14:05 Paris: an empty marker expires after 14 days (DECIDED on hstack#4478).
 #
 # An EMPTY ``.<name>-keep`` marker -- no ``until=`` line and no ``pr=`` line, so a marker holding only a human note
 # counts as empty -- whose modification time is at least --keep-marker-expire-days old (default 14) no longer

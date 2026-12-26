@@ -48,8 +48,10 @@
 #   AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS — optional wall-clock budget for the
 #                 WHOLE configured reviewer cascade.
 #                 Each stage is clamped to min(per-reviewer cap, remaining
-#                 budget); a stage with too little budget left to finish is
-#                 skipped. Default: 1050 (fits a 20-min job after setup +
+#                 budget less the probe and minimum time of the reviewers
+#                 after it, at most half of what remains); a stage with too
+#                 little budget left to finish is skipped. A review sent in
+#                 packed calls may use all that remains. Default: 1050 (fits a 20-min job after setup +
 #                 verdict-post margin). See the budget-math comment below.
 #   HSTACK_TRUSTED_SOURCE — optional local hstack checkout used to render the
 #                 pinned version without relying on cross-repo GH_TOKEN access.
@@ -169,6 +171,11 @@ set -euo pipefail
 # (rejudge_if_body_changed_during_review).
 _CLAUDE_API_KEY="${ANTHROPIC_API_KEY:-}"
 unset ANTHROPIC_API_KEY
+
+# Where the agent wrappers are on PATH they drop every secret-named variable from a CLI's environment, except
+# those named here (hstack#6212). None by default; each claude call names its own login. A wrapper that is given
+# this variable prints nothing, so the stderr read below stays the CLI's own.
+export HSTACK_AGENT_KEEP_VARIABLES=""
 
 # A same-UID process can install local ``refs/replace`` without dirtying the
 # checkout. Every identity, ancestry, cleanliness, and diff decision below is
@@ -1285,6 +1292,102 @@ post_agent_review_verdict_status() {
   else
     log "posted Agent Review ${state} commit status for ${REVIEW_SHA}"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Reads of GitHub that a review cannot start without
+# ---------------------------------------------------------------------------
+# One HTTP 503 on such a read ended a review with no verdict. A READ is tried again when, and only when, its error is
+# transient: a 5xx, a cut connection, a timeout. A 4xx is an answer, so it fails at once with its own text. Never used
+# for a write: one that failed on a 5xx may have landed, and a second try would repeat it.
+# ``review.github_read_retry`` of ``.hstack.yaml`` sets both values; the Python readers below read them too.
+#: Seconds to wait before the second and each later try: one more try than waits.
+AGENT_REVIEW_GITHUB_READ_WAITS="${AGENT_REVIEW_GITHUB_READ_WAITS:-10 30}"
+if ! [[ "$AGENT_REVIEW_GITHUB_READ_WAITS" =~ ^(0|[1-9][0-9]{0,2})(\ (0|[1-9][0-9]{0,2})){0,4}$ ]]; then
+  die "AGENT_REVIEW_GITHUB_READ_WAITS='$AGENT_REVIEW_GITHUB_READ_WAITS' is not one to five whole numbers of seconds (0 to 999) separated by one space, such as '10 30' (review.github_read_retry.waits_seconds)."
+fi
+#: The most seconds one read may take, all its tries and waits together.
+AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS="${AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS:-300}"
+if ! [[ "$AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  die "AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS='$AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS' is not a whole number of seconds from 1 to 9999 (review.github_read_retry.max_total_seconds)."
+fi
+#: What a refused and a transient answer look like in gh's stderr; both patterns are read by grep -E and by Python.
+AGENT_REVIEW_GITHUB_REFUSED='(HTTP|status code:) 4[0-9][0-9]'
+AGENT_REVIEW_GITHUB_TRANSIENT='(HTTP|status code:) 5[0-9][0-9]|No server is currently available|connection reset|i/o timeout|TLS handshake timeout|context deadline exceeded|timed out|stream error: .*CANCEL|unexpected EOF|: EOF'
+export AGENT_REVIEW_GITHUB_READ_WAITS AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS
+export AGENT_REVIEW_GITHUB_REFUSED AGENT_REVIEW_GITHUB_TRANSIENT
+
+# github_read_may_be_retried <err-file> <started> <wait>: whether a failed read is worth one more try after <wait>
+# seconds. Not when its captured stderr names a 4xx, whatever else it says, nor when no transient error is named, nor
+# when the wait would pass the total of a read that began at <started> (a value of $SECONDS).
+github_read_may_be_retried() {
+  if grep -qE "$AGENT_REVIEW_GITHUB_REFUSED" "$1"; then
+    return 1
+  fi
+  grep -qiE "$AGENT_REVIEW_GITHUB_TRANSIENT" "$1" || return 1
+  (( SECONDS - $2 + $3 < AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS ))
+}
+
+# try_github_read <started> <err-file> <command...>: one try, stopped at what is left of the read's total. Its stderr
+# goes to <err-file>, with the stop named there: gh sets no time limit of its own. With no time left the command is
+# not run, the status is 124, and <err-file> keeps the error of the try before.
+try_github_read() {
+  local left=$(( AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS - (SECONDS - $1) )) err_file="$2" rc=0
+  shift 2
+  if (( left <= 0 )); then   # the wait before this try took longer than asked
+    printf 'no time is left of the %s s this read may take, so it was not tried again\n' "$AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS" >> "$err_file"
+    return 124
+  fi
+  _run_with_timeout "$left" "$@" 2> "$err_file" || rc=$?
+  if (( rc == 124 )); then
+    printf 'no answer in the %s s left of the %s s this read may take\n' "$left" "$AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS" >> "$err_file"
+  fi
+  return "$rc"
+}
+
+# read_github_with_retry <what> <err-file|-> <command...>: run one READ-ONLY command, again after a transient error.
+# stdout carries the whole output of the try that succeeded and nothing else: a failed try's partial output is
+# dropped. The last try's stderr replaces <err-file>, or goes to this shell's stderr for "-". Every retry is one line
+# on the job log. The exit status is the last try's, so a read that still fails is a failure, never an empty answer.
+read_github_with_retry() {
+  local what="$1" err_dest="$2" started="$SECONDS" scratch waits try=0 rc
+  shift 2
+  read -r -a waits <<< "$AGENT_REVIEW_GITHUB_READ_WAITS"
+  scratch="$(agent_review_mktemp directory github-read)" || return 1
+  while :; do
+    try=$(( try + 1 ))
+    rc=0
+    try_github_read "$started" "$scratch/err" "$@" > "$scratch/out" || rc=$?
+    if (( rc == 0 || try > ${#waits[@]} )) \
+      || ! github_read_may_be_retried "$scratch/err" "$started" "${waits[try-1]}"; then
+      break
+    fi
+    log_stderr "GitHub read of $what failed on a transient error (try $try of $(( ${#waits[@]} + 1 )), exit $rc); trying again in ${waits[try-1]} s: $(tr '\n' ' ' < "$scratch/err")"
+    sleep "${waits[try-1]}"
+  done
+  if (( rc != 0 && try > 1 )); then
+    log_stderr "GitHub read of $what still failed on try $try of $(( ${#waits[@]} + 1 )) (exit $rc): $(tr '\n' ' ' < "$scratch/err")"
+  fi
+  deliver_github_read "$what" "$scratch" "$err_dest" "$rc"
+}
+
+# deliver_github_read <what> <scratch> <err-file|-> <exit status>: hand the staged output and stderr over and remove
+# the staging folder. An output that cannot be written (a full disk, a closed stream) fails the read by name.
+deliver_github_read() {
+  local what="$1" scratch="$2" err_dest="$3" rc="$4" undelivered=0
+  if (( rc == 0 )) && ! cat "$scratch/out"; then
+    log_stderr "GitHub read of $what: its output could not be written."
+    undelivered=1
+  fi
+  if [[ "$err_dest" == "-" ]]; then
+    cat "$scratch/err" >&2 || undelivered=1
+  elif ! cat "$scratch/err" > "$err_dest"; then
+    log_stderr "GitHub read of $what: its stderr could not be written to $err_dest."
+    undelivered=1
+  fi
+  rm -rf -- "$scratch"
+  (( rc == 0 )) || return "$rc"
+  return "$undelivered"
 }
 
 AGENT_REVIEW_DIFF_BODY_FILE=""
@@ -3878,7 +3981,8 @@ disposition_require_positive_int() {
 # would be judged against a record written for the live text.
 fetch_disposition_issue() {
   local spec="$1" out="$2" err="$3"
-  if ! gh issue view "$spec" --json number,title,body,state,url > "$out" 2> "$err"; then
+  if ! read_github_with_retry "issue ${spec}" "$err" \
+    gh issue view "$spec" --json number,title,body,state,url > "$out"; then
     die "issue-disposition PR #$PR_NUMBER references issue '${spec}', but 'gh issue view ${spec}' failed: $(tr '\n' ' ' < "$err"). Refusing to review a docs/dispositions/ record against an issue body the reviewer cannot see: a restatement that narrows the ask would clear every criterion unchecked and hand the operator a false clearance to close a live issue."
   fi
   if [[ ! -s "$out" ]]; then
@@ -4587,15 +4691,21 @@ PY
 followup_read_blobs() {
   "$AGENT_REVIEW_PYTHON" -I - "$REVIEW_SHA" "$@" <<'PY'
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
 head, listing, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
 REGULAR, KINDS = ("100644", "100755"), {"120000": "a symbolic link", "160000": "a submodule", "040000": "a directory"}
 trees = {}
+WAITS = [int(wait) for wait in os.environ["AGENT_REVIEW_GITHUB_READ_WAITS"].split()]
+TOTAL = int(os.environ["AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS"])
+REFUSED = re.compile(os.environ["AGENT_REVIEW_GITHUB_REFUSED"])
+TRANSIENT = re.compile(os.environ["AGENT_REVIEW_GITHUB_TRANSIENT"], re.IGNORECASE)
 
 
 class Unread(Exception):
@@ -4606,11 +4716,35 @@ class NonRegular(Exception):
     """The path, or a component above it, is not a regular file or directory entry: the message is the cause."""
 
 
+def answer(command):
+    """``(result, stderr on one line)`` of one read, under the bounds and the rule of ``read_github_with_retry``."""
+    name, tries, err, deadline = f"'{' '.join(command)}'", len(WAITS) + 1, "", time.monotonic() + TOTAL
+    for number, wait in enumerate((*WAITS, None), 1):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            sys.exit(f"{name}: no time is left of the {TOTAL} s one read may take, so try {number} of {tries} was not "
+                     f"started, reading commit {head}: {err}")
+        try:
+            proc = subprocess.run(command, capture_output=True, check=False, timeout=left)
+        except subprocess.TimeoutExpired as stop:
+            said = " ".join((stop.stderr or b"").decode("utf-8", "backslashreplace").split()) or err or "no stderr"
+            sys.exit(f"{name} gave no answer on try {number} of {tries}, stopped at the end of the {TOTAL} s one read "
+                     f"may take, reading commit {head}: {said}")
+        err = " ".join(proc.stderr.decode("utf-8", "backslashreplace").split())
+        transient = proc.returncode != 0 and not REFUSED.search(err) and TRANSIENT.search(err)
+        state = f"(try {number} of {tries}, exit {proc.returncode})"
+        if not transient or wait is None or time.monotonic() + wait >= deadline:
+            if proc.returncode != 0 and number > 1:
+                print(f"{name} still failed {state}: {err}", file=sys.stderr)
+            return proc, err
+        print(f"{name} failed on a transient error {state}; trying again in {wait} s: {err}", file=sys.stderr)
+        time.sleep(wait)
+
+
 def gh(path, raw=False):
     """``gh api`` stdout bytes, or None on HTTP 404; any other failure stops the run."""
     accept = ["-H", "Accept: application/vnd.github.raw+json"] if raw else []
-    proc = subprocess.run(["gh", "api", *accept, f"repos/{{owner}}/{{repo}}/{path}"], capture_output=True, check=False)
-    err = " ".join(proc.stderr.decode("utf-8", "backslashreplace").split())
+    proc, err = answer(["gh", "api", *accept, f"repos/{{owner}}/{{repo}}/{path}"])
     if proc.returncode != 0 and "HTTP 404" in err:
         return None
     if proc.returncode != 0:
@@ -4718,6 +4852,7 @@ fetch_followup_attributes() {
   if ! followup_read_blobs "$dir/head/attrs" "$dir/attrs" > "$dir/head/attrs.status" 2> "$dir/attrs.err"; then
     die "follow-up originals (hstack#4779): cannot read the .gitattributes files at ${REVIEW_SHA} to classify the cited files: $(tr '\n' ' ' < "$dir/attrs.err")"
   fi
+  log_followup_diagnostics "$dir/attrs.err"  # after a success it holds only the retries
   awk -F '\t' '$2 == "NONREGULAR" || $2 == "UNREAD" { print $1 ": " $3 }' "$dir/head/attrs.status" > "$dir/attrs.warn"
   log_followup_diagnostics "$dir/attrs.warn"
 }
@@ -4800,6 +4935,7 @@ fetch_followup_head_files() {
   if ! followup_read_blobs "$dir/head/fetch" "$dir/head" >> "$dir/head/status" 2> "$dir/head/fetch.err"; then
     die "follow-up originals (hstack#4702): cannot read the cited files of PR #$PR_NUMBER at ${REVIEW_SHA}: $(tr '\n' ' ' < "$dir/head/fetch.err")"
   fi
+  log_followup_diagnostics "$dir/head/fetch.err"  # after a success it holds only the retries
 }
 
 # argv: <dir> <nonce> <head sha>; prints one nonce-fenced excerpt per original:
@@ -4928,7 +5064,8 @@ fetch_followup_trackers() {
     [[ -n "$number" ]] || continue
     index=$((index + 1))
     # ``comments``: a theme tracker's originals are its section comments (theme-medium-trackers PR 2).
-    if ! gh issue view "$number" --repo "$repo" --json number,url,title,body,comments > "$dir/$index.json" 2> "$dir/$index.err"; then
+    if ! read_github_with_retry "tracker $repo#$number" "$dir/$index.err" \
+      gh issue view "$number" --repo "$repo" --json number,url,title,body,comments > "$dir/$index.json"; then
       die "PR #$PR_NUMBER resolves issue $repo#$number, but 'gh issue view $number --repo $repo' failed: $(tr '\n' ' ' < "$dir/$index.err"). Refusing to review a possible deferral follow-up without its tracker's originals (hstack#4702)."
     fi
     printf '%s %s %s%s\n' "$repo" "$number" "$index.json" "${kind:+ $kind}" >> "$dir/manifest"
@@ -6200,6 +6337,9 @@ grade_prior_round_findings() {
   local graded="$WORKDIR/verdict.prior-round.json" section="$WORKDIR/prior-round-section.json" body_sha
   [[ -n "$AGENT_REVIEW_PRIOR_ROUND_JSON" && -n "${VERDICT_JSON:-}" && -f "$VERDICT_JSON" ]] || return 0
   [[ "${USED_REVIEWER:-}" != manifest-gate* && "${USED_REVIEWER:-}" != size-gate* ]] || return 0
+  # An accepted session review graded the same earlier findings in its own answer, and its check already added every
+  # one it did not call resolved (session_review_answer.as_verdict).
+  [[ "${USED_REVIEWER:-}" != "session" ]] || return 0
   if ! body_sha="$(agent_review_body_sha256 "$META_FILE")"; then
     die "delta review: failed to hash the PR body in $META_FILE; see the agent_review_body_sha256 error above."
   fi
@@ -6322,6 +6462,7 @@ _run_with_timeout() {
     use POSIX qw(:signal_h :sys_wait_h);
     use Time::HiRes ();
     my $secs = shift @ARGV;
+    $SIG{CHLD} = sub {};   # the end of the child cuts the poll below short
     my $pid = fork;
     die "fork: $!\n" unless defined $pid;
     if ($pid == 0) {
@@ -6329,6 +6470,7 @@ _run_with_timeout() {
     }
     my $teardown = sub {
       my ($code) = @_;
+      $SIG{CHLD} = "DEFAULT";   # but not the grace
       kill("TERM", $pid);
       select(undef, undef, undef, 1.0);      # 1s grace, then force
       kill("KILL", $pid);
@@ -7179,7 +7321,8 @@ GROK_LAST_RESORT="no"
 GROK_WEEKLY_SKIP=""
 
 # grok_weekly_headroom_gate <rung> -- exit 0 when the rung MAY be invoked. Exit 1
-# when it must NOT be, printing ONE healthcheck-shaped line on stdout. The
+# when it must NOT be. Prints ONE healthcheck-shaped line on stdout for a refusal,
+# or for a reading that is not a normal one (an old one, or one not kept). The
 # verdict is cached in the cascade's WORKDIR, so a silent meter is waited for once.
 grok_weekly_headroom_gate() {
   local name="$1" summary="" rc=0 cache=""
@@ -7199,6 +7342,8 @@ grok_weekly_headroom_gate() {
   case "$rc" in
     0)
       log_stderr "grok weekly reserve: $summary"
+      # What follows the reading in parentheses is what was not normal: the caller tells the verdict.
+      [[ "$summary" != *" ago); "* ]] || printf '%s: %s\n' "$name" "$summary"
       return 0
       ;;
     10)
@@ -7750,22 +7895,56 @@ reviewer_cascade_remaining_seconds() {
   printf '%s\n' "$remaining"
 }
 
-# Clamp the next stage's timeout to min(per-reviewer cap, remaining budget) and
+# Seconds rung $1 leaves for the rungs after it in REVIEWERS: each one's liveness probe, the minimum stage time and
+# one second to stop the rung before it. 0 for the last rung, for a call that is no rung of the cascade, and for grok
+# asked again as the last resort: every other rung has had its turn.
+reviewer_stage_reserve_seconds() {
+  local rung="$1" entry seen=0 reserve=0 probe
+  for entry in ${REVIEWERS[@]+"${REVIEWERS[@]}"}; do
+    if (( seen )); then
+      probe="$AGENT_REVIEW_PROBE_TIMEOUT_SECONDS"
+      [[ "$(reviewer_cli_binary "$entry")" != "codex" ]] || probe="$AGENT_REVIEW_CODEX_PROBE_TIMEOUT_SECONDS"
+      [[ "${AGENT_REVIEW_STAGE_PROBE:-1}" != "0" ]] || probe=0
+      reserve=$(( reserve + probe + AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS + 1 ))
+    elif [[ "$entry" == "$rung" ]]; then
+      seen=1
+    fi
+  done
+  [[ "${GROK_LAST_RESORT:-no}" != "yes" ]] || reserve=0
+  printf '%s\n' "$reserve"
+}
+
+# reviewer_stage_limit_seconds <rung> <remaining>: the time a rung may use, min(per-reviewer cap, remaining - reserve).
+# The reserve never takes more than half of what remains, nor leaves less than the minimum stage time: a long list of
+# fallbacks must not starve the rung most likely to answer. A packed review reads reviewer_cascade_remaining_seconds
+# itself and keeps all that remains: a fallback could not finish a request that large in the minimum time.
+reviewer_stage_limit_seconds() {
+  local remaining="$2" reserve limit
+  reserve="$(reviewer_stage_reserve_seconds "$1")"
+  (( reserve <= remaining / 2 )) || reserve=$(( remaining / 2 ))
+  limit=$(( remaining - reserve ))
+  (( limit >= AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS )) || limit="$AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS"
+  (( limit <= AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS )) || limit="$AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS"
+  printf '%s\n' "$limit"
+}
+
+# Set the next stage's timeout to its share of the remaining budget (reviewer_stage_limit_seconds) and
 # publish it in AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS. Returns 0 when the
 # stage may run, 1 when too little budget remains (caller SKIPS the stage).
 # Logs loudly whenever a stage is clamped below the cap or skipped for budget.
+# A codex retry keeps its rung's reserve: "codex (transient retry 1)" is the rung codex.
 compute_effective_reviewer_timeout() {
-  local stage="$1" remaining
+  local stage="$1" remaining limit kept=""
   remaining="$(reviewer_cascade_remaining_seconds)"
   if (( remaining < AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS )); then
     log "reviewer cascade budget exhausted (${remaining}s remaining of ${AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS}s total, floor ${AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS}s); SKIPPING reviewer '$stage' — not enough time to run and post a verdict."
     return 1
   fi
-  if (( remaining < AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS )); then
-    AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS="$remaining"
-    log "clamping reviewer '$stage' timeout to ${remaining}s (cascade budget remaining; per-reviewer cap is ${AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS}s)."
-  else
-    AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS="$AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS"
+  limit="$(reviewer_stage_limit_seconds "${stage% (transient retry*}" "$remaining")"
+  AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS="$limit"
+  if (( limit < AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS )); then
+    (( limit >= remaining )) || kept=" ${remaining}s, $(( remaining - limit ))s kept for the reviewers after it"
+    log "clamping reviewer '$stage' timeout to ${limit}s (cascade budget remaining${kept}; per-reviewer cap is ${AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS}s)."
   fi
   return 0
 }
@@ -8157,7 +8336,8 @@ healthcheck_cli() {
   # invocation, the probe included. Prints the rung's own line on a refusal.
   codex_weekly_headroom_gate "$name" || return 1
   # GROK WEEKLY RESERVE (founders' decision 2026-12-24): the same, before any grok invocation.
-  grok_weekly_headroom_gate "$name" || return 1
+  local reserve_line=""
+  if ! reserve_line="$(grok_weekly_headroom_gate "$name")"; then printf '%s\n' "$reserve_line"; return 1; fi
   # CODEX LOW-HEADROOM MODEL (OPERATOR RULING 2026-11-20): the probe pings the
   # model and effort the review will run at.
   if ! codex_review_model_choice "$name"; then
@@ -8201,7 +8381,8 @@ healthcheck_cli() {
       # longer does a quota-gated in-place retry on the fallback token.
       # Match the review invocation's context-stripping (hstack#1087): scratch
       # cwd + ``--setting-sources ''`` + the configured model.
-      ( cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$timeout_seconds" claude --dangerously-skip-permissions -p "Reply with the single word: ok" \
+      ( export HSTACK_AGENT_KEEP_VARIABLES=CLAUDE_CODE_OAUTH_TOKEN
+        cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$timeout_seconds" claude --dangerously-skip-permissions -p "Reply with the single word: ok" \
         --model "$CLAUDE_REVIEW_MODEL" \
         --effort "$AGENT_REVIEW_EFFORT" \
         --setting-sources '' \
@@ -8233,7 +8414,7 @@ healthcheck_cli() {
       local token_variable
       token_variable="$(reviewer_token_variable "$name")"
       (
-        export CLAUDE_CODE_OAUTH_TOKEN="${!token_variable}"
+        export CLAUDE_CODE_OAUTH_TOKEN="${!token_variable}" HSTACK_AGENT_KEEP_VARIABLES=CLAUDE_CODE_OAUTH_TOKEN
         cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$timeout_seconds" claude --dangerously-skip-permissions -p "Reply with the single word: ok" \
           --model "$CLAUDE_REVIEW_MODEL" \
           --effort "$AGENT_REVIEW_EFFORT" \
@@ -8850,7 +9031,7 @@ fi
 assert_review_sha_current() {
   local phase="$1"
   local payload current_sha
-  if ! payload="$(gh pr view "$PR_NUMBER" --json headRefOid)"; then
+  if ! payload="$(read_github_with_retry "the head of PR #$PR_NUMBER ($phase)" - gh pr view "$PR_NUMBER" --json headRefOid)"; then
     die "failed to resolve current head SHA for PR #$PR_NUMBER before agent review ($phase)"
   fi
   current_sha="$(printf '%s\n' "$payload" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("headRefOid") or "")')"
@@ -9726,7 +9907,7 @@ rejudge_if_body_changed_during_review() {
     die "body-edit: PR #$PR_NUMBER was judged at body ${AGENT_REVIEW_BODY_SHA256:-unknown}, now $current, and the one re-judge is spent (re-judged=$AGENT_REVIEW_BODY_REJUDGED, self path '${AGENT_REVIEW_SELF_PATH:-none}'); refusing to post a stale verdict. Rerun the Agent Review job."
   fi
   log "body-edit: the PR body changed while this review ran (judged ${AGENT_REVIEW_BODY_SHA256:-unknown}, now $current); re-judging ONCE on the current body instead of posting a stale verdict (plan row W1)."
-  [[ -n "${AGENT_REVIEW_KEEP_WORKDIR:-}" ]] || rm -rf "$WORKDIR"
+  [[ -n "${AGENT_REVIEW_KEEP_WORKDIR:-}" ]] || rm -rf "$WORKDIR" ${SESSION_REVIEW_HOME:+"$SESSION_REVIEW_HOME"}
   # exec skips the EXIT trap: release the claude-api admission lock here, or the
   # re-judge would find it held by this very run (tracker #6708).
   claude_api_lock_release \
@@ -9951,6 +10132,33 @@ reuse_prior_verdict_or_continue() {
 # announced verdict whose SHA/verdict lines will not parse — returns the
 # CEILING, which is the strict side.
 AGENT_REVIEW_TRUSTED_VERDICT_LOGINS="github-actions[bot],github-actions"
+
+# Session reviews (docs/session-review.md): main's own checker by commit id, never this checkout's copy (GitHub answers a
+# link with its target's text). A step is a child process that answers in files under $SESSION_REVIEW_HOME, or not at all.
+SESSION_REVIEW_HOME=""
+session_review_step() {
+  [[ -n "$SESSION_REVIEW_HOME" ]] || return 0
+  # What a step notes for the comment waits in notes.md until the comment's own notes file exists.
+  _run_with_timeout 300 env SESSION_REVIEW_MAIN="$SESSION_REVIEW_MAIN" \
+    AGENT_REVIEW_RUNNER_NOTES_FILE="${RUNNER_NOTES_FILE:-$SESSION_REVIEW_HOME/notes.md}" bash "$SESSION_REVIEW_HOME/agent-review-session.sh" \
+    "$1" "$SESSION_REVIEW_HOME" "${@:2}" && return 0
+  log "session review: step '$1' failed (exit $?); the review runs as without it."
+  # A step killed after it wrote its answer has not given one.
+  rm -f "$SESSION_REVIEW_HOME/merged.json"
+  [[ "$1" == check ]] || return 0
+  rm -rf "$SESSION_REVIEW_HOME" || log "session review: $SESSION_REVIEW_HOME stays behind."
+  SESSION_REVIEW_HOME=""
+}
+session_review_load() {
+  [[ "${GITHUB_JOB:-}" == "agent-review" && "${GITHUB_REPOSITORY:-}" == */* ]] || return 0
+  local home; home="$(agent_review_mktemp directory session-review)"
+  if ! SESSION_REVIEW_MAIN="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha 2>"$home/error")" || ! gh api -H "Accept: application/vnd.github.raw" \
+      "repos/$GITHUB_REPOSITORY/contents/scripts/agent-review-session.sh?ref=$SESSION_REVIEW_MAIN" >"$home/agent-review-session.sh" 2>"$home/error"; then
+    log "session review: main's loader is unreadable ($(tr '\n' ' ' <"$home/error")); the review runs as without it."
+  elif ! head -n 1 "$home/agent-review-session.sh" | grep -q '^#!'; then
+    log "session review: main's loader at $SESSION_REVIEW_MAIN is not a script (first line: $(head -n 1 "$home/agent-review-session.sh" | head -c 200)); the review runs as without it."
+  else SESSION_REVIEW_HOME="$home"; fi
+}
 
 # The decision itself, in its own function because bash 3.2 cannot parse a
 # heredoc inside ``$(...)`` (tests/test_bash32_parse_guard.py). Pure: every
@@ -10464,7 +10672,9 @@ resolve_review_effort() {
 # is decided again after the render (reuse_render_blind_verdict_or_continue).
 AGENT_REVIEW_TRUSTED_RENDER_STATE=pending
 assert_review_sha_current "preflight"
-reuse_prior_verdict_or_continue
+session_review_load
+session_review_step check
+[[ -n "$SESSION_REVIEW_HOME" && -e "$SESSION_REVIEW_HOME/no-reuse" ]] || reuse_prior_verdict_or_continue
 resolve_review_effort
 
 if [[ ! -f "$PROMPT_FILE" ]]; then
@@ -10674,6 +10884,11 @@ if [[ "$AGENT_REVIEW_FALLBACKS" == "1" && ${#REVIEWERS[@]} -eq 0 ]]; then
   done
 fi
 
+# A session review that the check accepted needs no reviewer's program on this machine: it decides below, after the gates.
+if [[ ${#REVIEWERS[@]} -eq 0 && -s "${SESSION_REVIEW_HOME:-/nonexistent}/accept.json" ]]; then
+  REVIEWERS=(session)
+fi
+
 if [[ ${#REVIEWERS[@]} -eq 0 ]]; then
   if [[ "$AGENT_REVIEW_FALLBACKS" == "0" ]]; then
     die "AGENT_REVIEW_FALLBACKS=0 requires configured primary '$_REQUESTED_PRIMARY', but that CLI is not installed; refusing to substitute another reviewer."
@@ -10698,17 +10913,13 @@ fi
 # The claude-api rung stays LAST, after the appended subscription too (hstack#6573).
 read -r -a REVIEWERS <<< "$(reviewer_order_api_last "${REVIEWERS[@]}")"
 
-# The cascade budget bounds the SUM of stage timeouts, and each stage is
-# clamped to min(per-reviewer cap, remaining) then skipped below the floor. The
-# rungs are FALLBACKS -- a review stops at the first reviewer that answers --
-# so the question is whether a first reviewer that used its WHOLE cap would
-# leave a stage's worth behind. On the built-in defaults 450s remains and the
-# fallback runs; where nothing remains, one slow primary consumes everything
-# and no fallback can run at all. Said before the run, while the operator can
-# still change the two knobs.
-_review_budget_left=$(( AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS - AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS ))
+# The rungs are FALLBACKS: a review stops at the first reviewer that answers. Each rung leaves time for the ones after
+# it (reviewer_stage_limit_seconds), but a total under two minimum stages cannot hold two. Said before the run, while
+# the operator can still change the knobs.
+_review_first_limit="$(reviewer_stage_limit_seconds "${REVIEWERS[0]}" "$AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS")"
+_review_budget_left=$(( AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS - _review_first_limit ))
 if (( ${#REVIEWERS[@]} > 1 && _review_budget_left < AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS )); then
-  log "reviewer cascade: ${#REVIEWERS[@]} rungs configured (${REVIEWERS[*]}), but a first reviewer that used its whole cap (${AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS}s) would leave ${_review_budget_left}s of the ${AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS}s budget — under the ${AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS}s a stage needs, so NO fallback could run. Lower AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS, or raise AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS and the job's timeout-minutes together."
+  log "reviewer cascade: ${#REVIEWERS[@]} rungs configured (${REVIEWERS[*]}), but a first reviewer that used its whole time (${_review_first_limit}s) would leave ${_review_budget_left}s of the ${AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS}s budget — under the ${AGENT_REVIEW_MIN_STAGE_TIMEOUT_SECONDS}s a stage needs, so NO fallback could run. Raise AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS and the job's timeout-minutes together."
 fi
 
 PRIMARY="${REVIEWERS[0]}"
@@ -10760,7 +10971,7 @@ fi
 # cap counts it; tracker #6708), then remove the work directory unless kept.
 agent_review_exit_cleanup() {
   claude_api_lock_release || :  # a failed release prints its own ::warning; the lock then expires
-  [[ -n "${AGENT_REVIEW_KEEP_WORKDIR:-}" ]] || rm -rf "$WORKDIR"
+  [[ -n "${AGENT_REVIEW_KEEP_WORKDIR:-}" ]] || rm -rf "$WORKDIR" ${SESSION_REVIEW_HOME:+"$SESSION_REVIEW_HOME"}
 }
 trap agent_review_exit_cleanup EXIT
 [[ -z "${AGENT_REVIEW_KEEP_WORKDIR:-}" ]] || log "keeping workdir: $WORKDIR"
@@ -10786,6 +10997,7 @@ done
 # a healthy runner, so it costs nothing when there is nothing to say.
 RUNNER_NOTES_FILE="$WORKDIR/runner-notes.txt"
 : > "$RUNNER_NOTES_FILE"
+[[ ! -s "${SESSION_REVIEW_HOME:-/nonexistent}/notes.md" ]] || cat "$SESSION_REVIEW_HOME/notes.md" >> "$RUNNER_NOTES_FILE"
 
 record_runner_note() {
   local note="$1"
@@ -10816,39 +11028,52 @@ print(hashlib.sha256(data).hexdigest())
 ' "$1"
 }
 
-# hstack#4146: GitHub answering an HTTP 5xx on the diff read is transient. On 2026-11-10 one HTTP 500 ("this diff
-# is temporarily unavailable due to heavy server load") ended a review 3 s in, with no verdict and nothing to
-# retry it, so the PR sat red until an agent read the log. True, after sleeping, when the captured gh stderr names
-# a 5xx and a pause is left: the caller then reads the diff again. Any other failure is not retried here.
+# The diff read has its own loop, under the rule and the bounds of read_github_with_retry (hstack#4146): its bytes are
+# sealed from the pipe they arrive on, so they are never staged in a file first. <pause> <started> <try>: true, after
+# sleeping, when the failure is transient, a pause is left and it fits the read's total; the caller then reads again.
+# GitHub's error goes to the job log only: the runner note is published in the verdict.
 pause_for_transient_diff_failure() {
-  local pause="$1" note
+  local pause="$1" started="$2" try="$3" note
   [[ -n "$pause" ]] || return 1
-  grep -qE 'HTTP 5[0-9][0-9]' "$DIFF_FETCH_ERR" || return 1
-  note="PR #$PR_NUMBER: gh diff answered a transient server error; reading it again in ${pause}s."
-  printf '%s\n' "$note" >&2
+  github_read_may_be_retried "$DIFF_FETCH_ERR" "$started" "$pause" || return 1
+  note="PR #$PR_NUMBER: gh diff failed on a transient error (try $try); reading it again in ${pause}s."
+  printf '%s GitHub said: %s\n' "$note" "$(tr '\n' ' ' < "$DIFF_FETCH_ERR")" >&2
   record_runner_note "$note" || return 1
   sleep "$pause"
 }
 
-# New gh versions refuse ANSI-bearing source even when stdout is a file.
-# Retry only that exact refusal; old gh succeeds without an unsupported flag.
-# Each attempt gets its own seal, so partial failed output is never prepended.
-fetch_and_seal_pr_diff() {
-  local digest recovery_note retry_rc=0 pause
-  for pause in 5 15 ""; do
-    if digest="$(gh pr diff "$PR_NUMBER" 2> "$DIFF_FETCH_ERR" | seal_stream_to_file "$DIFF_FILE")"; then
+# read_and_seal_pr_diff [gh flag]: one read of the diff with its retries; prints the digest of the sealed bytes, and
+# its exit status is the last try's. Each try gets its own seal, so partial failed output is never prepended.
+read_and_seal_pr_diff() {
+  local digest pause rc try=0 started="$SECONDS"
+  for pause in $AGENT_REVIEW_GITHUB_READ_WAITS ""; do
+    rc=0; try=$(( try + 1 ))
+    digest="$(try_github_read "$started" "$DIFF_FETCH_ERR" gh pr diff "$PR_NUMBER" "$@" | seal_stream_to_file "$DIFF_FILE")" || rc=$?
+    if (( rc == 0 )); then
       printf '%s\n' "$digest"
       return 0
     fi
-    pause_for_transient_diff_failure "$pause" || break
+    pause_for_transient_diff_failure "$pause" "$started" "$try" || return "$rc"
   done
+}
+
+# New gh versions refuse ANSI-bearing source even when stdout is a file.
+# Retry only that exact refusal; old gh succeeds without an unsupported flag.
+fetch_and_seal_pr_diff() {
+  local digest recovery_note first_rc=0 retry_rc=0
+  if digest="$(read_and_seal_pr_diff)"; then
+    printf '%s\n' "$digest"
+    return 0
+  else
+    first_rc=$?
+  fi
   if ! grep -Fxq 'the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' "$DIFF_FETCH_ERR"; then
-    return 1
+    return "$first_rc"
   fi
   recovery_note="PR #$PR_NUMBER: gh diff refused terminal escape sequences; retrying with --allow-escape-sequences."
   printf '%s\n' "$recovery_note" >&2
   record_runner_note "$recovery_note" || return 1
-  if digest="$(gh pr diff "$PR_NUMBER" --allow-escape-sequences 2> "$DIFF_FETCH_ERR" | seal_stream_to_file "$DIFF_FILE")"; then
+  if digest="$(read_and_seal_pr_diff --allow-escape-sequences)"; then
     recovery_note="PR #$PR_NUMBER: gh diff retry succeeded; original source bytes captured in the sealed artifact."
   else
     retry_rc=$?
@@ -11052,7 +11277,8 @@ if ! DIFF_FILE_SHA256="$(fetch_and_seal_pr_diff)"; then
     # (hstack#1332 review HIGH). Querying the target first makes the
     # ``checkout_repo`` comparison below a real cross-check. The ``.head.sha``
     # selector is load-bearing for the identity guards; join on a single line.
-    if ! fallback_pr_fields="$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '[.head.sha, .base.sha, .base.ref, .base.repo.full_name] | join("|")' 2>> "$fallback_exact_err")"; then
+    if ! fallback_pr_fields="$(read_github_with_retry "the head and base of PR #$PR_NUMBER" "$fallback_exact_err" \
+      gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '[.head.sha, .base.sha, .base.ref, .base.repo.full_name] | join("|")')"; then
       die "gh pr diff for PR #$PR_NUMBER hit GitHub's too_large cap, and the exact-SHA fallback could not fetch live PR metadata for the review target (PR #${PR_NUMBER}): $(tr '\n' ' ' < "$fallback_exact_err"). Original diff error: ${diff_fetch_error}"
     fi
     IFS='|' read -r api_head api_base_sha api_base_branch api_base_repo <<< "$fallback_pr_fields"
@@ -11072,7 +11298,8 @@ if ! DIFF_FILE_SHA256="$(fetch_and_seal_pr_diff)"; then
     if [[ ! "$api_base_sha" =~ ^[0-9a-f]{40}$ ]]; then
       die "gh pr diff for PR #$PR_NUMBER hit GitHub's too_large cap, but GitHub returned malformed base commit '${api_base_sha}'; refusing the exact-SHA fallback."
     fi
-    if ! api_merge_base="$(gh api "repos/${api_base_repo}/compare/${api_base_sha}...${REVIEW_SHA}" --jq '.merge_base_commit.sha // empty' 2>> "$fallback_exact_err")"; then
+    if ! api_merge_base="$(read_github_with_retry "the merge base of PR #$PR_NUMBER" "$fallback_exact_err" \
+      gh api "repos/${api_base_repo}/compare/${api_base_sha}...${REVIEW_SHA}" --jq '.merge_base_commit.sha // empty')"; then
       die "gh pr diff for PR #$PR_NUMBER hit GitHub's too_large cap, but GitHub could not resolve the exact merge base for ${api_base_sha}...${REVIEW_SHA}: $(tr '\n' ' ' < "$fallback_exact_err")"
     fi
     if [[ ! "$api_merge_base" =~ ^[0-9a-f]{40}$ ]]; then
@@ -11159,7 +11386,8 @@ fi
 export AGENT_REVIEW_MERGE_BASE_SHA="$api_merge_base"
 export AGENT_REVIEW_DIFF_SOURCE_NOTE="$DIFF_SOURCE_NOTE"
 
-if ! gh pr view "$PR_NUMBER" --json files --jq '.files[].path' > "$FILES_FILE"; then
+if ! read_github_with_retry "the changed files of PR #$PR_NUMBER" - \
+  gh pr view "$PR_NUMBER" --json files --jq '.files[].path' > "$FILES_FILE"; then
   die "failed to fetch changed files for PR #$PR_NUMBER via 'gh pr view'"
 fi
 
@@ -11184,8 +11412,9 @@ fi
 # #1102 MEDIUM).
 COMPLETE_FILES_ERR="$WORKDIR/files-complete.err"
 complete_files_rc=0
-gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" \
-  --jq '.[].filename' > "$COMPLETE_FILES_FILE" 2>"$COMPLETE_FILES_ERR" || complete_files_rc=$?
+read_github_with_retry "the paged changed files of PR #$PR_NUMBER" "$COMPLETE_FILES_ERR" \
+  gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" \
+  --jq '.[].filename' > "$COMPLETE_FILES_FILE" || complete_files_rc=$?
 complete_files_fail_open=""
 if [[ "$complete_files_rc" -ne 0 ]]; then
   complete_files_fail_open="gh api exited rc=$complete_files_rc"
@@ -11212,7 +11441,8 @@ AGENT_REVIEW_PR_LAST_EDITED_AT_SNAPSHOT="$(_flipflop_pr_last_edited_at)"
 # the DESIGN_CONFLICT severity). Without this, the reviewer cannot tell
 # "the description says 'remove X' but your finding says 'keep X'" from
 # a regular correctness concern. hstack#159.
-if ! gh pr view "$PR_NUMBER" --json title,body,labels,closingIssuesReferences,headRefName,url > "$META_FILE"; then
+if ! read_github_with_retry "the title, body and labels of PR #$PR_NUMBER" - \
+  gh pr view "$PR_NUMBER" --json title,body,labels,closingIssuesReferences,headRefName,url > "$META_FILE"; then
   die "failed to fetch title+body+labels+closingIssuesReferences+headRefName+url for PR #$PR_NUMBER via 'gh pr view --json title,body,labels,closingIssuesReferences,headRefName,url'"
 fi
 
@@ -11272,6 +11502,7 @@ fi
 # writes it, also in a runner the consumer keeps through `sync_exclude`.
 # CANONICAL_PATHS_BEGIN
 HSTACK_CANONICAL_PATHS_JSON='[
+  ".claude/agents/session-reviewer.md",
   ".claude/commands/README.md",
   ".claude/commands/accelerate-ci.md",
   ".claude/commands/bulk-accuracy.md",
@@ -11350,6 +11581,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/review-medium-classes.json",
   ".github/review_infra_rerun.py",
   ".github/review_infra_rerun_tick.py",
+  ".github/review_lost_rerun.py",
   ".github/workflows/agent-pr-review.yml",
   ".github/workflows/agent-pytest.yml",
   ".github/workflows/agent-review-on-body-edit.yml",
@@ -11375,6 +11607,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/workflows/schedule-catchup.yml",
   ".github/workflows/select-runner.yml",
   ".github/workflows/shard-wall-budget.yml",
+  ".github/workflows/shard-wall-deadline.yml",
   ".github/workflows/tracker-proven-gone.yml",
   ".grok/hooks/spawn-gate.json",
   ".grok/skills/retrospective/SKILL.md",
@@ -11393,6 +11626,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/gh_quota_credential.py",
   ".safety-hooks/bin/gh_quota_floor.py",
   ".safety-hooks/bin/gh_quota_ledger.py",
+  ".safety-hooks/bin/gh_quota_pages.py",
   ".safety-hooks/bin/gh_quota_seen.py",
   ".safety-hooks/bin/gh_quota_status.py",
   ".safety-hooks/bin/gh_theme_tracker_guard.py",
@@ -11433,7 +11667,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "docs/ci-pytest-db-setup-contention.md",
   "docs/ci_optimization_audit.d/README.md",
   "docs/claude-review-approvals.md",
+  "docs/deploy-container-secrets.md",
   "docs/deploy-contracts.md",
+  "docs/deploy-migrations.md",
   "docs/deploy-preflight.md",
   "docs/deploy-runbook.md",
   "docs/engineering-standards.md",
@@ -11583,6 +11819,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent-action-audit.sh",
   "scripts/agent-review-claude-api.sh",
   "scripts/agent-review-prompt.md",
+  "scripts/agent-review-session.sh",
   "scripts/agent-review.sh",
   "scripts/agent_bash_guards.json",
   "scripts/agent_bash_guards.py",
@@ -11593,6 +11830,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_bash_guards_secrets_forms.py",
   "scripts/agent_bash_guards_shell.py",
   "scripts/agent_bash_guards_stash.py",
+  "scripts/agent_bash_guards_store.py",
+  "scripts/agent_bash_guards_store_forms.py",
   "scripts/agent_bash_guards_zsh.py",
   "scripts/agent_checkpoint_nudge.py",
   "scripts/agent_effort_gate.py",
@@ -11606,6 +11845,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_effort_gate_prune.py",
   "scripts/agent_effort_gate_records.py",
   "scripts/agent_effort_gate_runway.py",
+  "scripts/agent_effort_gate_session_review.py",
   "scripts/agent_effort_gate_snapshot.py",
   "scripts/agent_effort_gate_split.py",
   "scripts/agent_effort_gate_window.py",
@@ -11616,10 +11856,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_pytest_record.py",
   "scripts/agent_pytest_remote.py",
   "scripts/agent_pytest_run.py",
+  "scripts/agent_pytest_shared_runs.py",
   "scripts/agent_pytest_slots.py",
+  "scripts/agent_pytest_start.py",
   "scripts/agent_pytest_sweep.py",
   "scripts/agent_pytest_url.py",
   "scripts/agent_pytest_wait.py",
+  "scripts/agent_pytest_whole.py",
+  "scripts/agent_session_check.py",
   "scripts/ai_usage.py",
   "scripts/ai_usage_claude.py",
   "scripts/ai_usage_codex.py",
@@ -11630,9 +11874,12 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ai_usage_reading.py",
   "scripts/ai_usage_share.py",
   "scripts/ai_usage_weekly.py",
+  "scripts/alembic_data_gate.py",
   "scripts/alembic_migration_bounded.py",
   "scripts/alembic_migration_class.py",
+  "scripts/alembic_migration_helpers.py",
   "scripts/alembic_migration_source.py",
+  "scripts/alembic_migration_widen.py",
   "scripts/alembic_union_bindings.py",
   "scripts/alembic_union_check.py",
   "scripts/alembic_union_cycles.py",
@@ -11656,9 +11903,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/audit_deferral_trackers.py",
   "scripts/backlog_eta_cells.py",
   "scripts/big_file_growth.py",
+  "scripts/block_growth.py",
+  "scripts/block_size.py",
   "scripts/board_page.py",
   "scripts/brief_lint.py",
   "scripts/brief_lint_classes.py",
+  "scripts/brief_lint_measured.py",
+  "scripts/brief_lint_notes.py",
+  "scripts/brief_lint_plan.py",
   "scripts/brief_lint_reclass.py",
   "scripts/brief_lint_repair.py",
   "scripts/brief_lint_shape.py",
@@ -11687,12 +11939,17 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/actor_budget_remote_rows.py",
   "scripts/check_platform/actor_budget_rows.py",
   "scripts/check_platform/actor_budget_storage_rows.py",
+  "scripts/check_platform/agent_stalls.py",
+  "scripts/check_platform/agent_stalls_causes.py",
   "scripts/check_platform/answer_cache.py",
   "scripts/check_platform/api_budget.py",
+  "scripts/check_platform/api_ledger.py",
+  "scripts/check_platform/api_spend.py",
   "scripts/check_platform/archive.py",
   "scripts/check_platform/backlog.py",
   "scripts/check_platform/backlog_runless.py",
   "scripts/check_platform/backlog_theme_cap.py",
+  "scripts/check_platform/backlog_themes.py",
   "scripts/check_platform/backlog_tracker_tail.py",
   "scripts/check_platform/board_reader.py",
   "scripts/check_platform/ci.py",
@@ -11722,11 +11979,17 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/gate_starvation_config.py",
   "scripts/check_platform/gate_starvation_watch.py",
   "scripts/check_platform/gh_callers.py",
+  "scripts/check_platform/gh_first_wrapper.py",
   "scripts/check_platform/gh_floor_stop.py",
   "scripts/check_platform/gh_immutable_cache.py",
   "scripts/check_platform/gh_rest_floor.py",
   "scripts/check_platform/gh_throttle.py",
+  "scripts/check_platform/github_growth.py",
+  "scripts/check_platform/github_growth_config.py",
+  "scripts/check_platform/github_growth_history.py",
+  "scripts/check_platform/github_growth_reads.py",
   "scripts/check_platform/host_pool.py",
+  "scripts/check_platform/hygiene.py",
   "scripts/check_platform/idle_beside_queue.py",
   "scripts/check_platform/idle_beside_queue_jobs.py",
   "scripts/check_platform/issue_flow_rows.py",
@@ -11737,16 +12000,25 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/looked_after.py",
   "scripts/check_platform/looked_after_fleet.py",
   "scripts/check_platform/looked_after_reads.py",
+  "scripts/check_platform/machine_config.py",
+  "scripts/check_platform/machine_disk_watch.py",
+  "scripts/check_platform/machine_readings.py",
+  "scripts/check_platform/machine_share_watch.py",
+  "scripts/check_platform/machine_use.py",
+  "scripts/check_platform/machine_watch.py",
   "scripts/check_platform/main_branch.py",
   "scripts/check_platform/main_dispatch_outcomes.py",
   "scripts/check_platform/main_post_merge.py",
   "scripts/check_platform/main_red_rows.py",
   "scripts/check_platform/main_red_watch.py",
+  "scripts/check_platform/memory_free.py",
   "scripts/check_platform/merge_conflicts.py",
   "scripts/check_platform/merge_flow.py",
   "scripts/check_platform/merge_flow_config.py",
+  "scripts/check_platform/merge_flow_latency.py",
   "scripts/check_platform/merge_flow_open.py",
   "scripts/check_platform/merge_hold_row.py",
+  "scripts/check_platform/merge_silent_leases.py",
   "scripts/check_platform/owner_reader.py",
   "scripts/check_platform/pool_app_coverage.py",
   "scripts/check_platform/pool_blind.py",
@@ -11760,13 +12032,18 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/pool_tier_bulk.py",
   "scripts/check_platform/pool_tier_github.py",
   "scripts/check_platform/pool_tier_jobs.py",
+  "scripts/check_platform/pool_tier_parts.py",
   "scripts/check_platform/pool_tier_sample.py",
+  "scripts/check_platform/pool_tier_settle.py",
   "scripts/check_platform/pool_tier_wait.py",
+  "scripts/check_platform/pr_runs_pending.py",
   "scripts/check_platform/programme_ping.py",
   "scripts/check_platform/programmes.py",
+  "scripts/check_platform/proof_walk.py",
   "scripts/check_platform/quality.py",
   "scripts/check_platform/quiet_windows.py",
   "scripts/check_platform/render.py",
+  "scripts/check_platform/review_delivery.py",
   "scripts/check_platform/review_listeners.py",
   "scripts/check_platform/review_mirror.py",
   "scripts/check_platform/reviewer_auth.py",
@@ -11796,9 +12073,15 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/runner_version.py",
   "scripts/check_platform/schedule_cadence.py",
   "scripts/check_platform/schedule_cron.py",
+  "scripts/check_platform/scheduled_jobs.py",
+  "scripts/check_platform/scheduled_jobs_config.py",
+  "scripts/check_platform/scheduled_jobs_found.py",
+  "scripts/check_platform/scheduled_jobs_state.py",
   "scripts/check_platform/section_clock.py",
   "scripts/check_platform/sections.py",
   "scripts/check_platform/shards.py",
+  "scripts/check_platform/shared_checkout.py",
+  "scripts/check_platform/state_lock.py",
   "scripts/check_platform/urgent_lane_reviews.py",
   "scripts/check_platform/voice_call_service.py",
   "scripts/check_platform/watchdog_runs.py",
@@ -11994,18 +12277,21 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_budget_cmd.py",
   "scripts/claude_usage_burn_cache.py",
   "scripts/claude_usage_burn_cache_entry.py",
+  "scripts/claude_usage_burn_cache_lines.py",
   "scripts/claude_usage_burn_calib.py",
   "scripts/claude_usage_burn_cmds.py",
   "scripts/claude_usage_burn_coldwake.py",
   "scripts/claude_usage_burn_desktop.py",
   "scripts/claude_usage_burn_drill.py",
   "scripts/claude_usage_burn_fields.py",
+  "scripts/claude_usage_burn_kept.py",
   "scripts/claude_usage_burn_kinds.py",
   "scripts/claude_usage_burn_labels.py",
   "scripts/claude_usage_burn_line.py",
   "scripts/claude_usage_burn_meter.py",
   "scripts/claude_usage_burn_model.py",
   "scripts/claude_usage_burn_owner.py",
+  "scripts/claude_usage_burn_prefix.py",
   "scripts/claude_usage_burn_remote.py",
   "scripts/claude_usage_burn_repo.py",
   "scripts/claude_usage_burn_report.py",
@@ -12014,6 +12300,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_sources.py",
   "scripts/claude_usage_burn_split.py",
   "scripts/claude_usage_burn_who.py",
+  "scripts/claude_usage_burn_windows.py",
   "scripts/claude_usage_json_markers.py",
   "scripts/claude_usage_json_prefix.py",
   "scripts/claude_usage_label_json.py",
@@ -12136,6 +12423,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/codex_own_pr/_mdw_reviewed_closed.py",
   "scripts/codex_own_pr/_mdw_reviews.py",
   "scripts/codex_own_pr/_mdw_theme.py",
+  "scripts/codex_own_pr/_mdw_theme_catch_up.py",
   "scripts/codex_own_pr/_mdw_theme_close.py",
   "scripts/codex_own_pr/_mdw_trackers.py",
   "scripts/codex_own_pr/_medium_deferral.py",
@@ -12278,6 +12566,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deferral_closure_probe.py",
   "scripts/deferral_commit_closure.py",
   "scripts/deferral_duplicate_report.py",
+  "scripts/deferral_marks_closure.py",
   "scripts/deferral_pickup.py",
   "scripts/deferral_pickup_payload.py",
   "scripts/deferral_pull_request_closure.py",
@@ -12311,6 +12600,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_candidate_still_red.py",
   "scripts/deploy_config.py",
   "scripts/deploy_config.sh",
+  "scripts/deploy_container_secrets.py",
   "scripts/deploy_contract_change.py",
   "scripts/deploy_contract_gate.sh",
   "scripts/deploy_contract_ledger.py",
@@ -12343,6 +12633,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_lock.sh",
   "scripts/deploy_lock_identity.sh",
   "scripts/deploy_lock_report.sh",
+  "scripts/deploy_migrations.py",
+  "scripts/deploy_migrations_database.py",
+  "scripts/deploy_migrations_plan.py",
   "scripts/deploy_postcheck.py",
   "scripts/deploy_preflight.py",
   "scripts/deploy_preflight_checks.py",
@@ -12462,8 +12755,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gc_worktree_report.sh",
   "scripts/gc_worktree_rotation.sh",
   "scripts/gc_worktree_salvage.sh",
+  "scripts/gc_worktree_salvage_bound.sh",
   "scripts/gc_worktree_salvage_ledger.sh",
   "scripts/gc_worktree_salvage_remove.sh",
+  "scripts/gc_worktree_salvage_same.py",
   "scripts/gc_worktree_tombstone.sh",
   "scripts/gc_worktree_verdict-commit.sh",
   "scripts/gc_worktree_verdict-pr.sh",
@@ -12488,6 +12783,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gh_cached_client_socket.py",
   "scripts/gh_cached_client_stamps.py",
   "scripts/gh_pr_view_rest.py",
+  "scripts/gh_quota_deferral.py",
   "scripts/git-fetch-locked.sh",
   "scripts/git_fetch_locked.py",
   "scripts/github_rest.py",
@@ -12578,6 +12874,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_usage_archive.py",
   "scripts/hcloud_ci_scaler_warm.py",
   "scripts/heal-open-drafts.sh",
+  "scripts/host-disk-reclaim-bound.sh",
+  "scripts/host-disk-reclaim-steps.sh",
   "scripts/host-disk-reclaim-tick.sh",
   "scripts/host-janitor-tick-acquire.sh",
   "scripts/host-janitor-tick-bounds.sh",
@@ -12589,6 +12887,13 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/host-janitor-tick-sweeps.sh",
   "scripts/host-janitor-tick.sh",
   "scripts/host_ci_config.sh",
+  "scripts/host_disk_fast_fall.py",
+  "scripts/host_disk_files.py",
+  "scripts/host_disk_git.py",
+  "scripts/host_disk_idle_cache.py",
+  "scripts/host_disk_order.py",
+  "scripts/host_disk_private_tmp.py",
+  "scripts/host_disk_salvage_triage.py",
   "scripts/hstack-dashboard.sh",
   "scripts/hstack-frontend.sh",
   "scripts/hstack-sync-review-feedback.py",
@@ -12607,6 +12912,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hstack_pool_mirror_image_cloud.py",
   "scripts/hstack_pool_mirror_image_prune.py",
   "scripts/hstack_pool_mirror_image_record.py",
+  "scripts/hstack_pool_mirror_image_room.py",
   "scripts/hstack_pool_mirror_image_updates.py",
   "scripts/hstack_pool_mirror_review.py",
   "scripts/hstack_pool_mirror_stage.py",
@@ -12671,16 +12977,19 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/legacy/test_guarded_gh_pr_merge_canonical.py",
   "scripts/lib/hcloud_ci_scaler_cloudinit.yaml.tmpl",
   "scripts/lib/hcloud_ci_scaler_config.json",
+  "scripts/lib/host_disk_fast_fall.json",
   "scripts/lib/host_disk_floor.sh",
   "scripts/lib/linux_runner_account_reclaim.sh",
   "scripts/lib/linux_runner_checkout_gc.sh",
   "scripts/lib/linux_runner_checkout_reclaim.sh",
   "scripts/lib/linux_runner_disk_readings.sh",
   "scripts/lib/linux_runner_disk_reclaim.sh",
+  "scripts/lib/linux_runner_job_start.sh",
   "scripts/lib/linux_runner_liveness_handoff.sh",
   "scripts/lib/linux_runner_liveness_joblog.sh",
   "scripts/lib/linux_runner_liveness_readings.sh",
   "scripts/lib/linux_runner_liveness_units.sh",
+  "scripts/lib/linux_runner_room.py",
   "scripts/lib/linux_runner_tmp_reclaim.sh",
   "scripts/lib/pool_route_config.json",
   "scripts/lib/pytest_lanes_config.json",
@@ -12754,6 +13063,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/main_red_state.py",
   "scripts/medium_classes.py",
   "scripts/merge-janitor-tick.sh",
+  "scripts/merge_final_read.py",
   "scripts/merge_gate_knobs.py",
   "scripts/merge_hold.py",
   "scripts/merge_hold_state.py",
@@ -12771,6 +13081,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/merge_sweep_hold.py",
   "scripts/merge_sweep_ledger.py",
   "scripts/merge_sweep_seal.py",
+  "scripts/merge_sweep_silent.py",
   "scripts/merge_sweep_wrapper.py",
   "scripts/merge_writer_lease.py",
   "scripts/mint-review-box-tokens.sh",
@@ -12805,12 +13116,15 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/pr_push_base_ref.py",
   "scripts/pr_push_cli.py",
   "scripts/pr_push_config.py",
+  "scripts/pr_push_declared_checks.py",
   "scripts/pr_push_evidence.py",
+  "scripts/pr_push_identity.py",
   "scripts/pr_push_preflight_ratchet.py",
   "scripts/pr_push_record.py",
   "scripts/pr_push_sparse_cone.py",
   "scripts/pr_push_static_preflight.py",
   "scripts/pr_push_store.py",
+  "scripts/pr_push_verdict.py",
   "scripts/pre-merge-checks.d/alembic-union.sh",
   "scripts/pre-merge-checks.d/focus-shed-green.sh",
   "scripts/pre-merge-checks.d/followup-dismissals.sh",
@@ -12868,6 +13182,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/reconcile_theme_sections.py",
   "scripts/reconcile_tracker_classify.py",
   "scripts/record_coupled_config.py",
+  "scripts/record_coupled_files.py",
   "scripts/record_coupled_tests.py",
   "scripts/redact_env.py",
   "scripts/redirect_entry_ingest.py",
@@ -13016,6 +13331,39 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/schedule_catchup.json",
   "scripts/schedule_catchup.py",
   "scripts/schedule_catchup_backstop.py",
+  "scripts/session_review.py",
+  "scripts/session_review_age.py",
+  "scripts/session_review_answer.py",
+  "scripts/session_review_brief.py",
+  "scripts/session_review_budget.py",
+  "scripts/session_review_check.py",
+  "scripts/session_review_check_log.py",
+  "scripts/session_review_check_repo.py",
+  "scripts/session_review_check_tests.py",
+  "scripts/session_review_comments.py",
+  "scripts/session_review_context.py",
+  "scripts/session_review_doubt.py",
+  "scripts/session_review_draw.py",
+  "scripts/session_review_extract.py",
+  "scripts/session_review_git.py",
+  "scripts/session_review_github.py",
+  "scripts/session_review_kept.py",
+  "scripts/session_review_lend.py",
+  "scripts/session_review_lent.py",
+  "scripts/session_review_merge.py",
+  "scripts/session_review_next.py",
+  "scripts/session_review_policy.py",
+  "scripts/session_review_proof.py",
+  "scripts/session_review_pushes.py",
+  "scripts/session_review_quick.py",
+  "scripts/session_review_reach.py",
+  "scripts/session_review_ready.py",
+  "scripts/session_review_records.py",
+  "scripts/session_review_run.py",
+  "scripts/session_review_scene.py",
+  "scripts/session_review_submit.py",
+  "scripts/session_review_unposted.py",
+  "scripts/session_review_worktree.py",
   "scripts/setup-daemon-gh-config.sh",
   "scripts/shard_bound_guard.py",
   "scripts/shard_bound_ledger.py",
@@ -13037,7 +13385,11 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/shard_wall_budget_reader_contract.py",
   "scripts/shard_wall_budget_render.py",
   "scripts/shard_wall_budget_report.py",
+  "scripts/shard_wall_deadline.py",
   "scripts/silent_failure_parse.py",
+  "scripts/size_check_answer.py",
+  "scripts/size_merge_gate.py",
+  "scripts/size_push_gate.py",
   "scripts/source_hygiene.py",
   "scripts/source_hygiene_patterns.py",
   "scripts/source_hygiene_text.py",
@@ -13046,6 +13398,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/standing_programmes_owner.py",
   "scripts/standing_programmes_prs.py",
   "scripts/standing_programmes_reader.py",
+  "scripts/step_deadline.py",
   "scripts/subagent_stop_tasks.py",
   "scripts/subagent_stop_wait.py",
   "scripts/suite_shard_collection_filter.py",
@@ -13095,6 +13448,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/worktree-claim-classify-slot-root.sh",
   "scripts/worktree-claim-classify-trees.sh",
   "scripts/worktree-claim-classify.sh",
+  "scripts/worktree-claim-clean-cursor.sh",
   "scripts/worktree-claim-clean-locked.sh",
   "scripts/worktree-claim-clean.sh",
   "scripts/worktree-claim-clone.sh",
@@ -13130,6 +13484,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/worktree-claim.sh",
   "scripts/worktree-mutation-lock.sh",
   "scripts/worktree-slot-populating.sh",
+  "scripts/worktree-sweep-cursor.sh",
   "scripts/worktree_claim_live_cwd_probe.py",
   "scripts/worktree_claim_missing_path_probe.py",
   "scripts/worktree_claim_snapshot.py",
@@ -13228,23 +13583,29 @@ SYNC_AUXILIARY_PATHS=(
 MODIFIED_PATHS_FILE="$WORKDIR/modified-paths.txt"
 HSTACK_BASE_REF="${HSTACK_BASE_REF:-origin/main}"
 CHANGED_FILES_COUNT_ERR="$WORKDIR/changed-files-count.err"
-PR_CHANGED_FILES_TOTAL="$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.changed_files // empty' 2> "$CHANGED_FILES_COUNT_ERR" || true)"
-if ! [[ "$PR_CHANGED_FILES_TOTAL" =~ ^[0-9]+$ ]]; then
-  die "cannot classify PR #$PR_NUMBER: failed to resolve the authoritative changed_files count from the API (got '${PR_CHANGED_FILES_TOTAL:-}'; stderr: $(tr '\n' ' ' < "$CHANGED_FILES_COUNT_ERR")) — without it a silently truncated file list (100-entry gh pr view cap, 3000-entry REST pagination cap) cannot be detected, and a truncated list could misread a mixed PR as a pure sync."
+# A read that reports a failure gives no count, whatever it printed: an unread count is never taken as a number.
+changed_files_rc=0
+PR_CHANGED_FILES_TOTAL="$(read_github_with_retry "the changed_files count of PR #$PR_NUMBER" "$CHANGED_FILES_COUNT_ERR" \
+  gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.changed_files // empty')" || changed_files_rc=$?
+if (( changed_files_rc != 0 )) || ! [[ "$PR_CHANGED_FILES_TOTAL" =~ ^[0-9]+$ ]]; then
+  die "cannot classify PR #$PR_NUMBER: failed to resolve the authoritative changed_files count from the API (the read ended with status $changed_files_rc and gave '${PR_CHANGED_FILES_TOTAL:-}'; stderr: $(tr '\n' ' ' < "$CHANGED_FILES_COUNT_ERR")) — without it a silently truncated file list (100-entry gh pr view cap, 3000-entry REST pagination cap) cannot be detected, and a truncated list could misread a mixed PR as a pure sync."
 fi
 if [[ ! -s "$COMPLETE_FILES_FILE" && "$PR_CHANGED_FILES_TOTAL" -gt 0 ]]; then
   die "cannot classify PR #$PR_NUMBER: the paginated changed-file list is unavailable (${complete_files_fail_open:-empty list}) while the PR reports changed_files=$PR_CHANGED_FILES_TOTAL. The 'gh pr view --json files' list is not an acceptable substitute: it cannot expose rename source paths (previous_filename), so a renamed-away non-managed file would be invisible to the sync gate (#1183 round 9). Re-run once the paginated 'gh api repos/<owner>/<repo>/pulls/$PR_NUMBER/files' fetch succeeds."
 fi
 cp "$COMPLETE_FILES_FILE" "$MODIFIED_PATHS_FILE"
-MODIFIED_PATHS_COUNT="$(grep -c . "$MODIFIED_PATHS_FILE" || true)"
+# grep ends with 1 when no line matches and above 1 when it cannot read: only the first is an empty list.
+MODIFIED_PATHS_COUNT="$(grep -c . "$MODIFIED_PATHS_FILE")" || (( $? == 1 )) \
+  || die "cannot classify PR #$PR_NUMBER: the list of its changed files in $MODIFIED_PATHS_FILE cannot be read; an unreadable list is not an empty one."
 if [[ "$MODIFIED_PATHS_COUNT" -ne "$PR_CHANGED_FILES_TOTAL" ]]; then
   die "cannot classify PR #$PR_NUMBER: the paginated REST changed-file list carries $MODIFIED_PATHS_COUNT entries but the PR reports changed_files=$PR_CHANGED_FILES_TOTAL — the list is truncated or incomplete (GitHub caps REST pagination at 3000 file entries), and classifying off it could misread a mixed PR as a pure sync. Re-run once the complete list is retrievable."
 fi
 if [[ "$PR_CHANGED_FILES_TOTAL" -gt 0 ]]; then
   RENAME_SOURCES_FILE="$WORKDIR/rename-source-paths.txt"
   RENAME_SOURCES_ERR="$WORKDIR/rename-source-paths.err"
-  if ! gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" \
-    --jq '.[] | .previous_filename // empty' > "$RENAME_SOURCES_FILE" 2> "$RENAME_SOURCES_ERR"; then
+  if ! read_github_with_retry "the renamed files of PR #$PR_NUMBER" "$RENAME_SOURCES_ERR" \
+    gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" \
+    --jq '.[] | .previous_filename // empty' > "$RENAME_SOURCES_FILE"; then
     die "cannot classify PR #$PR_NUMBER: fetching rename source paths (previous_filename) failed — without them a renamed-away non-managed file is invisible to the sync gate (#1183 round 9). gh api stderr: $(tr '\n' ' ' < "$RENAME_SOURCES_ERR")"
   fi
   if [[ -s "$RENAME_SOURCES_FILE" ]]; then
@@ -13273,7 +13634,8 @@ if [[ "$CWD_IS_REVIEWED_TREE" == "true" && -s "${CWD_UNTRACKED_PATHS_FILE:-}" ]]
     # file the reviewed commit may not contain (hstack#1983).
     printf '%s\n' "${HSTACK_CHECKOUT_DEPENDENT_PATHS[@]}"
   } > "$READ_SURFACE_PATHS_FILE"
-  CWD_UNTRACKED_OVERLAP="$(grep -Fx -f "$READ_SURFACE_PATHS_FILE" "$CWD_UNTRACKED_PATHS_FILE" || true)"
+  CWD_UNTRACKED_OVERLAP="$(grep -Fx -f "$READ_SURFACE_PATHS_FILE" "$CWD_UNTRACKED_PATHS_FILE")" || (( $? == 1 )) \
+    || die "cannot classify PR #$PR_NUMBER: the untracked files in $CWD_UNTRACKED_PATHS_FILE cannot be compared with the paths in $READ_SURFACE_PATHS_FILE; a failed comparison does not mean that none overlaps."
   if [[ -n "$CWD_UNTRACKED_OVERLAP" ]]; then
     CWD_IS_REVIEWED_TREE=false
     log "CWD matches the reviewed lineage, but untracked file(s) sit at path(s) the trusted reads consume — stale bytes would shadow the reviewed state (e.g. a file the PR deletes): $(printf '%s\n' "$CWD_UNTRACKED_OVERLAP" | sed -n '1,3p' | tr '\n' ' ') — falling back to live-API inputs (hstack#1183 rounds 8+10)."
@@ -13294,9 +13656,10 @@ else
   # real fetch error and must stop the review loudly rather than classify
   # off a missing/garbage manifest.
   MANIFEST_FETCH_ERR="$WORKDIR/manifest-fetch.err"
-  if gh api -H "Accept: application/vnd.github.raw" \
+  if read_github_with_retry "${HSTACK_MANIFEST_PATH} at ${REVIEW_SHA}" "$MANIFEST_FETCH_ERR" \
+       gh api -H "Accept: application/vnd.github.raw" \
        "repos/{owner}/{repo}/contents/${HSTACK_MANIFEST_PATH}?ref=${REVIEW_SHA}" \
-       > "$MANIFEST_FILE" 2> "$MANIFEST_FETCH_ERR"; then
+       > "$MANIFEST_FILE"; then
     :
   elif grep -q "HTTP 404" "$MANIFEST_FETCH_ERR"; then
     : > "$MANIFEST_FILE"
@@ -13317,9 +13680,12 @@ if [[ "$CWD_IS_REVIEWED_TREE" != "true" ]]; then
   for dependent_path in "${HSTACK_CHECKOUT_DEPENDENT_PATHS[@]}"; do
     staged_blob="$REVIEWED_BLOBS_DIR/$dependent_path"
     mkdir -p "$(dirname "$staged_blob")"
-    if gh api -H "Accept: application/vnd.github.raw" \
+    # Emptied first: the 404 of the file before must not answer for a read that fails before it asks GitHub.
+    : > "$BLOB_FETCH_ERR" || die "cannot empty $BLOB_FETCH_ERR before the read of ${dependent_path}"
+    if read_github_with_retry "${dependent_path} at ${REVIEW_SHA}" "$BLOB_FETCH_ERR" \
+         gh api -H "Accept: application/vnd.github.raw" \
          "repos/{owner}/{repo}/contents/${dependent_path}?ref=${REVIEW_SHA}" \
-         > "$staged_blob" 2> "$BLOB_FETCH_ERR"; then
+         > "$staged_blob"; then
       :
     elif grep -q "HTTP 404" "$BLOB_FETCH_ERR"; then
       rm -f "$staged_blob"
@@ -15195,6 +15561,7 @@ PY
   # Decision of the founders, 2026-12-21: the class list every MEDIUM finding declares.
   echo
   printf '%s\n' "$AGENT_REVIEW_MEDIUM_CLASSES_CONTEXT"
+  [[ -z "$SESSION_REVIEW_HOME" || ! -s "$SESSION_REVIEW_HOME/earlier.txt" ]] || { echo; cat "$SESSION_REVIEW_HOME/earlier.txt"; }
   echo
   echo "=== Unified diff ==="
   # hstack#1190: when the diff was reduced to its non-canonical subset, tell the
@@ -15773,6 +16140,7 @@ invoke_claude() {
   fi
   ( cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS" \
       env -u AGENT_REVIEW_TREE -u AGENT_REVIEW_REPO_DIR -u GIT_DIR -u GIT_WORK_TREE \
+      HSTACK_AGENT_KEEP_VARIABLES="CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY" \
       claude --dangerously-skip-permissions -p "$REVIEWER_PROMPT" \
       --model "$CLAUDE_REVIEW_MODEL" \
       --effort "$AGENT_REVIEW_EFFORT" \
@@ -15892,6 +16260,25 @@ _reviewer_output_indicates_unavailability() {
   return 1
 }
 
+# ". The provider says: resets 3pm (Europe/Paris)" when a line of <file>... about a limit also says when it ends, else
+# nothing. What follows must open with a clock time, a duration, a date or a day: prose such as "resets the counter" or
+# "resets 3 fields" is not quoted. The match keeps plain characters only: it goes into the posted comment.
+provider_reset_note() {
+  local last='[[:alnum:])]'
+  local f hint day='(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*(,|[.]? [0-9])'
+  local clock='[0-9]{1,2}(:[0-9]{2}|[ ]?[ap]m)' date='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+  local span='([0-9]+([.][0-9]+)?[ ]?(ms|s|m|h|d|(sec|min|hr|second|minute|hour|day)s?))+([ :,()/+.]|$)'
+  local when="(${clock}|${date}|${span}|${day}|[a-z]+day|tomorrow)([[:alnum:] :,()/+-]|[.][0-9]){0,60}"
+  for f in "$@"; do
+    [[ -s "$f" ]] || continue
+    hint="$(grep -iE 'limit|quota|429' "$f" \
+      | grep -oiE "(resets?( at| on| in)?|(try|available) again (at|in|on|after))[[:space:]]+${when}")" || continue
+    hint="${hint%%$'\n'*}"
+    printf '. The provider says: %s' "${hint%"${hint##*$last}"}"
+    return 0
+  done
+}
+
 # The same scan for a capture that may hold REVIEW PROSE (stdout, the message
 # sidecar, a set-aside .partial): only a marker that OPENS a line counts, as a
 # provider banner does, so a finding that mentions a forbidden operation is never
@@ -15911,11 +16298,13 @@ _reviewer_output_leads_with_unavailability() {
 # (``--json-schema``) are held to as text: one contract for every rung,
 # ``fix_proposal.snippet`` included (OPERATOR RULING 2026-11-23: "so callibrate
 # so that on a similar PR, all models give the same ratios").
+# It also says that no tool exists: every one is refused (``invoke_grok``), and a
+# reply that asks for one ends the call without a verdict.
 reviewer_prompt_with_schema() {
-  local schema
+  local schema no_tools="You have no tools in this review: no file, command, search or web access. Everything you can read is in this message. Where the diff or a file is cut short or left out, judge what is here and say in the finding what you could not see; never announce that you will read more. Answer once, now, with the JSON object only: no text before or after it."
   schema="$(cat "$SCHEMA_FILE")" || die "cannot read the response schema '$SCHEMA_FILE' for the grok prompt."
-  printf '%s\n\n## Response JSON schema\n\nYour output MUST validate against this JSON schema (every key it lists as required is present, nullable keys as null):\n\n```json\n%s\n```\n' \
-    "$REVIEWER_PROMPT" "$schema"
+  printf '%s\n\n## Response JSON schema\n\n%s\n\nYour output MUST validate against this JSON schema (every key it lists as required is present, nullable keys as null):\n\n```json\n%s\n```\n' \
+    "$REVIEWER_PROMPT" "$no_tools" "$schema"
 }
 
 # The prompt the packing adapter budgets for <engine>: the argv prompt LESS the
@@ -16122,15 +16511,19 @@ invoke_grok() {
   # the runner account's configuration can still give it MCP tools, so the bare
   # ``*`` deny rule refuses every tool call, MCP included (grok's permissions
   # docs: "A bare * rule matches every tool"; hstack#5019).
+  # GROK_HEADLESS_RETRY_DEADLINE_SECS=0 turns off grok's own deadline, which ends
+  # a headless run after 300 s without output, silent thinking included (its
+  # headless docs, "Model Retries"): a long review ended before its answer. The
+  # stage limit above still bounds the call.
   if [[ -n "${GROK_REVIEW_MODEL:-}" ]]; then
     ( cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS" \
-        env -u AGENT_REVIEW_TREE -u AGENT_REVIEW_REPO_DIR -u GIT_DIR -u GIT_WORK_TREE \
+        env -u AGENT_REVIEW_TREE -u AGENT_REVIEW_REPO_DIR -u GIT_DIR -u GIT_WORK_TREE GROK_HEADLESS_RETRY_DEADLINE_SECS=0 \
         grok -m "$GROK_REVIEW_MODEL" --reasoning-effort "$AGENT_REVIEW_EFFORT" \
         --disallowed-tools "$AGENT_REVIEW_GROK_DISALLOWED_TOOLS" --no-subagents --disable-web-search --deny '*' \
         --prompt-file "$prompt_file" < /dev/null > "$out_file" 2> "$err_file" ) || grok_rc=$?
   else
     ( cd "$CLAUDE_REVIEW_SCRATCH_DIR" && _run_with_timeout "$AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS" \
-        env -u AGENT_REVIEW_TREE -u AGENT_REVIEW_REPO_DIR -u GIT_DIR -u GIT_WORK_TREE \
+        env -u AGENT_REVIEW_TREE -u AGENT_REVIEW_REPO_DIR -u GIT_DIR -u GIT_WORK_TREE GROK_HEADLESS_RETRY_DEADLINE_SECS=0 \
         grok --reasoning-effort "$AGENT_REVIEW_EFFORT" \
         --disallowed-tools "$AGENT_REVIEW_GROK_DISALLOWED_TOOLS" --no-subagents --disable-web-search --deny '*' \
         --prompt-file "$prompt_file" < /dev/null > "$out_file" 2> "$err_file" ) || grok_rc=$?
@@ -16265,13 +16658,14 @@ _packed_review_runtime_needed() {
 # that reviews it. On failure return 1 with the cause in $2. argv: <config copy> <error file>.
 _packed_review_base_pin() {
   local base_sha=""
-  if ! base_sha="$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.base.sha' 2> "$2")" \
+  if ! base_sha="$(read_github_with_retry "the base commit of PR #$PR_NUMBER" "$2" \
+    gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq '.base.sha')" \
     || ! [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
     echo "the base commit of PR #$PR_NUMBER could not be resolved (got '${base_sha:-nothing}')" >> "$2"
     return 1
   fi
-  if ! gh api -H 'Accept: application/vnd.github.raw' \
-    "repos/{owner}/{repo}/contents/${HSTACK_CONFIG_PATH}?ref=$base_sha" > "$1" 2> "$2"; then
+  if ! read_github_with_retry "${HSTACK_CONFIG_PATH} at $base_sha" "$2" gh api -H 'Accept: application/vnd.github.raw' \
+    "repos/{owner}/{repo}/contents/${HSTACK_CONFIG_PATH}?ref=$base_sha" > "$1"; then
     echo "${HSTACK_CONFIG_PATH} could not be read at the base commit $base_sha" >> "$2"
     return 1
   fi
@@ -17364,6 +17758,10 @@ run_reviewer() {
     # raw stderr dump and the Reviewer Diagnostics.
     unavail_marker="${unavail_match#*:}"
     LAST_REVIEWER_FAILURE_REASON="reviewer '$name' was unavailable (${unavail_marker}) -- $(reviewer_unavailability_cause "$unavail_marker")"
+    # .raw last: a claude answer refused at exit 0 leaves its stdout empty, and only the kept copy says when the limit ends.
+    if [[ "$LAST_REVIEWER_FAILURE_REASON" == *" -- QUOTA: "* ]]; then
+      LAST_REVIEWER_FAILURE_REASON+="$(provider_reset_note "$message_src" "$out_file" "$err_src" "${out_file%.out}.raw")"
+    fi
   elif [[ "$reviewer_rc" -eq 124 ]]; then
     # rc=124 is _run_with_timeout killing the CLI at the stage budget. Every
     # invoker forwards it verbatim, so this is known here, and folding it into
@@ -17553,6 +17951,11 @@ json.dump(
 )
 PY
   log "verified generated-data omission summary could not be built; INFRASTRUCTURE synthesized, no reviewer invoked (hstack#3416)."
+fi
+
+# A session review that the check accepted decides, after every gate above: none of them is replaced by it.
+if [[ -z "$VERDICT_JSON" && -n "${SESSION_REVIEW_HOME:-}" && -s "$SESSION_REVIEW_HOME/accept.json" ]]; then
+  VERDICT_JSON="$SESSION_REVIEW_HOME/accept.json" USED_REVIEWER="session" PRIMARY="session" FALLBACK=""
 fi
 
 # hstack#7539: a request that must be split needs the runtime that splits it, before the gate below looks for it.
@@ -18170,6 +18573,7 @@ for reviewer in "${REVIEWERS[@]}" "$GROK_LAST_RESORT_TURN"; do
     grok_weekly_headroom_skip "$reviewer" "$reserve_line"
     continue
   fi
+  [[ -z "$reserve_line" ]] || record_runner_note "${reserve_line:0:500}"
   # CLAUDE REVIEW APPROVAL GATE (founders' decision 2026-12-16, hstack#6573).
   # After the cheaper skips above, BEFORE the pre-stage probe: the probe
   # already invokes the account, and AGENT_REVIEW_STAGE_PROBE=0 skips it, so
@@ -18697,6 +19101,8 @@ PY
 fi
 grade_prior_round_findings
 redirect_carried_canonical_findings
+session_review_step merge "$VERDICT_JSON" "$USED_REVIEWER"
+[[ -z "$SESSION_REVIEW_HOME" || ! -s "$SESSION_REVIEW_HOME/merged.json" ]] || VERDICT_JSON="$SESSION_REVIEW_HOME/merged.json"
 
 # ---------------------------------------------------------------------------
 # Fix-added cap (hstack#4783, DECIDED comment 7262759578)
@@ -18756,7 +19162,7 @@ NEVER_CAPPED_DIRS = ("docs/dispositions/",)
 #: cascade failure, an infrastructure stop) or an unknown verdict word graded nothing.
 GRADED_WORDS = {"PASS", "FAIL"}
 USED_RE = re.compile(r"^\*\*Used reviewer:\*\*[ \t]*`([^`\r\n]*)`", re.M)
-SYNTHESIZED_USED = {"infrastructure", "synthetic"}
+SYNTHESIZED_USED = {"infrastructure", "synthetic", "session"}
 
 
 class Unreadable(Exception):
@@ -18970,6 +19376,7 @@ cap_fix_added_findings() {
 }
 cap_fix_added_findings
 medium_class_final_audit
+session_review_step finish "$VERDICT_JSON" "$USED_REVIEWER"
 
 # ---------------------------------------------------------------------------
 # Aggregate + render comment

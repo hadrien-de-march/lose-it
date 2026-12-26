@@ -140,8 +140,8 @@ janitor_reconfirm_branch_stale() {
 # ── Sweep-1 abandonment oracle (ported from the QTP donor, its issue #7063) ──
 #
 # "Head branch 404" and "every PR closed" are correct orphan tests for a run
-# NOBODY asked for, and wrong ones for the documented recovery path. CLAUDE.md
-# "Git Workflow" requires a needed retry to rerun ONLY the existing exact job
+# NOBODY asked for, and wrong ones for the documented recovery path. The
+# retry rule requires a needed retry to rerun ONLY the existing exact job
 # (`gh run rerun --job <job-id>`), and GitHub deletes a head branch
 # when its PR merges. So every sanctioned post-merge rerun is branchless (and
 # PR-closed) by construction, and a sweep that reaps on those predicates alone

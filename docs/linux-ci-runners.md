@@ -186,6 +186,47 @@ reading.
 | `GRACE_MINUTES` | 30 |
 | `FS`, `TMP_FS`, `LOG`, `RUNNER_DIRS` | the root fs, `/tmp`, `/var/log/<slug>-runner-disk-janitor.log`, every instance dir |
 
+## Room before a job
+
+A disk that fills in the middle of a job ends it with `No space left on device`, which reads like a red test. The
+job-start hook `scripts/lib/linux_runner_job_start.sh` reads the free disk of `/` before the first step of each job:
+
+| Free disk | What happens |
+|---|---|
+| at or over `warn_below_mib` | the job starts, nothing is said |
+| under `warn_below_mib` | the job starts, with one warning per `warn_every_minutes` on that machine |
+| under `refuse_below_mib` | a clean-up, then a wait, then the job is refused |
+| cannot be read, no answer in 10 s, or impossible | the job starts, and a warning says why it is unchecked |
+
+A refused job fails in its "Set up runner" step with exit 75 and the message `CI machine disk full, not a test failure`,
+with the machine, its free disk, the limit and what was tried. A step marked `if: always()` can still run after it.
+Run the job again: another machine can take it. GitHub does not move a refused job by itself, and nothing here runs
+it again. When every machine is under the limit, every job is refused
+after its wait, each naming its machine; the wait keeps a queue from failing in a few seconds. There is no switch for
+one job: the limit is a setting.
+
+The clean-up (`scripts/lib/linux_runner_room.py clean`) runs with the rights of the runner's account, for at most
+`clean_seconds`. It removes images without a name that no container uses and that are older than every live job, then
+the build cache unused for 8 hours; and the account's pip and npm download caches, only when the starting job is the
+machine's only one.
+
+```yaml
+linux_runners:
+  disk_room:                # optional; these are the defaults
+    refuse_below_mib: 3072  # 0: never refuse
+    warn_below_mib: 5120    # 0: never warn; else not under refuse_below_mib
+    warn_every_minutes: 60
+    clean_seconds: 120
+    wait_seconds: 90
+    # next_hook: /opt/ci/fence.sh  # a job-start hook that `bash -e` runs after this one: a runner takes only one
+```
+
+A machine of the pool has the hook from its image ("Room before a job" in `docs/hcloud-ci-scaler.md`). A permanent
+machine receives the files with its janitors, in `/usr/local/lib/<slug>/`, and runs the hook only once an operator
+enrols each of its listeners:
+`scripts/drain-linux-ci-runner.sh --known-hosts <file> --job-start-hook /usr/local/lib/<slug>/linux_runner_job_start.sh <host> <instance> configure`.
+A review box keeps its own hook.
+
 ## The toolcache libpython trap
 
 `actions/setup-python`'s Linux interpreter is built `--enable-shared` with no

@@ -65,6 +65,7 @@ _claim_budget_rate_is_over() {
 
 # The gate itself: ``_claim_budget_gate <claim arguments>``. Returns 0 to go on with the claim, else the refusal.
 _claim_budget_gate() {
+  _claim_limit_check || return 1
   [[ "${CLAIM_LOCKED_CHILD:-0}" -eq 0 && "${HSTACK_WORKTREE_AUTO_CLEAN_RETRIED:-0}" != 1 ]] || return 0
   if [[ "${HSTACK_WORKTREE_BUDGET_CHECK:-1}" == 0 ]]; then
     echo "worktree-claim: HSTACK_WORKTREE_BUDGET_CHECK=0: the actor budget is not checked for this claim." >&2

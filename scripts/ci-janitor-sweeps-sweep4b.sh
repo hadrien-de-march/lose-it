@@ -38,6 +38,9 @@ janitor_outcome_summary hung
 # (CI_JANITOR_SLOT_LEAK_DISABLED) has declared the roster unreadable, so it is
 # not probed. The gh EXIT and the body's SHAPE are both proven before anything
 # iterates it: a 403 body is not an array of pages.
+#   CI_JANITOR_RUNNER_PROBE_TOKEN (optional): a token with Administration: read,
+# used for this ONE read. A workflow's own GITHUB_TOKEN can never hold that
+# permission, and nothing else here needs it.
 zombie_runner_listing() {
   local raw err
   if [[ -n "${CI_JANITOR_SLOT_LEAK_DISABLED:-}" ]]; then
@@ -45,8 +48,9 @@ zombie_runner_listing() {
     return 0
   fi
   err="$(mktemp)"
-  if ! raw="$(gh api "repos/${REPO}/actions/runners?per_page=100" --paginate --slurp 2>"${err}")"; then
-    printf 'failed|GET repos/%s/actions/runners failed (it needs the Administration: read permission; grant it, or set CI_JANITOR_SLOT_LEAK_DISABLED to declare the roster unreadable): %s' \
+  if ! raw="$(GH_TOKEN="${CI_JANITOR_RUNNER_PROBE_TOKEN:-${GH_TOKEN:-}}" \
+      gh api "repos/${REPO}/actions/runners?per_page=100" --paginate --slurp 2>"${err}")"; then
+    printf 'failed|GET repos/%s/actions/runners failed (it needs the Administration: read permission; grant it, give a token that holds it as CI_JANITOR_RUNNER_PROBE_TOKEN, or set CI_JANITOR_SLOT_LEAK_DISABLED to declare the roster unreadable): %s' \
       "${REPO}" "$(tr '\n' ' ' < "${err}")"
     rm -f "${err}"
     return 0

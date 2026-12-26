@@ -23,6 +23,10 @@ from pathlib import Path
 
 from gh_quota_ledger import CACHE_CAUSES, TOKEN_SHAPES
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from gh_quota_pages import PageLog
+
 MAX_ENTRIES = 4096
 MAX_BYTES = 256 * 1024 * 1024
 MAX_ENTRY_BYTES = 2 * 1024 * 1024
@@ -73,6 +77,8 @@ class CacheEvents:
         self.remaining: int | None = None  # the response's X-RateLimit-Remaining, for the call ledger
         self.revalidated_304 = False  # GitHub accepted the saved ETag (a 304 it does not count), for the ledger
         self.http_status: int | None = None  # a relayed --include read's status (gh_quota_status), for the ledger
+        self.page_log: PageLog | None = None  # set while a paginated read's request log is taken out of its stderr
+        self.requests: int | None = None  # the requests that read sent, 0 when its log did not read (gh_quota_pages)
         self.bypass = ""  # why gh_etag_cache.prepare let an ineligible call by (a BYPASS_CAUSES word), for the ledger
         self.failures: dict[str, str] = {}
         self.warned: set[str] = set()
@@ -103,6 +109,7 @@ class CacheEvents:
 
     def stream_stderr(self, stderr: bytes) -> None:
         """Forward native progress immediately, remembering whether diagnostics need a separator."""
+        stderr = self.page_log.feed(stderr) if self.page_log is not None else stderr
         if stderr:
             self.stderr_seen = (self.stderr_seen + stderr)[-65536:]
             sys.stderr.buffer.write(stderr)

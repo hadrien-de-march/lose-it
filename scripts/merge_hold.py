@@ -205,15 +205,16 @@ def show(repo: str, _args: argparse.Namespace) -> int:
     return OK
 
 
-def tests_proof(repo: str, pr: int, head: str) -> Tuple[bool, str]:
-    """Whether the tests naming the changed files ran green on ``head``, and what to do when they did not."""
+def tests_proof(repo: str, pr: int, head: str) -> Tuple[bool, str, str]:
+    """Whether the tests naming the changed files ran green on ``head``, what to do when they did not, and a note."""
     if not TESTS_SCRIPT.is_file():
-        return False, f"{TESTS_SCRIPT.name} is missing beside this script, so no test run can be read: sync it"
+        return False, f"{TESTS_SCRIPT.name} is missing beside this script, so no test run can be read: sync it", ""
     done = subprocess.run([sys.executable, str(TESTS_SCRIPT), "--repo", repo, "--pr", str(pr), "--head", head],
                           capture_output=True, text=True, check=False)
-    if done.returncode == 0:
-        return True, done.stdout.strip()
-    return False, done.stdout.strip() or f"its test run cannot be read: {done.stderr.strip()[-600:]}"
+    told, noted = done.stdout.strip(), done.stderr.strip()
+    if done.returncode != 0 and not told:
+        return False, f"its test run cannot be read: {noted[-600:]}", ""
+    return done.returncode == 0, told, f"\n{noted}" if noted else ""
 
 
 def verdict(repo: str, pr: int, head: str, reading: state.Reading) -> Tuple[str, Optional[str]]:
@@ -231,11 +232,11 @@ def verdict(repo: str, pr: int, head: str, reading: state.Reading) -> Tuple[str,
                              "the hold")
     if not head:
         return first.level, None
-    proven, text = tests_proof(repo, pr, head)
+    proven, text, note = tests_proof(repo, pr, head)
     if proven:
-        print(f"merge-hold: {first.text()}. {text}", file=sys.stderr)
+        print(f"merge-hold: {first.text()}. {text}{note}", file=sys.stderr)
         return first.level, None
-    return first.level, f"merges are held: {first.text()}. At this level a merge needs its tests green: {text}"
+    return first.level, f"{text}.\nmerge-hold: merges are held, and need their tests green: {first.text()}{note}"
 
 
 def check(repo: str, args: argparse.Namespace) -> int:

@@ -32,14 +32,8 @@
 # SKIPPED review job, or by racing CI — is a precondition violation
 # regardless of the eventual verdict.
 #
-# Origin:
-#   * QTP #2283 — user merged 90 seconds after the last push,
-#     before agent-review could start; verdict landed post-merge
-#     as MEDIUM-only-FAIL. Required tests and the agent-review
-#     check were still IN_PROGRESS at merge time.
-#   * Today's agent-side incident: agent merged a PR with CI green
-#     but the Agent PR Review check still IN_PROGRESS, justified
-#     as "merge-after-CI flow". Same shape.
+# Origin: QTP #2283, merged 90 seconds after its last push, before the review
+# could start; its verdict landed after the merge as a MEDIUM-only FAIL.
 #
 # Exit codes:
 #   0 — all preconditions met; safe to invoke ``gh pr merge``.
@@ -108,6 +102,9 @@
 #       ``mergeStateStatus=DIRTY``: the gate's other half. Resolve the
 #       conflict (merge origin/<base> in the PR worktree) and re-run.
 #       Mirrored in guarded-gh-pr-merge.sh, which refuses it on every gate.
+#  17 — the head brings a file or a function over its size limit, or that
+#       could not be checked: size_merge_gate.py, which the guarded merge runs
+#       too, under every merge.gate (founders' decision, 24 December 2026).
 
 set -euo pipefail
 # The merge gate always reads at the gh quota floor's critical class: the REST reserve the floor holds
@@ -131,7 +128,7 @@ Exit codes: 0=ok 1=usage 2=ci-not-green 3=verdict-stale
             6=concurrent-writer-lease 7=ci-runs-disagree
             8=daemon-authored-needs-label 9=held-do-not-merge
             10=stub-deferral-followup 11=stale-disposition-clearance
-            12=conflict-under-review-gate
+            12=conflict-under-review-gate 17=over-the-size-limits
 
 Options:
   --repo <owner/repo>   Override autodetected repo (gh repo view).
@@ -1614,12 +1611,7 @@ fi
 
 # Step 1: required status checks — every non-agent-review check must
 # be COMPLETED with conclusion in {SUCCESS, SKIPPED}.
-# Use an ALLOWLIST predicate (must be COMPLETED with conclusion in
-# {SUCCESS, SKIPPED, NEUTRAL}) rather than a blocklist
-# (must NOT be in {FAILURE, CANCELLED, ...}). The blocklist form
-# left any other terminal conclusion — including future ones GitHub
-# may add and the "" empty-string fallback when conclusion is
-# missing — silently pass. (hstack#760 follow-up MEDIUM.)
+# An ALLOWLIST predicate, never a blocklist: a missing conclusion or one GitHub adds later must not pass (hstack#760).
 base_ref_name="$(printf '%s' "$pr_json" | jq -r '.baseRefName // ""')"
 if [[ -z "$base_ref_name" ]]; then
   echo "pr-merge-preflight: PR #$PR reported no baseRefName; cannot read the base-owned merge_gate knobs" >&2
@@ -2637,12 +2629,7 @@ fi
 # facing surface a single, intentional label rather than two coupled
 # ones.
 #
-# Orthogonality with ultramerge: ``ultramerge`` governs the HIGH-
-# finding deferral policy (Rule 1 → Rule 3); ``daemon_self_fix``
-# governs operator review of daemon-authored diffs. Both can be set
-# at once; neither implies the other. ``ultramerge`` does NOT
-# bypass the daemon-authored gate, and the daemon-authored gate
-# does NOT relax HIGH findings.
+# ``ultramerge`` and ``daemon_self_fix`` are orthogonal: neither implies nor bypasses the other.
 if [[ "$head_ref_name" == daemon-self-fix/* ]]; then
   if [[ "$daemon_self_fix_label" != "true" ]]; then
     cat >&2 <<EOF
@@ -2660,6 +2647,12 @@ EOF
   fi
   log "Daemon-authored gate: head_ref=$head_ref_name carries daemon_self_fix label."
 fi
+
+# The size limits, under every merge.gate. A missing script refuses too: no answer is never a pass.
+size_gate="$(dirname "${BASH_SOURCE[0]}")/size_merge_gate.py"
+[[ -f "$size_gate" ]] || { echo "pr-merge-preflight: REFUSED: ${size_gate} is missing: re-run hstack sync" >&2; exit 17; }
+python3 "$size_gate" --pr "$PR" --head "$head_sha" --base-branch "$base_ref_name" \
+  --repo-root "${LEASE_REPO_ROOT:-$PWD}" <<<"$pr_json" || exit 17
 
 # All preconditions met.
 if [[ "$ultramerge_label" == "true" ]]; then

@@ -181,8 +181,7 @@ def seed_finding_aware_merge_guard_repo(
         "printf '%s\\n' \"$*\" >> \"$FAKE_GH_LOG\"\n"
         "if [[ \"$1 $2\" == 'repo view' ]]; then\n"
         "  printf '%s\\n' 'consumer/repo'\n"
-        # Post-merge lost-commit re-read (hstack#3119): the branch head is still
-        # the merged head, so nothing was lost.
+        # Post-merge re-read (hstack#3119): the branch head is still the merged head, so nothing was lost.
         "elif [[ \"$1\" == 'api' && \"$2\" == *'/git/ref/heads/'* ]]; then\n"
         f"  printf '%s\\n' '{head_oid}'\n"
         # hstack#1766 merged-state read-back. Reached ONLY after the script
@@ -300,6 +299,7 @@ def seed_finding_aware_merge_guard_repo(
             "state": "OPEN",
             "isDraft": False,
             "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
             "reviewDecision": "",
             "headRefOid": head_oid,
             "headRefName": "feature/canonical",

@@ -15,6 +15,8 @@ sections (a section over the limit alone gets a tracker of its own), and the old
   latest provenance line.
 * **Split comment.** The old tracker then gets ONE comment whose first line is ``Split into #a, #b`` (the new
   trackers, in order), and is closed. Only a re-run after the operator reopened it posts another; the LAST one counts.
+  Anyone can comment, so every reader first refuses a split comment, before or after a seal, whose author may not
+  write to the repository (:func:`split_by_writers`), as sections and seals are.
 * **Seal-by-split** (the closing rule): a CLOSED theme tracker is discharged by its split when its last
   ``Split into`` comment names trackers of the same title and EVERY open section of it (counted, no trusted done tick
   covering it, ``_deferral_theme_close.SectionState.open_sections``) is counted on one of them as its moved text
@@ -28,12 +30,18 @@ Stdlib only, like its siblings.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Callable  # noqa: UP035 -- TrackerView is evaluated at import, on the review runner's Python 3.8
 
 from _deferral_theme_close import section_state
 from _deferral_theme_fold_lines import findings_of
-from _deferral_theme_sections import SECTION_HEADING_RE, Section, ThemeSectionError, counted_sections
+from _deferral_theme_sections import (
+    SECTION_HEADING_RE,
+    Section,
+    ThemeSectionError,
+    check_writer,
+    counted_sections,
+)
 
 #: The citation every reader of the split names.
 SPLIT_RULING = ("OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666578944, \"Grade first, then "
@@ -106,6 +114,18 @@ def split_targets(bodies: Sequence[str]) -> tuple[int, ...] | None:
         if found is not None:
             return tuple(int(n) for n in re.findall(r"#(\d+)", found.group(1)))
     return None
+
+
+def split_by_writers(comments: Sequence[Mapping[str, object]], permission_for: Callable[[str], str]) -> bool:
+    """Whether ``gh issue view --json comments`` rows hold a split comment, once EVERY one is by an author
+    *permission_for* reads as a writer: the last one decides, so a reader's own would replace the tool's. A refusal
+    names the comment and its author (``check_writer``); rows with no split comment ask no permission."""
+    found = False
+    for position, row in enumerate(comments):
+        if split_targets([str(row.get("body") or "")]) is not None:
+            check_writer(position, row, permission_for, what="a `Split into` comment")
+            found = True
+    return found
 
 
 def chunks(sizes: Sequence[int], *, held: int = 0, limit: int, fits: Fits | None = None) -> list[list[int]]:

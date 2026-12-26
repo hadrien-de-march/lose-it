@@ -323,7 +323,7 @@ check_claude() {
   command -v claude >/dev/null || { echo "claude check: SKIPPED (claude is not on PATH)"; return 0; }
   dir="$(mktemp -d)"
   answer="$(cd "$dir" && unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" \
-    claude -p 'Reply with the single word pong' 2>&1)" || rc=$?
+    HSTACK_AGENT_KEEP_VARIABLES=CLAUDE_CODE_OAUTH_TOKEN claude -p 'Reply with the single word pong' 2>&1)" || rc=$?
   rmdir "$dir"
   if [ "$rc" = 0 ]; then
     case "$answer" in *[Pp][Oo][Nn][Gg]*) echo "claude check: PASS"; return 0 ;; esac

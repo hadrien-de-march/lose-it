@@ -1,14 +1,14 @@
 """``programmes`` section: no operator-ruled plan stalls with nothing in flight.
 
-OPERATOR RULING 2026-11-14 ~12:58 Paris ("Ruled programmes never stall"). The grade is
+OPERATOR RULING 2026-11-14 ~12:58 Paris: a ruled programme never stalls. The grade is
 ``scripts/check_standing_programmes.py``'s own verdict, fed the repository's open PRs
 from the board's GitHub reader; nothing is re-derived here. ``quality`` runs the same
 check ``--offline`` (headers only): a stall is a fact about the repository, not about
 one PR's diff, so it is graded on this board rather than refusing unrelated merges.
 A repository that does not ship the check reads NA.
 
-ONE ROW PER PROGRAMME (OPERATOR 2026-12-09, QTP room: "unfinished program adds a warn to check-platform", "the same
-for all hstack repos"): ``programme/<id>`` is WARN while the programme is open and moving, FAIL when stalled, NA when
+ONE ROW PER PROGRAMME (OPERATOR 2026-12-09: an unfinished programme is a WARN on the board, in every hstack
+repository): ``programme/<id>`` is WARN while the programme is open and moving, FAIL when stalled, NA when
 done or paused, UNKNOWN for a header that cannot be read; ``programmes_goal`` is the goal count line of
 ``standing_programmes_kpi.py``. ``programmes_in_flight`` stays as the aggregate verdict of the check, unchanged.
 """

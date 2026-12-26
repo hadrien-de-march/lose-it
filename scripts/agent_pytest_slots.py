@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Protocol
 
 from agent_pytest_github import WORKFLOW, RemoteRefusal, Runner, checked, push_slot, say
+from agent_pytest_shared_runs import recent_runs
 from agent_pytest_url import scrubbed
 
 SLOT_REF_PREFIX = "refs/tags/agent-pytest-slot/"
@@ -106,14 +107,23 @@ class Owner:
 
 @dataclass
 class Reservation:
-    """A held slot; ``sent`` once the dispatch request goes out, ``terminal`` once the run read ``completed``;
-    ``queued`` names the holder's own queue entry while its delete failed (``agent_pytest_queue.give_back``)."""
+    """A held slot; ``sent`` once the dispatch request goes out, ``terminal`` once the run read ``completed``,
+    ``cancelled`` once GitHub accepted its cancellation; ``queued`` names the holder's own queue entry while its delete
+    failed (``agent_pytest_queue.give_back``)."""
 
     ref: str
     owner: Owner
     sent: bool = False
     terminal: bool = False
     queued: str | None = None
+    cancelled: bool = False
+
+    @property
+    def run_needs_tag(self) -> bool:
+        """The one rule for the scratch tag: a dispatch went out, and its run is not known to be absent (``sent`` is
+        then False again), completed or cancelled. It reads what happened, never the exception that ended the request:
+        a failed write to a closed terminal can replace that one."""
+        return self.sent and not (self.terminal or self.cancelled)
 
 
 @dataclass(frozen=True)
@@ -276,8 +286,9 @@ def read_owner(lane: Lane, ref: str) -> Owner | None:
         raise RemoteRefusal(f"{ref}'s owner object {target['sha']} is unreadable ({exc})") from exc
 
 
-def runs_in(lane: Lane, since: float, until: float) -> list[dict[str, object]]:
-    """Every agent-pytest run created in [since, until], read page by page; a window over the bound refuses."""
+def runs_in(lane: Lane, since: float, until: float, request_id: str) -> list[dict[str, object]]:
+    """Every agent-pytest run created in [since, until], read page by page; a window over the bound refuses. So
+    does a listing that ends before GitHub's own count, unless it shows a run of ``request_id``: it may be missing."""
     runs: list[dict[str, object]] = []
     for page in range(1, LISTING_PAGES + 1):
         path = (f"repos/{lane.repo}/actions/workflows/{WORKFLOW}/runs?created={iso(since)}..{iso(until)}"
@@ -289,8 +300,11 @@ def runs_in(lane: Lane, since: float, until: float) -> list[dict[str, object]]:
                                 f"{LISTING_PAGES * RUNS_PER_PAGE}-run listing bound")
         batch = answer["workflow_runs"]
         runs.extend(batch)
-        if len(runs) >= total or not batch:
+        if len(runs) >= total or (not batch and request_runs(runs, request_id)):
             return runs
+        if not batch:
+            raise RemoteRefusal(f"the agent-pytest run listing {iso(since)}..{iso(until)} ended at {len(runs)} of "
+                                f"{total} runs: incomplete")
     raise RemoteRefusal(f"the agent-pytest run listing {iso(since)}..{iso(until)} did not end in {LISTING_PAGES} pages")
 
 
@@ -300,10 +314,12 @@ def request_runs(runs: list[dict[str, object]], request_id: str) -> list[dict[st
 
 
 def release_proof(lane: Lane, owner: Owner) -> str | None:
-    """Why ``owner``'s slot may be freed now, or None while its run may still be in flight."""
+    """Why ``owner``'s slot may be freed now, or None while its run may still be in flight. This machine's shared
+    listing answers when it shows the request's run; that no run was created is read from the request's own window."""
     since, until = owner.window()
     listed_at = lane.wall()
-    mine = request_runs(runs_in(lane, since, until), owner.request_id)
+    mine = request_runs(recent_runs(lane.run, lane.root, lane.repo, iso(since)), owner.request_id)
+    mine = mine or request_runs(runs_in(lane, since, until, owner.request_id), owner.request_id)
     if mine:
         live = [r for r in mine if r.get("status") != "completed"]
         return None if live else f"its run {mine[0].get('id')} is completed"

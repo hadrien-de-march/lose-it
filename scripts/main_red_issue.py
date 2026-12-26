@@ -15,12 +15,12 @@ Called by ``.github/workflows/main-red-issue.yml`` with ONE completed run:
   branch does not hold is old; anything else is new and named under that pull request.
 
 A green ends a red only when its commit CONTAINS the red's commits (GitHub's compare), so a late green of an older
-commit closes nothing. An unreadable run, job list, comparison or issue exits 2 and changes nothing. An
-unreadable log of the run's own job exits 3 once the issue names that job red: a re-run then names its failures.
+commit closes nothing. An unreadable run, job list, comparison or issue exits 2 and changes nothing. An unreadable
+log of the run's own job exits 3 once the issue is written: red, it stays named; green, it ends no red of named files.
 
 What notifies: opening the issue, a comment for a new failure or a cleared job, and a comment on the pull request that
-is the only merge a new red can come from (operator decision 2026-11-03 on hstack#3856: "a red result is posted on the
-merged PR"). Comments go out before the record is saved: a crash between the two repeats one, never loses it.
+is the only merge a new red can come from (operator decision 2026-11-03 on hstack#3856: a red result is posted on the
+merged PR). Comments go out before the record is saved: a crash between the two repeats one, never loses it.
 
 Usage: main_red_issue.py --repo OWNER/NAME --run-id ID --branch BRANCH --judged PREFIX=WORKFLOW [--judged ...]
        [--timezone ZONE] [--dry-run]
@@ -92,7 +92,7 @@ class Tick:
     def decided(self, job: str, at: Run) -> Iterator[tuple[Run, Job]]:
         """main's runs that judged ``job``, newest first, as far back as one listing page. A complete run of the same
         kind without it ends the walk (the shards were split anew), unless it is newer than ``at``, the run asked
-        about. When it is green it counts as a green of the job: every test ran in it, under another name."""
+        about. All green, it counts as a green of the job: every test ran in it, under another name."""
         prefix = self.prefix(job)
         workflow = self.workflows[prefix]
         if workflow not in self._runs:
@@ -103,7 +103,7 @@ class Tick:
             if match:
                 yield run, match
             elif kin and TARGETED_MARK not in run.title and run.conclusion in DECISIVE:
-                if run.conclusion == "success":
+                if self.reader.all_green(run):
                     yield run, Job(0, job, "success", "")
                 if run.order <= at.order:
                     return
@@ -127,7 +127,7 @@ class Tick:
                 self.red_on_main(run, job, self.reader.failures(job))
             else:
                 self.green_on_main(run, job.name)
-        if run.conclusion == "success" and TARGETED_MARK not in run.title:
+        if self.reader.all_green(run):
             proven = {self.prefix(job.name) for job in jobs}
             for name in [name for name in self.ledger.entries if self.prefix(name) in proven]:
                 self.green_on_main(run, name)
@@ -386,8 +386,8 @@ def main(argv: Sequence[str] | None = None, gh: GhRunner = default_gh) -> int:
         reader = Reader(args.repo, gh, tuple(workflows))
         say(follow(reader, args.run_id, workflows, args.branch, Texts(args.timezone), dry_run=args.dry_run))
         if blind := reader.blind(args.run_id):
-            print(f"main-red-issue: run {args.run_id}: the log of {blind} could not be read, so its failures are not "
-                  "named; run this again to name them", file=sys.stderr)
+            print(f"main-red-issue: run {args.run_id}: the log of {blind} could not be read, so what it shows is "
+                  "not in the issue; run this again to read it", file=sys.stderr)
             return 3
     except WatchdogInputError as exc:
         print(f"main-red-issue: unreadable evidence, nothing decided: {exc}", file=sys.stderr)

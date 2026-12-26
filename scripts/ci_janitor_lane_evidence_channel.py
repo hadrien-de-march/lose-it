@@ -254,11 +254,20 @@ def uncapped_view(failures: list[dict[str, Any]], channel: Channel) -> list[dict
     a head whose every attempt failed the same large set could never be called
     deterministic even though the channel names every test. A row the channel
     does NOT cover keeps its own description, and with it the refusal.
+
+    A covered row whose own description is readable keeps it as a SECOND row of
+    the same attempt. Two parametrised ids on a line are compared by the whole
+    text (``signatures``), and the uncapped list has no ``FAILED: <lane>:`` in
+    front, so the list alone would not match the same failure on an attempt that
+    has no check run. Rows are counted per attempt, so the pair is one observation.
     """
     view: list[dict[str, Any]] = []
     for entry in failures:
         answer = channel_answer_for_status(entry, channel)
         if isinstance(answer, pytest_node_id.Resolved):
-            entry = {**entry, "description": " ".join(sorted(answer.ids))}
+            view.append({**entry, "description": " ".join(sorted(answer.ids))})
+            own = parse_id_list(str(entry.get("description") or ""))
+            if isinstance(own, pytest_node_id.Unresolved) or not own.ids:
+                continue  # cut, unreadable or naming no test: the list replaces it
         view.append(entry)
     return view

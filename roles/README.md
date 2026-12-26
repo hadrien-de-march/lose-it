@@ -19,9 +19,9 @@ Observed across consuming repos:
 
 Not every repo needs every role. When adopting, you pick which roles you need and use the reference examples in `references/` as starting points.
 
-## `references/` — starter personas (verbatim from donor repos)
+## `references/`: starter personas (from donor repos)
 
-Each file is a byte-identical copy of a real agent persona from KLLM or QTP, included as a reference for repos onboarding to h-stack. The naming is `<role>-example-<donor>.md`:
+Each file is a copy of a real agent persona from KLLM or QTP, with its worktree folder replaced by the placeholder `<worktree-root>`, included as a reference for repos onboarding to h-stack. The naming is `<role>-example-<donor>.md`:
 
 - `cto-example-kllm.md` — Imu Nerona (KieuLLM)
 - `cto-example-qtp.md` — Morpheus (QuantTradingPoule)
@@ -38,7 +38,7 @@ Each file is a byte-identical copy of a real agent persona from KLLM or QTP, inc
 2. Rename to your agent's codename, e.g. `cp cto-example-kllm.md .claude/commands/<your-codename>.md`.
 3. Find-replace the donor-specific strings:
    - `$KLLM_REPO` / `$QTP_REPO` → your repo's env var.
-   - Worktree paths (`~/ClaudeWorktrees/KieuLLM/imu-nerona` → `~/ClaudeWorktrees/<your-repo>/<your-codename>`).
+   - Worktree paths (`<worktree-root>/KieuLLM/imu-nerona` → `<worktree-root>/<your-repo>/<your-codename>`, where `<worktree-root>` is the folder outside Dropbox that holds your worktrees).
    - Donor codename → your codename.
    - Donor team table → your team.
    - Domain-specific spot-check items (e.g., "Vietnamese tokenization" in KLLM, "mathematical correctness" in QTP) → your domain.

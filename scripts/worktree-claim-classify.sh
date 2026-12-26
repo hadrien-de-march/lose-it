@@ -73,7 +73,7 @@ _live_cwd_lsof_probe() {
     # Every descriptor, not only ``cwd``: a process working through absolute
     # paths holds files open inside the slot while its CWD is elsewhere, and
     # a CWD-only probe reads that slot as free (hstack#1682).
-    _worktree_capture lsof_output lsof_output_diag _survey_probe lsof +D "$wt_path" -F p || lsof_status=$?
+    _worktree_capture lsof_output lsof_output_diag _wc_few_files _survey_probe lsof +D "$wt_path" -F p || lsof_status=$?
     # macOS lsof can emit matching CWDs and still exit 1. A structured
     # process record is positive evidence regardless of the exit status.
     if printf '%s\n' "$lsof_output" | grep -E '^p[0-9]+$' >/dev/null; then

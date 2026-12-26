@@ -49,9 +49,9 @@ SECTION = "ci"
 GATE_ROW = "ci_pr_gate_wait"
 BUSY_ROW = "ci_box_busy_ratio"
 ROW_IDS: Final = (GATE_ROW, BUSY_ROW)
-# UNVALIDATED: operator order 2026-11-30 ("waited more than 10 min for a runner"); a box boots in about 3 min.
+# UNVALIDATED: operator order 2026-11-30, a wait of more than 10 min for a runner; a box boots in about 3 min.
 GATE_WAIT_LIMIT: Final = timedelta(minutes=10)
-# UNVALIDATED: operator order 2026-11-30 ("below 70 % busy while jobs queue").
+# UNVALIDATED: operator order 2026-11-30, a box under 70 % busy while jobs queue.
 BUSY_RATIO_FLOOR: Final = 0.70
 # UNVALIDATED: the same span as the gate limit, so both rows open an episode on the same clock.
 BUSY_SUSTAIN: Final = timedelta(minutes=10)

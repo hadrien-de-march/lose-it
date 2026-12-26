@@ -45,6 +45,7 @@ from claude_usage_label_json import RECORD_ERRORS, _as_obj  # re-exported for th
 
 if TYPE_CHECKING:
     from claude_usage_burn_cache import TranscriptCache
+    from claude_usage_burn_line import LineParts
 
 #: Receives each in-window usage record as it is read: its dedupe key and the call it describes.
 #: A call's dedupe key: an exact TUPLE of its parts, never a joined string.
@@ -55,6 +56,11 @@ LineHook = Callable[[Path, int, bytes], None]
 LIMIT_KEY_BYTES = tuple(key.encode() for key in LIMIT_SOURCE_KEYS)
 #: The cross-run transcript cache, set only by the CLI (``claude_usage_burn_cache.install``); None reads every line.
 CACHE: TranscriptCache | None = None
+
+
+def listing(root: Path, lister: Callable[[Path], list[Path]]) -> list[Path]:
+    """The transcripts under ``root`` as ``lister`` finds them, listed ONCE by a run whose cache keeps the listing."""
+    return lister(root) if CACHE is None else CACHE.listed(root, lister)
 
 
 def no_line_hook(path: Path, lineno: int, raw: bytes) -> None:
@@ -128,7 +134,9 @@ def _file_records(
     guard, so a sink error reaches the caller unchanged (never a BurnError)."""
     try:
         if CACHE is not None and on_line is no_line_hook:
-            yield from _cached_records(CACHE, result, path, (origin, bounds), full)
+            from claude_usage_burn_kept import cached_records  # here: it judges lines through this module
+
+            yield from cached_records(CACHE, result, path, (origin, bounds), full)
             return
         with open_regular(path) as handle:  # never blocks on a FIFO; refuses a non-regular file by name
             on_line(path, 0, b"")
@@ -146,22 +154,6 @@ def _file_records(
         count_record(result, [("skipped_malformed", exc)], str(path))
     except OSError as exc:
         raise _read_failure(result, "read", path, exc) from exc
-
-
-def _cached_records(cache: TranscriptCache, result: ScanResult, path: Path, where: tuple[Origin, Bounds],
-                    full: bool) -> Iterator[tuple[CallKey, Call]]:
-    """``_file_records`` through the cross-run cache: the same lines judged the same way, those it proves cannot
-    feed this scan only counted."""
-    origin, bounds = where
-
-    def judge(line: bytes, lineno: int, seen: Seen) -> tuple[CallKey, Call] | None:
-        result.lines += 1
-        return _isolated_record(result, line, (path, lineno), origin, bounds, full, seen)
-
-    def skipped(count: int) -> None:
-        result.lines += count
-
-    yield from cache.records(path, full, bounds.windows(full), limit_candidate, judge, skipped)
 
 
 def _read_failure(result: ScanResult, what: str, path: Path, exc: OSError) -> BurnError:
@@ -222,7 +214,7 @@ def read_into(root: Path, window_start: datetime, window_end: datetime, limit_si
     bounds = Bounds(window_start, window_end, limit_since, model)
     window_floor = (window_start - MTIME_SLACK).timestamp()
     limit_floor = (min(window_start, limit_since) - MTIME_SLACK).timestamp()
-    result.listed = list_transcripts(root)  # THE one listing: the label lookup reads it, never lists again
+    result.listed = listing(root, list_transcripts)  # THE one listing: the label lookup reads it, never lists again
     for path in result.listed:
         try:
             status = path.lstat()  # the entry ITSELF: a symlink is judged by its own type and time
@@ -280,6 +272,12 @@ def _scan_line(result: ScanResult, failures: list[RecordFailure], raw: bytes, at
         return None
     if parts.limits:  # each source in its own try (``extract_limits``)
         _record_limit(result, failures, extract_limits(parts.record, parts.sources), parts.ts, origin)
+    return call_of(failures, parts, at, origin)
+
+
+def call_of(failures: list[RecordFailure], parts: LineParts, at: tuple[Path, int],
+            origin: Origin) -> tuple[CallKey, Call] | None:
+    """The call a relevant line describes, under its dedupe key; ``at`` is its file and line number."""
     try:
         message = _as_obj(parts.record.get("message")) if parts.usage else None
         if message is None or not countable_usage(message):

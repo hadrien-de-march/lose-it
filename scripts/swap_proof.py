@@ -22,7 +22,8 @@ Paths, the mutation and the test arguments are relative to the repository root. 
 started from the calling checkout, which equals HEAD: a mutation that breaks the route's own client must not read as a
 red test.
 
-Exit: 0 proven; 1 not proven; 2 refused before the first test run; 3 proven, but the worktree could not be removed;
+Exit: 0 proven; 1 not proven; 2 refused before the first test run;
+3 proven, but the worktree or the remote route's scratch tag was not removed;
 75 the test command gave no result (retry later); 128+N stopped by signal N.
 """
 
@@ -45,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from swap_proof_config import (  # noqa: E402
     DEFAULT_TEST_COMMAND,
     NO_RESULT,
+    REMOTE_GREEN,
     Settings,
     SwapProofConfigError,
     load,
@@ -165,14 +167,22 @@ def _run_test(settings: Settings, mirror: Path, tests: Sequence[str]) -> int:
     return status
 
 
-def require_green(settings: Settings, mirror: Path, tests: Sequence[str]) -> None:
-    """The test passes on HEAD: a test that is already red would "go red" for free."""
+def require_green(settings: Settings, mirror: Path, tests: Sequence[str]) -> bool:
+    """The test passes on HEAD and leaves the copy as it was; whether the remote route also cleaned up after itself."""
     status = _run_test(settings, mirror, tests)
     if status == settings.red_exit:
         raise Stop(NOT_PROVEN, "the test is RED before any mutation; fix it first")
     if not settings.is_green(status):
         raise Stop(NOT_PROVEN, f"the test command broke before any mutation (exit {status}); no test verdict")
     say("GREEN on HEAD")
+    if status == REMOTE_GREEN:  # said before the copy is judged: what is left on the remote needs a hand either way
+        say(f"CLEANUP FAILED: the remote route left its scratch tag or slot behind (exit {status}); see its output")
+    left = git(mirror, "status", "--porcelain", "--untracked-files=all").rstrip()
+    if left:
+        raise Stop(NOT_PROVEN, "the green run left changes in the throwaway copy, which could turn the second run red "
+                               f"without the bug; clean them up in the test command:\n{left}")
+    git(mirror, "clean", "-ffdXq")  # what git ignores (caches, builds) could do the same: the second run starts without it
+    return status != REMOTE_GREEN
 
 
 def _contents(mirror: Path, files: Sequence[str]) -> list[bytes | None]:
@@ -230,14 +240,14 @@ def remove_mirror(root: Path, mirror: Path) -> bool:
 def _cycle(root: Path, mirror: Path, settings: Settings, args: argparse.Namespace, mutation: Sequence[str]) -> int:
     """Green, mutate, red in ``mirror``; the status, with its reason said."""
     try:
-        require_green(settings, mirror, args.test)
+        remote_clean = require_green(settings, mirror, args.test)
         mutate(root, mirror, args.file, mutation)
         require_red(settings, mirror, args.test)
     except Stop as exc:
         say(f"NOT PROVEN: {exc}")
         # The tests may have run by now: a git call that failed here is no refusal.
         return NOT_PROVEN if exc.status == REFUSED else exc.status
-    return PROVEN
+    return PROVEN if remote_clean else CLEANUP_FAILED
 
 
 def prove(root: Path, args: argparse.Namespace, mutation: Sequence[str]) -> int:
@@ -255,10 +265,10 @@ def prove(root: Path, args: argparse.Namespace, mutation: Sequence[str]) -> int:
     finally:
         _ignore_signals()
         removed = remove_mirror(root, mirror)
-    if status != PROVEN:
+    if status not in (PROVEN, CLEANUP_FAILED):
         return status
     print("swap-proof: PROVEN: green on HEAD, red with the bug put back", flush=True)
-    return PROVEN if removed else CLEANUP_FAILED
+    return status if removed else CLEANUP_FAILED
 
 
 def settings_of(root: Path, args: argparse.Namespace) -> Settings:

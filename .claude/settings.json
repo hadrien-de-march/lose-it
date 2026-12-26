@@ -87,6 +87,16 @@
             "timeout": 180
           }
         ]
+      },
+      {
+        "matcher": "^(Edit|MultiEdit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/edit-lint: git rev-parse --show-toplevel failed; the edit was not linted\" >&2; exit 1; }; hook=\"$repo_root/scripts/codex_lint_patch.py\"; [ -f \"$hook\" ] || { echo \"hstack/edit-lint: $hook is missing; the edit was not linted\" >&2; exit 1; }; exec python3 -I \"$hook\"",
+            "timeout": 60
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -104,6 +114,11 @@
     "SessionStart": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/agent-session: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; the variables of this session were not checked\" >&2; exit 1; }; hook=\"$repo_root/scripts/agent_session_check.py\"; [ -f \"$hook\" ] || { echo \"hstack/agent-session: $hook is missing, so the variables of this session were not checked; run hstack sync\" >&2; exit 1; }; python3 -I \"$hook\"; rc=$?; [ \"$rc\" -ne 2 ] || rc=1; exit \"$rc\"",
+            "timeout": 60
+          },
           {
             "type": "command",
             "command": "repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/room-lines: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; no room line is shown\" >&2; exit 0; }; hook=\"$repo_root/scripts/room_lines_hook.sh\"; [ -f \"$hook\" ] || { echo \"hstack/room-lines: $hook is missing; no room line is shown\" >&2; exit 0; }; exec bash \"$hook\" session-start",

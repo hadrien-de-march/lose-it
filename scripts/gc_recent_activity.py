@@ -79,11 +79,6 @@ READ_LIMIT = Knob(READ_LIMIT_KEY, DEFAULT_READ_LIMIT_SECONDS, 1, MAX_READ_LIMIT_
                   f"seconds from 1 to {MAX_READ_LIMIT_SECONDS}")
 
 
-def read_grace(config: Path) -> int:
-    """The reap grace of *config*, in minutes."""
-    return read_knob(config, GRACE)
-
-
 def read_knob(config: Path, knob: Knob) -> int:
     """The *knob* of *config*, else its default when the file or the knob is absent."""
     try:

@@ -120,6 +120,8 @@ def _docstring_lines(node: _FunctionNode, source_lines: list[str]) -> set[int]:
     the cap exists to measure.
     """
     docstrings = [doc for inner in ast.walk(node) if (doc := _unit_docstring(inner)) is not None]
+    if not docstrings:
+        return set()
     doc_ids = {id(doc) for doc in docstrings}
     code_starts = {
         stmt.lineno for stmt in ast.walk(node) if isinstance(stmt, ast.stmt) and id(stmt) not in doc_ids

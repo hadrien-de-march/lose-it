@@ -78,6 +78,7 @@ unset -f _hstack_prepend_safety_path
 # IDE terminal (whose parent is a shell, tmux or the editor) keeps its shell. `command claude` still resolves the
 # .safety-hooks/bin wrapper first, which execs the real CLI, so the wrappers apply either way.
 # A missing real CLI (the .safety-hooks/bin wrapper alone is not one) never execs (an exec that fails would close the tab). Opt out with HSTACK_CLAUDE_EXEC=0.
+# A call that only prints (--version, -v, --help, -h) is no session: exec would close the tab on its answer.
 if [[ -n "${ZSH_VERSION:-}" && -o interactive ]]; then
   _hstack_claude_tab_shell() {
     local parent
@@ -95,6 +96,9 @@ if [[ -n "${ZSH_VERSION:-}" && -o interactive ]]; then
     return 1
   }
   claude() {
+    case "${1:-}" in
+      --version|-v|--help|-h) command claude "$@"; return $? ;;
+    esac
     if [[ "${HSTACK_CLAUDE_EXEC:-1}" != 0 ]] && _hstack_real_claude_exists && _hstack_claude_tab_shell; then
       exec command claude "$@"
     fi

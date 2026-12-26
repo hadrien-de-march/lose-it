@@ -112,10 +112,11 @@ def other_programme(path: Path, programme: str) -> bool:
     return owner is not None and owner != programme
 
 
-def find_plan(root: Path, programme: str) -> tuple[Path, dict[object, object]] | None:
+def find_plan(root: Path, programme: str,
+              globs: tuple[str, ...] = (PLAN_GLOB,)) -> tuple[Path, dict[object, object]] | None:
     """The shape-declaring plan whose ``programme.id`` is ``programme``; None when no such plan declares a shape."""
     found: list[tuple[Path, dict[object, object]]] = []
-    for path in sorted(root.glob(PLAN_GLOB)):
+    for path in sorted({path for pattern in globs for path in root.glob(pattern)}):
         if other_programme(path, programme):
             continue
         header = load_header(path)
@@ -199,8 +200,9 @@ def row_defects(plan: PlanShape, row: str, said: str) -> list[str]:
     return []
 
 
-def shape_defects(values: dict[str, str], root: Path) -> list[str]:
-    """The defects of a brief's ``Programme:`` and ``Shape:`` lines against the plan they name (F49)."""
+def shape_defects(values: dict[str, str], root: Path, globs: tuple[str, ...] = (PLAN_GLOB,)) -> list[str]:
+    """The defects of a brief's ``Programme:`` and ``Shape:`` lines against the plan they name (F49). The lint reads
+    ``PLAN_GLOB``; ``brief_lint_plan.py`` passes the plan folders of the settings, and only warns about those."""
     programme, shape = values.get("Programme"), values.get("Shape")
     if programme is None:
         return [] if shape is None else [f"`Shape: {shape}` names no `Programme: <id>/<row>` line (F49)"]
@@ -209,7 +211,7 @@ def shape_defects(values: dict[str, str], root: Path) -> list[str]:
     if match is None:
         return [f"{said} is not `<programme id>` or `<programme id>/<row id>` (F49)"]
     try:
-        found = find_plan(root, match.group("id"))
+        found = find_plan(root, match.group("id"), globs)
         plan = parse_shape(*found) if found is not None else None
     except (PlanError, OSError) as error:
         return [f"{said}: its plan's shape cannot be read: {error} (F49)"]

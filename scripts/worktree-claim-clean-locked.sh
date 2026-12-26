@@ -27,10 +27,13 @@
 #     handed to the merged-PR step as its deadline, checked between its worktrees: a slot whose locked step has
 #     started is finished, so the cap never stops a removal part way (2026-11-29: a removal stopped at a time
 #     bound left a checkout with 32,555 of its 58,008 tracked files deleted). Without the flag nothing is capped.
+#     ``--cursor FILE`` beside it: the next sweep goes on where this one stopped (worktree-claim-clean-cursor.sh).
 
-# ``--max-seconds=N``, and the deadline it sets when the sweep starts. Empty: no cap.
+# ``--max-seconds=N``, and the deadline it sets when the sweep starts. Empty: no cap. The slots stop at their own
+# deadline: the same one, or half of the cap when a cursor lets the next sweep go on (worktree-claim-clean-cursor.sh).
 CLEAN_MAX_SECONDS=""
 CLEAN_DEADLINE_EPOCH=""
+CLEAN_SLOTS_DEADLINE_EPOCH=""
 # Set to 1 by the locked step (cmd_clean_locked_slot) and by nothing else: the process that holds the mutex and so
 # asks the network nothing, reading a remote-tracking ref instead (_clean_head_in_remote_tracking).
 CLEAN_LOCKED_STEP=0
@@ -41,7 +44,9 @@ CLEAN_MAX_SECONDS_DIGITS=9
 # Top-level ``clean`` only, before anything else: run this sweep inside the repository's flight, or exit.
 # HSTACK_WORKTREE_CLEAN_FLIGHT_PID proves the flight is held only when it names THIS process's parent (the
 # flight helper that started it); any other value was inherited and proves nothing, so the flight is taken.
+# The cleanup of a claim takes no flight: during the hourly reclaim it would end at once and free nothing.
 _clean_single_flight() {
+  [[ "${2:-}" != --claim-cleanup ]] || return 0
   local flight_pid="${HSTACK_WORKTREE_CLEAN_FLIGHT_PID:-}"
   unset HSTACK_WORKTREE_CLEAN_FLIGHT_PID
   [[ -z "$flight_pid" || "$flight_pid" != "$PPID" ]] || return 0
@@ -73,18 +78,22 @@ _clean_check_knobs() {
     echo "ERROR: clean: --max-seconds caps only a top-level clean, which stops between slots; this clean runs inside a mutex transaction. Nothing was surveyed." >&2
     return 1
   fi
-  [[ -z "$CLEAN_MAX_SECONDS" ]] || CLEAN_DEADLINE_EPOCH=$(($(date +%s) + CLEAN_MAX_SECONDS))
-  return 0
+  _clean_check_cursor || return 1
+  [[ -n "$CLEAN_MAX_SECONDS" ]] || return 0
+  CLEAN_DEADLINE_EPOCH=$(($(date +%s) + CLEAN_MAX_SECONDS))
+  CLEAN_SLOTS_DEADLINE_EPOCH="$CLEAN_DEADLINE_EPOCH"
+  [[ -z "$CLEAN_CURSOR_FILE" ]] || CLEAN_SLOTS_DEADLINE_EPOCH=$((CLEAN_DEADLINE_EPOCH - CLEAN_MAX_SECONDS / 2))
 }
 
+# ``_clean_cap_reached <deadline epoch or empty>``: 0 once that time has come; never when there is none.
 _clean_cap_reached() {
-  [[ -n "$CLEAN_DEADLINE_EPOCH" ]] && (($(date +%s) >= CLEAN_DEADLINE_EPOCH))
+  [[ -n "$1" ]] && (($(date +%s) >= $1))
 }
 
 # Once the cap is reached, count the slot instead of surveying it. Returns 0 when the slot is skipped. Runs in
 # cmd_clean's scope (one iteration of its loop).
 _clean_cap_skips_slot() {
-  _clean_cap_reached || return 1
+  _clean_cap_reached "$CLEAN_SLOTS_DEADLINE_EPOCH" || return 1
   [[ -d "$slot_dir" ]] || return 0
   local sname
   sname="$(_slot_from_lock_dir "$slot_dir")"
@@ -95,7 +104,7 @@ _clean_cap_skips_slot() {
 # After the summary line: the cap, when it stopped the sweep before some slots.
 _clean_report_cap() {
   [[ "$not_surveyed" -gt 0 ]] || return 0
-  echo "clean capped: max_seconds=${CLEAN_MAX_SECONDS:-${CLAIM_BUDGET_SWEEP_LIMIT:-}} not_surveyed=$not_surveyed; the sweep stopped between slots, no removal was cut short, and the next sweep surveys them"
+  echo "clean capped: max_seconds=${CLEAN_MAX_SECONDS} not_surveyed=$not_surveyed; the sweep stopped between slots${CLEAN_CURSOR_FILE:+ at half of its cap, to leave the rest to the merged-PR step}, no removal was cut short, and the next sweep surveys them"
 }
 
 # Locked step only: keep every network call out of the mutex. Publication is re-derived from the repository

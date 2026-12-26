@@ -19,8 +19,11 @@
 # Usage (from the directory pytest should run in):
 #   scripts/gated-pytest.sh -n 4 tests/test_foo.py
 #   scripts/gated-pytest.sh --pytest ./.venv/bin/pytest -- -x tests/
-# Everything after the optional ``--pytest PATH`` (and an optional ``--``) is
-# passed to pytest verbatim.
+# Everything after the optional ``--pytest PATH`` or ``--local`` (and an optional
+# ``--``) is passed to pytest verbatim.
+#
+# ROUTE. On a macOS host outside CI and outside an admission, a run with no flag takes the REMOTE route below.
+# ``--local`` or ``--pytest PATH`` keeps one run here; ``agent_pytest.default_route: local`` keeps all of them.
 #
 # REMOTE. ``scripts/gated-pytest.sh --remote [--] <pytest args>`` runs nothing
 # on this host: it tests the EXACT committed HEAD on a CI runner through
@@ -54,6 +57,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="$SCRIPT_DIR/ci-host-semaphore.py"
 EXIT_ADMISSION_REFUSED=75
 EXIT_PRECONDITION=70
+DEFAULT_ROUTE="remote"
 
 die() { # die <status> <message>
   echo "gated-pytest: $2" >&2
@@ -98,6 +102,10 @@ resolve_pytest() { # resolve_pytest <explicit-or-empty> -- the pytest executable
   candidate="$(command -v pytest)" || candidate=""
   [[ -n "$candidate" ]] || die "$EXIT_PRECONDITION" \
     "no pytest found (looked for ./.venv/bin/pytest, <repo>/.venv/bin/pytest, ./backend/.venv/bin/pytest, then PATH). Pass one with --pytest PATH."
+  # A pytest found on PATH carries whatever is installed beside it, not the repository's locked dependencies.
+  [[ "${GITHUB_ACTIONS:-}" == "true" ]] || die "$EXIT_PRECONDITION" \
+    "no repository venv (looked for ./.venv/bin/pytest, <repo>/.venv/bin/pytest, ./backend/.venv/bin/pytest); the only pytest is '$candidate' on PATH, whose dependencies are not the locked ones. Link the venv into this worktree, or name it with --pytest '$candidate'."
+  echo "gated-pytest: WARNING: no repository venv; using '$candidate' from PATH (CI)." >&2
   printf '%s' "$candidate"
 }
 
@@ -197,16 +205,32 @@ run_remote() { # run_remote [--] <pytest args...> -- the exact-commit CI route; 
   exec python3 "$SCRIPT_DIR/agent_pytest_remote.py" --max-concurrent 6 --start-deadline-seconds 900 -- "$@"
 }
 
+take_default_route() { # take_default_route <pytest args...> -- returns only when the run stays on this host (ROUTE, above)
+  [[ "$DEFAULT_ROUTE" == "remote" && "$(uname -s)" == "Darwin" ]] || return 0
+  [[ "${GITHUB_ACTIONS:-}" != "true" && -z "${HSTACK_COMPUTE_ADMISSION_ID:-}" && "${UNIT_GATE_DISABLE:-0}" != "1" ]] || return 0
+  echo "gated-pytest: testing the committed HEAD on a CI runner, not on this host (agent_pytest.default_route; --local keeps a run here)." >&2
+  run_remote -- "$@"
+}
+
 main() {
-  local explicit_pytest=""
+  local explicit_pytest="" local_run=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --pytest) [[ $# -ge 2 ]] || die 2 "--pytest needs a path"; explicit_pytest="$2"; shift 2 ;;
+      --pytest) [[ $# -ge 2 ]] || die 2 "--pytest needs a path"; explicit_pytest="$2"; local_run=1; shift 2 ;;
+      --local) local_run=1; shift ;;
+      --remote) die 2 "--remote comes first and alone: it cannot be combined with --local or --pytest" ;;
       --) shift; break ;;
       *) break ;;
     esac
   done
-  [[ $# -gt 0 ]] || die 2 "no pytest arguments given (usage: gated-pytest.sh [--pytest PATH] [--] <pytest args...>)"
+  [[ $# -gt 0 ]] || die 2 "no pytest arguments given (usage: gated-pytest.sh [--pytest PATH | --local | --remote] [--] <pytest args...>)"
+  [[ -n "$local_run" ]] || take_default_route "$@"
+  run_here "$explicit_pytest" "$@"
+}
+
+# main's path on this host: ungated when the caller said so, else through the admission gate.
+run_here() { # run_here <explicit pytest or empty> <pytest args...>
+  local explicit_pytest="$1"; shift
   PYTEST_BIN="$(resolve_pytest "$explicit_pytest")" || exit $?
   if [[ "${UNIT_GATE_DISABLE:-0}" == "1" ]]; then
     echo "::warning::gated-pytest: UNIT_GATE_DISABLE=1 -- running pytest UNGATED in $PWD; this load is invisible to the host admission gate." >&2

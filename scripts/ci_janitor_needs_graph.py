@@ -1,6 +1,6 @@
 """The ``needs:`` graph of one workflow file, read without a YAML library.
 
-The janitor may only ever re-run ONE EXACT JOB (CLAUDE.md "Git Workflow":
+The janitor may only ever re-run ONE EXACT JOB (the retry rule:
 ``gh run rerun --job <job-database-id>``, never ``--failed``, never a
 whole-workflow rerun). GitHub re-runs the selected job AND every job that
 depends on it, so which single job restarts every non-successful job of a run

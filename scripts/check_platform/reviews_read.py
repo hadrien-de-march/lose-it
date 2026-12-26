@@ -45,6 +45,8 @@ from check_platform.rows import MeasureError
 #: Which start a verdict's wait counts from (definition of 2026-11-27): the head's first verdict from its
 #: pull_request CI run's creation, a later verdict of the same head from its own Agent Review attempt.
 RULES = ("first", "rereview")
+#: Fewer reviews than this give a rate no grade: one review would decide it (``reviews.py`` has the arithmetic).
+MIN_REVIEWS = 20
 _INFRASTRUCTURE = re.compile(r"^## Agent Review . INFRASTRUCTURE")
 _VERDICT = re.compile(r"^## Agent Review\b")
 _SHA = re.compile(r"^\*\*SHA:\*\*\s*`([0-9a-f]{40})`", re.MULTILINE)
@@ -81,9 +83,10 @@ class Review:
     #: row matches it to the ledger's claims. ``at`` is the verdict's publication time (ISO 8601).
     run_id: str = ""
     at: str = ""
-    #: The class of each MEDIUM, None for a verdict without the line; and how many MEDIUMs a previous round raised.
+    #: The class of each MEDIUM, None for a verdict without the line; how many MEDIUMs, then HIGHs, are re-posts.
     medium_classes: tuple[str, ...] | None = None
     carried_medium: int = 0
+    carried_high: int = 0
     #: ``(path, changed lines)`` per changed file; None when GitHub cut the list (over 100 files), so the PR's lines
     #: outside the synced files are unknown and never guessed from the first 100.
     files: tuple[tuple[str, int], ...] | None = None
@@ -98,8 +101,9 @@ FAMILY = "reviews"
 #: 2026-11-27), v3's can count from a pull_request run created after the verdict (hstack#5292), v4's from another PR's
 #: run on a head two PRs share (hstack#5069), v5's carry no PR size (hstack#4783), v6's carry no run id (programme
 #: claude-review-budget-2026-12 row 7), v7's no MEDIUM class, v8's no file list, which the HIGH row's low side reads
-#: to leave synced files out (hstack#4783), so none is read and every PR in the window is read again once.
-CACHE_KEY = "reviews-pr:v9"
+#: to leave synced files out (hstack#4783), v9's no count of re-posted HIGHs, so none is read and every PR in the
+#: window is read again once.
+CACHE_KEY = "reviews-pr:v10"
 
 #: Why a fresh verdict's wait was not measured, as the wait row words it (hstack#5008: the two are different facts).
 #: A start that cannot be read is never guessed: the verdict is counted here instead.
@@ -205,7 +209,8 @@ def _review(number: int, publication: dict[str, object], start: tuple[str, datet
     return {"pr": number, "head": head, "rung": _rung(body), "high": counts["high"], "medium": counts["medium"],
             "fresh": _REUSED.search(body) is None, "at": at.isoformat(), "unmeasured": gap, "rule": rule,
             "wait_seconds": None if began is None else (at - began).total_seconds(), "size": size,
-            "files": files, "run": _run_id(body), "classes": classes_of(body), "carried": carried_of(body)}
+            "files": files, "run": _run_id(body), "classes": classes_of(body),
+            "carried": carried_of(body, "MEDIUM"), "carried_high": carried_of(body, "HIGH")}
 
 
 @dataclass(frozen=True)

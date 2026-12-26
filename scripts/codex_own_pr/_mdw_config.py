@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -253,11 +254,23 @@ def _log(message: str) -> None:
     print(f"medium-defer-watchdog: {message}", file=sys.stderr)
 
 
-def _default_run_gh(args: Sequence[str]) -> str:
+#: Seconds after which one ``gh`` call of :func:`bounded_run_gh` is ended.
+GH_CALL_SECONDS = 120.0
+
+
+def bounded_run_gh(args: Sequence[str]) -> str:
+    """:func:`_default_run_gh` whose every call ends at :data:`GH_CALL_SECONDS`, a refusal naming the call."""
+    try:
+        return _default_run_gh(args, timeout=GH_CALL_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise OrchestrateDeferError(f"`gh {' '.join(args[:3])}` did not answer in {GH_CALL_SECONDS:.0f} s") from exc
+
+
+def _default_run_gh(args: Sequence[str], timeout: float | None = None) -> str:
     """Default gh runner; raises ``OrchestrateDeferError`` on non-zero exit, after the shared runner's bounded retry
     of a transport failure (hstack#6720)."""
     cmd = [gh_executable(), *args]
-    result = run_gh(cmd, timeout=None)
+    result = run_gh(cmd, timeout=timeout)
     if result.returncode != 0:
         raise OrchestrateDeferError(
             f"gh failed: cmd={cmd!r} rc={result.returncode} stderr={result.stderr!r}"
@@ -355,7 +368,7 @@ def _without_declared_counts(block: str) -> str:
     such a tracker still never answers for the verdict.
     """
     lines, fenced = block.splitlines(), _fence_mask(block)
-    declared: dict[int, int] = {}
+    declared: dict[int, str] = {}  # as text: int() raises on a count of over 4,300 digits
     bullets: Counter[int] = Counter()
     section = -1
     for at, line in enumerate(lines):
@@ -363,11 +376,11 @@ def _without_declared_counts(block: str) -> str:
             continue
         counted = _COUNTED_SEVERITY_HEADING_RE.fullmatch(line.strip())
         if counted is not None:
-            lines[at], declared[at] = counted.group("heading"), int(counted.group("count"))
+            lines[at], declared[at] = counted.group("heading"), counted.group("count").lstrip("0") or "0"
         if counted is not None or _TRACKING_SEVERITY_HEADING_RE.fullmatch(line.strip()):
             section = at
         elif _FINDING_RECORD_RE.match(line.strip()):
             bullets[section] += 1
-    if not declared or any(bullets[at] != count for at, count in declared.items()):
+    if not declared or any(str(bullets[at]) != count for at, count in declared.items()):
         return block
     return "\n".join(lines)

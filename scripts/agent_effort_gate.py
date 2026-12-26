@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse gate: a subagent launch sets model and effort, states its task class, stays in its tier.
 
-Claude's Agent and SendMessage use this hook. The Fable sibling owns the pool cap on launches and resumes, the budget
-sibling a launch's run-fit check and overall gate. The Codex adapter reuses the task-class, refusal and logged-override
-procedure with native model and effort tiers. See CLAUDE.md, “Subagent launches”, for the directives and the policy.
+Claude's Agent and SendMessage use this hook; its siblings hold the Fable cap, the budget, the overload hold and the
+session reviews. The Codex adapter reuses the procedure with its own tiers. The policy: CLAUDE.md, “Subagent launches”.
 """
 
 from __future__ import annotations
@@ -19,71 +18,58 @@ from pathlib import Path
 from types import ModuleType
 from typing import TextIO
 
-PREFIX = "hstack/agent-effort-gate"
-GATED_TOOL = "Agent"
-# A resume keeps the subagent's model, so a Fable subagent resumed round after round keeps burning Fable.
-RESUME_TOOL = "SendMessage"
+PREFIX, GATED_TOOL = "hstack/agent-effort-gate", "Agent"
+RESUME_TOOL = "SendMessage"  # a resume keeps the model: a Fable subagent resumed each round keeps burning Fable
 FABLE_MODULE, ACTOR_MODULE = "agent_effort_gate_fable", "agent_effort_gate_actor"
 CACHE_MODULE = "agent_effort_gate_cache"  # the transcript cache across hook runs: ``remember_transcripts``
 SPLIT_MODULE, RUNWAY_MODULE = "agent_effort_gate_split", "agent_effort_gate_runway"  # the pool-split reader, the runway
 OVERLOAD_MODULE = "agent_effort_gate_overload"  # a8: a NEW launch is held while the API is overloaded
+REVIEWER_TYPE, REVIEWER_MODULE = "session-reviewer", "agent_effort_gate_session_review"  # docs/session-review.md
 BUDGET_MODULE, BUDGET_KEY, BUDGET_LOG_NAME = "agent_effort_gate_budget", "Budget override:", "budget-overrides.jsonl"
 UNGATED_EFFORTS = ("low", "medium")  # the overall gate's lever: over budget, a new launch's effort goes down first
 REQUIRED_FIELDS = ("model", "effort")
-# A fork inherits its parent's model, so it has no model of its own to choose.
-EXEMPT_SUBAGENT_TYPE = "fork"
+EXEMPT_SUBAGENT_TYPE = "fork"  # it inherits its parent's model, so it has no model of its own to choose
 ALLOW, REFUSE = 0, 2
 
 CLASS_KEY, OVERRIDE_KEY = "Task class:", "Tier override:"
-# Where the class and override lines are read, in this order; the first line found wins.
-TAGGED_FIELDS = ("prompt", "description")
+TAGGED_FIELDS = ("prompt", "description")  # where those lines are read, in this order; the first line found wins
 MODEL_ORDER, EFFORT_ORDER = ("haiku", "sonnet", "opus", "fable"), ("low", "medium", "high", "xhigh", "max")
-# The highest (model, effort) each class may ask for; None is no ceiling.
-CEILINGS: dict[str, tuple[str, str] | None] = {
-    "mechanical": ("haiku", "low"),
-    "investigation": ("sonnet", "medium"),
-    "critical": None,
-}
+CEILINGS: dict[str, tuple[str, str] | None] = {  # the highest (model, effort) of a class; None is no ceiling
+    "mechanical": ("haiku", "low"), "investigation": ("sonnet", "medium"), "critical": None}
 # The same user-level directory the agent action audit writes (scripts/agent-action-audit.sh).
 OVERRIDE_LOG_DIR_ENV, OVERRIDE_LOG_NAME = "HSTACK_AGENT_AUDIT_DIR", "tier-overrides.jsonl"
-# The gauge's last pool split and the warnings it raised here. scripts/claude_usage_burn_split.py writes the split and
-# keeps identical copies of OVERRIDE_LOG_DIR_ENV, SPLIT_STATE_NAME, the two verdicts below and audit_dir()'s default;
-# this hook runs under `python3 -I` and cannot import it, so tests/test_pool_split_constants_parity.py pins them equal.
+# The gauge's last pool split and its warnings; tests/test_pool_split_constants_parity.py pins the writer's copies.
 SPLIT_STATE_NAME, SPLIT_WARNING_LOG_NAME = "pool-split.json", "pool-split-warnings.jsonl"
-# Older than this, a split describes an hour that is over: routing on it would warn about a past imbalance.
-SPLIT_MAX_AGE_SECONDS = 30 * 60
-# A window end this far ahead of the hook's clock is still read (two hosts' clocks drift); further is corrupt.
-SPLIT_CLOCK_SKEW_SECONDS = 5 * 60
+SPLIT_MAX_AGE_SECONDS = 30 * 60  # older, a split describes an hour that is over
+SPLIT_CLOCK_SKEW_SECONDS = 5 * 60  # a window end this far ahead is still read (two hosts' clocks drift)
 FABLE_HEAVY = "Fable-heavy"
 
 TIERS = "mechanical = at most haiku and low effort; investigation = at most sonnet and medium; critical = no ceiling"
 HOW_TO = (
-    f"Add one line, alone on its line in the prompt or description: `{CLASS_KEY} mechanical`, "
-    f"`{CLASS_KEY} investigation` or `{CLASS_KEY} critical` (the first such line counts). A launch "
-    f"that needs more than its class's ceiling also adds a line `{OVERRIDE_KEY} <reason>` with a "
-    "non-empty reason; the override is logged."
+    f"Add one line, alone on its line in the prompt or description: `{CLASS_KEY} mechanical`, `{CLASS_KEY} "
+    f"investigation` or `{CLASS_KEY} critical` (the first such line counts). A launch that needs more than its class's "
+    f"ceiling also adds a line `{OVERRIDE_KEY} <reason>` with a non-empty reason; the override is logged."
 )
 POLICY = (
-    "Set `model` and `effort` on every subagent launch, chosen for the task class "
-    '(operator directive 2026-11-14: "do not silently do that", "you should optimize the '
-    'model/effort of subagents for each tasks"; operator ruling 2026-11-14: "Gate enforces tier"). '
-    f"Ceilings: {TIERS}. Mechanical is polling, CI watching, reruns, PR mechanics, data staging and "
-    "fixed queries; investigation is read-only research, audit, census or measurement; critical is "
-    "code on the repository's critical path, an operator-ruling change, or anything reviewed before "
-    "merge (Opus, medium effort to start; high for code that can move money or break a deploy, for the "
-    "merge path and for a round after a HIGH). Batch a mechanical chore into ONE cheap runbook agent "
-    "instead of doing it call by call. Announce the launch with its model, its effort and the "
-    "session's measured burn. Over the long-term budget, lower the model or effort of new launches "
-    "and say so, and hold launches only as a last resort; never lower effort silently. A Fable launch "
-    "or resume is refused while the session's Fable burn over max(3 h, its median Fable run / the cap) is at or over "
-    "its Fable cap, and a Fable launch when its expected run does not fit what that window leaves: for the Fable pool "
-    "the lever is the model, never the effort. A launch above medium effort is refused while the session's overall "
-    f"burn over max(3 h, its median run / the cap) is at or over its /goal's general cap. `{BUDGET_KEY} <reason>` "
-    "passes those two checks, logged. A Fable launch or resume is also refused while the account's weekly-limit runway "
-    "(the gauge's `account` line) is shorter than the hours to its weekly reset; an unknown runway only warns, and "
-    f"`{BUDGET_KEY} <reason>` passes it too, logged. A NEW launch (never a resume) is held after repeated API 529s "
-    "(2 in 10 min by default, `agent_hooks.launch_overload`); `Overload override: <reason>` passes it, logged. "
-    f'A launch with subagent_type "{EXEMPT_SUBAGENT_TYPE}" is exempt: it inherits its parent\'s model.'
+    "Set `model` and `effort` on every subagent launch, chosen for the task class (operator directive 2026-11-14: "
+    "\"do not silently do that\", \"you should optimize the model/effort of subagents for each tasks\"; operator "
+    f"ruling 2026-11-14: \"Gate enforces tier\"). Ceilings: {TIERS}. Mechanical is polling, CI watching, reruns, PR "
+    "mechanics, data staging and fixed queries; investigation is read-only research, audit, census or measurement; "
+    "critical is code on the repository's critical path, an operator-ruling change, or anything reviewed before merge "
+    "(Opus, medium effort to start; high for code that can move money or break a deploy, for the merge path and for a "
+    "round after a HIGH). Batch a mechanical chore into ONE cheap runbook agent instead of doing it call by call. "
+    "Announce the launch with its model, its effort and the session's measured burn. Over the long-term budget, lower "
+    "the model or effort of new launches and say so, and hold launches only as a last resort; never lower effort "
+    "silently. A Fable launch or resume is refused while the session's Fable burn over max(3 h, its median Fable run "
+    "/ the cap) is at or over its Fable cap, and a Fable launch when its expected run does not fit what that window "
+    "leaves: for the Fable pool the lever is the model, never the effort. A launch above medium effort is refused "
+    "while the session's overall burn over max(3 h, its median run / the cap) is at or over its /goal's general cap. "
+    f"`{BUDGET_KEY} <reason>` passes those two checks, logged. A Fable launch or resume is also refused while the "
+    "account's weekly-limit runway (the gauge's `account` line) is shorter than the hours to its weekly reset; an "
+    f"unknown runway only warns, and `{BUDGET_KEY} <reason>` passes it too, logged. A NEW launch (never a resume) is "
+    "held after repeated API 529s (2 in 10 min by default, `agent_hooks.launch_overload`); `Overload override: "
+    f"<reason>` passes it, logged. A launch with subagent_type \"{EXEMPT_SUBAGENT_TYPE}\" is exempt: it inherits its "
+    "parent's model."
 )
 
 
@@ -237,10 +223,8 @@ def fail_open(module: str, what: str, call: Callable[[ModuleType], tuple[str | N
 
 
 def read_split(path: Path, session: object, now: float) -> tuple[dict[str, object] | None, str]:
-    """The freshest usable pool split of ``path`` (``agent_effort_gate_split.py``, moved there to keep this file under
-    its size cap): a missing or stale file is ``(None, "")``, a corrupt or unreadable one ``(None, note)``."""
-    split = sibling(SPLIT_MODULE)
-    result: tuple[dict[str, object] | None, str] = split.read_split(
+    """The freshest usable pool split of ``path``: missing or stale is ``(None, "")``, unreadable ``(None, note)``."""
+    result: tuple[dict[str, object] | None, str] = sibling(SPLIT_MODULE).read_split(
         path, session, now, SPLIT_MAX_AGE_SECONDS, SPLIT_CLOCK_SKEW_SECONDS)
     return result
 
@@ -254,9 +238,8 @@ def split_concern(fields: dict[str, object], entry: dict[str, object]) -> str | 
 
 
 def fable_verdict(tool_name: str, tool_input: object, transcript: object) -> tuple[str | None, str]:
-    """hstack#4581: ``agent_effort_gate_fable.py`` refuses a Fable launch, or a Fable resume, over the Fable cap. Under
-    ``python3 -I`` this directory is off ``sys.path``, so it is appended after the standard library and the siblings
-    load from this ``scripts/``. A sibling that cannot load or run refuses, named: escaping, it would exit 1."""
+    """hstack#4581: ``agent_effort_gate_fable.py`` refuses a Fable launch, or a Fable resume, over the Fable cap. A
+    sibling that cannot load or run refuses, named: escaping, it would exit 1."""
     here = str(Path(__file__).resolve().parent)
     try:
         module = sibling(FABLE_MODULE)
@@ -269,9 +252,10 @@ def fable_verdict(tool_name: str, tool_input: object, transcript: object) -> tup
 
 def launch_verdict(fields: dict[str, object], session: object, transcript: object,
                    audit: Path) -> tuple[str | None, str]:
-    """hstack#4694: a Fable launch's cap and run-fit checks, then, above medium effort, the overall-limit gate, by the
-    sibling ``agent_effort_gate_budget.py`` (loaded as ``fable_verdict`` loads its sibling), each failure refusing,
-    named. Neither runs for a non-Fable launch at low or medium effort. A budget override is logged in ``audit``."""
+    """hstack#4694: a Fable launch's cap and run-fit checks, then, above medium effort, the overall-limit gate, by
+    ``agent_effort_gate_budget.py``, each failure refusing, named. A budget override is logged in ``audit``."""
+    if refused := reviewer_refusal(GATED_TOOL, fields, session, transcript):
+        return refused, ""
     fable, gated = is_fable_model(fields["model"]), str(fields["effort"]).strip().lower() not in UNGATED_EFFORTS
     if not (fable or gated):
         return None, ""
@@ -293,9 +277,8 @@ def actor_verdict(raw: str, fields: dict[str, object], session: object, audit: P
 
 def runway_verdict(tool_name: str, tool_input: object, session: object, transcript: object,
                    audit: Path) -> tuple[str | None, str]:
-    """``agent_effort_gate_runway.py`` (retro F20261123-3a1d2c): refuses a Fable launch or resume while the account's
-    weekly-limit runway is shorter than the hours to its reset. A runway it cannot measure only warns, and so does a
-    module that cannot load or run: this check never refuses on what it does not know."""
+    """Refuses a Fable launch or resume while the account's weekly-limit runway is shorter than the hours to its reset;
+    a runway that ``agent_effort_gate_runway.py`` cannot measure, or a failure of that module, only warns."""
     return fail_open(RUNWAY_MODULE, tool_name, lambda runway: (
         runway.launch_verdict(launch_fields(tool_input), session, audit) if tool_name == GATED_TOOL
         else runway.resume_verdict(tool_input, transcript, audit)))
@@ -324,12 +307,29 @@ def split_warning(fields: dict[str, object], session: object, audit: Path) -> tu
 
 
 def resume_outcome(tool_input: object, session: object, transcript: object, audit: Path) -> tuple[int, str, str]:
-    """A SendMessage's ``(code, message, stderr note)``: the Fable cap check, then the runway guard. An allowed resume
-    puts both notes in the message and on stderr."""
+    """A SendMessage's ``(code, message, stderr note)``: the Fable cap, then the runway; allowed, both notes in each."""
+    if refused := reviewer_refusal(RESUME_TOOL, tool_input, session, transcript):
+        return REFUSE, refused, ""
     refusal, fable_note = fable_verdict(RESUME_TOOL, tool_input, transcript)
     refusal, more = (refusal, "") if refusal else runway_verdict(RESUME_TOOL, tool_input, session, transcript, audit)
     shown = " ".join(part for part in (fable_note, more) if part)
     return (REFUSE, f"{refusal} {shown}".strip(), "") if refusal else (ALLOW, shown, shown)
+
+
+def reviewer_refusal(tool_name: str, tool_input: object, session: object, transcript: object) -> str | None:
+    """A changed launch of the pinned reviewer, or a message to one, is refused by a sibling loaded for nothing else.
+    When it fails, the reviewer's launch is refused and a message goes on, since its target is not known."""
+    kind = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    if tool_name != RESUME_TOOL and (tool_name, kind) != (GATED_TOOL, REVIEWER_TYPE):
+        return None
+    try:
+        refused: str | None = sibling(REVIEWER_MODULE).refusal(tool_name, tool_input, session, transcript)
+    except Exception as error:  # noqa: BLE001 -- named in the refusal or in the warning
+        refused = f"the session review check failed: {type(error).__name__}: {error}"
+        if tool_name == RESUME_TOOL:
+            print(f"{PREFIX}: WARNING, message allowed, {refused}", file=sys.stderr)
+            return None
+    return f"{PREFIX}: {refused}" if refused else None
 
 
 def gate_outcome(raw: str, override_log: Path | None = None, audit: Path | None = None) -> tuple[int, str, str]:

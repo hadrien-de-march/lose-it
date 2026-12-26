@@ -1,9 +1,9 @@
 """``consumers`` section: is each consumer on hstack's newest release, and has it centralized its code?
 
-OPERATOR REQUEST 2026-11-15 ~10:45 Paris (hstack#4383), verbatim: "specifically for hstack, add in check platform a
-check of the up to date of consumers (on warn for each) and one warn for all inovations in one consumer not
-centralized"; extended ~10:50 Paris: "propagate it to ocnsumers check-platform, but only on their up-to-date-ness
-and their innovations not pushed to hstack".
+OPERATOR REQUEST 2026-11-15 ~10:45 Paris (hstack#4383): hstack's board checks that each consumer is up to date (one
+WARN each) and warns once for the innovations of a consumer that are not centralized; extended ~10:50 Paris: a
+consumer's own board carries the two checks too, for itself only (is it up to date, and what it has not pushed to
+hstack).
 
 Two rows per repository graded, ``consumer_up_to_date/<name>`` and ``consumer_innovations/<name>``:
 
@@ -16,7 +16,7 @@ Two rows per repository graded, ``consumer_up_to_date/<name>`` and ``consumer_in
   ``origin/main`` (git, no GitHub call): a newer one means the sync landed and the action is a pull, never a second
   sync (:func:`landed_pin`).
 
-OPERATOR ruling 2026-11-15 on hstack#4381 ("UNKNOWN, exit 2"): a failed read never looks green. Every read failure
+OPERATOR ruling 2026-11-15 on hstack#4381 (UNKNOWN exits 2): a failed read never looks green. Every read failure
 here is UNKNOWN (hstack#4393, #4401): no trusted source, no ``origin/main`` in it (no silent fall back to the newest
 tag), an unset checkout variable or a missing checkout path, a failed retired-file check. Only a consumer LISTED with
 no ``checkout`` is UNMEASURED: that is a declaration, not a failed read. So is ``adopted: false``, a consumer listed

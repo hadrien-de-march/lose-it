@@ -30,13 +30,18 @@ at its first failed test: a slow test after it could otherwise spend the time an
 did not run (over the file limit, out of time, no test collected) does not: it is named with its reason in the log
 and in the job summary.
 
+THE TESTS OF THE CHANGED CODE, with ``--source-tests SECONDS`` beside it. Last, the test files that name a changed
+code file run in the same way for at most SECONDS, inside the same ``TIMEOUT_SECONDS``; ``record_coupled_files.py``
+has the choice, the order and the time. A choice that takes over SECONDS is given up and said: the guards still run.
+``--durations`` names the duration table of the suite shards, when there is one.
+
 Usage
 =====
     python3 scripts/record_coupled_tests.py --merge-commit HEAD           # CI: the PR merge commit
     python3 scripts/record_coupled_tests.py --base origin/main --list     # print the selection, run nothing
 
-Exit codes: 0 no selected guard and no changed test file failed; 1 one failed, or the selection or a guard ran out of
-time; 2 usage, git, configuration or interpreter error.
+Exit codes: 0 no selected guard, no changed test file and no test of the changed code failed; 1 one failed, or the
+selection or a guard ran out of time; 2 usage, git, configuration or interpreter error.
 """
 
 from __future__ import annotations
@@ -72,17 +77,21 @@ from record_coupled_config import (  # noqa: E402 — same bootstrap
     RecordCoupledPolicy,
     policy_from_config_text,
 )
+from record_coupled_files import (  # noqa: E402 — same bootstrap
+    NAME,
+    UNMEASURED_PART,
+    Batch,
+    SourceTests,
+    changed_test_files,
+    run_batch,
+    source_tests,
+)
 
-NAME = "record_coupled_tests"
 #: Seconds the selection, the selected guards and the change's own test files may take together. ``quality`` is graded
 #: on its wall time; a guard needing more belongs in a pytest lane.
 TIMEOUT_SECONDS = 120
 #: Test files of the change ``--changed-tests`` runs at most: the guards' own limit.
 MAX_CHANGED_FILES = MAX_GUARD_FILES
-#: A file pytest collects by default, under a ``tests/`` directory.
-TEST_FILE = re.compile(r"(?:.*/)?tests/(?:.*/)?(?:test_[^/]*|[^/]*_test)\.py")
-#: pytest's exit code when it collected no test.
-NO_TEST_COLLECTED = 5
 
 
 @cache
@@ -257,53 +266,6 @@ def run_tests(repo_root: Path, policy: RecordCoupledPolicy, tests: list[str], ar
     return 0 if code == 0 else 1
 
 
-def changed_test_files(repo_root: Path, base: str, head: str, guards: Iterable[str]) -> list[str]:
-    """The test files the change adds or edits, smallest first, less those selected whole as a guard. A deleted file
-    and the old side of a rename are not in the head, so they are not here."""
-    changed = z_fields(_git(repo_root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=d", base, head))
-    whole = set(guards)
-    return sorted((path for path in changed if TEST_FILE.fullmatch(path) and path not in whole),
-                  key=lambda path: ((repo_root / path).lstat().st_size, path))
-
-
-def run_changed(repo_root: Path, policy: RecordCoupledPolicy, files: list[str], args: argparse.Namespace,
-                deadline: float) -> int:
-    """Run ``files`` one by one until ``deadline``, each up to its first failure; report each, 1 when one failed."""
-    ran: list[str] = []
-    left = [f"{name}: over the limit of {MAX_CHANGED_FILES} files" for name in files[MAX_CHANGED_FILES:]]
-    failed = False
-    for name in files[:MAX_CHANGED_FILES]:
-        started = time.monotonic()
-        if started >= deadline:
-            left.append(f"{name}: not started, the step's {args.timeout} s were spent")
-            continue
-        code = _pytest(repo_root, policy, [name], args, deadline - started, maxfail=1)
-        took = f"{time.monotonic() - started:.1f} s"
-        if code is None:
-            left.append(f"{name}: stopped unfinished after {took}, the step's {args.timeout} s were spent")
-        elif code == NO_TEST_COLLECTED:
-            left.append(f"{name}: pytest collected no test to run here")
-        else:
-            failed = failed or code != 0
-            ran.append(f"{name}: {'passed' if code == 0 else f'FAILED (pytest exit {code})'} in {took}")
-    _report(ran, left)
-    return 1 if failed else 0
-
-
-def _report(ran: list[str], left: list[str]) -> None:
-    """Say what ran and what did not, in the log and, on GitHub, in the job summary and as a warning."""
-    title = (f"changed test files: {len(ran)} ran, {len(left)} not run" if ran or left
-             else "changed test files: none ran, the change adds or edits no test file outside its guards")
-    rows = [*(f"ran {row}" for row in ran), *(f"NOT RUN {row}" for row in left)]
-    print("\n".join(f"{NAME}: {row}" for row in (title, *rows)), file=sys.stderr, flush=True)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with Path(summary).open("a", encoding="utf-8") as out:
-            out.write("\n".join([f"### {title}", "", *(f"- {row}" for row in rows), "", ""]))
-        if left:
-            print(f"::warning title=Changed tests not run::{'; '.join(left)}", flush=True)
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the guard tests coupled to the record files a change touches.")
     where = parser.add_mutually_exclusive_group(required=True)
@@ -317,6 +279,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--basetemp", type=Path, help="pytest --basetemp: a folder of this run, which pytest empties")
     parser.add_argument("--changed-tests", action="store_true",
                         help="also run the test files the change adds or edits")
+    parser.add_argument("--source-tests", type=int, default=0, metavar="SECONDS",
+                        help="with --changed-tests: then run the tests that name the changed code, for at most SECONDS")
+    parser.add_argument("--durations", type=Path, help="the duration table of the suite shards, to order those tests")
     parser.add_argument("--list", action="store_true", help="print the selected tests and run nothing")
     return parser
 
@@ -340,8 +305,38 @@ def _selection_limit(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
+def _batches(own: list[str], code_tests: SourceTests, args: argparse.Namespace, deadline: float) -> Iterator[Batch]:
+    """The change's own files until the time kept for the tests of its code, then those tests for their share.
+    The second share starts when it is asked for, after the first batch has run."""
+    kept = code_tests.reserve(args.source_tests)
+    less = f" less the {kept:.0f} s kept for the tests of the changed code" if kept else ""
+    yield Batch("changed test files", "Changed tests", tuple(own), deadline - kept,
+                f"the step's {args.timeout} s{less}", "the change adds or edits no test file outside its guards",
+                limit=MAX_CHANGED_FILES)
+    if args.source_tests:
+        now = time.monotonic()
+        share = max(0.0, min(deadline - now, args.source_tests))
+        yield Batch("tests of the changed code", "Tests of the changed code", code_tests.files, now + share,
+                    f"the {share:.0f} s for the tests of the changed code", code_tests.why_empty,
+                    unmeasured=args.source_tests * UNMEASURED_PART, seconds=code_tests.seconds,
+                    notes=code_tests.notes)
+
+
+def _code_tests(repo_root: Path, base: str, head: str, running: list[str], args: argparse.Namespace,
+                deadline: float) -> SourceTests:
+    """The tests of the changed code; none when choosing them takes over their share, which must not cost the guards."""
+    if not args.source_tests:
+        return SourceTests()
+    limit = max(0.0, min(deadline - time.monotonic(), args.source_tests))
+    try:
+        with _selection_limit(limit):
+            return source_tests(repo_root, base, head, running, args.durations)
+    except SelectionTimeout:
+        return SourceTests(why_empty=f"choosing them took over {limit:.0f} s")
+
+
 def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) -> int:
-    """Select, then list or run: the guards first, then the change's own test files in the time that is left."""
+    """Select, then list or run: the guards, the change's own test files, then the tests of its code."""
     deadline = time.monotonic() + args.timeout
     try:
         with _selection_limit(args.timeout):
@@ -350,22 +345,30 @@ def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) ->
     except SelectionTimeout:
         print(f"{NAME}: selecting the tests took over {args.timeout} s: none was started", file=sys.stderr)
         return 1
+    code_tests = _code_tests(repo_root, base, head, [*selected, *own], args, deadline)
     for test, hits in selected.items():
         more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
         print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
     if args.list:
-        print("\n".join([*selected, *own[:MAX_CHANGED_FILES]]))
+        print("\n".join([*selected, *own[:MAX_CHANGED_FILES], *code_tests.files]))
         return 0
     code = 0
     if selected:
         code = run_tests(repo_root, policy, list(selected), args, deadline)
     else:
         print(f"{NAME}: the change touches no record-coupled file; nothing to run as a guard", file=sys.stderr)
-    return max(code, run_changed(repo_root, policy, own, args, deadline)) if args.changed_tests else code
+    for batch in _batches(own, code_tests, args, deadline) if args.changed_tests else ():
+        code = max(code, run_batch(
+            batch, lambda name, seconds: _pytest(repo_root, policy, [name], args, seconds, maxfail=1)))
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.source_tests and not (args.changed_tests and 0 < args.source_tests < args.timeout):
+        parser.error(f"--source-tests {args.source_tests} needs --changed-tests, and must be over 0 and under the "
+                     f"{args.timeout} s of --timeout")
     base, head = (f"{args.merge_commit}^1", args.merge_commit) if args.merge_commit else (args.base, args.head)
     try:
         return _run_all(args.repo_root.resolve(), base, head, args)

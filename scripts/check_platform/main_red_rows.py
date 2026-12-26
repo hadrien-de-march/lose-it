@@ -8,14 +8,16 @@ before. These rows only read that record, so the board, the issue and the room p
   commit that contains the red; a job of named test files, whose name no later run has, when its files ran green there.
 * ``main_red/issue``: UNKNOWN, only when the issue cannot be read. A record nobody can read is never "nothing is red".
 * ``main_red/record``: whether the workflow that keeps the record works. FAIL when the latest attempt of one of its
-  runs failed in the last 24 h (the run it had to read is not in the issue), UNKNOWN when one has waited over 3 h,
-  UNMEASURED while no run has succeeded, NA when the workflow is not installed.
+  runs failed in the last 24 h (the run it had to read is not in the issue), or when a run of a judged workflow ended
+  in that time and no run of it names that one in its title (it was never started on it). UNKNOWN when one has waited
+  over 3 h, UNMEASURED while no run has succeeded, NA when the workflow is not installed.
 
 Guard tests: tests/test_check_platform_main_red.py
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -40,12 +42,19 @@ STATE_SCRIPT = "main_red_state.py"
 LABEL = "pytest-freshness"
 ISSUES_JQ = ('[.[]|select((.body // "")|startswith("<!-- main-red-issue -->"))'
              "|{number,html_url,updated_at,body}]")
-RUNS_JQ = "[.workflow_runs[]|{id,status,conclusion,created_at,updated_at,html_url}]"
+RUNS_JQ = "[.workflow_runs[]|{id,status,conclusion,created_at,updated_at,html_url,display_title}]"
+#: The files of the judged workflows, in the follower's own command.
+JUDGED_FILES = re.compile(r'--judged "[^"=]+=([^"]+)"')
+#: The run a follower was started on, at the end of its title.
+TITLE_RUN = re.compile(r" run (\d+)$")
 FAILED = frozenset({"failure", "timed_out", "startup_failure", "cancelled"})
 FAILED_WINDOW = timedelta(hours=24)
 #: GitHub re-runs a run for 30 days after its first attempt, and an attempt can end a day later.
 RERUN_LIMIT = timedelta(days=31)
 WAIT_LIMIT = timedelta(hours=3)
+#: The conclusions a follower has something to read in, and how long after the end it may still be on its way.
+READABLE = frozenset({"success", "failure", "timed_out"})
+START_GRACE = timedelta(minutes=30)
 SHOWN_FAILURES = 3
 RUNS_LISTED = 100
 RUNS_PAGES = 10
@@ -215,8 +224,56 @@ def _runs(ctx: Context) -> list[dict[str, object]]:
     return sorted(listed.values(), key=lambda run: str(run["created_at"]), reverse=True)
 
 
+def _reckoned_from(ctx: Context, runs: list[dict[str, object]], started: dict[int, datetime]) -> datetime | None:
+    """Since when an ended run must be in a follower's title: the first title that names one, or the day GitHub knew
+    the workflow when it never ran. ``None`` while its runs name none: they are of a version before the titles."""
+    if started:
+        return min(started.values())
+    if runs:
+        return None
+    path = f"repos/{ctx.repo}/actions/workflows/{WORKFLOW}"
+    answer = ctx.gh.json(path, jq="{created_at}")
+    if not isinstance(answer, dict):
+        raise MeasureError(f"gh api {path}", f"answered {answer!r:.200}, not a workflow")
+    return parse_instant(str(answer["created_at"]))
+
+
+def _unread(ctx: Context, runs: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The judged runs of the default branch that ended in the last 24 h and that no follower was started on, newest
+    first. Cost: one call per judged workflow, its newest 100 ended runs."""
+    titles = ((TITLE_RUN.search(str(run.get("display_title") or "")), run) for run in runs)
+    started = {int(named.group(1)): parse_instant(str(run["created_at"])) for named, run in titles if named}
+    known = _reckoned_from(ctx, runs, started)
+    if known is None:
+        return []
+    command = (ctx.repo_root / ".github" / "workflows" / WORKFLOW).read_text(encoding="utf-8")
+    unread = []
+    for file in dict.fromkeys(JUDGED_FILES.findall(command)):
+        path = (f"repos/{ctx.repo}/actions/workflows/{file}/runs?branch={ctx.evidence.branch}&status=completed"
+                f"&per_page={RUNS_LISTED}")
+        unread += [run for run in as_list(ctx.gh.json(path, jq=RUNS_JQ), path)
+                   if run["id"] not in started and run.get("conclusion") in READABLE
+                   and max(known, ctx.now - FAILED_WINDOW) <= parse_instant(str(run["updated_at"]))
+                   <= ctx.now - START_GRACE]
+    return sorted(unread, key=lambda run: str(run["updated_at"]), reverse=True)
+
+
+def _unread_row(unread: list[dict[str, object]], runs: list[dict[str, object]], when: When) -> Row:
+    never = "" if runs else f"{WORKFLOW} never ran, and "
+    starts = "; ".join(f"gh workflow run {WORKFLOW} -f run_id={run['id']}" for run in unread[:SHOWN_FAILURES])
+    return Row(RECORD_ROW, SECTION, Status.FAIL, f"{never}{len(unread)} ended run(s) of a judged workflow started no "
+               f"run of it in 24 h, the newest ended {when(parse_instant(str(unread[0]['updated_at'])))}: a red there "
+               "is in no issue", RECORD_TARGET, links(*(str(run["html_url"]) for run in unread[:SHOWN_FAILURES])),
+               f"`{starts}`; GitHub announces no run that a workflow's own token started, so its last job must do it")
+
+
 def _record(ctx: Context) -> Row:
-    return record_row(_runs(ctx), ctx.now, ctx.when)
+    runs = _runs(ctx)
+    row = record_row(runs, ctx.now, ctx.when)
+    if row.status not in {Status.PASS, Status.UNMEASURED}:
+        return row
+    unread = _unread(ctx, runs)
+    return _unread_row(unread, runs, ctx.when) if unread else row
 
 
 def collect(ctx: Context) -> list[Row]:

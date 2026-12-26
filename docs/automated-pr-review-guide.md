@@ -225,8 +225,8 @@ tool that accepts a prompt and returns structured JSON on request.
 ## Severity calibration per reviewer model
 
 Every rung reads the same HIGH bar (tests A and B in the prompt's "Severity guidance"), and the operator's target is
-the same ratio for every model: 0.15-0.25 HIGH and at most about 1 MEDIUM per review (OPERATOR RULING 2026-11-23,
-"so callibrate so that on a similar PR, all models give the same ratios"). Models miss that bar in different
+the same ratio for every model: 0.15-0.25 HIGH and at most about 1 MEDIUM per review (OPERATOR RULING 2026-11-23:
+on a similar PR, every model gives the same ratios). Models miss that bar in different
 directions, so the prompt carries a short calibration block per model rung, between
 `<!-- CALIBRATION model=<reviewer>:<model>[,<reviewer>:<model>] BEGIN -->` and the same marker with `END`, each
 alone on its line. The rung is the string the verdict prints in its `**Used reviewer:**` line and the board grades,

@@ -10,9 +10,12 @@
 # verdict when it names none. One attempt per (head, reset) or per verdict, at
 # most `review.infra_rerun.max_attempts` per head, each recorded as one PR
 # comment the next tick reads. Drafts, `do-not-merge` holds, a newer verdict that
-# is not INFRASTRUCTURE and a run still queued or in progress are skipped. It
-# only ever calls `gh run rerun --job <job>` with the ids of the verdict's
-# `**Run:**` line: never a close/reopen, a push or a whole-workflow dispatch
+# is not INFRASTRUCTURE and a run still queued or in progress are skipped. A
+# verdict due within 5 minutes is waited for in the same tick, then its PR is
+# read and decided again. A head with no verdict at all, whose newest Agent
+# Review job ended `failure` or `timed_out`, has that job started again once
+# (`.github/review_lost_rerun.py`). It only ever calls `gh run rerun --job
+# <job>`: never a close/reopen, a push or a whole-workflow dispatch
 # (docs/reviewer-healthcheck-triage.md step 7).
 #
 # `review.infra_rerun.enabled: false` renders no schedule: the janitor then runs
@@ -31,7 +34,7 @@ on:
         type: boolean
         default: false
 
-# `actions: write` reads runs and re-runs one job; `pull-requests: write` and
+# `actions: write` reads runs and their jobs, and re-runs one job; `pull-requests: write` and
 # `issues: write` post the comment that records the attempt; `contents: read`
 # for the checkout of the default branch.
 permissions:

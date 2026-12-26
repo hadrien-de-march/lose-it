@@ -7,6 +7,8 @@ source "${BASH_SOURCE[0]%/*}/worktree-claim-ownership.sh"
 source "${BASH_SOURCE[0]%/*}/worktree-claim-merged.sh"
 # shellcheck source=worktree-claim-clean-locked.sh
 source "${BASH_SOURCE[0]%/*}/worktree-claim-clean-locked.sh"
+# shellcheck source=worktree-claim-clean-cursor.sh
+source "${BASH_SOURCE[0]%/*}/worktree-claim-clean-cursor.sh"
 # worktree-claim helpers: the ``clean`` subcommand and its parts. Sourced by
 # worktree-claim.sh (split out of worktree-claim-status.sh for the size cap, #1489).
 
@@ -20,9 +22,9 @@ source "${BASH_SOURCE[0]%/*}/worktree-claim-clean-locked.sh"
 # fingerprint (token, paths, heartbeat mtime) is the one the survey saw. The mutex is released when that step
 # exits, so claims interleave between slots.
 #
-# ``CLEAN_PER_SLOT_MUTEX`` is set to 1 by the entry point for that top-level case only. It stays 0 for the
-# ``cmd_clean`` that ``claim`` runs in-process on an exhausted pool (already inside claim's transaction) and
-# inside ``clean-locked-slot`` itself: both decide and remove in-process, under the mutex they already hold.
+# ``CLEAN_PER_SLOT_MUTEX`` is set to 1 by the entry point for that top-level case only, which the cleanup of a claim
+# is too (_claim_clean_within_limit). It stays 0 for a ``clean`` inside a caller's transaction and inside
+# ``clean-locked-slot`` itself: both decide and remove in-process, under the mutex they already hold.
 CLEAN_PER_SLOT_MUTEX=0
 # The longest ONE slot's locked step may hold the mutex before it is stopped and the sweep fails, naming the
 # slot. UNVALIDATED: 300s -- about four times the 67s per slot measured at load 220 on 2026-10-13.
@@ -53,9 +55,11 @@ cmd_clean() {
 
   local inspected=0 released=0 refused=0 preserve_failed=0 freed_kib=0 would_free_kib=0 size_unmeasured=0 size_method=""
   local not_surveyed=0
-  for slot_dir in "${LOCK_PREFIX}"-*.lock; do
+  _clean_order_slots
+  for slot_dir in "${CLEAN_SLOT_DIRS[@]}"; do
     # The cap (--max-seconds) is read only here, between slots: a slot already started is finished.
     _clean_cap_skips_slot && continue
+    _clean_point_cursor
     _clean_one_slot
     _clean_note_progress
     # A locked step that broke its bound, was cancelled or crashed ends the sweep: later slots are not touched.
@@ -318,14 +322,14 @@ _clean_release_slot() {
   return 0
 }
 
-# Parse the clean flags (--auto-safe, --dry-run, --low-priority, --max-seconds=N) and the optional agent/slot filter into cmd_clean's
-# variables. Split out of cmd_clean for the size cap (#1489) and called in place, so it runs in cmd_clean's
+# Parse the clean flags (--auto-safe, --dry-run, --low-priority, --max-seconds=N, --cursor=FILE) and the optional
+# agent/slot filter into cmd_clean's variables. Split out of cmd_clean for the size cap (#1489) and called in place, so it runs in cmd_clean's
 # scope. A refused argument prints its error and sets __r__clean_parse_args=1, which cmd_clean returns.
 _clean_parse_args() {
   while (($# > 0)); do
     case "$1" in
       --auto-safe | --dry-run | --low-priority) _clean_take_flag "$1" ;;
-      --max-seconds=*) _clean_take_cap "${1#--max-seconds=}" ;;
+      --max-seconds=* | --cursor=*) _clean_take_limit "$1" ;;
       --)
         shift
         _clean_filter_after_dashdash "$@"

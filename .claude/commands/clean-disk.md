@@ -214,6 +214,18 @@ clear it only with the operator's OK because it is under `Dropbox/`. The hstack
 repository ships a scripted Make online-only and that server-side check in
 `scripts/macos/dropbox-online-only/` (see its README).
 
+### Automatic relief: the self-heal steps and the fast-fall watchdog
+
+The hourly reclaim tick of a repository that declares `host_disk:` also looks at its leaked scratch in
+`/private/tmp` and at its shared checkout's `.git` (`docs/disk_hygiene.md`, "The self-heal"). Read
+`~/.<prefix>/host-disk/reclaim.log` before cleaning by hand: it names each folder and temporary file those steps
+removed, or would remove until `host_disk.self_heal.apply` is true, with its size.
+
+A repository that declares `host_disk:` and installed its launchd agents samples the free space every minute
+(`docs/disk_hygiene.md`, "The fast-fall watchdog"). Read `~/.<prefix>/host-disk/fast-fall.out` before cleaning by hand: it holds each fast fall
+and each relief command, with the free space before and after. It only names the commands until
+`host_disk.fast_fall.apply` is true.
+
 ### Salvage stores: compress, then expire only what is redundant (hstack#6066)
 
 A pool's `.incidents/preserved/` holds worktree-claim's preserves (hstack#3341), and the salvage root

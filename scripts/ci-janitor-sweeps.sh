@@ -45,7 +45,7 @@
 #      cover every non-successful job (the cancel-storm race, QTP #4167; Batch
 #      43: cancelled-only heads count as uncovered), SUBJECT to a
 #      K-cancel-thrash circuit-breaker. Never `--failed`, never a whole-workflow
-#      rerun (CLAUDE.md "Git Workflow"); a run no single job restarts is
+#      rerun (a retry reruns only the exact job); a run no single job restarts is
 #      reported by name and left alone. A head with no historical run is reported fail-closed:
 #      never close/reopen the PR and never push an empty commit to manufacture
 #      a pull_request event.

@@ -97,6 +97,105 @@ _is_permissionless() {
   return 1
 }
 
+# ---------------------------------------------------------------------------
+# An agent session starts without secrets (agent-secrets-2026-12, row 2).
+# Every variable whose NAME reads like a secret is dropped, except the names
+# below (hstack's own, then ``agent_sessions.allow_variables`` of the
+# ``.hstack.yaml`` this wrapper was rendered from) and the names the launcher
+# of this run gives in HSTACK_AGENT_KEEP_VARIABLES. The list is rendered, not
+# read at run time: a broken ``.hstack.yaml`` cannot stop a session. No value
+# is read or printed. ``src/hstack/agent_sessions.py`` holds the lists.
+# ---------------------------------------------------------------------------
+HSTACK_SESSION_KEPT=(
+  'GH_TOKEN'
+  'GITHUB_TOKEN'
+  '*_CLAIM_TOKEN'
+  '*_LEASE_TOKEN'
+  '*_DEPLOY_LOCK_TOKEN'
+  'HSTACK_WORKTREE_RELEASE_TOKEN'
+  'HSTACK_WORKTREE_RELEASE_PRIVATE'
+  'HSTACK_DEFERRAL_OWNER_TOKEN'
+  'HSTACK_SECRETS_DIR'
+  '*_TOKEN_FILE'
+  '*_TOKENS_FILE'
+  '*_KEY_FILE'
+  '*_KEY_PATH'
+  '*_KEYCHAIN_SERVICE'
+  'HSTACK_RUNNER_TOKENS_REPOS_BASE'
+  'HSTACK_RUNNER_TOKENS_REPO_GROUP'
+  'HSTACK_RUNNER_TOKENS_REPO_DIR'
+  '*_OUTPUT_TOKENS'
+  '*_THINKING_TOKENS'
+  '*_CONTEXT_TOKENS'
+  '*_CAP_TOKENS'
+  'GIT_CONFIG_KEY_*'
+)
+# The ``-u NAME`` words of env(1), for the names bash cannot unset (``my-token``).
+HSTACK_SESSION_UNSET=()
+
+# The names in the environment that read like a secret, one per line.
+_hstack_session_secret_names() {
+  awk 'BEGIN {
+    for (name in ENVIRON)
+      if (toupper(name) ~ /TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|PRIVATE|COOKIE/) print name
+  }' </dev/null
+}
+
+# _hstack_session_keeps <name> <the names this run's launcher gave, spaced>
+_hstack_session_keeps() {
+  local pattern
+  case " $2 " in *" $1 "*) return 0 ;; esac
+  for pattern in "${HSTACK_SESSION_KEPT[@]}"; do
+    # shellcheck disable=SC2254  # a kept name may hold a ``*``
+    case "$1" in $pattern) return 0 ;; esac
+  done
+  return 1
+}
+
+# _hstack_session_without_secrets <cli>: a fault here never stops the session; it is said instead.
+_hstack_session_without_secrets() {
+  local launcher="" launched=0 names name kept="" dropped="" IFS=$' \t\n'
+  if [ -n "${HSTACK_AGENT_KEEP_VARIABLES+set}" ]; then
+    launched=1
+    launcher="${HSTACK_AGENT_KEEP_VARIABLES//,/ }"
+  fi
+  # For this run only: a session that this one starts does not inherit it.
+  unset HSTACK_AGENT_KEEP_VARIABLES HSTACK_AGENT_KEPT_VARIABLES
+  if ! names="$(_hstack_session_secret_names)"; then
+    echo "hstack/$1: awk could not list the variables of this session, so NONE was dropped: it may hold secrets." >&2
+    return 0
+  fi
+  IFS=$'\n'
+  set -f
+  for name in $names; do
+    if _hstack_session_keeps "$name" "$launcher"; then
+      kept="$kept $name"
+      continue
+    fi
+    dropped="$dropped $name"
+    case "$name" in
+      [0-9]*|*[!A-Za-z0-9_]*) HSTACK_SESSION_UNSET+=(-u "$name") ;;
+      *) unset "$name" || HSTACK_SESSION_UNSET+=(-u "$name") ;;
+    esac
+  done
+  set +f
+  [ -z "$kept" ] || export HSTACK_AGENT_KEPT_VARIABLES="${kept# }"
+  # Quiet when a program starts the CLI: it named what it hands over, and it may read this stderr as the CLI's own.
+  if [ -n "$dropped" ] && [ "$launched" -eq 0 ]; then
+    echo "hstack/$1: this session starts without${dropped} (named like a secret, not allowed). To keep one, add its name to agent_sessions.allow_variables in the .hstack.yaml of the repository that holds $0 and run hstack sync there." >&2
+  fi
+  return 0
+}
+
+# _hstack_session_exec <real cli> <arguments...>: becomes the CLI, without the names bash could not unset.
+_hstack_session_exec() {
+  if [ "${#HSTACK_SESSION_UNSET[@]}" -gt 0 ]; then
+    exec /usr/bin/env "${HSTACK_SESSION_UNSET[@]}" "$@"
+  fi
+  exec "$@"
+}
+
+
 _real_claude() {
   # Skip EVERY ``.safety-hooks/bin`` directory on PATH, not just our
   # own. By convention, every file under any ``.safety-hooks/bin`` is
@@ -114,7 +213,7 @@ _real_claude() {
       .safety-hooks/bin|*/.safety-hooks/bin) continue ;;
     esac
     if [ -x "$p/claude" ]; then
-      exec "$p/claude" "$@"
+      _hstack_session_exec "$p/claude" "$@"
     fi
   done
   echo "hstack/claude: could not find real claude on PATH." >&2
@@ -138,4 +237,5 @@ if _contains_sudo "$@"; then
   fi
 fi
 
+_hstack_session_without_secrets claude
 _real_claude "$@"

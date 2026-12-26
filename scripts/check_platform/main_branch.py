@@ -1,8 +1,8 @@
 """Section ``main``: is the branch deploys ship from green?
 
 Two targets, the pytest proof rule of the fleet's reference consumer, the
-canonical default since 2026-11-14 (OPERATOR RULING 2026-11-12 "Weekly, 8-day
-proof" and 2026-11-13 "Valid until expiry"; ``hstack.pytest_proof_window``):
+canonical default since 2026-11-14 (OPERATOR RULING 2026-11-12, a weekly run and an
+8-day proof, and 2026-11-13, a proof is valid until it expires; ``hstack.pytest_proof_window``):
 
 * the branch TIP carries a green exact-SHA quality run (the reading the
   ``deploy`` section shares, ``check_platform.quality``). The full verification
@@ -15,7 +15,8 @@ proof" and 2026-11-13 "Valid until expiry"; ``hstack.pytest_proof_window``):
   run that reached one (``success`` or ``failure``; a cancelled or skipped run
   printed nothing and its job log is a 404), never re-derived. Without one it is the newest decided
   ``check_platform.branch_verdict_context`` status (the full verification),
-  green and stamped inside ``proof_ttl_hours``.
+  green and stamped inside ``proof_ttl_hours``, found by the proof-window walk
+  (``check_platform.proof_walk``): UNKNOWN when its commit ceiling stopped it.
 
 ``main_pytest_proof_window`` was ``main_pytest_72h_proof`` until the window
 became a knob with a 192 h default.
@@ -28,6 +29,7 @@ import re
 from datetime import UTC, datetime, timedelta
 
 from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, guarded, parse_instant
+from check_platform.proof_walk import undecided
 from check_platform.quality import COMMAND as QUALITY_COMMAND
 from check_platform.quality import Reading
 from check_platform.quality import read as read_quality
@@ -344,8 +346,8 @@ def _stamped_proof_row(ctx: Context) -> Row:
     decided, context, hours = reading.decided, ctx.board.branch_verdict_context, ctx.evidence.proof_ttl_hours
     refill = f"refill the window: {_full_run_command(ctx, reading.tip)}"
     if decided is None:
-        return Row(PROOF_ROW, SECTION, Status.FAIL, f"no decided `{context}` status on the newest "
-                   f"{reading.examined} first-parent commit(s)", target, (), refill)
+        status, value = undecided(reading.walked, reading.walk_stop, context, hours)
+        return Row(PROOF_ROW, SECTION, status, value, target, (), refill)
     if not reading.decided_green:
         return Row(PROOF_ROW, SECTION, Status.FAIL, f"RED on {decided.sha[:9]}: the newest decided `{context}` "
                    f"status is a failure{link_note(decided.run_url)}", target, links(decided.run_url),

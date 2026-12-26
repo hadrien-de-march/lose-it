@@ -34,7 +34,7 @@ _MAX_NESTING = 16
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # Reserved words that may precede a command in the same simple-command slot (`until ! pgrep ...; do ...`).
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "}"})
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _REDIRECT = re.compile(r"\d*(?:<>|<<?|>>?|&>>?|>&|<&)(.*)", re.DOTALL)
 _RAW_REDIRECT = re.compile(r"\d*(?:<>|<<?|>>?|&>>?|>&|<&)")  # the same operator in the RAW text (``_scan``)
@@ -71,7 +71,7 @@ def strip_heredocs(command: str) -> str:
                 ending.pop(0)
             continue
         out.append(line)
-        ending = [m.group(2) for m in _HEREDOC.finditer(line)]
+        ending = [m.group(2) for m in HEREDOC.finditer(line)]
     if ending:
         raise ShellReadError(f"heredoc {ending[0]!r} is not terminated")
     return "\n".join(out)
@@ -92,7 +92,7 @@ def _operator_at(command: str, i: int, operators: tuple[str, ...] = _OPERATORS) 
     return op
 
 
-def _substitution_close(command: str, i: int, opener: str) -> int:
+def substitution_close(command: str, i: int, opener: str) -> int:
     """Index of the character that closes the substitution whose inner text starts at ``i``: the next unescaped
     backtick for a backtick, else the ``)`` that balances it, quotes, escapes and nested parentheses respected."""
     depth, quote = 1, ""
@@ -118,7 +118,7 @@ def _substitution(command: str, i: int, opener: str, depth: int, scoped: bool) -
     if depth >= _MAX_NESTING:
         raise ShellReadError(f"substitutions nested over {_MAX_NESTING} deep")
     start = i + len(opener)
-    close = _substitution_close(command, start, opener)
+    close = substitution_close(command, start, opener)
     inner = _split(command[start:close], depth + 1, opener, scoped)
     return ([(ENTER, [""]), *inner, (LEAVE, [""])] if scoped else inner), close + 1
 

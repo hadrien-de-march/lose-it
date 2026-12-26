@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Age the worktree salvage stores: compress after 24 h, expire only what is provably redundant (hstack#6066).
 
-Ported from the reference consumer's salvage retention (OPERATOR ORDER 2026-12-08: *"the disk cleaning/archiving
-needs to be automated"*, after a hand gzip of 6.5 GiB of preserved patches). Run every tick by
+Ported from the reference consumer's salvage retention (OPERATOR ORDER 2026-12-08: disk cleaning and archiving
+are automated, after a hand gzip of 6.5 GiB of preserved patches). Run every tick by
 scripts/host-disk-reclaim-tick.sh (its ``retention`` step); the operator's doc is .claude/commands/clean-disk.md
 "Salvage stores".
 

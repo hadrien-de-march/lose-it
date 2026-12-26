@@ -184,10 +184,12 @@ def seed_from_mirror(request: Request) -> str:
         git_dir = require_trusted(request.mirror, request.mirror_owner)
         tags = mirror_tags(git_dir, request.tags)
         known = git(request.checkout, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags").splitlines()
-        if {f"{name} {obj}" for name, obj in tags.items()} <= set(known):
-            return f"this folder already holds the {len(tags)} tags of the mirror {request.mirror}"
         with tempfile.TemporaryDirectory(prefix="mirror-copy-", dir=own) as scratch:
-            for path in stage_mirror(git_dir, tags, Path(scratch) / "copy.git"):
+            # Checked even when the folder has it all: the same tag names do not prove the packs are whole.
+            staged = stage_mirror(git_dir, tags, Path(scratch) / "copy.git")
+            if {f"{name} {obj}" for name, obj in tags.items()} <= set(known):
+                return f"this folder already holds the {len(tags)} tags of the mirror {request.mirror}"
+            for path in staged:
                 path.replace(own / "objects" / "pack" / path.name)
     except (OSError, HistoryError) as exc:  # replaced while it was read, or unreadable
         raise MirrorUnusable(f"the mirror is broken: {exc}") from exc
@@ -208,6 +210,14 @@ def fetch_narrow(request: Request) -> None:
               f"+refs/tags/{request.tags}:refs/tags/{request.tags}")
     except HistoryError as exc:
         raise MirrorUnusable(f"the fetch on top of the mirror failed: {exc}") from exc
+
+
+def drop_other_refs(request: Request) -> None:
+    """Remove the branches and tags an earlier job left in this folder, so every job reads the same refs."""
+    base, tags = f"refs/remotes/origin/{request.base}", f"refs/tags/{request.tags}"
+    refs = git(request.checkout, "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/tags").splitlines()
+    others = [ref for ref in refs if ref != base and not fnmatch.fnmatchcase(ref, tags)]
+    git(request.checkout, "update-ref", "--no-deref", "--stdin", stdin="".join(f"delete {ref}\n" for ref in others))
 
 
 def fetch_everything(request: Request) -> None:
@@ -236,7 +246,11 @@ def require_checkout(request: Request) -> None:
 
 def require_history(request: Request) -> None:
     """The base branch is there and nothing is cut short."""
-    git(request.checkout, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{request.base}^{{commit}}")
+    ref = f"refs/remotes/origin/{request.base}"
+    try:
+        git(request.checkout, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    except HistoryError as exc:
+        raise HistoryError(f"{request.checkout} has no {ref} after the fetch: {exc}") from exc
     if git(request.checkout, "rev-parse", "--is-shallow-repository").strip() != "false":
         raise HistoryError(f"the history of {request.checkout} is still cut short after the fetch")
 
@@ -247,6 +261,7 @@ def give_history(request: Request) -> None:
     try:
         say(seed_from_mirror(request))
         fetch_narrow(request)
+        drop_other_refs(request)
         what = f"{request.base}, the tags {request.tags} and {request.sha}"
     except MirrorUnusable as exc:
         say(f"{exc}; fetching every branch and tag from the remote")

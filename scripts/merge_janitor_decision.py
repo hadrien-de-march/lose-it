@@ -75,7 +75,7 @@ reported and the PR is tried again next tick. It never fires on a head that
 already carries a verdict (row 9 and the rows after row 11 judge those).
 
 Row 20 exists because a consumer may decide its required check gates something other than merges.
-lose-it's OPERATOR RULINGS of 2026-09-26 (*"not for merge"*, then *"YOU DO NOT NEED QUALITY"*) say
+lose-it's OPERATOR RULINGS of 2026-09-26 (``quality`` is not for merges, and a merge does not need it) say
 ``quality`` gates DEPLOYS only. Such a consumer sets ``CheckFact.gates_merge=False``. Rows 15-18 then do not
 fire: the PR merges whether the check is queued, running, missing, unreadable or red, and the reason still names
 the check's status, so a non-green check merged this way is reported, never hidden. Row 20 sits AFTER rows 1-14,
@@ -96,7 +96,7 @@ through to the check rows with no deferral prepared.
 
 Ownership is not an input of THIS table, but the janitor still honours it: after the review, the required
 check and mergeability, ``merge_sweep_wrapper.merge`` refuses the tick while another handler holds a live
-writer lease on the PR (CLAUDE.md, "Agent PR Review"), and the consumer's merge wrapper re-validates the
+writer lease on the PR (the pre-merge preconditions), and the consumer's merge wrapper re-validates the
 review, the checks and mergeability on the exact head before merging. The idle-takeover rule governs pushes,
 never this merge.
 """

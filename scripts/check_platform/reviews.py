@@ -1,8 +1,8 @@
 """``reviews`` section: the operator's review targets, graded daily over the PRs merged in the last 7 days.
 
-OPERATOR goal (2026-11-25, the platform goals of ShapeVibeManager and TravelVibeManager), verbatim: "median rounds to
-merge ≤ 2; reviewer wait p90 ≤ 5 min; every reviewer rung at 0.15-0.25 HIGH/review and ≤ 1 MEDIUM/review (measured
-daily)". Until hstack#4862 every consumer measured them by hand, and #4864 recorded the row design this follows.
+OPERATOR goal (2026-11-25, the platform goals of ShapeVibeManager and TravelVibeManager): median rounds to
+merge ≤ 2; reviewer wait p90 ≤ 5 min; every reviewer rung at 0.15-0.25 HIGH/review and ≤ 1 MEDIUM/review, measured
+daily. Until hstack#4862 every consumer measured them by hand, and #4864 recorded the row design this follows.
 The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DECIDED on hstack#4862, comment
 7455783566); the HIGH band is unchanged.
 
@@ -56,7 +56,7 @@ from pathlib import Path
 from check_platform import reviews_listing, reviews_medium, reviews_pool, reviews_read
 from check_platform.consumer_census import MANIFEST, managed_paths
 from check_platform.context import Context
-from check_platform.reviews_read import UNNAMED, Review
+from check_platform.reviews_read import MIN_REVIEWS, UNNAMED, Review
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 
 SECTION = "reviews"
@@ -73,10 +73,9 @@ HIGH_BAND = (0.15, 0.25)
 #: OPERATOR decision 2026-12-15: at most 1 MEDIUM per review (was 3.0 from 2026-12-06), recorded on
 #: hstack#4862, comment 7748667806.
 MEDIUM_MAX = 1.0
-MIN_REVIEWS = 20
 #: Reviewer engines that answered a review in the window: one is a single point of failure (row a25).
 MIN_HEALTHY_RUNGS = 2
-#: OPERATOR ruling 2026-11-23, "so callibrate so that on a similar PR, all models give the same ratios": two rungs
+#: OPERATOR ruling 2026-11-23: every model gives the same ratios on a similar PR. Two rungs
 #: match when their HIGH per review on the PRs BOTH reviewed differs by at most this (the band's own half-width).
 AGREEMENT_TOLERANCE = 0.05
 WINDOW = f"merged in the last {reviews_listing.WINDOW_DAYS} days"
@@ -147,7 +146,8 @@ def _wait_row(reviews: Sequence[Review]) -> Row:
 
 
 def _count(review: Review, severity: str) -> int:
-    return review.high if severity == "high" else review.medium
+    """A HIGH a later round re-posts is the same finding, so it counts once, in the round that found it."""
+    return review.high - review.carried_high if severity == "high" else review.medium
 
 
 def _rate_value(rows: Sequence[Review], severity: str) -> tuple[float, str]:
@@ -196,7 +196,7 @@ def _large(rows: Sequence[Review], large_lines: int, synced: frozenset[str]) -> 
         if own is None:
             cut += 1
         elif own >= large_lines:
-            high.append(review.high)
+            high.append(_count(review, "high"))
         else:
             mostly += 1
     why = [f"{mostly} on PRs under {large_lines} lines once synced files are left out"] if mostly else []

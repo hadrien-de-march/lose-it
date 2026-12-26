@@ -29,7 +29,7 @@ from check_platform.rows import Row, Status
 
 SECTION: Final = "merge_flow"
 ROW: Final = "urgent_lane_review"
-#: Founders' decision 2026-12-17 (danger plan, "After the merge, always"): no verdict 2 h after a lane merge is FAIL,
+#: Founders' decision 2026-12-17 (danger plan, always after the merge): no verdict 2 h after a lane merge is FAIL,
 FAIL_AFTER: Final = timedelta(hours=2)
 #: and 6 h after it DANGER.
 DANGER_AFTER: Final = timedelta(hours=6)

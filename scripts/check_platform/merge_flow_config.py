@@ -7,6 +7,7 @@ guarded row turns into UNKNOWN, never a silent default::
 
     merge_flow:
       open_pr_bound: 10               # merge_flow_open_prs FAILs at this many open PRs or more (drafts count)
+      green_to_merge_minutes: 10      # merge_flow_green_to_merge_latency FAILs when its p90 is above this
       dispatch_target_per_day: 3      # main_deploy_candidate_dispatches WARNs above this many not-success a day
       dispatch_classes:               # label -> ref (exact) or ref prefix (ending in `-` or `/`), in report order
         refresher tags: proof-refresh-
@@ -27,10 +28,13 @@ from pathlib import Path
 from typing import Final
 
 SECTION: Final = "merge_flow"
-KEYS: Final = frozenset({"open_pr_bound", "dispatch_target_per_day", "dispatch_classes", "post_merge"})
+KEYS: Final = frozenset({"open_pr_bound", "green_to_merge_minutes", "dispatch_target_per_day", "dispatch_classes",
+                         "post_merge"})
 POST_MERGE_KEYS: Final = frozenset({"workflow", "job", "needle", "max_age_hours"})
 #: The reference consumer's standing goal, "Merges flow: < 10 open PRs".
 DEFAULT_OPEN_PR_BOUND: Final = 10
+#: The reference's bound on the p90 from a verdict to its merge (its goal is 3 minutes).
+DEFAULT_GREEN_TO_MERGE: Final = 10
 #: The reference consumer's retro target: at most 3 not-success deploy-candidate dispatches a day.
 DEFAULT_DISPATCH_TARGET: Final = 3
 #: Three missed fires of a 6-hourly refresher.
@@ -57,6 +61,7 @@ class Settings:
     dispatch_target_per_day: int = DEFAULT_DISPATCH_TARGET
     dispatch_classes: tuple[tuple[str, str], ...] = ()
     post_merge: PostMerge | None = None
+    green_to_merge_minutes: int = DEFAULT_GREEN_TO_MERGE
 
 
 def _count(path: Path, where: str, raw: object, minimum: int) -> int:
@@ -104,7 +109,9 @@ def parse(path: Path, config: Mapping[object, object]) -> Settings:
         _count(path, f"{SECTION}.open_pr_bound", block.get("open_pr_bound", DEFAULT_OPEN_PR_BOUND), 1),
         _count(path, f"{SECTION}.dispatch_target_per_day",
                block.get("dispatch_target_per_day", DEFAULT_DISPATCH_TARGET), 0),
-        _classes(path, block.get("dispatch_classes")), _post_merge(path, block.get("post_merge")))
+        _classes(path, block.get("dispatch_classes")), _post_merge(path, block.get("post_merge")),
+        _count(path, f"{SECTION}.green_to_merge_minutes",
+               block.get("green_to_merge_minutes", DEFAULT_GREEN_TO_MERGE), 1))
 
 
 def _read(path: Path) -> dict[object, object]:

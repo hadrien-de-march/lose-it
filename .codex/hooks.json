@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "root=$(git rev-parse --show-toplevel) && test -r \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: missing repository stop handler; child completion is unverified\" >&2; exit 0; }; python3 -I \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: handler failed; child completion is unverified\" >&2; exit 0; }",
+            "command": "root=$(git rev-parse --show-toplevel) && test -r \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: missing repository stop handler; child completion is unverified\" >&2; echo '{\"systemMessage\":\"hstack/codex-subagent-stop: missing repository stop handler; child completion is unverified\"}'; exit 0; }; python3 -I \"$root/scripts/codex_subagent_stop.py\" || { echo \"hstack/codex-subagent-stop: handler failed; child completion is unverified\" >&2; echo '{\"systemMessage\":\"hstack/codex-subagent-stop: handler failed; child completion is unverified\"}'; exit 0; }",
             "timeout": 60
           }
         ]

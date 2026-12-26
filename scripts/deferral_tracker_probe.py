@@ -125,9 +125,10 @@ TRACKER_BODY_SEARCH = "\"Source SHA\" in:body"
 # Also the precedence order used to pick the strongest evidence across a
 # tracker's whole ClosedEvent history; ``open`` never competes.
 CLOSURE_CATEGORIES = (
-    "pull-request", "disposition", "commit-closer", "other-closer", "manual", "open",
+    "pull-request", "disposition", "sections-done", "commit-closer", "other-closer", "manual", "open",
 )
-# A reviewed disposition also accounts for a manual closure (disposition_evidence).
+# A reviewed disposition also accounts for a manual closure (disposition_evidence), and so do the watchdog's
+# own done marks on every section of a theme tracker (deferral_marks_closure).
 # Otherwise only a tracker closed BY a merged pull request is certainly accounted for.
 #
 # There used to be two commit categories, splitting on whether an associated
@@ -154,7 +155,7 @@ CLOSURE_CATEGORIES = (
 # (review of hstack#1576). The one exception asks a different question: a commit
 # that IS the merge commit of a merged pull request is judged as that pull
 # request's closure, the same checks included (hstack#2389).
-ACCOUNTED_FOR = ("pull-request", "disposition")
+ACCOUNTED_FOR = ("pull-request", "disposition", "sections-done")
 
 # The ClosedEvent history is PAGED TO EXHAUSTION, never windowed: a tracker
 # closed by its merged fix PR and then closed by hand N more times has that PR

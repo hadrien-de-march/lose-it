@@ -27,12 +27,16 @@ import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
-from check_platform import gh_floor_stop, kpi_schedule, main_red_watch, programme_ping
+from check_platform import gh_floor_stop, kpi_schedule, machine_watch, main_red_watch, programme_ping
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
-from check_platform.context import CACHE_NAME, Context, GhReader, pinned_gh, state_dir
+from check_platform.api_ledger import run_order
+from check_platform.context import CACHE_NAME, Context, GhReader, GhRunner, pinned_gh, state_dir
 from check_platform.declared_sections import SectionError, board_registry, without_repeated_ids
 from check_platform.gh_callers import declare_board_caller
+from check_platform.machine_readings import Inputs
+from check_platform.machine_disk_watch import board_tick as disk_tick
+from check_platform.machine_share_watch import board_tick as share_tick
 from check_platform.pool_queue_wait import ledger_of
 from check_platform.render import board_payload, render_json, render_table
 from check_platform.rows import BOARD_COMMAND, EXIT_UNKNOWN, MeasureError, Row, Status, exit_code, unknown_row
@@ -93,13 +97,14 @@ def _refuse_mode_options(parser: argparse.ArgumentParser, args: argparse.Namespa
 def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collector] | None = None,
                      clock: SectionClock | None = None) -> dict[str, list[Row]]:
     """Run each section, timed and bounded by ``clock`` (hstack#6443); one that raises, returns nothing or runs past
-    its deadline is ONE UNKNOWN row, never a crash, and the next section runs."""
+    its deadline is ONE UNKNOWN row, never a crash, and the next section runs. The call ledger's own section runs
+    last (``api_ledger.run_order``) and keeps its place in the answer."""
     registry = board_registry(SECTIONS, ctx.board.sections) if registry is None else registry
     clock = SectionClock(ctx.board.section_deadline_seconds) if clock is None else clock
     out: dict[str, list[Row]] = {}
-    for name in names:
+    for name in run_order(names):
         try:
-            with clock.section(name):
+            with clock.section(name), api_budget.booked(ctx.gh, name):
                 rows = registry[name](ctx)
             if not rows:
                 raise RuntimeError(f"section {name} produced no row, so it proved nothing")
@@ -107,8 +112,9 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
             rows = [deadline_row(name, exc)]
         except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
             rows = [unknown_row(f"{name}_section", name, "the section runs", exc)]
+        api_budget.note_rows(ctx.gh, name, rows)
         out[name] = rows
-    return without_repeated_ids(out, ctx.board.sections)
+    return without_repeated_ids({name: out[name] for name in names}, ctx.board.sections)
 
 
 def not_ready(ctx: Context) -> str:
@@ -125,7 +131,7 @@ def save_answers(ctx: Context) -> bool:
     """Save the answers the run still holds back; ``False``, with the cause on stderr, when they cannot be saved."""
     try:
         ctx.gh.flush()
-    except OSError as exc:
+    except (OSError, MeasureError) as exc:
         print(f"check-platform: the answers of this run were NOT saved in {state_dir(ctx.board, ctx.home)}, so "
               f"the next run reads them again: {exc}", file=sys.stderr)
         return False
@@ -241,10 +247,24 @@ def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
     return ""
 
 
+def _machine_watches(evidence: EvidenceConfig, board: board_config.BoardConfig, repo_root: Path,
+                     runner: GhRunner) -> tuple[int, int, int]:
+    """The exits of the machine use watch (``machine_watch.py``), of the CI disk watch (``machine_disk_watch.py``)
+    and of the machine share watch (``machine_share_watch.py``): offline, all read stored measures only."""
+    folder, now = state_dir(board, Path.home()), datetime.now(UTC)
+    reader = GhReader(folder / CACHE_NAME, now, offline=True, runner=runner)
+    ctx = Context(repo_root=Path(repo_root).resolve(), now=now, gh=reader, evidence=evidence, board=board,
+                  offline=True)
+    stored = Inputs(ctx.repo_root, ctx.home, now, ctx.cost_dir)
+    used = machine_watch.board_tick(folder, stored, board.room_listeners)
+    return used, disk_tick(folder, stored, board.room_listeners), share_tick(folder, ctx, board.room_listeners)
+
+
 def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
     the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
-    row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b), unless the archive deferred. The exit is the
+    row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b) and the
+    three machine watches (:func:`_machine_watches`, row a33), unless the archive deferred. The exit is the
     first FAILURE in that order; a deferral (75) of one never hides a failure of the next."""
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
@@ -270,7 +290,7 @@ def tick_main(now: datetime, repo_root: Path) -> int:
     red = main_red_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), Path(repo_root).resolve(),
                                     evidence.repo, board.room_listeners, runner,
                                     gate_starvation.when_in(board.timezone))
-    for watched in (ping, watch, red):
+    for watched in (ping, watch, red, *_machine_watches(evidence, board, repo_root, runner)):
         code = programme_ping.after_archive(code, watched)
     return code
 

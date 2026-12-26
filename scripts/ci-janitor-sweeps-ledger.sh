@@ -37,7 +37,7 @@ janitor_closed_prs_of_run() {
 # `exit 1`s. It used to end the WHOLE tick there: every later sweep was skipped,
 # so one stuck run in sweep 1 left sweeps 2-5 undone until an operator noticed,
 # and the log could not say whether the cause would clear by itself. Operator
-# ruling on the donor (2026-09-07): "red on mutations, green on probes".
+# ruling on the donor (2026-09-07): red on mutations, green on probes.
 #
 # Each mutation now runs under janitor_guarded, in a subshell, so its `exit 1`
 # ends the helper and not the tick. What killed it is classified from its own
@@ -358,8 +358,8 @@ janitor_probe_outcome() {
 }
 
 # janitor_contain_probe_fault <sweep> <what> [gh_diagnostic]
-# — the probe half of the donor's 2026-09-07 ruling, "red on mutations, green
-#   on probes". A sweep-level READ failed: a run listing, the open-PR listing,
+# — the probe half of the donor's 2026-09-07 ruling, red on mutations, green
+#   on probes. A sweep-level READ failed: a run listing, the open-PR listing,
 #   the Main CI head/run-list/decision, a per-run sweep-4 probe. It used to
 #   `exit 1` on the spot, so one rate-limited listing in sweep 1 left sweeps 2-5
 #   undone for the whole tick. Now the fault is recorded in the ledger

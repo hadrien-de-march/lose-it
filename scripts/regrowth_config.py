@@ -24,6 +24,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 DEFAULT_LIMIT = 2000
+#: A test file may be twice as long as other code.
+DEFAULT_TEST_LIMIT = 800
 DEFAULT_FREE_LINES = 40
 DEFAULT_CODE_PER_PROSE = 3
 DEFAULT_RESEARCH_PATHS = ("coordination/", "research/")
@@ -31,7 +33,7 @@ DEFAULT_SUFFIXES = (
     ".py", ".sh", ".bash", ".zsh", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".swift", ".kt",
     ".sql", ".toml", ".yml", ".yaml", ".md",
 )
-GROWTH_KEYS = ("limit", "exempt_paths", "suffixes")
+GROWTH_KEYS = ("limit", "test_limit", "exempt_paths", "suffixes")
 PROSE_KEYS = ("free_lines", "code_per_prose", "exempt_paths")
 HYGIENE_KEYS = ("kinds", "exempt_paths")
 HYGIENE_KINDS = ("profanity", "chat quote", "session link", "private path", "assistant as reason", "manual as reason",
@@ -47,6 +49,7 @@ class FileGrowthPolicy:
 
     enabled: bool = True
     limit: int = DEFAULT_LIMIT
+    test_limit: int = DEFAULT_TEST_LIMIT
     exempt_paths: tuple[str, ...] = DEFAULT_RESEARCH_PATHS
     suffixes: tuple[str, ...] = DEFAULT_SUFFIXES
 
@@ -77,6 +80,8 @@ class RegrowthPolicy:
     file_growth: FileGrowthPolicy = FileGrowthPolicy()
     added_prose: AddedProsePolicy = AddedProsePolicy()
     source_hygiene: SourceHygienePolicy = SourceHygienePolicy()
+    #: ``quality.block_size_cap``: the limits of a class, a literal table and a script function (``block_size.py``).
+    block_size_cap: bool = True
 
 
 def _settings(raw: dict[object, object], key: str, allowed: tuple[str, ...]) -> dict[object, object] | None:
@@ -124,6 +129,7 @@ def parse_regrowth(raw: dict[object, object], valid_path: Callable[[object], boo
     if (block := _settings(raw, "file_growth", GROWTH_KEYS)) is not None:
         growth = FileGrowthPolicy(
             limit=_count(block, "file_growth", "limit", DEFAULT_LIMIT),
+            test_limit=_count(block, "file_growth", "test_limit", DEFAULT_TEST_LIMIT),
             exempt_paths=_paths(block, "file_growth", valid_path),
             suffixes=_strings(block.get("suffixes", list(DEFAULT_SUFFIXES)), "file_growth.suffixes", _suffix,
                               "a file suffix like '.py'"),
@@ -138,4 +144,7 @@ def parse_regrowth(raw: dict[object, object], valid_path: Callable[[object], boo
         kinds = _strings(block.get("kinds", list(DEFAULT_HYGIENE_KINDS)), "source_hygiene.kinds",
                          lambda kind: kind in HYGIENE_KINDS, f"one of: {', '.join(HYGIENE_KINDS)}")
         hygiene = SourceHygienePolicy(kinds=kinds, exempt_paths=_paths(block, "source_hygiene", valid_path))
-    return RegrowthPolicy(growth, prose, hygiene)
+    blocks = raw.get("block_size_cap", True)
+    if not isinstance(blocks, bool):
+        raise ValueError(f"`quality.block_size_cap` must be true or false; got {blocks!r}")
+    return RegrowthPolicy(growth, prose, hygiene, blocks)

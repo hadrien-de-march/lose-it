@@ -116,16 +116,6 @@ _claim_report_unblocking_options() {
   return 0
 }
 
-# One ``clean --auto-safe`` pass for an exhausted claim: this agent's slots (``agent``) or, because disk is
-# shared by every agent of the repo, the whole pool's (``disk``).
-_claim_auto_safe_clean() {
-  if [[ "$1" == "disk" ]]; then
-    cmd_clean --auto-safe
-  else
-    cmd_clean "$agent" --auto-safe
-  fi
-}
-
 # What ran out, for the cleanup notices: the pool's slots, or (hstack#3309) the free disk a fresh checkout needs.
 _claim_exhaustion_cause() {
   if [[ -n "${disk_refusal:-}" ]]; then
@@ -220,46 +210,26 @@ _claim_count_skip_reasons() {
   return 0
 }
 
-# On an exhausted pool, run one clean --auto-safe pass and, if it released a slot, retry the claim once
+# On an exhausted pool, hand the cleanup to the unlocked parent, which retries the claim once if it released a slot. A
+# claim inside a caller's transaction has no such parent: it says so, and cleans nothing under the mutex it cannot leave.
 # Split out of cmd_claim for the size cap (#1489) and called in place, so it runs in cmd_claim's scope.
 _claim_retry_after_auto_clean() {
   # Cleanup must not revisit a slot whose ownership or process state
   # this scan could not safely authorize, even if its metadata points elsewhere.
-  if [[ "$WORKTREE_CLAIM_AUTO_CLEAN_REFUSED" -eq 0 && "${HSTACK_WORKTREE_AUTO_CLEAN:-1}" != "0" && "${HSTACK_WORKTREE_AUTO_CLEAN_RETRIED:-0}" != "1" ]]; then
-    if [[ -n "$CLAIM_DEFER_REPORT" ]]; then
-      _claim_defer_clean
-      return 0
-    fi
-    echo "worktree-claim: $(_claim_exhaustion_cause); attempting one auto-safe cleanup pass before failing." >&2
-    local clean_output clean_diag clean_rc=0 clean_scope=agent
-    [[ -z "$disk_refusal" ]] || clean_scope=disk
-    _worktree_capture clean_output clean_diag _claim_auto_safe_clean "$clean_scope" || clean_rc=$?
-    if [[ "$clean_rc" -eq 0 ]]; then printf '%s\n' "$clean_output" >&2; fi
-    [[ -z "$clean_diag" ]] || printf '%s\n' "$clean_diag" >&2
-    # A failed copy of one stale slot is reported in clean_output; a slot released beside it still serves.
-    if [[ "$clean_rc" -ne 0 && "$clean_rc" -ne "$CLEAN_PRESERVE_FAILED_RC" && "$clean_rc" -ne "$CLEAN_SIZE_UNMEASURED_RC" ]]; then
-      echo "ERROR: auto-safe cleanup command failed before claim retry (exit=$clean_rc)." >&2
-      { __r__claim_retry_after_auto_clean="$clean_rc"; return 0; }
-    fi
-    # Read by _claim_report_disk_refusal in whichever claim ends up refusing, to name what is left to reclaim.
-    ADMISSION_CLEAN_OUTPUT="$clean_output"
-    # A glob, not ``printf | grep -q``: under pipefail grep's early exit SIGPIPEs printf into a false "no".
-    if [[ "$clean_output" == *action=release* ]]; then
-      # The retry keeps every request of this claim: its checkout mode and its --urgent reason (hstack#4582).
-      HSTACK_WORKTREE_AUTO_CLEAN_RETRIED=1 cmd_claim "$agent" ${CLAIM_CHECKOUT_REQUEST:+"--${CLAIM_CHECKOUT_REQUEST}"} \
-        ${CLAIM_URGENT_REASON:+"--urgent=${CLAIM_URGENT_REASON}"}
-      { __r__claim_retry_after_auto_clean=$?; return 0; }
-    fi
+  [[ "$WORKTREE_CLAIM_AUTO_CLEAN_REFUSED" -eq 0 && "${HSTACK_WORKTREE_AUTO_CLEAN:-1}" != "0" && "${HSTACK_WORKTREE_AUTO_CLEAN_RETRIED:-0}" != "1" ]] || return 0
+  if [[ -n "$CLAIM_DEFER_REPORT" ]]; then
+    _claim_defer_clean
+    return 0
   fi
-  return 0
+  echo "worktree-claim: $(_claim_exhaustion_cause); no cleanup is run, because this claim is inside its caller's mutex transaction and every claim on this host would wait for that walk. End the transaction, run 'bash ${_wc_entry} clean --auto-safe' (the hourly reclaim runs it too), then claim again." >&2
 }
 
 # hstack#2981: a top-level ``claim`` no longer runs its exhausted-pool cleanup under the mutex. The claim runs
 # under the mutex in a child; when that child finds the pool exhausted it writes its exhaustion report to a file
 # and exits CLAIM_DEFER_CLEAN_RC instead of cleaning in-process. The unlocked parent then runs ``clean
 # --auto-safe`` with the per-slot mutex (hstack#2970) and, exactly as before, retries once under the mutex only
-# if a slot was released, else prints the child's report and fails. A claim inside a caller's transaction keeps
-# the in-process cleanup: it cannot leave a mutex it does not own.
+# if a slot was released, else prints the child's report and fails. A claim inside a caller's transaction runs
+# no cleanup: it cannot leave a mutex it does not own.
 CLAIM_DEFER_CLEAN_RC=86
 # The same deferral for a claim refused by disk admission (hstack#3309): its cleanup covers the whole pool.
 CLAIM_DEFER_DISK_CLEAN_RC=87
@@ -316,15 +286,21 @@ _claim_refusal_eval_line() {
 }
 
 # ``_claim_locked_child <report-file|""> claim <agent> ...``: one claim attempt under the mutex, held at most
-# CLAIM_HOLD_BOUND_SECONDS (hstack#5683); an empty report file means the attempt may not defer (the retry).
+# CLAIM_HOLD_BOUND_SECONDS (hstack#5683); an empty report file means the attempt may not defer (the retry). The
+# wait for the mutex is what is left of the claim's limit, unless the caller set its own.
 _claim_locked_child() {
-  local report="$1"
+  local report="$1" rc=0
   shift
+  _claim_limit_left 0 "$CLAIM_ANSWER_RESERVE_SECONDS"
+  local wait_limit="${HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS:-$CLAIM_LEFT}"
   HSTACK_WORKTREE_CLAIM_DEFER_REPORT="$report" HSTACK_WORKTREE_CLAIM_CALLER_PID="$PPID" \
     HSTACK_WORKTREE_CLAIM_PARENT_PID="$$" HSTACK_WORKTREE_CLAIM_HANDOFF="$CLAIM_SPLIT_HANDOFF" \
     HSTACK_WORKTREE_CLAIM_CARRY="$CLAIM_SPLIT_CARRY" HSTACK_WORKTREE_CLAIM_START="$CLAIM_SPLIT_START" \
     HSTACK_WORKTREE_CLAIM_ESTIMATE="$CLAIM_SPLIT_ESTIMATE" HSTACK_WORKTREE_CLAIM_ESTIMATE_NOTE="$CLAIM_SPLIT_ESTIMATE_NOTE" \
-    python3 "$_wc_dir/worktree_mutation_lock.py" --exec-bounded "$CLAIM_HOLD_BOUND_SECONDS" "$BASH" "$_wc_entry" "$@"
+    HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS="$wait_limit" \
+    python3 "$_wc_dir/worktree_mutation_lock.py" --exec-bounded "$CLAIM_HOLD_BOUND_SECONDS" "$BASH" "$_wc_entry" "$@" || rc=$?
+  [[ "$rc" -ne 75 ]] || echo "ERROR: worktree-claim: the shared mutex stayed busy for the ${wait_limit} s this claim could wait (${claim_limit_env_var_name}=${CLAIM_TIME_LIMIT}); its holder is named above. Nothing was claimed: claim again in a minute." >&2
+  return "$rc"
 }
 
 _claim_two_phase() {
@@ -351,11 +327,11 @@ _claim_two_phase() {
   return "$rc"
 }
 
-# The unlocked half of an exhausted claim: one per-slot ``clean --auto-safe``, then the locked retry when it
-# released a slot, else the locked attempt's own exhaustion report. A claim refused by disk admission
-# (CLAIM_DEFER_DISK_CLEAN_RC) reaps every agent's idle slots, since disk is shared, and names what is left.
+# The unlocked half of an exhausted claim: one per-slot ``clean --auto-safe`` within the claim's limit
+# (_claim_clean_within_limit), then the locked retry when it released a slot, else the locked attempt's own exhaustion
+# report. A claim refused by disk admission (CLAIM_DEFER_DISK_CLEAN_RC) reaps every agent's idle slots, since disk is shared, and names what is left.
 _claim_after_deferred_clean() {
-  local report="$1" deferred_rc="$2" agent clean_output clean_diag clean_rc=0 rc=0
+  local report="$1" deferred_rc="$2" agent clean_output="" clean_diag="" clean_unfinished="" clean_log="" clean_rc=0 rc=0
   shift 2
   if ! agent="$(normalize_agent_slug "$(_claim_agent_arg "${@:2}")")" || [[ -z "$agent" ]]; then
     echo "ERROR: claim: the locked claim deferred its cleanup but agent '$(_claim_agent_arg "${@:2}")' does not normalize; nothing was cleaned." >&2
@@ -363,12 +339,11 @@ _claim_after_deferred_clean() {
   fi
   local clean_scope=agent
   [[ "$deferred_rc" -ne "$CLAIM_DEFER_DISK_CLEAN_RC" ]] || clean_scope=disk
-  CLEAN_PER_SLOT_MUTEX=1
-  _worktree_capture clean_output clean_diag _claim_auto_safe_clean "$clean_scope" || clean_rc=$?
-  if [[ "$clean_rc" -eq 0 ]]; then printf '%s\n' "$clean_output" >&2; fi
-  [[ -z "$clean_diag" ]] || printf '%s\n' "$clean_diag" >&2
+  _claim_clean_within_limit "$clean_scope" || clean_rc=$?
   # A failed copy of one stale slot is reported in clean_output; a slot released beside it still serves.
-  if [[ "$clean_rc" -ne 0 && "$clean_rc" -ne "$CLEAN_PRESERVE_FAILED_RC" && "$clean_rc" -ne "$CLEAN_SIZE_UNMEASURED_RC" ]]; then
+  if _claim_budget_complete_status "$clean_rc"; then printf '%s\n' "$clean_output" >&2; fi
+  [[ -z "$clean_diag" ]] || printf '%s\n' "$clean_diag" >&2
+  if ! _claim_budget_complete_status "$clean_rc"; then
     echo "ERROR: auto-safe cleanup command failed before claim retry (exit=$clean_rc)." >&2
     return "$clean_rc"
   fi
@@ -378,6 +353,8 @@ _claim_after_deferred_clean() {
     cat "$report" >&2 || echo "ERROR: claim: cannot read the exhaustion report '$report'." >&2
     rc=1
   fi
-  [[ "$rc" -eq 0 || "$deferred_rc" -ne "$CLAIM_DEFER_DISK_CLEAN_RC" ]] || _admission_report_reclaimable "$clean_output"
+  [[ "$rc" -ne 0 ]] || return 0
+  _claim_report_cleanup_left
+  [[ "$deferred_rc" -ne "$CLAIM_DEFER_DISK_CLEAN_RC" ]] || _admission_report_reclaimable "$clean_output"
   return "$rc"
 }

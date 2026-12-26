@@ -1,6 +1,6 @@
 """``host`` rows ``room_ask/questions`` and ``room_ask/hook/<runtime>``: did the agents' questions reach Telegram?
 
-OPERATOR ORDER 2026-12-09 ~08:35 Paris, verbatim: *"another if the questions are not reported in telegram"*. A
+OPERATOR ORDER 2026-12-09 ~08:35 Paris: the board FAILs when a question is not reported in Telegram. A
 Claude, Codex or Grok session's question to the operator is posted in its room by the runtime's ask hook, and the
 room's Telegram mirror sends it to his phone. Each step leaves a trace on this host: the hook appends one line per
 event to ``~/.hstack/agent-room/ask-audit.jsonl`` (``hstack.agent_room.ask_settings.audit``: ``question`` with the

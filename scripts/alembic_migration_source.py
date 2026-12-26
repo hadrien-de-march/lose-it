@@ -11,21 +11,26 @@ from collections.abc import Iterator, Sequence
 from typing import Final
 
 REASON_NAME: Final = "migration_class_reason"
+GATE_NAME: Final = "migration_data_gate"
+APPLIED_NAME: Final = "migration_data_gate_applied"
+#: The literals that hold a sentence for the reader, never SQL.
+_SENTENCES: Final = frozenset({REASON_NAME, GATE_NAME, APPLIED_NAME})
 #: What a part of a built string reads as when it is neither a string nor a plain variable.
 UNREAD: Final = "{}"
 #: What holds code that runs later than the statement it stands in, or never.
 _DEFERRED: Final = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)
 
 
-def _is_reason(node: ast.stmt) -> bool:
+def _is_sentence(node: ast.stmt) -> bool:
     targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return any(isinstance(target, ast.Name) and target.id == REASON_NAME for target in targets)
+    return any(isinstance(target, ast.Name) and target.id in _SENTENCES for target in targets)
 
 
-def applied_nodes(tree: ast.Module) -> list[ast.AST]:
-    """Every node outside ``downgrade()`` and the reason, docstrings excluded: what applying the revision reads."""
+def applied_nodes(tree: ast.Module, *, revision: bool = True) -> list[ast.AST]:
+    """What applying it reads: all nodes but docstrings, the declared sentences and a ``revision``'s ``downgrade()``."""
     nodes = [node for top in tree.body
-             if not (isinstance(top, ast.FunctionDef) and top.name == "downgrade") and not _is_reason(top)
+             if not (revision and isinstance(top, ast.FunctionDef) and top.name == "downgrade")
+             and not _is_sentence(top)
              for node in ast.walk(top)]
     scopes = [tree, *(n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))]
     docstrings = {id(scope.body[0].value) for scope in scopes
@@ -63,7 +68,7 @@ def called(node: ast.Call) -> str:
 
 
 def bindings(node: ast.AST) -> list[tuple[ast.AST, ast.expr]]:
-    """Each (target, value) this node binds: assignments, ``with ... as``, loops, ``:=`` and parameter defaults."""
+    """Each (target, value) this node binds: assignments, ``with ... as``, loops, ``match``, ``:=``, defaults."""
     if isinstance(node, ast.Assign):
         return [(target, node.value) for target in node.targets]
     if isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
@@ -75,7 +80,41 @@ def bindings(node: ast.AST) -> list[tuple[ast.AST, ast.expr]]:
         defaults = [*zip(positional[len(positional) - len(node.defaults):], node.defaults),
                     *zip(node.kwonlyargs, node.kw_defaults)]
         return [(ast.Name(arg.arg), value) for arg, value in defaults if value is not None]
-    return [(node.target, node.iter)] if isinstance(node, (ast.For, ast.comprehension)) else []
+    if isinstance(node, ast.Match):
+        return [(ast.Name(name), node.subject) for case in node.cases for part in ast.walk(case.pattern)
+                for name in bound_names(part)]
+    return [(node.target, node.iter)] if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) else []
+
+
+def bound_names(node: ast.AST) -> list[str]:
+    """Every name this one node binds, parameters aside: an assignment or ``del``, a ``def``, a class, an import,
+    ``except ... as`` and the captures of a ``match``."""
+    if isinstance(node, ast.Name):
+        return [] if isinstance(node.ctx, ast.Load) else [node.id]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return [node.name] if node.name else []
+    return [node.rest] if isinstance(node, ast.MatchMapping) and node.rest else []
+
+
+def comes_from(node: ast.AST, package: str, nodes: Sequence[ast.AST]) -> bool:
+    """Whether ``sa.text`` or ``text`` is ``package``'s: all that binds its first name in ``nodes`` imports from it."""
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return False
+    name, origins = node.id, []
+    for item in nodes:
+        if isinstance(item, (ast.Import, ast.ImportFrom)):
+            relative = isinstance(item, ast.ImportFrom) and item.level > 0
+            origins += ["" if relative else (getattr(item, "module", None) or alias.name).split(".")[0]
+                        for alias in item.names if (alias.asname or alias.name.split(".")[0]) == name]
+        elif name in bound_names(item) or (isinstance(item, ast.arg) and item.arg == name):
+            origins.append("")
+    return bool(origins) and set(origins) == {package}
 
 
 def plain_steps(function: ast.FunctionDef) -> dict[int, int]:

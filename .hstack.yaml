@@ -3,7 +3,7 @@
 # 0.15.87 is the latest tag at adoption time; hstack#6769 registered lose-it (LOSEIT) as a fleet
 # repository (peer registry, GitHub fence, safety wrappers). `hstack sync` refuses unless the CLI
 # running it is exactly this version.
-hstack_version: "0.15.99"
+hstack_version: "0.15.100"
 
 repo:
   slug: "loseit"
@@ -104,3 +104,14 @@ check_platform:
 # The deploy-evidence gate finds the quality verdict by job name.
 deploy_evidence:
   quality_job: "Main CI quality"
+
+review:
+  session:
+    # A Claude session has its own changes reviewed by a separate agent (docs/session-review.md).
+    mode: "on"
+    # The text Claude Code puts around the reviewer, read on 25 December 2026: nothing in it on a verdict.
+    known_harness_texts: ["f35b94b016c9455fbd65c63a5ba72a46f9da58a99213558088171fa45bdeb9f8"]
+
+agent_pytest:
+  # The recorder of a test run must not share a runner class with the tests, or every run refuses.
+  recorder_runner_labels: [ubuntu-24.04]

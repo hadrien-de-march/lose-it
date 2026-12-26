@@ -89,6 +89,35 @@ def quality_only(config: EvidenceConfig, workflow: str, run: dict[str, object], 
             and run.get("display_title") == CANONICAL_QUALITY_TITLE.format(sha=head))
 
 
+def tests_its_head(run: dict[str, object], workflow: str, job_prefix: str,
+                   config: EvidenceConfig | None = None) -> bool:
+    """A caller run (``job_prefix``), or a dispatch of a producer that is also the quality workflow (it checks out a SHA
+    input), counts for its own ``head_sha`` only when its name says it tested it (Datasight-Platform/LuminaSpot#390)."""
+    head = str(field_text(run, "head_sha", f"a {workflow} run"))
+    title = str(field_text(run, "display_title", f"a {workflow} run", optional=True) or "")
+    if job_prefix:
+        return title.endswith(f" on {head}") and not (config and quality_only(config, workflow, run, head))
+    return (config is None or workflow != config.quality_workflow or run.get("event") != "workflow_dispatch"
+            or title == config.quality_run_title.format(sha=head))
+
+
+def dispatched_for(run: dict[str, object], workflow: str, config: EvidenceConfig, sha: str) -> bool:
+    """Whether ``run``, dispatched while the branch was at ANOTHER commit, says it tested ``sha``: a dispatch of a
+    producer that is also the quality workflow checks out the SHA it is given and names exactly that one
+    (``quality_run_title``). A release proof of X started after main moved to Y is such a run: its ``head_sha`` is Y."""
+    return (workflow == config.producer_workflow == config.quality_workflow
+            and run.get("event") == "workflow_dispatch"
+            and field_text(run, "head_sha", f"a {workflow} run") != sha
+            and run.get("display_title") == config.quality_run_title.format(sha=sha))
+
+
+def live_dispatch_banks(run: dict[str, object], workflow: str, config: EvidenceConfig, sha: str) -> bool:
+    """Whether the proof reader will credit a LIVE run that another head started for ``sha`` (:func:`dispatched_for`)
+    once it is green: only on the identical partition. An unreadable partition raises, as it does for the reader."""
+    return dispatched_for(run, workflow, config, sha) and PartitionFence(config, sha).identical(
+        str(field_text(run, "head_sha", f"a {workflow} run")))
+
+
 def outranks(job: ShardJob, newest: Mapping[str, ShardJob]) -> bool:
     """Whether the red guard keeps ``job`` over the one held for its shard: a run that entered the listing while it was
     paged comes late (``deploy_evidence_listing``), and its red must not lose to an older green. A job assigned

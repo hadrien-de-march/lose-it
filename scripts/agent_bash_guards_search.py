@@ -128,7 +128,7 @@ def _option_flags(word: str, value_options: frozenset[str]) -> tuple[list[str], 
     return flags, 1
 
 
-def _grep_parts(words: Sequence[str], family: str) -> tuple[list[str], list[str]]:
+def grep_parts(words: Sequence[str], family: str) -> tuple[list[str], list[str]]:
     """``(options, operands)`` of a grep / rg / ag command; an operand after ``--`` is never an option."""
     options: list[str] = []
     operands: list[str] = []
@@ -158,7 +158,7 @@ def _grep_directories(words: Sequence[str], i: int, flag_count: int, consumed: i
     return "--directories=" + (words[i + 1] if i + 1 < len(words) else "")
 
 
-def _pattern_given(options: Sequence[str]) -> bool:
+def pattern_given(options: Sequence[str]) -> bool:
     return any(o in ("-e", "-f", "--regexp", "--file") or o.startswith(("--regexp=", "--file=")) for o in options)
 
 
@@ -172,7 +172,7 @@ def _rg_mode(options: Sequence[str]) -> str | None:
 
 def _grep_roots(cmd: Simple, family: str) -> list[str] | None:
     """The roots a grep / rg / ag command searches recursively, or None when it does not search a whole tree."""
-    options, operands = _grep_parts(cmd.words, family)
+    options, operands = grep_parts(cmd.words, family)
     mode = _rg_mode(options) if family == "rg" else None
     if mode == "--help" or mode in _RG_PRINT_MODES:
         return None
@@ -182,7 +182,7 @@ def _grep_roots(cmd: Simple, family: str) -> list[str] | None:
         return None
     # `rg --files` takes no pattern: every operand is a root, and it walks the working directory even from a pipe.
     files_mode = mode == "--files"
-    paths = operands if files_mode or _pattern_given(options) else operands[1:]
+    paths = operands if files_mode or pattern_given(options) else operands[1:]
     if not paths:
         return None if cmd.piped and family != "grep" and not files_mode else ["."]
     return paths

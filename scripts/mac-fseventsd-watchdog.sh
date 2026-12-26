@@ -73,7 +73,7 @@ fi
 PLIST_PATH="${PLIST_DIR}/${LABEL}.plist"
 LAUNCHD_TARGET="system/${LABEL}"
 DRY_RUN=0
-PID=""; RSS_BYTES=""; READ_ERR=""
+PID=""; STARTED=""; RSS_BYTES=""; READ_ERR=""
 
 refuse() {
   echo "mac-fseventsd-watchdog REFUSED: $1" >&2
@@ -125,7 +125,12 @@ read_footprint() {   # <pid>: sets RSS_BYTES from top's MEM column; else READ_ER
   if ! RSS_BYTES="$(parse_mem "${raw}" 2>&1)"; then READ_ERR="top's memory cell '${raw}' is unreadable"; return 1; fi
 }
 
-sample() {   # sets PID and RSS_BYTES for the one root system fseventsd; else READ_ERR and return 1
+read_start() {   # <pid>: sets STARTED, the start time ps prints; else READ_ERR and return 1
+  if STARTED="$("${PS_BIN}" -o lstart= -p "$1" 2>&1)" && [ -n "${STARTED}" ]; then return 0; fi
+  READ_ERR="ps could not read when pid $1 started: ${STARTED:-no answer}"; return 1
+}
+
+identify() {   # sets PID and STARTED (its start time) for the one root system fseventsd; else READ_ERR and return 1
   local pids owner
   local rc=0
   pids="$("${PGREP_BIN}" -x fseventsd 2>&1)" || rc=$?
@@ -137,8 +142,12 @@ sample() {   # sets PID and RSS_BYTES for the one root system fseventsd; else RE
   if ! owner="$("${PS_BIN}" -o uid=,comm= -p "${pids}" 2>&1)"; then READ_ERR="ps could not read pid ${pids}: ${owner}"; return 1; fi
   owner="$(echo "${owner}" | /usr/bin/sed 's/^ *//')"
   if [ "${owner}" != "0 ${FSEVENTSD_PATH}" ]; then READ_ERR="pid ${pids} is '${owner}', not root's system fseventsd"; return 1; fi
-  read_footprint "${pids}" || return 1
+  read_start "${pids}" || return 1
   PID="${pids}"
+}
+
+sample() {   # identify, then RSS_BYTES; else READ_ERR and return 1
+  identify && read_footprint "${PID}"
 }
 
 seconds_since_last() {   # seconds since the last SIGTERM, or "none"
@@ -149,23 +158,29 @@ seconds_since_last() {   # seconds since the last SIGTERM, or "none"
   echo $(( $(now_epoch) - last ))
 }
 
-wait_for_replacement() {   # <old pid>: sets PID/RSS_BYTES of the replacement (return 0), else READ_ERR (return 1)
-  local old="$1" waited=0
+wait_for_replacement() {   # <old pid> <its start time>: sets PID/STARTED of the replacement, else READ_ERR (return 1)
+  # A number can be given out again, so the same pid with another start time is another process.
+  local old="$1" old_started="$2" waited=0
   while :; do
-    if sample && [ "${PID}" != "${old}" ]; then return 0; fi
-    if [ "${waited}" -ge "${SETTLE_SECS}" ]; then READ_ERR="${READ_ERR:-pid ${old} is still running}"; return 1; fi
+    if identify; then
+      if [ "${PID}" != "${old}" ] || [ "${STARTED}" != "${old_started}" ]; then return 0; fi
+      READ_ERR="pid ${old} is still running (started ${old_started})"
+    fi
+    if [ "${waited}" -ge "${SETTLE_SECS}" ]; then return 1; fi
     sleep 1; waited=$((waited + 1))
   done
 }
 
 restart_daemon() {   # <pid> <rss before> <reason>: SIGTERM, record the time, then prove a replacement runs
-  local old="$1" before="$2" why="$3"
+  local old="$1" before="$2" why="$3" old_started="${STARTED}" after
   "${KILL_BIN}" -TERM "${old}" || refuse "could not send SIGTERM to pid ${old} (${why})"
   mkdir -p "${STATE_DIR}"
   now_epoch > "${STATE_DIR}/last_restart"
   rm -f "${STATE_DIR}/over_streak"
-  if wait_for_replacement "${old}"; then
-    log_line "RESTART pid=${old} rss_before_bytes=${before} new_pid=${PID} rss_after_bytes=${RSS_BYTES} reason=${why}"
+  if wait_for_replacement "${old}" "${old_started}"; then
+    # The new process proves the restart. Its footprint is only reported, so one that cannot be read is said, not failed.
+    if read_footprint "${PID}"; then after="${RSS_BYTES}"; else after="unreadable (${READ_ERR})"; fi
+    log_line "RESTART pid=${old} rss_before_bytes=${before} new_pid=${PID} rss_after_bytes=${after} reason=${why}"
     return 0
   fi
   log_line "RESTART_FAILED pid=${old} rss_before_bytes=${before} observed=${READ_ERR} reason=${why}"

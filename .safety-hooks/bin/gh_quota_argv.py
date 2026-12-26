@@ -352,11 +352,10 @@ def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | No
     """Every host this call can reach, each judged against its own bucket (review of #3987, rounds 3, 5 and 7).
 
     ``gh api`` reaches an absolute endpoint URL's own host, whatever ``--hostname`` says, because gh requests the URL
-    as written and authenticates for its host (round 8); else ``--hostname``, else gh's default host (``""`` when
-    that is github.com). A repository command reaches the host of ``-R/--repo`` or ``GH_REPO`` (``HOST/OWNER/REPO``
-    or a URL), else of the git remote gh picks in the working directory. That pick depends on remote names,
-    ``gh-resolved`` config and a fork lookup, so it is not predicted: every logged-in remote host is judged with the
-    default ones, a superset that always holds the bucket gh spends.
+    as written and authenticates for its host (round 8); else ``--hostname``, else gh's default host (``""``:
+    github.com). A repository command reaches the host of ``-R/--repo`` or ``GH_REPO`` (``HOST/OWNER/REPO`` or a URL),
+    else of the git remote gh picks. That pick is not predicted: every logged-in remote host is judged with the default
+    ones, a superset. git is asked only while a remote can add one: never when github.com is the one login and default.
     """
     hostname, repo = _host_flags(argv)
     words = _command_words(argv)
@@ -376,7 +375,8 @@ def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | No
     hosts = list(defaults)
     from gh_quota_credential import once  # it imports this file
 
-    for host in once(("remote-hosts", cwd or os.getcwd()), lambda: _remote_hosts(env, cwd)):
+    unsure = reachable is None or any(alias.get(host, host) not in hosts for host in reachable if host)
+    for host in once(("remote-hosts", cwd or os.getcwd()), lambda: _remote_hosts(env, cwd)) if unsure else ():
         if (reachable is None or host in reachable) and alias.get(host, host) not in hosts:
             hosts.append(alias.get(host, host))
     return hosts

@@ -20,13 +20,20 @@ dropped read as added by every older branch, and each of those pushes was refuse
 
 A base that cannot be read or fetched (no `gh`, offline, a deleted base) is NEVER a silent pass: the answer is
 `origin/main`, the preflight's old behaviour, with a WARNING naming the cause on stderr.
+
+When the network or a GitHub limit is the cause (:class:`BaseUnanswered`), the fetch is tried again, and `origin/main`
+then stands in. A check that PASSES against it is taken: a branch adds no less to `main` than to its own base. One that
+FAILS may only see what the real base already holds: the preflight exits :data:`NOT_JUDGED`, `pr-push.sh` 75 (retry).
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import urllib.parse
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
 
 from _gh_rest_etag_cache import RestUnavailable, Runner, get_all
@@ -40,19 +47,47 @@ WORKTREE_REF = "refs/worktree/hstack-preflight-base"
 DECLARED_BASE_KEY = "hstack-pr-base"
 GH_TIMEOUT_SECONDS = 60
 FETCH_TIMEOUT_SECONDS = 120
+#: The waits before a fetch the network dropped is tried again; short, because the push holds a place of the push lane.
+FETCH_RETRY_SECONDS = (5.0, 15.0)
+#: The preflight's exit when its only failures were measured against a stand-in base.
+NOT_JUDGED = 6
+#: Lowercased words of a network that did not answer (curl, git, gh), of GitHub's limits and of the gh quota floor. A
+#: refusal (auth, another HTTP status, a deleted branch) carries none of them.
+UNANSWERED_MARKERS = (
+    "timeoutexpired", "could not resolve host", "connection timed out", "operation timed out", "connection reset",
+    "connection refused", "network is unreachable", "the remote end hung up unexpectedly", "early eof", "i/o timeout",
+    "tls handshake timeout", "rate limit", "hstack/gh: quota floor",
+)
 
 
 class BaseUnreadable(RuntimeError):
     """The PR base could not be read or fetched; the message names the step and the cause."""
 
 
+class BaseUnanswered(BaseUnreadable):
+    """The network or a GitHub limit gave no answer: it says nothing about the push."""
+
+
+@dataclass(frozen=True)
+class PushBase:
+    """What the preflight measures against; ``unanswered`` says why ``ref`` only stands in for the PR's base."""
+
+    ref: str
+    unanswered: str = ""
+
+
+def _unreadable(message: str) -> BaseUnreadable:
+    lowered = message.lower()
+    return (BaseUnanswered if any(marker in lowered for marker in UNANSWERED_MARKERS) else BaseUnreadable)(message)
+
+
 def _run(argv: list[str], repo_root: Path, timeout: int) -> str:
     try:
         proc = subprocess.run(argv, cwd=str(repo_root), capture_output=True, text=True, check=False, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise BaseUnreadable(f"`{' '.join(argv[:3])}` could not run: {type(exc).__name__}: {exc}") from exc
+        raise _unreadable(f"`{' '.join(argv[:3])}` could not run: {type(exc).__name__}: {exc}") from exc
     if proc.returncode != 0:
-        raise BaseUnreadable(f"`{' '.join(argv[:3])}` exited {proc.returncode}: {proc.stderr.strip()}")
+        raise _unreadable(f"`{' '.join(argv[:3])}` exited {proc.returncode}: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
 
@@ -78,7 +113,7 @@ def open_pulls(repo_root: Path, branch: str) -> list[object]:
     try:
         return get_all(f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{head}&state=open", run=_gh_in(repo_root))
     except RestUnavailable as exc:
-        raise BaseUnreadable(f"the open PR of branch {branch!r} could not be read over REST: {exc}") from exc
+        raise _unreadable(f"the open PR of branch {branch!r} could not be read over REST: {exc}") from exc
 
 
 def _row_base(row: object) -> str:
@@ -126,6 +161,39 @@ def _to_fork_point(repo_root: Path, ref: str) -> str:
         print(f"static-preflight: WARNING no commit where HEAD left its base could be read ({exc}); measuring against "
               "the base's newest commit", file=sys.stderr)
     return ref
+
+
+def _fetch_patiently(repo_root: Path, base: str, sleep: Callable[[float], None]) -> str:
+    """:func:`fetch_base`, tried again after each :data:`FETCH_RETRY_SECONDS` wait while the network gives no answer."""
+    for wait in FETCH_RETRY_SECONDS:
+        try:
+            return fetch_base(repo_root, base)
+        except BaseUnanswered as exc:
+            print(f"static-preflight: WARNING the PR base was not fetched ({exc}); trying again in {wait:.0f} s",
+                  file=sys.stderr)
+            sleep(wait)
+    return fetch_base(repo_root, base)
+
+
+def resolve_push_base(repo_root: Path, sleep: Callable[[float], None] = time.sleep) -> PushBase:
+    """:func:`resolve_base` with a patient fetch; :attr:`PushBase.unanswered` is set when the network or a GitHub limit
+    hid the base."""
+    try:
+        base = base_branch(repo_root, current_branch(repo_root))
+        return PushBase(_to_fork_point(repo_root, _fetch_patiently(repo_root, base, sleep)))
+    except (BaseUnreadable, ValueError) as exc:
+        print(f"static-preflight: WARNING the PR base could not be read ({exc}); measuring against {DEFAULT_BASE}",
+              file=sys.stderr)
+        return PushBase(DEFAULT_BASE, str(exc) if isinstance(exc, BaseUnanswered) else "")
+
+
+def preflight_exit(base: PushBase, failed: list[str], silent: list[str], measured: Collection[str]) -> int:
+    """The preflight's exit: 0, 1 (refused), or :data:`NOT_JUDGED` when only a stand-in base made it fail."""
+    if failed and not silent and base.unanswered and set(failed) <= set(measured):
+        print(f"static-preflight: NOT JUDGED: {', '.join(failed)} failed against {base.ref}, which only stands in for "
+              f"the PR base nobody could read ({base.unanswered}); push again once it can be read")
+        return NOT_JUDGED
+    return 1 if failed or silent else 0
 
 
 def resolve_base(repo_root: Path) -> str:

@@ -37,6 +37,7 @@ from deferral_closure_fetch import (
     _node_typename,
 )
 from deferral_commit_closure import _commit_closure
+from deferral_marks_closure import every_section_marked_done
 from deferral_pull_request_closure import _pull_request_closure
 from deferral_tracker_probe import (
     ACCOUNTED_FOR,
@@ -80,7 +81,12 @@ def classify_closure(repo: str, number: int) -> Closure:
         raise AuditError(str(exc)) from exc
     if proof:
         return Closure("disposition", closure.actor, proof, closure.closed_at, closure.event_id)
-    return closure
+    # The watchdog's own close names no closer; a reopen says that the closure settled nothing, marks included.
+    if closure.kind != "manual" or _last_reopen(repo, number, nodes):
+        return closure
+    marks = every_section_marked_done(_gh, repo, number)
+    return Closure("sections-done", closure.actor, marks, closure.closed_at, closure.event_id) if marks else closure
+
 
 def _no_readable_closure(repo: str, number: int, reopened_at: str) -> AuditError:
     """The refusal for a CLOSED issue whose timeline explains no closure.

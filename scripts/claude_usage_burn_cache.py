@@ -14,43 +14,48 @@ of its last COMPLETE line, and one verdict per complete line, window-free, taken
   records nothing for it while that instant is outside both requested windows (``_read_record``, steps 2-4).
 * RAW: anything else: always read again and judged in full, as a run without the cache judges it.
 
-A warm read skips the INERT lines and the TIMED lines outside the windows, reads the others at their offsets in line
-order, then reads only the bytes after the kept end: its result is the full read's. An entry is used only for the same
-file (path, device, inode), not shrunk, its mtime unchanged when its size is, the same pipeline sources
-(``pipeline_digest``), and the same first and last ``ANCHOR_BYTES`` before the kept end. ASSUMED, as the runtime
-writes them: a transcript is only appended to. A damaged entry is ignored with a stderr note and rebuilt; the cache
-never changes a figure. Only the CLI process installs it (``install``); a library caller reads every line.
+Beside its verdict a TIMED line's CALL is kept, and a main transcript's names (``claude_usage_burn_kept``).
+
+A warm read skips the INERT lines and the TIMED lines outside the windows, gives back the kept calls, reads the other
+lines at their offsets, all in line order, then reads only the bytes after the kept end: its result is the full
+read's. An entry is used only for the same file (path, device, inode), not shrunk, its mtime unchanged when its size
+is, the same pipeline sources (``pipeline_digest``), and the same bytes before the kept end, every one of them
+(``claude_usage_burn_prefix``): a truncated or rewritten transcript is read again in full. A read for limits only keeps
+an entry of its own kind, of the lines that can hold one; a full read replaces it. A damaged entry is ignored with a
+stderr note and rebuilt; the cache never changes a figure. Only the CLI process installs it (``install``); a library
+caller reads every line.
+
+MEASURED 2026-12-24 on one Mac (load above 500): 2.6 GB of transcripts written in the hour, 8.8 GB in the week, and
+the gauge did not end in 600 s: it decoded every call of the day again in each of its scans, read the week's older files
+from their first byte for limits at every run, and listed the 25,000 files under the root once per scan (12.7 s each).
 """
 
 from __future__ import annotations
 
-import heapq
 import os
 import re
 import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from hashlib import blake2b
 from pathlib import Path
-from typing import BinaryIO
 
-from claude_usage_burn_cache_entry import FORMAT, Entry, entry_in
+from claude_usage_burn_cache_entry import FORMAT, Entry, Row, entry_in
 from claude_usage_burn_cache_entry import entry_out as entry_out  # the format, kept importable from here
+from claude_usage_burn_cache_lines import Keeper, fresh, micros, read_at, replay
+from claude_usage_burn_cache_lines import anchors as anchors  # kept importable from here, with ``instant``
+from claude_usage_burn_cache_lines import instant as instant
 from claude_usage_burn_line import CARRIER_TYPE, Seen, Wants, Window, _groups, record_ts
-from claude_usage_burn_model import FileShrank, JsonObject, open_regular
+from claude_usage_burn_model import JsonObject, open_regular
+from claude_usage_burn_prefix import Digest, Proof, Proofs
 from claude_usage_label_json import RECORD_ERRORS, resolutions
 
 PREFIX = "claude_usage_burn"
 ENV = "HSTACK_USAGE_BURN_CACHE_DIR"
 #: An entry unseen this long is dropped: the longest window a scan reads is the 7-day week, plus a day.
 KEEP_S = 8 * 86400.0
-#: How many bytes at each end of the kept region are compared before a kept entry is trusted.
-ANCHOR_BYTES = 1 << 16
-WHITESPACE = b" \t\r\n"
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 #: The modules whose code can decide a line's verdict or what the scan reads of it: EVERY ``claude_usage_*.py`` beside
 #: this one (a list of named modules missed ``claude_usage_burn_kinds.py``, review of 36273b5c3), so a change to any of
 #: them rebuilds every entry once.
@@ -87,15 +92,6 @@ def pipeline_digest(directory: Path = Path(__file__).resolve().parent) -> str:
     return digest.hexdigest()
 
 
-def micros(moment: datetime) -> int:
-    """An aware instant as whole microseconds since the epoch: exact, as ``instant`` reads it back."""
-    return (moment - EPOCH) // timedelta(microseconds=1)
-
-
-def instant(value: int) -> datetime:
-    return EPOCH + timedelta(microseconds=value)
-
-
 def verdict(record: JsonObject) -> tuple[str, int]:
     """A decoded record's window-free verdict (the module docstring) and, TIMED, its instant in microseconds."""
     try:
@@ -117,66 +113,54 @@ def _single(fields: JsonObject) -> bool:
     return readings is not None and len(readings) == 1 and readings[0] is fields
 
 
-def outside(value: int, windows: tuple[Window, Window]) -> bool:
-    """Whether a TIMED line's instant is outside every requested window ([start, end), None: not requested)."""
-    moment = instant(value)
-    return not any(window is not None and window[0] <= moment < window[1] for window in windows)
+class Builder[T]:
+    """The entry a read extends, one complete line at a time (``line`` then, when it returns a classifier, ``commit``).
+    ``digest``: the running hash of the kept part, which takes each line as it is read; None when it is not known."""
 
-
-class Builder:
-    """The entry a full read extends, one complete line at a time (``start`` then ``commit``)."""
-
-    def __init__(self, base: Entry) -> None:
-        self.entry = base
+    def __init__(self, base: Entry, digest: Digest | None = None, keeper: Keeper[T] | None = None) -> None:
+        self.entry, self.digest, self.keeper = base, digest, keeper
         self.pending: tuple[int, int, int] = (0, 0, 0)
         self.kind: tuple[str, int] = (RAW, 0)
+        self.row: Row | None = None
 
-    def blank(self, lineno: int, end: int) -> None:
-        self.entry.lines, self.entry.consumed = lineno, end
-
-    def start(self, lineno: int, offset: int, raw: bytes, prefiltered: bool) -> Seen:
-        """Open a complete line as RAW; the returned classifier turns it INERT or TIMED from its decoded record."""
-        self.pending, self.kind = (lineno, offset, len(raw)), (RAW, 0)
+    def line(self, lineno: int, offset: int, raw: bytes, how: tuple[bool, bool, bool]) -> Seen:
+        """Open a complete line as RAW; the returned classifier turns it INERT or TIMED from its decoded record. None
+        for a line this entry keeps nothing of. ``how``: (blank, passes the limit prefilter, judged by the scan)."""
+        blank, prefiltered, judged = how
+        if self.digest is not None:
+            self.digest.update(raw)
+        if blank or not (judged or self.entry.full):
+            self.entry.lines, self.entry.consumed = lineno, offset + len(raw)
+            return None
+        self.pending, self.kind, self.row = (lineno, offset, len(raw)), (RAW, 0), None
         if prefiltered:
             self.entry.prefiltered.append(lineno)
+        if self.keeper is not None and self.entry.full:
+            self.keeper.name(self.entry, raw, lineno)
+        return self.seen
 
-        def seen(record: JsonObject) -> None:
-            self.kind = verdict(record)
-        return seen
+    def seen(self, record: JsonObject) -> None:
+        self.kind = verdict(record)
+        if self.kind[0] == TIMED and self.keeper is not None:
+            self.row = self.keeper.row(record, self.pending[0])
 
     def commit(self) -> None:
         lineno, offset, length = self.pending
         kind, moment = self.kind
-        if kind == TIMED:
+        if kind == TIMED and self.row != []:  # an empty row: the record feeds nothing, whatever is asked
             self.entry.timed.append([lineno, offset, length, moment])
+            self.entry.calls += [self.row] if self.row else []
         elif kind == RAW:
             self.entry.raw.append([lineno, offset, length])
         self.entry.nonblank += 1
         self.entry.lines, self.entry.consumed = lineno, offset + length
 
 
-def anchors(fd: int, end: int) -> tuple[str, str]:
-    """The digests of the first and the last ``ANCHOR_BYTES`` before ``end``."""
-    head = os.pread(fd, min(ANCHOR_BYTES, end), 0)
-    start = max(0, end - ANCHOR_BYTES)
-    return blake2b(head).hexdigest(), blake2b(os.pread(fd, end - start, start)).hexdigest()
-
-
-def read_at(fd: int, path: Path, row: list[int]) -> bytes:
-    """A kept line's bytes, which must still be one complete line of its length (``FileShrank`` otherwise)."""
-    lineno, offset, length = row[:3]
-    data = os.pread(fd, length, offset)
-    if len(data) != length or not data.endswith(b"\n"):
-        raise FileShrank(f"changed while it was read (line {lineno}: {len(data)} of {length} bytes at byte {offset} "
-                         f"or no line end): {path}")
-    return data
-
-
-class TranscriptCache:
+class EntryStore:
     """The cache directory: one entry file per transcript path, named by the path's digest."""
 
-    def __init__(self, directory: Path, pipeline: str) -> None:
-        self.directory, self.pipeline = directory, pipeline
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
 
     def entry_file(self, path: Path) -> Path:
         return self.directory / f"{FILE_PREFIX}{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
@@ -251,95 +235,89 @@ class TranscriptCache:
             except OSError as error:
                 note(f"{item.path} could not be pruned ({type(error).__name__}: {error})")
 
-    def usable(self, path: Path, fd: int) -> Entry | None:
-        """``path``'s entry when it checks out on this descriptor (the module docstring), else None."""
+
+class TranscriptCache(EntryStore):
+    """The scan's reads through the kept entries: what may be used of each, and what a read keeps."""
+
+    def __init__(self, directory: Path, pipeline: str) -> None:
+        super().__init__(directory)
+        self.pipeline, self.proofs = pipeline, Proofs()
+        #: The listing of each root, kept only by a run that turns this on (the CLI: one run is one snapshot).
+        self.listings: dict[Path, list[Path]] | None = None
+
+    def listed(self, root: Path, lister: Callable[[Path], list[Path]]) -> list[Path]:
+        """``lister(root)``, or this run's listing of it less the files gone since."""
+        if self.listings is None:
+            return lister(root)
+        if root not in self.listings:
+            self.listings[root] = lister(root)
+        else:
+            self.listings[root] = [path for path in self.listings[root] if os.path.lexists(path)]
+        return list(self.listings[root])
+
+    def usable(self, path: Path, fd: int, full: bool, role: str) -> tuple[Entry | None, Proof]:
+        """``path``'s entry when it checks out on this descriptor (the module docstring) and holds what is asked, and
+        the proof its reading goes on from; else None and the proof of a file not read yet."""
+        unread = self.proofs.unread(fd)
         entry = self.load(path)
-        if entry is None or not entry.fits(path, os.fstat(fd)):
-            return None
+        if entry is None or not entry.fits(path, os.fstat(fd)) or entry.role != role or full and not entry.full:
+            return None, unread
         if entry.pipeline != self.pipeline:
             note(f"the entry for {path} was written by other scan code: it is rebuilt by a full read")
-            return None
+            return None, unread
         if anchors(fd, entry.consumed) != (entry.head, entry.tail):
             note(f"{path} changed before byte {entry.consumed} (its anchors differ): it is read in full")
-            return None
-        return entry
+            return None, unread
+        proof = self.proofs.check(path, fd, entry)
+        if proof is None:
+            note(f"{path} changed before byte {entry.consumed} (its digest differs): it is read in full")
+            return None, unread
+        return entry, proof
 
     def records[T](self, path: Path, full: bool, windows: tuple[Window, Window], prefilter: Callable[[bytes], bool],
-                process: Process[T], skipped: Callable[[int], None]) -> Iterator[T]:
+                   process: Process[T], skipped: Callable[[int], None],
+                   keeper: Keeper[T] | None = None) -> Iterator[T]:
         """Every record ``process`` finds in ``path``, as a read of every line finds them, in line order. ``full``:
         every line is judged (else only those ``prefilter`` passes); ``skipped(n)``: n judged lines were skipped."""
+        role, stats = "" if keeper is None else keeper.role, self.proofs.stats
         with open_regular(path) as opened:
             fd = opened.fileno()
-            entry = self.usable(path, fd)
-            if entry is not None:
-                yield from replay(fd, path, entry, (full, windows), process, skipped)
-            base = entry or Entry(str(path), 0, 0, 0, 0.0)
-            builder = Builder(base) if full else None
-            kept = None if entry is None else entry.consumed
-            yield from fresh(opened.handle, path, (base.consumed, base.lines, opened.size), (full, prefilter),
-                             process, builder)
-            if builder is None or kept == base.consumed or base.lines == 0:
-                if entry is not None:
-                    self.touch(path)  # used, nothing added: kept from pruning
-                return
-            self.keep(path, fd, base)
+            entry, proof = self.usable(path, fd, full, role)
 
-    def keep(self, path: Path, fd: int, entry: Entry) -> None:
-        """Save what the next read may resume from, stamped with the file's identity and anchors now."""
+            def read(row: list[int]) -> bytes:
+                stats.bytes_read += row[2]
+                return read_at(fd, path, row)
+
+            if entry is not None:
+                yield from replay(read, entry, (full, windows), process, skipped, keeper)
+            base = entry or Entry(str(path), 0, 0, 0, 0.0, full=full, role=role)
+            builder, start = Builder(base, proof.digest, keeper), base.consumed
+            stats.reused, stats.fresh = stats.reused + (entry is not None), stats.fresh + (entry is None)
+            yield from fresh(opened.handle, path, (start, base.lines, opened.size), (full, prefilter), process, builder)
+            stats.bytes_read += opened.handle.tell() - start
+            if keeper is not None:
+                keeper.entry = base
+            self.settle(path, fd, (builder, start, proof.stamp), entry is not None)
+
+    def settle[T](self, path: Path, fd: int, read: tuple[Builder[T], int, int], used: bool) -> None:
+        """Keep the entry a read extended, or whose change time can now be told; else mark a used one as seen."""
+        builder, start, stamp = read
+        entry = builder.entry
+        news = entry.consumed > start or used and stamp not in (0, entry.ctime_ns)
+        if news and builder.digest is not None:
+            self.keep(path, fd, entry, (builder.digest, stamp))
+        elif used:
+            self.touch(path)
+
+    def keep(self, path: Path, fd: int, entry: Entry, proof: tuple[Digest, int]) -> None:
+        """Save what the next read may resume from, stamped with the file's identity and anchors now; ``proof``: the
+        hash of its kept part and the change time that may stand for it."""
         info = os.fstat(fd)
         entry.dev, entry.ino, entry.size, entry.mtime = info.st_dev, info.st_ino, info.st_size, info.st_mtime
         entry.head, entry.tail = anchors(fd, entry.consumed)
-        entry.pipeline = self.pipeline
+        entry.pipeline, entry.digest, entry.ctime_ns = self.pipeline, proof[0].hexdigest(), proof[1]
+        self.proofs.remember(path, entry, proof[0])
         self.save(path, entry)
-
-
-def replay[T](fd: int, path: Path, entry: Entry, how: tuple[bool, tuple[Window, Window]], process: Process[T],
-           skipped: Callable[[int], None]) -> Iterator[T]:
-    """The kept region: each RAW line and each TIMED line inside a window read at its offset and judged, in line
-    order; every other line the scan would judge is only counted (``skipped``)."""
-    full, windows = how
-    allowed = None if full else set(entry.prefiltered)
-    total, judged = (entry.nonblank if full else len(entry.prefiltered)), 0
-    for row in heapq.merge(entry.timed, entry.raw):
-        if allowed is not None and row[0] not in allowed or len(row) == 4 and outside(row[3], windows):
-            continue
-        judged += 1
-        found = process(read_at(fd, path, row), row[0], None)
-        if found is not None:
-            yield found
-    skipped(total - judged)
-
-
-def fresh[T](handle: BinaryIO, path: Path, where: tuple[int, int, int], how: tuple[bool, Callable[[bytes], bool]],
-          process: Process[T], builder: Builder | None) -> Iterator[T]:
-    """The bytes after the kept end, judged as a read of every line judges them; a FULL read records each complete
-    line's verdict in ``builder``. ``where``: (start offset, its line number, the file's size at open). The read STOPS
-    after an unterminated line: a writer finishing it meanwhile would hand its rest to the iterator as a line of its
-    own, and the kept end must stay before it (review of 36273b5c3)."""
-    offset, lineno, size = where
-    full, prefilter = how
-    handle.seek(offset)
-    for raw in handle:
-        lineno, complete = lineno + 1, raw.endswith(b"\n")
-        if not raw.strip(WHITESPACE):
-            offset += len(raw)
-            if not complete:
-                break
-            if builder is not None:
-                builder.blank(lineno, offset)
-            continue
-        passes = prefilter(raw)
-        seen = builder.start(lineno, offset, raw, passes) if builder is not None and complete else None
-        found = process(raw, lineno, seen) if full or passes else None
-        if seen is not None and builder is not None:
-            builder.commit()
-        offset += len(raw)
-        if found is not None:
-            yield found
-        if not complete:
-            break
-    if offset < size:
-        raise FileShrank(f"shrank while it was read ({size} bytes at open, {offset} read): {path}")
 
 
 def check_usable(directory: Path) -> None:

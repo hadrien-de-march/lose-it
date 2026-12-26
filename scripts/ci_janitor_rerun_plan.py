@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which ONE job to re-run so every non-successful job of a run restarts.
 
-THE RULE THIS SERVES. CLAUDE.md "Git Workflow" (hstack): a retry reruns ONLY
+THE RULE THIS SERVES. A retry reruns ONLY
 the exact existing job — ``gh run rerun --job <job-database-id>`` —
 never ``--failed`` and never a whole-workflow rerun; the one wider form belongs
 to the own-pr daemons' bounded infra harness, which the janitor is not. The

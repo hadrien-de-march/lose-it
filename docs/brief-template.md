@@ -66,6 +66,28 @@ Do NOT: decide anything; on an output the runbook does not name, stop and report
 Report: one line per step, done or the exact error.
 ```
 
+## What the lint only warns about
+
+These never refuse a launch, in any mode; `brief_lint_mode: off` silences them with the rest. Each has its switch in `.hstack.yaml`:
+
+```yaml
+agent_rules:
+  brief_lint_warnings:
+    effort_floor: medium   # off | medium (default) | high
+    docs_scope: on
+    estimate: on
+    plan: on
+```
+
+| Switch | Warned | What ends the warning |
+|---|---|---|
+| `effort_floor` | a `critical` brief, or `Changes: code` under any class, launched below that effort | the launch's effort at the floor or above. With the floor at `high`, a launch at medium passes with the line `Effort override: one-file fix in <path>` |
+| `docs_scope` | a `critical` brief with `Changes: code` whose `Owns PR:` scope opens as a docs or ledger PR | the investigation class with `Changes: docs`, or a scope that opens with the code |
+| `estimate` | nothing here: it needs the `retro` group | - |
+| `plan` | a `Programme:` line that no plan file declares (`standing_programmes.plan_globs`, default `docs/plans/*.md`, read in the checkout), a plan that cannot be read, a row the plan lacks or has `dropped`, and, for a plan outside `docs/plans/`, a `Shape:` it does not keep | a programme id and a row the plan keeps |
+
+A line quoted in a fenced block counts for none of these four. `python3 scripts/brief_lint.py --model <model> --effort <effort> <brief file>` shows them before the launch.
+
 ## Premises are checked, never relayed
 
 - **A weekday is computed, never written from memory.** Before a message, a plan, a brief or a comment names a weekday beside a date, compute it in the operator's time zone: `TZ=<zone> date +%A` for today, `python3 -c "import datetime; print(datetime.date(2026, 12, 7).strftime('%A'))"` for another date. The brief lint names a weekday of a brief that does not fall on its date (`scripts/brief_lint_weekday.py`); messages and plans have no such check.

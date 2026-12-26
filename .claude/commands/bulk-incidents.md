@@ -63,7 +63,8 @@ Failure modes: <each way the fix can fail -> its regression test>
 Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
 Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
 
-You are an incident-response agent for lose-it at $LOSEIT_REPO.
+You are an incident-response agent for lose-it. Claim your own worktree first, as this repository's
+`CLAUDE.md` says, and work only there. Never edit, branch or commit in $LOSEIT_REPO.
 
 Your assigned incident cluster:
 [list of incident messages, routes, counts]

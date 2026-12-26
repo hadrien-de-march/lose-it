@@ -291,17 +291,9 @@ fi
 # python3 missing — that is a broken install, not a minimal deploy).
 scripts_dir="${repo_root}/scripts"
 lease_guard="${scripts_dir}/pr-writer-lease.py"
-# Degrade ONLY when the whole ``scripts`` group is genuinely not synced. That is
-# a RENDER-TIME fact, so it is rendered in rather than inferred from the
-# filesystem. Both earlier spellings inferred it and both were wrong: file-tests
-# on the guard (``! -f`` / ``! -e``) conflate "absent" with a permission failure
-# on a PRESENT guard, which must fail CLOSED (#1205 review); and the ``-d
-# scripts/`` test that replaced them assumed ``scripts/`` exists if and only if
-# the ``scripts`` group is synced — but the ``agent-safety`` group renders
-# ``check-isolation.sh`` and the two activation scripts into ``scripts/``
-# WITHOUT it. A freshly-synced isolated consumer therefore had a ``scripts/``
-# directory, no lease guard, and EVERY push refused as a "broken install" —
-# bricking exactly the shape whose only isolation-guard invoker is this hook.
+# Degrade ONLY when the whole ``scripts`` group is not synced: a RENDER-TIME fact, rendered in. File tests on the guard
+# take a permission failure on a PRESENT guard for an absent one, which must fail CLOSED (#1205), and ``scripts/`` also
+# exists without the group, because ``agent-safety`` renders ``check-isolation.sh`` and the activation scripts there.
 scripts_group_synced=1
 if [ "$_tags_only_push" = "1" ]; then
   # Tag-only push: the lease guard reads refs/heads/* lines only, so it has
@@ -349,6 +341,19 @@ elif [ "$_tags_only_push" != "1" ]; then
   fi
 fi
 
+# The size limits (scripts/size_push_gate.py; founders' decision, 24 December 2026): a push that brings a file or a
+# function over its limit is refused here, on every push of a branch. Only its exit 17 refuses: the merge judges the
+# same range again, so a check that is missing or breaks lets the push go on and says so.
+size_gate="${scripts_dir}/size_push_gate.py"
+if [ "$_tags_only_push" != "1" ] && [ -f "$size_gate" ]; then
+  size_rc=0
+  python3 "$size_gate" --repo-root "$repo_root" <"$tmp_input" || size_rc=$?
+  if [ "$size_rc" = "17" ]; then exit 1; fi
+  if [ "$size_rc" != "0" ]; then echo "hstack/pre-push: WARNING - $size_gate broke (exit $size_rc); the size limits were not checked, the push goes on." >&2; fi
+elif [ "$_tags_only_push" != "1" ] && [ "$scripts_group_synced" = "1" ]; then
+  echo "hstack/pre-push: WARNING - $size_gate is missing; the size limits were not checked. Sync the scripts." >&2
+fi
+
 # Isolation guard. ``scripts/check-isolation.sh`` ships in the ``agent-safety``
 # group, which an isolated consumer renders WITHOUT ``scripts`` — and the only
 # other invocation of it lives in ``scripts/run-local-quality-gate.sh``. Such a
@@ -357,11 +362,8 @@ fi
 # ``agent-safety`` and ``safety-hooks`` are both groups an isolated consumer
 # does render.
 #
-# Absence is a SKIP here, unlike in the quality gate, and the asymmetry is
-# deliberate: the gate ships in the SAME group as the guard, so a guard missing
-# THERE means a deliberate exclude or a deletion. This wrapper ships in a
-# DIFFERENT group, so a safety-hooks-only consumer legitimately has no guard to
-# run. Present-but-unusable still fails closed, same posture as the lease guard.
+# Absence is a SKIP here, unlike in the quality gate: this wrapper ships in a DIFFERENT group from the guard, so a
+# safety-hooks-only consumer has none to run. Present but unusable still fails closed, like the lease guard.
 #
 # What is scanned is the COMMITS BEING PUSHED, not the worktree. A worktree scan
 # here is trivially defeated and would be security theatre: commit a foreign
@@ -376,12 +378,8 @@ fi
 # ``<remote sha>..<local sha>``, or, for a ref the remote does not have yet,
 # everything not already reachable from that remote.
 isolation_guard="${scripts_dir}/check-isolation.sh"
-# A SYMLINK is refused even when it resolves. ``-f`` follows the link, so a
-# guard replaced by a link to an external script that exits 0 was accepted and
-# the scan skipped -- the managed file is what this hook is entitled to run,
-# and its content is what review and the drift guard actually see. Every
-# rendered agent-safety script is a regular file, so nothing a sync produces
-# is refused here (round-7 review).
+# A SYMLINK is refused even when it resolves: ``-f`` follows the link, so a link to an external script that exits 0
+# would skip the scan. Every rendered agent-safety script is a regular file, so no sync produces what is refused here.
 if [ -f "$isolation_guard" ] && [ ! -L "$isolation_guard" ]; then
   # THE DESTINATION, NOT THE NAME. Git passes the remote's name as $1 and the
   # URL this push actually goes to as $2 — the `pushurl` when one is configured,

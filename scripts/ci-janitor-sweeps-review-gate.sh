@@ -93,7 +93,7 @@ janitor_prune_counters() {
   done <<< "${rows}"
   for entry in "${JANITOR_STATE_DIR}"/*; do
     base="${entry##*/}"
-    [[ ! -L "${entry}" && "${base}" =~ ^(attempt|nodecision|reviewblock)-([0-9a-f]{40})$ ]] || continue
+    [[ ! -L "${entry}" && "${base}" =~ ^(attempt|nodecision|reviewblock|commitdate)-([0-9a-f]{40})$ ]] || continue
     case "${open}" in *" ${BASH_REMATCH[2]} "*) continue ;; esac
     if [[ -d "${entry}" ]]; then
       janitor_counter_forget "${entry}" >/dev/null

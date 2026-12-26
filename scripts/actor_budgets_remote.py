@@ -115,7 +115,7 @@ def _measure(layout: Layout, remote: RemoteConfig, host: RemoteHost, attempted: 
     if host.facts:
         age = datetime.timedelta(hours=host.facts_max_age_hours)
         document = facts.document(host.name, Path(host.facts), host.facts_repo, attempted, age)
-        return document, facts.disk_errors(document)
+        return document, []
     text = probe.read_host(host.name, host.target, remote.ssh_seconds, runner)
     return probe.document(host.name, text, attempted, lambda name: repo_named(layout, name)), probe.incomplete(text)
 
@@ -137,6 +137,8 @@ def record_host(layout: Layout, remote: RemoteConfig, host: RemoteHost,
         outcome.update({"ok": True, "taken_at": line["taken_at"], "actors": len(rows) if isinstance(rows, list) else 0})
         appended = history.append(remote.history(host.name), line, remote.horizon_days, attempted)
         outcome["pruned"] = appended.pruned
+        if "disk_notes" in document:
+            outcome["notes"] = document["disk_notes"]
         if host.facts and appended.duplicate:
             outcome["unchanged"] = True
         problems = [f"partial reading stored: {'; '.join(incomplete)}"] if incomplete else []

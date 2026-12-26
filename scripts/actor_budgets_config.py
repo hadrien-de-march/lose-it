@@ -42,7 +42,8 @@ CPU_SEMANTICS = ("caps", "reservations")
 DEFAULT_HISTORY_PATH = "~/.hstack/actor-resources/history.jsonl"
 DEFAULT_HORIZON_DAYS = 30.0
 GENERIC_SOURCE = "generic default"
-_KEYS = ("cpu_budgets", "history", "default", "actors", "remote", "storage")
+#: ``machines`` is read by the platform board (``check_platform/machine_config.py``), not here.
+_KEYS = ("cpu_budgets", "history", "default", "actors", "remote", "storage", "machines")
 _HISTORY_KEYS = ("path", "horizon_days")
 _TEXT_KEYS = ("basis", "decided")
 _ENTRY_KEYS = (*RESOURCES, *_TEXT_KEYS, "note")

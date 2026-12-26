@@ -91,6 +91,12 @@ def _failed(attempt: Mapping[str, object] | None) -> str:
     return str(attempt.get("error") or "the attempt recorded no error text")
 
 
+def _notes(attempt: Mapping[str, object] | None) -> str:
+    """What the newest attempt says of a research box's disk (its volume, its largest folder), else ``""``."""
+    notes = attempt.get("notes") if attempt is not None else None
+    return "".join(f"; {note}" for note in notes) if isinstance(notes, list) else ""
+
+
 def _unbudgeted(document: Mapping[str, object], used: object) -> str:
     rows = document["actors"]
     assert isinstance(rows, list) and callable(used)
@@ -177,7 +183,8 @@ def host_rows(name: str, log: Path, last: Path, budgets: object, ctx: Context,
     newest = history.parse_time(lines[-1].get("taken_at")) if lines else None
     age = None if newest is None else ctx.now - newest
     attempt = _expired_facts(attempt, age, facts_source, facts_max_age_hours)
-    rows = [history_row(name, log, lines, unreadable, attempt, _unbudgeted(document, report.used), ctx, mods)]
+    extra = _notes(attempt) + _unbudgeted(document, report.used)
+    rows = [history_row(name, log, lines, unreadable, attempt, extra, ctx, mods)]
     actors = document["actors"]
     assert isinstance(actors, list)
     error = _failed(attempt)

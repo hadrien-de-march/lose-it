@@ -17,6 +17,7 @@ from codex_own_pr._daemon_orchestrate_defer import (
 )
 from codex_own_pr._mdw_config import (
     GhRunner,
+    bounded_run_gh,
     reset_label_scan_cache,
 )
 from codex_own_pr._mdw_records import (
@@ -112,11 +113,12 @@ def _build_parser() -> argparse.ArgumentParser:
 def _add_close_done_flags(parser: argparse.ArgumentParser, target: argparse._MutuallyExclusiveGroup) -> None:
     target.add_argument(
         "--close-done-theme-trackers", action="store_true",
-        help="close every open theme tracker whose counted sections are all ticked done (cron safety net)",
+        help="close every open theme tracker whose counted sections are all ticked done, then tick the merged "
+        "follow-ups of the last days whose sections are still open (cron safety net)",
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="with --close-done-theme-trackers: report what it would close, change nothing",
+        help="with --close-done-theme-trackers: report what it would close, tick and change nothing",
     )
 
 
@@ -139,10 +141,14 @@ def _refuse_bad_flags(parser: argparse.ArgumentParser, args: argparse.Namespace)
 
 
 def _close_done_trackers(run_gh: GhRunner, *, repo: str, apply: bool) -> int:
-    """``--close-done-theme-trackers``: the repair pass's exit code."""
-    from codex_own_pr._mdw_theme_close import run_pass  # noqa: PLC0415 — only this mode needs it
+    """``--close-done-theme-trackers``: close what is done, then (never in a dry run) make the lost ticks again on what
+    stays open; 1 when either part was refused."""
+    from codex_own_pr._mdw_theme_catch_up import run_catch_up  # noqa: PLC0415 — only this mode needs them
+    from codex_own_pr._mdw_theme_close import run_pass  # noqa: PLC0415
 
-    return run_pass(run_gh, repo=repo, apply=apply)
+    left_open: dict[int, frozenset[int] | None] = {}
+    closed = run_pass(run_gh, repo=repo, apply=apply, open_parents=left_open)
+    return max(closed, run_catch_up(bounded_run_gh, repo=repo, left_open=left_open)) if apply else closed
 
 
 def _tick_theme_sections(run_gh: GhRunner, *, repo: str, pr_number: int | None) -> int:

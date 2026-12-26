@@ -1,4 +1,4 @@
-"""Run Ruff on the Python destinations of a completed Codex apply_patch event.
+"""Run Ruff on the Python destinations of a completed Codex apply_patch event, or on the file of a Claude Code edit.
 
 Registered as the Codex PostToolUse hook for ``apply_patch`` by ``.codex/hooks.json``. The edit has already
 happened, so a failure is feedback to the agent (exit 2), never a rollback. Ruff finds the configuration of each
@@ -16,13 +16,17 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ("apply_patch",)
+EDIT_TOOLS = ("Edit", "MultiEdit", "Write")
+TOOLS = ("apply_patch", *EDIT_TOOLS)
 # --force-exclude: without it Ruff rewrites an excluded (generated, vendored) file that is named on its command line.
 # --exit-non-zero-on-fix and --show-fixes: Codex reads the output of a failed hook only, and must hear of a rewrite.
 RUFF = ("ruff", "check", "--fix", "--force-exclude", "--exit-non-zero-on-fix", "--show-fixes")
+# Claude Code writes an import in one edit and its first use in the next: F401 is reported, never fixed, in between.
+EDIT_RUFF = (*RUFF, "--unfixable", "F401")
 # Inherited from a caller that is itself a git command, any of these would answer for another repository.
 GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
@@ -119,25 +123,80 @@ def lint_patch(command: str, cwd: Path) -> None:
 
 
 def handle(event: dict[str, object]) -> None:
-    """Validate one hook event and lint it; raise ValueError for anything that is not a PostToolUse apply_patch."""
+    """Validate one hook event and lint it; raise ValueError for anything that is not a PostToolUse of ``TOOLS``."""
     tool = event["tool_name"]
     if event["hook_event_name"] != "PostToolUse" or tool not in TOOLS:
         raise ValueError(f"unexpected hook event or tool: {event['hook_event_name']} {tool}")
     tool_input = event["tool_input"]
-    command = tool_input["command"] if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or not command.strip():
-        raise ValueError(f"empty command on {tool}")
     cwd = Path(str(event["cwd"]))
     if not cwd.is_absolute():
         raise ValueError(f"relative event cwd: {cwd}")
+    if tool in EDIT_TOOLS:
+        lint_edit(tool_input, tool, cwd)
+        return
+    command = tool_input["command"] if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(f"empty command on {tool}")
     lint_patch(command, cwd)
+
+
+def pyproject_tools(project: Path) -> dict[str, object]:
+    """The ``[tool]`` tables of a pyproject.toml; ValueError naming the file when it is not valid TOML."""
+    try:
+        tools = tomllib.loads(project.read_text(encoding="utf-8")).get("tool", {})
+    except ValueError as error:
+        raise ValueError(f"{project} is not valid TOML, so the edit was not linted: {error}") from error
+    return tools if isinstance(tools, dict) else {}
+
+
+def configured(target: Path, root: Path) -> bool:
+    """Whether a Ruff configuration of the worktree ``root`` covers ``target``.
+
+    Claude Code edits files in every repository that takes these hooks, one that never chose Ruff included: Ruff's
+    default rules must not rewrite its code. In a pyproject.toml only a ``[tool.ruff]`` table is a configuration."""
+    for folder in target.parents:
+        if any((folder / name).is_file() for name in ("ruff.toml", ".ruff.toml")):
+            return True
+        project = folder / "pyproject.toml"
+        if project.is_file() and isinstance(pyproject_tools(project).get("ruff"), dict):
+            return True
+        if folder == root:
+            break
+    return False
+
+
+def in_another_repository(written: Path) -> bool:
+    found = written_worktree(written)
+    return found is not None and found.resolve() != ROOT and common_git_dir(found.resolve()) != common_git_dir(ROOT)
+
+
+def lint_edit(tool_input: object, tool: object, cwd: Path) -> None:
+    """Lint the one file an Edit, MultiEdit or Write names, when it is a configured Python file of this repository.
+
+    Registered by ``.claude/settings.json`` (``agent_hooks.lint_edits``). An unused import is reported and kept. A
+    session edits other repositories too: their files are left alone, where a patch that names one is refused."""
+    name = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"empty file_path on {tool}")
+    written = Path(os.path.abspath(cwd / name))
+    target = written.resolve()
+    if target.suffix != ".py" or not target.is_file() or in_another_repository(written):
+        return
+    root = worktree_of(written, target)
+    if root is None or not configured(target, root):
+        return
+    try:
+        subprocess.run([*EDIT_RUFF, "--", str(target)], cwd=root, stdout=sys.stderr, check=True)
+    except FileNotFoundError as error:
+        raise ValueError(f"{target} was not linted: ruff is not on PATH; install it, or set "
+                         "`agent_hooks.lint_edits: false` in .hstack.yaml") from error
 
 
 def main() -> int:
     try:
         handle(json.loads(sys.stdin.read()))
     except (ValueError, KeyError, OSError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
-        print(f"hstack Codex edit lint: {type(error).__name__}: {error}", file=sys.stderr)
+        print(f"hstack edit lint: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     return 0
 

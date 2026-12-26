@@ -5,7 +5,7 @@ The canonical Main CI scripts need consumer policy at run time and may carry
 none: the mode selector's ``main_ci.mode_select``, the docs-only gate's
 ``main_ci.docs_inert_paths``, a lane gate's ``ci_lanes[].paths``, the slot's
 ``main_ci.slot_lock_dir`` and ``test_job_prefixes``. The donor wrote those INTO
-its scripts, which CLAUDE.md forbids in a canonical asset.
+its scripts, and a canonical asset hardcodes no user, project or host.
 
 It runs inside a consumer's CI job, where the ``hstack`` package is usually NOT
 installed, so it re-reads the few keys it needs rather than importing

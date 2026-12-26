@@ -7,11 +7,11 @@ measure document ``actor_budgets_history.compact`` accepts, so the box goes thro
 
 * ``at``: the Unix time the brain read the box; the measure's ``taken_at``. Past ``max_age_hours`` the file is refused
   (the brain stopped measuring), never recorded as a fresh reading;
-* ``free_gib`` and ``used_gib``: the root file system, the box's disk capacity is their sum;
+* ``free_gib`` and ``used_gib``: the research volume, the box's disk capacity is their sum. ``used_gib``, read at
+  ``folder_unique_at``, is also the actor's held disk: it counts each block once, and all of that volume is research;
 * ``mem_available_mib`` (null with ``mem_error`` when the brain could not read it): the RAM left;
-* ``folder_gib`` with ``folder_gib_complete`` and ``folder_unmeasured``: the research folders' GiB, summed as the
-  actor's held disk only when the brain measured every folder (a partial sum is a lower bound, so it is unmeasured
-  here, never a smaller number);
+* ``folder_gib``, ``folder_gib_started`` and ``folder_unmeasured`` (optional): the research folders by ``du``, shown as
+  text (``folder_notes``). Until 2026-12-25 their sum was the held disk: it read 830 GiB on a 500 GiB volume;
 * ``floor_gib`` (optional): the disk floor the brain keeps free, carried as the host's research floor.
 
 The facts hold no CPU reading and no RAM per job, so the actor's CPUs and RAM read null with that cause, never 0. The
@@ -27,6 +27,9 @@ from pathlib import Path
 from actor_budgets_remote_probe import GIB, SCHEMA, ProbeError
 
 MIB = 1024 ** 2
+NAMES_SHOWN = 3
+#: What the disk reading is, kept on its history line: a line with another source is another measure.
+DISK_SOURCE = "research volume, used"
 
 
 def _number(facts: Mapping[str, object], key: str, path: Path, required: bool = True) -> float | None:
@@ -66,28 +69,53 @@ def measured_at(facts: Mapping[str, object], path: Path, now: datetime.datetime,
     return taken
 
 
-def folders_gib(facts: Mapping[str, object]) -> float | None:
-    """The research folders' summed GiB, None unless the brain measured every one (a partial sum is not a reading)."""
-    folders = facts.get("folder_gib")
-    unmeasured = facts.get("folder_unmeasured")
-    if facts.get("folder_gib_complete") is not True or not isinstance(folders, dict) or unmeasured:
-        return None
-    sizes = list(folders.values())
-    if any(not isinstance(size, int | float) or isinstance(size, bool) or size < 0 for size in sizes):
-        return None
-    return float(sum(sizes))
+def _hours_before(facts: Mapping[str, object], epoch: float) -> float:
+    """Hours from ``epoch`` to the time the brain read the box (``measured_at`` has read ``at``)."""
+    at = facts.get("at")
+    assert isinstance(at, int | float)
+    return (at - epoch) / 3600
 
 
-def _totals(facts: Mapping[str, object], path: Path, held: float | None) -> dict[str, object]:
-    free, used = _number(facts, "free_gib", path), _number(facts, "used_gib", path)
+def volume_used(facts: Mapping[str, object], path: Path, max_age: datetime.timedelta) -> tuple[float, str]:
+    """(the research volume's used GiB, its text). The box reads it with its extent walk, so it is older than ``at``:
+    refused with no time of its own, or past ``max_age``."""
+    used, read_at = _number(facts, "used_gib", path), _number(facts, "folder_unique_at", path)
+    assert used is not None and read_at is not None
+    hours, bound = _hours_before(facts, read_at), max_age.total_seconds() / 3600
+    if hours > bound:
+        raise ProbeError(f"{path}: `used_gib` was read {hours:.1f} h before the facts, past the {bound:g} h bound: "
+                         "the box's extent walk stopped")
+    return used, f"{DISK_SOURCE} {used:.1f} GiB, read {hours:.1f} h before the facts"
+
+
+def folder_notes(facts: Mapping[str, object]) -> list[str]:
+    """The largest research folder and the folders with no size, as text only: ``du`` counts a block that copies
+    share once in EACH folder, so these sizes are never added up."""
+    folders, unmeasured, started = (facts.get(key) for key in ("folder_gib", "folder_unmeasured", "folder_gib_started"))
+    sizes = {str(name): float(size) for name, size in folders.items()
+             if isinstance(size, int | float)} if isinstance(folders, dict) else {}
+    notes = []
+    if sizes:
+        largest = max(sizes, key=lambda name: sizes[name])
+        since = (f", walk started {_hours_before(facts, started):.1f} h before the facts"
+                 if isinstance(started, int | float) else "")
+        notes.append(f"largest folder {largest}, {sizes[largest]:.1f} GiB with the blocks it shares{since}")
+    missed = sorted(map(str, unmeasured)) if isinstance(unmeasured, dict) else []
+    if missed:
+        more = f" and {len(missed) - NAMES_SHOWN} more" if len(missed) > NAMES_SHOWN else ""
+        notes.append(f"{len(missed)} folder(s) with no size: {', '.join(missed[:NAMES_SHOWN])}{more}")
+    return notes
+
+
+def _totals(facts: Mapping[str, object], path: Path, used: float) -> dict[str, object]:
+    free = _number(facts, "free_gib", path)
     mem = _number(facts, "mem_available_mib", path, required=False)
-    assert free is not None and used is not None
+    assert free is not None
     floor = _number(facts, "floor_gib", path, required=False) or 0.0
     disk: dict[str, object] = {"capacity": round(free + used, 1), "free": round(free, 1),
                                "free_bytes": int(free * GIB), "research_floor": floor,
-                               "status": "measured" if held is not None else "unmeasured"}
-    if held is not None:
-        disk.update({"used": round(held, 1), "used_bytes": int(held * GIB), "left": round(free, 1)})
+                               "status": "measured", "used": round(used, 1), "used_bytes": int(used * GIB),
+                               "left": round(free, 1)}
     ram: dict[str, object] = {"research_floor": 0.0}
     if mem is not None:
         ram["left"] = round(mem * MIB / GIB, 1)
@@ -99,24 +127,13 @@ def document(name: str, path: Path, repo: str, now: datetime.datetime,
     """The measure document of research box ``name`` from its facts file ``path``, its chain charged to ``repo``."""
     facts = load_facts(path)
     taken = measured_at(facts, path, now, max_age)
-    held = folders_gib(facts)
-    disk: dict[str, object] = ({"status": "measured", "private_bytes": int(held * GIB), "net_status": "unmeasured"}
-                               if held is not None else {"status": "unmeasured", "net_status": "unmeasured"})
+    used, said = volume_used(facts, path, max_age)
+    disk: dict[str, object] = {"status": "measured", "private_bytes": int(used * GIB), "net_status": "unmeasured",
+                               "source": DISK_SOURCE}
     actor = {"actor": f"{repo} (no agent)", "kind": "repo", "repo": repo, "runtime": "none", "label": "",
              "ai": {"status": "unmeasured"}, "ram_gib": None, "cpus": None, "disk": disk}
-    measure: dict[str, object] = {
+    return {
         "schema": SCHEMA, "taken_at": taken.isoformat(timespec="seconds"), "host": name, "ai_hours": None,
-        "disk_window": None, "totals": _totals(facts, path, held), "actors": [actor],
+        "disk_window": None, "totals": _totals(facts, path, used), "actors": [actor],
+        "disk_notes": [said, *folder_notes(facts)],
     }
-    if held is None:
-        measure["unmeasured"] = {"disk_gib": f"{path.name}: incomplete or invalid folder sizes; "
-                                 f"folder_unmeasured={facts.get('folder_unmeasured')!r}, "
-                                 f"folder_gib_complete={facts.get('folder_gib_complete')!r}"}
-    return measure
-
-
-def disk_errors(measure: Mapping[str, object]) -> list[str]:
-    """The cause of an incomplete folder reading of ``document``'s result, empty when the disk was measured."""
-    unmeasured = measure.get("unmeasured")
-    cause = unmeasured.get("disk_gib") if isinstance(unmeasured, dict) else None
-    return [str(cause)] if cause else []

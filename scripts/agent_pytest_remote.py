@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """``gated-pytest.sh --remote <pytest args>``: test this EXACT commit on a CI runner, never on this host.
 
-OPERATOR ORDER 2026-11-24: "use the bloody VPSs for the CI run", "not the mac". Ported from the reference
+OPERATOR ORDER 2026-11-24: CI and test runs belong on the VPS runners, never on the Mac. Ported from the reference
 consumer's ``gated-pytest.sh --remote`` route (``pytest_offload.py``, ``pytest_offload_remote.py``,
 ``pytest_offload_wait.py``; loseit-reference-2026-12/b8a). Unlike ``scripts/remote-tests.sh``-style routes that
 dispatch whole shards on a pushed branch, it runs the given argv alone and pushes no branch:
@@ -15,7 +15,9 @@ dispatch whole shards on a pushed branch, it runs the given argv alone and pushe
    N is ``agent_pytest.max_concurrent`` in ``.hstack.yaml``, rendered into ``gated-pytest.sh``), and the default
    branch's ``.github/workflows/agent-pytest.yml`` is dispatched with the SHA, the nonce and the argv;
    No slot free within SLOT_WAIT_SECONDS of the tag push exits 75, naming who holds them;
-4. the run is read through GraphQL until it completes (``agent_pytest_wait``): still queued at the start deadline,
+   a dispatch or a tag push that got no answer is settled by ``agent_pytest_start``;
+4. the run is read until it completes (``agent_pytest_wait``), mostly from the listing this machine's requests share
+   (``agent_pytest_shared_runs``): still queued at the start deadline,
    counted from the DISPATCH, or not finished at the finish deadline, counted from its start, it is cancelled (after
    ONE final read) and the command exits 75. A status that cannot be read never cancels the run;
 5. the result is read from the run's artifact, which must name this SHA and match the seal the run's trusted
@@ -58,9 +60,7 @@ from agent_pytest_github import (  # noqa: E402
     cancel,
     checked,
     collect,
-    dispatch,
     gh_repo,
-    push_tag,
     run_cmd,
     run_status_of,
     say,
@@ -70,18 +70,21 @@ from agent_pytest_github import (  # noqa: E402
 from agent_pytest_green import settle  # noqa: E402
 from agent_pytest_queue import Wait, await_slot, give_back  # noqa: E402
 from agent_pytest_record import RECORDER_JOB  # noqa: E402
+from agent_pytest_shared_runs import shared_runs  # noqa: E402
 from agent_pytest_slots import (  # noqa: E402
     DEFAULT_MAX_CONCURRENT,
     DISPATCH_CUTOFF_SECONDS,
     CappedRunner,
     Lane,
     Owner,
+    Reservation,
     delete_tag,
     iso,
     make_owner,
 )
+from agent_pytest_start import Timing, dispatch, push_tag, start_run  # noqa: E402
 from agent_pytest_sweep import sweep_after_request  # noqa: E402
-from agent_pytest_wait import RunCancelled, RunMayLive, Watch, recover_run, wait_run  # noqa: E402
+from agent_pytest_wait import RunCancelled, Watch, wait_run  # noqa: E402
 
 EXIT_REFUSED = 75
 EXIT_RESULT_OK_CLEANUP_FAILED = 76
@@ -129,12 +132,12 @@ class Clock:
 def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str], clock: Clock,
                          frontend: tuple[str, ...] = ()) -> tuple[Result, list[str]]:
     """Push the tag, hold a slot, dispatch, wait and collect; the result and what the cleanup could not remove. The
-    tag stays on GitHub only while the run may still need it (``RunMayLive``); the sweep removes it later. Only pytest's
-    ``argv`` is recorded as green, so a push never reuses a run for a ``frontend`` file."""
+    tag stays on GitHub only while a run may still need it (``Reservation.run_needs_tag``); the sweep removes it later.
+    Only pytest's ``argv`` is recorded as green, so a push never reuses a run for a ``frontend`` file."""
     repo, ref = gh_repo(run, root)
     request_id = secrets.token_hex(6)
     tag = f"{TAG_PREFIX}/{sha[:7]}-{request_id}"
-    may_live = False
+    held: Reservation | None = None
     tests = {"pytest_args": json.dumps(argv)}
     if frontend:
         tests["frontend_tests"] = json.dumps(frontend)
@@ -144,15 +147,16 @@ def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str
         # spend it (scratch-push-queue-and-verdict-cache).
         started = clock.monotonic()
         lane = Lane(run, root, repo, clock.wall, clock.max_concurrent)
-        result, unreleased = reserved_run(lane, ref, make_owner(lane, request_id, sha), tests, clock, started)
+        held = await_slot(lane, make_owner(lane, request_id, sha),
+                          Wait(lambda: clock.slot_wait - (clock.monotonic() - started), clock.sleep, clock.slot_wait))
+        result, unreleased = reserved_run(lane, ref, held, tests, clock, started)
         require_tested_head(result, sha)
-    except RunMayLive:
-        may_live = True
-        say(f"the scratch tag {tag} stays on GitHub: a run that may still be alive needs it "
-            "(scripts/agent_pytest_sweep.py deletes it once no run does)")
-        raise
     finally:
-        leftovers = delete_tag(run, root, tag, on_github=not may_live)
+        needed = held is not None and held.run_needs_tag
+        leftovers = delete_tag(run, root, tag, on_github=not needed)
+        if needed:
+            say(f"the scratch tag {tag} stays on GitHub: a run that may still be alive needs it "
+                "(scripts/agent_pytest_sweep.py deletes it once no run does)")
         for leftover in leftovers:
             say(f"ERROR: scratch tag cleanup failed: {leftover}")
     settle(run, root, repo, argv, result, clock.wall())
@@ -196,44 +200,54 @@ def require_tested_head(result: Result, head: str) -> None:
                             "is not reported")
 
 
-def _dispatched(lane: Lane, ref: str, owner: Owner, tests: dict[str, str], clock: Clock) -> int:
-    """Dispatch the run ONCE; its id, looked up by request id when the dispatch's answer names none (GitHub may have
-    accepted a request that timed out)."""
-    inputs = {"sha": owner.sha, "request_id": owner.request_id, **tests}
-    try:
-        return dispatch(lane.run, lane.root, lane.repo, ref, inputs)
-    except RemoteRefusal as missing:
-        return recover_run(lane, owner, missing, clock.sleep, clock.monotonic)
+def _watch(lane: Lane, owner: Owner, run_id: int, clock: Clock, since: float) -> Watch:
+    """The dispatched run as ``wait_run`` watches it: polled through the machine's shared listing unless that is off,
+    judged at a deadline by its own read. Every answer is proven to be this request's run."""
+    def ask() -> str:
+        return checked(lane.run, state_argv(lane.repo, run_id), lane.root, f"reading run {run_id}")
+
+    def status(answer: str) -> str:
+        return run_status_of(answer, run_id, owner.request_id, owner.sha)
+
+    shared = shared_runs(lane.run, lane.root, lane.repo, clock.sleep, clock.monotonic)
+    return Watch(read=lambda: status(ask()), cancel=lambda: cancel(lane.run, lane.root, lane.repo, run_id),
+                 sleep=clock.sleep, clock=clock.monotonic, since=since, start_deadline=clock.start_deadline,
+                 finish_deadline=clock.finish_deadline,
+                 within=None if shared is None else lambda left: status(shared.state(run_id, left, ask)))
 
 
-def reserved_run(lane: Lane, ref: str, owner: Owner, tests: dict[str, str], clock: Clock,
+def _timing(lane: Lane, owner: Owner, clock: Clock, started: float) -> Timing:
+    """The clocks of a start, and why it may no longer dispatch: past the slot wait counted from ``started``, or past
+    the time from which a reclaimer counts this request as silent."""
+    def too_late() -> str:
+        spent = clock.monotonic() - started >= clock.slot_wait or lane.wall() >= owner.dispatch_cutoff()
+        return (f"the {clock.slot_wait:.0f} s slot wait or the slot's dispatch cutoff {iso(owner.dispatch_cutoff())} "
+                "passed") if spent else ""
+
+    return Timing(clock.sleep, clock.monotonic, too_late)
+
+
+def reserved_run(lane: Lane, ref: str, held: Reservation, tests: dict[str, str], clock: Clock,
                  started: float) -> tuple[Result, list[str]]:
-    """Wait for a slot, then dispatch and watch the run under it; the slot is given back once the run read
+    """Dispatch and watch the run under the slot ``held``, which is given back once the run read
     ``completed`` or when nothing went out. Returns the result and the slot's release failure, if any. The slot wait
-    counts from ``started``, the start deadline from the dispatch. A refusal that leaves the run neither finished nor
-    cancelled is a ``RunMayLive``."""
-    def left() -> float:
-        return clock.slot_wait - (clock.monotonic() - started)
-
-    held = await_slot(lane, owner, Wait(left, clock.sleep, clock.slot_wait))
+    counts from ``started``, the start deadline from the dispatch. However this ends, ``held`` tells what became of the
+    dispatch."""
+    owner = held.owner
     try:
-        if left() <= 0 or lane.wall() >= owner.dispatch_cutoff():
+        if clock.monotonic() - started >= clock.slot_wait or lane.wall() >= owner.dispatch_cutoff():
             raise RemoteRefusal(f"the {clock.slot_wait:.0f} s slot wait or the slot's dispatch cutoff "
                                 f"{iso(owner.dispatch_cutoff())} passed before the dispatch; not dispatched")
-        held.sent = True
-        sha, request_id, dispatched_at = owner.sha, owner.request_id, clock.monotonic()
-        run_id = _dispatched(lane, ref, owner, tests, clock)
+        sha, request_id = owner.sha, owner.request_id
+        inputs = {"sha": sha, "request_id": request_id, **tests}
+        run_id, sent_at = start_run(lane, held, lambda: dispatch(lane.run, lane.root, lane.repo, ref, inputs),
+                                    _timing(lane, owner, clock, started))
         say(f"testing {sha} remotely: https://github.com/{lane.repo}/actions/runs/{run_id} ({tests})")
-        wait_run(Watch(read=lambda: run_status_of(checked(lane.run, state_argv(lane.repo, run_id), lane.root,
-                                                          f"reading run {run_id}"), run_id, request_id, sha),
-                       cancel=lambda: cancel(lane.run, lane.root, lane.repo, run_id), sleep=clock.sleep,
-                       clock=clock.monotonic, since=dispatched_at, start_deadline=clock.start_deadline,
-                       finish_deadline=clock.finish_deadline))
+        wait_run(_watch(lane, owner, run_id, clock, sent_at))
         held.terminal = True
         result = _collect(lane, run_id, request_id, sha)
-    except RemoteRefusal as exc:
-        if held.sent and not held.terminal and not isinstance(exc, RunCancelled):
-            raise RunMayLive(str(exc)) from exc
+    except RunCancelled:
+        held.cancelled = True
         raise
     finally:
         unreleased = give_back(lane, held)

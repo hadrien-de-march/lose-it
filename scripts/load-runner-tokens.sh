@@ -31,7 +31,7 @@
 #      $HSTACK_RUNNER_TOKENS_REPO_DIR/.env`` (or ``$HSTACK_REPOS_BASE`` with
 #      the default ``HStack/hstack_repo`` suffix)
 #   4. ``$HOME/Dropbox/Claude/HStack/hstack-repo/.env`` (the canonical
-#      operator setup per CLAUDE.md)
+#      operator setup)
 #   5. ``$HOME/Library/CloudStorage/Dropbox/Claude/HStack/hstack-repo/.env``
 #      (macOS-only iCloud-style Dropbox path)
 #
@@ -53,8 +53,8 @@ set -euo pipefail
 # MASKED (``::add-mask::``) before it is written.
 # The list may hold MORE than the canonical map: _FALLBACK4 is the fifth claude
 # subscription, dispatched by the claude5 rung of a consumer that forks its
-# reviewer (operator ruling 2026-11-16 on lose-it#18222, "add the 5th
-# claude account I have"; hstack#4443). An absent key emits nothing.
+# reviewer (operator ruling 2026-11-16 on lose-it#18222: the fifth
+# claude account is added; hstack#4443). An absent key emits nothing.
 _TOKEN_KEYS=(
   CLAUDE_CODE_OAUTH_TOKEN
   CLAUDE_CODE_OAUTH_TOKEN_FALLBACK

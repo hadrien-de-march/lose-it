@@ -201,6 +201,16 @@ def seen_times(ledger: dict[str, object], listing: Listing, now: float) -> dict[
     return {ref: float(known.get(ref, now)) for ref in listing.tags}
 
 
+def recorded_ahead(ledger: dict[str, object], first_seen: dict[str, float], now: float) -> list[float]:
+    """The times on record after *now*, sorted: the clock ran ahead then, or is behind now. One comes in each time the
+    clock falls back, and one goes when it has passed."""
+    held = ledger.get("ahead", [])
+    if not isinstance(held, list):
+        raise ValueError(f"the sweep ledger's ahead is a {type(held).__name__}, not a list")
+    latest = max(float(str(ledger.get("last_sweep", 0.0))), 0.0, *first_seen.values())
+    return sorted({time for time in (*map(float, held), latest) if time > now})
+
+
 def aged(first_seen: dict[str, float], listing: Listing, now: float) -> dict[str, str]:
     """The listed tags first seen MIN_AGE_SECONDS ago or more that name a request and whose commit is not reserved."""
     return {ref: oid for ref, oid in sorted(listing.tags.items())
@@ -264,14 +274,22 @@ def sweep(run: CappedRunner, root: Path, wall: Callable[[], float], *, now_anywa
         if ledger is None:
             return [f"another sweep holds {path}.lock: skipped"]
         last = float(str(ledger.get("last_sweep", 0.0)))
-        if not now_anyway and now - last < SWEEP_INTERVAL_SECONDS:
+        # A last sweep after now came from a clock that ran ahead, or this one is behind: it holds nothing back.
+        if not now_anyway and 0 <= now - last < SWEEP_INTERVAL_SECONDS:
             return [f"last sweep at {iso(last)}, under {SWEEP_INTERVAL_SECONDS} s ago: skipped"]
         listing = list_origin(run, root)
         first_seen = seen_times(ledger, listing, now)
+        ahead = recorded_ahead(ledger, first_seen, now)
+        jumped = ahead != ledger.get("ahead", [])
+        if jumped:  # an age between two clocks proves nothing: each starts again, now and when such a time has passed
+            first_seen = dict.fromkeys(listing.tags, now)
         if not dry_run:
-            ledger["first_seen"], ledger["last_sweep"] = first_seen, now
+            ledger.update(first_seen=first_seen, last_sweep=now, ahead=ahead)
     candidates = aged(first_seen, listing, now)
     lines = [f"{len(listing.tags)} scratch tags listed, {len(candidates)} past {MIN_AGE_SECONDS} s and not reserved"]
+    if jumped:
+        lines.append(f"WARNING: this host's clock jumped (it is {iso(now)}, {path} held "
+                     f"{iso(ahead[-1]) if ahead else 'a later time that has passed'}): every tag's age starts again")
     if candidates:
         lines += delete_proven(Lane(run, root, swept_repo(run, root), wall), candidates, now, dry_run)
     return lines
