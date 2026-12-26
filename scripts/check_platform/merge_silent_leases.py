@@ -15,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Final, Protocol
 
+from check_platform.context import expand
 from check_platform.reviews_listing import fail
 
 MODULES: Final = ("merge_sweep_silent", "merge_janitor_settings")
@@ -60,27 +61,36 @@ def _named(leases: Sequence[Lease], start: float, end: float) -> tuple[str, ...]
     return tuple(lines)
 
 
-def read(merges: Sequence[Merge], now: datetime, window: timedelta) -> tuple[str, tuple[str, ...]]:
+def _held(leases: Sequence[Lease], merge: Merge, until: float) -> float:
+    """The seconds before ``until`` in which silent leases held ``merge`` between its verdict and its merge."""
+    number, since, merged = merge
+    return sum(lease.seconds_within(since.timestamp(), min(merged.timestamp(), until))
+               for lease in leases if lease.pr == number)
+
+
+def read(merges: Sequence[Merge], now: datetime, window: timedelta, home: Path) -> tuple[str, tuple[str, ...]]:
     """``(words for the value, evidence lines)``; both empty in a checkout without the merge janitor."""
     janitor = _janitor()
     if janitor is None:
         return "", ()
     silent, settings = janitor
     try:
-        record = silent.load(silent.record_path(Path(settings.DECISION_LOG).expanduser()))
+        record = silent.load(silent.record_path(expand(settings.DECISION_LOG, home)))
     except ValueError as exc:
         raise fail(str(exc)) from exc
     end, start = now.timestamp(), (now - window).timestamp()
     if record is None or record.checked_at <= start:
         hours = window.total_seconds() / 3600
         return f"; silent leases not measured: no janitor record of the last {hours:.0f} h on this machine", ()
-    held = [sum(lease.seconds_within(since.timestamp(), merged.timestamp())
-                for lease in record.leases if lease.pr == number) / 60 for number, since, merged in merges]
+    held = [_held(record.leases, merge, end) / 60 for merge in merges]
     waited = sum((merged - since).total_seconds() for _, since, merged in merges) / 60
     words = (f"; silent leases held {sum(held):.0f} of {waited:.0f} waited min "
              f"({sum(one > 0 for one in held)} of {len(merges)} merges)")
     if record.began_at > start:
-        words += f", recorded for {(end - record.began_at) / 3600:.1f} h only"
+        hours = (record.checked_at - record.began_at) / 3600
+        earlier = any(_held(record.leases, merge, record.began_at) > 0 for merge in merges)
+        words += f", recorded for {hours:.1f} h "
+        words += "since a break, minutes from before it counted" if earlier else "only"
     if end - record.checked_at > QUIET_SECONDS:
         words += f", nothing recorded in the last {(end - record.checked_at) / 3600:.1f} h"
     return words, _named(record.leases, start, end)

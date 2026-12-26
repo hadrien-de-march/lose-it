@@ -6,7 +6,7 @@ right now", and is absent for the entire interval between someone's pushes —
 which is most of the time a branch is being worked. This answers the wider
 question: from a worktree checkout, from the OWN/FOREIGN/UNKNOWN push
 attribution (``pr_push_record``, hstack#1868 wave), and — via
-``--idle-takeover-check`` — from CLAUDE.md's Rule 7 direct clock
+``--idle-takeover-check`` — from the direct clock of PR Merge Discipline Rule 7
 (``pr_ownership_verdict.direct_takeover_verdict``), or the richer
 claim-or-yield workflow (``--nudge`` / ``--takeover-check``).
 
@@ -155,8 +155,8 @@ def _run_takeover_mode(
     """Dispatch either takeover check, after the OWN short-circuit.
 
     OWN means THIS session pushed the current head: every idleness clock is
-    then this session's own echo, not evidence of a peer (CLAUDE.md Rule 7,
-    "the clock measures FOREIGN activity ONLY"). Running a clock anyway makes
+    then this session's own echo, not evidence of a peer (the clock
+    measures FOREIGN activity ONLY). Running a clock anyway makes
     a session stand down on its own work — QTP #8704, ten review rounds. So
     OWN answers "already yours, act on it" (exit 0) before either clock runs.
     UNKNOWN is deliberately NOT short-circuited: it fails toward FOREIGN and
@@ -195,7 +195,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mode.add_argument(
         "--idle-takeover-check", action="store_true", dest="idle_takeover_check",
-        help="CLAUDE.md Rule 7 direct clock: commit age AND worktree age both > 1h, no asking",
+        help="PR Merge Discipline Rule 7 direct clock: commit age AND worktree age both > 1h, no asking",
     )
     parser.add_argument("--minutes", type=int, default=DEFAULT_NUDGE_MINUTES, help="grace period for --nudge")
     parser.add_argument("--by", default="", help="who is asking (recorded in the marker)")

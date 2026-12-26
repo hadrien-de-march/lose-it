@@ -1,4 +1,4 @@
-"""One board row per job red on the default branch, read from the rolling main-red issue (loseit-reference-2026-12, n3b).
+"""One board row per job red on the default branch, read from the rolling main-red issue (qtp-reference-2026-12, n3b).
 
 ``.github/workflows/main-red-issue.yml`` keeps ONE open issue whose body holds the record of every red job
 (``scripts/main_red_state.py``): its failures, the first run that showed each one, the merges landed since the run

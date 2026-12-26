@@ -53,7 +53,7 @@ set -euo pipefail
 # MASKED (``::add-mask::``) before it is written.
 # The list may hold MORE than the canonical map: _FALLBACK4 is the fifth claude
 # subscription, dispatched by the claude5 rung of a consumer that forks its
-# reviewer (operator ruling 2026-11-16 on lose-it#18222: the fifth
+# reviewer (operator ruling 2026-11-16 on QuantTradingPoule#18222: the fifth
 # claude account is added; hstack#4443). An absent key emits nothing.
 _TOKEN_KEYS=(
   CLAUDE_CODE_OAUTH_TOKEN

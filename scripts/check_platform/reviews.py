@@ -20,7 +20,7 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
   0.18 at n = 5 and still 0.09 at n = 20, against a band half-width of 0.05, so a smaller sample is one review's
   noise. Each value names the PR that contributes most and the rate without it, because one treadmill PR can be a
   whole week's rate (#4864: one PR made 76 of 113 reviews). The grade reads the full rate.
-* ``review_healthy_rungs`` (programme loseit-reference-2026-12 row a25): the NAMED rungs that answered a fresh verdict
+* ``review_healthy_rungs`` (programme qtp-reference-2026-12 row a25): the NAMED rungs that answered a fresh verdict
   in the window; PASS with 2 or more engines (two models of one engine share one login). Built from the verdicts
   already read, and under 2 from what the pool's other boards kept on this host (``reviews_pool``), so it costs no
   call. UNMEASURED when no second engine answered anywhere in the pool: a backup nobody asked proves nothing, and no

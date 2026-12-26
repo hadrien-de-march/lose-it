@@ -1,7 +1,7 @@
 """The Fable / non-Fable split of the overall weekly limit, printed on every gauge (hstack#4508).
 
-OPERATOR 2026-11-17 ~20:35-20:40 Paris, verbatim: "your logic is flawed, if both are equal you need tio launch the
-same overall effort in Fable and Opus in terms of weekly overall limit", "remember overall = Fable/2+NonFableModels".
+OPERATOR 2026-11-17 ~20:35-20:40 Paris: overall = Fable / 2 + non-Fable models, and an equal split means the same
+effort in Fable and in Opus as a share of the overall weekly limit.
 
 overall %/h of the weekly limit = Fable-pool %/h / 2 + non-Fable (Opus, Sonnet, Haiku) %/h, and the two halves should
 be about equal. Fable's share of the overall above the balanced band sends new launches to the strongest non-Fable

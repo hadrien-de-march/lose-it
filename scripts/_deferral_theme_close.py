@@ -1,15 +1,15 @@
 """Close a THEME deferral tracker: seal, ticks, and the one-shot close (theme-medium-trackers PR 3, hstack#5572).
 
 QTP DECIDED #18222 c7273961784 + c7273970531. A theme tracker holds one section per parent PR
-(``_deferral_theme_sections``). OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/lose-it#18222
-(comment 7301654304): *"when a tracker issue is merged it closes, if there is no new deferral tracker around it it
-does not open"*. So the tracker closes ONCE, when the follow-up naming it with ``Fixes #N`` merges, and is never
+(``_deferral_theme_sections``). OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222
+(comment 7301654304): a tracker closes when its follow-up merges, and none opens while no new deferral needs
+one. So the tracker closes ONCE, when the follow-up naming it with ``Fixes #N`` merges, and is never
 reopened (``docs/plans/theme-medium-trackers.md``); this module is the ONE place its closing shapes are read.
 
 * **Seal.** The pickup of the follow-up that CLOSES a theme tracker (its ``Sections:`` line names every open
   section) posts ``**Sealed by:** #<follow-up PR>``: sections posted after the first seal never count, and the
   next deferral of the theme opens a new tracker. A PARTIAL follow-up never seals (hstack#5594; OPERATOR RULING
-  2026-12-01, DECIDED on hadrien-de-march/lose-it#18222 c7301654304; 16 KB cap since 2026-12-13).
+  2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222 c7301654304; 16 KB cap since 2026-12-13).
 * **Sections a follow-up resolves**: on a line of its own of its PR body, ``Sections: #<parent>, #<parent>``.
 * **Done.** When such a follow-up merges, the Medium Defer Watchdog posts a comment whose first line is
   ``**Sections done by:** #<follow-up PR>``, followed by one ``- Parent #<pr> at <sha> comment <i>`` line per
@@ -301,7 +301,7 @@ def _tracker_problems(state: SectionState, declared: frozenset[int], *, closing:
     """An unsealed tracker this PR closes. Ticking an unsealed one is no problem: a tick covers only the sections it
     names, posted before it (:func:`covered_sections`), so a partial never seals and the next deferral of the theme
     still lands on this tracker (hstack#5594). Sections a CLOSE leaves unticked are no problem either: the close is
-    one-shot (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/lose-it#18222, hstack#5572), but
+    one-shot (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222, hstack#5572), but
     each tracker a PR closes must hold at least one of its declared sections: the union check of
     :func:`follow_up_refusal` alone would let a PR close a second tracker it names no section of (#5573 round 1)."""
     if state.sealed_by is None and closing:

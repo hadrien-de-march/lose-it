@@ -2321,8 +2321,8 @@ esac
 # activation shell — child processes (``bash -lc '...'``, launchd
 # daemons, scripts that shell-out) resolve ``claude`` / ``codex``
 # through PATH and would bypass a function entirely. PATH shims are
-# inherited by every child process. See CLAUDE.md "Permissionless
-# Agent Mode — Enabling Layer" for the full layering.
+# inherited by every child process (the "Permissionless
+# Agent Mode — Enabling Layer").
 export LOSEIT_CODEX_SAFETY_HOOKS="enabled"
 
 echo "Safety hooks active from ${HOOK_BIN} (pre-push main guard + shared-checkout commit guard on pre-commit/pre-merge-commit/pre-applypatch + shared-checkout branch guard on post-checkout, installed into ${hook_target_dir_resolved})"

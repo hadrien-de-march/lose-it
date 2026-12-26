@@ -49,7 +49,7 @@ def as_json(text: str) -> object:
         return None
 
 
-def as_earlier(run_id: str, verdict: Mapping[str, object]) -> tuple[Earlier, ...]:
+def as_earlier(run_id: str, verdict: Mapping[str, object], judged_text: str = "") -> tuple[Earlier, ...]:
     """The blocking findings of one review, each on one line and named after its review."""
     found: list[Earlier] = []
     items = verdict.get("findings")
@@ -57,7 +57,7 @@ def as_earlier(run_id: str, verdict: Mapping[str, object]) -> tuple[Earlier, ...
         if item["severity"] in BLOCKING:
             path, line, text = str(item["file"] or ""), int(item["line"] or 0), " ".join(item["description"].split())
             name = sha256_text(f"{run_id}\n{item['severity']}\n{path}\n{line}\n{len(found)}\n{text}")[:8]
-            found.append(Earlier(name, item["severity"], path, line, text))
+            found.append(Earlier(name, item["severity"], path, line, text, judged_text))
     return tuple(found)
 
 
@@ -95,7 +95,7 @@ def unposted(api: Api, repo: str, known: Records, head: str, patch_id: str, bran
             here += [start.run_id] if same else []
             findings += [_last_words(start.run_id, text)] if lent is not None and not same else []
             continue
-        mine = as_earlier(start.run_id, verdict)
+        mine = as_earlier(start.run_id, verdict, str(evidence.get("body_sha256") or ""))
         heads.update({item.id: str(evidence.get("head")) for item in mine})
         findings += mine
         runs += [start.run_id] if mine else []

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The static rules a push is judged by FIRST, on the pushing host and without pytest (loseit-reference-2026-12/n7).
+"""The static rules a push is judged by FIRST, on the pushing host and without pytest (qtp-reference-2026-12/n7).
 
 WHY. A test that scans every test file is run by nobody for a change that does not name it, so a push that breaks one
 turned main red hours later. Ported from the reference consumer's ``prepush_static.py``: its static files run before

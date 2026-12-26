@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What the pre-push guard set may skip, and which pushes it can judge (loseit-reference-2026-12/b1).
+"""What the pre-push guard set may skip, and which pushes it can judge (qtp-reference-2026-12/b1).
 
 Ported from the reference consumer's ``prepush_route.py``, narrowed to the parts every repository needs.
 

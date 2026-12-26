@@ -3,9 +3,9 @@
 
 Why this exists (hstack#1427)
 -----------------------------
-``DESIGN_CONFLICT`` findings are user-decision escalations: per CLAUDE.md they
-"require a user decision — do NOT silently patch", resolved by explicit operator
-sign-off in the PR thread. Until now that sign-off was **prose**: an agent typed
+``DESIGN_CONFLICT`` findings are user-decision escalations: they
+require a user decision and are never silently patched; explicit operator
+sign-off in the PR thread resolves them. Until now that sign-off was **prose**: an agent typed
 "the operator authorized this" into a PR body or comment and the assertion was
 indistinguishable from a real one. Two confirmed forgeries (QTP #4871, #4927)
 were self-certified by the very agent the gate exists to constrain.
@@ -3064,7 +3064,7 @@ def _unverified_claims_error(
     return (
         f"PR #{pr} (head {head_sha[:12]}) asserts operator authorization {len(claims)} "
         f"time(s) — {claim_summary} — with NO verified operator sign-off record for this "
-        f"head. Per CLAUDE.md a DESIGN_CONFLICT / design decision requires an actual "
+        f"head. A DESIGN_CONFLICT / design decision requires an actual "
         f"operator decision, and prose is not one: every agent posts under the operator's "
         f"own credentials, so an unsigned assertion carries zero evidence (hstack#1427). "
         f"Attach a record signed with a key enrolled in the base-owned "

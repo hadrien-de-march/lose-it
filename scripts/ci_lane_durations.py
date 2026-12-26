@@ -37,8 +37,16 @@ from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 
 import ci_shard_durations as store
-from ci_lane_pytest_args import declared_duration_source
-from ci_unit_shard_files import DEFAULT_UNMEASURED_SECONDS, read_durations_map, stale_map_message, warn_stale
+from ci_lane_pytest_args import COMMITTED_PREFIX, committed_map_and_lane, declared_duration_source
+from ci_unit_shard_files import (
+    DEFAULT_UNMEASURED_SECONDS,
+    DurationSource,
+    coverage_line,
+    read_duration_source,
+    read_durations_map,
+    stale_map_message,
+    warn_stale,
+)
 
 #: Where the collection plugin appends one JSON row per test phase.
 DURATION_FILE_ENV = "HSTACK_EXECUTION_DURATION_FILE"
@@ -85,7 +93,8 @@ def shard_durations(lane: str, files: Sequence[str]) -> dict[str, float] | None:
     measured = sum(1 for name in unique if name in durations)
     _log(f"lane {lane!r}: balancing {len(unique)} files on run snapshot {path} ({measured} measured; "
          f"each unmeasured file weighs {DEFAULT_UNMEASURED_SECONDS}s)")
-    message = stale_map_message(files, durations, str(path), "it refreshes from recorded shard slices next run")
+    message = stale_map_message(files, DurationSource(durations), str(path),
+                                "it refreshes from recorded shard slices next run")
     if message:
         warn_stale(message)
     return durations
@@ -156,32 +165,26 @@ def record_shard(lane: str, shard: int, rows_file: Path) -> None:
         _log(f"WARNING: lane {lane!r} shard {shard} durations not recorded: {exc}")
 
 
-#: The ``pytest.durations`` prefix of a per-file map COMMITTED in the checkout (hstack#2745).
-COMMITTED_PREFIX = "committed:"
-
-
 def committed_durations(repo: Path, source: str, files: Sequence[str]) -> dict[str, float]:
-    """Per-file seconds from the committed map ``source`` names, read at the checked-out SHA.
+    """Per-file seconds from the committed map or table lane ``source`` names, read at the checked-out SHA.
 
     A declared committed map that is ABSENT is refused, never replaced by the size
     proxy: the job asked for these weights, and every shard reads the same file from
     the same commit, so the partition still tiles the selection.
     """
 
-    relative = source[len(COMMITTED_PREFIX):]
     declared_duration_source({"durations": source})
-    durations = _committed_map(repo, relative, source)
-    unique = set(files)
-    measured = sum(1 for name in unique if name in durations)
-    _log(f"balancing {len(unique)} files on committed map {relative} ({measured} measured; "
-         f"each unmeasured file weighs {DEFAULT_UNMEASURED_SECONDS}s)")
-    message = stale_map_message(files, durations, relative, "re-harvest the committed map")
+    relative, lane = committed_map_and_lane(source)
+    committed = _committed_map(repo, relative, lane, source)
+    _log(f"balancing {len(set(files))} files on committed map {relative} ({coverage_line(files, committed)}; "
+         f"each file it does not list weighs {DEFAULT_UNMEASURED_SECONDS}s)")
+    message = stale_map_message(files, committed, relative, "re-harvest the committed map")
     if message:
         warn_stale(message)
-    return durations
+    return committed.seconds
 
 
-def _committed_map(repo: Path, relative: str, source: str) -> dict[str, float]:
+def _committed_map(repo: Path, relative: str, lane: str, source: str) -> DurationSource:
     """The map's bytes from the checked-out COMMIT (``HEAD``), never the working tree.
 
     Every shard must weigh on identical bytes, and only the commit is identical on every
@@ -203,12 +206,12 @@ def _committed_map(repo: Path, relative: str, source: str) -> dict[str, float]:
         copy = Path(scratch) / PurePosixPath(relative).name
         copy.write_bytes(blob.stdout)
         try:
-            durations = read_durations_map(copy)
+            committed = read_duration_source(copy, lane)
         except ValueError as exc:
             raise ValueError(f"pytest.durations {source!r}: HEAD:{relative}: {exc}") from exc
-    if durations is None:
+    if committed is None:
         raise ValueError(f"pytest.durations {source!r}: HEAD:{relative} vanished while being read")
-    return durations
+    return committed
 
 
 def declared_durations(repo: Path, source: object, lane: str, files: Sequence[str]) -> dict[str, float] | None:

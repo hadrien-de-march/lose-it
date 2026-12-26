@@ -68,7 +68,7 @@ def parent_sections(run_gh: GhRunner, *, repo: str, title: str, trackers: Sequen
                     permission_for: PermissionFor) -> list[Placed]:
     """The parent's counted sections on the OPEN trackers titled *title* among *trackers*, in posting order
     (:func:`in_posting_order`), past a partial's void seal like the append path that placed them
-    (lose-it#26798)."""
+    (QuantTradingPoule#26798)."""
     found: list[tuple[Placed, Sequence[Mapping[str, object]]]] = []
     writer = _with_actions_bot(permission_for)
     for number in sorted(set(trackers)):

@@ -3,7 +3,7 @@
 
 Ported from the reference consumer's retrospective finding "a programme stalled 35.6 h while
 ``check_standing_programmes`` failed" (its ``check_execution/kpi_programmes.py``): the check FAILed the stall,
-but no check-in ran it, and another session found it. The rule ("kpi" trigger, managed CLAUDE.md block): every
+but no check-in ran it, and another session found it. The rule (the managed instructions' "kpi" trigger): every
 KPI read prints this block, so a stall shows in every KPI.
 
 It grades the plan files with the check's OWN functions (the plan globs and plan files of the base ref, the open

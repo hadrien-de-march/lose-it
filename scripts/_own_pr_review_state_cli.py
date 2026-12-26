@@ -259,7 +259,7 @@ def _emit(args: argparse.Namespace, classification: JsonObject) -> int:
     if classification.get("review_round_unprovable"):
         # --json carries this as ``review_round_unprovable``; the bare output names it on its own line too
         # (hstack#5256). The state stays usable: where the round decides the route it already fails closed.
-        # OPERATOR RULING 2026-11-27, "Keep exit 0" (DECIDED on hstack#5259, comment 7224824554): an unreadable
+        # OPERATOR RULING 2026-11-27 (DECIDED on hstack#5259, comment 7224824554): an unreadable
         # round keeps the exit status. Status 0 is not evidence that the round was read; stderr and --json say so.
         sys.stderr.write(
             f"own_pr_review_state: PR #{args.pr}: review round UNKNOWN: {classification['review_round_unprovable']}\n"

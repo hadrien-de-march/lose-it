@@ -15,15 +15,19 @@ of:
   on GitHub calls, not an answer, so the row reads UNKNOWN naming how many commits it read, never FAIL.
 
 The age test uses the committer date of the commit listing.
+
+It is cached apart (:data:`CACHE_KEY`) and read by the proof row alone, so a failed status read leaves the exact-SHA
+quality reading untouched; both take ``quality.branch_commits``, one listing per board run.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 
 from check_platform.context import TTL_LIVE_SECONDS, Context, as_list, parse_instant
-from check_platform.rows import Status
-from check_platform.run_links import link_or_stand_in
+from check_platform.quality import COMMAND, Hit, as_hit, branch_commits, hit_record, positive, proof_reach
+from check_platform.rows import MeasureError, Status
 
 STATUSES_JQ = "[.[]|{context,state,url:.target_url,created_at}]"
 STATUS_PAGE = 100
@@ -32,14 +36,19 @@ GREEN_STATE = "success"
 DECIDED_STATES = frozenset({GREEN_STATE, "failure", "error"})
 #: Why the walk stopped, as the cached measurement records it.
 STOPS = ("decided", "window", "root", "ceiling")
+#: Its own key, apart from ``quality.CACHE_KEY``: one failed status read discards the walk alone.
+CACHE_KEY = "proof_walk:v1"
 
 
-def hit_record(commit: dict[str, object], behind: int, run: dict[str, object]) -> dict[str, object]:
-    """A commit of the chain and the run or status that answers for it, as the cached measurement keeps it."""
-    epoch = int(parse_instant(str(commit["date"])).timestamp())
-    # A run GitHub listed with no link keeps a stand-in, never the text None (hstack#5048).
-    link = link_or_stand_in(run.get("url"), f"the run for {str(commit['sha'])[:9]}")
-    return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": epoch, "run_url": link}
+@dataclass(frozen=True)
+class WalkReading:
+    tip: str
+    #: ``None`` when none of the ``walked`` commits carries a decided status.
+    decided: Hit | None
+    decided_green: bool
+    #: How many commits the walk read statuses of, and why it stopped (:data:`STOPS`).
+    walked: int
+    walk_stop: str
 
 
 def _verdict(ctx: Context, commit: dict[str, object]) -> dict[str, object] | None:
@@ -75,6 +84,30 @@ def walk(ctx: Context, chain: list[dict[str, object]]) -> dict[str, object]:
     return {"decided": None, "decided_green": False, "walked": len(chain), "walk_stop": stop}
 
 
+def _measure(ctx: Context) -> dict[str, object]:
+    listed = branch_commits(ctx)
+    return {"tip": listed[0]["sha"], **walk(ctx, listed[:proof_reach(ctx)])}
+
+
+def read_walk(ctx: Context) -> WalkReading:
+    """The walk, cached for the run and for five minutes; a cached record whose stop disagrees with its hit is
+    refused rather than graded."""
+    raw, _hit = ctx.gh.recall(CACHE_KEY, TTL_LIVE_SECONDS, lambda: _measure(ctx))
+    if not isinstance(raw, dict) or not isinstance(raw.get("tip"), str):
+        raise MeasureError(COMMAND, f"the cached proof walk ({CACHE_KEY}) is not a measurement; delete the board's "
+                           "cache.json")
+    decided, stop, walked = as_hit(raw.get("decided")), raw.get("walk_stop"), raw.get("walked")
+    if stop not in STOPS or (decided is None) == (stop == "decided") or not positive(walked):
+        raise MeasureError(COMMAND, f"the cached proof walk ({stop!r} after {walked!r} commits) disagrees with its "
+                           f"decided hit {decided}; delete the board's cache.json")
+    green = raw.get("decided_green")
+    if not isinstance(green, bool):  # bool("false") is True: a malformed flag must not grade a stale proof green
+        raise MeasureError(COMMAND, f"the cached proof walk ({CACHE_KEY}) has decided_green {green!r}, not a "
+                           "boolean; delete the board's cache.json")
+    return WalkReading(tip=str(raw["tip"]), decided=decided, decided_green=green, walked=int(str(walked)),
+                       walk_stop=str(stop))
+
+
 def undecided(walked: int, stop: str, context: str, hours: int) -> tuple[Status, str]:
     """The proof row's grade and value when the walk found no decided status."""
     read = f"no decided `{context}` status on the newest {walked} first-parent commit(s)"
@@ -86,5 +119,5 @@ def undecided(walked: int, stop: str, context: str, hours: int) -> tuple[Status,
         return Status.UNKNOWN, (f"{read}, every one committed inside the {hours} h proof window: the walk stops at "
                                 "that many commits (`proof_commit_ceiling`, the `check_platform.quality_commit_limit` "
                                 "knob when set), so it never reached the window's edge")
-    # quality.read refuses a cached measurement whose stop disagrees with its decided hit, so this is a defect.
+    # read_walk refuses a cached measurement whose stop disagrees with its decided hit, so this is a defect.
     raise ValueError(f"walk_stop {stop!r} is not a stop without a decided status ({STOPS[1:]})")

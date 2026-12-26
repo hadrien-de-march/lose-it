@@ -1,6 +1,6 @@
 """The ``github_growth`` block of `.hstack.yaml`: the knobs of the ``github`` board section.
 
-Programme loseit-reference-2026-12, row n16. Read from the checkout the board runs in, as ``merge_flow_config`` reads
+Programme qtp-reference-2026-12, row n16. Read from the checkout the board runs in, as ``merge_flow_config`` reads
 ``merge_flow``. Every key is optional and the block absent means the defaults below; anything malformed raises
 :class:`GithubGrowthConfigError` naming the file and the key, which makes the section ONE UNKNOWN row, never a silent
 default::

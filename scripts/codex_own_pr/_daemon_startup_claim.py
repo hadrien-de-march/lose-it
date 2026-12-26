@@ -101,7 +101,7 @@ def _heartbeat_startup_claim(repo_root: str) -> None:
 
     A failed heartbeat means the worktree-claim helper rejected the
     refresh: stale lock metadata, slot reassignment, filesystem error,
-    or a broken claim script. Per CLAUDE.md fail-loud rule, raise
+    or a broken claim script. A failure is loud: raise
     ``RuntimeError`` with the full subprocess context — the daemon
     cannot continue claiming PRs against a slot it no longer owns
     without the operator noticing the divergence. KLLM consumer-patch

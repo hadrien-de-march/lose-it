@@ -312,6 +312,20 @@ jobs:
               echo "::warning title=Theme tracker reader missing on main::scripts/${reviewer_module}.py is absent on main, so a theme deferral tracker is graded INCOMPLETE (fail closed). Run hstack sync."
             fi
           done
+          # The check of a ledger pull request's Auto-close lines (issue_flow/ledger_review.py): a package, whose sibling
+          # modules are in the list above. A main without the issue flow has none, and opens no such pull request.
+          if [[ -d _reviewer_main/scripts/issue_flow ]]; then
+            cp -RL _reviewer_main/scripts/issue_flow .hstack-reviewer/issue_flow
+          fi
+          # What makes a review wait for GitHub's call limit, or say "not reviewed": it stands before gh on the reviewer's
+          # PATH, so it comes from TRUSTED MAIN only. A main without it leaves none: a refused call then fails at once.
+          for reviewer_limit_file in agent-review-call-limit.sh agent-review-call-limit.py agent_review_call_limit_rules.py; do
+            if [[ -f "_reviewer_main/scripts/${reviewer_limit_file}" ]]; then
+              cp "_reviewer_main/scripts/${reviewer_limit_file}" ".hstack-reviewer/${reviewer_limit_file}"
+            else
+              echo "::warning title=Call limit helper missing on main::scripts/${reviewer_limit_file} is absent on main, so a review that meets GitHub's call limit ends with no verdict. Run hstack sync."
+            fi
+          done
           chmod +x .hstack-reviewer/agent-review.sh
           # The trusted-hstack-source resolution step (below) falls back
           # to sourcing ``shell/hstack.zsh`` for ``$HSTACK_REPO`` /
@@ -447,6 +461,12 @@ jobs:
           # from review.github_read_retry of .hstack.yaml (default 10 and 30, 300).
           AGENT_REVIEW_GITHUB_READ_WAITS: "10 30"
           AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS: "300"
+          # A read refused for GitHub's call limit waits for the reset, at most this long in all (from
+          # review.github_call_limit of .hstack.yaml, default 600) and never into the reviewers' time. The minutes are this
+          # job's timeout-minutes; the number of this job lets the re-run of a review that did not run find it.
+          AGENT_REVIEW_GITHUB_LIMIT_WAIT_SECONDS: "600"
+          AGENT_REVIEW_JOB_MINUTES: "40"
+          JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
           # hstack#3010: an over-limit claude/grok stage reviews the PR completely
           # in bounded parts plus one cross-contract request instead of failing.
           # Baked from ``review.packed_review`` (default "0": it turns one failed

@@ -4,7 +4,7 @@
 #
 # Before a top-level claim takes its slot, `actor_budgets.py check` (beside this file) reads the claiming actor's
 # held disk (`disk_gib`) and net disk rate (`disk_net_gib_per_hour`) against its budget in `actor_budgets:`
-# (OPERATOR RULING 2026-12-01, DECIDED on lose-it#18222, comments 7316500222 and 7318102239). The actor is
+# (OPERATOR RULING 2026-12-01, DECIDED on QuantTradingPoule#18222, comments 7316500222 and 7318102239). The actor is
 # this repo (its slug) x the runtime of the pool the claim lands in (WORKTREE_ROOT, or HSTACK_WORKTREE_RUNTIME).
 #   * OK or UNKNOWN: the claim goes on. UNKNOWN (no fresh measure, a check that cannot run) only warns: a budget
 #     check that fails never blocks a claim. The check never measures here (--no-measure): a measure takes minutes.

@@ -3,7 +3,7 @@
 # Sourced by worktree-claim-clean.sh.
 #
 # Operator, 2026-11-14 ~16:03 Paris: a worktree is freed automatically one hour after its PR merges
-# (recorded as DECIDED on lose-it#18222). The top-level `clean --auto-safe` that the hourly host
+# (recorded as DECIDED on QuantTradingPoule#18222). The top-level `clean --auto-safe` that the hourly host
 # reclaim tick runs hands the repository to gc-merged-pr-worktrees.sh --free-after-merge-hours, which removes a
 # worktree whose PR has been MERGED or CLOSED for that long (rules and refusals: gc_worktree_aftermerge.sh), and
 # then drops the claim locks whose slot directory is gone. It runs only for an unfiltered, unlocked sweep started

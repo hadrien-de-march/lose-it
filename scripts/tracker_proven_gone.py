@@ -35,6 +35,7 @@ from _deferral_theme_sections import Section, ThemeSectionError, repo_permission
 from _own_pr_review_state_manifest import section_originals  # noqa: E402
 from _tracker_proven_gone_evidence import UNPROVEN, Corpus, Grade, grade  # noqa: E402
 from _tracker_proven_gone_git import GitReadError, GitRepo  # noqa: E402
+from _tracker_proven_gone_lane import lane_roots, removed_lane  # noqa: E402
 from _tracker_proven_gone_ledger import (  # noqa: E402
     Finding,
     SectionRow,
@@ -55,7 +56,8 @@ _RATE_LIMIT_RE = re.compile(r"rate limit|\bHTTP 429\b", re.IGNORECASE)
 def grade_original(original: Mapping[str, object], source_sha: str, git: GitRepo, corpus: Corpus) -> Grade:
     """One finding's grade; a git read that fails raises :class:`GitReadError`."""
     path = str(original.get("file") or "")
-    return grade(original, git.source(source_sha, path) if path else None, corpus, git.removal)
+    return grade(original, git.source(source_sha, path) if path else None, corpus, git.removal,
+                 lambda: removed_lane(git, corpus, path, source_sha))
 
 
 def grade_section(identity: str, ordinal: int, section: Section, git: GitRepo, corpus: Corpus) -> SectionRow:
@@ -157,8 +159,9 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _corpus(git: GitRepo) -> Corpus:
-    """Main's searchable text without the ledger directory its ``.hstack.yaml`` names."""
-    return git.corpus(ledger_dir(git.show(git.ref, ".hstack.yaml"), f"{git.ref}:.hstack.yaml"))
+    """Main's searchable text without the ledger directory its ``.hstack.yaml`` names, and the lane roots it names."""
+    config, where = git.show(git.ref, ".hstack.yaml"), f"{git.ref}:.hstack.yaml"
+    return git.corpus(ledger_dir(config, where), lane_roots(config, where))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

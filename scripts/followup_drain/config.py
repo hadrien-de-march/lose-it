@@ -18,6 +18,7 @@
       ready: 6                      # prompts that wait for a launch
       hold_hours: 6                 # how long a taken batch, or what a partial pickup left, stays out of the plan
       branch_idle_hours: 24         # a branch that never had a pull request holds this long after its last commit
+      unowned_hours: 72             # the board names a tracker whose findings, older than this, nobody works on
       launch_percent: 0.131         # median AI % of the weekly limit of one builder
       room: {name: r, member: m}    # optional: where a tick posts what it queued
       targets: {net_per_day: 0, pickup_p90_days: 7, pickup_p90_days_by_theme: {d: 21}, percent_per_section: 0.05}
@@ -93,6 +94,7 @@ class Settings:
     ready: int = 6
     hold_hours: int = 6
     branch_idle_hours: int = 24
+    unowned_hours: int = 72
     launch_percent: float = 0.131
     room: Room | None = None
     targets: Targets = field(default_factory=Targets)
@@ -230,6 +232,7 @@ def parse(path: str, config: Mapping[object, object]) -> Settings:
         capacity=block.count("capacity", plain.capacity), ready=block.count("ready", plain.ready),
         hold_hours=block.count("hold_hours", plain.hold_hours),
         branch_idle_hours=block.count("branch_idle_hours", plain.branch_idle_hours),
+        unowned_hours=block.count("unowned_hours", plain.unowned_hours),
         launch_percent=block.number("launch_percent", plain.launch_percent),
         room=_room(f"{block.where}.room", block.raw["room"]) if "room" in block.raw else None,
         targets=_targets(f"{block.where}.targets", block.raw.get("targets", {})),

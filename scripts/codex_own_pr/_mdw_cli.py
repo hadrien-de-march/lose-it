@@ -142,7 +142,7 @@ def _refuse_bad_flags(parser: argparse.ArgumentParser, args: argparse.Namespace)
 
 def _close_done_trackers(run_gh: GhRunner, *, repo: str, apply: bool) -> int:
     """``--close-done-theme-trackers``: close what is done, then (never in a dry run) make the lost ticks again on what
-    stays open; 1 when either part was refused."""
+    stays open, unless a rate limit ended the first part; 1 when either part was refused."""
     from codex_own_pr._mdw_theme_catch_up import run_catch_up  # noqa: PLC0415 — only this mode needs them
     from codex_own_pr._mdw_theme_close import run_pass  # noqa: PLC0415
 

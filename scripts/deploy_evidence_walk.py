@@ -4,7 +4,8 @@ On 2026-12-23 the refresher ran out its 480 s on a fresh runner: 458 quality-onl
 read although such a run never calls the suite, and after a re-partition no older run could define the shard set, so
 the walk read every producer run of the 192 h window. Here are the answer that costs no read
 (:func:`quality_only`), the older-partition boundary the red guard names and accepts at, and the log of what WAS
-read, which a reader that still runs out reports (:func:`tracking`).
+read, which a reader that still runs out reports (:func:`tracking`). The log also holds what a kept verdict rests on
+(``deploy_evidence_kept_verdict``): the runs the proof walk went through and the shard jobs it judged.
 """
 
 from __future__ import annotations
@@ -35,6 +36,13 @@ class ReadLog:
     runs: set[int] = field(default_factory=set)
     shards: set[str] = field(default_factory=set)
     oldest: datetime | None = None
+    #: Every run :func:`note_listed` saw, by workflow, each as :func:`identity` gives it.
+    listed: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    #: The jobs the verdict was judged from, and whether nothing but shard jobs decided it (:func:`note_judged`).
+    jobs: tuple[ShardJob, ...] = ()
+    shards_alone: bool = False
+    #: Agent-pytest runs of any age whose name says the target commit (:func:`note_named`).
+    named: set[object] = field(default_factory=set)
 
     def add(self, run_id: int, created: datetime, names: set[str]) -> None:
         self.runs.add(run_id)
@@ -66,6 +74,32 @@ def note_read(run_id: int, created: datetime, names: set[str]) -> None:
     log = _LOG.get()
     if log is not None:
         log.add(run_id, created, names)
+
+
+#: What the walk's answer can depend on in a run's listing row; its jobs change only with its attempt or its status.
+_IDENTITY = ("id", "run_attempt", "status", "conclusion", "event", "head_sha", "head_branch", "display_title",
+             "created_at")
+
+
+def identity(run: dict[str, object]) -> dict[str, object]:
+    return {key: run.get(key) for key in _IDENTITY}
+
+
+def note_listed(workflow: str, run: dict[str, object]) -> None:
+    """The proof walk goes through ``run`` of ``workflow``, whether it then reads its jobs or not."""
+    if (log := _LOG.get()) is not None:
+        log.listed.setdefault(workflow, []).append(identity(run))
+
+
+def note_named(run: dict[str, object]) -> None:
+    if (log := _LOG.get()) is not None:
+        log.named.add(run.get("id"))
+
+
+def note_judged(jobs: tuple[ShardJob, ...], *others: object) -> None:
+    """The verdict was judged from ``jobs``; any truthy ``others`` is evidence of another kind that took part."""
+    if (log := _LOG.get()) is not None:
+        log.jobs, log.shards_alone = jobs, not any(others)
 
 
 def whole_matrix(run: dict[str, object]) -> bool:

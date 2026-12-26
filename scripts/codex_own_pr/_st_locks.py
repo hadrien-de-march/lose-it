@@ -106,7 +106,7 @@ def release_repo_lock_if_owned(lock_path: str, pid: int) -> None:
     shutting down on a torn lock left its OWN lock dir behind — wedging the next
     ``daemon start`` on ``acquire_repo_lock(exist_ok=False)`` until an operator
     deleted the stale dir by hand (HIGH on the KLLM 0.11.34 sync review of
-    hstack#1052, surfaced as Datasight-Platform/lose-it#578). Treat unreadable
+    hstack#1052, surfaced as Datasight-Platform/KieuLLM#578). Treat unreadable
     metadata as "clean up my own lock": a corrupt lock dir strands no live
     owner — a different live daemon would have written readable metadata naming
     its own pid, and the exclusive lock makes a concurrent half-acquire here

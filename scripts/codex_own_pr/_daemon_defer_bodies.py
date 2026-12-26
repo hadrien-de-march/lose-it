@@ -164,7 +164,7 @@ def _deferral_claim() -> ModuleType:
     session — so the mutual exclusion was VOLUNTARY and bound only the callers
     who ran ``check_deferral_duplicate.py`` themselves.
 
-    Measured consequence, 25 seconds apart: lose-it#7073 (this
+    Measured consequence, 25 seconds apart: QuantTradingPoule#7073 (this
     daemon, ``2026-08-19T04:07:41Z``) and #7074 (an agent, ``04:08:06Z``) —
     same parent #7072, same Source SHA ``d7f76bd7f9``, same finding, two
     trackers. Exactly the failure ``deferral_claim`` exists to prevent,

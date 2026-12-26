@@ -24,7 +24,9 @@ owner does not read. The room's members are asked once per tick, only where an `
 
 A failed post is not recorded (the next tick retries it) and the tick exits 1 naming the row; a refused config or an
 unreadable state file exits 2 before any post. Without ``notify_member`` the watch is off; without a
-``room_listeners`` entry it says so on stderr. A tick another tick holds the lock of defers with exit 75.
+``room_listeners`` entry it says so on stderr. Either way it removes its state file, so that an episode left open does
+not silence the next one, here or in ``machine_disk_watch.py``, which reads that file. A tick
+another tick holds the lock of defers with exit 75.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -52,6 +55,7 @@ from check_platform.rows import Row, Status
 
 STATE_NAME = "machine-use-watch.json"
 LOCK_NAME = "machine-use-watch.lock"
+WATCH = "machine watch"
 SCHEMA = 1
 LINE_CHARS = 190  #: the room's readability lint refuses a line over 200 characters
 SCHEMA_STATES = ("", Status.UNKNOWN.value, Status.FAIL.value)  #: what an open row may have been posted as
@@ -183,15 +187,27 @@ def _locked(path: Path, inputs: Inputs, post: Poster) -> int:
     return 1 if failures else 0
 
 
-def _tick_locked(state_dir: Path, inputs: Inputs, post: Poster) -> int:
-    state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / LOCK_NAME).open("a") as lock:
+def under_lock(path: Path, lock_name: str, watch: str, work: Callable[[Path], int]) -> int:
+    """``work`` on a watch's state file while this tick holds the watch's lock; 75 when another tick holds it. Shared
+    with ``machine_disk_watch.py``, like :func:`forget`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(lock_name).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("machine watch deferred: another tick holds its lock", file=sys.stderr)
+            print(f"{watch} deferred: another tick holds its lock", file=sys.stderr)
             return EXIT_DEFERRED
-        return _locked(state_dir / STATE_NAME, inputs, post)
+        return work(path)
+
+
+def forget(path: Path, lock_name: str, watch: str) -> int:
+    """What a watch that is off does with its state: nobody sees how its open episodes end, and an old one would
+    silence the next. Each watch removes its own file only."""
+    def remove(state: Path) -> int:
+        state.unlink(missing_ok=True)
+        print(f"{watch} off: {state} removed, so an episode left open does not silence the next one", file=sys.stderr)
+        return 0
+    return under_lock(path, lock_name, watch, remove) if path.exists() else 0
 
 
 def board_tick(state_dir: Path, inputs: Inputs, listeners: Sequence[RoomListener]) -> int:
@@ -200,12 +216,13 @@ def board_tick(state_dir: Path, inputs: Inputs, listeners: Sequence[RoomListener
     try:
         config = MachinesConfig() if absent(path) else load_config(path)[0]
         if not config.notify_member:
-            return 0
+            return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
         if not listeners:
             print("machine watch off: no check_platform.room_listeners entry names a room to post in",
                   file=sys.stderr)
-            return 0
-        return _tick_locked(state_dir, inputs, poster(config, listeners))
+            return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
+        work = partial(_locked, inputs=inputs, post=poster(config, listeners))
+        return under_lock(state_dir / STATE_NAME, LOCK_NAME, WATCH, work)
     except Exception as exc:  # noqa: BLE001 - the archive is done: name the failure and exit non-zero, no traceback
         print(f"machine watch FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

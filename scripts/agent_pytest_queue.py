@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The FIFO wait for a reservation slot of ``gated-pytest.sh --remote`` (``agent_pytest_slots``).
 
-loseit-reference-2026-12/b8b, part 1. The reference consumer's waiters raced for a free slot on every poll; here they
-take slots in the order they asked. A waiter joins a queue ref
+qtp-reference-2026-12/b8b, part 1: waiters take slots in the order they joined. The waiters of one machine come here
+one at a time (``agent_pytest_line``, n9). A waiter joins a queue ref
 ``refs/tags/agent-pytest-queue/<created>-g<turn>-<request>`` (``created`` is its owner object's GitHub timestamp, so
 every host orders by the same clock; ``turn`` orders the requests of one second, see ``join_queue``) and, on each
 pass:
@@ -14,12 +14,9 @@ pass:
 4. creates a slot only when no live waiter is ahead of it, or waits (``pause``).
 
 It waits until its slot deadline or its owner's dispatch cutoff, whichever is first; each command of a pass is
-capped by the time left (``until_deadline``), and the refusal names who holds the slots.
-
-It leaves the queue on every exit path; a waiter killed outright is skipped once stale. A request
-whose own entry could not be deleted keeps its slot until that entry is gone (``give_back``, ``occupant``), so a
-leftover entry always belongs to a request holding a slot, and waiters skip it (DatasightCatalog#448).
-
+capped by the time left (``until_deadline``), and the refusal names who holds the slots. It leaves the queue on every
+exit path. A request whose own entry could not be deleted keeps its slot until that entry is gone (``give_back``,
+``occupant``): a leftover entry belongs to a request holding a slot, and waiters skip it (DatasightCatalog#448).
 Guard tests: tests/test_agent_pytest_slots.py
 """
 
@@ -29,7 +26,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from agent_pytest_github import CommandFailed, RemoteRefusal, checked_read, say
@@ -40,6 +37,7 @@ from agent_pytest_slots import (
     SKEW_SECONDS,
     SLOT_REF_PREFIX,
     Lane,
+    NoSlotInTime,
     Owner,
     Reservation,
     confirm_claim,
@@ -101,8 +99,8 @@ def join_queue(lane: Lane, owner: Owner, scan: Lane | None = None,
     turns = [queue_turn(ref) for ref in listed_refs(scan or lane) if ref.startswith(second)]
     mine = queue_ref(owner, max(turns, default=-1) + 1)
     if remaining() <= 0:
-        raise RemoteRefusal(f"the slot deadline passed before the queue entry {mine} was created in {lane.repo}; "
-                            "not dispatched")
+        raise NoSlotInTime(f"the slot deadline passed before the queue entry {mine} was created in {lane.repo}; "
+                           "not dispatched")
     if not try_create(lane, mine, owner.oid):
         raise RemoteRefusal(f"the queue entry {mine} already exists; not dispatched")
     return mine
@@ -151,22 +149,24 @@ def leftover_of(owner: Owner, listed: set[str]) -> str | None:
 
 def waiters_ahead(lane: Lane, refs: frozenset[str], mine: str, holding: frozenset[str] = frozenset(),
                   remaining: Callable[[], float] = lambda: 1.0) -> int:
-    """How many live waiters asked before ``mine``; stale entries are never counted, and each is deleted only while
-    ``remaining`` (seconds to the slot deadline) is left: a waiter past its deadline sends no DELETE. An entry whose
-    request held a slot in this pass's listing (``holding``: its request ids) is a leftover of a failed own-entry
-    delete, not a waiter: it is skipped, and reaped like any other entry once stale."""
-    live: list[str] = []
+    """How many live waiters joined before ``mine`` or this machine's first entry: at its turn a request stands for its
+    line (``Lane.machine``). Stale and ended entries are never counted, and each is deleted only while ``remaining``
+    (seconds to the slot deadline) is left: a waiter past its deadline sends no DELETE. An entry whose request held a
+    slot in this pass's listing (``holding``: its request ids) is a leftover of a failed own-entry delete, not a waiter:
+    it is skipped, and reaped like any other entry once stale."""
+    live, (ours, ended) = list[str](), lane.machine()
     for ref in sorted(ref for ref in refs if ref.startswith(QUEUE_REF_PREFIX)):
         created = queue_created(ref)
-        if ref != mine and (created is None or lane.wall() - created >= QUEUE_STALE_SECONDS):
+        gone = queue_request(ref) in ended or created is None or lane.wall() - created >= QUEUE_STALE_SECONDS
+        if ref != mine and gone:
             if remaining() > 0:
-                say(f"the queue entry {ref} is stale (older than {QUEUE_STALE_SECONDS} s or unnamed): deleting it")
+                say(f"the queue entry {ref} is stale (over {QUEUE_STALE_SECONDS} s old, unnamed or ended): deleting it")
                 drop_ref(lane, ref)
             continue
         if ref != mine and queue_request(ref) in holding:
             continue
         live.append(ref)
-    return live.index(mine) if mine in live else len(live)
+    return next((n for n, ref in enumerate(live) if ref == mine or queue_request(ref) in ours), len(live))
 
 
 def occupant(lane: Lane, ref: str, holding: set[str] | None = None, listed: set[str] | None = None,
@@ -281,11 +281,12 @@ def acquire(lane: Lane, owner: Owner, mine: str, remaining: Callable[[], float] 
 
 @dataclass(frozen=True)
 class Wait:
-    """The waiter's clocks: ``left`` gives the seconds of slot deadline left, ``sleep`` pauses."""
+    """``left`` gives the seconds of slot deadline left, ``sleep`` pauses, ``seen`` is given each pass."""
 
     left: Callable[[], float]
     sleep: Callable[[float], None]
     deadline: float
+    seen: Callable[[Pass], None] = field(default=lambda _look: None)
 
 
 def until_deadline(lane: Lane, remaining: Callable[[], float]) -> Lane:
@@ -341,7 +342,7 @@ def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
     mine = join_queue(lane, owner, until_deadline(lane, remaining), remaining)
     try:
         while remaining() > 0:
-            last = _pass_or_last(lane, owner, mine, remaining, last)
+            wait.seen(last := _pass_or_last(lane, owner, mine, remaining, last))
             if last.held is not None:
                 return last.held
             if remaining() <= 0:
@@ -351,9 +352,9 @@ def await_slot(lane: Lane, owner: Owner, wait: Wait) -> Reservation:
                 f"({'; '.join(last.holders) or 'none held'}); waiting up to {nap:.0f} s")
             wait.sleep(nap)
         holders = "; ".join(last.holders) or ("none held" if last.slots_read else "unread")
-        raise RemoteRefusal(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s slot "
-                            f"wait (holders: {holders}; {last.ahead} waiter(s) "
-                            f"ahead{'; ' + last.note if last.note else ''}); not dispatched")
+        seen = "; ".join(filter(None, (holders, f"{last.ahead} waiter(s) ahead", last.note)))
+        raise NoSlotInTime(f"no agent-pytest slot of {lane.slots} came free within the {wait.deadline:.0f} s slot wait "
+                           f"(holders: {seen}); not dispatched")
     finally:
         leave_queue(lane, mine, last.held, sys.exception())
 
@@ -366,7 +367,8 @@ def leave_queue(lane: Lane, mine: str, held: Reservation | None, pending: BaseEx
     except RemoteRefusal as exc:
         if held is None:
             cause = str(pending or "").removesuffix("; not dispatched")
-            raise RemoteRefusal(f"{cause}; {exc}; not dispatched" if cause else f"{exc}; not dispatched") from exc
+            kind = NoSlotInTime if isinstance(pending, NoSlotInTime) else RemoteRefusal
+            raise kind(f"{cause}; {exc}; not dispatched" if cause else f"{exc}; not dispatched") from exc
         say(f"WARNING: {exc}; keeping {held.ref} for request {held.owner.request_id} and dispatching: waiters skip "
             "the leftover entry while the request holds the slot, and the slot is kept until the entry is deleted")
         gone = False

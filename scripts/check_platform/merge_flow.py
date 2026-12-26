@@ -1,6 +1,6 @@
 """The ``merge_flow`` section: is the merge flow moving, and is main still green behind it?
 
-Programme loseit-reference-2026-12, rows b4b and a35, ported from the reference consumer's merge-flow board. Its rows,
+Programme qtp-reference-2026-12, rows b4b and a35, ported from the reference consumer's merge-flow board. Its rows,
 in print order:
 
 * ``merge_flow_open_prs`` (:mod:`merge_flow_open`): the open PRs against the goal bound;
@@ -14,7 +14,7 @@ in print order:
 
 The knobs are the ``merge_flow`` block of `.hstack.yaml` (:mod:`merge_flow_config`); an unreadable block makes each
 row that needs it UNKNOWN, naming the key. Every read here is REST except those of
-``merge_flow_dirty`` and ``merge_flow_green_to_merge_latency``.
+``merge_flow_open_prs``, ``merge_flow_dirty`` and ``merge_flow_green_to_merge_latency``.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from check_platform import (
     main_dispatch_outcomes,
     main_post_merge,
     merge_conflicts,
+    merge_flow_clean,
     merge_flow_config,
     merge_flow_latency,
     merge_flow_open,
@@ -58,6 +59,8 @@ def collect(ctx: Context) -> list[Row]:
         *merge_conflicts.collect(ctx),
         *guarded(merge_flow_latency.ROW, SECTION, merge_flow_latency.target(merge_flow_config.DEFAULT_GREEN_TO_MERGE),
                  lambda: merge_flow_latency.build(ctx, settings().green_to_merge_minutes)),
+        *guarded(merge_flow_clean.ROW, SECTION, merge_flow_clean.target(merge_flow_config.DEFAULT_GREEN_TO_MERGE),
+                 lambda: merge_flow_clean.build(ctx, settings().green_to_merge_minutes)),
         *guarded(main_post_merge.ROW, SECTION, main_post_merge.TARGET, post_merge),
         *guarded(main_dispatch_outcomes.ROW, SECTION,
                  main_dispatch_outcomes.target(workflow, merge_flow_config.DEFAULT_DISPATCH_TARGET),

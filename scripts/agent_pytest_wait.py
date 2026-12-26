@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The wait of ``gated-pytest.sh --remote`` for a dispatched run: which deadline judges it, and what may cancel it.
 
-Ported from the reference consumer's ``pytest_offload_wait.py`` and ``recover_run`` (loseit-reference-2026-12/n2):
+Ported from the reference consumer's ``pytest_offload_wait.py`` and ``recover_run`` (qtp-reference-2026-12/n2):
 
 * the start deadline counts from the DISPATCH, never from the request: a request that got its slot late used to keep
   only the rest of one bound, and its run was cancelled as a machine picked it up. The finish deadline counts from the
@@ -10,7 +10,7 @@ Ported from the reference consumer's ``pytest_offload_wait.py`` and ``recover_ru
   whatever the number of failures; if the final read fails too, the route gives no result and leaves the run alone;
 * no read is sent at or past a deadline except the ONE final read, never retried, that judges the run there; a read
   that RETURNS at or past the deadline is not used;
-* a poll may be answered by the listing this machine's requests share (``Watch.within``, loseit-reference-2026-12/n39);
+* a poll may be answered by the listing this machine's requests share (``Watch.within``, qtp-reference-2026-12/n39);
   the final read never is;
 * a dispatch GitHub accepted without naming its run has one: it is looked up by request id (``recover_run``) before
   the route gives up, and that dispatch is never sent again. A lost one is ``agent_pytest_start``'s.

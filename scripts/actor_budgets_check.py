@@ -21,7 +21,7 @@ The verdict, on the first line of the text and in ``verdict`` of ``--json``:
   partial disk sum) above the budget is OVER.
 * ``UNKNOWN``: the check cannot tell (no history, a stale one under ``--no-measure``, an unreadable config, a
   budgeted reading the measure could not take, a lower bound under the budget, an unknown runtime, or a measure
-  with no row of any actor of the repo: an actor missing BESIDE another of its repo was idle and reads 0).
+  with no row for the actor: an idle one has a row that reads 0).
 
 Exit status: 0 for OK and for UNKNOWN (which warns on stderr and NEVER refuses), 75 for OVER (EX_TEMPFAIL: shed or
 refuse NEW work and try later; running work is never stopped), 2 for a usage error. ``--override REASON`` turns an
@@ -48,7 +48,7 @@ import actor_budgets_history as history
 from actor_budgets_cells import note_text, reading_notes
 from actor_budgets_config import OTHER_REPO, RESOURCES, Budget, Budgets
 from actor_budgets_credit import freed_since, layout_name, of_actor
-from actor_budgets_newest import Newest, newest_due, unseen_causes
+from actor_budgets_newest import Newest, absent_causes, newest_due
 from actor_resources_config import ConfigError, Layout
 from actor_resources_procs import repo_of_path
 from worktree_events import log_path as events_log
@@ -272,14 +272,13 @@ def evaluate(check: Check, sources: Sources, resources: Sequence[str], max_age_h
         return check
     credit, why = _credit(check, sources, line) if "disk_gib" in asked else (0.0, "")
     row = actor_row(line, sources.layout, check.repo, check.runtime)
-    unseen = unseen_causes(line, sources.layout, check.repo, asked) if row is None else {}
-    unread = {**unseen, **history.unread_causes(line, check.runtime, row)}
-    if row is None and not unseen:  # an unread resource is UNKNOWN, never 0: the note claims 0 only for what was read
-        check.notes.append("the newest measure has no row for this actor: each reading the measure took is 0")
-    for cause in dict.fromkeys(unread[name] for name in asked if name in unread):  # why a cell is UNKNOWN (#5737)
+    absent = absent_causes(asked) if row is None else {}
+    unmeasured = history.unread_causes(line, check.runtime, row)
+    causes = [by_name[name] for by_name in (absent, unmeasured) for name in asked if name in by_name]
+    for cause in dict.fromkeys(causes):  # why a cell is UNKNOWN (#5737)
         check.notes.append(cause)
         print(f"actor_budgets check: {actor_name(check.repo, check.runtime)}: {cause}", file=sys.stderr)
-    check.cells = cells_of(budget, row, asked, credit, unread)
+    check.cells = cells_of(budget, row, asked, credit, {**absent, **unmeasured})
     if why:  # a problem only where it left the held disk unknown; else a note, the other cells stand either way
         disk = [cell for cell in check.cells if cell["resource"] == "disk_gib" and cell["state"] == "UNKNOWN"]
         (check.problems if disk else check.notes).append(why)

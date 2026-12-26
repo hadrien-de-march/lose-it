@@ -1,6 +1,6 @@
 """Row ``merge_flow_green_to_merge_latency``: minutes from a verdict to the merge, over 24 h, graded on the p90.
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``merge_flow_latency``. The open
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``merge_flow_latency``. The open
 PR count says that PRs wait; this row says how long a PR that COULD merge waited for the merge itself.
 
 A merged head could merge from the later of two instants: its ``agent-review/verdict`` status, whatever its state (a
@@ -110,7 +110,7 @@ def build(ctx: Context, bound: int) -> Row:
         else:
             merges.append((pr.get("number"), since, parse_instant(str(pr.get("mergedAt")))))
     note = f"; not counted, merged without an earlier verdict: {', '.join(unproven)}" if unproven else ""
-    silent, leases = merge_silent_leases.read(merges, ctx.now, WINDOW)
+    silent, leases = merge_silent_leases.read(merges, ctx.now, WINDOW, ctx.home)
     if not merges:
         none = f"no reviewed head merged in 24 h{note}"
         return Row(ROW, SECTION, Status.NA, none[:VALUE_CHARS], target(bound), leases)

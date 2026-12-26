@@ -60,9 +60,7 @@ from codex_own_pr._orphan_gc_parse import (  # noqa: F401 - re-exported names
     _cmdline_flag_value,
     _cmdline_matches_flag_value,
     _positive_finite_seconds_env,
-    _read_pid_file,
     _state_dir_from_child_start_log,
-    _state_dir_from_cmdline,
 )
 from codex_own_pr._orphan_gc_ps import probe_pid_cmdline as _probe_pid_cmdline_with_timeout
 from codex_own_pr._orphan_gc_ps import probe_pid_started_at as _probe_pid_started_at_with_timeout
@@ -312,16 +310,6 @@ def terminate_orphans(
         alive_probe=_pid_alive_as_codex_loop,
         sigkill_confirm_seconds=_SIGKILL_CONFIRM_SECONDS,
     )
-
-
-def gc_orphans(
-    repo_state_root: Path, *, dry_run: bool = False
-) -> tuple[list[OrphanChild], list[TerminationResult]]:
-    """Convenience: find + terminate in one call. Returns both lists
-    for caller reporting."""
-    orphans = find_orphan_children(repo_state_root)
-    results = terminate_orphans(orphans, dry_run=dry_run)
-    return orphans, results
 
 
 def reap_and_sweep_terminated_orphans(

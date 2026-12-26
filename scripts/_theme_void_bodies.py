@@ -1,7 +1,7 @@
 """A theme tracker's comment bodies with a partial follow-up's VOID seal read past, for the append path and the
 tools that place a section on a tracker (QTP#25379 original 1.2, parent QTP#23698).
 
-OPERATOR RULING 2026-12-01 (hstack#5572, #5594, #5669): *"a partial follow-up never seals it"*; its
+OPERATOR RULING 2026-12-01 (hstack#5572, #5594, #5669): a partial follow-up never seals a tracker; its
 ``**Sealed by:**`` comment is void (``_theme_inventory_scope.seal_is_void``, hstack#5756). BEFORE: the fold reader
 and the pickup read past a void seal, but ``codex_own_pr.deferral_theme_tracker._comment_bodies`` (the append
 path's pick, count and read-back, the merge gate's held-section check, the split and fold placement) read it as a
@@ -20,7 +20,7 @@ the supersede, split, fold and listing readers. A follow-up's MATERIAL is read t
 classifier's and the reviewer's through :func:`void_checked_theme_body`, the tick's digest rebuild
 (``_deferral_theme_tick_bound.graded_material``) through :func:`void_checked_bodies`, so the three hash one text, and
 the close check through :func:`void_trusted_bodies`. BEFORE the watchdog, the ledger readers, the supersede and the
-split stopped at a void seal (lose-it#26798 MEDIUM, 2026-12-21: once the sections before it were ticked,
+split stopped at a void seal (QuantTradingPoule#26798 MEDIUM, 2026-12-21: once the sections before it were ticked,
 the watchdog could close a tracker whose section after the void seal was still open).
 """
 

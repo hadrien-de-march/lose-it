@@ -2043,6 +2043,9 @@ jobs:
         # The eighth call reads the lines this PR ADDS under ``quality.added_line_rules.paths``: a failure nothing
         # reports, a non-atomic write of shared state, a snapshot a scheduled job reads with no age check. Each rule
         # is ``fail``, ``warn`` (default) or ``off`` at the base; byte-exact hstack renders are skipped.
+        # The ninth call is the SECRETS-BOX guard: once the base or the head declares ``ci_secrets_box`` (one runner
+        # kept for the jobs that hold secrets), a workflow that lets any other job reach it fails the step. A
+        # repository that declares none gets a one-line no-op.
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -2051,7 +2054,7 @@ jobs:
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
         run: |
           set -euo pipefail
-          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py check_alembic_migrations.py check_added_lines.py ratchet_inherited_failures.py ratchet_base_record.py; do
+          for gate in check_function_size_cap.py check_private_patch_ratchet.py check_doc_citations.py check_followup_closes_tracker.py check_runner_targets.py check_alembic_migrations.py check_added_lines.py check_ci_secrets_box.py ratchet_inherited_failures.py ratchet_base_record.py; do
             if [ ! -f "scripts/${gate}" ]; then
               echo "Expected scripts/${gate} when templates.scripts is enabled."
               exit 1
@@ -2087,6 +2090,7 @@ jobs:
           python3.12 scripts/check_runner_targets.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_alembic_migrations.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
           python3.12 scripts/check_added_lines.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
+          python3.12 scripts/check_ci_secrets_box.py --merge-commit HEAD --repo-root "$GITHUB_WORKSPACE"
 
       - name: Record-coupled guard tests
         # The guard tests ``quality.record_coupled_tests`` of ``.hstack.yaml`` couples to the files this PR changes: a
@@ -4151,6 +4155,20 @@ jobs:
               echo "::warning title=Theme tracker reader missing on main::scripts/${reviewer_module}.py is absent on main, so a theme deferral tracker is graded INCOMPLETE (fail closed). Run hstack sync."
             fi
           done
+          # The check of a ledger pull request's Auto-close lines (issue_flow/ledger_review.py): a package, whose sibling
+          # modules are in the list above. A main without the issue flow has none, and opens no such pull request.
+          if [[ -d _reviewer_main/scripts/issue_flow ]]; then
+            cp -RL _reviewer_main/scripts/issue_flow .hstack-reviewer/issue_flow
+          fi
+          # What makes a review wait for GitHub's call limit, or say "not reviewed": it stands before gh on the reviewer's
+          # PATH, so it comes from TRUSTED MAIN only. A main without it leaves none: a refused call then fails at once.
+          for reviewer_limit_file in agent-review-call-limit.sh agent-review-call-limit.py agent_review_call_limit_rules.py; do
+            if [[ -f "_reviewer_main/scripts/${reviewer_limit_file}" ]]; then
+              cp "_reviewer_main/scripts/${reviewer_limit_file}" ".hstack-reviewer/${reviewer_limit_file}"
+            else
+              echo "::warning title=Call limit helper missing on main::scripts/${reviewer_limit_file} is absent on main, so a review that meets GitHub's call limit ends with no verdict. Run hstack sync."
+            fi
+          done
           chmod +x .hstack-reviewer/agent-review.sh
           # The trusted-hstack-source resolution step (below) falls back
           # to sourcing ``shell/hstack.zsh`` for ``$HSTACK_REPO`` /
@@ -4358,6 +4376,12 @@ jobs:
           # from review.github_read_retry of .hstack.yaml (default 10 and 30, 300).
           AGENT_REVIEW_GITHUB_READ_WAITS: "10 30"
           AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS: "300"
+          # A read refused for GitHub's call limit waits for the reset, at most this long in all (from
+          # review.github_call_limit of .hstack.yaml, default 600) and never into the reviewers' time. The minutes are this
+          # job's timeout-minutes; the number of this job lets the re-run of a review that did not run find it.
+          AGENT_REVIEW_GITHUB_LIMIT_WAIT_SECONDS: "600"
+          AGENT_REVIEW_JOB_MINUTES: "40"
+          JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
           # hstack#3010: an over-limit claude/grok stage reviews the PR completely
           # in bounded parts plus one cross-contract request instead of failing.
           # Baked from ``review.packed_review`` (default "0": it turns one failed

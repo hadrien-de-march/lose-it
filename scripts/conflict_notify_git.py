@@ -1,6 +1,6 @@
 """The git half of the conflict notifier: which files conflict, and since when. No checkout ever changes.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row b4a). It runs in the merge
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row b4a). It runs in the merge
 janitor's standalone clone: PR heads AND their bases are fetched into ``refs/conflict-notify/*`` (never a branch), so a
 conflict a sweep merge just caused is read against the base GitHub graded. The merge is computed in memory by the
 sibling auto-resolver's reader (``conflict_autoresolve_git.read_merge``), never a second ``merge-tree`` parser.

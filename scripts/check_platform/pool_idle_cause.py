@@ -20,11 +20,14 @@ Both over the last hour and the last 24 hours (over the span the file covers, wh
 * UNMEASURED: the newest row is over ``STALE_SECONDS`` old, so the scaler is not ticking.
 
 The row ``ci_pool_idle_beside_queue`` says how long: the runner-hours idle beside a queued job of their kind over the
-last 24 hours, summed from each runner's own idle time (``idle_beside_queue``, with GitHub's job records). It is
-reported, not graded: no target is ruled for it.
+last 24 hours, summed from each runner's own idle time (``idle_beside_queue``, with GitHub's job records), against
+``check_platform.pool_idle_beside_queue_warn_hours``. What is left out of the figure can only add to it:
 
-* PASS: measured; ``at least`` when part of it is not, and the value then names what is left out;
-* UNMEASURED: no tick names its idle runners (an older scaler), or every listing is unresolved;
+* WARN: over the bound, also when the figure is a lower bound (``at least``);
+* PASS: at or under it, every listing resolved and at least half the window covered by named ticks; ``at least`` when a
+  shorter part is not covered, and the value then names what is left out;
+* UNMEASURED: at or under it with an unresolved listing or under half the window covered; or no tick names its idle
+  runners (an older scaler);
 * NA and UNKNOWN: as above.
 """
 
@@ -55,8 +58,13 @@ MAX_GAP = timedelta(minutes=10)
 STALE_SECONDS = 1800
 TARGET = ("no scaler tick dies for one box's failure (no fatal tick in the last hour); idle runner-hours per hour "
           "measured by cause: waiting for config, no job, other (hstack#5753, a consumer's retro F42)")
-BESIDE_TARGET = ("runner-hours idle beside a queued job of their kind, summed from each runner's own idle time; "
-                 "reported, no ruled target (hstack#6293)")
+# UNVALIDATED: under half the window covered by named ticks, a figure under the bound says little about the day.
+MIN_COVERED_SHARE = 0.5
+BESIDE_OVER = ("read the largest class: config is a box slow to get its config, pickup a listening runner slow to take "
+               "a job, elsewhere a runner listening in a repository with no queued job, no supply a failed wipe or an "
+               "unread repository; the scaler's log names the box")
+BESIDE_GAP = ("run the board again without --offline: each run reads and keeps more job records; when ticks are "
+              "missing, check that the pool scaler's scheduled job still ticks")
 
 
 @dataclass(frozen=True)
@@ -197,21 +205,37 @@ def recorded(path: Path) -> bool:
     return path.exists() or path.with_name(path.name + ".1").exists()
 
 
+def beside_target(warn_hours: int) -> str:
+    return (f"at most {warn_hours} runner-hours idle beside a queued job of their kind over the last 24 h, summed from "
+            "each runner's own idle time (check_platform.pool_idle_beside_queue_warn_hours)")
+
+
+def grade_beside(found: Beside, warn_hours: int) -> tuple[Status, str]:
+    """The grade and its action. A figure over the bound WARNs with or without gaps, since they only add to it."""
+    reading = found.reading
+    if reading.total() > warn_hours:
+        return Status.WARN, BESIDE_OVER
+    if reading.unresolved or reading.covered_h < MIN_COVERED_SHARE * WINDOW.total_seconds() / 3600.0:
+        return Status.UNMEASURED, BESIDE_GAP
+    return Status.PASS, ""
+
+
 def _beside_row(ctx: Context, path: Path) -> Row:
-    evidence = (str(path),)
+    evidence, target = (str(path),), beside_target(ctx.board.pool_idle_beside_queue_warn_hours)
     if not recorded(path):
-        return Row(BESIDE_ROW, SECTION, Status.NA, f"no scaler tick metrics at {path}", BESIDE_TARGET, evidence)
+        return Row(BESIDE_ROW, SECTION, Status.NA, f"no scaler tick metrics at {path}", target, evidence)
     store = kept_store(ctx.board, ctx.home, ctx.now, scope=ctx.gh.scope, offline=ctx.offline)
     span = Span(ctx.now - WINDOW, ctx.now)
     found = beside_of(ctx.gh, store, read_ticks(path), span, now=ctx.now, offline=ctx.offline)
     nothing = found.nothing()
     if nothing:
         value = "; ".join([nothing, *found.notes()])
-        return Row(BESIDE_ROW, SECTION, Status.UNMEASURED, value[:VALUE_CHARS], BESIDE_TARGET, evidence,
+        return Row(BESIDE_ROW, SECTION, Status.UNMEASURED, value[:VALUE_CHARS], target, evidence,
                    action="install the pool scaler's newest snapshot when its ticks name no runner; otherwise run the "
                           "board again: each run reads and keeps more job records")
     value = "; ".join([f"last 24 h: {found.describe()}", *found.notes(), *found.gaps()])
-    return Row(BESIDE_ROW, SECTION, Status.PASS, value[:VALUE_CHARS], BESIDE_TARGET, evidence)
+    status, action = grade_beside(found, ctx.board.pool_idle_beside_queue_warn_hours)
+    return Row(BESIDE_ROW, SECTION, status, value[:VALUE_CHARS], target, evidence, action)
 
 
 def collect(ctx: Context) -> list[Row]:
@@ -221,4 +245,5 @@ def collect(ctx: Context) -> list[Row]:
                     "no target") for row in (ROW, BESIDE_ROW)]
     path = expand(ledger, ctx.home).with_name(METRICS_NAME)
     return [*guarded(ROW, SECTION, TARGET, lambda: _row(ctx, path)),
-            *guarded(BESIDE_ROW, SECTION, BESIDE_TARGET, lambda: _beside_row(ctx, path))]
+            *guarded(BESIDE_ROW, SECTION, beside_target(ctx.board.pool_idle_beside_queue_warn_hours),
+                     lambda: _beside_row(ctx, path))]

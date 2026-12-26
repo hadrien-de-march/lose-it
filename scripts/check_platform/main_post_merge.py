@@ -1,6 +1,6 @@
 """Row ``main_post_merge_shards``: did the post-merge refresher's newest graded run find main's shards green?
 
-Programme loseit-reference-2026-12, row a35, ported from the reference's ``main_post_merge`` (the reference wins, with one
+Programme qtp-reference-2026-12, row a35, ported from the reference's ``main_post_merge`` (the reference wins, with one
 generalisation). WHY (measured there 2026-11-24): three main-red clusters stayed red for days, unseen, because PR
 test rows are skipped under fast-platform and main's full run is rare. A scheduled refresher re-proves main's shards
 and prints one verdict line; this row is that line, read from the newest completed refresher run whose job reached

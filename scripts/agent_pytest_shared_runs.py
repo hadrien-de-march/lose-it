@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One listing of the agent-pytest runs, read by every ``gated-pytest.sh --remote`` request that waits on this machine.
 
-Ported from the reference consumer's ``pytest_offload_shared_runs.py`` (loseit-reference-2026-12/n39), where 24 waiting
+Ported from the reference consumer's ``pytest_offload_shared_runs.py`` (qtp-reference-2026-12/n39), where 24 waiting
 requests of one loaded host each asked about their own run, and most asks ran into their time limit.
 
 Here one request at a time (a file lock) lists the newest runs and writes the answer to a local file; the others read
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -154,8 +155,13 @@ class SharedRuns:
         sent once ``left`` seconds have passed: the caller's final read is due then."""
         end, subject = self.clock() + left, f"run {run_id}"
         rows: Rows = []
+        wait = min(LISTING_WAIT_SECONDS, left)
         try:
-            rows = self.rows(min(LISTING_WAIT_SECONDS, left), subject) or []
+            listed = self.rows(wait, subject, end) if left > 0 else None
+            if listed is None and self.clock() < end:
+                say(f"{subject}: the shared run listing {self.path} did not come within {wait:.0f} s; this request "
+                    "asks by itself")
+            rows = listed or []
         except (CommandFailed, OSError) as exc:
             say(f"{subject}: the shared run listing {self.path} cannot be used ({exc}); this request asks by itself")
         for row in rows:
@@ -167,17 +173,19 @@ class SharedRuns:
             raise CommandFailed(f"{subject}: its deadline arrived before its state could be asked for")
         return ask()
 
-    def rows(self, wait: float, subject: str) -> Rows | None:
+    def rows(self, wait: float, subject: str, by: float = math.inf) -> Rows | None:
         """The rows of a fresh listing: the one on disk, one this request reads now, or the one another request is
-        reading, waited for up to ``wait`` seconds. None when that one did not land in time; raises what the last one
-        failed with, sent by this request or by another."""
-        end, told = self.clock() + wait, False
+        reading, waited for up to ``wait`` seconds and never past ``by`` on the clock. None when that one did not land in
+        time; raises what the last one failed with, sent by this request or by another."""
+        end, told = min(self.clock() + wait, by), False
         while True:
             if (fresh := self.fresh()) is not None:
                 return fresh
             with only_one(self.path.with_suffix(".lock")) as mine:
                 if mine:
                     fresh = self.fresh()  # one that landed, or failed, between the look above and the lock
+                    if fresh is None and wait > 0 and self.clock() >= end:
+                        return None  # opening the file and the lock took the rest of the time
                     return self.refresh() if fresh is None else fresh
             if not told and wait > 0:
                 say(f"{subject}: another request is reading the run listing; waiting up to {wait:.0f} s for it")

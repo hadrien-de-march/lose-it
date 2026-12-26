@@ -9,6 +9,8 @@ and are empty, and neither the title nor the branch reads as a follow-up (a
 ledger-mode ``fix-issue-<n>-*`` branch does). PR prose is never read. Otherwise
 the classifier's own reader fetches the PR, and:
 
+* a body that says its own PR is ``Superseded by #<M>`` while the PR closes an
+  issue refuses the merge (``_followup_closing``, the CI check's own reader);
 * an UNRESOLVED tracker original in the current-head verdict refuses the merge
   under either MEDIUM policy, as a HIGH does;
 * a verdict that graded a tracker inventory other than the CURRENT one (a
@@ -49,6 +51,8 @@ import own_pr_review_state as ors  # noqa: E402
 from _deferral_original_dismissal import gh_comment_reader  # noqa: E402
 from _deferral_theme_sections import ThemeSectionError, repo_permission  # noqa: E402
 from _deferral_theme_tick_bound import gh_pr_diff, reviewed_dismissals  # noqa: E402
+from _followup_closing import superseded_refusal  # noqa: E402
+from _own_pr_review_state_fetch import _closing_issue_targets  # noqa: E402
 from _own_pr_review_state_followup import (  # noqa: E402
     ORIGINALS_STALE,
     UNRESOLVED_ORIGINAL,
@@ -139,6 +143,9 @@ def gate_decision(pr_data: ors.JsonObject, *, medium_blocks_merge: bool,
     when the verdict grades an original DISMISSED, reads anything, and its absence then refuses)."""
     if not ors._is_followup(pr_data):
         return None
+    absorbed = superseded_refusal(str(pr_data.get("body") or ""), (n for n, _repo in _closing_issue_targets(pr_data)))
+    if absorbed is not None:
+        return absorbed
     head = str(pr_data.get("headRefOid") or "")
     body = ors._latest_review_at_head(ors.trusted_publications(pr_data), head) if head else None
     if body is None:

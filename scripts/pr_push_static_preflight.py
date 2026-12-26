@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """The cheap static gates CI's `quality` job runs, BEFORE a push.
 
-A head that fails one of the seconds-long static checks reaches CI, fails there, and the repair push
-voids the Agent Review and `quality` verdicts of the head it replaces: one full review round per
-repair. This runs those checks BEFORE the push, behind `scripts/pr-push.sh`, the one path a session pushes through.
+A head that fails one of the seconds-long static checks reaches CI, fails there, and the repair push voids the Agent
+Review and `quality` verdicts of the head it replaces: one full review round per repair. `scripts/pr-push.sh` runs
+those checks here BEFORE the push, with ``unused_names`` and the merge's own refusals (``merge_checks``).
 
-Two subcommands, both read-only and network-free:
-* ``classify -- <git push args>`` prints ``run`` or ``skip <reason>``. It skips
-  ONLY a push it positively recognises as a dry run, a deletion or tags-only,
-  and only when every option on the line is spelled exactly as it knows it
-  (negations such as ``--no-delete`` included). Any other option or spelling
-  (``--repo``, ``--dry``, ``-o``) is ``run``, so a misreading costs a needless
-  preflight, never a skipped one.
+Two subcommands, both read-only; ``classify`` is network-free, ``run`` reads the PR's base:
+* ``classify -- <git push args>`` prints ``run`` or ``skip <reason>``. It skips ONLY a push it positively recognises as
+  a dry run, a deletion or tags-only, and only when every option on the line is spelled exactly as it knows it
+  (negations such as ``--no-delete`` included). Any other option or spelling (``--repo``, ``--dry``, ``-o``) is
+  ``run``, so a misreading costs a needless preflight, never a skipped one.
 * ``run --repo-root <dir>`` runs the configured checks against the worktree's
   ``HEAD`` and ``origin/main`` and prints one ``PASS``/``SKIP``/``FAIL``/``NO-ANSWER`` line per check. A FAIL carries
   the checker's output and the command to reproduce it. Exit 0 when no check failed, 1 when any did or gave no answer.
@@ -22,8 +20,8 @@ them; ``[]`` switches the preflight off for the repository). The per-push overri
 
 WHAT A CHECK MAY DO, in four distinct outcomes:
 * PASS: the checker ran and exited 0; what it only warns about (its ``WARN`` lines) is shown under the PASS line.
-* SKIP: its script is not in this repository. Consumers ship different subsets of hstack's scripts, so an absent
-  script is not a failure, but it is named on the SKIP line and never counted as a pass.
+* SKIP: its script, or a file of ``NEEDS``, is not in this repository (consumers ship different subsets of hstack's
+  scripts), or no merge check could judge the push. No failure, but named on the SKIP line and never counted as a pass.
 * FAIL: it exited non-zero, or could not be started; it refuses the push.
 * NO-ANSWER: not finished in ``CHECK_TIMEOUT_SECONDS``: never called failed, and it refuses the push too.
 
@@ -131,9 +129,8 @@ def _ref_exists(repo_root: Path, ref: str) -> bool:
 def _names_a_branch(repo_root: Path, name: str) -> bool:
     """True when a local branch or ANY remote-tracking branch is called `name`.
 
-    The remote itself is not asked (the preflight is network-free), so a branch
-    that exists only there and was never fetched is invisible; every local reading
-    of it is used instead.
+    The remote itself is not asked (the preflight is network-free), so a branch that exists only there and was never
+    fetched is invisible; every local reading of it is used instead.
     """
     argv = ["git", "-C", str(repo_root), "for-each-ref", "--count=1", "--format=%(refname)"]
     proc = subprocess.run([*argv, f"refs/heads/{name}", f"refs/remotes/*/{name}"], capture_output=True, text=True, check=False)
@@ -145,12 +142,10 @@ def _names_a_branch(repo_root: Path, name: str) -> bool:
 def _refspec_is_tag_or_delete(repo_root: Path, refspec: str) -> bool:
     """True only when the refspec cannot move a branch: a deletion, or a tag as source AND destination.
 
-    A bare `:` is git matching-branches push, not a deletion. A tag source with a
-    branch destination (`refs/tags/v1:refs/heads/feat`) creates or moves a branch,
-    and so does a tag with an UNQUALIFIED destination (`v1:feat`): git first looks
-    `feat` up among the remote refs, so it updates an existing branch of that name.
-    The DESTINATION therefore decides before the source does, and only a fully
-    qualified `refs/tags/` destination is proof.
+    A bare `:` is git matching-branches push, not a deletion. A tag source with a branch destination
+    (`refs/tags/v1:refs/heads/feat`) creates or moves a branch, and so does a tag with an UNQUALIFIED destination
+    (`v1:feat`): git first looks `feat` up among the remote refs, so it updates an existing branch of that name. The
+    DESTINATION therefore decides before the source does, and only a fully qualified `refs/tags/` one is proof.
     """
     spec = refspec.lstrip("+")
     if spec == ":":
@@ -211,6 +206,7 @@ CHECKS: dict[str, Check] = dict(
                "pass the dependency as a parameter instead of patching a private name (docs/engineering-standards.md)"),
         _check("added_lines", "check_added_lines.py", _BASE_ARGS,
                "fix the line named above, or give it the reason comment the message names, then commit"),
+        _check("unused_names", "unused_names.py", _BASE_ARGS, "do what the lines above say, then commit"),
         _check("doc_citations", "check_doc_citations.py", _BASE_ARGS,
                "write the cited doc or repoint the citation named above (docs/engineering-standards.md), then commit"),
         _check("changelog_fragments", "changelog_fragments.py", ("--check",),
@@ -229,9 +225,14 @@ CHECKS: dict[str, Check] = dict(
                "python3 scripts/generate_executable_manifest.py --write, then commit", "src/hstack"),
         _check("canonical_paths", "generate_canonical_paths.py", ("--check",),
                "python3 scripts/generate_canonical_paths.py --write, then commit", "templates", "src/hstack"),
+        _check("merge_checks", "merge_checks_before_push.py", _BASE_ARGS, "repair what each REFUSED line names, then commit"),
     ]
 )
 DEFAULT_CHECK_NAMES = tuple(CHECKS)
+#: What a check cannot run without, besides its script.
+NEEDS = {"changelog_fragments": ("changelog.d/",), "unused_names": tuple(f"scripts/{name}.py" for name in (
+    "unused_names_config", "prose_ratchet", "regrowth_changes", "regrowth_config", "function_size_cap",
+    "function_size_cap_config", "function_size_cap_git", "function_size_cap_ledger", "function_size_cap_tree"))}
 
 
 @dataclass(frozen=True)
@@ -270,11 +271,9 @@ def run_named(repo_root: Path, name: str, base: str = DEFAULT_BASE) -> Outcome:
 
 def run_check(repo_root: Path, check: Check) -> Outcome:
     started = time.monotonic()
-    if not (repo_root / check.script).is_file():
-        return Outcome(check.name, "SKIP", 0.0, f"{check.script} is not in this repository, so this check cannot judge it")
-    needed = {"changelog_fragments": "changelog.d"}.get(check.name)
-    if needed and not (repo_root / needed).is_dir():
-        return Outcome(check.name, "SKIP", 0.0, f"{needed}/ is not in this repository, so this check cannot judge it")
+    for needed in (check.script, *NEEDS.get(check.name, ())):
+        if not (repo_root / needed).exists():
+            return Outcome(check.name, "SKIP", 0.0, f"{needed} is not in this repository, so this check cannot judge it")
     try:
         proc = subprocess.run(check.argv(), cwd=str(repo_root), capture_output=True, text=True,
                               check=False, timeout=CHECK_TIMEOUT_SECONDS)
@@ -287,8 +286,10 @@ def run_check(repo_root: Path, check: Check) -> Outcome:
         detail = _failure(repo_root, check, f"could not run: {type(exc).__name__}: {exc}", "")
         return Outcome(check.name, "FAIL", time.monotonic() - started, detail, started=False)
     seconds = time.monotonic() - started
+    warned = "\n".join(line for line in proc.stdout.splitlines() if line.startswith("WARN "))
+    if check.name == "merge_checks" and proc.returncode == 5:  # its NOT_JUDGED
+        return Outcome(check.name, "SKIP", seconds, f"none of its checks could judge the push:\n{output_excerpt(warned)}")
     if proc.returncode == 0:
-        warned = "\n".join(line for line in proc.stdout.splitlines() if line.startswith("WARN "))
         return Outcome(check.name, "PASS", seconds, f"WARNING it passes, with:\n{output_excerpt(warned)}" if warned else "")
     if proc.returncode == 1 and check.name == "full_tree_size_cap":
         inherited = _inherited_outcome(repo_root, check, seconds)
@@ -320,8 +321,7 @@ def _failure(repo_root: Path, check: Check, reason: str, output: str) -> str:
 
 def tree_matches_head(repo_root: Path) -> Outcome:
     """The checkers read the WORKING TREE as well as the commit; a tracked change makes
-    their verdict not about the pushed commit (a `--write` left uncommitted passes here and fails in CI).
-    """
+    their verdict not about the pushed commit (a `--write` left uncommitted passes here and fails in CI)."""
     proc = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "HEAD", "--"], check=False)
     if proc.returncode == 0:
         return Outcome("tree-matches-head", "PASS", 0.0)

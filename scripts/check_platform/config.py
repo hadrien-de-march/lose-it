@@ -109,6 +109,7 @@ class BoardConfig:
     pool_queue_wait_warn_seconds: int = 600
     pool_tier_wait_quality_seconds: int = 120  #: the quality tier's p90 pool wait bound (hstack#4715 P4)
     pool_tier_wait_warn_seconds: int = 600  #: every other tier's p90 pool wait bound (hstack#4715 P4)
+    pool_idle_beside_queue_warn_hours: int = 2  #: runner-hours a day idle beside a queue past which the row WARNs
     pool_app_coverage: object = None  #: the scaler's App coverage declaration, read by its row; None: no pool
     medium_inflow: object = None  #: the MEDIUM rows' policy, read by them; None: an older render
     #: The pool mirror stage stamp (hstack#4711), rendered only while ``linux_runners.pool_mirror`` is on; ``None``:
@@ -313,7 +314,8 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         "pool_prices_eur_per_hour": _pool_prices(payload, path),
         **{key: _positive_int(payload, key, path) for key in (
             "pool_tier_wait_quality_seconds", "pool_tier_wait_warn_seconds", "trusted_source_max_age_hours",
-            "pr_no_run_bound_minutes", "review_high_under_min_pr_lines", "section_deadline_seconds")},
+            "pr_no_run_bound_minutes", "review_high_under_min_pr_lines", "section_deadline_seconds",
+            "pool_idle_beside_queue_warn_hours")},
         **{key: payload.get(key) for key in ("pool_app_coverage", "medium_inflow")},
         **{key: _optional_text(payload, key, path) if key in payload else None
            for key in ("pool_mirror_stamp", "pool_mirror_image_record", "pool_member_ledger")},

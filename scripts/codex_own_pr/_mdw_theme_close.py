@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import _deferral_theme_tick_bound as bound
-from _deferral_theme_close import DONE_RE, PermissionFor, trusted_comment_bodies
+from _deferral_theme_close import DONE_RE, PermissionFor, SectionState, trusted_comment_bodies
 from _deferral_theme_fold_lines import SUPERSEDE_RE
 from _deferral_theme_sections import (
     ThemeSectionError,
@@ -52,10 +52,11 @@ class PassReport:
 
     closed: list[int] = field(default_factory=list)
     left_open: dict[int, str] = field(default_factory=dict)
-    #: ``{tracker left open: its open parents}``; ``None`` for one not read, because it holds one comment at most.
+    #: ``{tracker left open: its open parents}``; ``None`` for one not read, because it holds one comment.
     open_parents: dict[int, frozenset[int] | None] = field(default_factory=dict)
     refused: dict[int, str] = field(default_factory=dict)
     later: list[int] = field(default_factory=list)
+    rate_limited: bool = False
 
 
 def open_theme_trackers(run_gh: GhRunner, repo: str) -> dict[int, int]:
@@ -106,6 +107,19 @@ def last_tick(comments: Sequence[Mapping[str, object]], permission_for: Permissi
     return named
 
 
+def _read_state(run_gh: GhRunner, repo: str, tracker: int, listed: int,
+                permission_for: PermissionFor) -> tuple[list[Mapping[str, object]], SectionState]:
+    """The comments of one tracker, at least *listed* of them, and what its sections and ticks say."""
+    comments = _tracker_view(run_gh, repo=repo, number=tracker, at_least=listed)["comments"]
+    assert isinstance(comments, list)  # _tracker_view refused anything else
+    return comments, void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
+
+
+def open_parents_of(run_gh: GhRunner, repo: str, tracker: int) -> frozenset[int]:
+    """The parents still open on a tracker the pass handed over unread: the listing counted its one comment."""
+    return frozenset(_read_state(run_gh, repo, tracker, 1, repo_permission(repo))[1].open_parents)
+
+
 def close_if_done(run_gh: GhRunner, repo: str, tracker: int, listed: int, permission_for: PermissionFor, *,
                   apply: bool) -> tuple[bool, str, frozenset[int]]:
     """The rule on one open tracker of *listed* comments: whether it closed it (without *apply*: would), the
@@ -113,9 +127,7 @@ def close_if_done(run_gh: GhRunner, repo: str, tracker: int, listed: int, permis
     def view(gh: GhRunner, *, repo: str, number: int) -> Mapping[str, object]:
         return _tracker_view(gh, repo=repo, number=number, at_least=listed)
 
-    comments = view(run_gh, repo=repo, number=tracker)["comments"]
-    assert isinstance(comments, list)  # _tracker_view refused anything else
-    state = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
+    comments, state = _read_state(run_gh, repo, tracker, listed, permission_for)
     closes: list[Sequence[str]] = []
 
     def send(args: Sequence[str]) -> str:
@@ -134,8 +146,8 @@ def sweep(run_gh: GhRunner, repo: str, permission_for: PermissionFor, *, apply: 
     counts = open_theme_trackers(run_gh, repo)
     candidates = [number for number, count in counts.items() if count >= 2]
     window = todays_window(candidates, day)
-    unread = [number for number, count in counts.items() if count < 2]
-    report = PassReport(left_open=dict.fromkeys(unread, ""), open_parents=dict.fromkeys(unread),
+    unread = {number: None if count else frozenset[int]() for number, count in counts.items() if count < 2}
+    report = PassReport(left_open=dict.fromkeys(unread, ""), open_parents=dict(unread),
                         later=sorted(set(candidates) - set(window)))
     for at, tracker in enumerate(window):
         try:
@@ -143,6 +155,7 @@ def sweep(run_gh: GhRunner, repo: str, permission_for: PermissionFor, *, apply: 
         except (ThemeSectionError, OrchestrateDeferError) as exc:
             report.refused[tracker] = " ".join(str(exc).split())
             if RATE_LIMIT_RE.search(str(exc)):
+                report.rate_limited = True
                 report.later = sorted([*report.later, *window[at + 1:]])
                 break
             continue
@@ -174,13 +187,17 @@ def run_pass(run_gh: GhRunner, *, repo: str, apply: bool, today: Callable[[], in
              open_parents: dict[int, frozenset[int] | None] | None = None) -> int:
     """The whole pass, printed: on stderr when any tracker was refused, so a caller that keeps only the stderr of a
     failed command reads which and why. 1 when the listing or any tracker was refused; the bound alone is not a
-    failure. *open_parents*, when given, receives the trackers left open and their open parents."""
+    failure. *open_parents*, when given, receives the trackers left open and their open parents, and nothing after a
+    rate limit: making the lost ticks again would send more calls to a GitHub that refuses them."""
     try:
         report = sweep(run_gh, repo, repo_permission(repo), apply=apply, day=today())
     except (ThemeSectionError, OrchestrateDeferError) as exc:
         print(f"theme-close-done: REFUSED, no tracker read: {exc}", file=sys.stderr)
         return 1
-    if open_parents is not None:
-        open_parents.update(report.open_parents)
     print(render(repo, report, apply=apply), file=sys.stderr if report.refused else sys.stdout)
+    if open_parents is not None and report.rate_limited:
+        print(f"theme-close-done: {repo}: GitHub refused for its rate limit, so no lost tick is looked for",
+              file=sys.stderr)
+    elif open_parents is not None:
+        open_parents.update(report.open_parents)
     return 1 if report.refused else 0

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fold one THEME deferral tracker into an open tracker of its theme, section by section (hstack#5594).
 
-OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/lose-it#18222, comment 7301654304, "As applied"):
+OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/QuantTradingPoule#18222, comment 7301654304):
 a theme keeps ONE open tracker, and the sections a tracker still holds get follow-ups until each closes. A stale
 SEALED tracker whose open sections nobody ticked cannot be closed with a plain ``Closes #N`` (it would drop them):
 this tool reposts every OPEN section of the source (counted, no trusted done tick covering it) VERBATIM as a

@@ -52,8 +52,8 @@ HOW_TO = (
 )
 POLICY = (
     "Set `model` and `effort` on every subagent launch, chosen for the task class (operator directive 2026-11-14: "
-    "\"do not silently do that\", \"you should optimize the model/effort of subagents for each tasks\"; operator "
-    f"ruling 2026-11-14: \"Gate enforces tier\"). Ceilings: {TIERS}. Mechanical is polling, CI watching, reruns, PR "
+    "never launch silently, and fit the model and effort to each task; operator ruling 2026-11-14: this gate "
+    f"enforces the tier). Ceilings: {TIERS}. Mechanical is polling, CI watching, reruns, PR "
     "mechanics, data staging and fixed queries; investigation is read-only research, audit, census or measurement; "
     "critical is code on the repository's critical path, an operator-ruling change, or anything reviewed before merge "
     "(Opus, medium effort to start; high for code that can move money or break a deploy, for the merge path and for a "

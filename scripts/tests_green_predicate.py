@@ -206,7 +206,7 @@ def split_advisory(
     return gating, reported
 
 
-# OPERATOR RULING 2026-11-10: "Change the rule": a CANCELLED check that never started is did-not-run, like
+# OPERATOR RULING 2026-11-10 changed the rule: a CANCELLED check that never started is did-not-run, like
 # SKIPPED, so an executed SUCCESS of the same name on the same head stands (hstack#4129).
 def never_executed(row: Row) -> bool:
     """A COMPLETED row that did not run its lane: SKIPPED, or a CheckRun CANCELLED before it started.
@@ -250,7 +250,7 @@ def supersede_completed_twins(rows: Sequence[Row]) -> list[Row]:
     for group in groups.values():
         if len(group) > 1:
             executed = [row for row in group if not never_executed(row)]
-            # OPERATOR RULING 2026-11-21 (hstack#4609, DECIDED): "Cancelled never beats SUCCESS".
+            # OPERATOR RULING 2026-11-21 (hstack#4609, DECIDED): a CANCELLED row never beats a SUCCESS.
             decisive = [row for row in executed if row["conclusion"] != "CANCELLED"]
             candidates = decisive or executed or group
             if all(row["started_at"] for row in candidates):

@@ -72,7 +72,7 @@ def read_run(scene: Scene, start: records.Start, tag: str, text: str) -> Run | N
         counts = _line_counts(neutral, brief.diff)
     added = added_line_hashes(brief.diff.changes)
     answer = placed(parse_final(str(evidence.get("final_text") or "")) or {}, counts)
-    unshown = unproven(answer, earlier, brief.diff.changes, start.lent)
+    unshown = unproven(answer, earlier, brief.diff.changes, start.lent, scene.body)
     for name, why in unshown.items():
         say(f"run {start.run_id} calls the earlier finding {name} repaired without proof, so it stays open: {why}")
     held = scene.before(start.lent).held | frozenset(unshown)
@@ -214,7 +214,11 @@ def write_answer(home: Path, scene: Scene, state: State, loose: list[briefs.Earl
 
 
 def without_tests(scene: Scene, runs: list[Run]) -> bool:
-    """Whether the needed tests are not proven green on this commit; said, and recorded where it decides."""
+    """Whether the needed tests are not proven green on this commit; said, and recorded where it decides.
+    Tests that come after the merge are not asked about."""
+    if not scene.tests_first:
+        say("its tests run after the merge")
+        return False
     reason = missing_tests(scene.material.tests.files, scene.job.repo, scene.job.head)
     if reason is None:
         return False
@@ -225,8 +229,8 @@ def without_tests(scene: Scene, runs: list[Run]) -> bool:
 
 
 def decide_reviewer(scene: Scene, runs: list[Run], verdict: Payload, waits: bool) -> str:
-    """``accept``, ``sample`` or ``ladder`` for a review that stands. One that does not wait needs the tests, unless it
-    found a HIGH: a MEDIUM can be postponed, and then the change merges."""
+    """``accept``, ``sample`` or ``ladder`` for a review that stands. One that does not wait needs the tests
+    where they come before the merge, unless it found a HIGH: a MEDIUM can be postponed, and then the change merges."""
     if scene.job.settings.mode == "shadow":
         without_tests(scene, runs)
         return "ladder"

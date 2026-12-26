@@ -6,7 +6,7 @@ import json
 import textwrap
 from collections.abc import Sequence
 
-from check_platform import api_budget
+from check_platform import api_budget, archive_changes
 from check_platform.context import Context
 from check_platform.rows import NO_ACTION_NEEDED, Row, Status, counts, exit_code
 
@@ -29,7 +29,7 @@ def _row_lines(row: Row) -> list[str]:
     lines = [f"{row.status.value:<11} {row.id}"]
     lines += _wrapped("value:  ", row.value)
     lines += _wrapped("target: ", row.target)
-    if row.status not in NO_ACTION_NEEDED:
+    if row.status not in NO_ACTION_NEEDED or row.id == archive_changes.ROW:  # its evidence names the changed rows
         for item in row.evidence:
             lines += _wrapped("proof:  ", item)
         lines += _wrapped("ACTION: ", row.action)

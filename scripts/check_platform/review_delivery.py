@@ -1,6 +1,6 @@
 """``ci`` row ``review_delivery``: did Agent Review answer with a verdict, or publish that it could not?
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``reviewers_review_completion``.
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``reviewers_review_completion``.
 When every reviewer of the cascade refuses, the job still publishes a comment (``## Agent Review`` ... INFRASTRUCTURE)
 with no verdict, and the PR waits without a word: the review rows count the verdicts that came, and
 ``reviewer_credentials`` covers only a dead login. On 2026-10-17 a whole day of PRs sat like that with no FAIL row.
@@ -9,10 +9,12 @@ with no verdict, and the PR waits without a word: the review rows count the verd
 * WARN when only superseded heads had one in the last :data:`WINDOW_HOURS` h: the chain failed, the PRs moved on;
 * PASS otherwise, with the number of current heads that carry a verdict; NA with no open PR.
 
-Whatever the grade, a head without a review in the comments read is named when it has older ones.
+Whatever the grade, a head without a review in the comments read is named when it has older ones, and each review
+without a verdict says in the evidence which reviewers refused and with what (:mod:`review_refusals`).
 
 Reads: one GraphQL call per 50 open PRs (their head and newest :data:`COMMENTS` comments), cached as a reduction: a
-comment body runs to tens of KB and is never kept. Comments count only from the logins the merge gate trusts.
+comment body runs to tens of KB and is never kept. Comments count only from the logins the merge gate trusts. The
+same reading serves ``merge_flow_clean_reviews_open`` and ``issues_followup_unowned``: :func:`open_prs`.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import Final
 from _own_pr_review_state_parse import _SHA_RE, _TRUSTED_AGENT_REVIEW_LOGINS
 
 from check_platform.context import TTL_LIVE_SECONDS, Context, as_list, guarded, parse_instant
+from check_platform.review_refusals import refusals, told
 from check_platform.reviews_listing import as_object, fail, nodes_and_cursor, objects
 from check_platform.rows import VALUE_CHARS, Row, Status
 
@@ -44,7 +47,8 @@ QUERY: Final = f"""
 query($owner: String!, $name: String!__DECLARED__) {{
   repository(owner: $owner, name: $name) {{
     pullRequests(states: OPEN, first: 50__AFTER__) {{
-      nodes {{ number headRefOid comments(last: {COMMENTS}) {{
+      nodes {{ number headRefOid title body isDraft mergeable headRefName labels(first: 100) {{ nodes {{ name }} }}
+        comments(last: {COMMENTS}) {{
         totalCount nodes {{ createdAt author {{ login }} body }}
       }} }}
       pageInfo {{ hasNextPage endCursor }}
@@ -62,7 +66,8 @@ def _publication(comment: Mapping[str, object]) -> dict[str, object] | None:
     if title is None or login not in _TRUSTED_AGENT_REVIEW_LOGINS:
         return None
     sha = _SHA_RE.search(body)
-    return {"label": title["label"], "sha": sha.group(1) if sha else "", "at": str(comment.get("createdAt"))}
+    return {"label": title["label"], "sha": sha.group(1) if sha else "", "at": str(comment.get("createdAt")),
+            "refused": [] if title["label"] in VERDICTS else refusals(body)}
 
 
 def _reduced(node: Mapping[str, object]) -> dict[str, object]:
@@ -72,6 +77,8 @@ def _reduced(node: Mapping[str, object]) -> dict[str, object]:
     if isinstance(total, bool) or not isinstance(total, int):
         raise fail(f"{what} carry no totalCount")
     return {"pr": node.get("number"), "head": node.get("headRefOid"), "cut": total > len(comments),
+            "title": node.get("title"), "body": node.get("body"), "branch": node.get("headRefName"),
+            "draft": node.get("isDraft"), "mergeable": node.get("mergeable"), "labels": node.get("labels"),
             "reviews": [found for comment in comments if (found := _publication(comment)) is not None]}
 
 
@@ -99,39 +106,71 @@ def _listing(ctx: Context) -> list[dict[str, object]]:
     raise fail(f"over {MAX_PAGES * 50} open PRs; a part is never graded")
 
 
+def _by_time(pr: Mapping[str, object]) -> list[dict[str, object]]:
+    return sorted(as_list(pr.get("reviews"), "cached reviews"), key=lambda row: parse_instant(str(row["at"])))
+
+
+def on_head(pr: Mapping[str, object]) -> list[dict[str, object]]:
+    """The Agent Review comments on the pull request's current head, oldest first."""
+    return [row for row in _by_time(pr) if row["sha"] and str(pr.get("head")).startswith(str(row["sha"]))]
+
+
+def _behind(ctx: Context, pr: Mapping[str, object]) -> list[dict[str, object]]:
+    """The reviews without a verdict that superseded heads got in the window."""
+    current, since = on_head(pr), ctx.now - timedelta(hours=WINDOW_HOURS)
+    return [row for row in _by_time(pr) if row not in current and row["label"] not in VERDICTS
+            and parse_instant(str(row["at"])) >= since]
+
+
+def _told(pr: Mapping[str, object], review: Mapping[str, object]) -> str:
+    causes = review.get("refused")
+    if not isinstance(causes, list):
+        raise fail(f"PR #{pr.get('pr')}: a cached review carries no list of refusals")
+    return f"#{pr.get('pr')} at {str(review['sha'])[:9] or 'a commit it does not name'}: {told(causes)}"
+
+
+def _refused(ctx: Context, pr: Mapping[str, object]) -> list[str]:
+    """Who refused, for each review of the current head without a verdict, then for those of the superseded heads."""
+    current = [row for row in on_head(pr) if row["label"] not in VERDICTS]
+    return [_told(pr, row) for row in (*current, *_behind(ctx, pr))]
+
+
 def grade(ctx: Context, prs: Sequence[Mapping[str, object]]) -> Row:
     stuck: list[str] = []
     passed_by: set[str] = set()
     unread: list[str] = []
     answered = 0
-    since = ctx.now - timedelta(hours=WINDOW_HOURS)
     for pr in prs:
-        reviews = sorted(as_list(pr.get("reviews"), "cached reviews"), key=lambda row: parse_instant(str(row["at"])))
-        current = [row for row in reviews if row["sha"] and str(pr.get("head")).startswith(str(row["sha"]))]
+        current = on_head(pr)
         if current and current[-1]["label"] in VERDICTS:
             answered += 1
         elif current:
             stuck.append(f"#{pr.get('pr')} ({current[-1]['label']}, {ctx.when(parse_instant(str(current[-1]['at'])))})")
         elif pr.get("cut"):
             unread.append(f"#{pr.get('pr')}")
-        passed_by |= {f"#{pr.get('pr')}" for row in reviews if row not in current and row["label"] not in VERDICTS
-                      and parse_instant(str(row["at"])) >= since}
+        passed_by |= {f"#{pr.get('pr')}" for _ in _behind(ctx, pr)}
+    refused = [line for pr in prs for line in _refused(ctx, pr)]
     notice = (f"; no review in the newest {COMMENTS} comments, older ones not read: {', '.join(unread)}"
               if unread else "")
     if stuck:
         return Row(ROW, SECTION, Status.FAIL, f"{len(stuck)} open PR(s) whose current head has a review without a "
                    f"verdict: {', '.join(stuck)}{notice}"[:VALUE_CHARS], TARGET,
-                   (*stuck, *(f"older comments not read: {pr}" for pr in unread)), ACTION)
+                   (*stuck, *refused, *(f"older comments not read: {pr}" for pr in unread)), ACTION)
     said = f"{answered} of {len(prs)} current heads carry a verdict{notice}"
     if passed_by:
         return Row(ROW, SECTION, Status.WARN, f"{said}; in {WINDOW_HOURS} h a superseded head got none on "
-                   f"{', '.join(sorted(passed_by))}"[:VALUE_CHARS], TARGET, (), ACTION)
-    return Row(ROW, SECTION, Status.PASS if prs else Status.NA, said if prs else "no open PR", TARGET)
+                   f"{', '.join(sorted(passed_by))}"[:VALUE_CHARS], TARGET, tuple(refused), ACTION)
+    return Row(ROW, SECTION, Status.PASS if prs else Status.NA, said if prs else "no open PR", TARGET, tuple(refused))
+
+
+def open_prs(ctx: Context) -> list[dict[str, object]]:
+    """Every open pull request as this row reads it: ``pr head title body branch draft mergeable labels ...``."""
+    listed = ctx.gh.remember(f"review-delivery:v2:{ctx.repo}", TTL_LIVE_SECONDS, lambda: _listing(ctx))
+    return as_list(listed, "cached open PR reviews")
 
 
 def _measure(ctx: Context) -> Row:
-    listed = ctx.gh.remember(f"review-delivery:{ctx.repo}", TTL_LIVE_SECONDS, lambda: _listing(ctx))
-    return grade(ctx, as_list(listed, "cached open PR reviews"))
+    return grade(ctx, open_prs(ctx))
 
 
 def collect(ctx: Context) -> list[Row]:

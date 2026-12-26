@@ -1,9 +1,9 @@
 """The review round cap: past ``review.round_cap`` rounds a PR escalates instead of looping.
 
 DECIDED (operator, 2026-11-29 ~22:20 Paris, hstack#4783 comment 7262759578),
-part (c): "after 5 review rounds, a PR escalates (a USER DECISION REQUIRED with
-the cycle table) instead of looping". Part (a), the fix-added cap on the
-reviewer side, is #5451. This is the COUNT backstop beside CLAUDE.md
+part (c): after 5 review rounds a PR escalates (a USER DECISION REQUIRED with
+the cycle table) instead of looping. Part (a), the fix-added cap on the
+reviewer side, is #5451. This is the COUNT backstop beside the
 "Step-Back Discipline", whose SHAPE signals still escalate at any round.
 
 A verdict the route sends to another fix round, ``high_findings`` (a HIGH, or

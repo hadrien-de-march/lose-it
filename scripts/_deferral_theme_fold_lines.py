@@ -1,6 +1,6 @@
 """The FOLD ledger of theme deferral trackers: one line per section moved between theme trackers (hstack#5594).
 
-OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/lose-it#18222, comment 7301654304, "As applied"):
+OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/QuantTradingPoule#18222, comment 7301654304):
 a new tracker opens only when no open one has room (the 16 KB cap since 2026-12-13), and the sections a tracker
 still holds get follow-ups until each closes. A stale tracker (sealed by a follow-up that fixed one section and posted
 no done tick) cannot simply be closed: ``Closes #N`` would drop its open sections. It is FOLDED: each open section is

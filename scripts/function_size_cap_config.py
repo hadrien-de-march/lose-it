@@ -43,7 +43,7 @@ The knobs, all optional:
 
 ``quality.record_coupled_tests`` is only accepted here as a key: ``record_coupled_config.py`` validates it, and
 ``record_coupled_tests.py`` reads it from the base AND the head of the change. ``quality.added_line_rules`` likewise:
-``added_line_config.py`` validates it for ``check_added_lines.py``.
+``added_line_config.py`` validates it for ``check_added_lines.py``; ``quality.unused_names``: ``unused_names_config.py``.
 
 Both gates read this block from the BASE revision of the diff they judge,
 never from the change itself, so a PR cannot relax its own gate. Each gate
@@ -87,6 +87,7 @@ QUALITY_KEYS = (
     "added_prose",
     "added_line_rules",
     "source_hygiene",
+    "unused_names",
 )
 
 

@@ -20,6 +20,7 @@ from codex_own_pr._mdw_config import (
     _TRACKING_SEVERITY_HEADING_RE,
     _atx_heading_text,
     _fence_mask,
+    _opens_bullet,
     _verdict_severity_header,
     _without_declared_counts,
 )
@@ -167,8 +168,8 @@ def _citation_count(block: str) -> int:
     deleted instead.
 
     That makes this count provably equal to ``len(_finding_records(block))``:
-    that function returns ``None`` unless EVERY bullet matches
-    ``_FINDING_RECORD_RE``, which requires a leading citation. The comparison in
+    there a bullet is the first ``-`` line and each one opening with a bracket,
+    and it returns ``None`` unless EVERY bullet matches ``_FINDING_RECORD_RE``. The comparison in
     :func:`_validated_finding_records` is kept against BOTH so the mismatch
     diagnostic keeps naming both numbers, and so the structural invariant is
     asserted rather than assumed.
@@ -260,7 +261,7 @@ def _collect_finding_records(block: str, *, tolerate_placeholders: bool) -> list
                 records.append("\n".join(current))
                 current = []
             continue
-        if not fenced[line_index] and raw_line.lstrip().startswith("-"):
+        if not fenced[line_index] and _opens_bullet(line, inside=bool(current)):
             if current:
                 records.append("\n".join(current))
             if not _is_finding_bullet(line):

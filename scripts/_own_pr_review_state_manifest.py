@@ -239,7 +239,7 @@ def _outside_closed_proposals(section: str) -> list[str]:
     for line in drop_plain_proposals(section.split("\n")):
         header = bool(_RENDERED_HEADER_RE.match(line)) or (not fence and bool(_DETAILS_RE.match(line)))
         if inside and not fence and line.strip() == _PROPOSAL_CLOSER:
-            inside, held = False, []  # a CLOSED proposal's lines are code: the next header must not commit them
+            inside, held, kept = False, [], [*kept, "Fix proposal:"]  # its lines are code; it still ends the text above
         elif header and _PROPOSAL_CLOSER not in line:
             kept, held, inside, fence = kept + held, [line], True, ""
         elif inside:

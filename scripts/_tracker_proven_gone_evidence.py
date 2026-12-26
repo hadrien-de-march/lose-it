@@ -11,7 +11,7 @@ A finding is :data:`GONE` only when every check below holds. Anything else is :d
 5. less than half the long lines of the body of each of them are on main;
 6. each piece WAS inside such a function or class, with one long line at least: a constant, a setting or a line of
    prose that is gone may only have been edited, or moved AND edited when its file was deleted (a changelog fragment
-   folded into the changelog), so it stays UNPROVEN;
+   folded into the changelog), so it stays UNPROVEN, unless its whole lane was removed (``_tracker_proven_gone_lane``);
 7. every text file of main was searched, whatever its kind: code moves between files and into other languages;
 8. the cited file was not renamed, and one main commit that names its pull request is shown to have removed the code.
 
@@ -70,19 +70,35 @@ class Removal:
 
 @dataclass(frozen=True)
 class Grade:
-    """One finding's grade, its reason, and for GONE the commit that removed its code."""
+    """One finding's grade, its reason, and for GONE the commit that removed its code; ``lane`` is the removed lane
+    folder the proof needed, empty when it needed none."""
 
     status: str
     reason: str
     removal: Removal | None = None
+    lane: str = ""
+
+
+@dataclass(frozen=True)
+class Lane:
+    """The declared lane folder a cited file sits in; ``doubt`` says why it is not proven removed, empty when it is."""
+
+    folder: str
+    doubt: str = ""
+
+
+#: ``() -> the lane of the finding's file``, ``None`` when it sits in none.
+LaneCheck = Callable[[], "Lane | None"]
 
 
 @dataclass
 class Corpus:
-    """Every text file of main, squashed into one searchable string; ``unsearched`` names the files left out."""
+    """Every text file of main, squashed into one searchable string; ``unsearched`` names the files left out, and
+    ``lane_roots`` the folders whose direct sub-folders are lanes."""
 
     files: Mapping[str, str]
     unsearched: Sequence[str] = ()
+    lane_roots: Sequence[str] = ()
     _paths: list[str] = field(init=False)
     _squashed: dict[str, str] = field(init=False)
     _starts: list[int] = field(init=False)
@@ -271,12 +287,17 @@ def still_live(corpus: Corpus, path: str, source: str, evidence: Sequence[Eviden
     return next((reason for reason in reasons if reason is not None), None)
 
 
-def _undecided(corpus: Corpus, path: str, source: str, evidence: Sequence[Evidence]) -> str | None:
-    """Checks 6 and 7: why code that is not found may still not be gone, or ``None``."""
+def _unsearched(corpus: Corpus, path: str) -> str | None:
+    """Check 7: the file that was not searched and may hold the code, or ``None``."""
     if path in corpus.unsearched:
         return f"`{path}` is on main but too large, or not text, to search"
     if corpus.unsearched:
         return f"`{corpus.unsearched[0]}` was not searched (too large, or not text): it may hold the code"
+    return None
+
+
+def _unrecognised(path: str, source: str, evidence: Sequence[Evidence]) -> str | None:
+    """Check 6: why code that is not found may only have been edited, or ``None``."""
     openers = [enclosing(path, source, item.line) for item in evidence]
     if None in openers:
         return f"its code in `{path}` was in no function or class the sweep reads, so it may only have been edited"
@@ -294,7 +315,16 @@ def one_line(text: str, limit: int = 90) -> str:
     return flat if len(flat) <= limit else flat[: limit - 3] + "..."
 
 
-def grade(original: Mapping[str, object], source: str | None, corpus: Corpus, find_removal: Finder) -> Grade:
+def _removed_lane(doubt: str | None, find_lane: LaneCheck) -> tuple[str | None, str]:
+    """``(the doubt of check 6 that is left, the removed lane that answered it)``; the lane is read only on a doubt."""
+    lane = find_lane() if doubt is not None else None
+    if lane is None:
+        return doubt, ""
+    return (f"{doubt}; {lane.doubt}", "") if lane.doubt else (None, lane.folder)
+
+
+def grade(original: Mapping[str, object], source: str | None, corpus: Corpus, find_removal: Finder,
+          find_lane: LaneCheck = lambda: None) -> Grade:
     """One original (``file``, ``line``, ``text``) graded by the checks above; *source* is its cited file at the
     section's Source SHA, ``None`` when that cannot be read."""
     path, cited, text = str(original.get("file") or ""), original.get("line"), str(original.get("text") or "")
@@ -308,7 +338,9 @@ def grade(original: Mapping[str, object], source: str | None, corpus: Corpus, fi
     live = still_live(corpus, path, source, evidence)
     if live is not None:
         return Grade(LIVE, live)
-    doubt = _undecided(corpus, path, source, evidence)
+    doubt, lane = _unsearched(corpus, path), ""
+    if doubt is None:
+        doubt, lane = _removed_lane(_unrecognised(path, source, evidence), find_lane)
     if doubt is not None:
         return Grade(UNPROVEN, doubt)
     removal = find_removal(path, evidence, corpus.on_main(path))
@@ -317,4 +349,5 @@ def grade(original: Mapping[str, object], source: str | None, corpus: Corpus, fi
     if removal is None or removal.pr is None:
         return Grade(UNPROVEN, "its code is gone, but no main commit naming a pull request is shown to remove it")
     how = "its code is gone from every file" if removal.code else "its file was deleted and its code is in no other"
-    return Grade(GONE, how, removal)
+    return Grade(GONE, f"its whole lane `{lane}` was removed and its code is in no file" if lane else how, removal,
+                 lane)

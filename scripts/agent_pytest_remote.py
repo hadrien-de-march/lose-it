@@ -3,15 +3,16 @@
 
 OPERATOR ORDER 2026-11-24: CI and test runs belong on the VPS runners, never on the Mac. Ported from the reference
 consumer's ``gated-pytest.sh --remote`` route (``pytest_offload.py``, ``pytest_offload_remote.py``,
-``pytest_offload_wait.py``; loseit-reference-2026-12/b8a). Unlike ``scripts/remote-tests.sh``-style routes that
+``pytest_offload_wait.py``; qtp-reference-2026-12/b8a). Unlike ``scripts/remote-tests.sh``-style routes that
 dispatch whole shards on a pushed branch, it runs the given argv alone and pushes no branch:
 
 1. the argv is read without running pytest (``agent_pytest_argv``): what only this machine can honour is refused,
    and every test path is made repository-relative. Frontend test files leave the argv for the workflow's own
    ``frontend_tests`` input (``agent_pytest.frontend``); a workflow without that input refuses the dispatch;
 2. the tracked tree must equal HEAD and every named path must be committed in it: the run tests a commit;
-3. HEAD is pushed as the scratch tag ``agent-pytest/<sha7>-<nonce>``; the request then waits, in FIFO order, for
-   one of the repository's ``--max-concurrent`` reservation slots (``agent_pytest_slots``, ``agent_pytest_queue``;
+3. HEAD is pushed as the scratch tag ``agent-pytest/<sha7>-<nonce>``; the request then waits, in this machine's line
+   (``agent_pytest_line``) and at its turn there in the repository's queue (``agent_pytest_queue``), for
+   one of the repository's ``--max-concurrent`` reservation slots (``agent_pytest_slots``;
    N is ``agent_pytest.max_concurrent`` in ``.hstack.yaml``, rendered into ``gated-pytest.sh``), and the default
    branch's ``.github/workflows/agent-pytest.yml`` is dispatched with the SHA, the nonce and the argv;
    No slot free within SLOT_WAIT_SECONDS of the tag push exits 75, naming who holds them;
@@ -44,12 +45,13 @@ import json
 import secrets
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import agent_pytest_line as waiting  # noqa: E402
 from agent_pytest_argv import ArgvRefused, refuse_namesakes, split_frontend, to_repo_relative  # noqa: E402
 from agent_pytest_github import (  # noqa: E402
     TAG_PREFIX,
@@ -68,7 +70,7 @@ from agent_pytest_github import (  # noqa: E402
     state_argv,
 )
 from agent_pytest_green import settle  # noqa: E402
-from agent_pytest_queue import Wait, await_slot, give_back  # noqa: E402
+from agent_pytest_queue import Wait, await_slot, give_back, until_deadline  # noqa: E402
 from agent_pytest_record import RECORDER_JOB  # noqa: E402
 from agent_pytest_shared_runs import shared_runs  # noqa: E402
 from agent_pytest_slots import (  # noqa: E402
@@ -76,6 +78,7 @@ from agent_pytest_slots import (  # noqa: E402
     DISPATCH_CUTOFF_SECONDS,
     CappedRunner,
     Lane,
+    NoSlotInTime,
     Owner,
     Reservation,
     delete_tag,
@@ -127,6 +130,9 @@ class Clock:
     wall: Callable[[], float] = time.time
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
     slot_wait: float = SLOT_WAIT_SECONDS
+    #: Wait in this machine's line (``agent_pytest.waiting_line``), before its ordinary requests when a push waits.
+    line: bool = True
+    prepush: bool = False
 
 
 def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str], clock: Clock,
@@ -147,8 +153,8 @@ def dispatch_and_collect(run: CappedRunner, root: Path, sha: str, argv: list[str
         # spend it (scratch-push-queue-and-verdict-cache).
         started = clock.monotonic()
         lane = Lane(run, root, repo, clock.wall, clock.max_concurrent)
-        held = await_slot(lane, make_owner(lane, request_id, sha),
-                          Wait(lambda: clock.slot_wait - (clock.monotonic() - started), clock.sleep, clock.slot_wait))
+        files = [*to_repo_relative(argv, root, root)[1], *frontend]
+        held = hold_slot(lane, request_id, sha, files, clock, started)
         result, unreleased = reserved_run(lane, ref, held, tests, clock, started)
         require_tested_head(result, sha)
     finally:
@@ -227,6 +233,34 @@ def _timing(lane: Lane, owner: Owner, clock: Clock, started: float) -> Timing:
     return Timing(clock.sleep, clock.monotonic, too_late)
 
 
+def _owner_in_time(lane: Lane, wait: Wait, request_id: str, sha: str) -> Owner:
+    """The owner object of a request at its turn, asked for no longer than its slot wait still runs. Cut short by that
+    wait it is a request without a slot, which keeps its place; a failure with time left stays that failure."""
+    try:
+        return make_owner(until_deadline(lane, wait.left), request_id, sha)
+    except CommandFailed as exc:
+        if wait.left() > 0:
+            raise
+        raise NoSlotInTime(f"the {wait.deadline:.0f} s slot wait ended at this request's turn in this machine's line "
+                           f"({exc}); not dispatched") from exc
+
+
+def hold_slot(lane: Lane, request_id: str, sha: str, files: Sequence[str], clock: Clock, started: float) -> Reservation:
+    """A slot for this request, waited for in the machine's line. Its owner object and its queue entry are created at
+    its first turn, never for a request that gets none. The time in the line is part of the slot wait, counted from
+    ``started``; so is the time the machine slept, which the wall clock counts and the monotonic one does not."""
+    asked = lane.wall()
+    wait = Wait(lambda: clock.slot_wait - max(clock.monotonic() - started, lane.wall() - asked), clock.sleep,
+                clock.slot_wait)
+    request = (request_id, clock.prepush, waiting.work_key(sha, files))
+    with waiting.standing(waiting.line_of(lane.repo, clock.line), lane, wait, request) as place:
+        if not place.wait_turn():
+            raise NoSlotInTime(place.no_turn())
+        mine = replace(lane, machine=place.machine)
+        owner = _owner_in_time(mine, wait, request_id, sha)
+        return await_slot(mine, owner, replace(wait, sleep=place.pause, seen=place.note))
+
+
 def reserved_run(lane: Lane, ref: str, held: Reservation, tests: dict[str, str], clock: Clock,
                  started: float) -> tuple[Result, list[str]]:
     """Dispatch and watch the run under the slot ``held``, which is given back once the run read
@@ -291,14 +325,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-sweep", action="store_true", help="leave the scratch tags leaked by dead requests")
     parser.add_argument("--frontend-directory", default="", help="agent_pytest.frontend.directory")
     parser.add_argument("--frontend-patterns", default="", help="agent_pytest.frontend.patterns, comma-separated")
+    parser.add_argument("--no-line", action="store_true", help="poll for a slot without this machine's waiting line")
     known, rest = parser.parse_known_args(argv)
     args = rest[1:] if rest[:1] == ["--"] else rest
     if not args or min(known.start_deadline_seconds, known.finish_deadline_seconds, known.max_concurrent) <= 0:
         say("usage: agent_pytest_remote.py [--start-deadline-seconds S] [--finish-deadline-seconds S] "
-            "[--max-concurrent N] [--no-sweep] [--frontend-directory D --frontend-patterns P,...] -- <test args>")
+            "[--max-concurrent N] [--no-sweep] [--no-line] [--frontend-directory D --frontend-patterns P,...] "
+            "-- <test args>")
         return EXIT_USAGE
     clock = Clock(start_deadline=known.start_deadline_seconds, finish_deadline=known.finish_deadline_seconds,
-                  max_concurrent=known.max_concurrent)
+                  max_concurrent=known.max_concurrent, line=not known.no_line)
     return run_remote(args, Path.cwd(), run_cmd, clock, sweep=not known.no_sweep,
                       frontend=(known.frontend_directory, tuple(known.frontend_patterns.split(","))))
 

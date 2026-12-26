@@ -71,6 +71,7 @@
     "second_per_review": 0.7,
     "target_from": null
   },
+  "pool_idle_beside_queue_warn_hours": 2,
   "pool_member_ledger": null,
   "pool_prices_eur_per_hour": {},
   "pool_queue_wait_warn_seconds": 600,

@@ -207,8 +207,8 @@ def _canonical_findings_block(body: str, *, issue_number: int) -> str | None:
         # files a duplicate beside an issue which already carries the right
         # parent, SHA and findings, and reports success while doing it.
         #
-        # Raising rather than warning is the house rule (CLAUDE.md "Fail more —
-        # no hidden failures"): corruption in the artifact this watchdog exists
+        # Raising rather than warning is the house rule (fail more,
+        # no hidden failures): corruption in the artifact this watchdog exists
         # to reconcile needs a human, so the run must exit non-zero and name the
         # issue. ``main`` catches this PER PR, so a sweep still processes the
         # rest and reports the failure count.

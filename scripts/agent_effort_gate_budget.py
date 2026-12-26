@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The two budget checks of ``agent_effort_gate.py`` beyond the Fable rate (hstack#4694).
 
-OPERATOR RULING 2026-11-22 ~18:40 Paris, verbatim: "the Fable cap window needs to be adapted to the cap,, indeed
-otherwise if the cap is too low, you cannot use it at all. If a run is 3%, a cap of 0.3% should allow a launch every 10
-hours. Same logic should apply to yhe overall limit". The Fable sibling refuses at or over the Fable RATE cap; this
+OPERATOR RULING 2026-11-22 ~18:40 Paris: the Fable cap's window adapts to the cap, since under a low cap a fixed window
+never lets one run through (a 3 % run under a 0.3 % cap is one launch every 10 hours), and the overall limit follows
+the same logic. The Fable sibling refuses at or over the Fable RATE cap; this
 module adds, for an Agent LAUNCH (a resume starts no new run):
 
 1. **The Fable run-fit check.** Under the cap, a Fable launch is still refused when its expected run (the sibling's

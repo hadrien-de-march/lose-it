@@ -1,6 +1,6 @@
 """``host`` rows ``agent_stalls/<session>``: the subagents the stream watchdog killed in 24 h, each with its cause.
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``agent_stalls`` section. A
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``agent_stalls`` section. A
 subagent that ends its turn while a command it started still runs is killed 600 s later ("Agent stalled: no progress for
 600s"), and its work so far is paid for twice. At least 14 died that way in two repositories on 2026-12-07.
 

@@ -6,13 +6,15 @@ reads the pin of a consumer's remote main, so one forgotten checkout can serve t
 was three releases old with three files copied in by hand, and the reads a later release sends as the host's App were
 still spent on the user's allowance.
 
-* NA when no wrapper answers first (a CI runner, a PATH without one), when it is an hstack checkout that is not behind
-  (it runs ahead of its releases), or when the trusted hstack source does not know its release yet;
+* UNMEASURED when no wrapper answers first: a scheduled board runs on the system's PATH, which says nothing about the
+  one the sessions use, so the row asks for a run from a session;
+* NA when it is an hstack checkout that is not behind (it runs ahead of its releases), or when the trusted hstack
+  source does not know its release yet;
 * WARN when a helper file (``*.py``: the same bytes in every repository) differs from the release its ``.hstack.yaml``
-  pins, or is missing;
+  pins, is missing, or is not in that release;
 * WARN when the release after its pin (an hstack checkout's: after its last tag) is more than ``GRACE_HOURS`` old: a
   release reaches every checkout within hours;
-* WARN instead of PASS when the hstack source was not fetched lately: it cannot know the newest release;
+* WARN instead of PASS or NA when the hstack source was not fetched lately: it cannot know the newest release;
 * UNKNOWN when the pin, the last tag or the releases cannot be read; PASS otherwise.
 """
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -59,6 +62,14 @@ def _blob(path: Path) -> str:
     except OSError as exc:
         raise MeasureError(f"read {path}", f"{type(exc).__name__}: {exc}") from exc
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def _helpers(folder: Path) -> set[str]:
+    """The helper files ``folder`` holds; one that cannot be listed is a failure: ``Path.glob`` reads it as empty."""
+    try:
+        return {path.name for path in folder.iterdir() if path.suffix == ".py"}
+    except OSError as exc:
+        raise MeasureError(f"ls {folder}", f"{type(exc).__name__}: {exc}") from exc
 
 
 def released(source: Path, tag: str) -> dict[str, str]:
@@ -113,9 +124,10 @@ def _pinned_checkout(root: Path, hstack: Hstack, now: float) -> Row:
         return Row(ROW, SECTION, Status.NA, f"gh answers from {root}: {tag} is not among the releases "
                    f"{hstack.source.root} has fetched", TARGET, (str(root),))
     files = released(hstack.source.root, tag)
-    other = sorted(name for name, blob in files.items() if _blob(root / HOOKS / name) != blob)
+    names = files.keys() | _helpers(root / HOOKS)
+    other = sorted(name for name in names if _blob(root / HOOKS / name) != files.get(name))
     more = f" (+{len(other) - SHOWN} more)" if len(other) > SHOWN else ""
-    edited = f"{len(other)} of {len(files)} helper files are not that release's: {', '.join(other[:SHOWN])}{more}"
+    edited = f"{len(other)} of {len(names)} helper files are not that release's: {', '.join(other[:SHOWN])}{more}"
     faults = [text for text in (edited if other else "", _overdue(hstack, pin, now)) if text]
     value = f"gh answers from {root}, hstack {tag}: {'; '.join(faults) or f'its {len(files)} helper files as released'}"
     if not faults:
@@ -127,11 +139,19 @@ def _pinned_checkout(root: Path, hstack: Hstack, now: float) -> Row:
 
 def row(ctx: Context) -> Row:
     root = first_checkout()
+    if root is None and not (ctx.repo_root / HOOKS / "gh").is_file():
+        return Row(ROW, SECTION, Status.NA, "no .safety-hooks wrapper: neither first on PATH nor in this checkout",
+                   TARGET)
     if root is None:
-        return Row(ROW, SECTION, Status.NA, "the first gh on PATH is no .safety-hooks wrapper", TARGET)
+        return Row(ROW, SECTION, Status.UNMEASURED, "the first gh on this board's PATH is no .safety-hooks wrapper, "
+                   "as on a scheduled run; the PATH of the sessions was not read", TARGET,
+                   (str(ctx.repo_root / HOOKS),),
+                   "run `scripts/check-platform --section host` from a session, whose PATH holds the wrappers")
     hstack = _releases(ctx)
     read = _own_checkout if (root / "templates/safety-hooks").is_dir() else _pinned_checkout
-    return staled(read(root, hstack, ctx.now.timestamp()), hstack)
+    graded = staled(read(root, hstack, ctx.now.timestamp()), hstack)
+    ungraded = graded.status is Status.NA and hstack.stale_note is not None
+    return replace(graded, status=Status.WARN) if ungraded else graded
 
 
 def collect(ctx: Context) -> list[Row]:

@@ -329,6 +329,9 @@ def admit(lock_dir: Path, cpu: int, cores: int, timeout: float, poll: float, slo
     read_host_memory()  # an unmeasurable host degrades here, before any record is written
     floor = positive_env(FLOOR_ENV, FLOOR_DEFAULT_MIB)
     request = own_request(cpu, read_process_table())
+    if cpu > cores:  # it would never fit, not even on an idle host: every run waited, then started without admission
+        say(f"the lane declares {cpu} CPUs and this host has {cores}: it is charged {cores}")
+        request = replace(request, cpu=cores)
     gate = Gate(lock_dir, floor, cores, slots, read_host_memory, read_process_table)
     return wait_for_admission(gate, request, timeout, poll)
 

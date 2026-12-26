@@ -1,4 +1,4 @@
-"""The longest gap between two fires of a GitHub ``schedule`` cron (programme loseit-reference-2026-12, row a34).
+"""The longest gap between two fires of a GitHub ``schedule`` cron (programme qtp-reference-2026-12, row a34).
 
 ``schedule_cadence`` grades each scheduled workflow against its OWN cron, so it needs the cron's interval. A cron
 that fires unevenly (``0 9 * * 1-5``: five fires, then a 66 h weekend) is judged by its WORST gap, because a run

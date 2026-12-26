@@ -1,7 +1,7 @@
 """The SPLIT of an over-cap theme deferral tracker: the moved-section and split shapes, and the seal-by-split proof.
 
-OPERATOR RULING 2026-12-13 06:15 Paris (DECIDED on lose-it#18222, c7666578944, "Grade first, then split";
-*"splitting would show the truth, do it"*), on top of the 16 KB cap (c7666382663, ``_deferral_theme_cap``): a theme
+OPERATOR RULING 2026-12-13 06:15 Paris (DECIDED on QuantTradingPoule#18222, c7666578944: grade first, then split, so
+the count shows the truth), on top of the 16 KB cap (c7666382663, ``_deferral_theme_cap``): a theme
 tracker filed before the cap with more than 16,000 bytes of OPEN sections is broken down. Its open sections move, in
 order and verbatim, onto new trackers of the same theme, each holding at most ``BODY_BYTE_LIMIT`` bytes of open
 sections (a section over the limit alone gets a tracker of its own), and the old tracker closes once emptied.
@@ -44,8 +44,8 @@ from _deferral_theme_sections import (
 )
 
 #: The citation every reader of the split names.
-SPLIT_RULING = ("OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666578944, \"Grade first, then "
-                "split\", on top of the 16 KB cap c7666382663)")
+SPLIT_RULING = ("OPERATOR RULING 2026-12-13 (DECIDED on QuantTradingPoule#18222, c7666578944: grade first, then "
+                "split, on top of the 16 KB cap c7666382663)")
 MOVED_RE = re.compile(r"^Moved from #(\d+) \(section of parent #(\d+)\)[ \t]*$")
 SPLIT_RE = re.compile(r"^Split into (#\d+(?:, #\d+)*)[ \t]*$")
 _SHA_LINE_RE = re.compile(r"(?i)^\s*\*\*Source SHA:\*\*")

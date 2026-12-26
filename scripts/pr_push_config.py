@@ -205,19 +205,6 @@ def configured_preflight_checks(target_root: Path) -> tuple[tuple[DeclaredCheck,
     return checks, load_config(config_path).repo.env_var_prefix
 
 
-def configured_lane(target_root: Path) -> tuple[int, int, int]:
-    """``pr_push.lane_max``, ``lane_max_wait_seconds`` and ``lane_stale_admitted_seconds`` of ``target_root``.
-
-    The policy defaults when the repository has no ``.hstack.yaml``. Raises :class:`ConfigUnavailableError`
-    when the file exists but cannot be read or holds a bad value (the lane then refuses, never guesses).
-    """
-    config_path = target_root / ".hstack.yaml"
-    if not config_path.is_file():
-        return 3, 1200, 900
-    policy = _load_pr_push_policy(config_path)
-    return policy.lane_max, policy.lane_max_wait_seconds, policy.lane_stale_admitted_seconds
-
-
 def configured_reuse_green_hours(target_root: Path) -> int:
     """``agent_pytest.reuse_green_hours`` of ``target_root``'s ``.hstack.yaml``: how long a push may reuse a run.
 

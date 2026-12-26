@@ -214,7 +214,7 @@ def _exec_startup_claim(
     # the call raises and the claimed slot would leak silently.
     # Catch it, release the slot, print the diagnostic to stderr, and
     # exit non-zero so the operator sees the fail-loud message and
-    # the pool stays healthy. CLAUDE.md "fail-more / no-hidden-failures".
+    # the pool stays healthy: a failure is never hidden.
     try:
         runtime.os.execvpe(
             runtime.sys.executable,

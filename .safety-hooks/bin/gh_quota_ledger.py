@@ -177,8 +177,9 @@ def query_present(endpoint: str) -> bool:
 
 
 def script_of(words: Sequence[str]) -> str:
-    """:func:`gh_quota_caller.script_name` (what the parent runs, never an argument of it), scrubbed."""
-    return scrub(script_name(words))
+    """What the parent runs (``script_name``), scrubbed; a file by its full path, so all calls of one script add up."""
+    name = script_name(words)
+    return scrub(os.path.abspath(name) if os.path.isfile(name) else name)
 
 
 def parent_script(pid: int) -> tuple[str, str]:

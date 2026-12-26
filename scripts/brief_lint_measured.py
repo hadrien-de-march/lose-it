@@ -76,7 +76,8 @@ def age_note(found: Measured, now: datetime) -> str:
     refresh = f"refresh them with `{COMMAND} reference-classes --write`"
     if found.at is None:
         return f"the measured classes carry no date: {refresh}"
-    if timedelta(0) <= now - found.at <= MAX_AGE:
+    # Two times of one zone subtract as clock readings, an hour off across a change of summer time.
+    if 0 <= now.timestamp() - found.at.timestamp() <= MAX_AGE.total_seconds():
         return ""
     hours = MAX_AGE.total_seconds() / 3600
     return f"the classes were measured on {found.at:%Y-%m-%d %H:%M} Paris, not in the last {hours:.0f} h: {refresh}"

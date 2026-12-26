@@ -3,9 +3,9 @@
 One account's REST bucket (5,000 calls an hour) is shared by every session, janitor, scaler and waiter that runs
 ``gh`` as that account, and on 2026-11-25 it reached 0 twice. The ``gh`` safety wrapper appends one line per call
 to an hourly ledger (``.safety-hooks/bin/gh_quota_ledger.py``) in ``HSTACK_GH_QUOTA_DIR``, else the wrapper's
-``gh-quota`` cache folder (``ledger_dir``, the same rule as ``gh_quota_floor.quota_root``). This row sums the last hour by caller
-(``HSTACK_GH_CALLER``, else the launchd job, else the parent script) and names the top ``TOP_CALLERS`` with their
-share of the calls that reached GitHub. A call answered from the wrapper's cache (``hit-floor``: no request;
+``gh-quota`` cache folder (``ledger_dir``, the same rule as ``gh_quota_floor.quota_root``). This row sums the last
+hour by caller (``HSTACK_GH_CALLER``, else the launchd job, else the parent script) and names the top ``TOP_CALLERS``
+with their share of the calls that reached GitHub. A call answered from the wrapper's cache (``hit-floor``: no request;
 ``hit-304``: a conditional request GitHub does not count), a call whose conditional request GitHub answered 304
 (``revalidated_304``, kept apart from ``cache`` so a ``damaged`` outcome keeps its diagnosis and is still free), a
 ``gh api --include`` read whose own conditional request GitHub answered 304 (``http_status``, hstack#6796),
@@ -15,19 +15,23 @@ request) are not spent. A paginated read is one ledger line
 however many pages it sent: it counts its ``requests`` when the wrapper counted them (``gh_quota_pages.py``), else
 ``PAGINATED_CALLS`` calls, a stated weight, and the value names how many such lines its total holds (hstack#4974).
 
-One caller above ``HSTACK_GH_CALLER_WARN_SHARE`` (default ``WARN_SHARE``) of at least ``MIN_CALLS`` spent calls
-WARNs: that caller is what to slow down first. No ledger file reads UNMEASURED (the wrapper never recorded on
-this host); an hour with no spent call reads NA. A damaged ledger line is UNKNOWN, because the shares would be
-incomplete.
+Each user login has an allowance of its own, so each is graded alone (2026-12-25), by the name its lines carry
+(``bucket``) and the quota reading kept under that name (``gh_logins``). The row WARNs when one caller made more than
+``HSTACK_GH_CALLER_WARN_SHARE`` (default ``WARN_SHARE``) of a login's calls AND that login used more than ``WARN_USE``
+of its hourly allowance: that caller is what to slow down first. A login one script has to itself always reads 100 %,
+which costs nobody anything while the login has room. The value names every login's biggest callers either way. A
+login whose allowance is not known, and the calls that name no login, are said and never graded on a guess.
+No ledger file reads UNMEASURED (the wrapper never recorded on this host); an hour with no spent call reads NA. A
+damaged ledger line is UNKNOWN, because the shares would be incomplete.
 
 Only calls made on a USER token spend the account's 5,000/h bucket (hstack#5526): on 2026-11-30 a measurement read
 ~2,900 calls/h of the two CI scalers as user spend, though both run on a GitHub App installation with its own bucket.
 Each ledger line names its ``credential`` (``user``, ``app_installation`` or ``unknown``, from the token's documented
-prefix); the shares, the total and ``MIN_CALLS`` count ``user`` calls only, and the value names the App installation
+prefix); the shares and the totals count ``user`` calls only, and the value names the App installation
 and the ``unknown`` calls on their own, never folded into either. A line written before the field reads ``unknown``.
 
 The board's own calls (``BOARD_CALLER``) are shown in the value but left out of the shares and of the
-``MIN_CALLS`` total (hstack#5396): the post-merge sequence runs the board after every merge, so two merges in one
+totals (hstack#5396): the post-merge sequence runs the board after every merge, so two merges in one
 hour made the board the top caller of a host where nothing polls.
 """
 
@@ -38,8 +42,10 @@ import os
 from collections import Counter
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
+from typing import NamedTuple
 
 from check_platform.context import Context, guarded
+from check_platform.gh_logins import one_allowance, readings
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "host"
@@ -47,8 +53,8 @@ ROW = "host_gh_callers"
 WINDOW_SECONDS = 3600
 TOP_CALLERS = 5
 WARN_SHARE = 0.5
-#: Under this many spent calls in the hour a single caller's share is noise, not a drain.
-MIN_CALLS = 200
+#: Up to this part of its hourly allowance a login has room, whoever made its calls.
+WARN_USE = 0.5
 #: Cache outcomes that sent nothing GitHub counts (``hit-floor``: no request; ``hit-304``: a free revalidation).
 FREE_OUTCOMES = frozenset({"hit-floor", "hit-304", "hit-porcelain"})
 #: Endpoints outside the REST core bucket: GraphQL has its own, and ``rate_limit`` is free (hstack#4879).
@@ -65,7 +71,7 @@ GRAPHQL_READS: dict[str, frozenset[str]] = {
 #: Commands gh answers from its own configuration, with no request at all (2026-12-09: ~2,300 ``auth token`` lines a
 #: day were ranked as REST calls). ``auth status`` sends one, so it is not listed.
 LOCAL_COMMANDS = frozenset({"auth token"})
-#: The fields ``spent`` and ``top_callers`` read: every ledger line has carried them since hstack#4183.
+#: The fields ``spent`` and ``by_login`` read: every ledger line has carried them since hstack#4183.
 RECORD_FIELDS = (("caller", str), ("refused", bool), ("endpoint", str), ("command", str))
 #: Read when present: lines written before the ETag cache (hstack#4211) have no ``cache``, and lines written before
 #: hstack#5153 have no ``revalidated_304``, and only a ``--include`` read has ``http_status`` (hstack#6796). A line
@@ -199,7 +205,7 @@ def is_board(caller: str) -> bool:
 
 
 def board_calls(calls: list[dict[str, object]]) -> int:
-    """The spent calls the board itself made, counted like :func:`top_callers` counts any other caller."""
+    """The spent calls the board itself made, counted like :func:`by_login` counts any other caller."""
     return sum(weight(call) for call in calls if user_spent(call) and is_board(str(call.get("caller", "?"))))
 
 
@@ -215,26 +221,69 @@ def other_buckets(calls: list[dict[str, object]]) -> str:
     return f"; not counted against the user bucket: {', '.join(parts)}" if parts else ""
 
 
-def top_callers(calls: list[dict[str, object]]) -> tuple[list[tuple[str, int, float]], int, int]:
-    """``([(caller, user calls, share)...], user total, calls served from cache)``, most calls first; a paginated
-    line counts :func:`weight` calls. Only :func:`user_spent` calls count. The board's own calls (:func:`is_board`)
-    are left out of the ranking and of the total: :func:`board_calls` counts them for display."""
-    counts: Counter[str] = Counter()
-    for call in calls:
-        if user_spent(call) and not is_board(str(call.get("caller", "?"))):
-            counts[str(call.get("caller", "?"))] += weight(call)
-    total = sum(counts.values())
-    cached = sum(1 for call in calls if served_free(call))
-    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:TOP_CALLERS]
-    return [(caller, count, count / total) for caller, count in ranked], total, cached
+class Login(NamedTuple):
+    """One user login's hour. ``name`` is empty for the calls that name none, ``limit`` None when it is not known."""
+
+    name: str
+    limit: int | None
+    callers: list[tuple[str, int]]  # most calls first
+
+    @property
+    def total(self) -> int:
+        return sum(count for _, count in self.callers)
+
+    def drained_by_one(self, share: float) -> bool:
+        """Whether the login used over ``WARN_USE`` of its allowance and one caller made over ``share`` of its calls."""
+        return self.limit is not None and self.total > WARN_USE * self.limit and self.callers[0][1] / self.total > share
+
+    def text(self) -> str:
+        """The login's part of the value: its calls against its allowance, then its biggest callers."""
+        lead = f"login {self.name} {self.total}"
+        if not self.name:
+            lead = f"{self.total} calls that name no login"
+        elif self.limit is None:
+            lead += " calls, its allowance is not known"
+        else:
+            lead += f" of {self.limit} ({self.total / self.limit:.0%})"
+        return f"{lead}: " + ", ".join(f"{caller} {count} ({count / self.total:.0%})"
+                                        for caller, count in self.callers[:TOP_CALLERS])
 
 
-def _value(calls: list[dict[str, object]], ranked: list[tuple[str, int, float]], total: int, cached: int) -> str:
-    """The row value: the graded total, how many paginated reads it weighs, the cache hits and the top callers."""
+def by_login(calls: list[dict[str, object]], root: Path) -> list[Login]:
+    """Each user login's hour, most calls first; the names that refill together are one login. A paginated line counts
+    :func:`weight` calls. Only :func:`user_spent` calls count, and the board's own (:func:`is_board`) are left out:
+    :func:`board_calls` counts them for display."""
+    graded = [call for call in calls if user_spent(call) and not is_board(str(call.get("caller", "?")))]
+    # A token only the board used is graded on no call, but it may be the one that knows its account's limit.
+    used = {str(call.get("bucket", "")) for call in calls if user_spent(call)}
+    known, _ = readings(root, ROW)  # one that could not be read is a login whose allowance the value calls unknown
+    found = {name: reading for name, reading in known.items() if name in used}
+    stands = one_allowance(found)
+    limits: dict[str, int] = {}
+    for name, reading in found.items():  # one token of an account may have no limit where another one has it
+        if reading.limit is not None:
+            limits[stands[name]] = max(limits.get(stands[name], 0), reading.limit)
+    counts: dict[str, Counter[str]] = {}
+    for call in graded:
+        name = str(call.get("bucket", ""))
+        counts.setdefault(stands.get(name, name), Counter())[str(call.get("caller", "?"))] += weight(call)
+    logins = [Login(name, limits.get(name), sorted(spenders.items(), key=lambda item: (-item[1], item[0])))
+              for name, spenders in counts.items()]
+    return sorted(logins, key=lambda login: (-login.total, login.name))
+
+
+def _value(calls: list[dict[str, object]], logins: list[Login], cached: int) -> str:
+    """The row value: the graded total, the paginated reads it weighs, the cache hits and each login's callers."""
     paged = sum(1 for call in calls if user_spent(call) and uncounted(call) and not is_board(str(call.get("caller"))))
     note = f" ({paged} paginated reads counted as {PAGINATED_CALLS} calls each)" if paged else ""
-    return f"{total} calls/h{note}, {cached} from cache; " + "; ".join(
-        f"{caller} {count} ({fraction:.0%})" for caller, count, fraction in ranked)
+    return f"{sum(login.total for login in logins)} calls/h{note}, {cached} from cache; " + "; ".join(
+        login.text() for login in logins)
+
+
+def _action(login: Login) -> str:
+    caller, count = login.callers[0]
+    return (f"{caller} spent {count} of {login.total} REST calls of login {login.name} this hour "
+            f"({count / login.total:.0%}), which has {login.limit} an hour")
 
 
 def _row(ctx: Context, root: Path, share: float, target: str) -> Row:
@@ -246,21 +295,21 @@ def _row(ctx: Context, root: Path, share: float, target: str) -> Row:
                    action="the gh safety wrapper writes it on every REST call: run `hstack shell-install` so `gh` "
                           "resolves to .safety-hooks/bin/gh, or point HSTACK_GH_QUOTA_DIR at the ledger")
     calls = read_calls(paths, ctx.now.timestamp() - WINDOW_SECONDS)
-    ranked, total, cached = top_callers(calls)
+    logins, cached = by_login(calls, root), sum(1 for call in calls if served_free(call))
     board = board_calls(calls)
     own = (f"; the board itself {board} (not graded)" if board else "") + other_buckets(calls)
-    if not total:
+    if not logins:
         # An hour of board, App or unknown-credential calls only is NA too, and says that calls were spent but none
         # was graded (#5791 review): ``own`` names them.
         lead = "no graded REST call reached GitHub" if own else "no REST call reached GitHub"
         return Row(ROW, SECTION, Status.NA, f"{lead} in the last hour ({cached} served from "
                                             f"the wrapper's cache){own}", target, evidence)
-    value = _value(calls, ranked, total, cached) + own
-    caller, count, fraction = ranked[0]
-    if fraction <= share or total < MIN_CALLS:
+    value = _value(calls, logins, cached) + own
+    drained = [login for login in logins if login.drained_by_one(share)]
+    if not drained:
         return Row(ROW, SECTION, Status.PASS, value, target, evidence)
     return Row(ROW, SECTION, Status.WARN, value, target, evidence,
-               action=f"{caller} spent {count} of {total} REST calls this hour ({fraction:.0%}): slow its polling "
+               action=_action(drained[0]) + ": slow its polling "
                       "to 60-120 s, give it HSTACK_GH_CALLER and the poll floor (an identical GET within 60 s is "
                       "free), or move it to a conditional read; `python3 .safety-hooks/bin/gh_quota_ledger.py "
                       "report` lists its classes")
@@ -268,6 +317,6 @@ def _row(ctx: Context, root: Path, share: float, target: str) -> Row:
 
 def collect(ctx: Context, env: Mapping[str, str] | None = None) -> list[Row]:
     env = os.environ if env is None else env
-    target = (f"no caller above {WARN_SHARE:.0%} of this host's user-token REST calls in an hour of at least "
-              f"{MIN_CALLS} (HSTACK_GH_CALLER_WARN_SHARE overrides the share)")
+    target = (f"no caller above {WARN_SHARE:.0%} of the REST calls of a user login that used over {WARN_USE:.0%} of "
+              "its hourly allowance (HSTACK_GH_CALLER_WARN_SHARE overrides the share)")
     return guarded(ROW, SECTION, target, lambda: _row(ctx, ledger_dir(env, ctx.home), warn_share(env), target))

@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gh_read_retry  # noqa: E402 -- sys.path bootstrap must precede the import
 from _deferral_theme_close import SectionState  # noqa: E402
 from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
 from _theme_void_bodies import void_checked_section_state  # noqa: E402 -- a partial's seal is void (hstack#5756)
@@ -64,9 +65,12 @@ def run_gh(args: list[str]) -> str:
 
     PUBLIC because ``deferral_pickup`` and the CLI's head probe run their own
     ``gh`` reads and must fail closed the same way; a private copy elsewhere
-    would be a second error contract to keep in step with this one.
+    would be a second error contract to keep in step with this one. A READ that
+    GitHub or the network dropped is asked again first (``gh_read_retry.py``).
     """
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    argv = ["gh", *args]
+    proc = gh_read_retry.ask(argv, lambda bound: subprocess.run(argv, capture_output=True, text=True, check=False,
+                                                                timeout=bound))
     if proc.returncode != 0:
         raise DuplicateCheckError(
             f"`gh {' '.join(args)}` exited {proc.returncode}: "

@@ -11,8 +11,8 @@ another iteration on the parent branch.
 Fired from ``try_launch_pr`` BEFORE the daemon-orchestrated defer
 dispatch. Step-back is the strongest signal — when a verdict is
 flip-flopping, no amount of further iteration (or even deferral) is
-right; the PR needs a redesign. See ``CLAUDE.md`` "Step-Back
-Discipline" for the canonical policy.
+right; the PR needs a redesign. The policy is "Step-Back Discipline"
+(hstack, docs/agent-rules/step-back-discipline.md).
 
 Side effects on signal:
 

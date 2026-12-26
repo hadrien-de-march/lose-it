@@ -55,7 +55,7 @@ def _default_max_concurrent_children() -> int:
 def _finalize_daemon_start_args(args: argparse.Namespace) -> None:
     """Resolve daemon-start defaults that depend on process env."""
     explicit = args.max_concurrent is not None
-    setattr(args, "max_concurrent_explicit", explicit)
+    args.max_concurrent_explicit = explicit
     if not explicit:
         try:
             args.max_concurrent = _default_max_concurrent_children()

@@ -12,7 +12,7 @@ identical title, label and Source SHA (#184/#186 ... #208/#209). The measured
 cause there was an agent-copied ``### MEDIUM (1)`` severity heading. The class
 is any body shape one producer writes and the other does not read.
 
-The key is the one CLAUDE.md Rule 3.1 already prescribes: the exact title
+The key is the one the deferral Rule 3.1 already prescribes: the exact title
 ``Deferred MEDIUM findings from #<parent>``, searched across ALL issue states.
 An OPEN exact-title match is reused. A CLOSED-only match is a resolved tracker
 and is NOT reused; a fresh one is filed. The title is chosen because it is the

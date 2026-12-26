@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure this Mac's Claude Code token burn against the operator's %/h budget.
 
-OPERATOR DIRECTIVE 2026-10-21 ("burn only 0.5% of weekly limit max per hour")
+OPERATOR DIRECTIVE 2026-10-21 (at most 0.5% of the weekly limit per hour)
 needs a MEASURED burn, not a guessed one. Claude Code records no local reading
 of the weekly percentage, so this tool does two things:
 
@@ -44,7 +44,8 @@ when unset, and its effective burn; hstack#4276) and ``audit`` (per session over
 since 00:00 Paris: main vs subagent burn, the main activity split with its mechanical share from the declared
 classifier of ``claude_usage_burn_kinds``, launches by model and effort with the Haiku count, the cold-wake
 records; hstack#4315). Every ``gauge`` also ends with an ``account`` line: the account %/h of this Mac's
-transcripts and the hours of weekly limit left at that rate, or ``unknown`` without a usable weekly reading.
+transcripts and the hours of weekly limit left, by the server's own figure where a status line file holds one, else
+by the last recorded reading at that rate, or ``unknown`` with neither.
 ``windows`` prints the ``sessions`` block of ``report --json`` for several windows ending at one instant (default 1 h
 and 3 h) from one read of the transcripts.
 

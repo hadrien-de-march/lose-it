@@ -310,7 +310,7 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
-    setattr(args, "extra_tokens", extra_tokens)
+    args.extra_tokens = extra_tokens
 
     if hasattr(args, "func"):
         args.func(args)

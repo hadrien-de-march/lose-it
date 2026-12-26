@@ -38,7 +38,7 @@ def readable_change(source: Path, base: str, head: str) -> PinnedDiff:
 
 
 def refuse_absent_tests(source: Path, diff: PinnedDiff, always: tuple[str, ...], lent: bool) -> None:
-    """Refuse a head without one of the tests that main asks of every change (``always_tests``): no run of this commit
+    """Refuse a head without one of the ``always_tests``, for a change that waits for its tests: no run of this commit
     can show it green, so no review of it could ever pass."""
     with neutral_repo(source) as repo:
         absent = [path for path in always_asked(diff, always) if blob(repo, diff.head, path) is None]

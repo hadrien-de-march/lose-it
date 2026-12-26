@@ -2,7 +2,7 @@
 # Sourced by provision-runner-host.sh (through provision-runner-host-lib.sh) and by hstack's own
 # scripts/self-heal-runners.sh. A macOS runner registration never carries a universal-pool label.
 #
-# OPERATOR DECISION 2026-11-29 ~18:00 Paris, "Drop all now" (DECIDED on hstack#4715, comment 7259435607): every
+# OPERATOR DECISION 2026-11-29 ~18:00 Paris (DECIDED on hstack#4715, comment 7259435607): every
 # Mac runner registration lost pool-light, pool-cx23 and pool-gate through the runner API. A label removed
 # through the API comes back when the runner re-registers with it, so every path that registers a Mac runner
 # refuses a `pool-*` label here, naming it, rather than handing it to config.sh. The universal pool (pool-light,
@@ -36,6 +36,6 @@ refuse_mac_pool_labels() {
     found="${found:+${found}, }${label}"
   done < <(mac_pool_labels "$1")
   [ -n "$found" ] || return 0
-  printf 'ERROR: %s gives a macOS runner registration the universal-pool label(s) %s. No Mac runner carries a pool-* label (operator decision 2026-11-29, "Drop all now", DECIDED on hstack#4715 comment 7259435607): the pool is served by Linux boxes only. Drop those labels and keep the Mac ones (for example review, fast-review).\n' "$2" "$found" >&2
+  printf 'ERROR: %s gives a macOS runner registration the universal-pool label(s) %s. No Mac runner carries a pool-* label (operator decision 2026-11-29, DECIDED on hstack#4715 comment 7259435607): the pool is served by Linux boxes only. Drop those labels and keep the Mac ones (for example review, fast-review).\n' "$2" "$found" >&2
   return 1
 }

@@ -18,15 +18,17 @@ The value names, for each credential the floor refused calls on (``user`` when i
 ``TOP_CALLERS`` callers of the 24 h by REST calls on THAT credential that could cost quota, with their share, so a
 refusal points at who drained the bucket it was refused on (2026-12-09: ranking every call named the CI scalers, whose
 GitHub App installation token has its own bucket, as the top caller while all ~2,169 refusals were on the user
-token). A call counts when it was SENT (a read refused before it was sent never
-reached GitHub: the refusal count holds it, the ranking does not; one stopped mid-run is in both), not answered free (a wrapper replay or a 304,
+token). A call counts when it was SENT (a read refused before it was sent never reached GitHub: the refusal count
+holds it, the ranking does not; one stopped mid-run is in both), not answered free (a wrapper replay or a 304,
 ``served_free``) and not outside REST (GraphQL, ``rate_limit``, a local ``gh auth token``: ``outside_rest``); a
 paginated line counts ``weight`` calls, as in ``host_gh_callers``.
 
 Each login has an allowance of its own, so a refusal on a user token is laid to the spenders of THAT login where the
 lines name it (``bucket``, the name of the login's quota reading in the ledger's folder): on 2026-12-25 three logins
-were one ``user`` total, and its top caller spent a login that still had 4,840 of 5,000 calls left. An App's token,
-and so its name, is new every hour: App calls stay one group. A line without a name counts for its credential only.
+were one ``user`` total, and its top caller spent a login that still had 4,840 of 5,000 calls left. Two tokens of one
+account are two names and one allowance: those that refill with GitHub's answer count under the first of them. An App's
+token, and so its name, is new every hour: App calls stay one group. A line without a name counts for its credential
+only.
 
 The value ends with the user login's running hour: the calls GitHub counted (one free ``rate_limit`` read), those this
 ledger holds on that login (the readings that refill at the same second) since that hour began, and the signed
@@ -39,9 +41,7 @@ here.
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import sys
 import time
 from collections import Counter
@@ -52,6 +52,7 @@ from zoneinfo import ZoneInfo
 
 from check_platform.context import TTL_LIVE_SECONDS, Context, guarded
 from check_platform.gh_callers import USER, credential, ledger_dir, read_calls, spent, uncounted, user_spent, weight
+from check_platform.gh_logins import SAME_REFILL_SECONDS, readings
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "host"
@@ -64,8 +65,6 @@ CRITICAL = "critical"
 #: GitHub counts a login's REST calls over a fixed hour that ends at ``reset``.
 BUCKET_SECONDS = 3600
 CORE = ".resources.core"
-#: One allowance answers with refill times this close: GitHub rounds it to one second or the next.
-SAME_REFILL_SECONDS = 2
 
 
 def fail_refusals(env: Mapping[str, str]) -> int:
@@ -147,49 +146,49 @@ def _quota(ctx: Context) -> tuple[int, int, float] | str:
     return used, reset, read_at
 
 
-def _login_names(root: Path, reset: int) -> frozenset[str]:
-    """The names of the logins whose reading refills with GitHub's answer; two tokens of one account are two names."""
-    names = set()
-    for path in root.glob("*.json"):
-        if not re.fullmatch("[0-9a-f]{16}", path.stem):
-            continue
-        try:
-            if path.stat().st_mtime < reset - BUCKET_SECONDS:
-                continue
-            reading = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            print(f"check-platform: {ROW}: {path} was not read ({exc}); its login is not matched", file=sys.stderr)
-            continue
-        refill = reading.get("reset") if isinstance(reading, dict) else None
-        if isinstance(refill, (int, float)) and abs(refill - reset) <= SAME_REFILL_SECONDS:
-            names.add(path.stem)
-    return frozenset(names)
+def _login_names(root: Path, reset: int) -> tuple[frozenset[str], str]:
+    """The names of the logins whose reading refills with GitHub's answer (two tokens of one account are two names),
+    and what the value says when a reading of this hour could not be read."""
+    found, unread = readings(root, ROW, since=reset - BUCKET_SECONDS)
+    names = frozenset(name for name, reading in found.items()
+                      if reading.refill is not None and abs(reading.refill - reset) <= SAME_REFILL_SECONDS)
+    return names, f" (incomplete: unreadable {', '.join(unread)})" if unread else ""
+
+
+def _one_allowance(calls: list[dict[str, object]], names: frozenset[str]) -> list[dict[str, object]]:
+    """``calls`` with every token of ``names`` under the first of them: a refusal on one is the others' spending too."""
+    if len(names) < 2:
+        return calls
+    return [{**call, "bucket": min(names)} if call.get("bucket") in names else call for call in calls]
 
 
 def _on_login(hour: list[dict[str, object]], names: frozenset[str]) -> tuple[list[dict[str, object]], str]:
     """``(the calls to hold against GitHub's count, what the value says about the others)``."""
-    if not any(call.get("bucket") for call in hour):
-        return hour, ""
-    if not names:
-        return hour, " (every user login counted: no reading here refills with this one)"
     unnamed = sum(weight(call) for call in hour if not call.get("bucket"))
+    counted = f" ({unnamed} calls of this ledger name no login)" if unnamed else ""
+    if not any(call.get("bucket") for call in hour):
+        return hour, counted
+    if not names:
+        return hour, f" (every user login counted: no reading here refills with this one){counted}"
     note = f" ({unnamed} more on a user token name no login)" if unnamed else ""
     return [call for call in hour if call.get("bucket") in names], note
 
 
-def _gap(ctx: Context, root: Path, calls: list[dict[str, object]], quota: tuple[int, int, float] | str) -> str:
-    """The user login's running hour: used according to GitHub, held by the ledger, and the difference."""
+def _gap(ctx: Context, calls: list[dict[str, object]], quota: tuple[int, int, float] | str, names: frozenset[str],
+         unread: str) -> str:
+    """The user login's running hour: used according to GitHub, held by the ledger, and the difference. ``names`` and
+    ``unread`` are :func:`_login_names`'s."""
     if isinstance(quota, str):
         return quota
     used, reset, end = quota
     start = reset - BUCKET_SECONDS
     hour, note = _on_login([call for call in calls if user_spent(call) and start <= float(str(call["t"])) <= end],
-                           _login_names(root, reset))
+                           names)
     held, paged = sum(weight(call) for call in hour), sum(1 for call in hour if uncounted(call))
     estimate = f" (estimated: {paged} paginated reads weighed, not counted)" if paged else ""
     since = datetime.fromtimestamp(start, UTC).astimezone(ZoneInfo(ctx.board.timezone)).strftime("%H:%M")
     return (f"; user login since {since}: {used} calls according to GitHub, {held} in this ledger{estimate}, "
-            f"difference {used - held:+d}{note}")
+            f"difference {used - held:+d}{note}{unread}")
 
 
 def _row(ctx: Context, root: Path, limit: int, target: str) -> Row:
@@ -202,11 +201,12 @@ def _row(ctx: Context, root: Path, limit: int, target: str) -> Row:
     # GitHub's count first, the ledger after it: a call recorded in between is then on both sides, never a false gap.
     quota = _quota(ctx)
     calls = read_calls(sorted(root.glob("ledger-*.jsonl")), ctx.now.timestamp() - WINDOW_SECONDS)
+    names, unread = (frozenset[str](), "") if isinstance(quota, str) else _login_names(root, quota[1])
+    gap = _gap(ctx, calls, quota, names, unread)
     if not calls:
-        return Row(ROW, SECTION, Status.NA, "no gh call in the last 24 h" + _gap(ctx, root, calls, quota), target,
-                   evidence)
-    status, value, (cred, spender) = _grade(calls, limit)
-    value += _gap(ctx, root, calls, quota)
+        return Row(ROW, SECTION, Status.NA, "no gh call in the last 24 h" + gap, target, evidence)
+    status, value, (cred, spender) = _grade(_one_allowance(calls, names), limit)
+    value += gap
     if status is Status.PASS:
         return Row(ROW, SECTION, status, value, target, evidence)
     return Row(ROW, SECTION, status, value, target, evidence,

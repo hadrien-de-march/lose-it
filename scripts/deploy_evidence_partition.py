@@ -51,6 +51,8 @@ SCRIPTS = Path(__file__).resolve().parent
 #: The name a shard job gives the step that checked its own emission against the plan's digest.
 ASSIGNMENT_STEP_PREFIX = "assignment sha256:"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+#: The longest one local ``git`` read of the checkout may take; past it the blob fence applies.
+GIT_SECONDS = 60
 
 
 class PartitionInputMissingError(EvidenceUnavailableError):
@@ -187,7 +189,7 @@ def _name_rejected(jobs: Sequence[_Shard], digests: dict[str, str], head: str) -
 def target_assignment(sha: str, scripts: Path = SCRIPTS) -> TargetAssignment | str:
     """The target tree's assignment, or WHY it cannot be computed here (remembered per SHA)."""
     if sha not in _TARGETS:
-        _TARGETS[sha] = _checkout_reason(scripts.parent, sha) or _compute(scripts.parent)
+        _TARGETS[sha] = checkout_reason(scripts.parent, sha) or _compute(scripts.parent)
     return _TARGETS[sha]
 
 
@@ -208,13 +210,14 @@ def _compute(root: Path) -> TargetAssignment | str:
 
 def _git(root: Path, *args: str) -> tuple[int, str]:
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
-    except OSError as exc:  # no git binary: the checkout cannot be proven to be the target
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False,
+                              timeout=GIT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:  # no git, or no answer: not proven to be the target
         return 127, str(exc)
     return done.returncode, (done.stdout if done.returncode == 0 else done.stderr).strip()
 
 
-def _checkout_reason(root: Path, sha: str) -> str:
+def checkout_reason(root: Path, sha: str) -> str:
     """Why ``root`` is not exactly ``sha``'s tree, or ``""``: the digests are computed over this checkout."""
     code, head = _git(root, "rev-parse", "HEAD")
     if code != 0:

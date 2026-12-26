@@ -83,13 +83,13 @@ _MATRIX_KEY = re.compile(r"\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'((?:[^']|'
 #: A ``runs-on`` (or one of its labels) that is a static matrix value taken whole: ``${{ matrix.os }}``,
 #: ``${{ matrix['os'] }}`` or a mixed path such as ``${{ matrix.target['runner'] }}``. Actions resolves context names
 #: and keys without regard to ASCII case (``${{ MATRIX.OS }}``), so the selector and the lookup do too.
-_MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix((?:" + _MATRIX_KEY.pattern + r")+)\s*\}\}", re.IGNORECASE)
+MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix((?:" + _MATRIX_KEY.pattern + r")+)\s*\}\}", re.IGNORECASE)
 #: The only plain scalars Actions reads as booleans; PyYAML's YAML 1.1 table also takes ``on``/``off``/``yes``/``no``.
 _ACTIONS_BOOL = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
 _BOOL_TAG = "tag:yaml.org,2002:bool"
 #: Actions reads a date-shaped plain scalar (``runs-on: 2026-11-26``) as a string, never a YAML 1.1 timestamp.
 _TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
-_WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
+WORKFLOW_PATH = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 #: The keys of a mapping ``runs-on``; Actions reads no other, and an expression key is not resolved.
 _RUNS_ON_KEYS = ("group", "labels")
 _UNRESOLVED_HINT = (
@@ -107,7 +107,7 @@ class UnresolvedMatrix(ValueError):
     """A whole matrix selector whose values are not all static labels; the message says which part of the matrix."""
 
 
-def _yaml(text: str, source: str, *, workflow: bool = False) -> object:
+def read_yaml(text: str, source: str, *, workflow: bool = False) -> object:
     """``text`` parsed; a ``workflow`` reads booleans as Actions does, so a matrix axis ``on:`` stays a key ``on``."""
     try:
         import yaml
@@ -136,7 +136,7 @@ def _workflow_loader(safe_loader: type[yaml.SafeLoader]) -> type[yaml.SafeLoader
 
 def config_mapping(text: str, source: str) -> dict[str, object]:
     """The top-level mapping of a ``.hstack.yaml`` text; an absent file (``""``) reads as empty."""
-    loaded = _yaml(text, source) if text.strip() else {}
+    loaded = read_yaml(text, source) if text.strip() else {}
     if not isinstance(loaded, dict):
         raise CheckError(f"{source}: expected a mapping at the top level, got {type(loaded).__name__}")
     config = {str(key): value for key, value in cast(dict[object, object], loaded).items()}
@@ -163,7 +163,7 @@ def names_macos(value: object) -> bool:
     return False
 
 
-def _knob(config: dict[str, object], knob: str) -> object | None:
+def knob_value(config: dict[str, object], knob: str) -> object | None:
     block, _, key = knob.rpartition(".")
     holder = config.get(block) if block else config
     return cast(dict[object, object], holder).get(key) if isinstance(holder, dict) else None
@@ -171,7 +171,7 @@ def _knob(config: dict[str, object], knob: str) -> object | None:
 
 def _effective(config: dict[str, object], knob: str) -> tuple[object, str]:
     """A knob's labels at the head when no block derives them, and where they come from."""
-    value = _knob(config, knob)
+    value = knob_value(config, knob)
     if value is not None:
         return value, f"{knob} in {CONFIG_PATH}"
     parent = KNOB_PARENTS[knob]
@@ -183,7 +183,7 @@ def _effective(config: dict[str, object], knob: str) -> tuple[object, str]:
 
 def config_findings(config: dict[str, object]) -> list[str]:
     """One line per macOS label the head ``.hstack.yaml`` asks for."""
-    findings = [f"{CONFIG_PATH}: {knob} names macOS" for knob in KNOB_PARENTS if names_macos(_knob(config, knob))]
+    findings = [f"{CONFIG_PATH}: {knob} names macOS" for knob in KNOB_PARENTS if names_macos(knob_value(config, knob))]
     if BLOCK in config:
         tiers = _tiers(config[BLOCK], CONFIG_PATH)
         findings += [f"{CONFIG_PATH}: {BLOCK}.{tier} names macOS" for tier in TIERS if names_macos(tiers.get(tier))]
@@ -191,12 +191,12 @@ def config_findings(config: dict[str, object]) -> list[str]:
     findings.append(f"{CONFIG_PATH}: the head drops `{BLOCK}`, which the base declares")
     for knob in KNOB_PARENTS:
         labels, origin = _effective(config, knob)
-        if _knob(config, knob) is None and names_macos(labels):
+        if knob_value(config, knob) is None and names_macos(labels):
             findings.append(f"{CONFIG_PATH}: {origin}, which names macOS")
     return findings if len(findings) > 1 else []
 
 
-def _matrix_path(selector: re.Match[str]) -> tuple[str, ...]:
+def matrix_path(selector: re.Match[str]) -> tuple[str, ...]:
     """The keys of a whole matrix selector: ``("target", "runner")`` for ``${{ matrix.target['runner'] }}``."""
     return tuple(dot or indexed.replace("''", "'") for dot, indexed in _MATRIX_KEY.findall(selector.group(1)))
 
@@ -248,9 +248,9 @@ def _label_finding(label: str, job: dict[object, object], jobs: dict[object, dic
     A label opening with a literal prefix is judged as the whole label it resolves to (``box-${{ 'macos-14' }}`` is
     ``box-macos-14``, a custom label), so the prefix rule comes before the macOS text check."""
     text = label.strip()
-    selector = _MATRIX_VALUE.fullmatch(text)
+    selector = MATRIX_VALUE.fullmatch(text)
     if selector is not None:
-        reference = _matrix_path(selector)
+        reference = matrix_path(selector)
         try:
             values = matrix_values(job, reference)
         except UnresolvedMatrix as error:
@@ -276,7 +276,7 @@ def _expression_finding(text: str, job: dict[object, object], jobs: dict[object,
     return f"takes {literals!r}, which names macOS" if names_macos(literals) else None
 
 
-def _labels(runs_on: object, where: str) -> list[str]:
+def runs_on_labels(runs_on: object, where: str) -> list[str]:
     """The labels a ``runs-on`` asks for: the string, the list or a mapping's ``labels``, never its runner ``group``.
 
     An omitted ``runs-on`` (a ``uses:`` job) or ``labels`` asks for none; an explicit ``null``, an empty label and a
@@ -299,12 +299,12 @@ def _job_findings(
 ) -> list[str]:
     """One line per label of the job's ``runs-on`` that names macOS or that this check cannot resolve."""
     runs_on = job.get("runs-on", [])
-    labels = _labels(runs_on, f"{source}: job `{job_id}` runs-on {runs_on!r}")
+    labels = runs_on_labels(runs_on, f"{source}: job `{job_id}` runs-on {runs_on!r}")
     findings = [finding for label in labels if (finding := _label_finding(label, job, jobs)) is not None]
     return [f"{path}: job `{job_id}` runs-on {runs_on!r} {finding}" for finding in findings]
 
 
-def _jobs(workflow: object, source: str) -> dict[object, dict[object, object]]:
+def workflow_jobs(workflow: object, source: str) -> dict[object, dict[object, object]]:
     """A workflow's jobs; a ``jobs`` or a job this check cannot read is an input error, never a clean scan."""
     jobs = cast(dict[object, object], workflow).get("jobs") if isinstance(workflow, dict) else None
     if not isinstance(jobs, dict):
@@ -317,14 +317,14 @@ def _jobs(workflow: object, source: str) -> dict[object, dict[object, object]]:
 
 def workflow_text_findings(text: str, path: str, source: str) -> list[str]:
     """One line per ``runs-on`` label of one workflow that names macOS or that this check cannot resolve."""
-    jobs = _jobs(_yaml(text, source, workflow=True), source)
+    jobs = workflow_jobs(read_yaml(text, source, workflow=True), source)
     return [finding for job_id, job in jobs.items() for finding in _job_findings(path, source, job_id, job, jobs)]
 
 
 def workflow_findings(repo_root: Path, revision: str) -> list[str]:
     """``workflow_text_findings`` of every workflow file of ``revision``."""
     findings: list[str] = []
-    for path in sorted(p for p in paths_in_revision(repo_root, revision) if _WORKFLOW.fullmatch(p)):
+    for path in sorted(p for p in paths_in_revision(repo_root, revision) if WORKFLOW_PATH.fullmatch(p)):
         findings += workflow_text_findings(read_revision(repo_root, revision, path), path, f"{path} at {revision}")
     return findings
 

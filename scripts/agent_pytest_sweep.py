@@ -3,10 +3,11 @@
 
 Each request deletes its own tag once its run is over. A client that is killed, whose deletion fails, or that left alone
 a run it could not read, leaves its tag behind: the reference consumer found 315 of them after four weeks. Ported from
-its ``pytest_offload_sweep.py`` (loseit-reference-2026-12/n2). A tag is deleted only when it is PROVEN finished:
+its ``pytest_offload_sweep.py`` (qtp-reference-2026-12/n2). A tag is deleted only when it is PROVEN finished:
 
 * this host first SAW it (``git ls-remote``, recorded in a ledger) at least MIN_AGE_SECONDS ago, longer than any request
-  lives: its slot wait, its start deadline and its finish deadline together;
+  lives: its slot wait, its start deadline and its finish deadline together. Both times are GitHub's clock, because
+  this host's own may be wrong or jump between two sweeps;
 * no LIVE agent-pytest run (queued, waiting, requested, pending, in progress) names its request id. A listing that
   cannot be read, or a live run whose title names no request yet, proves nothing: the sweep deletes nothing;
 * no reservation slot and no queue entry names its commit.
@@ -38,6 +39,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,6 +81,8 @@ MIN_AGE_SECONDS = 2 * 3600
 SWEEP_INTERVAL_SECONDS = 3600
 MAX_DELETES = 100
 RUNS_PER_PAGE = 100
+#: The ledger's ages. A key of its own: an earlier version kept ages by this host's clock under ``first_seen``.
+SEEN = "seen_by_github"
 #: What a sweep may refuse with; anything else is a defect of this module and is not hidden.
 SWEEP_ERRORS = (RemoteRefusal, OSError, ValueError, KeyError, TypeError)
 
@@ -193,22 +197,25 @@ def live_requests(lane: Lane, now: float) -> frozenset[str]:
     return frozenset(live)
 
 
+def github_now(run: CappedRunner, root: Path) -> float:
+    """The time by GitHub's clock: the ``Date`` of an answer that counts against no limit."""
+    what = "reading GitHub's clock"
+    for line in checked(run, ["gh", "api", "-i", "rate_limit"], root, what).splitlines():
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "date":
+            date = parsedate_to_datetime(value.strip())
+            if date.utcoffset() is None:  # it would be read in this host's time zone
+                raise RemoteRefusal(f"{what}: the Date header names no time zone: {value.strip()!r}")
+            return date.timestamp()
+    raise RemoteRefusal(f"{what}: the answer has no Date header")
+
+
 def seen_times(ledger: dict[str, object], listing: Listing, now: float) -> dict[str, float]:
     """When this host first saw each listed tag (a new tag: now; a tag that is gone is dropped)."""
-    known = ledger.get("first_seen", {})
+    known = ledger.get(SEEN, {})
     if not isinstance(known, dict):
-        raise ValueError(f"the sweep ledger's first_seen is a {type(known).__name__}, not a mapping")
+        raise ValueError(f"the sweep ledger's {SEEN} is a {type(known).__name__}, not a mapping")
     return {ref: float(known.get(ref, now)) for ref in listing.tags}
-
-
-def recorded_ahead(ledger: dict[str, object], first_seen: dict[str, float], now: float) -> list[float]:
-    """The times on record after *now*, sorted: the clock ran ahead then, or is behind now. One comes in each time the
-    clock falls back, and one goes when it has passed."""
-    held = ledger.get("ahead", [])
-    if not isinstance(held, list):
-        raise ValueError(f"the sweep ledger's ahead is a {type(held).__name__}, not a list")
-    latest = max(float(str(ledger.get("last_sweep", 0.0))), 0.0, *first_seen.values())
-    return sorted({time for time in (*map(float, held), latest) if time > now})
 
 
 def aged(first_seen: dict[str, float], listing: Listing, now: float) -> dict[str, str]:
@@ -269,27 +276,22 @@ def sweep(run: CappedRunner, root: Path, wall: Callable[[], float], *, now_anywa
           dry_run: bool = False) -> list[str]:
     """One bounded sweep; what it did, line by line. Raises one of SWEEP_ERRORS when a read proves nothing. The ages
     are recorded before the run listings, so a sweep those refuse waits its hour like any other."""
-    path, now = ledger_path(run, root), wall()
+    path = ledger_path(run, root)
     with locked_ledger(path) as ledger:
         if ledger is None:
             return [f"another sweep holds {path}.lock: skipped"]
         last = float(str(ledger.get("last_sweep", 0.0)))
-        # A last sweep after now came from a clock that ran ahead, or this one is behind: it holds nothing back.
-        if not now_anyway and 0 <= now - last < SWEEP_INTERVAL_SECONDS:
+        # This host's clock decides nothing else than this. A last sweep after now holds nothing back.
+        if not now_anyway and 0 <= wall() - last < SWEEP_INTERVAL_SECONDS:
             return [f"last sweep at {iso(last)}, under {SWEEP_INTERVAL_SECONDS} s ago: skipped"]
         listing = list_origin(run, root)
+        now = github_now(run, root)  # after the listing: no tag is recorded as seen before it existed
         first_seen = seen_times(ledger, listing, now)
-        ahead = recorded_ahead(ledger, first_seen, now)
-        jumped = ahead != ledger.get("ahead", [])
-        if jumped:  # an age between two clocks proves nothing: each starts again, now and when such a time has passed
-            first_seen = dict.fromkeys(listing.tags, now)
         if not dry_run:
-            ledger.update(first_seen=first_seen, last_sweep=now, ahead=ahead)
+            ledger.clear()
+            ledger.update({SEEN: first_seen, "last_sweep": wall()})
     candidates = aged(first_seen, listing, now)
     lines = [f"{len(listing.tags)} scratch tags listed, {len(candidates)} past {MIN_AGE_SECONDS} s and not reserved"]
-    if jumped:
-        lines.append(f"WARNING: this host's clock jumped (it is {iso(now)}, {path} held "
-                     f"{iso(ahead[-1]) if ahead else 'a later time that has passed'}): every tag's age starts again")
     if candidates:
         lines += delete_proven(Lane(run, root, swept_repo(run, root), wall), candidates, now, dry_run)
     return lines

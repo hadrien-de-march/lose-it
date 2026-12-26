@@ -61,8 +61,8 @@
 #   * `Mitigates hstack#<N>` exemption: the consumer is shipping a
 #     temporary canonical patch while the proper hstack fix is being
 #     filed/landed. The PR body must include `Mitigates hstack#<N>`
-#     literally (per CLAUDE.md "Consumer-Surfaced Bugs Go Through
-#     hstack Issues" — When downstream patching is necessary anyway).
+#     literally ("Consumer-Surfaced Bugs Go Through
+#     hstack Issues", for when downstream patching is necessary anyway).
 #     This exempts every managed path in the PR. The exemption
 #     intentionally does not require a per-path mapping; the issue
 #     is the audit trail.
@@ -2771,8 +2771,8 @@ if [[ -n "$head_pin" && "$base_pin" != "$head_pin" && "$hstack_yaml_in_diff" -eq
   err "check_managed_drift: pin string differs across SHAs (${base_pin:-<unset>} → ${head_pin}) but $hstack_yaml is NOT in the PR diff. Treating as a stale-base PR (main moved past this PR's branch point), NOT as a sync. The managed-path cross-check below applies."
 fi
 
-# `Mitigates hstack#<N>` exemption (CLAUDE.md "Consumer-Surfaced Bugs
-# Go Through hstack Issues" — When downstream patching is necessary
+# `Mitigates hstack#<N>` exemption ("Consumer-Surfaced Bugs
+# Go Through hstack Issues", for when downstream patching is necessary
 # anyway).
 mitigates_token_present=0
 if [[ -n "$pr_body_file" && -f "$pr_body_file" ]]; then
@@ -3172,6 +3172,6 @@ err "     complete rendered files, hash ledger, resolved-excludes"
 err "     artifact, and '${hstack_yaml}' pin together. A pin-only bump"
 err "     does not receive the sync exemption."
 err ""
-err "Reference: hstack CLAUDE.md 'Consumer-Surfaced Bugs Go Through"
+err "Reference: hstack rules 'Consumer-Surfaced Bugs Go Through"
 err "hstack Issues' and 'Drift Enforcement' sections."
 exit 1

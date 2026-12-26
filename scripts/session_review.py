@@ -10,7 +10,8 @@
     python3 scripts/session_review.py push-ready
 
 ``prepare`` records a start on GitHub, writes the brief of the committed head and prints the one agent call to make.
-``tests`` starts the server test run that a verdict without a HIGH needs beside it, with exactly its test files.
+``tests`` starts the server test run that a verdict without a HIGH needs beside it, with exactly its test files. Under
+``fast_platform`` most changes need none: their tests run after the merge, and ``prepare`` says which case it is.
 The stop hook sends the evidence when that agent ends; the review job on the server checks it and gives the verdict.
 Whatever cannot be done here ends the same way: push, and the server reviews as it does without this script.
 ``--lent`` reviews the pull request of another session, for the rules that ask for a server reviewer. ``pushed``
@@ -88,6 +89,7 @@ from session_review_run import (  # noqa: E402
 from session_review_submit import TWO_REVIEWERS, pinned_api, reviewer_logs, submit  # noqa: E402
 from session_review_unposted import round_notice, same_patch_problem, unposted  # noqa: E402
 from session_review_worktree import (  # noqa: E402
+    CONFIG,
     SESSION_ENV,
     Here,
     Refused,
@@ -99,6 +101,7 @@ from session_review_worktree import (  # noqa: E402
     owner_problem,
     repo_name,
     settings_at,
+    tests_first,
 )
 
 DONE, REFUSED, UNSENT, USE_SERVER = 0, 2, 4, 75
@@ -114,7 +117,7 @@ class UseServer(RuntimeError):
 
 def refuse_incomplete(here: Here) -> None:
     """Refuse a checkout in which no session review can count yet, with what it lacks."""
-    lacks = missing_pieces(here.root) if settings_at(here).mode != "off" else []
+    lacks = missing_pieces(here.root, main_text(here, CONFIG)) if settings_at(here).mode != "off" else []
     if lacks:
         raise UseServer(f"this repository lacks what a session review needs: {'; '.join(lacks)}")
 
@@ -211,7 +214,8 @@ def _pull_to_review(here: Here, api: Api, settings: Settings, title: str | None,
         raise Refused(problem)
     diff = readable_change(here.root, here.base, here.head)
     check_change(diff, settings, theirs is not None)
-    refuse_absent_tests(here.root, diff, settings.always_tests, theirs is not None)
+    if tests_first(here, diff, settings):
+        refuse_absent_tests(here.root, diff, settings.always_tests, theirs is not None)
     say("reading the pull request and its comments")
     pull, known = read_theirs(api, theirs) if theirs else (read_pull(api, here, title, body), None)
     check_runs(here, pull.body, theirs is not None)
@@ -258,9 +262,10 @@ def prepare(here: Here, api: Api, title: str | None, body: str | None, anyway: b
     brief = write_up(material, replace(want, run_id=run.run_id))
     run = save(replace(run, brief_sha256=brief.sha256))
     write_brief(run, brief, agent_file)
-    tests = tests_text(material.tests, here.remote_head == here.head or not own_route(here.root), run.run_id, lent)
+    wait, ready = tests_first(here, diff, settings), here.remote_head == here.head or not own_route(here.root)
+    tests = tests_text(material.tests, ready, run.run_id, lent, wait)
     first = restart_notice(here.root, session_started()) + round_notice(earlier, lent) + rounds
-    return first + launch_text(run, tests, theirs.number if theirs else 0)
+    return first + launch_text(run, tests, theirs.number if theirs else 0, wait)
 
 
 def abandon(run: Run, api: Api, reason: str) -> str:

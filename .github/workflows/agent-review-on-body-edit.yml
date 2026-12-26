@@ -1,15 +1,15 @@
 name: Agent Review re-review on body edit
 
 # Ported from QTP (QuantTradingPoule#10651, issue QTP#8641; operator ruling
-# 2026-09-23: "when a PR body is edited, rerun ONLY the agent-review job on the
-# same head so a fresh verdict judges the current body").
+# 2026-09-23: an edited PR body reruns ONLY the agent-review job, on the same
+# head, so a fresh verdict judges the current body).
 #
 # The agent-review verdict is stamped to a head SHA, but the reviewer also grades
-# the PR BODY (CLAUDE.md: a DESIGN_CONFLICT can be graded against a description
+# the PR BODY (a DESIGN_CONFLICT can be graded against a description
 # that was edited afterwards), and a body can be corrected without a new commit.
 # Before this workflow nothing re-reviewed a corrected body: a rerun re-affirmed
-# the prior FAIL through the verdict-reuse short-circuit, and CLAUDE.md bans the
-# empty-commit and close/reopen escapes.
+# the prior FAIL through the verdict-reuse short-circuit, and a CI retry must
+# preserve the head: no empty commit, no close/reopen.
 #
 # agent-review.sh stamps every verdict comment with ``**Body SHA256:**`` (the
 # sha256 of the exact body it judged) and refuses to reuse a FAIL whose hash

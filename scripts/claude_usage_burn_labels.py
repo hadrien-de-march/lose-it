@@ -71,7 +71,7 @@ def _name_of_kind(obj: JsonObject | None, kind: str) -> tuple[str, str] | None:
 
 def _kept_names(path: Path) -> NameFound | None:
     """The names the transcript cache keeps of ``path``, brought up to its end; None without a cache, or when the file
-    cannot be read (the read below then says why)."""
+    is missing (the read below then says so for a listed path)."""
     if scanner.CACHE is None:
         return None
     from claude_usage_burn_kept import transcript_names  # here: it applies this module's ``name_line``
@@ -106,15 +106,16 @@ def read_transcript_names(path: Path, listed: bool = False) -> tuple[dict[str, s
 
 
 def name_line(names: dict[str, str], fails: list[Fail], raw: bytes, where: str,
-              marks: dict[str, int] | None = None) -> None:
+              marks: dict[str, int] | None = None, record: JsonObject | None = None) -> None:
     """ONE transcript line applied to ``names`` and ``fails`` (a failure: its record type, "" when unknown, and the
     error naming ``where``); a valid name marks this file's EARLIER failures of its kind "^" (superseded). The
-    pre-filter is a superset: only a ``\\u`` escape can hide a name type."""
+    pre-filter is a superset: only a ``\\u`` escape can hide a name type. ``record``: the line, already decoded."""
     kind: str | None = ""
     if _NAME_LINE.search(raw) is None and JSON_UNICODE_ESCAPE not in raw:
         return
     try:
-        obj = _as_obj(inert_json(raw))  # decoded ONCE: the kind, then the name, are read from it
+        # Decoded ONCE: the kind, then the name, are read from it.
+        obj = _as_obj(inert_json(raw)) if record is None else record
         kind = _line_kind(obj)
         found = None if kind is None else _name_of_kind(obj, kind)
     except LABEL_ERRORS as exc:  # the scanner's own partial-tail rule: the line still being appended is no failure

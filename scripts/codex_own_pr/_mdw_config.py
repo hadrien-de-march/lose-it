@@ -94,6 +94,13 @@ _FINDING_RECORD_RE = re.compile(r"^-\s+(\[[^\]\n]+\])\s+(\S.*)$")
 _LEADING_CITATION_RE = re.compile(r"^-\s+(\[[^\]\n]+\])")
 
 
+def _opens_bullet(line: str, *, inside: bool) -> bool:
+    """Whether *line*, stripped and outside a fence, opens a bullet that has to be a finding. *inside* a finding, a dash
+    without a leading bracket is that finding's text: reviewers quote a diff there. ``- [`` alone opens one too, so a
+    citation cut before its closing bracket, or an empty one, is refused and not read as text."""
+    return line.startswith("-") and (not inside or line.startswith("- [") or bool(_LEADING_CITATION_RE.match(line)))
+
+
 _SEVERITY_CITATION_RE = re.compile(
     r"^\[(?:HIGH|MEDIUM|LOW|DESIGN[ _]CONFLICT)\]$", re.IGNORECASE
 )

@@ -17,9 +17,12 @@ from dataclasses import dataclass, replace
 from session_review_git import Change
 
 KEY = "review.session"
-LATER, LATER_KEYS = "session_lists", ("two_session_paths", "always_tests")
+LATER, LATER_KEYS = "session_lists", ("two_session_paths", "always_tests", "tests_first_paths")
 MODES = ("off", "shadow", "low", "on")
-LISTS = ("low_paths", "server_only_paths", "never_lent_paths", "two_session_paths", "named_tests", "always_tests")
+LISTS = ("low_paths", "server_only_paths", "never_lent_paths", "two_session_paths", "named_tests", "always_tests",
+         "tests_first_paths")
+#: The lists in which the word ``defaults`` stands for ``DEFAULT_SERVER_ONLY``.
+CLOSED_LISTS = ("server_only_paths", "tests_first_paths")
 FLAGS = ("sample_waits", "lent")
 TEXTS = "known_harness_texts"
 WHOLE = {"sample_percent": (0, 100), "new_session_samples": (0, 1000), "max_diff_bytes": (1, 10_000_000)}
@@ -83,6 +86,8 @@ class Settings:
     never_lent_paths: tuple[str, ...] = EVERYTHING
     two_session_paths: tuple[str, ...] = EVERYTHING
     always_tests: tuple[str, ...] = ()
+    #: What waits for its tests also under ``fast_platform``. None, the key left out, is all that ``server_only`` closes.
+    tests_first_paths: tuple[str, ...] | None = None
     #: The files hstack renders, in small letters; from ``with_rendered``, never from the block.
     rendered: frozenset[str] = frozenset()
 
@@ -142,7 +147,7 @@ def _value(key: str, value: object, where: str) -> object:
         return _yes_no(value, where)
     if key in LISTS:
         globs = _globs(value, where)
-        return _with_defaults(globs) if key == "server_only_paths" else globs
+        return _with_defaults(globs) if key in CLOSED_LISTS else globs
     if key == TEXTS:
         return _checksums(value, where)
     if key in WHOLE:
@@ -260,6 +265,13 @@ def never_lent(path: str, settings: Settings) -> bool:
 def two_sessions(path: str, settings: Settings) -> bool:
     """Whether *path* is one its own author never decides on: another session lends the review, and that one decides."""
     return path.casefold() in settings.rendered or _closed(path, settings.two_session_paths, NEVER_OPEN)
+
+
+def waits_for_tests(path: str, settings: Settings) -> bool:
+    """Whether a change of *path* waits for a green test run also under ``fast_platform``: by ``tests_first_paths``, read
+    like ``server_only_paths``; an empty list holds nothing back, and without the key the closed list counts."""
+    globs = settings.tests_first_paths
+    return server_only(path, settings) if globs is None else bool(globs) and _closed(path, globs, ())
 
 
 def keeps_out(path: str, settings: Settings, lent: bool) -> bool:

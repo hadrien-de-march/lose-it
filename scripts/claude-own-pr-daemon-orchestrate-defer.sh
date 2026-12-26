@@ -125,8 +125,8 @@ _daemon_orchestrate_defer() {
   #       a defer comment whose findings reference the old head.
   #       (hstack#772 cycle-2 HIGH.)
   #
-  # The MEDIUM-only mode does NOT depend on the ultramerge label; per
-  # CLAUDE.md Rule 2/3, MEDIUM-only verdicts MUST defer-and-merge
+  # The MEDIUM-only mode does NOT depend on the ultramerge label:
+  # MEDIUM-only verdicts MUST defer-and-merge (Agent PR Review Rule 2/3)
   # regardless of label.
   local pr="$1" mode="$2" classified_head_sha="${3:-}"
   local __r__defer_require_classified_head='' __r__defer_mode_settings='' __r__defer_require_unmoved_head='' __r__defer_post_parent_comment='' __r__defer_verify_tracking_issue='' __r__defer_finish_parent_merge='' __r__defer_track_and_merge=''

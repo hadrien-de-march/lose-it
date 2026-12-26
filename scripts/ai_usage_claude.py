@@ -341,7 +341,7 @@ def live_read(options: Options, weights: Weights, rows: list[dict],
             live = fit_from(week_of(read, weekly, weights, root, end), weekly, options)
         except (BurnError, OSError, ValueError) as exc:
             why = f"the week's read failed ({type(exc).__name__}: {exc})"
-            # OPERATOR RULING 2026-11-19 (hstack#4580): "DECIDED: A. Keep exit 0". The failure marks the output
+            # OPERATOR RULING 2026-11-19 (hstack#4580): the exit code stays 0. The failure marks the output
             # incomplete through ``weekly_read_why``, never ``partial`` (which makes the CLI exit 2).
             live = LiveFit(None, f"no live fit: {why}; {fallback_wording(options)}", warning=f"no live fit: {why}",
                            weekly_read_why=why)

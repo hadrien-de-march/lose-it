@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Split one over-cap THEME deferral tracker into same-theme trackers of at most 16 KB of open sections.
 
-OPERATOR RULING 2026-12-13 06:15 Paris (DECIDED on lose-it#18222, c7666578944, "Grade first, then split";
-*"splitting would show the truth, do it"*), on top of the 16 KB cap (c7666382663, ``_deferral_theme_cap``). The
+OPERATOR RULING 2026-12-13 06:15 Paris (DECIDED on QuantTradingPoule#18222, c7666578944: grade first, then split, so
+the count shows the truth), on top of the 16 KB cap (c7666382663, ``_deferral_theme_cap``). The
 shapes and the seal-by-split proof live in ``_deferral_theme_split``; this is the command.
 
 * Reads the tracker's OPEN sections (counted, no trusted done tick covering them) through the one writer check

@@ -182,7 +182,7 @@ def same_head_findings_survive(
     THE rule for which same-head verdict counts, shared by hstack's own merge gate
     (``guarded-gh-pr-merge.sh``, loaded beside it as ``VERDICT_FINDING_RECORDS_PY``)
     and the classifier (``_own_pr_review_state_locate``), so the two cannot
-    disagree again (lose-it#24668: the gate merged on the clean
+    disagree again (QuantTradingPoule#24668: the gate merged on the clean
     re-review while the classifier read the older FAIL forever). A repository that
     replaces that script with a gate of its own shares the rule only when its gate
     calls this function: the classifier does not check it.

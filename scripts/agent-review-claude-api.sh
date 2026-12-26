@@ -291,8 +291,8 @@ claude_api_lock_release() {
 }
 
 # ── PLAN-LOGIN POLICY (founders' decisions 2026-12-18, hstack#6573) ──────────
-# "One plan account, then API": ONE plan Claude rung per review, then claude-api. "plan has a hard cap to prevent
-# bursts": ONE plan-login review in flight per repository (CLAUDE_PLAN_LOCK_LABEL) and AGENT_REVIEW_CLAUDE_PLAN_MIN_
+# ONE plan Claude rung per review, then claude-api. The plan has a hard cap, to prevent
+# bursts: ONE plan-login review in flight per repository (CLAUDE_PLAN_LOCK_LABEL) and AGENT_REVIEW_CLAUDE_PLAN_MIN_
 # GAP_MINUTES (`review.claude_plan.min_gap_minutes`, default 10) between starts, the last on CLAUDE_PLAN_LAST_LABEL.
 CLAUDE_PLAN_LOCK_LABEL="hstack-claude-plan-lock"
 CLAUDE_PLAN_LAST_LABEL="hstack-claude-plan-last"

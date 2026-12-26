@@ -17,11 +17,12 @@ from pathlib import Path
 import session_review_brief as briefs
 import session_review_records as records
 from session_review_check_repo import Job
+from session_review_check_tests import tests_wait
 from session_review_comments import statuses_of
 from session_review_git import PinnedDiff, neutral_repo, pinned_diff
 from session_review_github import read_once
 from session_review_lent import Subject, read_change
-from session_review_policy import load_settings, with_rendered
+from session_review_policy import Settings, load_settings, with_rendered
 from session_review_unposted import Unposted, unposted
 
 
@@ -58,6 +59,8 @@ class Scene:
     for_lender: Unposted | None = None
     #: The findings of the trackers the pull request says it repairs.
     tracked: tuple[briefs.Earlier, ...] = ()
+    #: Whether the tests come before the merge, by main's setting and what the change touches.
+    tests_first: bool = True
 
     @cached_property
     def material(self) -> briefs.Material:
@@ -86,6 +89,15 @@ def tracker_findings(home: Path) -> tuple[briefs.Earlier, ...]:
         if written.is_file() else ()
 
 
+def _main_settings(home: Path) -> tuple[str, Settings]:
+    """The text of main's ``.hstack.yaml``, and what it says of session reviews."""
+    config = (home / "main" / "hstack.yaml").read_text(encoding="utf-8")
+    settings, rendered = load_settings(config, "main's .hstack.yaml"), home / "main" / "rendered.json"
+    if rendered.exists():
+        settings = with_rendered(settings, rendered.read_text(encoding="utf-8"))
+    return config, settings
+
+
 def read_scene(home: Path, api: records.Api, environ: Mapping[str, str], now: float) -> Scene:
     """Read everything once, the records from GitHub alone. Raises when the head moved or a source is unreadable."""
     repo, pr, head = environ["GITHUB_REPOSITORY"], int(environ["PR_NUMBER"]), environ["REVIEW_SHA"]
@@ -97,10 +109,7 @@ def read_scene(home: Path, api: records.Api, environ: Mapping[str, str], now: fl
     comments = tuple(records.pages(api, f"repos/{repo}/issues/{pr}/comments"))
     with neutral_repo(source) as neutral:
         diff = pinned_diff(neutral, base, head)
-    settings = load_settings((home / "main" / "hstack.yaml").read_text(encoding="utf-8"), "main's .hstack.yaml")
-    rendered = home / "main" / "rendered.json"
-    if rendered.exists():
-        settings = with_rendered(settings, rendered.read_text(encoding="utf-8"))
+    config, settings = _main_settings(home)
     known = records.read_records(api, repo, now, read=read)
     whole, change = known, Subject(pr, head[:12], diff.patch_id[:12], records.branch8(branch))
     lent = settings.lent and any(start.lent and start.head12 == head[:12] for start in known.starts)
@@ -115,4 +124,5 @@ def read_scene(home: Path, api: records.Api, environ: Mapping[str, str], now: fl
     rules = (home / "main" / "prompt.md").read_text(encoding="utf-8")
     what = (api, repo, known, head, diff.patch_id, branch)
     return Scene(job, diff, str(pull.get("title") or ""), body, rules, source, api, unposted(*what),
-                 unposted(*what, change.commits) if lent else None, tracker_findings(home))
+                 unposted(*what, change.commits) if lent else None, tracker_findings(home),
+                 tests_wait([one.path for one in diff.changes], config, settings))

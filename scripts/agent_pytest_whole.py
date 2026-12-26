@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a command of ``gated-pytest.sh --remote`` that may be sent a second time, so that its first run has ended whole.
 
-Ported from the reference consumer (loseit-reference-2026-12/n38). The ``gh`` or ``git`` first on PATH is often a wrapper:
+Ported from the reference consumer (qtp-reference-2026-12/n38). The ``gh`` or ``git`` first on PATH is often a wrapper:
 ``subprocess.run`` stops only that script at its limit, and its child can still send the request afterwards.
 Guard tests: tests/test_agent_pytest_whole.py
 """

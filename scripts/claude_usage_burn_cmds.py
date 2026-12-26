@@ -322,8 +322,9 @@ def _incomplete_gauge(result: ScanResult) -> bool:
 def cmd_gauge(args: argparse.Namespace) -> int:
     """The AVERAGE burn per active session against the per-session %/h budget.
 
-    OPERATOR RULING 2026-10-22: "talk to me only on average burn per hour per session in all
-    figures you show so that I can compare". A summed account %/h is never printed.
+    OPERATOR RULING 2026-10-22: figures that are compared are the average burn per hour per session.
+    The account rate of the 2026-11-14 ruling stands beside that average, on a line of its own, and
+    never replaces it (``claude_usage_burn_account.py``).
     """
     if args.session is not None:
         return _cmd_gauge_session(args)

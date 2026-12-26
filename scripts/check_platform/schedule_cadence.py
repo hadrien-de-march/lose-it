@@ -1,6 +1,6 @@
 """Scheduled-workflow reliability (section ``ci``): did each cron workflow run for its cron, and is the tick alive?
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row a34), where GitHub delivered
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row a34), where GitHub delivered
 about three ``schedule`` runs a day to every scheduled workflow whatever its cron (a ``*/10`` workflow ran 20 of 1008
 declared slots in 7 days) and no board row graded it. hstack's own tick is the catch-up workflow
 (``schedule-catchup.yml``, rendered only when ``schedule_catchup.targets`` is declared), which dispatches the targets

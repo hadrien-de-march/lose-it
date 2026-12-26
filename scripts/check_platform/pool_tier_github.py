@@ -230,7 +230,8 @@ def _list_slices(ctx: Context, member: str, since: datetime, horizon: datetime, 
         listing = partial(_read_listing, ctx, member, created, ttl, limit, sink, stop_over_cap=splits)
         return unsettled.read(ctx, member, created, sink, listing)
 
-    notes.extend(f"{member}: {cut}" for cut in read_slices(since, horizon, read, sink, LISTING_RESULT_CAP))
+    for cut in read_slices(since, horizon, read, sink, LISTING_RESULT_CAP):
+        notes.append(f"{member}: {cut}")
 
 
 def list_runs(ctx: Context, member: str, since: datetime, limit: int,

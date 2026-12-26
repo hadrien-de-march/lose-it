@@ -12,12 +12,15 @@ section deadline (``section_clock``) still bounds every wait: a backoff sleep is
 
 A read whose transport failed before GitHub answered (:data:`TRANSIENT_MARKERS`: a TLS handshake or dial timeout, a
 reset connection, an unexpected EOF) is retried the same way, on the same bounds: on 2026-12-15 one
-``net/http: TLS handshake timeout`` turned all three rows of the reviews section UNKNOWN for an hour. Any other
-failure (a 404, a 5xx, the REST quota floor's own refusal) is never retried here.
+``net/http: TLS handshake timeout`` turned all three rows of the reviews section UNKNOWN for an hour. So is a read
+GitHub answered with a server error (HTTP 5xx), except the job pages of ``pool_tier_jobs``: it reads those again itself,
+at a smaller page size, because a heavy page fails at the same size every time. Any other failure (a 404, the REST
+quota floor's own refusal) is never retried here.
 """
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +32,9 @@ from weakref import WeakKeyDictionary
 THROTTLE_MARKERS = ("secondary rate limit", "http 429")
 #: What a read whose transport failed before any GitHub answer carries (gh's Go HTTP client), matched the same way.
 TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
+#: GitHub's own failure, in gh's words, and the pages ``pool_tier_jobs`` reads again itself.
+_SERVER_ERROR_RE = re.compile(r"\bhttp(?:/[\d.]+)? 5\d\d\b")
+_JOB_PAGES_RE = re.compile(r"/attempts/\d+/jobs\?per_page=\d+&page=")  # ``pool_tier_jobs.jobs_path``
 #: The waits before each retry of one call; their count is the per-call bound.
 BACKOFF_SECONDS = (5.0, 20.0)
 RETRIES_PER_CALL = len(BACKOFF_SECONDS)
@@ -70,17 +76,26 @@ def transient_cause(proc: Proc) -> str | None:
     return next((marker for marker in TRANSIENT_MARKERS if marker in text), None) if proc.returncode != 0 else None
 
 
+def server_error(proc: Proc, what: str) -> str | None:
+    """The server error a failed read names (``http 502``), else ``None``; never for ``pool_tier_jobs``'s pages."""
+    found = _SERVER_ERROR_RE.search((proc.stderr or "").lower()) if proc.returncode != 0 else None
+    return found.group(0) if found and _JOB_PAGES_RE.search(what) is None else None
+
+
 def _retry_cause(proc: Proc, what: str) -> str | None:
-    """Why ``proc`` is read again (``GitHub throttled ...``, ``... failed before GitHub answered``), else ``None``."""
+    """Why ``proc`` is read again (``GitHub throttled ...``, ``... failed before GitHub answered``, ``GitHub answered
+    ... with a server error``), else ``None``."""
     if is_throttled(proc):
         return f"GitHub throttled {what}"
-    transient = transient_cause(proc)
+    transient, failed = transient_cause(proc), server_error(proc, what)
+    if transient is None and failed is not None:
+        return f"GitHub answered {what} with a server error ({failed})"
     return f"{what} failed before GitHub answered ({transient})" if transient else None
 
 
 def retry_throttled(budget: ThrottleBudget, call: Callable[[], Proc], what: str) -> Proc:
-    """``call()``, read again after each backoff while GitHub throttles it or its transport fails, within the call's
-    and the run's bounds."""
+    """``call()``, read again after each backoff while GitHub throttles it, its transport fails or GitHub answers a
+    server error, within the call's and the run's bounds."""
     proc = call()
     for delay in BACKOFF_SECONDS:
         cause = _retry_cause(proc, what)

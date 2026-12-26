@@ -79,26 +79,6 @@ def _agent_scoped_state_dir(repo_root: str, agent: str) -> Path:
             os.environ["OWN_PR_DAEMON_AGENT_SCOPED"] = prev_scoped
 
 
-def _read_pid_file(pid_file: Path) -> int | None:
-    try:
-        raw = pid_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    try:
-        pid = int(raw)
-    except ValueError:
-        return None
-    if pid <= 0:
-        return None
-    return pid
-
-
-def _state_dir_from_cmdline(cmdline: str) -> Path | None:
-    """Parse ``--state-dir`` from a daemon-loop cmdline string."""
-    value = _cmdline_flag_value(cmdline, flag="--state-dir")
-    return Path(value) if value else None
-
-
 def _cmdline_matches_flag_value(
     cmdline: str,
     *,

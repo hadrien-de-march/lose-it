@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """The shared GitHub REST quota floor every ``gh`` read passes through (hstack#3982).
 
-One account's REST core bucket (5000/h for a user token) is shared by every session, daemon and launchd job that runs
-``gh`` as that account. On 2026-11-06 pollers (about 2,400 calls an hour) and one bulk reader emptied it three times in
-one morning; while it is empty, the scalers create no capacity and the merge gate cannot read.
+One account's REST core bucket (5000/h for a user token) is shared by all that runs ``gh`` as that account. On
+2026-11-06 pollers and one bulk reader emptied it three times; while it is empty no scaler or merge gate can read.
 
 The ``gh`` safety wrapper hands every candidate call to ``run``. A REST read is refused, loudly and before it is sent,
 once the bucket's remaining calls fall under its caller's class floor, a fraction of the token's own limit so a CI job
 token (1000/h) gets proportionate floors:
 
-* ``bulk`` (one-shot readers: deploy evidence, shard walls, check-platform, platform-cost, the dashboard) at 30 %;
-* ``default`` (pollers, sessions, anything that declares nothing) at 10 %;
-* ``critical`` (the merge gate, the merge janitor, the CI scalers, and PRODUCTION DEPLOY calls: a deploy
-  preflight, a production roll or rollback) is never refused.
+* ``bulk`` (one-shot readers: shard walls, check-platform, platform-cost, the dashboard) at 30 %;
+* ``default`` (pollers, sessions, all that declare nothing but a busy scratch script, gh_quota_scratch.py) at 10 %;
+* ``critical`` (merge gate and janitor, CI scalers, PRODUCTION DEPLOY calls: preflight, roll, rollback): never refused.
 
 A caller declares its class in ``HSTACK_GH_CLASS``. Writes always pass, as do GraphQL (its own bucket) and
 ``rate_limit`` (free). The reading (the free ``rate_limit``) is shared for 20 s per credential and host through a locked
@@ -22,10 +20,9 @@ judged on every host it can reach; a caller the host's GitHub App names reads as
 
 One invocation is not one request (``--paginate`` sends one per page, ``gh run watch`` polls), so an admitted read
 runs as this helper's child and is judged again every ``POLL_SECONDS``, on a reading that old at most near its floor
-and ``FRESH_SECONDS`` old far above it; at the floor the child is stopped and the command exits 75. Completion of a
-read that may have sent several requests (``one_request`` is false) invalidates every affected reading, so the next
-admission refreshes it: a fast paginated read can spend many requests before the first poll. A single request was
-counted when admitted and is never judged again: it is sent, so stopping it would save nothing and lose its answer.
+and ``FRESH_SECONDS`` old far above it; at the floor the child is stopped and the command exits 75. A read that may
+have sent several requests (``one_request`` is false) voids every affected reading when it ends, as it can spend many
+before the first poll. A single request, counted when admitted, is never judged again: stopping it saves nothing.
 
 A refusal exits 75 and names the class, floor, remaining calls and reset; otherwise the exit code is ``gh``'s own. On
 its own failure (an unreadable quota, an internal error) the helper admits the call and says so on stderr.
@@ -53,6 +50,7 @@ POLL_SECONDS = 3.0
 EXIT_REFUSED = 75
 # The argv half lives beside this file (the 400-line cap). Should it be missing, main() passes every call through.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+ARGV_HELPER_ERROR: ImportError | None = None
 try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
     from gh_quota_argv import credential_identity, destination_hosts, is_core_read, one_request, refusal  # noqa: E402
@@ -60,17 +58,18 @@ try:
     from gh_quota_seen import SharedReading, invalidate_readings, reading_digest  # noqa: E402
     from gh_quota_seen import load_reading as load_reading  # noqa: E402 - re-exported for the tests
 except ImportError as _missing:
-    ARGV_HELPER_ERROR: ImportError | None = _missing
-else:
-    ARGV_HELPER_ERROR = None
-# The per-call ledger (hstack#4183) is optional: without it every call still runs, and says it went unrecorded.
+    ARGV_HELPER_ERROR = _missing
+# A partial sync can lack any helper below: quota admission still works, and stderr names what is missing.
 try:
+    from gh_quota_scratch import judged_class  # noqa: E402
+except ImportError as _no_rule:
+    print(f"hstack/gh: the scratch rule is off ({_no_rule}); each call keeps its class", file=sys.stderr)
+    judged_class = None
+LEDGER_ERROR: ImportError | None = None
+try:  # The per-call ledger (hstack#4183).
     from gh_quota_ledger import record as record_call  # noqa: E402
 except ImportError as _no_ledger:
-    LEDGER_ERROR: ImportError | None = _no_ledger
-else:
-    LEDGER_ERROR = None
-# A partially synced installation can lack the cache; quota admission still works.
+    LEDGER_ERROR = _no_ledger
 ETAG_ERROR: ImportError | None = None
 try:
     from gh_etag_cache import CachedRequest, StreamingOutput, prepare  # noqa: E402
@@ -237,7 +236,7 @@ def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: 
                     cache.finish(EXIT_REFUSED, *output.communicate(), refused=True)
                 elif events:
                     events.write_stderr(output.communicate()[1])
-                print(message, file=sys.stderr)
+                print(message + getattr(klass, "why", ""), file=sys.stderr)
                 return MidRunStop(EXIT_REFUSED)
     finally:
         invalidate_readings(paths)  # none for a single request: it was counted when admitted
@@ -344,7 +343,7 @@ def _refuse(real_gh: str, gh_args: Sequence[str], klass: str, rest_read: bool, e
               real_gh=real_gh, env=env, bypass_cause=(events.bypass if events else "") or "quota-refused")
     if events is not None:
         events.write_stderr(b"")
-    print(message, file=sys.stderr)
+    print(message + getattr(klass, "why", ""), file=sys.stderr)  # why: gh_quota_scratch.ScratchBulk
     return EXIT_REFUSED
 
 
@@ -387,6 +386,7 @@ def main(argv: Sequence[str], *, admitted: Callable[..., int] = _run_admitted) -
         unknown_quota("default", "", mid_run=False)  # unclassified, so never refused: said on stderr
         return admitted(real_gh, gh_args, klass, rest_read, False, settled=True)
     with one_call():
+        klass = judged_class(klass, os.environ, quota_root(os.environ)) if rest_read and judged_class else klass
         if rest_read and APP_ERROR is None:
             adopt_app(os.environ, gh_args, quota_root(os.environ))
         elif rest_read and os.environ.get("HSTACK_GH_APP", "").strip() != "0":

@@ -369,7 +369,7 @@ readonly OPERATOR_SIGNOFF_PYTHON
 # loaded Bash gate captures and authenticates the verifier bytes once, then
 # executes those bytes from memory. No same-UID-writable pathname remains for a
 # watcher to replace between the initial scan and the final merge boundary.
-OPERATOR_SIGNOFF_SHA256="78072f322f69b2248cca09ec7f1d8c733e42ec710b13c94b7cfa1f3172ca0d4b"
+OPERATOR_SIGNOFF_SHA256="2d54649137db189d848ac0ffedcb03147234ff236fa72d15c7665234ab24203e"
 OPERATOR_SIGNOFF_VERIFIER_B64=""
 
 usage() {
@@ -383,9 +383,9 @@ state still indicates blockers.
 Merge method (hstack#1766): when the passthrough args name none of
 --merge/--squash/--rebase, the merge runs with --squash (the fleet merges one
 squash commit per PR). After gh returns, the PR state is read back, and an
-ambiguous answer is proven by merge_landing_state.py. Exit 12 means the PR is
-NOT merged, or not proven merged (the message says UNKNOWN); a bare
---disable-auto un-arm is forwarded as-is and neither defaulted nor read back.
+ambiguous answer is proven by merge_landing_state.py. "Base branch was modified" is asked ONCE more,
+after every gate ran again (never with --urgent-lane). Exit 12: NOT merged, or not proven merged (UNKNOWN), with
+gh's last line. A bare --disable-auto un-arm is forwarded as-is and neither defaulted nor read back.
 
 Lost commits (hstack#3119): after a confirmed merge the PR head branch is
 re-read. Exit 14 means the PR MERGED but the branch has moved past the merged
@@ -1864,12 +1864,9 @@ pr_view_json_read() {
   "$OPERATOR_SIGNOFF_PYTHON" -I "$helper" "$1" --repo "$2" --json "$3"
 }
 
-# Read the PR state back after the merge call and print it on stdout. Any
-# failure to OBTAIN that state -- gh failing, or a payload the parser rejects --
-# is diagnosed here and returns 12, so the caller never mistakes "could not
-# read" for "read, and not merged". The parser used to run under
-# ``2>/dev/null || printf unparseable``, which turned a malformed payload after
-# a successful merge into "the merge call itself did not merge" (hstack#1927).
+# Read the PR state back after the merge call and print it on stdout. A failure to OBTAIN it (gh failing, or a payload
+# the parser rejects) is diagnosed here and returns 12, so the caller never mistakes "could not read" for "read, and
+# not merged" (hstack#1927).
 merge_readback_state() {
   local repo_full_name="$1" pr_number="$2" merge_rc="$3"
   local tmp_stderr state_json state gh_rc=0 parse_rc=0
@@ -1882,9 +1879,7 @@ merge_readback_state() {
     rm -f "$tmp_stderr"
     return 12
   fi
-  if [[ -s "$tmp_stderr" ]]; then
-    cat "$tmp_stderr" >&2
-  fi
+  cat "$tmp_stderr" >&2
   state="$(printf '%s' "$state_json" | python3 -c 'import json,sys
 print((json.load(sys.stdin).get("state") or "").strip())' 2>"$tmp_stderr")" || parse_rc=$?
   if [[ "$parse_rc" != 0 ]]; then
@@ -1900,20 +1895,33 @@ print((json.load(sys.stdin).get("state") or "").strip())' 2>"$tmp_stderr")" || p
 # The merge is a fact on GitHub, not a return code: gh pr merge has exited 0 having merged nothing (hstack#1766).
 # So the PR state is read back. A zero gh status with a clean MERGED is a merge.
 # Anything else (a timeout after GitHub took the merge, a failed branch deletion, a queued --auto) is ambiguous:
-# merge_landing_state.py proves it by reads, from a checkout of that repository only; unproven is exit 12, never sent again.
+# merge_landing_state.py proves it by reads, from a checkout of that repository only; unproven is exit 12.
+# guarded-gh-pr-merge-again.py names the ONE answer that is sent again: $6 holds gh's stderr, $7 why not to, the rest are
+# the merge arguments with their head pin. A new process runs every gate again; no read after the merge call is a stored one.
 verify_merge_consummated() {
-  local repo_full_name="$1" pr_number="$2" merge_rc="$3" head_sha="$4" base_ref="$5"
-  local state="" readback_rc=0
+  local repo_full_name="$1" pr_number="$2" merge_rc="$3" head_sha="$4" base_ref="$5" said="$6" never="$7"
+  local state="" readback_rc=0 again_rc=3 words=""
+  shift 7
+  export HSTACK_GH_POLL_FLOOR_SECONDS=0
+  if [[ "$merge_rc" != 0 ]]; then
+    again_rc=0
+    words="$("$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/guarded-gh-pr-merge-again.py" \
+      --pr "$pr_number" --said "$said" --never "$never")" || again_rc=$?
+    words=" gh pr merge said: ${words:-(guarded-gh-pr-merge-again.py gave no answer; if it is missing, re-run hstack sync)}"
+  fi
+  rm -f "$said"
   state="$(merge_readback_state "$repo_full_name" "$pr_number" "$merge_rc")" || readback_rc=$?
   if [[ "$readback_rc" != 0 ]]; then
     state="unread"
   elif [[ "$merge_rc" == 0 && "$state" == "MERGED" ]]; then
     return 0
+  elif [[ "$again_rc" == 0 && "$state" == "OPEN" ]]; then
+    exec env HSTACK_GUARDED_MERGE_AGAIN=1 "$BASH" "${BASH_SOURCE[0]}" "$pr_number" "$@"
   fi
   { { assert_checkout_repo_matches_target "$repo_full_name" || { printf 'REFUSED: this checkout is not proven to be one of %s, so its base branch proves nothing. Whether PR #%s merged is UNKNOWN: read it on GitHub before any new merge attempt.\n' "$repo_full_name" "$pr_number" >&2; false; }; } &&
     "$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_landing_state.py" \
     --repo "$repo_full_name" --pr "$pr_number" --head "$head_sha" --base "$base_ref" \
-    --merge-exit "$merge_rc" --read-back "${state:-empty}" >&2; } || { printf 'guarded-gh-pr-merge: exit 12: the merge of PR #%s is not proven; the reason is above.\n' "$pr_number" >&2; exit 12; }
+    --merge-exit "$merge_rc" --read-back "${state:-empty}" >&2; } || { printf 'guarded-gh-pr-merge: exit 12: the merge of PR #%s is not proven; the reason is above.%s\n' "$pr_number" "$words" >&2; exit 12; }
 }
 
 # Post-merge lost-commit check (hstack#3119, ported from QTP #15066 after the
@@ -2183,7 +2191,7 @@ pr_json_stub_followup_diag() {
   # ``docs/dispositions/`` record, or an empty diff — has NOT addressed
   # the finding; merging it silently drops the deferred work
   # (hstack#1073 merged as an empty stub and #1074 had to redo the #1072
-  # MEDIUMs; lose-it#2742 opened a follow-up carrying only a
+  # MEDIUMs; QuantTradingPoule#2742 opened a follow-up carrying only a
   # coordination spec).
   #
   # ``docs/dispositions/`` holds issue-disposition records: a doc-only
@@ -4505,7 +4513,7 @@ main() {
       esac
       printf 'A follow-up PR exists to LAND the deferred fix, NOT to restate it. Merging a stub silently\n'
       printf 'drops the deferred finding (hstack#1073 merged empty -> #1074 redid the #1072 MEDIUMs;\n'
-      printf 'lose-it#2742 carried only a coordination spec). Commit the deferred fix on this\n'
+      printf 'QuantTradingPoule#2742 carried only a coordination spec). Commit the deferred fix on this\n'
       printf 'branch, or CLOSE the PR if the finding was a false positive — never merge it empty.\n'
     } >&2
     if [[ "$check_only_mode" == "1" ]]; then
@@ -5641,7 +5649,7 @@ for page in thread_pages:
 if unresolved:
     errors.append("unresolved review threads remain: " + ", ".join(sorted(set(unresolved))))
 
-# Agent-review finding-aware gate — CLAUDE.md requires every HIGH and, by
+# Agent-review finding-aware gate: every HIGH and, by
 # default, MEDIUM finding to be addressed before merge. An explicit base-owned
 # false keeps MEDIUM advisory (hstack#1301).
 #
@@ -6962,7 +6970,7 @@ def _latest_finding_verdict(reviews):
 
 # hstack#1798: a later same-head PASS does not erase findings an earlier review
 # of the SAME head established. Re-reviewing an unchanged head is a retry, not a
-# second opinion that outvotes the first (lose-it#8398: automatic
+# second opinion that outvotes the first (QuantTradingPoule#8398: automatic
 # review FAIL with MEDIUM=1, then a same-head manual PASS). Latest-wins let that
 # PASS merge the head with no discharge at all, and never consulted the valid
 # deferral that answered the MEDIUM. So when the bound verdict is a clean PASS
@@ -6975,7 +6983,7 @@ def _latest_finding_verdict(reviews):
 #
 # Except when the PR BODY changed: the reviewer reads the body too, so a clean
 # re-review whose ``**Body SHA256:**`` differs from that of the finding verdict judged
-# different input and replaces those findings (lose-it#24668: a
+# different input and replaces those findings (QuantTradingPoule#24668: a
 # MEDIUM fixed in the body, the job rerun on the same head, PASS). Whether the
 # findings survive is ``_vfr.same_head_findings_survive``, the ONE function the
 # classifier (``_own_pr_review_state_locate``) calls too, so the two never
@@ -7663,7 +7671,7 @@ if matching_review_body is not None and not INFRASTRUCTURE_TITLE_RE.match(
         elif design_conflict_n > 0:
             errors.append(
                 f"Agent Review for head {head_sha[:8]} has DESIGN_CONFLICT={design_conflict_n}; "
-                f"per CLAUDE.md these are user-decision escalations and MUST NOT be merged "
+                f"these are user-decision escalations and MUST NOT be merged "
                 f"without explicit USER DECISION sign-off. A sign-off here means a VERIFIED "
                 f"SIGNATURE, not a sentence in the thread: produce one with "
                 f"[python3 scripts/operator_signoff.py sign --repo <owner/name> --pr <n> "
@@ -7677,7 +7685,7 @@ if matching_review_body is not None and not INFRASTRUCTURE_TITLE_RE.match(
         if high_n > 0 and not agent_review_ultramerge_deferred:
             errors.append(
                 f"Agent Review for head {head_sha[:8]} has HIGH={high_n} unaddressed; "
-                f"HIGHs MUST be fixed in-PR per CLAUDE.md (no deferral)"
+                f"HIGHs MUST be fixed in-PR (no deferral)"
             )
 
         # MEDIUM blocks by default (hstack#1381). A consumer may opt out via
@@ -8053,10 +8061,10 @@ if (
         # load-shed, governor kill, lost runner)" into a MERGE.
         #
         # This deliberately diverges from the QTP reference implementation,
-        # whose MEDIUM-defer site carries the same latent hole. QTP CLAUDE.md
-        # states the INTENT explicitly — "CANCELLED rows still fail closed" and
-        # "a head that is untested for any other reason (no run, infra failure,
-        # cancelled) is NOT covered" — so canonical follows the QTP stated rule,
+        # whose MEDIUM-defer site carries the same latent hole. The rule QTP
+        # states is explicit: CANCELLED rows still fail closed, and
+        # a head that is untested for any other reason (no run, infra failure,
+        # cancelled) is NOT covered. So canonical follows the QTP stated rule,
         # not its code. QTP syncs this gate FROM canonical, so this fixes QTP.
         #
         # Shape mirrors the narrow required-check exemption above.
@@ -8100,7 +8108,7 @@ if (
 # content; and an INFRASTRUCTURE verdict is skipped by design, on the
 # assumption that its job always ends FAILURE. So a green row carried a head to
 # the merge although no PASS or FAIL was ever posted for it. Measured on
-# lose-it#18925 (2026-11-10): a review job ended SUCCESS in 17 s
+# QuantTradingPoule#18925 (2026-11-10): a review job ended SUCCESS in 17 s
 # and posted nothing. A consumer workflow can end the job green without running
 # the reviewer, and a verdict comment can be deleted; the row cannot tell
 # either from a real PASS.
@@ -8764,17 +8772,9 @@ for item in payload["errors"]:
 
   # Set the consumer's ``<PREFIX>_GUARDED_PR_MERGE=1`` (resolved from ``.hstack.yaml``, hstack#333) so its pre-merge
   # guard hook can tell the merge came through this script, and ALWAYS the generic ``GUARDED_PR_MERGE=1`` beside it.
-  # Checkouts sit side by side on one workstation and the ``gh`` shim that judges a merge is whichever
-  # ``.safety-hooks/bin`` sorts FIRST on PATH, often another repo's, which reads its own prefix: with the prefixed
-  # name alone it refused a FULLY GATED merge like a bare ``gh pr merge`` (observed 2026-08-02: a qtp_repo merge
-  # blocked by vtm_repo's wrapper). Every wrapper honours the generic name, and both mean exactly "this merge came
-  # through THIS script", which is the gate.
-  local merge_guard_var
-  if [[ -n "$env_var_prefix" ]]; then
-    merge_guard_var="${env_var_prefix}_GUARDED_PR_MERGE"
-  else
-    merge_guard_var="GUARDED_PR_MERGE"
-  fi
+  # The ``gh`` shim that judges a merge is whichever ``.safety-hooks/bin`` sorts FIRST on PATH, often another repo's,
+  # which reads its own prefix and the generic name: both mean exactly "this merge came through THIS script".
+  local merge_guard_var="${env_var_prefix:+${env_var_prefix}_}GUARDED_PR_MERGE"
   if [[ ${#late_blockers[@]} -gt 0 ]]; then
     echo "Blocked merge for PR #${pr_number} at the final merge boundary." >&2
     [[ "$late_blocker_rc" != 9 ]] || printf '%s\n' "held=do-not-merge"
@@ -8784,9 +8784,10 @@ for item in payload["errors"]:
   # gh runs: every agent merges with one account, so the merge commit names none. Direct call where it is missing.
   local audit_script
   audit_script="$(dirname "${BASH_SOURCE[0]}")/agent-action-audit.sh"
-  # --squash when the caller chose no method: gh refuses to merge without one, and every merge here is one squash
-  # commit (hstack#1766). An un-arm (``--disable-auto``) is not a merge and gets no method. ``${merge_args+...}``:
-  # an empty array under ``set -u`` is an error on the bash 3.2 of macOS.
+  local -a audited=()
+  [[ ! -x "$audit_script" ]] || audited=(bash "$audit_script" merge "$pr_number" --)
+  # --squash when the caller chose no method: gh refuses to merge without one (hstack#1766). An un-arm is not a merge
+  # and gets none. ``${merge_args+...}``: an empty array under ``set -u`` is an error on the bash 3.2 of macOS.
   local merge_is_unarm=0
   if merge_args_disable_auto_unarm ${merge_args+"${merge_args[@]}"}; then
     merge_is_unarm=1
@@ -8801,19 +8802,18 @@ for item in payload["errors"]:
     urgent_lane_reservation="$(urgent_lane_reserve "$pr_number" "$repo_full_name" "$base_ref_name" \
       "$base_ref_oid" "$pr_json")" || exit 1
   fi
-  local merge_rc=0
-  if [[ -x "$audit_script" ]]; then
-    env "${merge_guard_var}=1" GUARDED_PR_MERGE=1 \
-      bash "$audit_script" merge "${pr_number}" -- \
-      gh pr merge "${pr_number}" "${merge_args[@]}" || merge_rc=$?
-  else
-    env "${merge_guard_var}=1" GUARDED_PR_MERGE=1 \
-      gh pr merge "${pr_number}" "${merge_args[@]}" || merge_rc=$?
-  fi
+  local merge_rc=0 merge_said never_again="${HSTACK_GUARDED_MERGE_AGAIN:+this was the second try}"
+  [[ -z "$urgent_lane_reservation" ]] || never_again="the urgent lane reserved this merge for the base it read"
+  merge_said="$(mktemp)"
+  # gh keeps its stdout; its stderr goes to the terminal and to the file.
+  { env "${merge_guard_var}=1" GUARDED_PR_MERGE=1 ${audited+"${audited[@]}"} \
+    gh pr merge "${pr_number}" "${merge_args[@]}" 2>&1 >&3 3>&- | tee "$merge_said" >&2; } 3>&1 || merge_rc=$?
   if [[ "$merge_is_unarm" == 1 ]]; then
+    rm -f "$merge_said"
     exit "$merge_rc"
   fi
-  verify_merge_consummated "$repo_full_name" "$pr_number" "$merge_rc" "$validated_head_sha" "$base_ref_name"
+  verify_merge_consummated "$repo_full_name" "$pr_number" "$merge_rc" "$validated_head_sha" "$base_ref_name" \
+    "$merge_said" "$never_again" "${merge_args[@]}"
   local urgent_lane_audit_rc=0 urgent_lane_scratch=""
   if [[ -n "$urgent_lane_reservation" ]]; then
     urgent_lane_scratch="$(mktemp)"

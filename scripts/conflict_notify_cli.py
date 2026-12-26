@@ -1,6 +1,6 @@
 """The command line of ``conflict_notify.py``: the settings, the room, and the real git, gh and owner helpers.
 
-Everything here is read from the repository's own declarations (programme loseit-reference-2026-12, row b4a): the
+Everything here is read from the repository's own declarations (programme qtp-reference-2026-12, row b4a): the
 ``conflict_notify`` section and ``repo`` facts of the checkout's `.hstack.yaml` (``conflict_notify_config``), and the
 room through the first ``check_platform.room_listeners`` entry of the rendered board config, posted through the
 programme-stall ping's own poster (``check_platform.programme_ping.room_poster``), never a second room client. No

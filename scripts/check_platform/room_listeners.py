@@ -23,7 +23,7 @@ One row per ``check_platform.room_listeners`` entry, read-only (it never posts, 
   reader past the room's ``reader_stale_after``, the one wake notice posted), naming since when;
 - FAIL when the listener's heartbeat (``~/.hstack/agent-room/<room>/listen-<member>.beat``, written by
   ``hstack room listen`` at least every 30 s) is missing, older than 2 min, or names a dead pid, saying which
-  (operator order, 2026-12-07 ~17:11 Paris: the listeners stop failing; a listener whose CLI build was
+  (operator order, 2026-12-07 ~17:11 Paris, QTP room #807: the listeners stop failing; a listener whose CLI build was
   deleted looped on "No such file or directory" for 1 h 20 while its process still matched): so "no listener" reads
   apart from "slow answer";
 - FAIL when an operator message to the member or to no one has had no answer from a member for longer than the

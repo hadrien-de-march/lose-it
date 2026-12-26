@@ -1,6 +1,6 @@
 """``host`` rows ``room_answer_latency/<room>/<member>``: did the member answer each question put to it in time?
 
-Ported from the reference consumer's ``check_platform/room_answer.py`` (loseit-reference-2026-12, row a13), which read the
+Ported from the reference consumer's ``check_platform/room_answer.py`` (qtp-reference-2026-12, row a13), which read the
 hub's files on disk; here every read is the hub's own answer (:func:`check_platform.room_listeners.read_room`: members,
 settings, messages), shared with the ``room_listener/<room>/<member>`` rows of the same board run, so the board makes
 no second pass over the hub and no GraphQL call. Read-only: nothing here posts, re-arms or restarts anything.

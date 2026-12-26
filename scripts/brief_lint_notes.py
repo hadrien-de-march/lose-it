@@ -35,7 +35,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PREPARED_TYPE = "session-reviewer"
 KEYS = ("Task class", "Owns PR", "Changes", "Programme", "Shape", "Estimate", "Effort override")
 _HEADER = re.compile(rf"^({'|'.join(KEYS)}): (.*?)[ \t\r]*$", re.MULTILINE)
-_FENCED = re.compile(r"^(```+|~~~+)[^\n]*\n.*?^\1[`~]*[ \t\r]*$", re.MULTILINE | re.DOTALL)
+_FENCED = re.compile(r"^ {0,3}(```+|~~~+)[^\n]*\n.*?^ {0,3}\1[`~]*[ \t\r]*$", re.MULTILINE | re.DOTALL)
 #: The one small diff that lowers a ``high`` floor to medium: a single path, then an optional reason.
 ONE_FILE = re.compile(r"one-file fix in [^\s,;]+(?:: \S.*)?")
 #: An ``Owns PR:`` scope that OPENS as a docs or ledger PR. PROVENANCE: the reference consumer, 1,478 finished critical

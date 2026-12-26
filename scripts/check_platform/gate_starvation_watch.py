@@ -1,15 +1,19 @@
-"""One room notification per CI starvation episode, from the hourly ``--archive-tick`` (hstack-reference-2026-12, a31).
+"""One room notification per CI starvation episode, from the hourly ``--archive-tick`` (qtp-reference-2026-12, a31).
 
 ``ci_pr_gate_wait`` and ``ci_box_busy_ratio`` (``gate_starvation.py``) FAIL on a live episode, but a board nobody reads
-told nobody for half a day. After each archive this tick grades the same two rows, and ``ci_fixed_runner_idle``
-(``fixed_runner_idle.py``), with the board's own ``grade`` functions, so the notification and the board can never
+told nobody for half a day. After each archive this tick grades the same two rows, ``ci_fixed_runner_idle``
+(``fixed_runner_idle.py``) and ``ci_pool_full_disk`` (``pool_full_disk.py``),
+with the board's own ``grade`` functions, so the notification and the board can never
 disagree, and posts ONE message to ``check_platform.gate_starvation.notify_member``
 through the first ``room_listeners`` entry, the programme-stall ping's own poster.
 
 An EPISODE is a row's span of FAIL ticks. ``gate-starvation.json`` in the board's state directory remembers the rows
 whose episode was notified (``open``): a FAIL row not in it is posted and recorded; a row still FAIL is never posted
-again, however many board runs read it; a row read PASS leaves ``open``, so its next episode notifies again. A row
-read UNKNOWN, UNMEASURED or NA changes nothing: an unreadable log is neither the end of an episode nor a new one.
+again, however many board runs read it; a row read PASS leaves ``open``, so its next episode notifies again. The
+disk row also leaves it on the WARN that follows a stop (``pool_full_disk.stop_ended``): its boxes stay in view for
+an hour, and a second stop within it is a new episode. So is one that began after a tick without any stop that no
+watch saw (``pool_full_disk.last_without_stop``). A row read UNKNOWN, UNMEASURED or NA changes nothing: an
+unreadable log is neither the end of an episode nor a new one.
 
 Nothing is swallowed: a failed post is not recorded (the next tick retries it) and the tick exits 1 naming the row; an
 UNKNOWN row exits 2 naming its cause; an unreadable state file stops the tick before any post (emptying it would
@@ -26,7 +30,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from check_platform import fixed_runner_idle
+from check_platform import fixed_runner_idle, pool_full_disk
+from check_platform.context import parse_instant
 from check_platform.gate_starvation import BUSY_ROW, GATE_ROW, grade
 from check_platform.gate_starvation_config import GateStarvation
 from check_platform.programme_ping import EXIT_DEFERRED, PingError, room_poster, write_state
@@ -47,6 +52,8 @@ Poster = Callable[[str, str], None]
 
 def message(row: Row) -> str:
     """The notification, one point per line (the room's readability lint)."""
+    if row.id == pool_full_disk.ROW:
+        return pool_full_disk.notice(row)
     readings = [f"Reading: {part}"[:LINE_CHARS] for part in row.value.split("; ")]
     what = WHAT.get(row.id, f"{row.id} fails")
     return "\n".join((f"CI starvation: {what}.", f"Row: {row.id}.", *readings,
@@ -75,7 +82,7 @@ def tick(rows: Sequence[Row], opened: Mapping[str, Mapping[str, object]], now: d
     sent: list[str] = []
     failures: list[str] = []
     for row in rows:
-        if row.status is Status.PASS:
+        if row.status is Status.PASS or pool_full_disk.stop_ended(row):
             kept.pop(row.id, None)
         elif row.status in (Status.DANGER, Status.FAIL) and row.id not in kept:
             text = message(row)
@@ -89,9 +96,23 @@ def tick(rows: Sequence[Row], opened: Mapping[str, Mapping[str, object]], now: d
     return kept, sent, failures
 
 
-def _locked(path: Path, rows: Sequence[Row], now: datetime, post: Poster, member: str) -> int:
+def _still_open(path: Path, no_stop: datetime | None) -> dict[str, dict[str, object]]:
+    """The open episodes, without the disk row's when the scaler read no stop at ``no_stop``, after its notice."""
+    opened = load_open(path)
+    entry = opened.get(pool_full_disk.ROW)
+    if entry is None or no_stop is None:
+        return opened
     try:
-        opened = load_open(path)
+        ended = no_stop > parse_instant(str(entry["notified_at"]))
+    except (KeyError, ValueError) as exc:
+        raise PingError(f"{path}: {pool_full_disk.ROW} has no readable notified_at ({exc!r}): {entry!r}"[:500]) from exc
+    return {row_id: kept for row_id, kept in opened.items() if not (ended and row_id == pool_full_disk.ROW)}
+
+
+def _locked(path: Path, rows: Sequence[Row], now: datetime, post: Poster, member: str,
+            no_stop: datetime | None = None) -> int:
+    try:
+        opened = _still_open(path, no_stop)
     except PingError as exc:
         print(f"gate starvation watch FAILED: {exc}", file=sys.stderr)
         return 2
@@ -125,6 +146,9 @@ def board_tick(state_dir: Path, now: datetime, cfg: GateStarvation | None, liste
         except BlockingIOError:
             print("gate starvation watch deferred: another tick holds its lock", file=sys.stderr)
             return EXIT_DEFERRED
-        rows = [*grade(cfg, now, home, when), *fixed_runner_idle.grade(ledger, now, home, when)]
-        return _locked(state_dir / STATE_NAME, rows, now,
-                       room_poster(listeners[0]), cfg.notify_member)
+        rows = [*grade(cfg, now, home, when), *fixed_runner_idle.grade(ledger, now, home, when),
+                *pool_full_disk.grade(ledger, now, home, when)]
+        # On WARN too: a stop in which no job waits yet may outlive the two hours of ticks that show the end before it.
+        no_stop = (pool_full_disk.last_without_stop(ledger, now, home)
+                   if rows[-1].status in (Status.FAIL, Status.WARN) else None)
+        return _locked(state_dir / STATE_NAME, rows, now, room_poster(listeners[0]), cfg.notify_member, no_stop)

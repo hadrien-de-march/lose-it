@@ -1,6 +1,6 @@
 """Section ``api_budget``: which section spent the board's GitHub call budget, and which rows a ceiling starved.
 
-One row, ``api_board_ceiling`` (loseit-reference-2026-12 row n15), read from the ledger the board keeps of its own calls
+One row, ``api_board_ceiling`` (qtp-reference-2026-12 row n15), read from the ledger the board keeps of its own calls
 (``api_ledger.py``); it makes no GitHub call. Without it, a run whose ceiling ran out shows many UNKNOWN rows, each
 naming the ceiling and none naming the section that had spent it.
 

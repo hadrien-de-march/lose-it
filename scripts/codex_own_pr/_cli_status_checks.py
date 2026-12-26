@@ -192,18 +192,12 @@ def _blocker_label(
     round-3 MEDIUM.
     """
     if blocker_class == BLOCKER_REVIEW:
-        decision = ""
-        if snapshot is not None and hasattr(snapshot, "review_decision"):
-            decision = getattr(snapshot, "review_decision", "") or ""
+        decision = getattr(snapshot, "review_decision", "") or ""
         return f"reviewDecision={decision or 'unknown'}"
     if blocker_class == BLOCKER_CHECKS:
         return _checks_blocker_label(snapshot, required_check_names)
     if blocker_class == BLOCKER_MERGE_STATE:
-        merge_state = ""
-        if snapshot is not None and hasattr(snapshot, "merge_state_status"):
-            merge_state = (
-                getattr(snapshot, "merge_state_status", "") or ""
-            ).upper()
+        merge_state = (getattr(snapshot, "merge_state_status", "") or "").upper()
         return f"merge_state={merge_state or 'unknown'}"
     if blocker_class == BLOCKER_DAEMON:
         return f"daemon-local: {reason or 'unknown'}"

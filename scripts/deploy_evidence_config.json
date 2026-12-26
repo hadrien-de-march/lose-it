@@ -7,6 +7,7 @@
   ],
   "fast_platform": true,
   "github_login": "",
+  "kept_verdict_minutes": 60,
   "newest_green_scan_limit": 20,
   "partition_fence": "assignment",
   "partition_paths": [],
@@ -30,5 +31,6 @@
   "shard_callers": {},
   "shard_lanes": [],
   "state_dir": "~/.loseit",
-  "subtractive_paths": []
+  "subtractive_paths": [],
+  "walk_wait_share_percent": 50
 }

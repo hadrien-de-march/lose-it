@@ -28,6 +28,7 @@ GIT_TIMEOUT_S: Final = 120
 #: Branches asked about in one query, two lookups each.
 BRANCHES_PER_QUERY: Final = 40
 _HEADS: Final = "refs/heads/"
+_PUSHED: Final = "refs/remotes/origin/"
 #: A commit or batch id in a name: its digits are no issue number.
 _ID: Final = re.compile(r"(?<![0-9A-Za-z])(?=[0-9]*[a-f])[0-9a-f]{8,40}(?![0-9A-Za-z])")
 #: The title GitHub gives a squash merge: such a commit is main's own, not work in progress on what it names.
@@ -80,6 +81,15 @@ def worktree_branches(root: Path) -> list[Branch]:
     rows = [line.split("\t", 3) for line in listed.splitlines()]
     return [Branch(name, where, datetime.fromtimestamp(int(at), UTC), title)
             for name, at, where, title in rows if where]
+
+
+def known_here(root: Path) -> list[Branch]:
+    """Every branch this checkout holds, its own and the pushed ones of its last fetch, without asking the remote."""
+    fields = "%(refname)%09%(committerdate:unix)%09%(contents:subject)"
+    listed = _git(root, ["for-each-ref", f"--format={fields}", _HEADS, _PUSHED], "the known branches")
+    rows = [line.split("\t", 2) for line in listed.splitlines()]
+    return [Branch(ref.removeprefix(_HEADS).removeprefix(_PUSHED), "known here", datetime.fromtimestamp(int(at), UTC),
+                   title) for ref, at, title in rows]
 
 
 def _asked(names: Sequence[str]) -> str:

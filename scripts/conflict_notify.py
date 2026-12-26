@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make a PR's merge conflict visible: one PR comment per head, one room post to its owner. Zero AI.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row b4a). GitHub runs no
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row b4a). GitHub runs no
 ``pull_request`` workflow on a PR that conflicts with its base, so a conflicting PR gets no CI, no ``quality`` and no
 Agent Review, and its owner reads the silence as a review stall; there, three PRs sat conflicting 2-3 h in one day.
 

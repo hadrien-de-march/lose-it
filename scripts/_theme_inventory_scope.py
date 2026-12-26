@@ -187,7 +187,7 @@ _SEALER_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(ow
 
 def seal_is_void(sealer_body: object, closes: Iterable[int], tracker: int) -> bool:
     """Is a ``**Sealed by:** #<pr>`` on theme tracker *tracker* VOID? OPERATOR RULING 2026-12-01 (hstack#5572,
-    #5594, #5669: "a partial follow-up never seals it"), applied to the seals posted before that rule (hstack#5756).
+    #5594, #5669: a partial follow-up never seals it), applied to the seals posted before that rule (hstack#5756).
 
     Void when the sealer's body declares *tracker* a partial by the close check's own grammar, prose only (fences
     and blockquotes excluded): :func:`partial_tracker_numbers`, or ``Refs #<tracker>`` plus a ``Partial:`` line

@@ -1,6 +1,6 @@
 """A tracker original that main had already fixed before the PR closing its section: the fixed-on-main ledger.
 
-Founders' decision, 2026-12-21 ("A, port the fixed-on-main ledger"), ported from QTP's
+Founders' decision, 2026-12-21 (the fixed-on-main ledger is ported), from QTP's
 ``agent_review_original_mediums_main_fix.py`` in hstack#6940. Before it, an agent that found a deferred MEDIUM
 already fixed on main had no way to record the proof: only the owner's DECIDED comment dismisses a finding.
 
@@ -296,7 +296,7 @@ def tracker_originals(identity: str, comments: List[Dict[str, object]], permissi
     writer-checked sections past a partial's void seal (the watchdog's own reader, so both number them alike)."""
     from _own_pr_review_state_manifest import ManifestError, section_originals  # noqa: PLC0415
 
-    repo, number = identity.rsplit("#", 1)  # a sealer is read through *run_gh* (lose-it#26798)
+    repo, number = identity.rsplit("#", 1)  # a sealer is read through *run_gh* (QuantTradingPoule#26798)
     state = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=int(number))
     found: Dict[str, Original] = {}  # noqa: UP006
     for ordinal, section in enumerate(state.counted, 1):

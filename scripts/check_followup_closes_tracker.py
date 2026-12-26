@@ -11,6 +11,8 @@ THE SIGNAL. GitHub's own parse of the closing keywords (and sidebar links), the 
 * ``Follow-up <severity> from #<parent>``: the parent is a PR, so the PR must close SOME issue other than the parent.
 * A declared partial passes: a line ``Partial: <what remains>`` plus ``Refs #<tracker>``, an ADVISORY line match on the
   body's prose (``body_prose``, not GitHub's reading); it leaves the tracker open on purpose.
+* A body that says its own PR is ``Superseded by #<M>`` closes nothing (``_followup_closing``): a follow-up that still
+  closes an issue is refused, and in theme mode any PR that closes a finding list.
 
 THEME TRACKERS (theme-medium-trackers PR 3, ``review.medium_trackers.mode: theme`` at the BASE). A theme tracker holds
 one section per parent PR and closes ONCE, when the follow-up naming it with ``Fixes #N`` merges (hstack#5572). In
@@ -65,6 +67,7 @@ from _deferral_theme_fold_destination import PLACE_QUERY, Place, destination_pro
 from _deferral_theme_fold_lines import per_parent_number  # noqa: E402 — same bootstrap
 from _deferral_theme_map import ThemeMapError, read_policy  # noqa: E402 — same bootstrap
 from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
+from _followup_closing import superseded_refusal, unclosed_refusal  # noqa: E402 — same bootstrap
 from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # noqa: E402 — the classifier's grammar
 from _theme_void_bodies import gh_cli, void_trusted_bodies  # noqa: E402 — a partial's seal is void
 from function_size_cap_config import (  # noqa: E402 — sys.path bootstrap must precede the import
@@ -216,16 +219,6 @@ def parse_pull_request(text: str, repo: str) -> PullRequest:
         raise ApiError(f"unreadable pull request answer ({error!r}): {text[:300]!r}") from error
 
 
-_EMPTY_HINT = "  GitHub listed NO closing issue: if the body has a closing keyword, the token lacks `issues: read`.\n"
-
-
-def _expectation(title: str, number: int) -> tuple[str, str]:
-    """``(what the PR resolves, the line to add)`` for the refusal message."""
-    if _FIX_TITLE.match(title):
-        return f"tracker issue #{number}", f"Fixes #{number}"
-    return f"the tracker of parent #{number}", "Fixes #<tracker issue number>"
-
-
 def follow_up_number(title: str) -> int | None:
     """The number a deferral follow-up title names (a tracker or a parent); ``None`` for any other title."""
     title = title.strip()
@@ -234,12 +227,15 @@ def follow_up_number(title: str) -> int | None:
 
 
 def refusal(title: str, body: str, fetch_closed: Callable[[], set[int]]) -> str | None:
-    """The refusal text, or ``None``: no follow-up (``fetch_closed`` never called), a closed tracker or a partial."""
+    """The refusal text, or ``None``: no follow-up (``fetch_closed`` never called), a closed tracker or a partial. A
+    superseded follow-up that closes any issue is refused first."""
     title = title.strip()
     number = follow_up_number(title)
     if number is None:
         return None
     closed = fetch_closed()
+    if absorbed := superseded_refusal(body, closed):
+        return absorbed
     is_fix = _FIX_TITLE.match(title) is not None
     if (number in closed) if is_fix else bool(closed - {number}):
         return None
@@ -247,15 +243,7 @@ def refusal(title: str, body: str, fetch_closed: Callable[[], set[int]]) -> str 
     refs = {int(ref) for ref in REFS_RE.findall(prose)}
     if (number in refs if is_fix else bool(refs - {number})) and PARTIAL_LINE_RE.search(prose):
         return None
-    what, line = _expectation(title, number)
-    closes = ", ".join(f"#{n}" for n in sorted(closed)) or "nothing"
-    return (
-        f"title '{title}' is a deferral follow-up, but GitHub says this PR does not close {what} (closes: {closes}).\n"
-        f"{_EMPTY_HINT if not closed else ''}"
-        f"  Add the line '{line}' to the PR body, or, when only part of the tracker is fixed,\n"
-        f"  'Refs #<tracker>' plus a line 'Partial: <what remains>' (an advisory line match). Merging as is leaves\n"
-        f"  the deferred-medium tracker open although the fix has landed."
-    )
+    return unclosed_refusal(title, number, closed, is_fix=is_fix)
 
 
 def theme_referenced(title: str, pr: PullRequest, is_theme: Callable[[int], bool]) -> frozenset[int]:
@@ -352,6 +340,10 @@ def _judge(
         title, body = _event_text(args, pr)
         return refusal(title, body, lambda: set(pr.get().closed))
     current = pr.get()
+    lists = current.theme_closed | frozenset(current.per_parent_closed)  # finding lists, whatever the title
+    if absorbed := superseded_refusal(current.body, lists if follow_up_number(current.title) is None
+                                      else current.closed):
+        return absorbed
     message = refusal(current.title, current.body, lambda: set(current.closed))
     referenced = theme_referenced(current.title, current, is_theme)
     waive = set() if _FIX_TITLE.match(current.title.strip()) else referenced & {*partial_tracker_numbers(current.body)}

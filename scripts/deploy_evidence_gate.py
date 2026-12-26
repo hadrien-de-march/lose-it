@@ -15,7 +15,9 @@ Phase 0 of a deploy (for hstack itself: of ``release-tag.sh``). In order:
    SHA refuses it (``deploy_evidence_agent_pytest``, programme row b8b), as does one
    whose result cannot be read, until a later full run on the SHA (``deploy_evidence_agent_lifetime``); a run on
    the SHA still running, or a journaled red gone from the listing, refuses it too
-   (``deploy_evidence_agent_journal``). Skipped when ``shard_lanes`` is empty. The gate NEVER waits on shards: when
+   (``deploy_evidence_agent_journal``). Skipped when ``shard_lanes`` is empty. A green shard verdict is kept and used
+   again while nothing it rests on changed (``deploy_evidence_kept_verdict``), and walks take turns, a deploy first
+   (``deploy_evidence_turn``; ``--background``: this pass gives way). The gate NEVER waits on shards: when
    some are owed it dispatches ``producer_workflow`` (unless a producer run that can bank them is already live,
    or ``--no-dispatch``) to bank proofs for the NEXT attempt, and refuses;
 3. a sealed attestation (``deploy_evidence_attest``) with the check's start,
@@ -28,7 +30,6 @@ Exit codes: 0 SATISFIED; 1 MISSING (quality not green, or shards owed);
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 from dataclasses import replace
@@ -56,6 +57,11 @@ from deploy_evidence_attest import build, write  # noqa: E402
 from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
 from deploy_evidence_deadline import DeadlineExpired, budget, remaining  # noqa: E402
 from deploy_evidence_gh import gh  # noqa: E402
+from deploy_evidence_kept_verdict import answered  # noqa: E402
+from deploy_evidence_ratelimit import asked_again  # noqa: E402
+from deploy_evidence_turn import in_turn  # noqa: E402
+from deploy_evidence_walk import note_judged  # noqa: E402
+from deploy_evidence_window import window_block as _window_block  # noqa: E402
 from ensure_exact_quality_decide import Decision, Exit  # noqa: E402
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -206,6 +212,15 @@ def _read_agent(config: EvidenceConfig, sha: str, now: datetime) -> agent.AgentE
         raise
 
 
+def _proof(config: EvidenceConfig, jobs: tuple[shards.ShardJob, ...], now: datetime, credit: agent.Credit | None,
+           *others: object) -> shards.ShardProof:
+    """The shard rule over ``jobs``, noted for the kept verdict with ``others``, the evidence that is no shard job."""
+    proof = shards.judge(jobs, now, config.proof_ttl_hours)
+    other_runs.refuse_unread(credit, proven=proof.verdict is shards.Verdict.SATISFIED)
+    note_judged(jobs, *others, credit is not None and credit.granted)
+    return proof
+
+
 def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool) -> tuple[str, dict[str, object]]:
     if not config.shard_lanes:
         return "SATISFIED", {"verdict": "SATISFIED", "message": "no shard lane configured"}
@@ -219,8 +234,7 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
         stop_at = None if journal.needs_full_walk(evidence.unreadable, recorded, evidence.listed,
                                                   journal.window_start(config, now)) else now
         jobs = shards.read_producer_jobs(config, sha, now, satisfied_at=stop_at, credit=credit)
-        proof = shards.judge(jobs, now, config.proof_ttl_hours)
-        other_runs.refuse_unread(credit, proven=proof.verdict is shards.Verdict.SATISFIED)
+        proof = _proof(config, jobs, now, credit, evidence.listed, recorded)
     except (EvidenceUnavailableError, OSError) as exc:
         return "UNKNOWN", {"verdict": "UNKNOWN", "message": f"UNREADABLE: {exc}", "needed_sha": sha}
     reds = agent.unanswered_reds(evidence, sha)
@@ -242,26 +256,6 @@ def _shard_block(config: EvidenceConfig, sha: str, now: datetime, dispatch: bool
         full_sha = sha if _full_run_needed(jobs, blind + gone) else ""
         block["banking"] = _banking(config, proof, dispatch, evidence, reds, full_sha, live_only=live_only)
     return proof.verdict.name, block
-
-
-def _window_block(config: EvidenceConfig, now: datetime) -> dict[str, object]:
-    try:
-        import deploy_focus_quality
-
-        reading = deploy_focus_quality.read_waiver_window(config, now)
-    except (ImportError, OSError, RuntimeError, ValueError) as exc:
-        return _unreadable_window(f"{type(exc).__name__}: {exc}")
-    if reading.unreadable:
-        return _unreadable_window(reading.reason)
-    return {"active": reading.active, "reason": reading.reason, "unreadable": False}
-
-
-def _unreadable_window(cause: str) -> dict[str, object]:
-    """An unreadable window is evidence the check could not gather: named on stderr, and UNKNOWN overall."""
-
-    print(f"deploy-evidence-gate: the deploy-focus-quality window is UNREADABLE ({cause}); the verdict is UNKNOWN",
-          file=sys.stderr)
-    return {"active": None, "reason": f"unreadable: {cause}", "unreadable": True}
 
 
 def judge_by_hand(wanted: tuple[str, ...], statuses: list[object]) -> tuple[str, dict[str, object]]:
@@ -338,7 +332,8 @@ def _collect(config: EvidenceConfig, sha: str, dispatch: bool) -> tuple[str, dic
                                 "job_url": decision.run.job_url if decision.run else None}
             remaining()
             stage = "shards"
-            shard_verdict, parts["shards"] = _shard_block(config, sha, datetime.now(UTC), dispatch)
+            shard_verdict, parts["shards"] = answered(
+                config, sha, lambda: _shard_block(config, sha, datetime.now(UTC), dispatch))
             remaining()
             stage = "by_hand"
             by_hand_verdict, parts["by_hand"] = _by_hand_block(config, sha)
@@ -376,20 +371,23 @@ def run_gate(config: EvidenceConfig, sha: str, *, dispatch: bool) -> tuple[str, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    # A bulk reader (hstack#3983): its gh children meet the 30 % REST quota floor, not the default 10 %, so one
-    # run cannot spend the reserve a merge gate or a CI scaler needs. A class the caller already set wins.
-    os.environ.setdefault("HSTACK_GH_CLASS", "bulk")
     parser = argparse.ArgumentParser(description="Prove one SHA deployable (exact-SHA quality + per-shard "
                                      "proofs) within the Phase 0 budget, and attest it. Never waits on shards.")
     parser.add_argument("--sha", required=True, help="the full 40-character lowercase commit SHA")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     parser.add_argument("--no-dispatch", action="store_true", help="never dispatch quality or shard producers")
+    parser.add_argument("--background", action="store_true",
+                        help="give way to a deploy's check on this machine (deploy_evidence_turn)")
+    parser.add_argument("--wait-for-quota", type=float, default=0.0, metavar="SECONDS",
+                        help="ask again once the host's GitHub allowance has refilled, waiting this long at most")
     args = parser.parse_args(argv)
     if not _FULL_SHA.match(str(args.sha)):
         parser.error(f"--sha must be a full 40-character lowercase hex SHA, got {args.sha!r}")
     config = load(args.config)
     configure_reads_from(config)
-    verdict, path = run_gate(config, str(args.sha), dispatch=not args.no_dispatch)
+    verdict, path = asked_again(
+        lambda: in_turn(config, args.background, lambda: run_gate(config, str(args.sha), dispatch=not args.no_dispatch)),
+        args.wait_for_quota)
     print(path.read_text(encoding="utf-8"), end="")
     print(f"deploy-evidence-gate: {verdict} for {args.sha}; attestation {path}", file=sys.stderr)
     return {"SATISFIED": 0, "MISSING": 1, "UNKNOWN": 3}[verdict]

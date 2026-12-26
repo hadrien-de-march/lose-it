@@ -21,7 +21,7 @@ as a section comment on ``Deferred MEDIUM findings, theme <theme>``, never as a 
   (hstack#5594, which retires hstack#5496's seal-before-tick rule). A verdict it cannot map to sections
   fails the step naming the PR, nothing ticked. It never reopens the issue: a follow-up that names it with
   ``Fixes #N`` closes it at merge, once, whatever sections are left unticked (OPERATOR RULING 2026-12-01, DECIDED on
-  hadrien-de-march/lose-it#18222, hstack#5572), and the watchdog itself closes an open tracker once every
+  hadrien-de-march/QuantTradingPoule#18222, hstack#5572), and the watchdog itself closes an open tracker once every
   counted section reads ticked (founders' decision 2026-12-21). ``PROVEN`` fixed-on-main ledger rows of a PASS verdict
   count as RESOLVED grades, and stand alone where the reviewer grades no original (``_deferral_original_main_fix``).
 
@@ -99,7 +99,7 @@ def _same_commit(a: str, b: str) -> bool:
 def _state(row: Mapping[str, object], number: int, permission_for: PermissionFor, run_gh: GhRunner, repo: str
            ) -> SectionState:
     """A theme tracker row's writer-checked sections, seal and watchdog ticks, read past a partial's void seal
-    (``void_checked_section_state``, lose-it#26798); a refusal or an unreadable sealer names the tracker."""
+    (``void_checked_section_state``, QuantTradingPoule#26798); a refusal or an unreadable sealer names the tracker."""
     comments = row.get("comments")
     if not isinstance(comments, list) or not all(isinstance(c, dict) for c in comments):
         raise OrchestrateDeferError(f"theme tracker #{number}: `gh issue view` returned no comment list")

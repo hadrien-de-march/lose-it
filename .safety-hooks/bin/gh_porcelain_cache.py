@@ -31,11 +31,13 @@ fields. Only an exit 0 with no rate-limit text (``RATE_LIMITED``) is stored. Ent
 private, bounded, checksummed store, one folder per repository; the ETag slot holds the time the call STARTED, so an
 answer is aged from before GitHub produced it.
 
-Writes: every call the wrapper meters that is no read (``is_write``) drops each entry of the repository it targets,
-or of every repository when that cannot be told; ``git push`` through the git wrapper, and a gh call that skips the
-floor, drop them all (``ALL_MARKER``). A drop is a marker whose mtime is the write's time: no answer from a call that
-started before that time plus ``WRITE_GRACE_SECONDS`` is served or stored, so a read racing a write in flight, or
-GitHub's own delay in showing it, is never kept. Nothing is marked until the store exists.
+Writes: every call the wrapper meters that is no read (``is_write``) drops the entries of the repository it targets,
+or of every repository when that cannot be told: every family of answer, or every family but ``gh run``'s for a write
+that moves no workflow run (gh_porcelain_repo.py). ``git push`` drops the repositories it pushes to
+(gh_porcelain_push.py); a gh call that skips the floor drops them all. A drop is a marker whose mtime is the write's
+time (``Slot.markers``): no answer from a call that started before that time plus ``WRITE_GRACE_SECONDS`` is served or
+stored, so a read racing a write in flight, or GitHub's own delay in showing it, is never kept. Nothing is marked
+until the store exists.
 """
 
 from __future__ import annotations
@@ -53,12 +55,12 @@ from pathlib import Path
 from gh_etag_response import copy_remaining
 from gh_etag_store import MAX_ENTRY_BYTES, CacheEvents, StoredEntry, load, save
 from gh_porcelain_repo import (
-    ALL_MARKER,
     ROOT_NAME,
     WRITE_GRACE_SECONDS,
     Command,
     Repo,
     command,
+    markers,
     note_write,
     repo_digest,
     resolved_repo,
@@ -233,15 +235,16 @@ def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Pat
     pinned = dict(env)
     pinned["GH_TOKEN" if repo[0] == "github.com" or repo[0].endswith(".ghe.com") else "GH_ENTERPRISE_TOKEN"] = token
     key = entry_key(hashlib.sha256(token.encode()).hexdigest(), repo, cmd, argv, fields)
-    return PorcelainRequest(argv, pinned, Slot(root / ROOT_NAME, repo, key, TTL_SECONDS[cmd]), chosen, events, token)
+    slot = Slot(root / ROOT_NAME, repo, key, TTL_SECONDS[cmd], cmd)
+    return PorcelainRequest(argv, pinned, slot, chosen, events, token)
 
 
 class Slot:
     """Where one key's answer lives, how long it is good for, and the markers of the writes that void it."""
 
-    def __init__(self, base: Path, repo: Repo, key: str, ttl: float) -> None:
+    def __init__(self, base: Path, repo: Repo, key: str, ttl: float, cmd: Command) -> None:
         self.folder, self.key, self.ttl = base / repo_digest(repo), key, ttl
-        self.markers = (base / ALL_MARKER, base / f"{repo_digest(repo)}.dropped")
+        self.markers = markers(base, repo, cmd)
         base.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def voided_before(self) -> float:

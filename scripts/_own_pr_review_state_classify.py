@@ -277,7 +277,7 @@ def _route(
         # for. QTP's reference classifier has no such knob (HIGH=0 AND
         # MEDIUM>=1 -> medium_only_defer unconditionally), and QTP sets no knob,
         # so it resolved strict and its automation was told to fix MEDIUMs
-        # in-parent — the exact treadmill QTP CLAUDE.md forbids.
+        # in-parent, the treadmill that QTP's own rules forbid.
         #
         # Strict now means what the gate implements: MEDIUM blocks UNLESS a
         # VALIDATED deferral discharges it. So the classifier must produce the

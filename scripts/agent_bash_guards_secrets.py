@@ -4,7 +4,7 @@ On 2026-12-10 and 2026-12-11 a consumer's agent twice printed a live secret into
 environment: once from ``docker inspect`` output on a runner box, once from ``env | grep <word>`` inside a backend
 container. Both secrets had to be rotated; briefs that said "never print a token" stopped neither.
 
-THREAT MODEL (OPERATOR DECISIONS 2026-12-11 on hstack#6211, "Accidental leaks", then "Add hostile agents"): this
+THREAT MODEL (OPERATOR DECISIONS 2026-12-11 on hstack#6211: accidental leaks first, then hostile agents too): this
 guard stops accidental output and cheap evasions (``e''nv``, a planted ``python3`` or redactor reached through a
 ``cd`` it cannot follow); a determined hostile agent is answered by the broker redesign of hstack#6212 (agents never
 hold secret values), because no command filter can stop ``python3 -c`` printing ``os.environ``.
@@ -30,8 +30,8 @@ Detected (a deny-list, so a further way around it is a follow-up, not a hole in 
 ``agent_bash_guards_secrets_forms`` lists (``env``, ``printenv``, ``set``, ``declare -p`` and its kin, ``docker
 inspect`` without an env-free ``--format``, a container ``exec`` of those, any read of an env file, ``sed`` included).
 The trusted redactor is the ``redact_env.py`` shipped beside this guard (the repository's ``scripts/redact_env.py``).
-An environment DUMP passes only NUL-framed (OPERATOR DECISION 2026-12-11 on hstack#6211: "Only `env -0` +
-redactor"), because one variable per line cannot tell a multi-line secret from the next variable.
+An environment DUMP passes only NUL-framed (OPERATOR DECISION 2026-12-11 on hstack#6211: ``env -0`` into the
+redactor, nothing else), because one variable per line cannot tell a multi-line secret from the next variable.
 
 Unlike the other Bash guards this one is a leak guard, so it FAILS CLOSED: a command it cannot read (an unbalanced
 quote, a command substitution, a heredoc fed to a shell) that names one of these forms is refused. The override line is

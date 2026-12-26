@@ -36,6 +36,7 @@ from deploy_evidence_agent_lifetime import Unreadable, full_run_after, last_upda
 from deploy_evidence_api import EvidenceUnavailableError, field_int  # noqa: E402
 from deploy_evidence_config import EvidenceConfig  # noqa: E402
 from deploy_evidence_shards import ShardJob  # noqa: E402
+from deploy_evidence_walk import note_named  # noqa: E402
 from disk_runway_record import ledger_lock  # noqa: E402
 
 JOURNAL_DIR = "agent-pytest-reds"
@@ -114,6 +115,8 @@ def on_sha(listing: Iterable[dict[str, object]], sha: str, since: datetime, titl
     for run in listing:
         live = run.get("status") != "completed"
         match = title_re.fullmatch(str(run.get("display_title") or ""))
+        if match and match["sha"] == sha:
+            note_named(run)
         if match is None and live and unrendered or match and match["sha"] == sha and (
                 live or last_update(run, "an agent-pytest run") >= since):
             kept.append(run)

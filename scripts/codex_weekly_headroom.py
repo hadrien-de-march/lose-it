@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Prove a Codex account still has WEEKLY plan headroom before a reviewer rung spends on it.
 
-OPERATOR RULING 2026-10-05: "I want to use codex up to the weekly limit, and not
-use the extra credits. Add a hook that checks that weekly limit is not reached
-before using it. Make it used only if there is more than 5% weekly limit left."
+OPERATOR RULING 2026-10-05: codex is used up to the weekly limit and never on
+extra credits. The weekly limit is checked before each use, and codex runs only
+while more than 5% of it is left.
 
 A ChatGPT-plan Codex account that has spent its weekly allowance keeps answering
 ``codex exec`` by drawing on purchased credits. Measured that day: the usage

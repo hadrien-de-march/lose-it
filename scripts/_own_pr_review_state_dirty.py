@@ -3,8 +3,8 @@
 A PR whose head conflicts with its base (``mergeable=CONFLICTING``, ``mergeStateStatus=DIRTY``) gets no
 ``pull_request`` workflow run at all: no CI and no Agent Review ever start. Classified on its verdicts, such
 a head read ``no_review`` ("waiting on review"), and owners waited hours on a review that could never come
-(three lose-it PRs sat 2-3 hours on 2026-12-07; operator order relayed by QTP Platform:
-*"better handle conflicts ... make it more visible so that it stops blocking everything"*). So the classifier
+(three lose-it PRs sat 2-3 hours on 2026-12-07; operator order: a conflict is handled
+better and made visible, so that it stops blocking everything). So the classifier
 checks mergeability FIRST, before any verdict or run is read, and names the cause and the one action.
 
 ``mergeable=UNKNOWN`` (GitHub still computing) is NOT dirty: the verdict route runs as before and the
@@ -31,7 +31,7 @@ DIRTY_STATE = "dirty_no_runs"
 #: ignores it, so no transport is allowed either.
 NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
-#: The action every consumer maps ``dirty_no_runs`` to (CLAUDE.md, "Conflict & Stale-Base Discipline").
+#: The action every consumer maps ``dirty_no_runs`` to ("Conflict & Stale-Base Discipline").
 DIRTY_ACTION = (
     "resolve the conflict: merge origin/{base} into the branch, keep both sides, rerun the local gate, "
     "then push once (Conflict & Stale-Base Discipline); do NOT wait for a review"

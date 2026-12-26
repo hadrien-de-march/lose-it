@@ -19,9 +19,18 @@ file silently stops running its tests on every PR.
 WEIGHT, in predicted wall SECONDS per file (never mixed with byte size): the
 collection cost every worker of the shard pays (:data:`COLLECT_PER_FILE_SECONDS`)
 plus ``duration / workers`` for the execution xdist spreads across them. A file
-absent from a present map gets :data:`DEFAULT_UNMEASURED_SECONDS`; more than
-:data:`STALE_MAP_WARN_FRACTION` of files absent is a loud (non-fatal) warning on
-stderr, in the plain log AND the step summary, naming ``--refresh-hint``.
+absent from a present map gets :data:`DEFAULT_UNMEASURED_SECONDS`; the share of
+such files is printed on every run, and above :data:`STALE_MAP_WARN_FRACTION` it
+is a loud (non-fatal) warning on stderr, in the plain log AND the step summary,
+naming ``--refresh-hint``.
+
+TWO FORMATS (:func:`read_duration_source`): the flat map ``{relpath: seconds}``,
+or the harvested table of the ``suite_shards`` group (``suite_shard_durations.json``),
+whose lane ``--durations-lane`` names (needed only when it holds several; a lane that
+is named needs a table that is there). A lane gives each file ``[total seconds,
+heaviest test]``, of which the total is the weight, and COUNTS the files its harvest
+found no time for without naming them: that many unlisted files are not a sign of a
+stale table, only the excess is.
 
 WHEN A LANE IS SHARDED AT ALL is the consumer's ``ci_lanes[].shard_count``; the
 lane-selection engine publishes ``lane_<lane>_matrix`` for every lane declaring more
@@ -40,10 +49,11 @@ Usage::
 Exit codes: 0 printed the shard; 1 refused, with nothing on stdout: bad arguments,
 no files on stdin, an unreadable or corrupt durations map (a non-finite or
 negative value included -- a sibling shard reading it would split the suite
-inconsistently, so it is never replaced by a default), or a test file that
-cannot be stat'ed for its size weight.
+inconsistently, so it is never replaced by a default), a table of an unknown
+version or without the lane asked for, a lane asked for with no table, or a test
+file that cannot be stat'ed for its size weight.
 
-Guard test: tests/test_ci_unit_shard_files.py
+Guard tests: tests/test_ci_unit_shard_files.py, tests/test_ci_duration_sources.py
 """
 
 from __future__ import annotations
@@ -54,6 +64,7 @@ import math
 import os
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 #: Execution seconds for a file a PRESENT map does not list. Seconds, like the
@@ -65,6 +76,22 @@ STALE_MAP_WARN_FRACTION = 0.15
 #: collect 1,193 files). Without it, balancing on duration alone piled hundreds
 #: of trivial files into one shard whose collection became the bottleneck.
 COLLECT_PER_FILE_SECONDS = 0.054
+#: The ``schema_version`` of the harvested table this reader knows (``suite_shard_cost_table.py`` writes it).
+TABLE_SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True)
+class DurationSource:
+    """Per-file seconds, plus what a reader needs to judge how complete they are."""
+
+    seconds: dict[str, float]
+    #: Files the source's own harvest found no time for: counted, never named. None for a flat map, which has no harvest.
+    known_unmeasured: int | None = None
+
+    def unmeasured(self, files: Sequence[str]) -> int:
+        """How many of ``files`` the source misses, beyond those its harvest already counted."""
+
+        return max(0, sum(1 for path in set(files) if path not in self.seconds) - (self.known_unmeasured or 0))
 
 
 def weight_function(
@@ -106,31 +133,93 @@ def assign_shards(
     return buckets
 
 
-def load_durations(path: str | None) -> dict[str, float] | None:
-    """``{relpath: seconds}`` from ``path``; ``None`` (size mode) when unset or absent.
+def load_durations(path: str | None, lane: str = "") -> DurationSource | None:
+    """The source at ``path`` (:func:`read_duration_source`); ``None`` (size mode) when unset or absent.
 
     A PRESENT map is duration mode even when it is ``{}``. Unreadable or
-    malformed content is refused naming the map (review MEDIUM on #2233).
+    malformed content is refused naming the map (review MEDIUM on #2233), and so
+    is a ``lane`` with no table: its siblings may have read theirs.
     """
 
+    if lane and not path:
+        raise ValueError(f"lane {lane!r} was asked for and no durations table is named: pass --durations")
     if not path:
         return None
-    durations = read_durations_map(Path(path))
-    if durations is None:
+    source = read_duration_source(Path(path), lane)
+    if source is None and lane:
+        raise ValueError(f"{path}: the durations table that lane {lane!r} was asked of is missing")
+    if source is None:
         print(f"ci_unit_shard_files: durations map {path} missing -- balancing by file size this run.",
               file=sys.stderr)
-    return durations
+    return source
+
+
+def read_duration_source(path: Path, lane: str = "") -> DurationSource | None:
+    """The seconds at ``path`` in either format; ``None`` only when NOTHING is there.
+
+    An object holding ``lanes`` or ``schema_version`` is the harvested table; any other
+    is the flat map, which has no lanes, so naming one there is refused.
+    """
+
+    raw = _json_object(path)
+    if raw is None:
+        return None
+    if "lanes" in raw or "schema_version" in raw:
+        return _table_lane(path, raw, lane)
+    if lane:
+        raise ValueError(f"{path}: lane {lane!r} was asked of a flat durations map, which has no lanes")
+    return DurationSource({key: _seconds(path, key, value) for key, value in raw.items()})
+
+
+def _table_lane(path: Path, raw: dict[str, object], lane: str) -> DurationSource:
+    """One lane of the harvested table; every shape this reader does not know is refused, naming it."""
+
+    version = raw.get("schema_version")
+    if type(version) is not int or version != TABLE_SCHEMA_VERSION:  # JSON true equals 1
+        raise ValueError(f"{path}: the durations table has schema_version {version!r}, expected "
+                         f"{TABLE_SCHEMA_VERSION}")
+    lanes = raw.get("lanes")
+    names = sorted(lanes) if isinstance(lanes, dict) else []
+    name = lane or (names[0] if len(names) == 1 else "")
+    body = lanes.get(name) if isinstance(lanes, dict) else None
+    if not isinstance(body, dict):
+        raise ValueError(f"{path}: name one lane of the durations table; asked for {lane!r}, it holds {names}")
+    files, unlisted = body.get("files"), body.get("unmeasured_file_count")
+    if not isinstance(files, dict) or not files:
+        raise ValueError(f"{path}: lane {name!r} of the durations table lists no file")
+    if type(unlisted) is not int or unlisted < 0:
+        raise ValueError(f"{path}: lane {name!r}: unmeasured_file_count must be an integer >= 0, got {unlisted!r}")
+    return DurationSource({key: _table_total(path, name, key, value) for key, value in files.items()}, unlisted)
+
+
+def _table_total(path: Path, lane: str, key: str, value: object) -> float:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ValueError(f"{path}: lane {lane!r}: {key!r} must be [total seconds, heaviest test seconds]; "
+                         f"got {value!r}")
+    total, heaviest = (_seconds(path, key, part) for part in value)
+    if heaviest > total + 1e-9:
+        raise ValueError(f"{path}: lane {lane!r}: the heaviest test of {key!r} exceeds its total; got {value!r}")
+    return total
 
 
 def read_durations_map(map_path: Path) -> dict[str, float] | None:
     """The validated ``{relpath: seconds}`` at ``map_path``; ``None`` only when NOTHING is there.
 
-    The ONE reader of a per-file durations map, shared by this partitioner and
-    ``ci_shard_durations.py`` (its slices and snapshots), so a map the two read
-    cannot be valid to one and corrupt to the other. ABSENT is the one
-    self-healing case (a first run has no map yet). A path that EXISTS but is not
-    a regular file -- a directory, a FIFO -- is a broken configuration, refused
-    naming the path (issue #2241), never read as absent.
+    The flat map only: the slices and snapshots of ``ci_shard_durations.py``. It checks
+    each value as :func:`read_duration_source` does, so a map the two read cannot be
+    valid to one and corrupt to the other.
+    """
+
+    raw = _json_object(map_path)
+    return None if raw is None else {key: _seconds(map_path, key, value) for key, value in raw.items()}
+
+
+def _json_object(map_path: Path) -> dict[str, object] | None:
+    """The JSON object at ``map_path``; ``None`` only when NOTHING is there.
+
+    ABSENT is the one self-healing case (a first run has no map yet). A path that
+    EXISTS but is not a regular file -- a directory, a FIFO -- is a broken
+    configuration, refused naming the path (issue #2241), never read as absent.
     """
 
     if not map_path.exists() and not map_path.is_symlink():
@@ -144,7 +233,7 @@ def read_durations_map(map_path: Path) -> dict[str, float] | None:
         raise ValueError(f"{map_path}: cannot read the durations map: {exc}") from exc
     if not isinstance(raw, dict):
         raise ValueError(f"{map_path}: a durations map must be a JSON object of relpath -> seconds")
-    return {str(key): _seconds(map_path, key, value) for key, value in raw.items()}
+    return {str(key): value for key, value in raw.items()}
 
 
 def _seconds(map_path: Path, key: object, value: object) -> float:
@@ -179,20 +268,32 @@ def file_sizes(files: Sequence[str]) -> dict[str, float]:
     return sizes
 
 
-def stale_map_message(
-    files: Sequence[str], durations: dict[str, float] | None, map_path: str, hint: str
-) -> str:
-    """The refresh warning, or "" in size mode or while the map covers enough of ``files``."""
+def coverage_line(files: Sequence[str], source: DurationSource) -> str:
+    """How much of ``files`` the source measured: printed on every run, whatever the warning threshold.
+
+    The harvest's own count is told apart: it is the whole lane's, and it does not say which files it means.
+    """
 
     unique = set(files)
-    if durations is None or not unique:
+    missing = sum(1 for path in unique if path not in source.seconds)
+    known = (f"; the harvest found no time for {source.known_unmeasured} files of its whole lane, "
+             f"{source.unmeasured(files)} are beyond that count") if source.known_unmeasured is not None else ""
+    return f"{len(unique) - missing} measured, {missing} ({missing / max(len(unique), 1):.0%}) not measured{known}"
+
+
+def stale_map_message(files: Sequence[str], source: DurationSource | None, map_path: str, hint: str) -> str:
+    """The refresh warning, or "" in size mode or while the source covers enough of ``files``."""
+
+    unique = set(files)
+    if source is None or not unique:
         return ""
-    unmeasured = sum(1 for path in unique if path not in durations)
+    unmeasured = source.unmeasured(files)
     fraction = unmeasured / len(unique)
     if fraction <= STALE_MAP_WARN_FRACTION:
         return ""
+    known = f" (beyond the {source.known_unmeasured} its harvest found no time for)" if source.known_unmeasured else ""
     return (
-        f"{unmeasured}/{len(unique)} test files ({fraction:.0%}) are absent from {map_path} and fell back to "
+        f"{unmeasured}/{len(unique)} test files ({fraction:.0%}) are absent from {map_path}{known} and fell back to "
         f"the {DEFAULT_UNMEASURED_SECONDS}s default -- shard balance degrades as this grows "
         f"(>{STALE_MAP_WARN_FRACTION:.0%} threshold). Refresh it: {hint}"
     )
@@ -223,7 +324,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--shard", type=int, required=True, help="1-based shard index")
     parser.add_argument("--total", type=int, required=True, help="shard count")
-    parser.add_argument("--durations", default=None, help="optional JSON map {relpath: seconds}")
+    parser.add_argument("--durations", default=None, help="optional JSON map {relpath: seconds}, or harvested table")
+    parser.add_argument("--durations-lane", default="", help="the table's lane, when it holds more than one")
     parser.add_argument("--workers", type=int, default=4, help="pytest -n workers per shard")
     parser.add_argument("--label", default="shard", help="label for the stderr balance line")
     parser.add_argument(
@@ -245,15 +347,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("ci_unit_shard_files: no test files on stdin", file=sys.stderr)
         return 1
     try:
-        durations = load_durations(args.durations)
-        sizes = file_sizes(files) if durations is None else {}
+        source = load_durations(args.durations, str(args.durations_lane))
+        sizes = file_sizes(files) if source is None else {}
     except ValueError as exc:
         print(f"ci_unit_shard_files: {exc}", file=sys.stderr)
         return 1
-    mine = assign_shards(files, total, durations, sizes, workers=workers)[shard - 1]
+    mine = assign_shards(files, total, source.seconds if source else None, sizes, workers=workers)[shard - 1]
     for path in mine:
         print(path)
-    report_balance(args, files, mine, durations, sizes)
+    report_balance(args, files, mine, source, sizes)
     return 0
 
 
@@ -261,19 +363,21 @@ def report_balance(
     args: argparse.Namespace,
     files: Sequence[str],
     mine: Sequence[str],
-    durations: dict[str, float] | None,
+    source: DurationSource | None,
     sizes: dict[str, float],
 ) -> None:
-    """The stderr balance line for this shard, then the stale-map warning when due."""
+    """The stderr balance line for this shard, the source's coverage, then the stale-map warning when due."""
 
-    weight = weight_function(durations, sizes, int(args.workers))
-    mode = "size(bytes)" if durations is None else "duration(s)"
+    weight = weight_function(source.seconds if source else None, sizes, int(args.workers))
+    mode = "size(bytes)" if source is None else "duration(s)"
     print(
         f"{args.label} {args.shard}/{args.total}: {len(mine)}/{len(set(files))} files, weight "
         f"{sum(map(weight, mine)):.1f}/{sum(map(weight, set(files))):.1f} ({mode} mode)",
         file=sys.stderr,
     )
-    message = stale_map_message(files, durations, str(args.durations), str(args.refresh_hint))
+    if source is not None:
+        print(f"{args.label} durations {args.durations}: {coverage_line(files, source)}", file=sys.stderr)
+    message = stale_map_message(files, source, str(args.durations), str(args.refresh_hint))
     if message:
         warn_stale(message)
 

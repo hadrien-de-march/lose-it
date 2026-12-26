@@ -18,7 +18,8 @@ spent on rereads (hstack#4324, ported from the reference consumer's seam):
   quota (``deploy_evidence_etag``);
 * a rate-limited answer (429, or a 403 that says so) waits for ``Retry-After`` /
   ``X-RateLimit-Reset``, never past the shared deadline or
-  ``rate_limit_max_wait_seconds``, and refuses loudly otherwise
+  ``rate_limit_max_wait_seconds``, and refuses loudly otherwise; a read the
+  host's own quota floor refused waits for the refill inside the same bounds
   (``deploy_evidence_ratelimit``);
 * a jobs listing that answers a gateway error (502/503/504) is re-asked at a
   smaller page size instead of the same one (:data:`JOBS_PAGE_SIZE_LADDER`).
@@ -41,7 +42,7 @@ from deploy_evidence_config import DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS, Evidence
 from deploy_evidence_deadline import CallStalled, ask_twice, pause
 from deploy_evidence_etag import CachedResponse, EtagCache, Response, immutable, parse_response, valid_etag
 from deploy_evidence_gh import gh, token_identity
-from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, RateLimitRefused, is_rate_limited, plan_wait
+from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, Limit, RateLimitRefused, met_limit, plan_wait
 
 #: The pause before each retry of a read (seconds); one attempt more than there are pauses. The last pause is
 #: long on purpose: on 2026-11-10 a run's jobs listing answered HTTP 502 three times within the 7 s that
@@ -158,9 +159,10 @@ def gh_api(
             return _replay(path, cached)
         if proc.returncode == 0:
             return _decode(path, proc.stdout, response, cache)
-        if response is not None and is_rate_limited(response):
+        limit = met_limit(response, proc.stderr, limited + 1)
+        if limit is not None:
             limited += 1
-            _wait_for_limit(path, response, limited, sleep)
+            _wait_for_limit(path, limit, limited, sleep)
             continue
         failures += 1
         _retry_or_raise(path, proc, response, failures, gateway_retries, sleep)
@@ -195,14 +197,14 @@ def _decode(path: str, stdout: str, response: Response | None, cache: EtagCache 
     return parsed
 
 
-def _wait_for_limit(path: str, response: Response, limited: int, sleep: Callable[[float], None]) -> None:
+def _wait_for_limit(path: str, limit: Limit, limited: int, sleep: Callable[[float], None]) -> None:
     """Wait out a rate limit inside the bounds, naming the wait; refuse (UNKNOWN) when it cannot be."""
 
     try:
-        seconds, source = plan_wait(response, limited, max_wait=_policy.rate_limit_max_wait_seconds)
+        seconds, source = plan_wait(limit, limited, max_wait=_policy.rate_limit_max_wait_seconds)
     except RateLimitRefused as exc:
-        raise EvidenceUnavailableError(f"`gh api {path}` is rate limited (HTTP {response.status}): {exc}") from exc
-    print(f"deploy-evidence: `gh api {path}` rate limited (HTTP {response.status}, {source}); waiting {seconds:g}s "
+        raise EvidenceUnavailableError(f"`gh api {path}` is {limit.what} ({limit.code}): {exc}{limit.said}") from exc
+    print(f"deploy-evidence: `gh api {path}` {limit.what} ({limit.code}, {source}); waiting {seconds:g}s "
           f"(wait {limited}/{RATE_LIMIT_ATTEMPTS})", file=sys.stderr)
     pause(seconds, sleep)
 

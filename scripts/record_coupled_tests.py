@@ -32,7 +32,8 @@ and in the job summary.
 
 THE TESTS OF THE CHANGED CODE, with ``--source-tests SECONDS`` beside it. Last, the test files that name a changed
 code file run in the same way for at most SECONDS, inside the same ``TIMEOUT_SECONDS``; ``record_coupled_files.py``
-has the choice, the order and the time. A choice that takes over SECONDS is given up and said: the guards still run.
+has the choice, the order and the time. The choice starts when the guards have run; one that takes over SECONDS is
+given up and said.
 ``--durations`` names the duration table of the suite shards, when there is one.
 
 Usage
@@ -324,15 +325,25 @@ def _batches(own: list[str], code_tests: SourceTests, args: argparse.Namespace, 
 
 def _code_tests(repo_root: Path, base: str, head: str, running: list[str], args: argparse.Namespace,
                 deadline: float) -> SourceTests:
-    """The tests of the changed code; none when choosing them takes over their share, which must not cost the guards."""
+    """The tests of the changed code; none when no time is left to choose them, or choosing takes over their share."""
     if not args.source_tests:
         return SourceTests()
-    limit = max(0.0, min(deadline - time.monotonic(), args.source_tests))
+    limit = min(deadline - time.monotonic(), args.source_tests)
+    if limit <= 0:
+        return SourceTests(why_empty="the step's time was spent before they could be chosen")
     try:
         with _selection_limit(limit):
             return source_tests(repo_root, base, head, running, args.durations)
     except SelectionTimeout:
         return SourceTests(why_empty=f"choosing them took over {limit:.0f} s")
+
+
+def _run_guards(repo_root: Path, policy: RecordCoupledPolicy, guards: list[str], args: argparse.Namespace,
+                deadline: float) -> int:
+    if guards:
+        return run_tests(repo_root, policy, guards, args, deadline)
+    print(f"{NAME}: the change touches no record-coupled file; nothing to run as a guard", file=sys.stderr)
+    return 0
 
 
 def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) -> int:
@@ -345,18 +356,15 @@ def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) ->
     except SelectionTimeout:
         print(f"{NAME}: selecting the tests took over {args.timeout} s: none was started", file=sys.stderr)
         return 1
-    code_tests = _code_tests(repo_root, base, head, [*selected, *own], args, deadline)
     for test, hits in selected.items():
         more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
         print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
+    code = 0 if args.list else _run_guards(repo_root, policy, list(selected), args, deadline)
+    # Chosen after the guards ran: the choice may take its whole share, and that time is not the guards'.
+    code_tests = _code_tests(repo_root, base, head, [*selected, *own], args, deadline)
     if args.list:
         print("\n".join([*selected, *own[:MAX_CHANGED_FILES], *code_tests.files]))
         return 0
-    code = 0
-    if selected:
-        code = run_tests(repo_root, policy, list(selected), args, deadline)
-    else:
-        print(f"{NAME}: the change touches no record-coupled file; nothing to run as a guard", file=sys.stderr)
     for batch in _batches(own, code_tests, args, deadline) if args.changed_tests else ():
         code = max(code, run_batch(
             batch, lambda name, seconds: _pytest(repo_root, policy, [name], args, seconds, maxfail=1)))

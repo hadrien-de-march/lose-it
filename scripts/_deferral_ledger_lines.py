@@ -5,7 +5,7 @@ A line names one deferred original, the main commit that settled it and the evid
     - FIXED ON MAIN <owner/repo#T.S.K> (section #<parent>): `<sha>` (PR #<n>) <path>:<line>: <evidence>
     - FIXED ON MAIN <owner/repo#T.S.K> (section #<parent>): `<sha>` (PR #<n>) <path>:gone: <evidence>
 
-The first shows the fix at a line of today's code. The second (loseit-reference-2026-12 row n13) is for a finding whose
+The first shows the fix at a line of today's code. The second (qtp-reference-2026-12 row n13) is for a finding whose
 code no longer exists, so that no line can show it: *path* is the original's own cited file, and either the commit
 deleted it, or the evidence OPENS with the removed code as a JSON string (``"def old(x):" is gone, ...``).
 :func:`gone_problem` proves it from the files themselves: the code belonged to the finding at its section's Source SHA,

@@ -1,4 +1,4 @@
-"""Who spent the board's GitHub call budget, booked per section (loseit-reference-2026-12 row n15).
+"""Who spent the board's GitHub call budget, booked per section (qtp-reference-2026-12 row n15).
 
 :class:`~check_platform.api_budget.CallBudget` admits every call against the run's ceilings and refuses the rest; the
 rows behind the refused reads turn UNKNOWN, each naming the ceiling and none naming who had spent it. This ledger books

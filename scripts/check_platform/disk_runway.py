@@ -39,11 +39,15 @@ Where the host declares growers (version-3 samples), a graded row also names the
 measure, and a WARN or FAIL action first names the fastest growers in PRIVATE bytes over the window
 (``check_platform/disk_runway_growers.py``, plan row f19d), so the reclaim starts where the disk is filling.
 
+A graded row ends with what the daily list of repository copies in the sessions' temp folders found
+(``scripts/host_disk_session_copies.py``, :data:`COPIES`): it removes nothing, so its figure is never in the grade.
+
 Ported from a consumer repository's ``hosts_mac_disk_runway`` row (its window, sample count, staleness and grades).
 """
 
 from __future__ import annotations
 
+import json
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -68,6 +72,7 @@ STALE_AFTER = timedelta(hours=2)
 #: The last hour: a fall that did not continue into it is a past step, not a trend.
 RECENT = timedelta(hours=1)
 GIB = 1024**3
+COPIES = Path(".hstack/session-copies.json")  #: under the home folder; absent where no tick lists them
 RECLAIM = ("reclaim now: follow /clean-disk (.claude/commands/clean-disk.md), run the reclaim tick "
            "`bash scripts/host-disk-reclaim-tick.sh` where .hstack.yaml declares host_disk:, and reap merged worktrees")
 
@@ -228,13 +233,29 @@ def _runway_text(status: Status, hours: Fraction, board: BoardConfig) -> str:
     return f"in {shown} h"
 
 
+def copies_clause(ctx: Context) -> str:
+    """How many repository copies in the sessions' temp folders nothing needs, or ``""`` where none were listed."""
+    path = ctx.home / COPIES
+    if not path.exists():
+        return ""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        last, at = record["history"][-1], datetime.fromtimestamp(record["at"], ctx.now.tzinfo)
+        found, since = f"{last['free']} ({last['free_bytes'] / GIB:.1f} GiB)", last["again"]
+        return (f"; repository copies in session temp folders nothing needs: {found} at {ctx.when(at)}, listed only; "
+                f"{since['written']} of the {since['listed']} listed before were used again"
+                + (f", {unknown} not looked at" if (unknown := since.get("unknown")) else ""))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        return f"; the list of repository copies at {path} cannot be read: {type(exc).__name__}"
+
+
 def _graded(ctx: Context, path: Path, window: list[Sample], status: Status, clause: str) -> Row:
     """The row for a fresh series: its newest reading, ``clause`` and its unmeasured growers, and unless PASS the
     fastest private growers of the window (``check_platform/disk_runway_growers.py``) before :data:`RECLAIM`."""
     newest = window[-1]
     top = top_clause(window, exact_slope_per_hour, MIN_SAMPLES) if status is not Status.PASS else ""
     action = "" if status is Status.PASS else f"{top}; {RECLAIM}" if top else RECLAIM
-    value = f"{reading(ctx, newest)}; {clause}{unmeasured_clause(newest)}"
+    value = f"{reading(ctx, newest)}; {clause}{unmeasured_clause(newest)}{copies_clause(ctx)}"
     return Row(ROW_ID, SECTION, status, value, target(ctx), (str(path),), action)
 
 

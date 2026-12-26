@@ -8,7 +8,7 @@
 
 Rendered by `hstack sync` from hstack's `templates/agent-rules/AGENTS.md.j2`; change it upstream in hstack, never here.
 
-- **One shared policy.** The hstack managed block in `CLAUDE.md` is the canonical rule set for every runtime, Codex included. Read it completely before acting and follow it as written; it is not Claude-only guidance.
+- **One shared policy.** The hstack managed block in `CLAUDE.md` is the canonical rule set for every runtime, Codex included. Read it completely before acting and follow it as written; it is not Claude-only guidance. Where a section opens with **Read**, open the page it names at the moment that line gives: the page binds the same.
 - **One set of playbooks.** Procedures live in `.claude/commands/*.md`. When `CLAUDE.md`'s "Triggered procedures" table matches the request, load that file and follow it. Do not fork a second procedure.
 - **Interactive questions.** Where the shared policy says `AskUserQuestion`, use your runtime's interactive-question tool. Without one, end your turn with an explicit question listing concrete options and their costs; a paragraph reporting "blocked" is not a question.
 - **Goal priorities weight value.** In the "backlog" and "velocity" triggers, when a goal lists sub-goals with "(Prio N)" numbers (higher = more urgent), an item's value counts at value x (its sub-goal's Prio / the goal's highest Prio); an item serving several sub-goals sums its parts; rank, Value/cost, Value/AI% and velocity use the WEIGHTED value, and backlog tables show the weight; a goal without Prio numbers weights everything x1.0.

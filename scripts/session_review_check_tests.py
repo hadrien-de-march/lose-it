@@ -1,5 +1,8 @@
-"""A session verdict without a HIGH decides only beside a green server test run of the reviewed commit
-(docs/session-review.md): a PASS merges, and a MEDIUM can be postponed, so both can merge a red test.
+"""Where tests come before the merge, a session verdict without a HIGH decides only beside a green server test run of the
+reviewed commit (docs/session-review.md): a PASS merges, and a MEDIUM can be postponed, so both can merge a red test.
+
+Under ``fast_platform`` that is a change of ``review.session_lists.tests_first_paths`` alone (:func:`tests_wait`). The
+review decides every other change by itself, and its tests run after the merge.
 
 Some defects show only when a test runs. So the tests the change touches or names must have run, green, in a finished
 run of the test workflow on exactly this commit. Only what GitHub proves counts: the run's own head and conclusion, and
@@ -17,9 +20,12 @@ import posixpath
 import re
 import subprocess
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
+
+from fast_platform_rule import enabled
+from session_review_policy import Settings, waits_for_tests
 
 WORKFLOW = "deploy-candidate.yml"
 PLAN_JOB = "plan the shards"
@@ -188,7 +194,9 @@ def _runs_with_files(repo: str, head: str, read: Read,
             runs = page[:room]
             for at in range(0, len(runs), AT_ONCE):
                 some = runs[at:at + AT_ONCE]
-                yield from zip(some, pool.map(files, some))
+                for one in zip(some, pool.map(files, some)):
+                    clock.left()  # an answer that came after the limit proves nothing, also when it is the last one
+                    yield one
             room -= len(runs)
             if not room:
                 return
@@ -222,6 +230,15 @@ def _missing(needed: Sequence[str], repo: str, head: str, read: Read, clock: _Cl
             return None
     names = ", ".join(sorted(left)[:3])
     return f"{len(left)} of {len(needed)} test file(s) ran in no finished green run of this commit: {names}"
+
+
+def tests_wait(paths: Iterable[str], config_text: str, settings: Settings) -> bool:
+    """Whether a verdict on a change of *paths* waits for a green test run. *config_text* is main's ``.hstack.yaml`` and
+    *settings* what it says of session reviews: every change waits while ``fast_platform`` is off, else one that
+    touches a path of ``waits_for_tests``. A setting that cannot be read raises, so it never drops the tests."""
+    if not enabled(config_text, "main's .hstack.yaml"):
+        return True
+    return any(waits_for_tests(path, settings) for path in paths)
 
 
 def missing_tests(needed: Sequence[str], repo: str, head: str, read: Read = gh_read,

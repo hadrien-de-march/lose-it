@@ -195,7 +195,7 @@ def ensure_single_tracking_issue(
             release_token = acquired.token
         # CLAIM FIRST, THEN LOOK UP — the ordering ``check_deferral_duplicate``
         # documents and was reviewed for (agent-review HIGH on
-        # lose-it#6059 round 5). Querying GitHub before acquiring puts
+        # QuantTradingPoule#6059 round 5). Querying GitHub before acquiring puts
         # the read OUTSIDE the critical section: the other producer can start
         # its lookup, receive an empty result AFTER we file and release, then
         # acquire the now-free claim and file too. Holding the claim across the

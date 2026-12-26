@@ -1,15 +1,15 @@
 """Per-model weekly meters beside the general one: the Fable line of gauge, report, calibrate (hstack#4403).
 
-OPERATOR REQUEST 2026-11-15 ~19:05 Paris, relayed by QTP's Platform session: "add measure of Fable burn to the AI usage
-API", then "propagate to other sessions and to hstack"; clarified ~19:15 Paris: "the goal of the new formulation is to
-monitor Fable weekly limit as well as General weekly limit" and "Fable has a weekly limit as well". The operator's
+OPERATOR REQUEST 2026-11-15 ~19:05 Paris, relayed by QTP's Platform session: the AI usage API measures the Fable
+burn, in every session and in hstack;
+clarified ~19:15 Paris: Fable has a weekly limit of its own, watched beside the general weekly limit. The operator's
 budget is 0.5 % of each weekly limit per hour.
 
 A meter is a pool with its OWN weekly limit, its own reset instant and its own percent reading. Its burn is the
 effective tokens of the calls whose model id matches the meter's declared pattern; its rate (effective tokens per 1%
 of ITS limit) is fitted from ITS readings, kept in a state file beside the general one, so the general calibration is
 untouched. The line reads like Claude's own Fable gauge on the usage page: % used of Fable's own weekly limit (operator,
-2026-11-15, on the #4405 DESIGN_CONFLICT: "Just do the right thing like the Fable gauge in Claude"). The rate comes from
+2026-11-15, on the #4405 DESIGN_CONFLICT). The rate comes from
 the meter's readings; only while it has none, the declared pool share applied to the general fit stands in, and the
 line says which of the two it uses. With neither, the line shows raw effective tokens per hour, never a percent.
 To add a family (opus, sonnet, haiku), add a row to ``METERS`` and list it in ``SHOWN_METERS``.

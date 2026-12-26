@@ -3,6 +3,7 @@
 * ``issues_followup_stock_flow``: open sections, and what opened and closed since a week ago. FAIL while they grow.
 * ``issues_followup_pickup``: the p50 and p90 age of the open sections per theme. FAIL over a theme's target.
 * ``issues_followup_cost``: the estimated AI % of the follow-ups merged since then, per closed section.
+* ``issues_followup_unowned``: the trackers with old findings nobody works on (:mod:`drain_unowned`).
 * ``issues_section_source_sha``: the sections whose Source SHA is cut short: no pickup claim can name them.
 * ``issues_followup_queue``: the scheduled planner's last pass and its oldest waiting prompt. NA where it is not set up.
 
@@ -19,6 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from check_platform import drain_unowned
 from check_platform.api_budget import budget_of
 from check_platform.context import Context, state_dir
 from check_platform.issue_flow_rows import _listing_reader, _permission_reader
@@ -231,6 +233,11 @@ def _snapshot(ctx: Context, path: Path, past: Sequence[Snapshot], reading: Readi
     return []
 
 
+def _unowned_row(ctx: Context, settings: Settings, reading: Reading) -> Row:
+    return _guarded(drain_unowned.ROW, drain_unowned.target(settings.unowned_hours),
+                    lambda: drain_unowned.build(ctx, settings, reading))
+
+
 def _section_rows(ctx: Context, settings: Settings, read: Reader) -> list[Row]:
     from followup_drain import history  # noqa: PLC0415
 
@@ -238,11 +245,12 @@ def _section_rows(ctx: Context, settings: Settings, read: Reader) -> list[Row]:
     path = state_dir(ctx.board, ctx.home) / SNAPSHOTS
     past = history.load(path)
     if not reading.sections and not reading.unread and not any(one.keys for one in past):
-        return [Row(DRAIN_ROW, SECTION, Status.NA, "no open section in any theme tracker", TARGET_DRAIN)]
+        return [Row(DRAIN_ROW, SECTION, Status.NA, "no open section in any theme tracker", TARGET_DRAIN),
+                *([_unowned_row(ctx, settings, reading)] if reading.per_parent else [])]
     flow, first = history.flow(past, reading, ctx.now), past[0].at if past else None
     return [_flow_row(ctx, settings, reading, flow, first), _pickup_row(ctx, settings, reading),
             _guarded(COST_ROW, _cost_target(settings), lambda: _cost_row(ctx, settings, reading, flow, first)),
-            _sha_row(reading), *_snapshot(ctx, path, past, reading)]
+            _unowned_row(ctx, settings, reading), _sha_row(reading), *_snapshot(ctx, path, past, reading)]
 
 
 def collect(ctx: Context, read: Reader = read_sections) -> list[Row]:

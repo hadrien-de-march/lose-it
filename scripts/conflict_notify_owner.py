@@ -1,6 +1,6 @@
 """Who owns a conflicting PR, and which room member hears about it.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row b4a). Order:
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row b4a). Order:
   1. the PR writer-lease holder: ``pr-writer-lease.py status`` names its worktree (``repo_root``);
   2. else the last pusher: the ONE worktree ``pr_ownership_cli.py --json`` finds holding the branch, with the pushing
      session ``last_push.session_id`` when the push record knows it;
