@@ -1,0 +1,1 @@
+- The `quality` lane of a pull request installs the tools from `uv.lock` and runs Ruff and the default tests, like `Lose It tests`; it failed on every pull request because the shared gate found neither tool.
