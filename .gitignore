@@ -5,6 +5,7 @@ __pycache__/
 *.so
 .Python
 .venv/
+.venv-uv/
 venv/
 env/
 .pytest_cache/
