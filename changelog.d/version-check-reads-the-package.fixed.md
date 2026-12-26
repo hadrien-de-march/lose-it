@@ -1,0 +1,1 @@
+- The version check of CI asks for a new version only when the package changed: it compares `src/` and `pyproject.toml` with the tag of the present version. It refused every change under a released version, so each sync of the shared tooling turned main red although the package was the released one.
