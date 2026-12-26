@@ -218,6 +218,18 @@ never falls back to byte size. Files the map does not list weigh the unmeasured
 default with the same stale-map warning. A `shard_plan` job's planner weighs on
 the same map. Any other `durations` value is refused at sync.
 
+The committed file may also be the table the `suite_shards` group harvests
+(`scripts/suite_shard_durations.json`): `committed:<path>#<lane>` names one of its
+lanes, and `#<lane>` may be left out when it holds only one. A file weighs its
+total seconds there. The table's paths must be spelled as the job's files are,
+from the repository root (`population.root` is `.`): other paths match nothing,
+and the shard's log then says `0 measured`. The table counts, without naming them,
+the files its harvest found no time for; that many unlisted files do not count as
+stale. The log line of every shard on a committed file gives how many of its files
+are measured and the share that is not, also below the warning's threshold, and
+beside it the harvest's own count for the whole lane. A
+table of another `schema_version`, or without the lane, refuses the shard.
+
 `pytest.partitions: N` (hstack#2745, ported from QTP's pytest-unit) runs each
 shard as N plain-pytest processes, concurrently, under the shard's one host
 admission (`scripts/ci_lane_partitions.py`). The shard's files are split by

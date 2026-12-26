@@ -139,7 +139,7 @@ def render_escalation(rows: list[CycleRow], *, head_sha: str, round_no: int, cap
         "The cap then counts only the rounds reviewed after it.",
         "2. Redesign: post `DECIDED: redesign`; the next push changes the shape so the finding class "
         "cannot recur, or the PR is closed and opened fresh.",
-        "3. Merge as is: the operator merges through the GitHub UI (CLAUDE.md rule 8); no agent does.",
+        "3. Merge as is: the operator merges through the GitHub UI (Agent PR Review, rule 8); no agent does.",
         "",
         ROUND_CAP_MARKER,
     ]

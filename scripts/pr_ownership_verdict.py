@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """May this PR be taken over? Two independent verdicts, both fail-closed.
 
-``direct_takeover_verdict`` is the literal reading of CLAUDE.md's PR Merge
+``direct_takeover_verdict`` is the literal reading of the PR Merge
 Discipline Rule 7: a branch is takeable the instant its last commit AND its
 checked-out worktree (if any) are BOTH older than the configured threshold
 (default one hour) — no asking first. It is a pure function of two ages, so
@@ -18,7 +18,7 @@ is time to ask.
 
 Both refuse to answer the OWN case: attribution ("this session's own last
 push") always wins over either clock, because the clock is that session's
-own echo (CLAUDE.md, "the clock measures FOREIGN activity ONLY").
+own echo: the clock measures FOREIGN activity ONLY.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from pr_ownership_nudge import (
 from pr_ownership_signals import Worktree, parse_iso
 from pr_ownership_walk import local_blind_spot, worktree_touch_since
 
-#: CLAUDE.md Rule 7: "the 1h clock is measured... BOTH must exceed 1h".
+#: PR Merge Discipline Rule 7: both ages must exceed 1 h.
 DEFAULT_IDLE_TAKEOVER_SECONDS = 60 * 60
 
 #: A worktree touched within this window has a plausibly-live editor in it.
@@ -49,7 +49,7 @@ def direct_takeover_verdict(
     *,
     threshold_seconds: float = DEFAULT_IDLE_TAKEOVER_SECONDS,
 ) -> tuple[bool, str]:
-    """CLAUDE.md Rule 7, literally: BOTH ages must exceed the threshold.
+    """PR Merge Discipline Rule 7, literally: BOTH ages must exceed the threshold.
 
     ``worktree_age_seconds`` is ``None`` when no local worktree holds the
     branch — Rule 7 reads that as "nothing to check on the worktree side",

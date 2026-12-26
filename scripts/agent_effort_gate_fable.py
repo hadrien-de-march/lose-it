@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Fable-pool half of ``agent_effort_gate.py``: refuse a Fable launch or resume over the session's Fable cap.
 
-OPERATOR RULING 2026-11-18 (hstack#4581): "and fix it so that they achieve their goal". A Fable launch, or a SendMessage
+OPERATOR RULING 2026-11-18 (hstack#4581): a session stays in its goal's Fable budget. A Fable launch, or a SendMessage
 resume of a Fable subagent, is REFUSED while this session's Fable burn (main and subagent transcripts, weighted and
 fitted as ``claude_usage_burn.py gauge`` does) is at or over its cap F: ``CAP_ENV``, else the newest /goal's, else
 ``DEFAULT_FABLE_CAP``. The burn is averaged over max(``WINDOW_HOURS``, expected run / F), the window that fits one
@@ -179,7 +179,7 @@ def _burn_paths(opened: Snapshot, cut: float, deadline: float = math.inf) -> lis
 def fable_counts(transcript: Path, cut: float, until: float, deadline: float = math.inf,
                  inventory: Snapshot | None = None) -> dict[tuple[str, str], tuple[int, int, int, int]]:
     """Each Fable call of the session in ``[cut, until)``, the session gauge's window (``until`` itself is out: DECIDED
-    on #4586, "Match the gauge"), keyed as the gauge keys it (message and request id, else uuid, else line),
+    on #4586, to match the gauge), keyed as the gauge keys it (message and request id, else uuid, else line),
     max-merged, read from ``inventory`` (the decision's snapshot). ``ValueError``: a call with no time/model."""
     merged: dict[tuple[str, str], tuple[int, int, int, int]] = {}
     opened = inventory if inventory is not None else _inventory(transcript, deadline)

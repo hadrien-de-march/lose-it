@@ -48,7 +48,7 @@ from claude_usage_burn_cache_lines import Keeper, fresh, micros, read_at, replay
 from claude_usage_burn_cache_lines import anchors as anchors  # kept importable from here, with ``instant``
 from claude_usage_burn_cache_lines import instant as instant
 from claude_usage_burn_line import CARRIER_TYPE, Seen, Wants, Window, _groups, record_ts
-from claude_usage_burn_model import JsonObject, open_regular
+from claude_usage_burn_model import BurnError, JsonObject, open_regular
 from claude_usage_burn_prefix import Digest, Proof, Proofs
 from claude_usage_label_json import RECORD_ERRORS, resolutions
 
@@ -122,6 +122,7 @@ class Builder[T]:
         self.pending: tuple[int, int, int] = (0, 0, 0)
         self.kind: tuple[str, int] = (RAW, 0)
         self.row: Row | None = None
+        self.unnamed: bytes | None = None  # the open line, until its name is read
 
     def line(self, lineno: int, offset: int, raw: bytes, how: tuple[bool, bool, bool]) -> Seen:
         """Open a complete line as RAW; the returned classifier turns it INERT or TIMED from its decoded record. None
@@ -135,16 +136,23 @@ class Builder[T]:
         self.pending, self.kind, self.row = (lineno, offset, len(raw)), (RAW, 0), None
         if prefiltered:
             self.entry.prefiltered.append(lineno)
-        if self.keeper is not None and self.entry.full:
-            self.keeper.name(self.entry, raw, lineno)
+        self.unnamed = raw if self.entry.full else None
         return self.seen
 
+    def named(self, record: JsonObject | None) -> None:
+        """Read the open line's name once: from the record the scan decoded, or from its bytes when it decoded none."""
+        raw, self.unnamed = self.unnamed, None
+        if raw is not None and self.keeper is not None:
+            self.keeper.name(self.entry, raw, self.pending[0], record)
+
     def seen(self, record: JsonObject) -> None:
+        self.named(record)
         self.kind = verdict(record)
         if self.kind[0] == TIMED and self.keeper is not None:
             self.row = self.keeper.row(record, self.pending[0])
 
     def commit(self) -> None:
+        self.named(None)
         lineno, offset, length = self.pending
         kind, moment = self.kind
         if kind == TIMED and self.row != []:  # an empty row: the record feeds nothing, whatever is asked
@@ -236,6 +244,17 @@ class EntryStore:
                 note(f"{item.path} could not be pruned ({type(error).__name__}: {error})")
 
 
+def _still_there(path: Path) -> bool:
+    """Whether a listed transcript still exists; any other failure to read its state is a ``BurnError``."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise BurnError(f"cannot stat transcript {path}: {type(exc).__name__}: {exc}") from exc
+    return True
+
+
 class TranscriptCache(EntryStore):
     """The scan's reads through the kept entries: what may be used of each, and what a read keeps."""
 
@@ -246,13 +265,14 @@ class TranscriptCache(EntryStore):
         self.listings: dict[Path, list[Path]] | None = None
 
     def listed(self, root: Path, lister: Callable[[Path], list[Path]]) -> list[Path]:
-        """``lister(root)``, or this run's listing of it less the files gone since."""
+        """``lister(root)``, or this run's listing of it less the files gone since. A file whose state cannot be read
+        is not gone: a ``BurnError`` names it and the cause."""
         if self.listings is None:
             return lister(root)
         if root not in self.listings:
             self.listings[root] = lister(root)
         else:
-            self.listings[root] = [path for path in self.listings[root] if os.path.lexists(path)]
+            self.listings[root] = [path for path in self.listings[root] if _still_there(path)]
         return list(self.listings[root])
 
     def usable(self, path: Path, fd: int, full: bool, role: str) -> tuple[Entry | None, Proof]:

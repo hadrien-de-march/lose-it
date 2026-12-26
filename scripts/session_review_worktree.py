@@ -9,7 +9,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from session_review_git import GitReadError, blob, merge_base, neutral_repo
+from session_review_check_tests import tests_wait
+from session_review_git import GitReadError, PinnedDiff, blob, merge_base, neutral_repo
 from session_review_policy import RENDERED, Settings, UnknownKey, load_settings, with_rendered
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
@@ -120,6 +121,11 @@ def settings_at(here: Here) -> Settings:
     with neutral_repo(here.root) as repo:
         listed = repo.git("ls-tree", here.main_sha, "--", RENDERED).strip()
     return with_rendered(settings, main_text(here, RENDERED)) if listed else settings
+
+
+def tests_first(here: Here, diff: PinnedDiff, settings: Settings) -> bool:
+    """Whether the review job will ask for the tests of this change before the merge, as main says now."""
+    return tests_wait([change.path for change in diff.changes], main_text(here, CONFIG), settings)
 
 
 def local_settings(root: Path) -> Settings:

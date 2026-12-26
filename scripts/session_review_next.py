@@ -14,18 +14,23 @@ from session_review_quick import AFTERWARDS
 from session_review_reach import ChosenTests, tests_to_run
 from session_review_ready import own_route
 from session_review_run import Run
-from session_review_worktree import Here, Refused, settings_at
+from session_review_worktree import Here, Refused, settings_at, tests_first
 
 ME = "python3 scripts/session_review.py"
+#: What is said of the tests under ``fast_platform``, unless the change touches a path of ``tests_first_paths``.
+TESTS_AFTER = "under `fast_platform` the tests of this change run after its merge"
 #: A test run waits for a runner first; past this the command is stopped and says so.
 TESTS_SECONDS = 2 * 3600
 
 
-def tests_text(tests: ChosenTests, ready: bool, run_id: str, lent: bool = False) -> str:
-    """The server test run that a verdict without a HIGH needs beside it, and the changed tests it does not cover."""
+def tests_text(tests: ChosenTests, ready: bool, run_id: str, lent: bool = False, first: bool = True) -> str:
+    """The server test run that a verdict without a HIGH needs beside it, and the changed tests it does not cover.
+    *first* says whether the tests come before the merge: if not, no run is asked for."""
     names = "".join(f"  {path}\n" for path in tests.not_run)
     alone = (f"No server run covers {len(tests.not_run)} changed test files. Run them yourself and write the result "
              f"into the pull request:\n{names}\n" if names else "")
+    if not first:
+        return f"No test run is needed beside this review: {TESTS_AFTER}.\n\n{alone}"
     if not tests.files:
         return alone
     when = ("Start this now, beside the reviewer" if ready else
@@ -43,12 +48,15 @@ def run_tests(run: Run, here: Here) -> int:
     """Start the server test run of a review's own test files, chosen again from its commits; the script's exit code."""
     if here.head != run.head:
         raise Refused(f"review {run.run_id} is of {run.head[:12]} and this checkout is at {here.head[:12]}")
-    own = own_route(here.root)
-    if own and here.remote_head != here.head:
-        raise Refused(f"{here.head[:12]} is not on GitHub yet: push first, then run this again")
     with neutral_repo(here.root) as repo:
         diff = pinned_diff(repo, run.base, run.head)
     settings = settings_at(here)
+    if not tests_first(here, diff, settings):
+        print(f"Review {run.run_id} needs no test run: {TESTS_AFTER}.")
+        return 0
+    own = own_route(here.root)
+    if own and here.remote_head != here.head:
+        raise Refused(f"{here.head[:12]} is not on GitHub yet: push first, then run this again")
     files = tests_to_run(here.root, diff, settings.named_tests, settings.always_tests)
     if not files:
         print(f"No test file names the change of review {run.run_id}: it needs no test run.")
@@ -67,14 +75,14 @@ def _after_own(run: Run) -> str:
             f"  {ME} abandon {run.run_id} --reason type-missing")
 
 
-def launch_text(run: Run, tests: str = "", number: int = 0) -> str:
+def launch_text(run: Run, tests: str = "", number: int = 0, first: bool = True) -> str:
     """What the session does next: the exact call, the tests, and the way out when the agent type is not loaded.
-    *number* is the pull request a lent review is for."""
+    *number* is the pull request a lent review is for, *first* whether its tests come before the merge."""
     call = {"subagent_type": AGENT_TYPE, "model": "opus", "effort": "medium",
             "description": f"Session review {run.run_id}", "prompt": run.prompt}
     return (f"Review {run.run_id} is ready. Make this Agent call once, unchanged, from the main session, and send the "
             f"agent no message:\n\n{json.dumps(call, indent=1, ensure_ascii=False)}\n\n{tests}"
-            f"{after_lent(number, run.run_id) if number else _after_own(run)}")
+            f"{after_lent(number, run.run_id, first) if number else _after_own(run)}")
 
 
 def given_up(run: Run, reason: str, unsent: str) -> str:

@@ -101,6 +101,7 @@ def render_body(closing: Closing) -> str:
     ones whose last section it ticks, so the PR itself closes nothing."""
     trackers = sorted({tracker for tracker, _section in closing})
     parents = sorted({section.parent for _tracker, section in closing})
+    lanes = sorted({finding.grade.lane for _tracker, section in closing for finding in section.findings} - {""})
     rows = [f"| {finding.id.rsplit('#', 1)[1]} | {_cell(finding.text)} | `{finding.file}` | #{removal.pr} |"
             for _tracker, section in closing for finding in section.findings
             if (removal := finding.grade.removal) is not None]
@@ -111,8 +112,18 @@ def render_body(closing: Closing) -> str:
         "Defer Watchdog ticks them, and closes a tracker once its last section is ticked.", "",
         "A line is written only when the finding's quoted code is in no file on main, the function that held it is no "
         "longer defined, and one commit is shown to have removed it. What the check cannot see is a defect that lives "
-        "on under new code: judge that per row.", "",
+        "on under new code: judge that per row.", "", *_lane_note(lanes),
         "| Finding | What it said | File | Removed by |", "|---|---|---|---|", *rows, ""])
+
+
+def _lane_note(lanes: Sequence[str]) -> list[str]:
+    """The paragraph on the rows whose code stood in no function, or in one too short to look for; none without one."""
+    if not lanes:
+        return []
+    return ["Some rows rest on a removed lane instead of a function, because the code they quote stood in none, or in "
+            f"one too short to look for: {', '.join(f'`{lane}`' for lane in lanes)}. Main holds no file of that "
+            "folder, no commit moved one out of it, no file added since ever looked like a copy of the cited one, "
+            "and no text file but Markdown names it.", ""]
 
 
 def _cell(text: str) -> str:

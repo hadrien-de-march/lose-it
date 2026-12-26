@@ -200,6 +200,8 @@ _exec_metered() {
   # The poll floor (hstack#4872): an identical GET GitHub answered under this many seconds ago is served from the ETag
   # cache with no request; `.hstack.yaml` `gh_quota.poll_floor_seconds` sets it, the caller's environment overrides it.
   export HSTACK_GH_POLL_FLOOR_SECONDS="${HSTACK_GH_POLL_FLOOR_SECONDS:-60}"
+  # Where one-off scripts live: one that spends much of the bucket stops at the bulk floor (gh_quota_scratch.py).
+  export HSTACK_GH_SCRATCH_FOLDERS="${HSTACK_GH_SCRATCH_FOLDERS-*/scratchpad}"
   [ -f "$_quota_floor" ] && command -v python3 >/dev/null 2>&1 || return 0
   # One Python watches gh's stderr and runs the floor, where _exec_gh starts mktemp, tee and rm beside it.
   # -S: the helpers import the standard library only, and reading site-packages is half of a Python start.

@@ -1,4 +1,4 @@
-"""Full-rerun guard (loseit-reference-2026-12 a9): refuse a WHOLE suite or shard rerun when only failures need proving.
+"""Full-rerun guard (qtp-reference-2026-12 a9): refuse a WHOLE suite or shard rerun when only failures need proving.
 
 Re-proving a fix reruns only what failed: ``scripts/remote-tests.sh <the failing test files>``, never the whole suite
 (a ``remote-tests.sh`` call with no file list) and never a whole ``deploy-candidate.yml`` dispatch. The rule table is

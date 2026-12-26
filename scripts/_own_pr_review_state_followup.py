@@ -1,7 +1,7 @@
 """When a deferral's follow-up PR may defer its OWN new MEDIUM findings (hstack#4702).
 
-OPERATOR RULING 2026-11-23 (DECIDED on lose-it#18222, then its
-amendment "eventually make the review safe to avoid issues"): a follow-up PR —
+OPERATOR RULING 2026-11-23 (DECIDED on QuantTradingPoule#18222, then its
+amendment: the review is to be made safe, to avoid issues): a follow-up PR —
 one that fixes a ``deferred-medium`` tracker — follows the SAME deferral
 workflow as any parent. Rounds 1-2 of a MEDIUM-only verdict file a tracker plus
 the cross-link and merge; from round 3 the MEDIUMs are fixed in the PR. The
@@ -58,7 +58,7 @@ ORIGINALS_HEADING = "### Deferred originals"
 #: A follow-up at this depth or deeper fixes its MEDIUMs in place before :data:`DEPTH_DEFER_ROUND`.
 MAX_FOLLOWUP_DEPTH = 2
 #: The review round from which ``depth_limit`` no longer refuses (OPERATOR RULING
-#: 2026-11-26, "Why not [...] medium deferral", DECIDED on hstack#4959 comment
+#: 2026-11-26, DECIDED on hstack#4959 comment
 #: 7185702906): hstack#4891's round, counted the same way.
 DEPTH_DEFER_ROUND = 3
 

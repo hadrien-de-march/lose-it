@@ -229,22 +229,37 @@ def partition_memory(raw: object) -> PartitionMemory | None:
     return PartitionMemory(**{str(key): int(value) for key, value in raw.items()})
 
 
+#: The ``pytest.durations`` prefix of per-file seconds COMMITTED in the checkout (hstack#2745).
+COMMITTED_PREFIX = "committed:"
+
+
+def committed_map_and_lane(source: str) -> tuple[str, str]:
+    """``(path, lane)`` of ``committed:<path>[#<lane>]``; the lane is empty when the source ends with its path."""
+    text = source.removeprefix(COMMITTED_PREFIX)
+    if text.endswith(".json"):
+        return text, ""
+    path, _, lane = text.rpartition("#")
+    return path, lane
+
+
 def declared_duration_source(specification: dict[str, object]) -> str | None:
     """hstack#2745: the ONE reading of ``pytest.durations``, shared by the executor and the planner.
 
     Only an ABSENT key means byte-size weights. Any present value, ``null`` and falsy ones
-    included, must be ``run_snapshot`` or ``committed:<normalized repo-relative .json path>``.
+    included, must be ``run_snapshot`` or ``committed:<normalized repo-relative .json path>``,
+    the latter with ``#<lane>`` behind it to name one lane of a harvested table.
     """
     if "durations" not in specification:
         return None
     source = specification["durations"]
     if source == "run_snapshot":
         return "run_snapshot"
-    if isinstance(source, str) and source.startswith("committed:"):
-        relative = source[len("committed:"):]
+    if isinstance(source, str) and source.startswith(COMMITTED_PREFIX):
+        relative, lane = committed_map_and_lane(source)
         pure = PurePosixPath(relative)
         if (relative and pure.suffix == ".json" and not pure.is_absolute() and ".." not in pure.parts
-                and pure.as_posix() == relative and "\\" not in relative):
+                and pure.as_posix() == relative and "\\" not in relative
+                and lane == lane.strip() and not source.endswith("#")):
             return source
     raise ValueError(f"pytest.durations {source!r}: accepts run_snapshot or committed:<normalized repo-relative "
-                     ".json path> only; omit the key for byte-size weights")
+                     ".json path>[#<lane>] only; omit the key for byte-size weights")

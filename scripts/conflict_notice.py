@@ -1,6 +1,6 @@
 """The conflict notice a PR carries while it conflicts with its base: its marker and its text.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row b4a). One comment per PR,
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row b4a). One comment per PR,
 edited in place, never re-posted (``conflict_notify.py`` writes it; the board's conflict row, plan row b4b, reads it).
 The marker is JSON inside an HTML comment on the comment's first line, so both sides read the same facts: the head it
 was written for, since when the head conflicts, the conflicting files, the owner and the room member told, and whether

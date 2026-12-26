@@ -140,8 +140,7 @@ def source_tests(repo_root: Path, base: str, head: str, running: Collection[str]
     except GitReadError as error:
         raise GitError(f"the tests of the changed code cannot be chosen: {error}") from error
     vague = [path for path in code if "/" not in path and path in common]
-    unnamed = [path for path in code
-               if not named[path] and not TEST_FILE.fullmatch(path) and os.path.lexists(repo_root / path)]
+    unnamed = [path for path in code if not named[path] and not TEST_FILE.fullmatch(path)]
     chosen = set().union(*(named[path] for path in code if path not in vague)) - set(running)
     measured = known_seconds(table)
     seconds = {name: measured[name] + START_SECONDS for name in chosen if name in measured}

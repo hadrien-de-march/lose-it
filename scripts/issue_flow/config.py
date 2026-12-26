@@ -10,6 +10,7 @@ loads the config, so a typo stops the sync::
       timezone: Europe/Paris          # what a person reads; stored data stays UTC (default Europe/Paris)
       close_cap: 3                    # the most issues one `close --apply` closes (default 3)
       hourly_apply: false             # true lets the hourly job close and open pull requests (default false)
+      verify_on_review: true          # Agent Review verifies a ledger pull request's lines again (default true)
       sources:                        # the first source an issue matches owns it, so order matters
         - id: alarm-main-red          # lower-case words joined by dashes, unique
           kind: alarm                 # alarm | outage | tracker | finding | task
@@ -48,7 +49,8 @@ from zoneinfo import ZoneInfo
 from .model import Clears, ClosePath, Evaluator, Kind, Match, Source
 
 SECTION: Final = "issue_flow"
-KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "close_cap", "hourly_apply", "sources"})
+KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "close_cap", "hourly_apply",
+                         "verify_on_review", "sources"})
 SOURCE_REQUIRED: Final = frozenset({"id", "kind", "owner", "match", "close", "condition", "cap", "basis"})
 SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears"}
 MATCH_KEYS: Final = frozenset({"marker", "title", "labels", "authors", "not_authors"})
@@ -80,6 +82,7 @@ class Settings:
     timezone: ZoneInfo
     close_cap: int = DEFAULT_CLOSE_CAP
     hourly_apply: bool = False
+    verify_on_review: bool = True
 
 
 def _mapping(where: str, raw: object, allowed: frozenset[str],
@@ -213,6 +216,7 @@ def parse(path: str, config: Mapping[object, object]) -> Settings | None:
         timezone=_timezone(f"{where}.timezone", block.get("timezone", DEFAULT_TIMEZONE)),
         close_cap=_count(f"{where}.close_cap", block.get("close_cap", DEFAULT_CLOSE_CAP)),
         hourly_apply=_flag(f"{where}.hourly_apply", block.get("hourly_apply", False)),
+        verify_on_review=_flag(f"{where}.verify_on_review", block.get("verify_on_review", True)),
     )
 
 
@@ -235,11 +239,20 @@ def repo_of(path: str, config: Mapping[object, object]) -> str:
 def read(path: Path) -> Mapping[object, object]:
     """The ``.hstack.yaml`` at ``path`` as a mapping; a missing or unreadable file raises, naming it."""
     try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise IssueFlowConfigError(f"{path}: cannot be read: {type(exc).__name__}: {exc}") from exc
+    return loaded(str(path), text)
+
+
+def loaded(where: str, text: str) -> Mapping[object, object]:
+    """The text of a ``.hstack.yaml`` as a mapping; ``where`` names the file in every error."""
+    try:
         import yaml
 
-        config: object = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # PyYAML missing, the file missing or bad YAML: one answer, with the cause named
-        raise IssueFlowConfigError(f"{path}: cannot be read: {type(exc).__name__}: {exc}") from exc
+        config: object = yaml.safe_load(text)
+    except Exception as exc:  # PyYAML missing or bad YAML: one answer, with the cause named
+        raise IssueFlowConfigError(f"{where}: cannot be read: {type(exc).__name__}: {exc}") from exc
     if not isinstance(config, dict):
-        raise IssueFlowConfigError(f"{path}: is not a mapping")
+        raise IssueFlowConfigError(f"{where}: is not a mapping")
     return config

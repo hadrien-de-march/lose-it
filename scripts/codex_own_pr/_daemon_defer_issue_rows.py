@@ -57,7 +57,6 @@ _ISSUE_FIELD_TYPES: dict[str, type] = {
     "body": str,
     "labels": list,
 }
-_TITLE_PASS_FIELDS = ("number", "state", "title")
 _TRACKER_PASS_FIELDS = ("number", "state", "title", "labels", "body")
 
 # How many issues each query reads. ``gh`` paginates internally up to the limit,

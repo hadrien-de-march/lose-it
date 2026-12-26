@@ -27,6 +27,12 @@ DEFAULT_ETAG_CACHE_NAME = "gh-etag-cache"
 DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS = 120
 #: Optional, hstack#4341: the first-parent commits ``newest_green_quality_sha`` walks from the tip.
 DEFAULT_NEWEST_GREEN_SCAN_LIMIT = 20
+#: Optional: how long a green shard verdict is kept for its commit (0 = never), and the part of its own budget a walk
+#: may spend waiting for its turn (0 = never waits). See ``deploy_evidence_kept_verdict`` and ``deploy_evidence_turn``.
+DEFAULT_KEPT_VERDICT_MINUTES = 60
+DEFAULT_WALK_WAIT_SHARE_PERCENT = 50
+#: The most of its budget a walk may spend waiting: the rest is what it walks with.
+HIGHEST_WALK_WAIT_SHARE_PERCENT = 90
 #: ``deploy_evidence.partition_fence`` values, the default first.
 FENCE_MODES = ("assignment", "blob")
 
@@ -76,6 +82,10 @@ class EvidenceConfig:
     rate_limit_max_wait_seconds: int = DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS
     #: The most first-parent commits ``newest_green_quality_sha`` walks from the tip (``--limit`` overrides it).
     newest_green_scan_limit: int = DEFAULT_NEWEST_GREEN_SCAN_LIMIT
+    #: The longest a green shard verdict is used again for its commit (0 = walk every time).
+    kept_verdict_minutes: int = DEFAULT_KEPT_VERDICT_MINUTES
+    #: The part of its own budget, in percent, that a walk may wait for another one (0 = no walk waits).
+    walk_wait_share_percent: int = DEFAULT_WALK_WAIT_SHARE_PERCENT
 
     @property
     def state_path(self) -> Path:
@@ -168,8 +178,8 @@ def load(path: Path = CONFIG_PATH) -> EvidenceConfig:
         quality_run_title=_text(payload, "quality_run_title", path),
         quality_run_events=_names(payload, "quality_run_events", path),
         etag_cache_dir=_text(payload, "etag_cache_dir", path) if "etag_cache_dir" in payload else "",
-        rate_limit_max_wait_seconds=rate_limit_wait(payload, path),
-        newest_green_scan_limit=scan_limit(payload, path),
+        rate_limit_max_wait_seconds=rate_limit_wait(payload, path), walk_wait_share_percent=wait_share(payload, path),
+        newest_green_scan_limit=scan_limit(payload, path), kept_verdict_minutes=kept_minutes(payload, path),
     )
     _require_proof_contract(config, path)
     return config
@@ -214,6 +224,29 @@ def scan_limit(payload: dict[str, object], path: Path) -> int:
     if limit < 1:
         raise EvidenceConfigError(f"{path}: 'newest_green_scan_limit' must be >= 1, got {limit}")
     return limit
+
+
+def kept_minutes(payload: dict[str, object], path: Path) -> int:
+    """The optional life of a kept verdict; an omitted key is the default, a negative or malformed one refuses."""
+
+    if "kept_verdict_minutes" not in payload:
+        return DEFAULT_KEPT_VERDICT_MINUTES
+    minutes = _number(payload, "kept_verdict_minutes", path)
+    if minutes < 0:
+        raise EvidenceConfigError(f"{path}: 'kept_verdict_minutes' must be >= 0, got {minutes}")
+    return minutes
+
+
+def wait_share(payload: dict[str, object], path: Path) -> int:
+    """The optional share of its budget a walk may wait; an omitted key is the default, one out of range refuses."""
+
+    if "walk_wait_share_percent" not in payload:
+        return DEFAULT_WALK_WAIT_SHARE_PERCENT
+    share = _number(payload, "walk_wait_share_percent", path)
+    if not 0 <= share <= HIGHEST_WALK_WAIT_SHARE_PERCENT:
+        raise EvidenceConfigError(f"{path}: 'walk_wait_share_percent' must be from 0 to "
+                                  f"{HIGHEST_WALK_WAIT_SHARE_PERCENT}, got {share}")
+    return share
 
 
 def rule_bool(payload: dict[str, object], path: Path) -> bool:

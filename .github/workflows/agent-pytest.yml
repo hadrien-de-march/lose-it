@@ -1,8 +1,8 @@
 name: Agent pytest
 
 # `scripts/gated-pytest.sh --remote <pytest args>` (scripts/agent_pytest_remote.py) tests an agent's EXACT commit
-# here instead of on the development host (OPERATOR ORDER 2026-11-24: "use the bloody VPSs for the CI run",
-# "not the mac"). Ported from the reference consumer's agent-pytest.yml (qtp-reference-2026-12/b8a).
+# here instead of on the development host (OPERATOR ORDER 2026-11-24: CI and test runs belong on the VPS runners,
+# never on the Mac). Ported from the reference consumer's agent-pytest.yml (qtp-reference-2026-12/b8a).
 #
 # Exact commit: the caller pushes the SHA as a scratch tag (agent-pytest/<sha7>-<nonce>) so it is fetchable,
 # dispatches the default branch's copy of this file with `sha`, and the `tested` job checks out that SHA and refuses

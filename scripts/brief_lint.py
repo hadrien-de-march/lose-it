@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint a subagent brief for the launch-sizing lines it must carry (loseit-reference-2026-12, row a1).
+"""Lint a subagent brief for the launch-sizing lines it must carry (qtp-reference-2026-12, row a1).
 
 The grammar is EXACT LINES: a required line is ``<Key>: <value>`` alone on its line, its value matched in full by a
 bounded pattern. Nothing is inferred from words elsewhere in the brief, and a key given twice is refused as ambiguous.

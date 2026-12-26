@@ -39,7 +39,7 @@ class DaemonConfig:
     # ``InfrastructureGC.step`` once every ``gc_every_n_cycles`` polls
     # — default 60 polls ≈ 30 min at the default 30s interval. The
     # other knobs configure the helper scripts; defaults match the
-    # operator's "10-day + 50 GB" rule from the 2026-05-22 ENOSPC
+    # operator's 10-day and 50 GB rule from the 2026-05-22 ENOSPC
     # incident. Tunable via the same-named env vars at config-write
     # time so an operator can dial things up on a fast-filling host
     # without editing code.

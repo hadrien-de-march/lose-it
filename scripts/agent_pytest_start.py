@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start the run of ``gated-pytest.sh --remote``: its scratch tag, its dispatch, and what follows a lost dispatch.
 
-Ported from the reference consumer's ``pytest_offload_start.py`` (loseit-reference-2026-12/n38), where ten dispatches of
+Ported from the reference consumer's ``pytest_offload_start.py`` (qtp-reference-2026-12/n38), where ten dispatches of
 one evening ran into their time limit, created no run, and each kept its slot for about 20 minutes.
 
 A dispatch that failed, or got no answer in time, is LOST: its run is looked up by request id and followed when found.

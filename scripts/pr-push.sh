@@ -163,7 +163,7 @@ fi
 # the guard set below spend minutes. The git pre-push hook runs them again on the pushed commit, for the pushes that
 # do not come through here. No declared rule runs nothing. It gets the push's arguments, so a forwarded branch that is not
 # checked out is not judged by the checked-out one. Donor: the reference consumer's prepush_static.py
-# (loseit-reference-2026-12/n7).
+# (qtp-reference-2026-12/n7).
 static_rules="${script_dir}/prepush_static_rules.py"
 case "$lane_kind" in
   skip\ *) ;;
@@ -242,7 +242,7 @@ esac
 # host, against the HEAD this push sends. A red guard refuses the push (exit 4) unless the base is red the same way
 # (a WARN naming the base run); no runner result exits 75 and pushes nothing. No declared guard runs nothing.
 # `<PREFIX>_PREPUSH_GUARDS=skip:<reason>` (`HSTACK_` here; `pr_push.prepush_guards_mode: off` hands the set to a consumer's own) skips only an approved waiver (scripts/prepush_route.py). Donor: the
-# reference consumer's prepush_guards.py, prepush_route.py, prepush_inherited_red.py (loseit-reference-2026-12/b1).
+# reference consumer's prepush_guards.py, prepush_route.py, prepush_inherited_red.py (qtp-reference-2026-12/b1).
 guards="${script_dir}/prepush_guards.py"
 # `pr_push.prepush_guards_mode: off`: this repository runs its own guard set, so the canonical script is never loaded.
 case "$guards_mode:$lane_kind" in

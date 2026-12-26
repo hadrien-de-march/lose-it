@@ -164,8 +164,8 @@ def _dispatch_orchestrated_defer(
                     "the merge on the next poll cycle).", pr_number)
         return True
     # hstack#1134: a pure MEDIUM-only verdict (HIGH=0, MEDIUM/LOW≥1,
-    # DESIGN_CONFLICT=0) is NEVER an operator decision — CLAUDE.md
-    # Rule 2/3 mandate the auto-defer path. If medium-only
+    # DESIGN_CONFLICT=0) is NEVER an operator decision:
+    # Agent PR Review Rule 2/3 mandate the auto-defer path. If medium-only
     # orchestration could not complete THIS cycle (transient gh
     # failure, preflight not yet green, head re-probe race) and it
     # posted no defer comment, do NOT spawn a parent LLM session:

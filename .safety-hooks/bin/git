@@ -1693,8 +1693,8 @@ subcommand_idx="$_subcommand_at"
 args=("$@")
 subcommand="${args[$subcommand_idx]:-}"
 invoked_subcommand="$subcommand"
-# A push may start workflow runs: it voids every cached `gh run` answer once that store exists (gh_porcelain_cache.py).
-[ "$subcommand" != push ] || { _pd="${HSTACK_GH_QUOTA_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/hstack/gh-quota}/porcelain-cache"; [ ! -d "$_pd" ] || touch "$_pd/all.dropped" || echo "hstack/git: could not mark $_pd/all.dropped; a cached gh run answer may stay up to 60 s old" >&2; }
+# Once the porcelain store exists, a push voids the cached gh answers of the repositories it reaches (gh_porcelain_push.py), and of every repository on any doubt: the helper's own, or a helper that cannot run.
+[ "$subcommand" != push ] || { _pd="${HSTACK_GH_QUOTA_DIR:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/hstack/gh-quota}/porcelain-cache"; [ ! -d "$_pd" ] || { _spell_own_wrapper_dir && _pg="$(_resolve_real_git && printf '%s' "$_real_git_bin")" && python3 -S "$_own_spelling/gh_porcelain_push.py" push "$_pd" "$_pg" "$subcommand_idx" "$@"; } || touch "$_pd/all.dropped" || echo "hstack/git: could not mark $_pd/all.dropped; a cached gh answer may stay up to 60 s old" >&2; }
 
 _effective_git_dir "$@"
 work_tree_override=""

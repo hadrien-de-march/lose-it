@@ -2,7 +2,7 @@
 """``scripts/check_standing_programmes.py``: an operator-ruled plan never stalls with nothing in flight.
 
 OPERATOR RULING 2026-11-14 ~12:58 Paris: a ruled seven-PR plan stalled for 11 h after its first PR. The rule ("Ruled
-programmes never stall", managed CLAUDE.md block): an open programme has an agent or a PR in flight until its plan is
+programmes never stall", canonical rules block): an open programme has an agent or a PR in flight until its plan is
 done. The header format, the in-flight sources and the rows' states are ``docs/standing-programmes.md``.
 
 Plan files are the ``standing_programmes.plan_globs`` of the BASE branch's ``.hstack.yaml`` (default

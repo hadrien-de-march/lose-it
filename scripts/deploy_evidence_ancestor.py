@@ -32,7 +32,7 @@ EXEMPT_FILES = ("CHANGELOG.md",)
 COMPARE_FILE_CAP = 300
 CompareCache = dict[str, dict[str, object]]
 #: ``credit(ancestor, changed)``: ``""`` when other evidence on the target covers ``changed``, else why
-#: not (``deploy_evidence_agent_pytest.Credit``, loseit-reference-2026-12/b8b).
+#: not (``deploy_evidence_agent_pytest.Credit``, qtp-reference-2026-12/b8b).
 AncestorCredit = Callable[[str, tuple[str, ...]], str]
 #: The name of the diagnostic row :func:`fenced_row` builds: never a shard's.
 FENCED_RUN = "<full run refused by the partition fence>"

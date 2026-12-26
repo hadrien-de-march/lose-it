@@ -584,7 +584,7 @@ def _scenario_design_conflict_rejects() -> _Scenario:
 
 
 def _scenario_green_review_row_without_verdict_rejects() -> _Scenario:
-    # hstack#4158 (lose-it#18925): the rollup's Agent PR Review row
+    # hstack#4158 (QuantTradingPoule#18925): the rollup's Agent PR Review row
     # is COMPLETED/SUCCESS, but no PASS or FAIL verdict comment exists for the
     # head. A green row alone is not a review, so the gate refuses (hstack#4173:
     # every other scenario ships a parsed verdict, so none of them covers this).

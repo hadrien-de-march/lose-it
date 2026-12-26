@@ -28,7 +28,7 @@ DEFAULT_ROOT = "~/.claude/projects"
 DEFAULT_STATE_FILE = "~/.hstack/claude-usage-calibration.jsonl"
 DEFAULT_SESSIONS_DIR = "~/.claude/sessions"
 DEFAULT_HOURS = 3.0
-# PROVENANCE: OPERATOR DIRECTIVE 2026-10-21 "burn only 0.5% of weekly limit max per hour".
+# PROVENANCE: OPERATOR DIRECTIVE 2026-10-21, at most 0.5% of the weekly limit per hour.
 DEFAULT_BUDGET_PERCENT_PER_HOUR = 0.5
 # PROVENANCE: the seven_day rate-limit window; a limit record older than a week is stale.
 LIMIT_LOOKBACK_HOURS = 168.0

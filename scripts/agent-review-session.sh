@@ -31,7 +31,7 @@ SESSION_REVIEW_MODULES=(
   session_review_reach session_review_extract session_review_github session_review_lent session_review_answer
   session_review_check session_review_check_log session_review_check_repo session_review_check_tests
   session_review_draw session_review_merge session_review_unposted session_review_scene session_review_doubt
-  session_review_comments session_review_proof
+  session_review_comments session_review_proof fast_platform_rule
 )
 
 session_log() { echo "[agent-review] session review: $*"; }

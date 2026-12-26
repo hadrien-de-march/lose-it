@@ -20,7 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from session_review_policy import SettingsError, load_settings  # noqa: E402
+from fast_platform_rule import enabled  # noqa: E402
+from session_review_policy import load_settings  # noqa: E402
 
 #: As in session_review_check_tests.py, not imported from it: a repository may keep its own copy of that file.
 OWN_ROUTE, WORKFLOW, REMOTE_WORKFLOW = "scripts/remote-tests.sh", "deploy-candidate.yml", "agent-pytest.yml"
@@ -92,12 +93,21 @@ def _setting(root: Path) -> Iterator[str]:
     text = _text(root, CONFIG)
     try:
         mode = load_settings(text, CONFIG).mode if text else "off"
-    except SettingsError as error:
+        enabled(text, CONFIG)
+    except ValueError as error:
         yield str(error)
         return
     if _loader_mode(text) != mode:
         yield (f"{CONFIG} says mode {mode} and the review job reads {_loader_mode(text)}: write `review:`, `session:` "
                "and `mode:` on their own lines, with 0, 2 and 4 spaces before them")
+
+
+def _mains_rule(text: str) -> Iterator[str]:
+    """What is wrong with main's ``fast_platform``. Its ``review.session`` is read, and refused, by `settings_at`."""
+    try:
+        enabled(text, f"main's {CONFIG}")
+    except ValueError as error:
+        yield str(error)
 
 
 def _jobs(root: Path, name: str) -> Mapping[str, Mapping[str, object]]:
@@ -124,7 +134,18 @@ def _rights(root: Path) -> Iterator[str]:
         yield f"no workflow has a job `{JOB}` that runs agent-review.sh"
 
 
-def _tests(root: Path) -> Iterator[str]:
+def _tests_can_wait(text: str) -> bool:
+    """Whether a change can wait for its tests at all where *text* is the setting: not under ``fast_platform`` with an
+    empty ``tests_first_paths``. A setting that cannot be read asks for the tests; the caller names its error."""
+    try:
+        return not enabled(text, CONFIG) or load_settings(text, CONFIG).tests_first_paths != ()
+    except ValueError:  # why: `_setting` or `_mains_rule` names it in the same answer; the tests stay asked for
+        return True
+
+
+def _tests(root: Path, setting: str) -> Iterator[str]:
+    if not _tests_can_wait(setting):
+        return
     if own_route(root):
         if not _text(root, f".github/workflows/{WORKFLOW}"):
             yield f".github/workflows/{WORKFLOW} is not there: no test run can count"
@@ -139,11 +160,14 @@ def _tests(root: Path) -> Iterator[str]:
                "set `agent_pytest.recorder_runner_labels` to another class of runner")
 
 
-def missing_pieces(root: Path) -> list[str]:
-    """Everything the checkout at *root* lacks, in words; empty when a session review can count."""
-    found = [*_files(root), *_hook(root), *_setting(root)]
+def missing_pieces(root: Path, main_setting: str | None = None) -> list[str]:
+    """Everything the checkout at *root* lacks, in words; empty when a session review can count. *main_setting*: main's
+    ``.hstack.yaml``, by which the review job decides whether a change waits for its tests; without it, the
+    checkout's own is read."""
+    setting = _text(root, CONFIG) if main_setting is None else main_setting
+    found = [*_files(root), *_hook(root), *_setting(root), *(_mains_rule(main_setting) if main_setting else ())]
     try:
-        return [*found, *_rights(root), *_tests(root)]
+        return [*found, *_rights(root), *_tests(root, setting)]
     except ImportError:
         return [*found, "PyYAML is not installed here, so the workflows cannot be read"]
     except Exception as error:  # noqa: BLE001 - PyYAML's own errors, or a workflow of another shape: named, never passed

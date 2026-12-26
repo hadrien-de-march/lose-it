@@ -323,7 +323,7 @@ STEP_BACK_FP=""
 # Locate the hstack source tree the registry shim imports from. The
 # claude daemon often supervises non-hstack repos (loseit/loseit/ds), but
 # the registry module lives under hstack. ``$HSTACK_REPO`` is the
-# canonical resolver per CLAUDE.md; fall back to the daemon script's
+# canonical resolver; fall back to the daemon script's
 # own ``hstack-repo`` ancestor if it happens to live inside one (e.g.
 # the daemon ran out of $HSTACK_REPO itself).
 _registry_resolve_hstack_src() {

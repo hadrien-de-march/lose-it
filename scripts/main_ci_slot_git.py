@@ -20,7 +20,7 @@ Three answers are kept apart and never collapsed into one another:
 MEMOISED PROCESS-WIDE, definitive answers only. One ledger flush asks the same
 ``(sha, run_head)`` question from several call sites, once per pending SHA per
 completed run (the donor measured a converger holding the host-wide lock 40+
-minutes re-deriving identical answers, lose-it#10926). Two commits
+minutes re-deriving identical answers, QuantTradingPoule#10926). Two commits
 that both exist have a FIXED ancestry, so ``is_ancestor``'s True and its
 full-history False are remembered — for full 40-hex SHAs only, never a ref
 that can move — keyed by ``(repo_root, sha, run_head)`` so two checkouts never

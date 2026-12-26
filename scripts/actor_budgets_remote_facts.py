@@ -76,21 +76,37 @@ def _hours_before(facts: Mapping[str, object], epoch: float) -> float:
     return (at - epoch) / 3600
 
 
-def volume_used(facts: Mapping[str, object], path: Path, max_age: datetime.timedelta) -> tuple[float, str]:
+def volume_used(facts: Mapping[str, object], path: Path, now: datetime.datetime,
+                max_age: datetime.timedelta) -> tuple[float, str]:
     """(the research volume's used GiB, its text). The box reads it with its extent walk, so it is older than ``at``:
-    refused with no time of its own, or past ``max_age``."""
+    refused with no time of its own, or when it is itself past ``max_age`` at ``now``, however fresh the facts are."""
     used, read_at = _number(facts, "used_gib", path), _number(facts, "folder_unique_at", path)
     assert used is not None and read_at is not None
     hours, bound = _hours_before(facts, read_at), max_age.total_seconds() / 3600
-    if hours > bound:
-        raise ProbeError(f"{path}: `used_gib` was read {hours:.1f} h before the facts, past the {bound:g} h bound: "
-                         "the box's extent walk stopped")
+    age = (now.timestamp() - read_at) / 3600
+    if age > bound:
+        raise ProbeError(f"{path}: `used_gib` was read {hours:.1f} h before the facts and is {age:.1f} h old, past the "
+                         f"{bound:g} h bound: the box has given no newer reading of its volume")
     return used, f"{DISK_SOURCE} {used:.1f} GiB, read {hours:.1f} h before the facts"
 
 
+def _unsized(unmeasured: Mapping[object, object]) -> str:
+    """The folders with no size under the cause the box recorded: at most ``NAMES_SHOWN`` causes, and names of each."""
+    causes: dict[str, list[str]] = {}
+    for name, cause in sorted((str(name), cause) for name, cause in unmeasured.items()):
+        causes.setdefault(" ".join(str(cause or "no cause recorded").split()), []).append(name)
+    shown = []
+    for cause, names in list(causes.items())[:NAMES_SHOWN]:
+        more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
+        shown.append(f"{', '.join(names[:NAMES_SHOWN])}{more} ({cause})")
+    if others := sum(len(names) for names in list(causes.values())[NAMES_SHOWN:]):
+        shown.append(f"{others} more for other causes")
+    return f"{len(unmeasured)} folder(s) with no size: {', '.join(shown)}"
+
+
 def folder_notes(facts: Mapping[str, object]) -> list[str]:
-    """The largest research folder and the folders with no size, as text only: ``du`` counts a block that copies
-    share once in EACH folder, so these sizes are never added up."""
+    """The largest research folder and the folders with no size, each with its cause, as text only: ``du`` counts a
+    block that copies share once in EACH folder, so these sizes are never added up."""
     folders, unmeasured, started = (facts.get(key) for key in ("folder_gib", "folder_unmeasured", "folder_gib_started"))
     sizes = {str(name): float(size) for name, size in folders.items()
              if isinstance(size, int | float)} if isinstance(folders, dict) else {}
@@ -100,10 +116,8 @@ def folder_notes(facts: Mapping[str, object]) -> list[str]:
         since = (f", walk started {_hours_before(facts, started):.1f} h before the facts"
                  if isinstance(started, int | float) else "")
         notes.append(f"largest folder {largest}, {sizes[largest]:.1f} GiB with the blocks it shares{since}")
-    missed = sorted(map(str, unmeasured)) if isinstance(unmeasured, dict) else []
-    if missed:
-        more = f" and {len(missed) - NAMES_SHOWN} more" if len(missed) > NAMES_SHOWN else ""
-        notes.append(f"{len(missed)} folder(s) with no size: {', '.join(missed[:NAMES_SHOWN])}{more}")
+    if isinstance(unmeasured, dict) and unmeasured:
+        notes.append(_unsized(unmeasured))
     return notes
 
 
@@ -127,7 +141,7 @@ def document(name: str, path: Path, repo: str, now: datetime.datetime,
     """The measure document of research box ``name`` from its facts file ``path``, its chain charged to ``repo``."""
     facts = load_facts(path)
     taken = measured_at(facts, path, now, max_age)
-    used, said = volume_used(facts, path, max_age)
+    used, said = volume_used(facts, path, now, max_age)
     disk: dict[str, object] = {"status": "measured", "private_bytes": int(used * GIB), "net_status": "unmeasured",
                                "source": DISK_SOURCE}
     actor = {"actor": f"{repo} (no agent)", "kind": "repo", "repo": repo, "runtime": "none", "label": "",

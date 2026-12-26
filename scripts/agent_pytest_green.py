@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The exact-commit route's record of its green runs, so a push never re-runs tests already green at its commit.
 
-Ported from the reference consumer's ``pytest_offload_green.py`` (loseit-reference-2026-12/n8). ``settle`` writes one file
+Ported from the reference consumer's ``pytest_offload_green.py`` (qtp-reference-2026-12/n8). ``settle`` writes one file
 per run, only after ``agent_pytest_remote`` read the sealed artifact and proved that it names this commit, with pytest's
 exit 0. ``reusable`` accepts a record for a selection only when ALL of this holds:
 

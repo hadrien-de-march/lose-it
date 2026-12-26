@@ -4,15 +4,15 @@ QTP DECIDED #18222 c7273961784 + c7273970531: under ``review.medium_trackers.mod
 posts one section COMMENT on an open, unsealed ``Deferred MEDIUM findings, theme <theme>`` tracker. The format lives
 in ``_deferral_theme_sections``, the theme map in ``_deferral_theme_map``; ``docs/plans/theme-medium-trackers.md``.
 
-Lifecycle (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/lose-it#18222, hstack#5572): *"when a
-tracker issue is merged it closes, if there is no new deferral tracker around it it does not open"*. A tracker is
+Lifecycle (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222, hstack#5572): a tracker
+closes when its follow-up merges, and none opens while no new deferral needs one. A tracker is
 filed only when no OPEN one can take the section; the follow-up naming it with ``Fixes #N`` closes it once
 (``_deferral_theme_close``); a CLOSED tracker never takes, blocks or dedupes a later deferral, and nothing here
 reopens an issue. Why comments: concurrent deferrals never lose a section (a body edit cannot be compare-and-swapped).
 A local lock on (repo, theme) serialises the choice and the filing on one host.
 
-The 16 KB cap (OPERATOR RULING 2026-12-13, DECIDED on lose-it#18222, c7666382663; ``_deferral_theme_cap``)
-supersedes "a theme keeps ONE open tracker, whatever its size" (hstack#5669, hstack#5594; DECIDED c7301654304): a
+The 16 KB cap (OPERATOR RULING 2026-12-13, DECIDED on QuantTradingPoule#18222, c7666382663; ``_deferral_theme_cap``)
+supersedes the one-open-tracker-per-theme rule of any size (hstack#5669, hstack#5594; DECIDED c7301654304): a
 section joins the NEWEST open, unsealed tracker whose open sections plus it stay within ``BODY_BYTE_LIMIT``, as comments
 and as one review's material (``scope_fits``), else a new one is filed; one over the limit alone is its own tracker (the
 review limit still refuses a section whose OWN review material exceeds it, and a parent scope that would). A tracker

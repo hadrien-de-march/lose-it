@@ -214,7 +214,7 @@ class LiveFit:
     partial: bool = False  # a failed weekly calculation (uncounted records, non-finite): the row is INCOMPLETE
     warning: str = ""  # one line per cause (a failed weekly READ, a malformed candidate): the CLI warns, exit unchanged
     # Why the weekly transcript read failed (hstack#4871). It marks the OUTPUT incomplete in the ``weekly_read`` field
-    # and a text line, and is NOT ``partial``: "DECIDED: A. Keep exit 0" (hstack#4580, 2026-11-19) keeps the exit 0.
+    # and a text line, and is NOT ``partial``: the ruling DECIDED on hstack#4580 (2026-11-19) keeps the exit 0.
     weekly_read_why: str = ""
 
 

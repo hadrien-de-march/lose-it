@@ -4,7 +4,7 @@
     python3 scripts/actor_budgets_rebase.py capacity [--config PATH] [--day YYYY-MM-DD] [--write]
     python3 scripts/actor_budgets_rebase.py peak --on YYYY-MM-DD [--config PATH] [--apply --gh-user LOGIN]
 
-OPERATOR 2026-12-10 16:43 Paris, "Capacity now, peak on 12-17" (DECIDED on hstack#5607, comment 7591556439).
+OPERATOR 2026-12-10 16:43 Paris, capacity now, peak on 12-17 (DECIDED on hstack#5607, comment 7591556439).
 
 ``capacity`` prints (``--write``: writes into the marked block of ``--config``) each host's runner actors at an equal
 share of the box's RAM, CPUs and disk (``actor_budgets_capacity``), read from the newest line of the host's history.

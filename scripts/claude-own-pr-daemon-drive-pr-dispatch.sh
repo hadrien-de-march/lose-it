@@ -211,7 +211,7 @@ _drive_pr_try_daemon_defer() {
     _verdict_high_count="$(_verdict_section_count "$_verdict_body" HIGH)"
     _verdict_medium_count="$(_verdict_section_count "$_verdict_body" MEDIUM)"
     _verdict_low_count="$(_verdict_section_count "$_verdict_body" LOW)"
-    # DESIGN_CONFLICT must escalate per CLAUDE.md Rule 11 — NEVER
+    # DESIGN_CONFLICT must escalate (Agent PR Review Rule 11) — NEVER
     # auto-defer. Captured separately so the dispatch below can
     # short-circuit both defer modes when a DESIGN_CONFLICT finding
     # is present in the current-SHA verdict.

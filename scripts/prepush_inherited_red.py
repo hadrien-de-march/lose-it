@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A red the pushed head INHERITS from its base is a WARN of the pre-push guard set, never a refusal.
 
-Ported from the reference consumer's ``prepush_inherited_red.py`` (loseit-reference-2026-12/b1). With a few reds
+Ported from the reference consumer's ``prepush_inherited_red.py`` (qtp-reference-2026-12/b1). With a few reds
 already on the base, a guard that refused every red blocked every push, including pushes whose diff touched
 nothing the red test reads.
 
@@ -16,7 +16,7 @@ THE RULE. The failing tests of a guard's run are INHERITED when all of these hol
    configuration, nor an ``inputs`` prefix the guard declares;
 4. the probe at the merge base, run with the guard's own pytest options, fails the same test ids, read from a complete
    short summary like HEAD's (a probe with no result, a clipped summary, or a pass, refuses);
-5. each of those tests fails THE SAME WAY in both runs (loseit-reference-2026-12/n25): the same places
+5. each of those tests fails THE SAME WAY in both runs (qtp-reference-2026-12/n25): the same places
    (``tests/test_x.py:12: ...``) and the same error lines (``E ...``), in order, of its section of pytest's
    ``FAILURES``. The same id is not enough: a diff can break a test the base already fails, in another place.
    What two runs of one failure never share is masked (``_MASKS``) and nothing else. A test with no readable section

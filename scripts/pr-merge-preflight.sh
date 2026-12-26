@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pr-merge-preflight.sh — validate pre-merge preconditions for a PR.
 #
-# Canonical implementation of CLAUDE.md's "Pre-merge preconditions"
+# Canonical implementation of the "Pre-merge preconditions"
 # rule. Any agent or operator about to invoke ``gh pr merge`` must
 # run this script first. The script returns rc=0 ONLY when:
 #
@@ -14,7 +14,7 @@
 #   2. The Agent PR Review workflow has produced a verdict comment
 #      whose ``**SHA:** `<sha>``` line names the CURRENT head SHA.
 #      Verdict conclusion can be PASS or FAIL — both are acceptable
-#      because the downstream rules (CLAUDE.md Rules 1-3, ultramerge)
+#      because the downstream rules (HIGH, MEDIUM, deferral, ultramerge)
 #      decide whether the verdict ALLOWS merge. The precondition is
 #      only that the review actually RAN on the commit being merged.
 #
@@ -26,7 +26,7 @@
 #      ``if`` gate).
 #
 # Applies to PASS, FAIL, AND ultramerge merges alike. Ultramerge
-# relaxes ONLY CLAUDE.md Rule 1 (the HIGH-finding merge block); it
+# relaxes ONLY the HIGH-finding merge block (Agent PR Review Rule 1); it
 # does NOT waive these preconditions. Merging without a current-SHA
 # verdict — whether via UI before the workflow fires, after a
 # SKIPPED review job, or by racing CI — is a precondition violation
@@ -80,7 +80,7 @@
 #       A follow-up exists to LAND the deferred fix, not to restate it;
 #       merging a stub silently drops the deferred finding. (hstack#1073
 #       merged as an empty stub and #1074 had to redo the #1072 MEDIUMs;
-#       lose-it#2742 opened a follow-up carrying only a
+#       QuantTradingPoule#2742 opened a follow-up carrying only a
 #       coordination spec.) A ``docs/dispositions/`` record is a doc-only
 #       ARGUMENT that an issue is closable, never a fix, so it counts as
 #       bookkeeping here; outside this title-gated branch it is ordinary
@@ -1248,7 +1248,7 @@ fi
 # ``docs/dispositions/`` record, or an empty diff — has NOT addressed the
 # finding; merging it silently drops the deferred work (hstack#1073
 # merged as an empty stub and #1074 had to redo the #1072 MEDIUMs;
-# lose-it#2742 opened a follow-up carrying only a coordination
+# QuantTradingPoule#2742 opened a follow-up carrying only a coordination
 # spec). Refuse so the fix actually lands.
 #
 # ``docs/dispositions/`` holds issue-disposition records: a doc-only
@@ -1323,7 +1323,7 @@ ${disposition_note}
 A follow-up PR exists to LAND the fix for the findings deferred from its
 parent, NOT to restate them. Merging a stub silently drops the deferred
 work — hstack#1073 merged as an empty stub and #1074 had to redo the
-#1072 MEDIUMs; lose-it#2742 opened a follow-up carrying only a
+#1072 MEDIUMs; QuantTradingPoule#2742 opened a follow-up carrying only a
 coordination spec.
 
 Resolve before merging:
@@ -1682,7 +1682,7 @@ check_lines="$(printf '%s' "$pr_json" | jq -r --argjson advisory "$advisory_patt
     .status != "COMPLETED"
     or ((.conclusion // "") | IN("SUCCESS","SKIPPED","NEUTRAL") | not);
   # Same-head supersession (measured on hstack#1879). On a shared self-hosted pool a lane
-  # CANCELLED by saturation is normal disposal (CLAUDE.md "PR Merge Discipline"
+  # CANCELLED by saturation is normal disposal ("PR Merge Discipline"
   # Rule 5), and the rerun lands a SUCCESS row for the SAME check name on the
   # SAME head SHA. With no per-name resolution the stale CANCELLED twin blocked
   # the merge forever: nothing the PR could do cleared it except a new commit,
@@ -1707,9 +1707,9 @@ check_lines="$(printf '%s' "$pr_json" | jq -r --argjson advisory "$advisory_patt
   # never overrides a non-cancelled executed row of the same name: the newest
   # NON-cancelled executed row decides (hstack#4609), and a name whose executed
   # rows are all CANCELLED is read from them, as before.
-  # OPERATOR RULING 2026-11-10: "Change the rule": a CANCELLED check that never
+  # OPERATOR RULING 2026-11-10 changed the rule: a CANCELLED check that never
   # started is did-not-run, like SKIPPED (hstack#4129).
-  # OPERATOR RULING 2026-11-21: "Cancelled never beats SUCCESS" (hstack#4609).
+  # OPERATOR RULING 2026-11-21: a CANCELLED row never beats a SUCCESS (hstack#4609).
   def never_executed:
     .conclusion == "SKIPPED"
     or (.conclusion == "CANCELLED" and .typename == "CheckRun" and .started_at == "");
@@ -2682,7 +2682,7 @@ PRE-MERGE OK: PR #$PR is safe to merge against head SHA $head_sha
   - daemon-authored gate: $daemon_authored_summary
 
 This script does NOT decide whether the VERDICT allows merge — that
-is governed by CLAUDE.md Rules 1, 2, 3, and the ultramerge rule:
+is governed by the Agent PR Review Rules 1, 2, 3, and the ultramerge rule:
   - PASS / PASS-with-MEDIUMs: defer MEDIUMs via Rule 3, merge parent.
   - FAIL with HIGH ≥ 1: blocked by Rule 1 UNLESS the PR carries the
     ``ultramerge`` label or review.test_only_high above says DEFERRABLE.

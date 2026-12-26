@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The pre-push guard set `scripts/pr-push.sh` runs on a CI RUNNER before it pushes (loseit-reference-2026-12/b1).
+"""The pre-push guard set `scripts/pr-push.sh` runs on a CI RUNNER before it pushes (qtp-reference-2026-12/b1).
 
 Ported from the reference consumer's ``prepush_guards.py``, ``prepush_route.py`` and ``prepush_inherited_red.py``,
 which were its own guard list in code. Here the list is declared in ``.hstack.yaml`` (``pr_push.prepush_guards``,
@@ -11,7 +11,7 @@ which were its own guard list in code. Here the list is declared in ``.hstack.ya
   (``origin HEAD:topic`` reads ``topic``'s PR, whatever is checked out; ``pr_push_base_ref``).
 * **Parallel groups.** Guards of one ``group`` run at once, one runner job each; groups run in ascending order, and a
   red group stops the later ones (they are named NOT RUN).
-* **Reused green** (``agent_pytest_green``, loseit-reference-2026-12/n8): a guard whose files a run this host recorded
+* **Reused green** (``agent_pytest_green``, qtp-reference-2026-12/n8): a guard whose files a run this host recorded
   already proved green at HEAD is a PASS naming that run, with no second run and no slot.
 * **Skip rulings** (``prepush_route``): ``HSTACK_PREPUSH_GUARDS=skip:<reason>`` skips only an approved waiver of the
   base ref's registry, and every skipped guard is named.

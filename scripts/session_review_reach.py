@@ -3,8 +3,9 @@
 A reviewer who sees a call but not the function behind it grades a real defect too low, so the brief holds those bodies.
 They are a best effort, read by patterns and not by a parser: a body that is missing or cut short is never an error, and
 every called name whose body is not shown is listed.
-A reviewer who runs nothing misses what one test run shows, so a session verdict counts only beside a green server run
-of ``tests_to_run``: the session starts that run and the review job looks for it, both from the list computed here.
+A reviewer who runs nothing misses what one test run shows, so where tests come before the merge a session verdict counts
+only beside a green server run of ``tests_to_run``: the session starts it and the review job looks for it, both from
+the list computed here.
 Read from git objects only. Python 3.8 and the standard library only: the review job runs this file too.
 """
 
@@ -360,7 +361,7 @@ class ChosenTests:
 
 
 def always_asked(diff: PinnedDiff, always: tuple[str, ...]) -> tuple[str, ...]:
-    """The tests of ``always_tests`` that this change needs: all, or none when it changes pages (``.md``) alone."""
+    """The tests of ``always_tests`` that a test run of this change holds: all, or none when it changes pages (``.md``) alone."""
     return always if any(not change.path.endswith(".md") for change in diff.changes) else ()
 
 

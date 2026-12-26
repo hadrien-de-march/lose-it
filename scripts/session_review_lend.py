@@ -113,10 +113,11 @@ def refuse_open(api: Api, theirs: Theirs, pull: Pull, known: Known, diff: Pinned
         raise Refused(f"#{theirs.number}: {problem}")
 
 
-def after_lent(number: int, run_id: str) -> str:
-    """What the lender does once its reviewer has ended."""
+def after_lent(number: int, run_id: str, first: bool = True) -> str:
+    """What the lender does once its reviewer has ended; *first*: the tests come before the merge."""
+    when = "once its tests are green" if first else "at once, for its tests run after the merge"
     return (f"Its evidence is sent by itself when it ends. Then tell the session of #{number} what it found. The "
-            "review job reads it at its next run: once its tests are green, that session reruns the job Agent PR "
-            "Review of this head (gh run rerun RUN --job JOB).\n"
+            f"review job reads it at its next run: {when}, that session reruns the job Agent PR Review of this "
+            "head (gh run rerun RUN --job JOB).\n"
             "If the launch answers that the agent type is not found, give the review up; a session started later "
             f"can lend one:\n  python3 scripts/session_review.py abandon {run_id} --reason type-missing")

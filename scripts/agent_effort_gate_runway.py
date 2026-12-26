@@ -3,18 +3,20 @@
 
 The weekly limit ran out six times in seven days, once under a release agent that died on "You've hit your weekly
 limit". A Fable launch, or a SendMessage resume of a Fable subagent, is REFUSED while the account's measured runway is
-shorter than the time to the weekly reset: the runway is what the gauge's ``account`` line prints (the hours of weekly
-limit left at the account %/h of the last ``WINDOW_HOURS``, from the last weekly reading ``calibrate`` recorded), via
-``claude_usage_burn_account.account_runway``, never a second derivation.
+shorter than the time to the weekly reset: the runway is what the gauge's ``account`` line prints, via
+``claude_usage_burn_account.account_runway``, never a second derivation. It rests on the server's own percent and steps
+in the status line file when that file is fresh and nothing gives it to another login (``claude_usage_burn_direct``),
+which needs no scan of the transcripts; else on the last weekly reading ``calibrate`` recorded and the account %/h of
+the last ``WINDOW_HOURS``. That file has no slot for the Fable limit, so this guard reads the general weekly limit only.
 
 * The refusal names the runway hours, the hours to the reset and the alternative: the same task on Opus.
 * A ``Budget override: <reason>`` line passes, logged to ``budget-overrides.jsonl`` like the gate's other budget
   overrides; an empty reason does not pass.
-* An UNKNOWN runway only warns and allows: no usable weekly reading, a reading older than its own reset or than a week,
-  readings recorded under other weights, a reading with no reset instant, transcript records that cannot be counted, or
-  a gauge that cannot run (Python older than the gauge's). The calibration file records no account name, so a reading
-  from another account than the active one cannot be told apart: `calibrate` after a switch (a week reset or a lower
-  percent opens a new segment).
+* An UNKNOWN runway only warns and allows: no usable weekly reading (older than its own reset or than ``FRESH``, of
+  another account than the login in use, under other weights, with no reset instant), transcript records that cannot be
+  counted, or a gauge that cannot run (Python older than the gauge's).
+* The refusal, the warning and the logged override name the reading used and its age, and why the status line file was
+  not used when there is one.
 * A non-Fable launch is never refused or warned here: the guard is about the Fable pool's burn, and a warning on every
   launch would be noise that the long-term gate already covers.
 """
@@ -22,7 +24,7 @@ limit left at the account %/h of the last ``WINDOW_HOURS``, from the last weekly
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -46,32 +48,23 @@ class Measured(NamedTuple):
     to_reset: float | None
     per_hour: float
     why: str
+    source: str = ""
 
 
 def measure(now: float) -> Measured:
-    """The gauge's account runway at ``now``: its readings, its fit, its scan and ``account_runway``."""
+    """The gauge's account runway at ``now``: its readings, its fit and ``account_runway``, which scans the transcripts
+    only when the server's own steps give no rate."""
     from agent_effort_gate_window import general_fit
-    from claude_usage_burn_account import account_runway, login_calls, usable_reading
-    from claude_usage_burn_aggregate import aggregate
+    from claude_usage_burn_account import account_runway, scanned_burn
     from claude_usage_burn_calib import load_readings
-    from claude_usage_burn_model import DEFAULT_ROOT, DEFAULT_STATE_FILE, LIMIT_LOOKBACK_HOURS, Weights
-    from claude_usage_burn_scan import scan
+    from claude_usage_burn_model import DEFAULT_ROOT, DEFAULT_STATE_FILE, Weights
 
     end, weights = datetime.fromtimestamp(now, timezone.utc), Weights()
     state, root = Path(DEFAULT_STATE_FILE).expanduser(), Path(DEFAULT_ROOT).expanduser()
-    readings = load_readings(state)
-    reading, why = usable_reading(readings, weights, end)
-    if reading is None:  # cheap exit first: no transcript is scanned for a runway nothing can back
-        return Measured(None, None, 0.0, why)
-    start = end - timedelta(hours=WINDOW_HOURS)
-    result = scan(root, start, end, end - timedelta(hours=LIMIT_LOOKBACK_HOURS))
-    if result.uncounted():
-        return Measured(None, None, 0.0, f"{result.uncounted()} transcript record(s) of the account window could not "
-                                         "be counted, so the account rate is only a lower bound")
     rate = general_fit(state, now).rate
-    per_hour = aggregate(login_calls(result.calls, root), start, end).window.total.effective(weights) / WINDOW_HOURS / rate
-    runway = account_runway(root, readings, weights, rate, per_hour, end)
-    return Measured(runway.hours_left, runway.to_reset, per_hour, runway.why)
+    runway = account_runway(root, load_readings(state), weights, rate,
+                            lambda: scanned_burn(root, weights, rate, WINDOW_HOURS, end), WINDOW_HOURS, end)
+    return Measured(runway.hours_left, runway.to_reset, runway.per_hour or 0.0, runway.why, runway.source)
 
 
 def override_reason(tool_input: object) -> str | None:
@@ -91,7 +84,8 @@ def _refusal(what: str, runway: Measured, left: float, to_reset: float, empty: b
     return (f"{PREFIX}: {what} refused: the account's weekly-limit runway is {left:.1f} h at the measured account "
             f"rate of {runway.per_hour:.2f} %/h (the gauge's `account` line, last {WINDOW_HOURS:g} h), SHORTER than "
             f"the {to_reset:.1f} h to the weekly reset: it would run out {to_reset - left:.1f} h before the reset, "
-            f"and a Fable run burns that limit down faster.{stated} {ALTERNATIVE}")
+            f"and a Fable run burns that limit down faster. Read from: {runway.source or 'not stated'}.{stated} "
+            f"{ALTERNATIVE}")
 
 
 def _override_logged(what: str, runway: Measured, reason: str, audit: Path, session: object) -> str:
@@ -100,7 +94,7 @@ def _override_logged(what: str, runway: Measured, reason: str, audit: Path, sess
     entry: dict[str, object] = {
         "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session": session, "check": "runway",
         "what": what, "reason": reason, "hours_left": runway.hours_left, "hours_to_reset": runway.to_reset,
-        "account_percent_per_hour": runway.per_hour}
+        "account_percent_per_hour": runway.per_hour, "source": runway.source}
     append_override(log, entry)
     return (f"{PREFIX}: budget override (the account runway of {runway.hours_left:.1f} h is shorter than the "
             f"{runway.to_reset:.1f} h to the weekly reset); reason: {reason}; logged to {log}.")

@@ -37,8 +37,8 @@ from .model import DrainError, Reading
 from .trackers import Access
 
 EXIT_OK, EXIT_FINDINGS, EXIT_UNREADABLE, EXIT_TAKEN = 0, 1, 2, 3
-#: Seconds between two runs of each job.
-JOBS: Final = {"tick": 900, "dispatch": 600}
+#: The scheduled jobs: ``followup-<which>`` in ``launchd_jobs.py``.
+JOBS: Final = ("tick", "dispatch")
 READS_GITHUB: Final = frozenset({"plan", "tick", "dispatch"})
 
 
@@ -114,8 +114,7 @@ VERBS: Final[dict[str, Callable[[tick.Drain, argparse.Namespace, datetime], int]
 
 
 def _job(args: argparse.Namespace, repo: str, shell: Shell) -> int:
-    agent = launchd_job.Agent(repo, args.config.absolute(), Path.home(), shell, job=f"followup-{args.which}",
-                              script="followup_drain", verb=args.which, every_seconds=JOBS[args.which])
+    agent = launchd_job.Agent(repo, args.config.absolute(), Path.home(), shell, job=f"followup-{args.which}")
     if args.action == "status":
         return EXIT_OK if launchd_job.status(agent) else EXIT_FINDINGS
     if args.action == "render":
@@ -141,7 +140,7 @@ def _parser() -> argparse.ArgumentParser:
         verb.add_argument("--by", required=True, help="who builds it, for example the session's name")
     job = verbs.add_parser("job")
     job.add_argument("action", choices=("render", "install", "uninstall", "status"))
-    job.add_argument("--which", choices=tuple(JOBS), default="tick")
+    job.add_argument("--which", choices=JOBS, default="tick")
     return parser
 
 

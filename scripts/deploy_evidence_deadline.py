@@ -11,6 +11,7 @@ from typing import TypeVar
 
 _END: ContextVar[float | None] = ContextVar('deploy_evidence_deadline', default=None)
 _CALL_CAP: ContextVar[float | None] = ContextVar('deploy_evidence_call_cap', default=None)
+_BEFORE_CALL: ContextVar[Callable[[], None] | None] = ContextVar('deploy_evidence_before_call', default=None)
 # gh flags whose NEXT argument is a payload or header value, never part of naming the request.
 _VALUE_FLAGS = frozenset({'-f', '-F', '--field', '--raw-field', '-H', '--header', '--input'})
 _STDERR_TAIL = 400
@@ -26,6 +27,16 @@ class DeadlineExpired(RuntimeError):
 
 class CallStalled(RuntimeError):
     """One ``gh`` child outlasted its own cap while the shared budget still had time (hstack#6569)."""
+
+
+@contextmanager
+def before_each_call(hook: Callable[[], None]) -> Iterator[None]:
+    """Run ``hook`` before every child :func:`run` starts in this block (``deploy_evidence_turn``: give way there)."""
+    token = _BEFORE_CALL.set(hook)
+    try:
+        yield
+    finally:
+        _BEFORE_CALL.reset(token)
 
 
 @contextmanager
@@ -85,6 +96,8 @@ def pause(seconds: float, sleep: Callable[[float], None] = time.sleep) -> None:
 
 def run(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Bound only this check's gh child; no live workflow is cancelled."""
+    if (hook := _BEFORE_CALL.get()) is not None:
+        hook()
     left, cap = remaining(), _CALL_CAP.get()
     if left is None and cap is None:
         return subprocess.run(argv, capture_output=True, text=True, check=False, env=env)

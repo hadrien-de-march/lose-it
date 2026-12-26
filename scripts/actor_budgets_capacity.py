@@ -1,6 +1,6 @@
 """Capacity-share budgets of the remote CI hosts and the generated block they go in (actor-budgets-2026-12/8c).
 
-OPERATOR 2026-12-10 16:43 Paris, "Capacity now, peak on 12-17" (DECIDED on hstack#5607, comment 7591556439): a CI box's
+OPERATOR 2026-12-10 16:43 Paris, capacity now, peak on 12-17 (DECIDED on hstack#5607, comment 7591556439): a CI box's
 runner actors each get an equal share of the box's RAM, CPUs and disk now, and ``actor_budgets_rebase.py`` re-bases them
 to the 7-day measured peak x 1.5 on 2026-12-17. Both write ``actor_budgets.remote.budgets`` of ``.hstack.yaml`` between
 the two marker lines below, and nothing else of that file.

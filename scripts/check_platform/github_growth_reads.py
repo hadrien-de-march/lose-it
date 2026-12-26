@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
+from check_platform import open_listing
 from check_platform.context import TTL_SETTLED_SECONDS, Context, as_list, parse_instant, run_command
 from check_platform.github_growth_config import Settings
 from check_platform.rows import MeasureError
@@ -28,7 +29,8 @@ PAGE: Final = 100
 OPEN_PAGES: Final = 10
 #: 3 artifact pages, 1 cache usage, 4 run windows, 2 outcome counts and the stored count.
 CORE_CALLS: Final = 11
-#: 1 point per page of open PRs, 1 for the repository, 2 for the merged PRs' comments.
+#: 1 point per page of open PRs (none when another section read that shared listing first), 1 for the repository, 2
+#: for the merged PRs' comments.
 GRAPHQL_POINTS: Final = OPEN_PAGES + 3
 #: A filtered run count stops there (measured 2026-12-22 on a busy repository: 2,500 over 24 h, whose two halves read
 #: 1,822 and 2,486), so the day is counted in windows of RUN_WINDOW_HOURS and a count at the ceiling is refused.
@@ -129,32 +131,10 @@ def _part(value: object, key: str) -> object:
     return value.get(key) if isinstance(value, dict) else None
 
 
-def open_pull_requests(ctx: Context) -> tuple[list[dict[str, object]], int]:
-    """Every open PR with its two branches, and the newest PR's number when the first page was read."""
-    where = "gh api graphql (open PRs)"
-    found: list[dict[str, object]] = []
-    newest: list[dict[str, object]] = []
-    after = "null"
-    for _ in range(OPEN_PAGES):
-        repository = _uncached(ctx, (
-            f"query{{{_repository(ctx)}{{open:pullRequests(states:OPEN,first:{PAGE},after:{after})"
-            "{nodes{number headRefName baseRefName}pageInfo{hasNextPage endCursor}}"
-            "newest:pullRequests(last:1){nodes{number}}}}")).get("repository")
-        listing = _part(repository, "open")
-        found += as_list(_part(listing, "nodes"), where)
-        newest = newest or as_list(_part(_part(repository, "newest"), "nodes"), where)
-        page = _part(listing, "pageInfo")
-        if _part(page, "hasNextPage") is False:
-            return found, max((count(pr, "number", where) for pr in [*newest, *found]), default=0)
-        after = json.dumps(_part(page, "endCursor"))
-        if after == "null":
-            raise MeasureError(where, "a page carries neither its end nor a cursor to the next one")
-    raise MeasureError(where, f"more than {OPEN_PAGES * PAGE} open PRs; the listing is refused, never cut")
-
-
 def read_refs(ctx: Context, _settings: Settings) -> Reading:
     require_origin(ctx)
-    open_prs, newest = open_pull_requests(ctx)  # before the branches, so a PR opened since is above ``newest``
+    # Before the branches, so a PR opened since is above ``newest``.
+    open_prs, newest = open_listing.open_prs_and_newest(ctx, OPEN_PAGES)
     refs = parse_refs(git(ctx, "ls-remote", "--symref", "origin"))
     # A clone behind origin counts fewer dead branches, never more.
     commits = frozenset(git(ctx, "rev-list", f"origin/{refs.default}").split())

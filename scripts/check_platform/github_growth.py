@@ -1,6 +1,6 @@
 """The ``github`` section: what is piling up on GitHub, how fast, and what to do about it.
 
-Programme loseit-reference-2026-12, row n16, ported from the reference consumer's ``github`` section.
+Programme qtp-reference-2026-12, row n16, ported from the reference consumer's ``github`` section.
 
 Grading: FAIL only past a limit GitHub publishes (its page is cited beside the constant); the target says when that is a
 recommended maximum (:data:`ADVICE`) and not an enforced one. Every other bound is UNVALIDATED and grades WARN at most.

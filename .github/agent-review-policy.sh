@@ -32,8 +32,8 @@
 # reviewer CLI accepts (codex none|minimal|low|medium|high|xhigh;
 # grok and claude low|medium|high|xhigh).
 #
-# OPERATOR DIRECTIVE 2026-09-21: lowered high -> medium, for EVERY reviewer
-# ("set MAX_EFFORT_REVIEW_AGENT to medium"). This reverses the 2026-09-20
+# OPERATOR DIRECTIVE 2026-09-21: lowered high -> medium, for EVERY reviewer.
+# This reverses the 2026-09-20
 # directive that had raised it medium -> high one day earlier.
 # The ceiling is the only place that can RAISE the effort: because it is a
 # maximum, setting CODEX_REVIEW_REASONING_EFFORT="high" in the environment while

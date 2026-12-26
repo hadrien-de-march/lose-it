@@ -19,7 +19,7 @@ The tracker this deferral files follows ``review.grades_originals`` as usual.
 Forcing a manifest was rejected: hstack's own reviewer never grades originals, so
 the stale-inventory rule would refuse every verdict of the next follow-up.
 
-DECIDED (operator, 2026-11-26, "Why not [...] medium deferral", hstack#4959
+DECIDED (operator, 2026-11-26, hstack#4959
 comment 7185702906). Safeguard 2 stopped the chain at depth 2: a follow-up of a
 follow-up fixed its MEDIUMs in place with no round bound, and #4959 went nine
 review rounds that way. From review round :data:`DEPTH_DEFER_ROUND`, the same

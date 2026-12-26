@@ -66,10 +66,11 @@ class CallKeeper:
         return (kind, first, second), Call(instant(moment), self.origin.project, self.origin.session, role, agent,
                                            model, given, written, reused, output, tuple(tools))
 
-    def name(self, entry: Entry, raw: bytes, lineno: int) -> None:
-        """A main transcript's complete line applied to the kept names of its session."""
+    def name(self, entry: Entry, raw: bytes, lineno: int, record: JsonObject | None = None) -> None:
+        """A main transcript's complete line applied to the kept names of its session; ``record``: the line decoded."""
         if self.role == "main":
-            name_line(entry.names, entry.name_fails, raw, f"transcript {self.path}:{lineno}", entry.name_marks)
+            name_line(entry.names, entry.name_fails, raw, f"transcript {self.path}:{lineno}", entry.name_marks,
+                      record)
 
 
 def cached_records(cache: TranscriptCache, result: ScanResult, path: Path, where: tuple[Origin, Bounds],
@@ -91,7 +92,8 @@ def cached_records(cache: TranscriptCache, result: ScanResult, path: Path, where
 
 def transcript_names(cache: TranscriptCache, path: Path) -> NameFound | None:
     """``claude_usage_burn_labels.transcript_name_fails`` from the kept names, reading only what was appended since;
-    None when the file cannot be read, so the caller's own read reports it."""
+    None when the file is missing, so the caller tells an optional path from a listed one. Any other failed read is the
+    result's one named failure: a second read that succeeds would hide it."""
     tail: list[tuple[bytes, int]] = []
 
     def read(raw: bytes, lineno: int, seen: Seen) -> tuple[CallKey, Call] | None:
@@ -105,8 +107,10 @@ def transcript_names(cache: TranscriptCache, path: Path) -> NameFound | None:
     try:
         for _ in cache.records(path, True, (None, None), limit_candidate, read, lambda count: None, keeper):
             pass
-    except OSError:  # why: the caller reads the file itself then, and reports this error by name
+    except FileNotFoundError:  # why: only the caller knows whether this path had to exist
         return None
+    except OSError as exc:
+        return {}, [("", f"transcript {path}: {type(exc).__name__}: {exc}")]
     if keeper.entry is None:
         return None
     names, fails, marks = dict(keeper.entry.names), list(keeper.entry.name_fails), dict(keeper.entry.name_marks)

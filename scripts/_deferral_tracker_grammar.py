@@ -42,11 +42,12 @@ NON_ORIGINALS_HEADING_RE = re.compile(
 _NUMBERED_RE = re.compile(r"^ {0,3}\d{1,4}[.)][ \t]+(\S.*)$")
 #: The first ``path:line`` a numbered item's first line cites: the path holds a ``/`` or a ``.``.
 _PATH_LINE_RE = re.compile(r"([^\s:\[\]`*()]*[./][^\s:\[\]`*()]*):(\d+)\b")
+_BARE_FILE_NAMES = frozenset({"Dockerfile", "Makefile", "CODEOWNERS", "LICENSE", "Procfile", "Justfile"})
 #: The first backticked file a numbered item's first line names without a line: a ``/`` in it, or a short extension
-#: (``date.fromisoformat`` is a call). The whole backtick run delimits it: a double-backtick span starts at its first.
-_PATH_ONLY_RE = re.compile(
-    r"(?<!`)(?P<run>`+)(?P<path>(?:[\w.-]+/)+[\w.-]+|[\w-][\w./-]*\.[A-Za-z][A-Za-z0-9]{0,7})(?P=run)(?!`)"
-)
+#: (``date.fromisoformat`` is a call), or a name that takes none. The whole backtick run delimits it: a double-backtick span starts at its first.
+_PATH_ONLY_RE = re.compile(r"(?<!`)(?P<run>`+)(?P<path>(?:[\w.-]+/)+[\w.-]+|[\w-][\w./-]*\.[A-Za-z][A-Za-z0-9]{0,7}|"
+                           + "|".join(_BARE_FILE_NAMES) + r")(?P=run)(?!`)")
+_ABOUT_LINE_RE = re.compile(r"(?<=\()`+[^`]+`+[ \t]+~\d+[ \t]*\)")  #: ``(`x.py` ~226)``: a name, an approximate line
 #: What may precede a file name in the citation position: nothing, or a bold label (one ``:``, ``-`` or em-dash after
 #: it), then an optional opening parenthesis. Further into the prose, ``date.today`` is a call, not the item's file.
 _CITATION_PREFIX_RE = re.compile(r"\s*(?:\*\*[^*]+\*\*\s*[:—-]?\s*(?:\(\s*)?)?")
@@ -54,7 +55,6 @@ _CITATION_PREFIX_RE = re.compile(r"\s*(?:\*\*[^*]+\*\*\s*[:—-]?\s*(?:\(\s*)?)?
 _SOURCE_SUFFIXES = frozenset(
     "py pyi sh bash zsh j2 md yml yaml toml cfg ini txt ts tsx js jsx mjs css html sql ipynb go rs".split())
 _BARE_JSON_RE = re.compile(r"(?!(?:.*\.)?(?:r|re[qs]|resp|request|response)\.json\Z)[^/]+\.json", re.IGNORECASE)
-_BARE_FILE_NAMES = frozenset({"Dockerfile", "Makefile", "CODEOWNERS", "LICENSE", "Procfile", "Justfile"})
 _MEDIA_TYPES = frozenset("application audio font image message model multipart text video".split())
 _NO_FOLDERS = _MEDIA_TYPES | {"and", "origin", "refs"}  # before a slash, yet no folder: ``and/or``, a git reference
 #: A plain fix proposal's opening line: ``Fix proposal:`` alone on its line, optionally bold, optionally indented.
@@ -153,8 +153,8 @@ def item_citation(first_line: str, path_only: bool) -> Tuple[str, Optional[int]]
     if opening is not None and opening.partition("/")[0] not in _NO_FOLDERS:
         return opening, None
     for named in _PATH_ONLY_RE.finditer(first_line) if path_only else ():
-        if "/" in named.group("path") and _names_file(named.group("path")):
-            return named.group("path"), None
+        if ("/" in named["path"] or _ABOUT_LINE_RE.match(first_line, named.start())) and _names_file(named["path"]):
+            return named["path"], None
     wanted = "`path:line` or a backticked file" if path_only else "`path:line`"
     raise ValueError(f"numbered item {first_line[:120]!r} cites no {wanted}")
 

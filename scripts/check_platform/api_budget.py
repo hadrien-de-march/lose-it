@@ -1,4 +1,4 @@
-"""The board's GitHub call budget: admission ceilings, per-scope call counts, one door (loseit-reference-2026-12 row a37).
+"""The board's GitHub call budget: admission ceilings, per-scope call counts, one door (qtp-reference-2026-12 row a37).
 
 A board run must not spend the account's REST bucket (5,000 calls an hour, shared with every session, janitor and
 scaler) or its GraphQL bucket without bound. :func:`budgeted_runner` wraps the ``gh`` runner of the board's reader, so

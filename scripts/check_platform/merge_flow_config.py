@@ -1,6 +1,6 @@
 """The ``merge_flow`` block of `.hstack.yaml`: the knobs of the ``merge_flow`` board section's rows.
 
-Programme loseit-reference-2026-12, row a35. Read from the checkout the board runs in, the way the conflict notifier
+Programme qtp-reference-2026-12, row a35. Read from the checkout the board runs in, the way the conflict notifier
 reads ``conflict_notify`` (``conflict_notify_config``). Every key is optional and the block absent means the
 defaults below; anything malformed raises :class:`MergeFlowConfigError` naming the file and the key, which the
 guarded row turns into UNKNOWN, never a silent default::

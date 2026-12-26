@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Repository-wide reservation slots of ``gated-pytest.sh --remote``: at most N exact-commit runs at once.
 
-Ported from the reference consumer's ``pytest_offload_slots.py`` (loseit-reference-2026-12/b8b, part 1). Without it,
+Ported from the reference consumer's ``pytest_offload_slots.py`` (qtp-reference-2026-12/b8b, part 1). Without it,
 every agent's remote run dispatched at once and they all competed for the same runner pool.
 
 A reservation is a tag ref ``refs/tags/agent-pytest-slot/<n>`` (n in 1..N, N = ``agent_pytest.max_concurrent``)
@@ -19,7 +19,8 @@ and whose tagger date GitHub stamps with its own clock. The contract, as in the 
   the runs created in the window the request could dispatch in shows its run completed or, read after that window
   closed, shows no run for it. Age alone never frees a slot: a run still in flight keeps it.
 
-The FIFO order among waiters is ``agent_pytest_queue``'s. Guard tests: tests/test_agent_pytest_slots.py
+The FIFO order among waiters is ``agent_pytest_queue``'s; the waiters of one machine read the slots one at a time
+(``agent_pytest_line``). Guard tests: tests/test_agent_pytest_slots.py
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import json
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -60,6 +61,15 @@ EXISTS = "Reference already exists"
 #: trail the REST create for a moment (the reverse of hstack#6320's lag).
 CLAIM_READS = 3
 CLAIM_READ_PAUSE_SECONDS = 2.0
+
+
+#: The other requests of this machine's waiting line, by request id: those that wait, and those that wait no more.
+Machine = tuple[frozenset[str], frozenset[str]]
+NOBODY: Machine = (frozenset(), frozenset())
+
+
+class NoSlotInTime(RemoteRefusal):
+    """No slot came free within the slot wait: a retry of the same work may take its place in the line back."""
 
 
 class CappedRunner(Protocol):
@@ -128,7 +138,8 @@ class Reservation:
 
 @dataclass(frozen=True)
 class Lane:
-    """Where the reservations live: the runner, the checkout, the GitHub repo, the wall clock and N."""
+    """Where the reservations live: the runner, the checkout, the GitHub repo, the wall clock and N. ``machine`` tells
+    who else is in this machine's line (``agent_pytest_line``), ``owners`` holds the owner objects already read."""
 
     run: CappedRunner
     root: Path
@@ -136,6 +147,8 @@ class Lane:
     wall: Callable[[], float]
     slots: int = DEFAULT_MAX_CONCURRENT
     pause: Callable[[float], None] = time.sleep
+    machine: Callable[[], Machine] = field(default=lambda: NOBODY)
+    owners: dict[str, Owner] = field(default_factory=dict)
 
 
 def owner_from(answer: dict[str, object]) -> Owner:
@@ -272,16 +285,23 @@ def confirm_claim(lane: Lane, ref: str, owner: Owner) -> None:
 
 
 def read_owner(lane: Lane, ref: str) -> Owner | None:
-    """The owner the slot ref points at, None when the ref is gone; raises when it cannot be proven."""
+    """The owner the slot ref points at, None when the ref is gone; raises when it cannot be proven. The ref is read
+    each time; the owner object it names is immutable, so it is read once (``Lane.owners``)."""
     target = ref_target(lane, ref)
     if target is None:
         return None
     if target["type"] != "tag":
         raise RemoteRefusal(f"{ref} points at a {target['type']} {target['sha']}, not an owner object")
+    if target["sha"] in lane.owners:
+        return lane.owners[target["sha"]]
     out = checked(lane.run, ["gh", "api", f"repos/{lane.repo}/git/tags/{target['sha']}"], lane.root,
                   f"reading {ref}'s owner object")
     try:
-        return owner_from(json.loads(out))
+        owner = owner_from(json.loads(out))
+        if owner.oid != target["sha"]:
+            raise ValueError(f"the answer is object {owner.oid}")
+        lane.owners[owner.oid] = owner
+        return owner
     except (ValueError, AttributeError) as exc:
         raise RemoteRefusal(f"{ref}'s owner object {target['sha']} is unreadable ({exc})") from exc
 

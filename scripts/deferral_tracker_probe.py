@@ -72,7 +72,7 @@ TRACKER_TITLE_PREFIXES = (
     "Deferred findings from #",
 )
 TRACKER_SEARCH = "Deferred in:title"
-# The LABEL every deferral tracker is filed with (CLAUDE.md Rule 3). Titles are
+# The LABEL every deferral tracker is filed with (deferral Rule 3). Titles are
 # mutable, and while a title was the only way in, renaming a tracker removed it
 # from the scan entirely -- so a renamed tracker closed by hand without a fix
 # read as an all-clear, which is the one outcome this audit exists to prevent
@@ -113,7 +113,7 @@ TRACKER_LABELS = (TRACKER_LABEL_CANONICAL, TRACKER_LABEL_LEGACY)
 #: The legacy name, kept for any consumer importing it.
 TRACKER_LABEL = TRACKER_LABEL_LEGACY
 # What makes a LABEL-found issue a deferral tracker the scan can CLASSIFY,
-# rather than merely an issue carrying a label. CLAUDE.md Rule 3 requires every
+# rather than merely an issue carrying a label. Deferral Rule 3 requires every
 # tracking issue body to carry this line, so a RENAMED tracker still matches
 # while an unrelated codex:fix issue does not -- both holes stay closed.
 TRACKER_BODY_MARKER = "**Source SHA:**"
@@ -128,7 +128,7 @@ CLOSURE_CATEGORIES = (
     "pull-request", "disposition", "sections-done", "commit-closer", "other-closer", "manual", "open",
 )
 # A reviewed disposition also accounts for a manual closure (disposition_evidence), and so do the watchdog's
-# own done marks on every section of a theme tracker (deferral_marks_closure).
+# own done marks on every section of a theme tracker that it closed itself (deferral_marks_closure).
 # Otherwise only a tracker closed BY a merged pull request is certainly accounted for.
 #
 # There used to be two commit categories, splitting on whether an associated

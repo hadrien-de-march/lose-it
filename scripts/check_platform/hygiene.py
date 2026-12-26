@@ -1,6 +1,6 @@
 """``host`` rows ``hygiene_*``: is anything left lying around that will bite the next session or the next claim?
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``hygiene`` section. Read-only:
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``hygiene`` section. Read-only:
 the rows never prune, release, move or delete; each one that is not PASS names the command a person runs.
 
 * ``hygiene_shared_checkout_on_main``: FAIL when the checkout every worktree shares is on another branch than the

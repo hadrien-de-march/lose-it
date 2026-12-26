@@ -1,6 +1,6 @@
 """A MEDIUM that cites only the PR description goes into its section ticked once its claim is gone (row 6).
 
-Founders' programme ``medium-followups`` (lose-it#26200, ``docs/plans/medium_followups.md`` Prompt 8/13). A
+Founders' programme ``medium-followups`` (QuantTradingPoule#26200, ``docs/plans/medium_followups.md`` Prompt 8/13). A
 finding that cites no file quotes the PR description, and after the merge that description is history: no follow-up
 can fix it. So the builder corrects the description BEFORE the merge (an edit of the description is not a push and
 keeps the verdict), and every section writer renders its finding lines through :func:`checked_lines`, which reads the

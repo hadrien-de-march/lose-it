@@ -1,4 +1,4 @@
-"""The ``Shape:`` line of a ruled-plan builder brief (loseit-reference-2026-12, row a2; reference-consumer retro finding F49).
+"""The ``Shape:`` line of a ruled-plan builder brief (qtp-reference-2026-12, row a2; reference-consumer retro finding F49).
 
 On 2026-11-19, 3.66 % of a consumer programme's AI went to rows built for a shape the operator had withdrawn within 20 hours.
 So a plan file (``docs/plans/*.md``) MAY declare its shape in a front-matter key beside the ``programme`` header:

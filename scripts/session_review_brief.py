@@ -72,6 +72,8 @@ class Earlier:
     path: str
     line: int
     text: str
+    #: The sha256 of the pull request's text that this review judged, as it recorded it; "" when it did not.
+    judged_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -193,6 +195,7 @@ SEVERE_SECTION = re.compile(r"(?m)^### (?:HIGH|DESIGN_CONFLICT) \([1-9]\d*\)")
 def _findings(verdict: str) -> tuple[Earlier, ...]:
     found: list[Earlier] = []
     severity = ""
+    judged = re.search(r"(?m)^\*\*Body SHA256:\*\*\s*`?([0-9a-f]{64})`?", verdict)
     for line in verdict.split("\n"):
         section = re.match(r"### (\w+)", line)
         if section:
@@ -201,7 +204,7 @@ def _findings(verdict: str) -> tuple[Earlier, ...]:
         if item and severity in ("DESIGN_CONFLICT", "HIGH", "MEDIUM"):
             text = item[3].strip().strip("`").strip()
             name = sha256_text(f"{severity}\n{item[1]}\n{item[2] or 0}\n{len(found)}\n{text}")[:8]
-            found.append(Earlier(name, severity, item[1], int(item[2] or 0), text))
+            found.append(Earlier(name, severity, item[1], int(item[2] or 0), text, judged[1] if judged else ""))
     for level, count in re.findall(r"(?m)^### (DESIGN_CONFLICT|HIGH|MEDIUM) \((\d+)\)", verdict):
         read = sum(one.severity == level for one in found)
         if read != int(count):

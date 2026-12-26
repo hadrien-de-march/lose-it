@@ -18,7 +18,7 @@
 # ``.safety-hooks/bin/`` but ``hstack shell-install`` had never been
 # run on that machine, so PATH was never modified. Without this hook
 # the only thing standing between the agent and a destructive command
-# was a CLAUDE.md policy paragraph the agent didn't read.
+# was a written policy paragraph the agent didn't read.
 
 set -eu
 
@@ -7344,7 +7344,7 @@ def _after_terminator(words: _LazyWords, index: int, word: ExpandedWord, positio
     return [] if names_a_path or not positions else _unless_git_dies(positions, state)
 
 
-# PRECISION CONTRACT (OPERATOR RULING 2026-11-19, DECIDED on hstack#4577: "Declare a contract"). Exactness is
+# PRECISION CONTRACT (OPERATOR RULING 2026-11-19, DECIDED on hstack#4577). Exactness is
 # owed only for commands git would RUN: one that could run a hard reset is refused, and one that cannot is let
 # through. A command git itself rejects before acting (a malformed option value, a missing value, a revision it
 # cannot read) MAY be refused: the guard fails closed there, and such a refusal is not a defect, since no
@@ -12517,7 +12517,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     if any(_is_auto(t) for t in flags):
         return "AUTO"
     # gh applies the LAST ``--disable-auto`` flag: a bare ``--disable-auto``
-    # un-arms an already-armed auto-merge (sanctioned by CLAUDE.md), but
+    # un-arms an already-armed auto-merge (allowed), but
     # ``--disable-auto=<value>`` (incl. ``=false``) is NOT the un-arm — gh
     # proceeds to MERGE. Un-arm only when the LAST disable-auto flag is the
     # exact bare form, so ``--disable-auto --disable-auto=false`` still blocks
@@ -22505,7 +22505,7 @@ inspect_command_for_forbidden_shapes() {
   *" DROP DATABASE"*|*" TRUNCATE "*) block "DROP DATABASE / TRUNCATE require explicit user confirmation outside the agent session" ;;
   *" gh pr create "*)
     # Forbid draft PR creation at the CLI layer. The doc-only no-drafts
-    # rule (PR #411 + CLAUDE.md "draft is not acceptable") was bypassed in
+    # rule (PR #411) was bypassed in
     # hstack#917 because nothing mechanically refused. For WIP intent
     # the right move is to not open the PR yet — or, if a specific PR
     # must stay held, the OPERATOR applies ``do-not-merge`` (the label is

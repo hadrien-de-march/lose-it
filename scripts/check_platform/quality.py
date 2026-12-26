@@ -1,16 +1,13 @@
 """What the quality workflow has proven on the newest branch commits, measured ONCE per run.
 
-Two readings, from one listing of commits and one listing of runs, both through the board's counted reader:
+``exact``: among the newest ``quality_commit_limit`` first-parent commits, the newest whose exact-SHA quality is
+green by the evidence gate's own rule: a run of one of ``quality_run_events`` named ``quality_run_title`` whose
+quality job ``ensure_exact_quality_decide.decide`` accepts. The ``deploy`` section grades it, and the ``main``
+section grades whether it sits on the tip. It is read from one listing of commits and one listing of runs, both
+through the board's counted reader.
 
-* ``decided``: the newest first-parent commit that carries a DECIDED verdict commit status
-  (``check_platform.branch_verdict_context``, green or red), which it is, and when the status was stamped, read by
-  the proof-window walk (``check_platform.proof_walk``), which may read past ``quality_commit_limit`` up to
-  ``proof_commit_ceiling``. The ``main`` section grades it against the proof window when no freshness watchdog is
-  declared.
-* ``exact``: among the newest ``quality_commit_limit``, the newest first-parent commit whose exact-SHA quality is
-  green by the evidence gate's own rule: a run of one of ``quality_run_events`` named ``quality_run_title`` whose
-  quality job ``ensure_exact_quality_decide.decide`` accepts. The ``deploy`` section grades it, and the ``main``
-  section grades whether it sits on the tip.
+The proof-window walk (``check_platform.proof_walk``) is cached apart, so its failed status read never discards
+this one; both take :func:`branch_commits`, one ``/commits`` listing per board run.
 
 A quality run is matched to the commit it TESTED by the ``{sha}`` its run name carries (hstack#3339): a dispatched
 run's ``head_sha`` is the branch tip, not the tested commit.
@@ -26,13 +23,12 @@ from zoneinfo import ZoneInfo
 
 from check_platform.context import (TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, parse_instant,
                                     readable_epoch)
-from check_platform.proof_walk import STOPS, hit_record, walk
 from check_platform.rows import MeasureError
 from check_platform.run_links import cached_pairs, link_note, link_or_stand_in
 
 COMMAND = "python3 scripts/ensure_exact_quality.py"
-# Versioned: a record cached before ``tip_run`` and ``tip_red`` (ToDoVibeManager #108, #5009), or before the proof
-# walk's ``walked`` and ``walk_stop``, existed is never read.
+# Versioned: a record cached before ``tip_run`` and ``tip_red`` existed is never read (ToDoVibeManager #108, #5009).
+# v3 briefly carried the proof walk too; its extra keys are ignored, and the walk now has ``proof_walk.CACHE_KEY``.
 CACHE_KEY = "quality_verdicts:v3"
 RUN_PAGE = 100
 #: GitHub's largest commit page; a longer chain is read in several listings.
@@ -81,12 +77,6 @@ class Reading:
     tip: str
     #: The commits the ``exact`` reading examined: at most ``quality_commit_limit``.
     examined: int
-    #: ``None`` when none of the ``walked`` commits carries a decided status.
-    decided: Hit | None
-    decided_green: bool
-    #: How many commits the proof walk read statuses of, and why it stopped (``proof_walk.STOPS``).
-    walked: int
-    walk_stop: str
     #: ``None`` when none of the examined commits has a green exact-SHA quality run.
     exact: Hit | None
     #: The tip's OWN exact-SHA quality run while it has not completed (queued, in progress...); ``None`` when none.
@@ -137,6 +127,24 @@ def _first_parent_chain(ctx: Context, limit: int) -> list[dict[str, object]]:
             wanted = parents[0] if isinstance(parents, list) and parents else None
         start = wanted
     return chain
+
+
+def proof_reach(ctx: Context) -> int:
+    """How many commits the proof walk may read; with a watchdog no row reads it, so it keeps to the limit."""
+    return ctx.board.proof_commit_ceiling if ctx.board.freshness_workflow is None else ctx.board.quality_commit_limit
+
+
+def branch_commits(ctx: Context) -> list[dict[str, object]]:
+    """The listing both readings take: the same pages, so the second is served from the counted reader's cache."""
+    return _first_parent_chain(ctx, max(ctx.board.quality_commit_limit, proof_reach(ctx)))
+
+
+def hit_record(commit: dict[str, object], behind: int, run: dict[str, object]) -> dict[str, object]:
+    """A commit of the chain and the run or status that answers for it, as a cached measurement keeps it."""
+    epoch = int(parse_instant(str(commit["date"])).timestamp())
+    # A run GitHub listed with no link keeps a stand-in, never the text None (hstack#5048).
+    link = link_or_stand_in(run.get("url"), f"the run for {str(commit['sha'])[:9]}")
+    return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": epoch, "run_url": link}
 
 
 def _runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
@@ -247,7 +255,7 @@ def _in_flight_record(run: dict[str, object]) -> tuple[dict[str, object] | None,
             "url": link_or_stand_in(run.get("url"), f"run {run.get('id')}"), "attempt": attempt}, problem
 
 
-def _positive(raw: object) -> bool:
+def positive(raw: object) -> bool:
     """Whether a value is a positive integer (a bool is not one)."""
     return isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1
 
@@ -260,7 +268,7 @@ def _live_attempt(run: dict[str, object]) -> tuple[int, str | None]:
     raw = run.get("run_attempt")
     if raw is None:
         return 1, None
-    if _positive(raw):
+    if positive(raw):
         return int(str(raw)), None
     return 1, (f"run {run.get('id')} lists run_attempt {raw!r}, not a positive integer, so when its current attempt "
                "began cannot be told")
@@ -299,19 +307,15 @@ def _attempt_start(run: dict[str, object], attempt: int) -> tuple[int | None, st
 
 def _measure(ctx: Context) -> dict[str, object]:
     decide = _decide_module()
-    limit = ctx.board.quality_commit_limit
-    # Only the no-watchdog proof row reads the walk past the limit; a watchdog repository keeps its old lookup.
-    ceiling = ctx.board.proof_commit_ceiling if ctx.board.freshness_workflow is None else limit
-    listed = _first_parent_chain(ctx, max(limit, ceiling))  # one listing serves both readings
-    chain, runs = listed[:limit], _runs_by_sha(ctx)
+    chain, runs = branch_commits(ctx)[:ctx.board.quality_commit_limit], _runs_by_sha(ctx)
     tip_run, rejected, unclocked, unlinked = _tip_in_flight(ctx, str(chain[0]["sha"]), runs)
-    return {"tip": chain[0]["sha"], "examined": len(chain), **walk(ctx, listed[:ceiling]),
+    return {"tip": chain[0]["sha"], "examined": len(chain),
             "exact": _exact(ctx, chain, runs, decide), "tip_run": tip_run, "tip_rejected": rejected,
             "tip_unclocked": unclocked, "tip_red": _tip_red(ctx, str(chain[0]["sha"]), runs),
             "tip_unlinked": unlinked}
 
 
-def _as_hit(raw: object) -> Hit | None:
+def as_hit(raw: object) -> Hit | None:
     if not isinstance(raw, dict):
         return None
     stamped = raw.get("stamped_epoch")
@@ -339,7 +343,7 @@ def _as_in_flight(raw: object, zone: ZoneInfo, tip: str) -> tuple[InFlightRun | 
                   "no grace")
         return None, ((link_or_stand_in(raw.get("url"), "the cached tip run"), repr(status)),)
     created, problem, attempt = raw.get("created_epoch"), raw.get("created_problem"), raw.get("attempt", 1)
-    if not _positive(attempt):
+    if not positive(attempt):
         # Written by _in_flight_record as a positive integer; anything else names no attempt, so no clock is trusted.
         _diagnose(f"the cached tip run {raw.get('url')} lists attempt {attempt!r}, not a positive integer; it earns "
                   "no grace")
@@ -372,11 +376,6 @@ def read(ctx: Context) -> Reading:
                          "link"), (rejected, "lists status {}, not an in-flight status"), (unclocked, "earns no grace: {}")):
         for url, why in pairs:
             _diagnose(f"the tip run {url} on {tip[:9]} " + words.format(why))
-    decided, stop, walked = _as_hit(raw.get("decided")), raw.get("walk_stop"), raw.get("walked")
-    if stop not in STOPS or (decided is None) == (stop == "decided") or not _positive(walked):
-        raise MeasureError(COMMAND, f"the cached proof walk ({stop!r} after {walked!r} commits) disagrees with its "
-                           f"decided hit {decided}; delete the board's cache.json")
-    return Reading(tip=tip, examined=int(str(raw.get("examined", 0))), decided=decided, walked=int(str(walked)),
-                   walk_stop=str(stop), decided_green=bool(raw.get("decided_green")), exact=_as_hit(raw.get("exact")),
+    return Reading(tip=tip, examined=int(str(raw.get("examined", 0))), exact=as_hit(raw.get("exact")),
                    tip_run=tip_run, tip_rejected=rejected + legacy, tip_unclocked=unclocked, tip_red=tip_red,
                    tip_unlinked=unlinked)

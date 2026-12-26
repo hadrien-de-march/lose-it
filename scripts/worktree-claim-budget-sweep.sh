@@ -30,7 +30,8 @@
 # UNVALIDATED: 120 s, what an agent's own shell call allows by default.
 claim_limit_env_var_name="${repo_env_prefix:-HSTACK}_WORKTREE_CLAIM_LIMIT_SECONDS"
 CLAIM_TIME_LIMIT="${!claim_limit_env_var_name:-${HSTACK_WORKTREE_CLAIM_LIMIT_SECONDS:-120}}"
-# UNVALIDATED: what a cleanup leaves of the limit for the steps after it, and the shortest wait for the mutex.
+# UNVALIDATED: what a cleanup leaves of the limit for the steps after it, and the shortest wait for the mutex under a
+# limit at least this long.
 CLAIM_ANSWER_RESERVE_SECONDS=30
 # How long past its own cap the claim lets a cleanup write its summary.
 CLAIM_CLEAN_GRACE_SECONDS=5

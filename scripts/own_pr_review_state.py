@@ -45,7 +45,7 @@ States:
   current HEAD SHA.
 * ``high_findings`` — latest review at HEAD has HIGH >= 1.
 * ``design_conflict`` — latest review at HEAD has DESIGN_CONFLICT >= 1
-  (auto-escalates per CLAUDE.md Agent PR Review Rule 11).
+  (auto-escalates, Agent PR Review Rule 11).
 * ``medium_only_defer`` — HIGH = 0, DESIGN_CONFLICT = 0, MEDIUM >= 1,
   and (for a deferral follow-up PR) no hstack#4702 safeguard refuses. A LOW-only verdict is ``clean_pass``
   (operator ruling 2026-09-18). Emitted under BOTH ``review.medium_blocks_merge`` policies: strict means

@@ -3,7 +3,7 @@
 A NEW subagent launch above the ``mechanical`` ceiling (haiku, low effort) is refused while the launching repo's
 runtime actor is OVER its budget of AI (% of its own weekly limit per hour), RAM or CPUs, as
 ``actor_budgets.py check`` (beside this file) answers it from the newest measure of the host's history. The budgets
-are config (``actor_budgets:``, OPERATOR RULING 2026-12-01, DECIDED on lose-it#18222, comments 7316500222
+are config (``actor_budgets:``, OPERATOR RULING 2026-12-01, DECIDED on QuantTradingPoule#18222, comments 7316500222
 and 7318102239: each actor's measured peak x 1.5; CPU budgets are caps).
 
 * A launch at or under the mechanical ceiling is never refused for budget: shedding to Haiku/low is the way through.
@@ -127,7 +127,7 @@ def _refusal(answer: Mapping[str, object], asked: str, runtime: str) -> str:
             f"Shed: launch at low effort on {model}, queue the work, or wait for the next measure;"
             " running agents are never stopped. `Budget override: <reason>` "
             "passes, logged. Budgets: `actor_budgets.py budgets` (config with its ruling, DECIDED on "
-            "lose-it#18222).")
+            "QuantTradingPoule#18222).")
 
 
 def _override(answer: Mapping[str, object], reason: str, session: object, log: Path) -> tuple[str | None, str]:

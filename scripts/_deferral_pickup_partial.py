@@ -1,6 +1,6 @@
 """Whether a theme pickup's follow-up may SEAL its tracker: only the follow-up that closes it (hstack#5594).
 
-OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/lose-it#18222, comment 7301654304): a theme
+OPERATOR RULING 2026-12-01 (DECIDED on hadrien-de-march/QuantTradingPoule#18222, comment 7301654304): a theme
 tracker closes when its follow-up merges, and a new one opens only when a deferral needs it and none is open. A
 seal stops the tracker taking sections, so a one-section PARTIAL that sealed sent the theme's next deferral to a
 NEW tracker: 13 open trackers for 6 themes in one consumer on 2026-12-01. So ``deferral_pickup --seal-pr`` seals
@@ -39,6 +39,7 @@ from _deferral_theme_sections import (
     Section,
     ThemeSectionError,
 )
+from _followup_closing import superseded_by
 from _theme_inventory_scope import partial_tracker_numbers
 from deferral_pickup_payload import PickupCheckError, _decode_gh_json
 from deferral_tracker_match import shas_match
@@ -66,13 +67,17 @@ def partial_follow_up(repo: str, state: SectionState, follow_up: int) -> str | N
     section out, so it is a partial; ``None`` when it names every open section (it closes the tracker, which a seal
     guards). A body that declares the tracker partial (``Refs #N`` or ``Partially addresses #N (...)`` beside its
     ``Sections:`` line, ``_theme_inventory_scope.partial_tracker_numbers``) is a partial even when it names every
-    open section today: it keeps the tracker open (hstack#5679). A malformed ``Sections:`` line refuses."""
+    open section today: it keeps the tracker open (hstack#5679). So is one whose body says that its own PR is
+    superseded. A malformed ``Sections:`` line refuses."""
     body = fetch_pr_body(repo, follow_up)
     try:
         declared = declared_sections(body) or frozenset()
         explicit = state.tracker in partial_tracker_numbers(body)
     except ThemeSectionError as exc:
         raise PickupCheckError(f"PR #{follow_up}: {exc}") from exc
+    absorbed = superseded_by(body)
+    if absorbed is not None:  # only a tracker's first seal counts: this one would shut out the surviving PR
+        return f" (PR #{follow_up} says that it is superseded by #{absorbed}: it closes no tracker)"
     if explicit:
         return f" (PR #{follow_up} declares tracker #{state.tracker} partial: it keeps it open)"
     moved, unmoved = folded_parents(repo, state, body, declared, follow_up)

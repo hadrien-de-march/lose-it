@@ -30,7 +30,7 @@ producer path. A stub follow-up restated the deferred findings
 instead of LANDING them; the merge gate already REFUSES a stub
 follow-up whose diff is bookkeeping-only (``pr-merge-preflight.sh``
 / ``guarded-gh-pr-merge.sh`` exit 10, hstack#1073→#1074,
-lose-it#2742). The producer now files a ``deferred-medium``
+QuantTradingPoule#2742). The producer now files a ``deferred-medium``
 tracking issue instead. Medium-defer is codex-free (2026-07-21): there
 is NO auto-fixer, so the OPEN ``deferred-medium`` issue is the WHOLE
 durable artifact and the finding is resolved by a normal follow-up PR
@@ -83,7 +83,6 @@ if TYPE_CHECKING:
         _stamped_comment_chunks,
         _superseded_parts,
     )
-    from codex_own_pr._daemon_defer_issue_rows import _TITLE_PASS_FIELDS as _TITLE_PASS_FIELDS
     from codex_own_pr._daemon_defer_issue_rows import _bounded_sha_matches as _bounded_sha_matches
     from codex_own_pr._daemon_defer_issue_rows import _refuse_saturated_page as _refuse_saturated_page
     from codex_own_pr._daemon_defer_issue_rows import _validate_issue_row as _validate_issue_row

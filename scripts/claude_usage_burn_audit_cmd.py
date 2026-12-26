@@ -1,6 +1,6 @@
 """The ``audit`` subcommand: one table per session over a window (hstack#4315).
 
-OPERATOR RULING 2026-11-14 ~15:05 Paris ("Audit + account rate"): per session, main vs subagent burn, the main
+OPERATOR RULING 2026-11-14 ~15:05 Paris (audit and account rate): per session, main vs subagent burn, the main
 activity split with its mechanical share, launches by model and effort with the Haiku count, and the cold-wake
 records. Reporting only, no cap. Since hstack#4659 also the launches by declared task class (count, share, burn) and
 a short sample of the most recent critical launches. The reading and the calibration are the gauge's own (``scan``/``scan_files``,

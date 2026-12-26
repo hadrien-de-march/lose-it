@@ -201,8 +201,8 @@ def _advanced_cursor(thread_id: str, cursor: str, next_cursor: str) -> str:
         # GraphQL claims ``hasNextPage`` but the cursor didn't
         # advance — would spin forever or, worse, return a
         # silently-truncated comment chain that the caller treats
-        # as the full snapshot. Per CLAUDE.md "fail more — no
-        # hidden failures", raise so the caller knows the snapshot
+        # as the full snapshot. No failure is
+        # hidden: raise so the caller knows the snapshot
         # is incomplete instead of acting on a partial view.
         # hstack#71 item 7 (KLLM consumer patch backport).
         raise RuntimeError(

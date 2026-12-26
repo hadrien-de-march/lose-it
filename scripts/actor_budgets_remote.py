@@ -167,6 +167,9 @@ def cmd_record(args: argparse.Namespace) -> int:
                 if outcome["ok"]
                 else f"record failed: {outcome['error']}")
         print(f"actor_budgets_remote: {outcome['host']}: {said}", file=stream)
+        notes = outcome.get("notes")
+        for note in notes if isinstance(notes, list) else []:  # a folder with no size fails no record: say its cause
+            print(f"actor_budgets_remote: {outcome['host']}: {note}", file=stream)
     return 0 if all(outcome["ok"] for outcome in outcomes) else 1
 
 

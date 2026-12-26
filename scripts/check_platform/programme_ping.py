@@ -1,6 +1,6 @@
 """The hourly programme-stall ping: tell a STALLED programme's owner in the room, ONCE per stall.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row a4). There, 9 programmes read
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row a4). There, 9 programmes read
 STALLED for up to 94 h and no session was told: the check FAILed them on a board nobody owning them read. This tick
 runs inside ``scripts/check-platform --archive-tick`` (the hourly scheduled archiver, row a30b), after the archive,
 so no new daemon. One tick:

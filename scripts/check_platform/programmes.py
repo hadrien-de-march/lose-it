@@ -20,7 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from check_platform.context import TTL_LIVE_SECONDS, Context, guarded, run_command
+from check_platform import open_listing
+from check_platform.context import Context, guarded, run_command
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "programmes"
@@ -36,16 +37,13 @@ PREFIX = "check_standing_programmes: "
 
 
 def open_prs(ctx: Context) -> list[object]:
-    """Open PRs (number and body) of the repository; a full first page is refused rather than graded on a
-    partial list. The bodies carry the ``Programme: <id>`` marker the check counts (hstack#4297)."""
-    listing = ctx.gh.json(f"repos/{ctx.repo}/pulls?state=open&per_page={PAGE}", jq="[.[] | {number, body}]",
-                          ttl=TTL_LIVE_SECONDS)
-    if not isinstance(listing, list) or not all(isinstance(pr, dict) and isinstance(pr.get("number"), int)
-                                                and not isinstance(pr.get("number"), bool) for pr in listing):
-        raise MeasureError("gh api pulls", f"expected a JSON array of {{number, body}}, got {listing!r}")
+    """Number and body (it carries the ``Programme: <id>`` marker, hstack#4297) of each open PR (shared listing).
+    :data:`PAGE` PRs or more are refused, as in ``programme_ping.open_prs``, so row and ping judge the same list."""
+    listing = open_listing.open_prs(ctx)
     if len(listing) >= PAGE:
-        raise MeasureError("gh api pulls", f"{len(listing)} open PRs fill one page; the list may be partial")
-    return listing
+        raise MeasureError("gh api graphql", f"{len(listing)} open PRs: this row grades under {PAGE}, as the "
+                                             "programme ping does")
+    return [{"number": pr["number"], "body": pr.get("body")} for pr in listing]
 
 
 def _row(ctx: Context) -> Row:

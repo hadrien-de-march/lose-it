@@ -1,6 +1,6 @@
 """Live CI starvation (section ``ci``): PR gate jobs no box serves, and paid boxes idle beside a queue.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row a31), where a half-day of PR
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row a31), where a half-day of PR
 ``quality`` jobs waited beside idle paid boxes and nobody noticed until asked. ``ci_pool_tier_wait_<tier>`` and
 ``ci_pool_queue_wait`` grade p90 over 7 days from the served ledger and GitHub's job timings, so they cannot see a
 live episode. These two rows grade the scaler's NEWEST ticks and read the scaler's tick log only: this module makes

@@ -38,6 +38,8 @@ defaults to that file and overrides it.
 | `degraded_memory_floor_mib` | optional, default 3072 (MiB), 0 turns it off (hstack#4682): a reused box BETWEEN jobs (its phase is `awaiting-config` and it has no online or busy registration) whose `available_mib` reading is under this floor is deleted with the reason `degraded_memory` while queued jobs of its own kind wait, at most one box per waiting job, latest in its billing hour first (`hcloud_ci_scaler_recycle.py`). Its replacement is an ordinary create under the same count cap and spend ceiling. A box mid-job is never touched, and a box with no reading (created before the reading existed, or `-`) is kept and logged as `available_mib=unread` on its fleet line. An integer >= 0, else the config load fails naming the key |
 | `unreadable_reap_ticks` | optional, default 5 (loseit-port f20a): a box whose handoff state cannot be read is skipped by every reader of the tick and its consecutive unreadable ticks are counted in `<tick lock>.unreadable.json`; the `unreachable` reap waits until the count reaches this knob; at it, an unregistered box past its grace is reaped by the never-registered rules, and a registered idle box is reaped `unreachable` even at its billing edge, where the warm floor could have kept it (an unregistered box inside its grace stays booting supply; a busy, ambiguous or held box is never reaped for it). A readable tick restarts the count; a box not read this tick keeps it, logged as retained; a dry run writes no count. The summary carries `unreadable_counts`, `unreadable_retained` and `unreadable_withheld`, every decision line of the rule verbatim in `decisions`, and a corrupt count file is a `handoff_failures` entry (exit 1) (`hcloud_ci_scaler_unreadable.py`). An integer >= 1, else the config load fails naming the key |
 | `box_speed_gate` | optional, OFF when absent (loseit-port f20bc, hstack#5046): `floors` maps a server type to a probe score (units/s of the reference workload `sha256-modloop-v1`; the reference consumer measured 800 for a two-vCPU shared box); `max_rejections_per_kind_per_hour` (default 2) and `cool_off_minutes` (default 30) are optional integers >= 1. Each new box scores the probe before its runner starts; under its type's floor it holds `too-slow` and has taken no job, and the scaler deletes it as `slow_box` (while its kind is under the cap and the spend ceiling funds a replacement) or lets it serve. After a rejection, that kind's creates try the ladder's other locations first for the cool-off. Every score is logged once as `box speed: verdict=... score=... floor=... server_type=... location=... kind=... box=...`; a box created before the gate was turned on has no probe and logs `verdict=unprobed score=-` once. A warm box of a per-kind `min_warm` floor that did not pass (it serves under its floor, or has no probe) is replaced: one more box is created beside it, after every queued slot and inside the same caps, and it is handed back at its next billing edge. Rejections, logged boxes and those that passed are kept in `<tick lock>.unreadable.json.slow-boxes.json`; a dry run writes nothing. Absent, nothing is rendered and every box boots the same user-data as before (`hcloud_ci_scaler_speed_gate.py`) |
+| `quota_pace_minutes` | optional, default 5, 0 turns it off: the scaler slows its re-feed loop, then its passes, when the GitHub calls spent over the last that many minutes, kept up to the end of the hour, would pass the calls left (see [When the GitHub quota runs out](#when-the-github-quota-runs-out)). An integer >= 0 |
+| `quota_refeed_calls_per_minute` | optional, default 40, 0 = no budget: the re-feed loop does not look for ready boxes while its own counted GitHub calls of the last 60 s reached this. An integer >= 0 |
 | `quota_blind_fail_minutes` | optional, default 10: check-platform's `ci_pool_blind` row FAILs once the scaler has been blind for longer than this |
 | `github_app` | optional `{app_id, installation_id, private_key_path, installations}` (`installations`: optional `{owner: installation id}` for pool members owned by another account, hstack#4366): the scaler makes its GitHub calls with an installation token of this GitHub App, on the installation's own quota (see [The scaler's own GitHub identity](#the-scalers-own-github-identity)). Absent: the login's token, as before |
 | `profiles` | optional `[{name, image_selector, server_types}]`: box recipes a kind can name (see **Profiles** below). Every profile must be named by a kind, and every server type it lists must be priced |
@@ -386,7 +388,7 @@ beside 65 to 90 queued ones. A kind with `next_jobs: N` has up to N configs STOR
 The log says `next jobs: stored 9 config(s) on 7 box(es), for 41 queued job(s) with no box`; `--json` lists the boxes
 under `stored`.
 
-**The re-feed loop (loseit-reference-2026-12 row b30).** A job queued after the tick read the queue, or a box that
+**The re-feed loop (qtp-reference-2026-12 row b30).** A job queued after the tick read the queue, or a box that
 turned `awaiting-config` after its probe, waited for the next tick although the box was already paid for. In the
 same post-create window (`--refeed-seconds`, default 45, `0` turns it off; the window is shared with
 `--follow-seconds`, so the tick stays as long as the longer of the two, never the sum), the tick probes its
@@ -419,6 +421,29 @@ time. Those jobs are handed out from that read for 120 s before the queue is rea
 members takes 20 to 40 s and no box is served meanwhile. An empty queue ends the window as before, with no further
 read. The window never grows past the first retain deadline of a box this tick has not judged, so a tick always
 judges a box before its paid hour ends (`hcloud_ci_scaler_refeed_window.py`).
+
+**The loop goes on between two ticks (`hcloud_ci_scaler_feeder.py`).** From the end of its window to the next tick's
+reading of the boxes, no box was served: a median of 44 s per tick on one busy pool, 38 % of the day. Now one process
+runs tick after tick for `scaler_service.run_seconds` (default 900, `0` = one tick per process, as before), with the
+pause the timer would have made between two ticks, and the last tick's loop goes on looking every 15 s meanwhile. It
+stops once the next tick has listed the queue, and that tick lists the runners and reads the boxes only then, at least
+10 s after the last hand-out. So the loop and a tick never decide at the same time. A scaler with no pool stops its
+loop before that listing. The loop keeps every rule above, buys and deletes nothing, and asks the pace of GitHub's
+calls before each look (see [When the GitHub quota runs out](#when-the-github-quota-runs-out)).
+
+The process holds the tick lock from its first tick to its end; the lock file names its process, its parent and its
+script, and a second scaler process ends at it. It ends after `run_seconds`, when a script of the scaler, its launchd
+wrapper or its settings changed on disk, and after a tick or a loop that failed; the timer starts the next one. It
+exits 1, naming the file, when it could not read one of those, or could not read or write its sign of life; a sign it
+cannot read or write stops no loop, and a script it cannot read stops no first tick. After a failed loop it exits 1 too,
+also when its last tick was blind (exit 3). A loop that does not stop within 180 s ends the process, which then holds the
+lock until it is gone. A disk that hangs does not hold up its end either: a write of the sign, of what the loop minted
+or of the lock's file gets 30 s, and one that is not over by then leaves the process with exit 1 and the lock until it is
+gone. What the wrapper does before a tick (the login's token, the pool mirror's steps) happens once per process, so up to
+`run_seconds` later than before. `--dry-run` and `--json` run one tick. The process writes the loop's sign of life to
+`<state_dir>/hcloud-ci-scaler.feeder.json`, which check-platform's `ci_pool_feeder` row grades. A systemd timer needs
+no change: a process's next tick starts 60 s after the last one started, or at once after a longer one; pass
+`--run-seconds` in `<PREFIX>_HCLOUD_SCALER_ARGS` to change how long it runs.
 
 **Each box's failure is that box's (hstack#5753).** Every JIT mint goes through
 `hcloud_ci_scaler_box_jit.RetryingMints`: a transient HTTP 500/502/503/504 is
@@ -462,7 +487,8 @@ powers itself off it publishes why, as the phase `exiting <reason>`:
 `runner-failed <rc>` (the runner reported no job result: 105 `Abandoned` or a
 code outside 100-104, with no release armed for its config), `cleanup-failed
 <step>` (the between-job wipe failed at that step), `no-config <seconds>` (no
-next config within its wait limit) or `fatal <what>` (a setup or bookkeeping
+next config within its wait limit), `disk-full <MiB>` (see *A full disk between
+jobs*) or `fatal <what>` (a setup or bookkeeping
 step failed). The box publishes that phase and removes its JIT config under
 the handoff lock, so no delivery can land a config between the two. It then
 holds the power-off until the scaler has stored the reason and called
@@ -482,6 +508,37 @@ box may already be powering off, or may wait out its grace.
 An `exiting` box is never handed a config, and a probe that fails once a box
 has reported `exiting` is a WARN, not a handoff failure: the box is powering
 off, and the next tick deletes it.
+
+**A full disk between jobs.** The job-start hook refuses a job under
+`linux_runners.disk_room.refuse_below_mib` ("Room before a job"). A refused job
+is a failed job for the box, so without a check of its own the box would take
+the next one and refuse it too. After each wipe the box therefore reads its
+free disk under the same limit. Short of it, it runs `docker system prune -f`
+(images without a name, build cache) and reads once more; still short, `docker
+system prune -af`, which also removes the images its snapshot brought and the
+next job pulls again. No job runs meanwhile. If that is not enough either, it
+leaves with the reason `disk-full <MiB>`, and the tick replaces it like any box that left: only while jobs wait,
+under the same caps. A disk that cannot be read never stops a job, and a limit
+of 0 turns the check off. The tick's metrics row names the boxes that left so
+(`disk_full`), and check-platform's `ci_pool_full_disk` warns.
+
+**An image that is too full.** The same check runs before a box's FIRST job. A
+box short of disk there takes no job and leaves with the reason
+`disk-full <MiB> fresh`: only its image can be the cause. Each such box costs a
+started hour, so once three of one kind, from one image, left so within an hour,
+the scaler buys no more of that kind (`hcloud_ci_scaler_disk_stop.py`); its live
+boxes go on, those of an older image too, and no cap changes. The stop ends by itself when the kind's newest
+image is another one. To end it before that, run the command the tick's log and
+the room notice print:
+
+```bash
+python3 <scripts>/hcloud_ci_scaler_disk_stop.py clear --state <tick lock>.disk-stop.json <kind>
+```
+
+`ci_pool_full_disk` fails, and one room notice goes out, only when jobs of a
+stopped kind have waited for ten minutes. The image build refuses the cause: the
+check box it boots from the new image must have the limit plus 3,072 MiB free
+(check `disk_room_left`), else the image is never labelled.
 
 **Delivery failures are loud, and the tick exits 1.**
 
@@ -868,7 +925,8 @@ image carries the job-start hook and its clean-up, in `/usr/local/lib/ci-disk-ro
 the hook. `scripts/hstack_pool_mirror_image_room.py` holds the install, the last part of the `install` step, and the
 check `disk_room_hook`, which runs the hook on the check box and refuses an image whose hook cannot judge its disk. A
 runner takes one hook: an image whose `.env` already names another one is refused, unless
-`linux_runners.disk_room.next_hook` names it. What the hook does and its settings: "Room before a job" in
+`linux_runners.disk_room.next_hook` names it. That file must be on the image, readable by the job's account and
+not a link to this hook, or the check refuses the image: each job would be refused. What the hook does and its settings: "Room before a job" in
 `docs/linux-ci-runners.md`.
 
 **Browser libraries.** A job has no root, so it can download a headless Chromium but not the shared libraries
@@ -974,6 +1032,7 @@ scaler_service:
   enabled: true
   gh_login: your-github-account
   interval_seconds: 60
+  run_seconds: 900  # optional; 0 = one tick per start, and no box is fed between two ticks
 ```
 
 Install from a stable checkout or rendered directory that will survive the session:
@@ -986,9 +1045,10 @@ bash scripts/install-hcloud-ci-scaler-launchd.sh status
 
 The installer records the current `PATH` and the token file's path, never its
 contents, in the user's LaunchAgent. It refuses an absent or unreadable token
-reference. Every tick resolves the configured GitHub account independently of
-ambient tokens and runs the sibling scaler once. launchd serializes ticks and
-runs one at load, then every configured interval (minimum 10 seconds; default 60). The log
+reference. Every start resolves the configured GitHub account independently of
+ambient tokens and runs the sibling scaler, which ticks for `run_seconds` (default 900)
+with `interval_seconds` (minimum 10; default 60) between two ticks. launchd never runs two at once: it
+starts one at load, then the next `interval_seconds` after the last one ended. The log
 is `~/Library/Logs/<slug>-hcloud-ci-scaler-launchd.log`.
 
 ### The review loop
@@ -1139,10 +1199,40 @@ shard jobs queued (`gh api rate_limit` read `used=5000 remaining=0` at
 10:44Z). A dead tick minted nothing, handed no idle box back and recorded
 nothing. It is now a stated state (hstack#4123).
 
-**The quota is read first.** Each tick opens with `GET /rate_limit`, which
-GitHub does not charge to the quota, and logs `quota: <n> core call(s)
-remaining, resets HH:MM:SSZ`. If that read fails, the tick logs `quota
+**The quota is read first.** Each tick opens with one line, `quota: <n> core
+call(s) remaining, resets HH:MM:SSZ`. The figure is the last one GitHub's own
+answers gave the scaler's login in the hour still running, and the line ends
+with its age: `(GitHub's own answer, 43 s ago)`. With no such answer, or with
+`quota_pace_minutes: 0`, it is `GET /rate_limit`, which GitHub does not charge
+to the quota but which can be wrong: on 2026-12-25 it said 3,535 while every
+call of the same login was refused. If that read fails, the tick logs `quota
 UNKNOWN` and carries on.
+
+**The scaler slows down before the quota runs out.** Each answer says how many
+calls are left and when GitHub refills them. The calls spent over the last
+`quota_pace_minutes`, by every program that shares the login, are kept up to the
+end of the hour and compared with the calls left above `quota_blind_floor`,
+less 100 for one more pass:
+
+| Forecast against calls left | What slows |
+| --- | --- |
+| up to 0.9 | nothing |
+| over 0.9 | the re-feed loop looks every 30 s |
+| over 0.95 | the re-feed loop looks every 60 s |
+| over 1.0 | and the next pass starts 60 s after this one ended |
+| over 1.1 | and the next pass starts 120 s after this one ended |
+
+- A pass always lists, mints and creates. Once only 100 calls for each pass that
+  still fits in the hour are left, the re-feed loop does not look at all.
+- A pause never goes past the end of the hour.
+- With no figure from the last `quota_pace_minutes`, nothing is slowed, and the
+  `tick done` line says `calls left unknown`.
+- `quota_refeed_calls_per_minute` bounds the re-feed loop at any time: it does not
+  look while its own calls of the last 60 s reached that number.
+- The readings and the pause wait for the next pass in
+  `~/.<slug>/hcloud-ci-scaler.pace.json`. Deleting it is safe.
+- The other programs that share the login do not slow down with it. If they spend
+  the whole quota, the tick is BLIND as described here.
 
 **A tick is BLIND** when that reading is at or under `quota_blind_floor` (it
 then tries no listing at all), or when GitHub refuses one of its calls for
@@ -1208,6 +1298,7 @@ failure (the reason is on stderr), `2` a usage error, `3` a BLIND tick: the GitH
 | `--billing-retain-minute` | 55 |
 | `--follow-seconds` | 45 (0 = no follow loop; hstack#5753) |
 | `--refeed-max-seconds` | 180 (the re-feed window's longest, while queued jobs a present box could take are left) |
+| `--run-seconds` | `scaler_service.run_seconds`, else 900 (one process ticks that long; 0 = one tick) |
 | `--locations`, `--server-types` | the configured placement |
 | `--price TYPE=EUR` | `price_table_eur_per_hour`; repeatable |
 | `--settings` | `scripts/lib/hcloud_ci_scaler_config.json` |

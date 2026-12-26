@@ -27,6 +27,9 @@ the rule a FORWARD question: would every shard still be proven
 * GitHub unreadable -> exit 3, UNKNOWN and never red: its line starts ``UNREADABLE:`` and says what WAS read; the
   dispatch itself refused -> exit 4.
 
+While a deploy's check walks the same evidence on this machine, the reads pause, for a bounded part of their budget
+(``deploy_evidence_turn``).
+
 ``--dry-run`` decides and prints, dispatching nothing.
 """
 
@@ -49,6 +52,7 @@ from deploy_evidence_api import (  # noqa: E402
 from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
 from deploy_evidence_deadline import DeadlineExpired, budget  # noqa: E402
 from deploy_evidence_gate import bank_owed, branch_tip  # noqa: E402
+from deploy_evidence_turn import background_turn  # noqa: E402
 from deploy_evidence_walk import tracking  # noqa: E402
 
 RED = frozenset({"failure", "timed_out"})
@@ -118,7 +122,7 @@ def _read(config: EvidenceConfig, margin_hours: int, now: datetime, read_budget_
     """The tip and this tick's plan, every read bounded; a phase line precedes each so a kill names where it stopped."""
     phase = "reading the branch tip"
     try:
-        with tracking() as log, budget(read_budget_seconds):
+        with tracking() as log, budget(read_budget_seconds), background_turn(config, read_budget_seconds):
             _say(f"phase 1/3: {phase}")
             tip = branch_tip(config)
             phase = f"reading the {config.branch} producer jobs within the TTL"

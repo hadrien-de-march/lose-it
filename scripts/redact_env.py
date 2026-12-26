@@ -5,7 +5,7 @@ The agent Bash secrets guard (``agent_bash_guards_secrets``) refuses ``env``, ``
 unless their output goes straight into this script, and refuses every env-file read. A key is secret when its name
 contains, in any case, TOKEN, SECRET, PASSWORD, PASSWD, KEY, CREDENTIAL, PRIVATE, AUTH or COOKIE.
 
-It parses no text with patterns (OPERATOR DECISION 2026-12-11 on hstack#6211, round 8: "Redesign the redactor"):
+It parses no text with patterns (OPERATOR DECISION 2026-12-11 on hstack#6211, round 8, a redesign of the redactor):
 every format below has record boundaries a parser gives it, so no value can run past a boundary it guessed.
 
 * NUL-framed records (``env -0``, ``printenv -0``, ``/proc/<pid>/environ``): split ONLY at NUL, then at each record's

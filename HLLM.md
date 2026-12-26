@@ -57,5 +57,5 @@ Read only the section you need (search for its heading), never the whole file:
 | the user says "kpi" | `docs/agent-rules/trigger-kpi.md` |
 | the user says "velocity" | `docs/agent-rules/trigger-velocity.md` |
 | the user says "backlog" | `docs/agent-rules/trigger-backlog.md` |
-| a rule this file does not cover | the matching section of `CLAUDE.md` |
+| a rule this file does not cover | the matching section of `CLAUDE.md`, and the page under `docs/agent-rules/` it names |
 <!-- <<< hstack managed block <<< -->

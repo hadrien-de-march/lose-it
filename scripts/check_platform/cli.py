@@ -27,12 +27,12 @@ import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
-from check_platform import gh_floor_stop, kpi_schedule, machine_watch, main_red_watch, programme_ping
+from check_platform import archive_changes, gh_floor_stop, kpi_schedule, machine_watch, main_red_watch, programme_ping
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.api_ledger import run_order
 from check_platform.context import CACHE_NAME, Context, GhReader, GhRunner, pinned_gh, state_dir
-from check_platform.declared_sections import SectionError, board_registry, without_repeated_ids
+from check_platform.declared_sections import SectionError, board_registry
 from check_platform.gh_callers import declare_board_caller
 from check_platform.machine_readings import Inputs
 from check_platform.machine_disk_watch import board_tick as disk_tick
@@ -114,7 +114,8 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
             rows = [unknown_row(f"{name}_section", name, "the section runs", exc)]
         api_budget.note_rows(ctx.gh, name, rows)
         out[name] = rows
-    return without_repeated_ids({name: out[name] for name in names}, ctx.board.sections)
+    # Last: it compares every section's rows, as the board shows and archives them.
+    return archive_changes.added(ctx, {name: out[name] for name in names})
 
 
 def not_ready(ctx: Context) -> str:

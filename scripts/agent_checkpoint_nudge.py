@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PostToolUse hook: a subagent is told to checkpoint (local commit + PROGRESS.md) before its tool-call handoff.
 
-loseit-reference-2026-12 row a7 (a reference consumer's ``agent_checkpoint_nudge.py``, operator 2026-12-05: "how can we
-not loose work?"). A subagent stops at its brief's ``Handoff: <N> tool calls, PROGRESS.md`` line (N at most 150), and
+qtp-reference-2026-12 row a7 (a reference consumer's ``agent_checkpoint_nudge.py``, operator request 2026-12-05: no
+work is lost). A subagent stops at its brief's ``Handoff: <N> tool calls, PROGRESS.md`` line (N at most 150), and
 the next agent only sees what was committed and written to PROGRESS.md. This hook counts each subagent's tool
 calls and, ten calls before each handoff bound (50, 90, 140) and then every 50 calls, adds one instruction to its
 context: commit locally and bring PROGRESS.md up to date.

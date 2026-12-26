@@ -1,6 +1,6 @@
 """``merge_flow`` section, row ``merge_flow_dirty``: each conflicting open PR with its age and owner, from its notice.
 
-Programme loseit-reference-2026-12, row b4b (inventory row a16), ported from the reference consumer's merge-flow board.
+Programme qtp-reference-2026-12, row b4b (inventory row a16), ported from the reference consumer's merge-flow board.
 GitHub runs no ``pull_request`` workflow on a PR that conflicts with its base, so such a PR gets no CI, no ``quality``
 and no Agent Review, and nothing on the board said why. The merge janitor's conflict step
 (``merge_janitor_conflicts.py``, running ``conflict_notify.py``, row b4a) computes since when each head conflicts and

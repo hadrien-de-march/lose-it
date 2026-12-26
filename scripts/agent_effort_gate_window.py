@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The adaptive burn window of ``agent_effort_gate_fable.py`` (hstack#4692).
 
-OPERATOR RULING 2026-11-22 ~18:40 Paris, verbatim: "the Fable cap window needs to be adapted to the cap,, indeed
-otherwise if the cap is too low, you cannot use it at all. If a run is 3%, a cap of 0.3% should allow a launch every 10
-hours. Same logic should apply to yhe overall limit". A fixed 3-h window holds 0.9 % of the Fable pool at a 0.3 %/h
+OPERATOR RULING 2026-11-22 ~18:40 Paris: the Fable cap's window adapts to the cap, since under a low cap a fixed window
+never lets one run through (a 3 % run under a 0.3 % cap is one launch every 10 hours), and the overall limit follows
+the same logic. A fixed 3-h window holds 0.9 % of the Fable pool at a 0.3 %/h
 cap, less than one run, so the burn is averaged over max(``FLOOR_HOURS``, expected run / cap) instead: the window in
 which one expected run fits the cap. 3 % at 0.3 %/h is 10 h, so one run in the last 10 h reads exactly at the cap.
 
@@ -34,8 +34,8 @@ FABLE_RUN_FALLBACK_POOL_PCT = 3.38
 FABLE = "fable"
 #: The smallest Fable cap the gate measures, in % of the Fable pool per hour. 0 refuses every Fable call, with no burn
 #: read; a cap between them refuses as unmeasurable, named, never read through an overflowing window. It keeps every
-#: window finite and exactly max(3 h, run / cap): at most about 141 days at the 3.38 % fallback (OPERATOR 2026-11-22,
-#: "exact rule, no ceiling").
+#: window finite and exactly max(3 h, run / cap): at most about 141 days at the 3.38 % fallback (OPERATOR 2026-11-22:
+#: the rule is exact and has no ceiling).
 MIN_CAP_PCT_PER_HOUR = 0.001
 
 
@@ -73,8 +73,8 @@ def over_cap_message(head: str, hours: float, why: str, rate: float, fit: str, c
             f"%/h of the FABLE pool ({fit}), at or over its cap of {cap!r} %/h (from {source}); rate - cap = "
             f"{rate - cap:+.6e} %/h. The Fable pool is "
             f"model-specific: a lower effort does not stop it, only the model does.{target} {handoff} "
-            '(Operator rulings 2026-11-18, hstack#4581: "fix it so that they achieve their goal"; 2026-11-22: "the '
-            'Fable cap window needs to be adapted to the cap".)')
+            "(Operator rulings 2026-11-18, hstack#4581: each session stays within its goal's Fable budget; "
+            "2026-11-22: the Fable cap's window adapts to the cap.)")
 
 
 def weighted(calls: Iterable[Counts]) -> float:

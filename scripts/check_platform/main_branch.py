@@ -29,7 +29,7 @@ import re
 from datetime import UTC, datetime, timedelta
 
 from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, guarded, parse_instant
-from check_platform.proof_walk import undecided
+from check_platform.proof_walk import read_walk, undecided
 from check_platform.quality import COMMAND as QUALITY_COMMAND
 from check_platform.quality import Reading
 from check_platform.quality import read as read_quality
@@ -342,7 +342,7 @@ def _proof_row(ctx: Context) -> Row:
 
 def _stamped_proof_row(ctx: Context) -> Row:
     """No watchdog: the newest decided full verdict, green and stamped inside ``proof_ttl_hours``."""
-    reading, target = read_quality(ctx), target_proof(ctx)
+    reading, target = read_walk(ctx), target_proof(ctx)
     decided, context, hours = reading.decided, ctx.board.branch_verdict_context, ctx.evidence.proof_ttl_hours
     refill = f"refill the window: {_full_run_command(ctx, reading.tip)}"
     if decided is None:

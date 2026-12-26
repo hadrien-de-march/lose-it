@@ -1,4 +1,4 @@
-"""Who drives each standing programme, and which of its rows are built in another repository (loseit-reference-2026-12/a3).
+"""Who drives each standing programme, and which of its rows are built in another repository (qtp-reference-2026-12/a3).
 
 A consumer's board once read 9 of 24 programmes STALLED for up to 94 h with nothing saying WHOSE they were, so no
 session picked them up. A plan's front matter now declares its owner, beside the managed ``programme`` block::

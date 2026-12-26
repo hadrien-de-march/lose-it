@@ -199,16 +199,21 @@ job-start hook `scripts/lib/linux_runner_job_start.sh` reads the free disk of `/
 | cannot be read, no answer in 10 s, or impossible | the job starts, and a warning says why it is unchecked |
 
 A refused job fails in its "Set up runner" step with exit 75 and the message `CI machine disk full, not a test failure`,
-with the machine, its free disk, the limit and what was tried. A step marked `if: always()` can still run after it.
-Run the job again: another machine can take it. GitHub does not move a refused job by itself, and nothing here runs
-it again. When every machine is under the limit, every job is refused
-after its wait, each naming its machine; the wait keeps a queue from failing in a few seconds. There is no switch for
-one job: the limit is a setting.
+with the machine, its free disk, the limit, what was tried and, where a root janitor measured it in the last hour, the
+largest folder on that disk. A step marked `if: always()` can still run after it. Run the job again: another machine can take it.
+GitHub does not move a refused job by itself, and nothing here runs it again. A pool machine then makes room or leaves
+before it takes another job ("A full disk between jobs" in `docs/hcloud-ci-scaler.md`). When every machine is under the
+limit, every job is refused after its wait, each naming its machine; the wait keeps a queue from failing in a few
+seconds. There is no switch for one job: the limit is a setting.
 
 The clean-up (`scripts/lib/linux_runner_room.py clean`) runs with the rights of the runner's account, for at most
-`clean_seconds`. It removes images without a name that no container uses and that are older than every live job, then
-the build cache unused for 8 hours; and the account's pip and npm download caches, only when the starting job is the
-machine's only one.
+`clean_seconds`. It removes the build cache unused for 8 hours. When the starting job is the machine's only one, it
+also removes images without a name that no container uses, and the account's pip and npm download caches. Beside another
+job every image stays: a build served whole from the cache hands that job an old image with its old times. An image with
+a name always stays here. On a permanent machine the root janitor runs the docker part itself every 10 minutes, once the
+disk is over its mark: beside live jobs the build cache, without one the images without a name too. It stops that part
+after 120 s, and the measure of the largest folder after 250 s; the tick then fails and its other steps still run. The
+disk is read again after each of the two, and the other steps decide on that reading.
 
 ```yaml
 linux_runners:
@@ -220,6 +225,9 @@ linux_runners:
     wait_seconds: 90
     # next_hook: /opt/ci/fence.sh  # a job-start hook that `bash -e` runs after this one: a runner takes only one
 ```
+
+A `next_hook` that is this hook itself, also through a link, refuses each job and says so: it would start itself without
+end.
 
 A machine of the pool has the hook from its image ("Room before a job" in `docs/hcloud-ci-scaler.md`). A permanent
 machine receives the files with its janitors, in `/usr/local/lib/<slug>/`, and runs the hook only once an operator

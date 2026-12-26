@@ -25,6 +25,7 @@ from functools import partial
 
 from disposition_evidence import DispositionError, merged_disposition
 
+from _deferral_theme_sections import ACTIONS_BOT_LOGINS
 from deferral_audit_fields import AuditError, _nullable_field, _unreadable
 from deferral_closure_fetch import (
     _closed_at_of,
@@ -81,8 +82,9 @@ def classify_closure(repo: str, number: int) -> Closure:
         raise AuditError(str(exc)) from exc
     if proof:
         return Closure("disposition", closure.actor, proof, closure.closed_at, closure.event_id)
-    # The watchdog's own close names no closer; a reopen says that the closure settled nothing, marks included.
-    if closure.kind != "manual" or _last_reopen(repo, number, nodes):
+    # The marks answer for the watchdog's own close only: it names no closer and its actor is the Actions bot. A reopen
+    # says that the closure settled nothing, marks included.
+    if closure.kind != "manual" or closure.actor not in ACTIONS_BOT_LOGINS or _last_reopen(repo, number, nodes):
         return closure
     marks = every_section_marked_done(_gh, repo, number)
     return Closure("sections-done", closure.actor, marks, closure.closed_at, closure.event_id) if marks else closure

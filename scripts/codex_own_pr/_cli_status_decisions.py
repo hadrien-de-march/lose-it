@@ -105,7 +105,7 @@ def _collect_top_decisions(
     """Collect pending ``USER DECISION REQUIRED`` entries for OPEN PRs.
 
     Detection is done by scanning each OPEN PR snapshot's comments for
-    the ``USER DECISION REQUIRED:`` marker (per CLAUDE.md the canonical
+    the ``USER DECISION REQUIRED:`` marker (the canonical
     operator-escalation prefix) and discarding escalations that already
     have an external reply, via
     :func:`unanswered_escalation_for_open_pr`. Issue #1688:

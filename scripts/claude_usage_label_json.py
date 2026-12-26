@@ -12,7 +12,6 @@ from claude_usage_burn_fields import MalformedRead as MalformedRead
 from claude_usage_burn_fields import present_text
 from claude_usage_burn_model import LABEL_MAX, JsonObject, bounded_repr, open_regular
 from claude_usage_json_prefix import (
-    JSON_INT_DIGITS,
     MAX_JSON_DEPTH,
     NonJson,
     TooDeep,
@@ -27,7 +26,7 @@ from claude_usage_lazy_read import ReadObject as ReadObject
 from claude_usage_lazy_read import check_number as check_number
 from claude_usage_lazy_read import read_value as read_value
 
-# DUPLICATE-KEY CONTRACT (OPERATOR RULING 2026-11-19, DECIDED on hstack#4580: "Declare a dup-key contract"). A
+# DUPLICATE-KEY CONTRACT (OPERATOR RULING 2026-11-19, DECIDED on hstack#4580). A
 # duplicated key is judged per reading (``resolutions``: each value, none picked) in the usage scan, per group (the
 # call, each limit source), and in a name line's type or a metadata sessionId when every value is a text. Every
 # other duplicated shape (a non-text value there, a group past the cap) is unreadable: it fails closed.
@@ -75,10 +74,6 @@ RECORD_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError,
 
 def _as_obj(value: object) -> JsonObject | None:
     return value if isinstance(value, dict) else None
-
-
-#: The most digits a label source's integer may carry: the record limit (``int_digit_limit`` applies it).
-LABEL_INT_DIGITS = JSON_INT_DIGITS
 
 
 def inert_json(raw: bytes) -> object:

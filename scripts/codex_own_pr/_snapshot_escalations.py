@@ -108,8 +108,8 @@ def unanswered_escalation_for_open_pr(
     """Return the latest UNANSWERED ``USER DECISION REQUIRED:`` escalation.
 
     Independent of any daemon cache. Scans the PR's snapshot comments
-    for the most recent ``USER DECISION REQUIRED:`` marker (per CLAUDE.md
-    the canonical escalation prefix), then checks whether any external
+    for the most recent ``USER DECISION REQUIRED:`` marker
+    (the canonical escalation prefix), then checks whether any external
     response was posted AFTER that escalation via
     :func:`has_external_response_after`. When no reply has landed yet,
     the escalation is "pending" and is returned as ``(published_at,

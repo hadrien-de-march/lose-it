@@ -1,6 +1,6 @@
 """The GitHub half of the conflict notifier: the open PRs with their mergeability, and the notice comment.
 
-Ported from a consumer's reference implementation (programme loseit-reference-2026-12, row b4a). Every call goes through
+Ported from a consumer's reference implementation (programme qtp-reference-2026-12, row b4a). Every call goes through
 one ``gh`` binary (the merge janitor passes its quota-ledger wrapper) and a failed call raises :class:`GhError` with
 its argv and output. An UNKNOWN mergeability (GitHub still computing) is re-read once after a short wait; still
 UNKNOWN, or its head moved meanwhile, it stays UNKNOWN: never called conflicting.

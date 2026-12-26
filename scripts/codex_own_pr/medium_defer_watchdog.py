@@ -14,9 +14,9 @@ verdict has ``HIGH=0`` + ``MEDIUM>=1`` without a verified deferral cross-link
 NO GitHub branch protection, so a UI/admin/manual merge bypasses that gate
 entirely and no pre-merge check can observe it. This watchdog is the
 post-merge tripwire — the exact pattern ``draft-watchdog.yml`` uses for the
-analogous draft-bypass problem (CLAUDE.md "Git Workflow").
+analogous draft-bypass problem.
 
-Motivating incident: lose-it#3844 — Agent Review FAIL with one
+Motivating incident: QuantTradingPoule#3844 — Agent Review FAIL with one
 MEDIUM, the handler narrated a deferral but executed none of Rule 3, the
 parent merged via the UI, and the MEDIUM was dropped (the buggy guard stayed
 on ``main`` with no tracking issue and no real-fix PR).
@@ -37,7 +37,7 @@ reconciles. Scope is deliberately the *recoverable* deferral cases
 pre-merge-base ``review.medium_blocks_merge`` policy made deferral mandatory; the
 ``ultramerge``-gated HIGH/mixed modes when the label is present). A PR merged
 with an unaddressed HIGH and NO ``ultramerge`` label is a *wrongful merge*
-(CLAUDE.md Rule 7) with a different remediation (revert/escalate, not file a
+(Agent PR Review Rule 7) with a different remediation (revert/escalate, not file a
 fix issue), so ``detect_orchestration_mode`` returns ``None`` for it and this
 watchdog leaves it alone by design.
 """

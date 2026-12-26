@@ -48,6 +48,7 @@ from check_platform import (
     merge_flow,
     pr_runs_pending,
     programmes,
+    retro_weekly,
     review_delivery,
     reviewer_auth,
     reviews,
@@ -61,11 +62,14 @@ from check_platform import (
     room_telegram,
     schedule_cadence,
     scheduled_jobs,
+    secret_audit,
+    secrets_box_row,
     shards,
     voice_call_service,
     weekly_freshness,
 )
 from check_platform.context import Context
+from check_platform.push_spool_rows import collect as push_spool
 from check_platform.room_listeners import Rooms
 from check_platform.rows import Row
 
@@ -83,10 +87,12 @@ def _host(ctx: Context) -> list[Row]:
     operator's Telegram messages still reach them (the mirror's inbound health file), then whether each room is
     connected to Telegram at all (its mirror state, chat and process) and whether the agents' questions were
     reported in Telegram (the ask audit and hooks; operator order 2026-12-09), then each gated room member's heavy
-    lifts and how often the real-risk verdict was right (room-handler-tiers/4), then whether the voice call
+    lifts and how often the real-risk verdict was right (room-handler-tiers/4), then the shared push spool's
+    requests and queue wait (qtp-reference-2026-12/n11), then whether the voice call
     bridge's service is up (voice-call PR 6), then the loaded launchd jobs in the
     Background class, then the subagents the stream watchdog killed, then what is left lying around the shared
-    checkout (both retire-check-platform). The room answer latency rows (a13) follow the listener rows
+    checkout (both retire-check-platform), then where each host can hold a secret, from its stored audit
+    (agent-secrets-2026-12/6). The room answer latency rows (a13) follow the listener rows
     and reuse their hub reads."""
     rooms: Rooms = {}
     return (host_pool.collect(ctx) + disk_runway.collect(ctx) + gh_callers.collect(ctx) + gh_rest_floor.collect(ctx)
@@ -98,12 +104,13 @@ def _host(ctx: Context) -> list[Row]:
             + room_flood.collect(ctx)
             + room_ask.collect(ctx)
             + room_lifts.collect(ctx)
+            + push_spool(ctx)
             + voice_call_service.collect(ctx) + launchd_background.collect(ctx)
-            + agent_stalls.collect(ctx) + hygiene.collect(ctx))
+            + agent_stalls.collect(ctx) + hygiene.collect(ctx) + secret_audit.collect(ctx))
 
 def _ci(ctx: Context) -> list[Row]:
     """The ``ci`` section: the lane, review and pool rows, then the scheduled-workflow cadence rows and the catch-up
-    tick row (loseit-reference-2026-12/a34), read from one shared listing, then the reviews that gave no verdict and the
+    tick row (qtp-reference-2026-12/a34), read from one shared listing, then the reviews that gave no verdict and the
     pull request runs GitHub holds pending (retire-check-platform)."""
     return (ci.collect(ctx) + schedule_cadence.collect(ctx) + review_delivery.collect(ctx)
             + pr_runs_pending.collect(ctx))
@@ -121,13 +128,13 @@ def _issues(ctx: Context) -> list[Row]:
 
 
 def _main(ctx: Context) -> list[Row]:
-    """The ``main`` section: the branch's proof rows, then one row per job red on it (loseit-reference-2026-12/n3b)."""
+    """The ``main`` section: the branch's proof rows, then one row per job red on it (qtp-reference-2026-12/n3b)."""
     return main_branch.collect(ctx) + main_red_rows.collect(ctx)
 
 
 SECTIONS: dict[str, Collector] = {
     "cost": cost.collect,
-    "ci": _ci,
+    "ci": lambda ctx: _ci(ctx) + secrets_box_row.collect(ctx),  # b35: the dedicated secrets box
     "deploy": deploy.collect,
     "shards": shards.collect,
     "main": _main,
@@ -139,20 +146,23 @@ SECTIONS: dict[str, Collector] = {
     "reviews": reviews.collect,
     "reviewer_auth": reviewer_auth.collect,
     "archive": weekly_freshness.collect,
-    # loseit-reference-2026-12/b4b: each conflicting open PR, its age and owner, read from its conflict notice;
+    # Its second row, ``archive_changes``, compares every section's rows, so ``cli.collect_sections`` adds it at the end.
+    # qtp-reference-2026-12/b4b: each conflicting open PR, its age and owner, read from its conflict notice;
     # a35 added the open-PR goal, the post-merge shard verdict and the producer dispatch outcomes beside it.
     "merge_flow": merge_flow.collect,
     # claude-review-budget-2026-12/7: what the Claude reviewer rungs spent against the founders' approvals.
     "claude_reviews": claude_reviews.collect,
     # claude-review-budget-2026-12/8: each repository's readiness for gated Claude reviews, apart from its rotation.
     "fleet_claude_gate": fleet_claude_gate.collect,
-    # loseit-reference-2026-12/a27: the declared sources of the open issues, apart from ``backlog``'s row per issue.
+    # qtp-reference-2026-12/a27: the declared sources of the open issues, apart from ``backlog``'s row per issue.
     "issues": _issues,
     # OPERATOR REQUEST 2026-12-23: the repositories without a session of their own that this one looks after.
     "looked_after": looked_after.collect,
-    # loseit-reference-2026-12/n16: what piles up on GitHub, with its change over a day and a week.
+    # qtp-reference-2026-12/n16: what piles up on GitHub, with its change over a day and a week.
     "github": github_growth.collect,
-    # loseit-reference-2026-12/n15: who spent the board's own GitHub call budget, and which rows it starved. It is
+    # qtp-reference-2026-12/n15: who spent the board's own GitHub call budget, and which rows it starved. It is
     # collected after every other section, a declared one included, whatever its place here.
     "api_budget": api_spend.collect,
+    # qtp-reference-2026-12/a36: the age of the last retrospective, and the verdicts its applied findings are owed.
+    "retro": retro_weekly.collect,
 }

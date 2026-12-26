@@ -15,9 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from actor_budgets_credit import layout_name
 from actor_budgets_history import Line, parse_time, read_log, timed_line
-from actor_resources_config import Layout
 
 #: ``taken_at`` as ``json.dumps`` writes it, spaced or compact. Inside a JSON string its quotes would be escaped.
 _STAMP = re.compile(rb'"taken_at"\s*:\s*"([^"\\]*)"')
@@ -65,12 +63,8 @@ def newest_due(log: Path, now: datetime.datetime) -> Newest:
     return Newest(fallback, unreadable, tuple(future))
 
 
-def unseen_causes(line: Line, layout: Layout, repo: str, resources: Sequence[str]) -> dict[str, str]:
-    """resource -> why ``line`` says nothing of an actor of ``repo`` it has no row for: it holds no row of ``repo`` at
-    all, of any runtime. Empty when it holds one: the measure then saw the repo, and an absent actor of it was idle."""
-    rows = line.get("actors")
-    for row in rows if isinstance(rows, list) else []:
-        if isinstance(row, dict) and (layout_name(layout, str(row.get("repo") or "")) or row.get("repo")) == repo:
-            return {}
-    return dict.fromkeys(resources, f"the newest measure has no row for any actor of {repo}, so whether this one was "
-                                    "idle or was not measured is unknown")
+def absent_causes(resources: Sequence[str]) -> dict[str, str]:
+    """resource -> why a measure without a row for the actor says nothing of it. The recorder writes a row for every
+    actor the layout declares, also for an idle one, so a missing row is never a reading of 0."""
+    return dict.fromkeys(resources, "the newest measure has no row for this actor, so whether it was idle or was not "
+                                    "measured is unknown")

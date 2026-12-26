@@ -1,6 +1,6 @@
 """Row ``main_deploy_candidate_dispatches``: producer dispatches not ending in success in 24 h, split by ref.
 
-Programme loseit-reference-2026-12, row a35, ported from the reference's ``main_dispatch_outcomes`` (the reference wins;
+Programme qtp-reference-2026-12, row a35, ported from the reference's ``main_dispatch_outcomes`` (the reference wins;
 its ref classes became a knob). WHY (its retro finding of 2026-11-22): one count of failed ``workflow_dispatch`` runs
 of the deploy-candidate producer mixes causes. On the deploy branch a failure is a re-dispatch into a red already
 known there; on a refresher's exact-SHA tags it is a first detection of a new red, by design. The row grades the

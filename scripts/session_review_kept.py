@@ -32,6 +32,8 @@ SETTLED_SECONDS = 120
 #: A copy that got nothing new for this many days is removed: a usual look goes back ``DAYS_READ`` days.
 KEEP_DAYS = DAYS_READ + 1
 _LIST = re.compile(r"repos/([^/]+)/([^/]+)/commits/([0-9a-f]{40})/statuses")
+#: The name of a copy, and of the piece of one that ``write_atomic`` left behind when it was stopped.
+_COPY = re.compile(r"[0-9a-f]{40}\.json|\.[0-9a-f]{40}\.json\..+")
 #: Statuses by their id, each with only what a record is made of.
 Rows = Dict[int, Dict[str, object]]
 
@@ -89,6 +91,18 @@ def _load(file: Path, path: str) -> tuple[Rows, int]:
         return {}, 0
 
 
+def _expire(folder: Path) -> None:
+    """Remove the copies in one repository's folder that got nothing new for long: through no link, and nothing else."""
+    if not stat.S_ISDIR(folder.lstat().st_mode):
+        return
+    for old in folder.iterdir():
+        with suppress(FileNotFoundError):  # why: another command removed it a moment ago
+            facts = old.lstat()
+            ours = _COPY.fullmatch(old.name) and stat.S_ISREG(facts.st_mode)
+            if ours and time.time() - facts.st_mtime > KEEP_DAYS * 86400:
+                old.unlink()
+
+
 def _save(file: Path, path: str, rows: Rows) -> None:
     """The whole copy or none; of two commands at once the last one stands, and each wrote a complete list."""
     text = json.dumps({"version": VERSION, "path": path, "rows": list(rows.values())}, separators=(",", ":")).encode()
@@ -97,10 +111,8 @@ def _save(file: Path, path: str, rows: Rows) -> None:
         for folder in (root(), base, file.parent):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         write_atomic(file, hashlib.sha256(text).hexdigest().encode() + b"\n" + text)
-        for old in base.glob("*/*"):
-            with suppress(FileNotFoundError):  # why: another command removed it a moment ago
-                if time.time() - old.stat().st_mtime > KEEP_DAYS * 86400:
-                    old.unlink()
+        for folder in base.iterdir():
+            _expire(folder)
     except OSError as error:
         print(f"session-review: WARNING no copy of the records is kept in {base}: {error}", file=sys.stderr)
 
@@ -109,23 +121,26 @@ def _look(api: Api, path: str, file: Path) -> tuple[Rows, Rows]:
     """The whole list, and the copy it began with."""
     kept, goal = _load(file, path)
     found: Rows = {}
-    page = 1
+    page, dropped = 1, False
     while True:
         items = one_page(api, path, page)
         rows = _rows(items)
         fresh = [number for number in rows if number not in found]  # a new status moves old ones to the next page
         if goal and (list(rows) != sorted(rows, reverse=True) or (found and fresh and fresh[0] > min(found))):
             _drop(file, "GitHub's list is not in the order of its ids")
-            goal = 0
+            goal, dropped = 0, True
         found.update(rows)
         if len(items) < PER_PAGE:
+            wrong = sum(found.get(number) != row for number, row in kept.items())
+            if wrong and not dropped:
+                _drop(file, f"{wrong} of its {len(kept)} statuses are missing or different there")
             return found, kept
         if goal in found:
             low = min(found)
             if all(found.get(number) == row for number, row in kept.items() if number >= low):
                 return {**found, **{number: row for number, row in kept.items() if number < low}}, kept
             _drop(file, "GitHub's list holds something else")
-            goal = 0
+            goal, dropped = 0, True
         page += 1
 
 

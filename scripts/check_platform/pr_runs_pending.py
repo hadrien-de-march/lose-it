@@ -1,6 +1,6 @@
 """``ci`` row ``ci_pr_runs_pending``: pull request runs GitHub holds behind another run of their concurrency group.
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``runners_pr_ci_pending``. A new
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``runners_pr_ci_pending``. A new
 head's run stays ``pending`` while a superseded head's run still owns the group. No runner is missing, so no pool row
 says so, and the PR has no CI at all: measured on the reference on 2026-11-12, seven PRs sat like that for 1 to 3 h.
 

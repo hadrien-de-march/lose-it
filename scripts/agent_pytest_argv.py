@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a pytest argv without running pytest, for ``gated-pytest.sh --remote`` (loseit-reference-2026-12/b8a).
+"""Read a pytest argv without running pytest, for ``gated-pytest.sh --remote`` (qtp-reference-2026-12/b8a).
 
 The caller (``scripts/agent_pytest_remote.py``) sends its argv with every test path made relative to the
 repository ROOT, and the runner (``scripts/agent_pytest_run.py``) makes those paths relative to the directory

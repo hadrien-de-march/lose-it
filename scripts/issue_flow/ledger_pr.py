@@ -27,7 +27,13 @@ FRAGMENT_DIR: Final = "docs/issue_ledger.d"
 BRANCH_PREFIX: Final = "issue-ledger/auto-"
 #: Issue numbers spelled out in a file name or a title, which both have a length limit.
 NAMED: Final = 8
-_CLOSING: Final = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)", re.IGNORECASE)
+#: A closing keyword and the issue it names: `#7`, `GH-7`, `owner/name#7` or the issue's address.
+_CLOSING: Final = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+    r"(?:https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/|([\w.-]+/[\w.-]+)?#|GH-)(\d+)",
+    re.IGNORECASE)
+#: What :func:`auto_line` writes, read back by Agent Review (``ledger_review``): the issue, its source, its evidence.
+AUTO_LINE: Final = re.compile(r"Auto-close: #([1-9]\d*) source=([a-z0-9-]+) evidence=(\S.*)")
 
 
 def auto_line(row: PlanRow) -> str:
@@ -35,9 +41,15 @@ def auto_line(row: PlanRow) -> str:
     return f"Auto-close: #{row.number} source={row.source} evidence={row.verdict.key}"
 
 
+def closing_references(body: str) -> frozenset[tuple[str, int]]:
+    """(repository, number) of each issue a closing keyword names anywhere in ``body``, in a code block too; the
+    repository is empty where none is written."""
+    return frozenset((address or name, int(number)) for address, name, number in _CLOSING.findall(body))
+
+
 def closing_numbers(body: str) -> frozenset[int]:
-    """The issues a closing keyword names anywhere in ``body``; one in a code block counts too: doubt leaves out."""
-    return frozenset(int(number) for number in _CLOSING.findall(body))
+    """The issues of its own repository that a closing keyword names in ``body``: doubt leaves out."""
+    return frozenset(number for where, number in closing_references(body) if not where)
 
 
 def carried(pulls: Sequence[CarryingPull]) -> dict[int, int]:
@@ -128,7 +140,9 @@ def body_text(ledger: Ledger, sources: Mapping[str, Source], zone: tzinfo) -> st
               "**Why it is safe:** `python3 scripts/issue_flow plan` reads the same facts again. Closing this pull "
               "request unmerged keeps the issues open, and the job does not ask again on the same evidence."]
     body = "\n".join(lines) + "\n"
-    if closing_numbers(body) != {row.number for row in ledger.rows}:
-        raise StepError(f"the description would close {sorted(closing_numbers(body))}, not {ledger.named}: a declared "
+    named = closing_references(body)
+    if named != {("", row.number) for row in ledger.rows}:
+        found = ", ".join(f"{where}#{number}" for where, number in sorted(named))
+        raise StepError(f"the description would close {found}, not {ledger.named}: a declared "
                          "condition names another issue after a closing keyword")
     return body

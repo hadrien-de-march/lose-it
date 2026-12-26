@@ -287,11 +287,13 @@ _claim_refusal_eval_line() {
 
 # ``_claim_locked_child <report-file|""> claim <agent> ...``: one claim attempt under the mutex, held at most
 # CLAIM_HOLD_BOUND_SECONDS (hstack#5683); an empty report file means the attempt may not defer (the retry). The
-# wait for the mutex is what is left of the claim's limit, unless the caller set its own.
+# wait for the mutex is what is left of the claim's limit, unless the caller set its own; a claim whose steps before it
+# used that up still waits CLAIM_ANSWER_RESERVE_SECONDS, or its whole limit where that is shorter.
 _claim_locked_child() {
-  local report="$1" rc=0
+  local report="$1" rc=0 least="$CLAIM_ANSWER_RESERVE_SECONDS"
   shift
-  _claim_limit_left 0 "$CLAIM_ANSWER_RESERVE_SECONDS"
+  [[ "$least" -le "$CLAIM_TIME_LIMIT" ]] || least="$CLAIM_TIME_LIMIT"
+  _claim_limit_left 0 "$least"
   local wait_limit="${HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS:-$CLAIM_LEFT}"
   HSTACK_WORKTREE_CLAIM_DEFER_REPORT="$report" HSTACK_WORKTREE_CLAIM_CALLER_PID="$PPID" \
     HSTACK_WORKTREE_CLAIM_PARENT_PID="$$" HSTACK_WORKTREE_CLAIM_HANDOFF="$CLAIM_SPLIT_HANDOFF" \

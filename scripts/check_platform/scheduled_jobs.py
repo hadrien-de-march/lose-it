@@ -1,6 +1,6 @@
 """``daemons`` rows ``scheduled_job/<label>``: when did each scheduled launchd job of this repository last SUCCEED?
 
-Programme loseit-reference-2026-12, row retire-check-platform, ported from the reference's ``scheduled_jobs``. The
+Programme qtp-reference-2026-12, row retire-check-platform, ported from the reference's ``scheduled_jobs``. The
 ``daemons`` rows grade the units a repository lists. An audit of the reference on 2026-12-23 found five jobs dead for up
 to 40 days that nobody had listed. Here the jobs are found on the host: every LaunchAgent with a schedule that starts in
 this repository's checkout or names a file under it. The knobs are in :mod:`scheduled_jobs_config`.

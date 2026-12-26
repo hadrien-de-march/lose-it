@@ -7,7 +7,7 @@ reads a theme tracker's comments here and judges the findings of every counted s
 each against ITS parent. A section a tick covers is not judged again, even when its parent has another
 unticked round. An OPEN tracker whose every section is done is reported once, because a follow-up that
 closes it (``Fixes #N``, a one-shot close: OPERATOR RULING
-2026-12-01, DECIDED on hadrien-de-march/lose-it#18222, hstack#5572) should have closed it.
+2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222, hstack#5572) should have closed it.
 """
 
 from __future__ import annotations

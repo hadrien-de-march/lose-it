@@ -2,7 +2,7 @@
 """The git and GitHub calls of ``gated-pytest.sh --remote`` (``scripts/agent_pytest_remote.py``).
 
 Ported from the reference consumer's ``pytest_offload_remote.py``, ``pytest_offload_run_state.py`` and
-``pytest_offload_artifact.py`` (loseit-reference-2026-12/b8a):
+``pytest_offload_artifact.py`` (qtp-reference-2026-12/b8a):
 
 * the scratch tag ``agent-pytest/<sha7>-<nonce>`` makes the exact commit fetchable without pushing a branch; a tag
   push skips the branch-only pre-push guards (``.safety-hooks/bin/pre-push`` still runs the isolation guard)

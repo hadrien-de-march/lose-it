@@ -83,7 +83,7 @@ from deploy_evidence_jobs_cache import CACHE_DIR_NAME, cached_jobs  # noqa: E402
 from deploy_evidence_partition import PartitionFence, by_assignment, recorded_assignment  # noqa: E402
 from deploy_evidence_walk import COMPLETE_EVENTS as COMPLETE_EVENTS  # noqa: E402  (re-exported)
 from deploy_evidence_walk import TARGETED_RUN_MARK as TARGETED_RUN_MARK  # noqa: E402  (re-exported)
-from deploy_evidence_walk import accept_at_ttl, note_read, older_partition, whole_matrix  # noqa: E402
+from deploy_evidence_walk import accept_at_ttl, note_listed, note_read, older_partition, whole_matrix  # noqa: E402
 from deploy_evidence_walk import dispatched_for, outranks, tests_its_head  # noqa: E402
 from deploy_evidence_walk import live_dispatch_banks as live_dispatch_banks  # noqa: E402  (re-exported)
 from deploy_evidence_walk import parse_time as _parse_time  # noqa: E402
@@ -124,7 +124,6 @@ class HistoryTruncatedError(EvidenceUnavailableError):
 
 def judge(jobs: tuple[ShardJob, ...], now: datetime, ttl_hours: int) -> ShardProof:
     """PURE: per-shard TTL rule over contained, partition-compatible producer jobs."""
-
     since = now - timedelta(hours=ttl_hours)
     per_run: dict[int, set[str]] = {}
     for job in jobs:
@@ -265,6 +264,7 @@ def live_caller_banks(config: EvidenceConfig, workflow: str, job: str, run: dict
 def _proof_runs(config: EvidenceConfig, source: _Source, query: str) -> Iterator[tuple[dict[str, object], _Source]]:
     """``source``'s TTL-proof runs (:func:`_runs`), each tagged with its source so the walks can be merged."""
     for run in _runs(config, source, query):
+        note_listed(source.workflow, run)
         yield run, source
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pre-push guard set's only way to run a test: the exact-commit route on a CI runner (never this host).
 
-``agent_pytest_remote.dispatch_and_collect`` (loseit-reference-2026-12/b8a) pushes a scratch tag for ``sha``, holds a
+``agent_pytest_remote.dispatch_and_collect`` (qtp-reference-2026-12/b8a) pushes a scratch tag for ``sha``, holds a
 reservation slot, dispatches ``agent-pytest.yml`` and reads the sealed result. This adapter turns its outcome into a
 ``Probe`` that also names the run's URL (read from the dispatch call's own answer, so concurrent guards each name
 their own run), and turns every refusal into ``NoResult`` (exit 75: retry later, nothing was judged). Green tests
@@ -73,7 +73,7 @@ def make_dispatch(root: Path, run: CappedRunner = run_cmd, clock: Clock | None =
         recorder = _Recording(run)
         try:
             args, _ = to_repo_relative(argv, root, root)
-            result, leftovers = dispatch_and_collect(recorder, root, sha, args, clock or Clock())
+            result, leftovers = dispatch_and_collect(recorder, root, sha, args, clock or Clock(prepush=True))
         except (RemoteRefusal, ArgvRefused, CommandFailed) as exc:
             raise NoResult(f"{type(exc).__name__}: {exc}") from exc
         for leftover in leftovers:

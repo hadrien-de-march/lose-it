@@ -226,7 +226,7 @@ def _deferral_instruction(facts: ReviewFacts, restamp: str) -> tuple[str, str]:
         return "merge_as_is", _nonblocking_stale_clause(prior_deferral_count)
     if prior_deferral_count > 0:
         # OPERATOR RULING 2026-09-08: this branch used to STOP and escalate
-        # ("the QTP-#1636 whack-a-mole shape"). A repeat medium-only
+        # (QTP #1636: one defer after another on the same parent). A repeat medium-only
         # deferral is now handled WITHOUT the operator — the round is
         # recorded on the tracker the first round opened and the parent
         # merges. The BUDGET is what replaces the escalation: at

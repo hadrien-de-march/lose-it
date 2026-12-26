@@ -225,7 +225,7 @@ def detect_orchestration_mode(
     Decision rules (mirror the bash claude-daemon dispatch):
 
     * ``Follow-up`` PRs NEVER get orchestrated defer (no recursive
-      deferral per CLAUDE.md Rule 3.5). Guard by title and head ref
+      deferral, Agent PR Review Rule 3.5). Guard by title and head ref
       so the daemon stays fail-closed when a title lookup fails.
     * ``DESIGN_CONFLICT≥1`` blocks orchestration entirely.
     * ``HIGH≥1 + ultramerge label + DESIGN_CONFLICT=0`` →

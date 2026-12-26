@@ -68,11 +68,14 @@ def note(lines: Mapping[str, str], root: Path, globs: Sequence[str], shape: Modu
     paths = sorted({path for pattern in globs for path in root.glob(pattern)})
     found, unread = find(match["id"], paths, shape)
     where = ", ".join(globs)
-    if len(found) > 1:
-        return f"{said} is declared by {len(found)} plan files, expected 1: {', '.join(p.name for p, _ in found)}"
-    if not found and unread:
-        return f"{said}: no readable plan declares it, and these could not be read: {'; '.join(unread)}"
+    lost = f"these could not be read: {'; '.join(unread)}" if unread else ""
+    if not found and lost:
+        return f"{said}: no readable plan declares it, and {lost}"
     if not found:
         return (f"{said}: no plan file of this checkout ({where}) declares it; write the `programme.id` of a plan, or "
                 "take the line out when the plan lives in another repository")
-    return row_note(said, match["row"], found[0], shape) if match["row"] else ""
+    if len(found) > 1:
+        told = f"{said} is declared by {len(found)} plan files, expected 1: {', '.join(p.name for p, _ in found)}"
+    else:
+        told = row_note(said, match["row"], found[0], shape) if match["row"] else ""
+    return "; ".join(filter(None, (told, f"{said}: another plan may declare it too, {lost}" if lost else "")))

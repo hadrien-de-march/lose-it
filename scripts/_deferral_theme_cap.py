@@ -1,6 +1,6 @@
 """The 16 KB cap on a theme deferral tracker's OPEN sections, so one follow-up PR can always fix and close it.
 
-OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666382663): a new deferral section rolls to a NEW
+OPERATOR RULING 2026-12-13 (DECIDED on QuantTradingPoule#18222, c7666382663): a new deferral section rolls to a NEW
 tracker of the same theme when adding it would push the open tracker's OPEN sections past 16,000 bytes, the
 per-follow-up review limit (:data:`_deferral_theme_sections.BODY_BYTE_LIMIT`, reused here, never redefined). A single
 section over the limit is a tracker of its own, so a theme may hold N open trackers. It supersedes ONE point of the
@@ -37,7 +37,7 @@ from _deferral_theme_sections import (
 )
 
 #: The citation every reader of the cap names.
-CAP_RULING = "OPERATOR RULING 2026-12-13 (DECIDED on lose-it#18222, c7666382663)"
+CAP_RULING = "OPERATOR RULING 2026-12-13 (DECIDED on QuantTradingPoule#18222, c7666382663)"
 #: When the cap took effect: the ruling's DECIDED comment, 2026-12-13 06:02 Paris. Sections posted earlier are never
 #: judged against it (ISO-8601 UTC strings of GitHub's ``createdAt`` order as text).
 CAP_EFFECTIVE = "2026-12-13T05:02:43Z"

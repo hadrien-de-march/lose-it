@@ -180,9 +180,10 @@ jobs:
 
           # Every job of the repository spends one hourly REST allowance. This purge makes a
           # counted call, its own listing included, only while more than API_RESERVE calls are
-          # left. Other jobs spend at the same time, so the allowance is read again once
-          # ALLOWANCE_EVERY calls were counted (GitHub does not count `rate_limit`). A later reading
-          # only lowers the budget: an hour that resets during the purge is left to the others.
+          # left. Other jobs spend at the same time, so the allowance is read again before
+          # calls that would make more than ALLOWANCE_EVERY since the last reading (GitHub does not
+          # count `rate_limit`). A later reading only lowers the budget: an hour that resets during
+          # the purge is left to the others.
           ALLOWANCE_EVERY=10
           budget=""
           unread_calls=0
@@ -206,7 +207,7 @@ jobs:
           }
           # can_spend N: do N more counted calls leave the reserve whole?
           can_spend() {
-            if [ -z "${budget}" ] || [ "${unread_calls}" -ge "${ALLOWANCE_EVERY}" ]; then
+            if [ -z "${budget}" ] || [ "$((unread_calls + $1))" -gt "${ALLOWANCE_EVERY}" ]; then
               read_allowance
             fi
             [ "${budget}" -ge "$1" ]

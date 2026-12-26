@@ -93,14 +93,25 @@ def written_here(repo: Path, base: str, head: str) -> Callable[[str], bool]:
 
 
 def text_before_parts(repo: Path, base: str, head: str, changed: Iterable[str]) -> list[str]:
-    """The base text of each file this change cuts into parts: cutting adds no words of its own. A file that was joined
-    from parts before gives none: the base text of its changed parts already holds its lines."""
+    """The base text of each file this change cuts into parts: cutting adds no words of its own. Lines that were in
+    parts before are left out: the base text of the changed parts already holds them."""
     folders = {path.split("/")[1] for path in changed if path.startswith(f"{ASSEMBLIES}/") and path.count("/") > 1}
     if not folders:
         return []
-    joined = set(_targets(_setup_files(repo, base)).values())
-    return [read_revision_if_present(repo, base, target) for path, target in _targets(_setup_files(repo, head)).items()
-            if path.split("/")[1] in folders and target not in joined]
+    rests = _unsplit_from(_setup_files(repo, base))
+    return [_from_line(read_revision_if_present(repo, base, target), rests.get(target))
+            for path, target in _targets(_setup_files(repo, head)).items()
+            if path.split("/")[1] in folders and rests.get(target) != ""]
+
+
+def _unsplit_from(files: dict[str, str]) -> dict[str, str]:
+    """For each file joined from parts, its first line that is in no part yet; empty once every line is in one."""
+    return {target: str(json.loads(files[path]).get("unsplit_from", "")) for path, target in _targets(files).items()}
+
+
+def _from_line(text: str, line: str | None) -> str:
+    """The text from this line on; all of it when no line is given, no more than the line when it is not there."""
+    return text if line is None else line + "\n" + text.partition("\n" + line + "\n")[2]
 
 
 def _plain_name(path: str) -> str:
