@@ -1,6 +1,6 @@
 # AGENTS.md
 
-- Bump `version.txt` (semver) in every PR that changes `src/` — CI tags `v{version}` on merge and fails if the tag already exists.
+- Bump `version.txt` (semver) in every PR that changes `src/` or `pyproject.toml` — CI tags `v{version}` on merge and fails if either differs from an existing tag of that version.
 - Project is in alpha: stay on `0.x.x` (no `1.0.0` yet); bump patch for fixes, minor for behavior changes.
 
 <!-- >>> hstack managed block (do not edit; hstack sync rewrites it) >>> -->

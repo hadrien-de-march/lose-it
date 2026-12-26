@@ -15,7 +15,8 @@ Python >= 3.12, managed with `uv` (`uv.lock`). Repository rules for every contri
 
 ## Releases
 
-- `version.txt` is the single source of the package version. A PR that changes `src/` bumps it (alpha: `0.x.y`);
+- `version.txt` is the single source of the package version. A PR that changes `src/` or `pyproject.toml`
+  bumps it (alpha: `0.x.y`), and the check fails when either differs from an existing tag of that version;
   the `Lose It tests` workflow tags `v{version}` on merge to main.
 
 ## CI placement

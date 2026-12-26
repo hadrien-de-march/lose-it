@@ -8,9 +8,11 @@
 #
 # Version policy: ``version.txt`` is the single source of truth (read by
 # hatchling at build time via ``[tool.hatch.version]`` in pyproject.toml).
-# Every PR that lands on main must bump it; the ``version-check`` job below
-# fails fast (independent of tests) when the tag ``v{version}`` already exists.
-# On push to main, ``tag-release`` pushes that tag.
+# A PR that changes the package (``src/`` or ``pyproject.toml``) must bump it;
+# the ``version-check`` job below fails fast (independent of tests) when the
+# package differs from the one of an existing tag ``v{version}``. Any other
+# change (tests, docs, a sync of the shared tooling) keeps the version.
+# On push to main, ``tag-release`` pushes the tag when it is new.
 
 name: Lose It tests
 
@@ -57,17 +59,22 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
-      - name: Fail if tag v${{ steps.ver.outputs.version }} already exists
+      - name: Fail if the package changed since tag v${{ steps.ver.outputs.version }}
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           git fetch --tags --quiet
-          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
-            echo "::error::Tag v${VERSION} already exists — bump version.txt before merging."
+          if ! git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "OK: v${VERSION} is unreleased."
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "refs/tags/v${VERSION}" HEAD -- src pyproject.toml)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::v${VERSION} is released and the package has changed since — bump version.txt before merging. Changed: ${CHANGED//$'\n'/ }"
             exit 1
           fi
-          echo "OK: v${VERSION} is unreleased."
+          echo "OK: the package is the one of v${VERSION}."
 
   ci:
     name: Lint, scan, test (Python ${{ matrix.python-version }})
