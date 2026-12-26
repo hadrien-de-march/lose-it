@@ -15,7 +15,8 @@ reaches the runner, so it spends nothing; a ceiling never turns missing proof in
 * The per-scope ledger (:attr:`CallBudget.by_scope`) counts every call that was sent, per scope and resource. It is
   the board's own view, beside the ``gh`` wrapper's account-wide per-caller ledger (``host_gh_callers`` row, which
   names this board as :data:`~check_platform.gh_callers.BOARD_CALLER`): the board never keeps a second account-wide
-  ledger.
+  ledger. Beside it, :attr:`CallBudget.ledger` books each sent and each refused read on the board section that made
+  it (``api_ledger.py``), which the ``api_board_ceiling`` row reads.
 * GraphQL cost is :func:`graphql_points`, GitHub's connection-request cost rounded UP. A query whose pagination the
   parser cannot prove (a variable bound, unbalanced braces) is charged :data:`UNPROVABLE_POINTS`, never refused:
   the board's existing queries paginate by variable, and refusing them would blind the reviews rows.
@@ -29,12 +30,13 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Final
 from weakref import WeakKeyDictionary
 
-from check_platform.rows import MeasureError
+from check_platform.api_ledger import SpendLedger
+from check_platform.rows import MeasureError, Row
 
 # UNVALIDATED: board budget choice. One board run reads at most MAX_LIVE_CALLS (400) job and listing pages in the pool
 # tier rows plus the section reads; 1,200 admits a cold cache with room, and a warm run spends a small fraction.
@@ -120,6 +122,8 @@ class CallBudget:
         self.allowance_spent = {resource: 0 for resource in RESOURCES}
         #: The per-scope ledger: ``(scope, resource) -> calls or points sent``.
         self.by_scope: Counter[tuple[str, str]] = Counter()
+        #: The per-section ledger, refusals included (``api_ledger.py``).
+        self.ledger = SpendLedger()
         self._allowance: Allowance | None = None
 
     @property
@@ -129,20 +133,24 @@ class CallBudget:
     def charge(self, resource: str, count: int, what: str) -> None:
         """Admit ``count`` of ``resource`` before the call is sent; exhaustion raises, naming ``what``."""
         held = self._allowance
-        if held is not None and held.resource == resource:
+        own = held is not None and held.resource == resource
+        if held is not None and own:
             if held.spent + count > held.points:
+                self.ledger.refuse(resource, held.scope)
                 raise MeasureError(what, f"{held.scope}'s own {resource} allowance of {held.points} is exhausted "
                                    f"({held.spent} spent this run); the call was not sent and what the scope read is "
                                    "cached, so a rerun continues from there")
             held.spent += count
             self.allowance_spent[resource] += count
         elif (used := self.spent[resource] - self.allowance_spent[resource]) + count > self.limits[resource]:
+            self.ledger.refuse(resource)
             knob = CORE_ENV if resource == "core" else GRAPHQL_ENV
             raise MeasureError(what, f"declared {resource} API ceiling {self.limits[resource]} exhausted "
                                f"({used} spent, now in {self.scope}); the call was not sent, so the row stays "
                                f"UNKNOWN (raise {knob})")
         self.spent[resource] += count
         self.by_scope[(self.scope, resource)] += count
+        self.ledger.spend(resource, count, own=own)
 
     @contextmanager
     def allowance(self, resource: str, points: int, scope: str) -> Iterator[None]:
@@ -158,7 +166,8 @@ class CallBudget:
     def snapshot(self) -> dict[str, object]:
         """The ledger as the ``--json`` document carries it."""
         by_scope = {f"{scope}/{resource}": count for (scope, resource), count in sorted(self.by_scope.items())}
-        return {"spent": dict(self.spent), "limits": dict(self.limits), "by_scope": by_scope}
+        return {"spent": dict(self.spent), "limits": dict(self.limits), "by_scope": by_scope,
+                "by_section": self.ledger.to_json()}
 
 
 def cost_of(argv: Sequence[str]) -> tuple[str, int]:
@@ -222,6 +231,19 @@ def snapshot_of(reader: object) -> dict[str, object]:
     """The ledger of ``reader``'s run for the ``--json`` document; empty for a reader built without a budget."""
     budget = budget_of(reader)
     return {} if budget is None else budget.snapshot()
+
+
+def booked(reader: object, section: str) -> AbstractContextManager[None]:
+    """Book the reads made inside on ``section`` of the run's ledger; a reader without a budget books none."""
+    budget = budget_of(reader)
+    return nullcontext() if budget is None else budget.ledger.booked(section)
+
+
+def note_rows(reader: object, section: str, rows: Sequence[Row]) -> None:
+    """Keep, in the run's ledger, which of ``section``'s rows quote a refused read."""
+    budget = budget_of(reader)
+    if budget is not None:
+        budget.ledger.note_rows(section, rows)
 
 
 def admit(reader: object, argv: Sequence[str]) -> None:

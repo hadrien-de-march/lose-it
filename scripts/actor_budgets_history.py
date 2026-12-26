@@ -132,11 +132,11 @@ def _cell(row: Mapping[str, object], key: str, actor: object) -> Mapping[str, ob
 
 
 def _reading_notes(ai: Mapping[str, object], disk: Mapping[str, object]) -> Line:
-    """``reading_notes`` of an entry: why a known reading is weaker than a fresh measured one; no key without any."""
+    """``reading_notes`` (why a known reading is weaker than a fresh one) and ``disk_source``; no key without any."""
     notes = {"ai_percent_per_hour": ai.get("note") if ai.get("status") == "measured" and ai.get("stale") else "",
              "disk_net_gib_per_hour": disk.get("net_note") if disk.get("net_status") == "estimated" else ""}
     kept = {name: note for name, note in notes.items() if isinstance(note, str) and note}
-    return {"reading_notes": kept} if kept else {}
+    return {key: said for key, said in (("reading_notes", kept), ("disk_source", disk.get("source"))) if said}
 
 
 def compact_row(row: object, shared: Collection[str] = ()) -> Line:

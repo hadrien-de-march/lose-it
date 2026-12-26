@@ -11,6 +11,31 @@ if [[ "$base_should_pause" -eq 0 ]]; then
   # keeps the label in the ledger so the next 60s tick retries — never falsely
   # report a still-offline runner as resumed (#4659). A vanished plist can never
   # be relaunched, so it is dropped but surfaced LOUD.
+  #
+  # This branch also runs over the load limit: after the futility release, and when
+  # ticks come so far apart that the thrash streak restarts. There, a start that
+  # failed is tried again after 10 min. Each start proves that no other launchd job
+  # owns the runner, one launchctl per loaded job (about 700 on the donor host), and
+  # on a thrashing host its 30 s bound mostly cuts it before the proof ends: retried
+  # at every tick it failed 189 times in twelve hours (2026-12-24) and fed the load
+  # it was waiting out. Under the limit every tick tries, as before.
+  base_resume_wait=0
+  if [[ -s "$BASE_THROTTLE_PAUSED" && -s "$HB_DIR/.base-throttle-resume-failed-at" \
+        && "${load1:-}" =~ ^[0-9]+(\.[0-9]+)?$ && "${load_limit:-0}" -gt 0 ]] \
+     && (( 10#${load1%%.*} >= load_limit )); then
+    # An unreadable, malformed or future stamp waits for nothing, and is said: the start is tried now.
+    _bstamp_bad=""
+    if ! _bfailed_at="$(cat "$HB_DIR/.base-throttle-resume-failed-at" 2>&1)"; then
+      _bstamp_bad="cannot be read (${_bfailed_at})"
+    elif [[ ! "$_bfailed_at" =~ ^[0-9]{1,11}$ ]]; then
+      _bstamp_bad="holds '${_bfailed_at:0:40}', not a time in seconds"
+    else
+      _bfailed_for=$(( $(date +%s) - 10#$_bfailed_at ))
+      (( _bfailed_for >= 0 )) || _bstamp_bad="is $(( -_bfailed_for ))s in the future"
+      (( _bfailed_for < 0 || _bfailed_for >= 600 )) || base_resume_wait=$(( 600 - _bfailed_for ))
+    fi
+    [[ -z "$_bstamp_bad" ]] || problems+=("base-pool throttle: the time of the last failed start in ${HB_DIR}/.base-throttle-resume-failed-at ${_bstamp_bad} — the start is tried now, over the load limit, instead of 10 min after that failure")
+  fi
   if [[ -e "$BASE_THROTTLE_PAUSED" && ! -f "$BASE_THROTTLE_PAUSED" ]]; then
     # Present but NOT a regular file (e.g. a directory left by a botched run). The
     # `-s`/`-r` guards below cannot catch this: a directory reports nonzero size
@@ -29,6 +54,8 @@ if [[ "$base_should_pause" -eq 0 ]]; then
     # non-empty): surface a loud problem and leave the ledger byte-for-byte
     # intact rather than blindly rewriting it.
     problems+=("base-pool throttle: paused-runner ledger ${BASE_THROTTLE_PAUSED} is present but UNREADABLE — cannot resume its runners or safely rewrite it; preserving the retry records (a blind rewrite of an unreadable ledger would erase every paused runner). Fix its permissions")
+  elif [[ "${base_resume_wait:-0}" -gt 0 ]]; then
+    problems+=("base-pool throttle: paused runner(s) still down: their last start failed and load ${load1} is over ${load_limit}, so the next try is in ${base_resume_wait}s, or at the first tick under the limit")
   elif [[ -s "$BASE_THROTTLE_PAUSED" ]]; then
     # Explicitly CHECK the read redirection opened (round-13 finding 4): a bare
     # `done < "$file"` never inspects whether the open succeeded, so a transient
@@ -114,7 +141,13 @@ if [[ "$base_should_pause" -eq 0 ]]; then
       remediations+=("base-pool throttle RESUMED ${#base_resumed[@]} ${HOST_CI_SLUG} base runner(s) [${base_resumed[*]}] — host load recovered to ${load1} (limit ${load_limit})")
     fi
     if [[ "${#base_still_down[@]}" -gt 0 ]]; then
-      problems+=("base-pool throttle: ${#base_still_down[@]} paused runner(s) FAILED drain-safe restart — kept in ledger for next-tick retry; pool below full capacity. maintenance errors: ${base_down_errs[*]}")
+      problems+=("base-pool throttle: ${#base_still_down[@]} paused runner(s) FAILED drain-safe restart — kept in ledger for the next retry; pool below full capacity. maintenance errors: ${base_down_errs[*]}")
+      if ! _bstamp_err="$( { date +%s > "$HB_DIR/.base-throttle-resume-failed-at"; } 2>&1 )"; then
+        problems+=("base-pool throttle: could not write ${HB_DIR}/.base-throttle-resume-failed-at (${_bstamp_err:-<no stderr>}) — the failed start is tried again at every tick instead of after 10 min")
+      fi
+    # No runner is down any more: the stamp of an earlier failure must not make the next pause wait.
+    elif ! _bstamp_err="$(rm -f "$HB_DIR/.base-throttle-resume-failed-at" 2>&1)"; then
+      problems+=("base-pool throttle: could not remove ${HB_DIR}/.base-throttle-resume-failed-at (${_bstamp_err:-<no stderr>}) — the first start after the next pause may wait up to 10 min for a failure that is over")
     fi
     else
       problems+=("base-pool throttle: cannot OPEN paused-runner ledger ${BASE_THROTTLE_PAUSED} for reading (the redirection failed after the regular-file + readable guards) — its runners cannot be resumed or the ledger safely rewritten this tick; leaving it intact")

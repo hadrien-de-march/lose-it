@@ -55,8 +55,8 @@ class Readability(Enum):
     #: Readable text that names no test. Its exact text is its signature, and
     #: exact text is fully checkable for repetition.
     NO_NODE_ID = "no-node-id"
-    #: Elided, blank, or a parse that could not be resolved: the description
-    #: cannot be trusted to say what failed.
+    #: Elided, blank, a parse that could not be resolved, or a line of bracketed
+    #: ids that could also be one id: which single ids failed is not certain.
     UNPARSEABLE = "unparseable"
 
 
@@ -273,7 +273,11 @@ def signatures(description: str) -> frozenset[str]:
     ids — and it cannot do otherwise now, because ``Unresolved`` carries no id
     set to fall back TO. Exact text is the coarsest honest signal: two attempts
     whose descriptions are BYTE-IDENTICAL did repeat whatever they say, two that
-    differ did not, and it can never merge two distinct parametrisations —
+    differ did not, and it can never merge two distinct parametrisations. A line
+    that ``pytest_node_id.one_id_reading`` says could be one id or several falls
+    back to its whole text for the same reason: ``t[foo] b.py::u[x]`` and
+    ``t[foo] b.py::u[y]`` must not repeat on a shared ``t[foo]`` that may be a
+    cut-off id. The exact text holds —
     UNLESS the identical bytes are themselves an ELISION (agent-review HIGH on
     this PR). ``ci-lane-fail-fast.sh`` caps every description at 140 characters
     with a trailing ``...``, so two DIFFERENT full ids that happen to share
@@ -289,7 +293,11 @@ def signatures(description: str) -> frozenset[str]:
     if pytest_node_id.elision_reason(text) is not None:
         return frozenset()
     parsed = pytest_node_id.parse(text)
-    if isinstance(parsed, pytest_node_id.Resolved) and parsed.ids:
+    if (
+        isinstance(parsed, pytest_node_id.Resolved)
+        and parsed.ids
+        and pytest_node_id.one_id_reading(text) is None
+    ):
         return parsed.ids
     return frozenset({text.strip()}) - {""}
 
@@ -297,25 +305,25 @@ def signatures(description: str) -> frozenset[str]:
 def description_readability(description: str) -> Readability:
     """Which ``Readability`` state ``description`` is in.
 
-    ``UNPARSEABLE`` covers BOTH kinds of fallback: elision (``signatures``
-    returns empty) AND a bracket-imbalance ``Unresolved`` (``signatures`` still
-    returns the non-empty raw-text fallback, which legitimately corroborates --
-    "exact text is the coarsest honest signal" -- but the text itself could not
-    be fully parsed; agent-review MEDIUM). A blank description is unparseable
-    too: it says nothing at all. A readable description that names no test is
-    ``NO_NODE_ID``, a different state with a different meaning.
+    ``UNPARSEABLE`` covers every fallback: elision (``signatures`` returns empty)
+    AND a bracket-imbalance ``Unresolved`` or a line that could be one id or
+    several (``signatures`` still returns the non-empty raw-text fallback, which
+    legitimately corroborates -- "exact text is the coarsest honest signal" --
+    but its single ids are not certain; agent-review MEDIUM). A blank description
+    is unparseable too: it says nothing at all. A readable description that names
+    no test is ``NO_NODE_ID``, a different state with a different meaning.
     """
     text = description or ""
     if not text.strip() or pytest_node_id.elision_reason(text) is not None:
         return Readability.UNPARSEABLE
     parsed = pytest_node_id.parse(text)
-    if isinstance(parsed, pytest_node_id.Unresolved):
+    if isinstance(parsed, pytest_node_id.Unresolved) or pytest_node_id.one_id_reading(text) is not None:
         return Readability.UNPARSEABLE
     return Readability.NODE_IDS if parsed.ids else Readability.NO_NODE_ID
 
 
 def description_is_diagnostic(description: str) -> bool:
-    """Could this description NOT be parsed? ``group_by_attempt`` uses this,
+    """Is this description ``UNPARSEABLE``? ``group_by_attempt`` uses this,
     not ``not signatures(...)``, to decide whether an attempt had an
     unparseable LANE. A readable description naming no test is NOT diagnostic.
     """
@@ -331,7 +339,7 @@ def repeated_signature(observations: list[frozenset[str]]) -> str | None:
     """
     counts: Counter[str] = Counter()
     for observed in observations:
-        counts.update(set(observed))
+        counts.update(sorted(set(observed)))  # sorted: a tie names the same signature in every run
     for signature, seen in counts.most_common():
         if seen >= MIN_OBSERVATIONS:
             return signature

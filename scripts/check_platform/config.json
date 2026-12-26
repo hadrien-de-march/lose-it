@@ -80,6 +80,7 @@
   "pr_ci_workflow": "ci.yml",
   "pr_lane_bound_seconds": 180,
   "pr_no_run_bound_minutes": 30,
+  "proof_commit_ceiling": 50,
   "quality_commit_limit": 8,
   "review_check": "Agent PR Review",
   "review_high_under_min_pr_lines": 400,

@@ -5,7 +5,7 @@ Operator decisions 2026-09-26 and 2026-09-25: full pytest is advisory per
 merge, but main needs one green full run inside ``--window-hours`` (the knob
 ``main_ci.verdict_window_hours``, 192 h by default). This module reads
 Main CI evidence and keeps ONE rolling issue with label :data:`LABEL`:
-* RED: the newest decided run failed, outranking an older green in the window.
+* RED: the newest decided run failed inside the window, outranking an older green in the window.
 * UNVERIFIED: no success inside the window. Cancelled runs decide nothing.
 * GREEN: a success inside the window and no newer red; close a recovered alert.
 
@@ -150,7 +150,8 @@ def _tested_sha(row: dict[str, object]) -> str:
 
 
 def classify(runs: Sequence[Run], now: datetime, window_hours: int = DEFAULT_WINDOW_HOURS) -> Verdict:
-    """Apply the RED > UNVERIFIED > GREEN rules to the runs on the branch."""
+    """Apply the RED > UNVERIFIED > GREEN rules to the runs on the branch. A red older than the window proves nothing
+    about today's branch, as a green one does not: it is named, and the state is UNVERIFIED (no green either)."""
     decided = sorted(
         (r for r in runs if r.status == "completed" and r.conclusion in DECIDED_CONCLUSIONS),
         key=lambda r: r.created_at,
@@ -160,7 +161,7 @@ def classify(runs: Sequence[Run], now: datetime, window_hours: int = DEFAULT_WIN
     window_start = now - timedelta(hours=window_hours)
     greens = [r for r in decided if r.conclusion == "success" and r.created_at >= window_start]
     newest_green = greens[0] if greens else None
-    if newest is not None and newest.conclusion in RED_CONCLUSIONS:
+    if newest is not None and newest.conclusion in RED_CONCLUSIONS and newest.created_at >= window_start:
         return Verdict(State.RED, newest, newest_green)
     if newest_green is None:
         return Verdict(State.UNVERIFIED, newest, None)

@@ -1,7 +1,7 @@
 """``daemons`` section: each launchd unit the repository declares, graded by its own evidence (hstack#4408).
 
-OPERATOR REQUEST 2026-11-15, verbatim: "add the health checks of these stuff to check-platform", then
-"propagate to hstack". The trigger: a consumer's merge janitor failed every tick for two days and no board
+OPERATOR REQUEST 2026-11-15: the health of these units is on the board, in hstack too.
+The trigger: a consumer's merge janitor failed every tick for two days and no board
 row noticed. One row per unit of ``check_platform.daemons``; the section is read-only and never loads,
 unloads, kicks or restarts a unit.
 
@@ -51,6 +51,15 @@ def _failed_janitor(ctx: Context, daemon: Daemon, finished: list[daemon_logs.Tic
                                      "merges nothing while every tick fails")
 
 
+def _deferred_janitor(ctx: Context, daemon: Daemon, finished: list[daemon_logs.Tick]) -> Row:
+    streak = daemon_logs.deferred_streak(finished)
+    value = (f"newest tick {ctx.when(streak[-1].started)} deferred ({streak[-1].deferred}); {len(streak)} deferred "
+             f"tick(s) in a row since {ctx.when(streak[0].started)}")
+    return Row(ROW_PREFIX + daemon.label, SECTION, Status.WARN, value[:VALUE_CHARS], JANITOR_TARGET, (daemon.log,),
+               action=f"a spent GitHub bucket put work off until it resets: {daemon.log} says what still merged, "
+                      "the gh callers rows say who spends it")
+
+
 def _janitor_row(ctx: Context, daemon: Daemon) -> Row:
     path = expand(daemon.log, ctx.home)
     tail = daemon_logs.read_tail(path)
@@ -70,6 +79,8 @@ def _janitor_row(ctx: Context, daemon: Daemon) -> Row:
                    f"({STALE_INTERVALS} x {interval} s), so it stopped ticking", JANITOR_TARGET, (daemon.log,),
                    action=f"read `launchctl print gui/<uid>/{daemon.label}` and the end of {daemon.log} for why "
                           "the janitor stopped, then reload it with its installer")
+    if newest.deferred:
+        return _deferred_janitor(ctx, daemon, finished)
     return Row(ROW_PREFIX + daemon.label, SECTION, Status.PASS, f"{seen}; interval {interval} s",
                JANITOR_TARGET, (daemon.log,))
 

@@ -3,6 +3,28 @@
 # Sourced by ci-janitor-sweeps.sh at this point of the run (split for the size cap, #1489); it runs in
 # that shell: same variables, options and traps. Not executable on its own.
 
+# janitor_commit_date <sha> — print the commit's date: kept from an earlier tick, else read from GitHub (its
+#   diagnostic on stderr, its status returned). A commit's date never changes, so a head without a run costs this
+#   read once, not once per tick. A kept file that does not hold a date is named, and GitHub is read again. A dry
+#   run keeps nothing.
+janitor_commit_date() {
+  local sha="$1" kept file date_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  file="${JANITOR_STATE_DIR}/commitdate-${sha}"
+  if [[ -f "${file}" && ! -L "${file}" ]]; then
+    if read -r kept < "${file}" && [[ "${kept}" =~ ${date_re} ]]; then
+      printf '%s' "${kept}"
+      return 0
+    fi
+    printf 'ci-janitor: the kept commit date %s is unreadable or holds no date — reading GitHub again\n' "${file}" >&2
+  fi
+  kept="$(gh api "repos/${REPO}/commits/${sha}" --jq '.commit.committer.date')" || return 1
+  if [[ -z "${DRY_RUN:-}" && "${sha}" =~ ^[0-9a-f]{40}$ && "${kept}" =~ ${date_re} ]]; then
+    { mkdir -p "${JANITOR_STATE_DIR}" && printf '%s\n' "${kept}" > "${file}.tmp.$$" && mv -f "${file}.tmp.$$" "${file}"; } \
+      || printf 'ci-janitor: could not keep the commit date %s — the next tick reads it again\n' "${file}" >&2
+  fi
+  printf '%s' "${kept}"
+}
+
 # Heads the shared run listing proves covered skip the head-run probe below (hstack#4342).
 janitor_shared_read_pass "${prs}"
 while IFS=' ' read -r pr_num pr_sha pr_branch pr_head_repo pr_updated_at; do
@@ -32,13 +54,13 @@ while IFS=' ' read -r pr_num pr_sha pr_branch pr_head_repo pr_updated_at; do
     # Age gate: a just-pushed/reopened head legitimately has no run for a few
     # seconds. Commit time alone is unsafe because an old SHA can become the
     # current PR head again; use the fresher of commit time and PR updated_at.
-    if ! commit_at="$(gh api "repos/${REPO}/commits/${pr_sha}" \
-        --jq '.commit.committer.date' 2>"${probe_err}")"; then
+    if ! commit_at="$(janitor_commit_date "${pr_sha}" 2>"${probe_err}")"; then
       printf 'ci-janitor: head commit timestamp probe failed for PR #%s — skipping (not retriggering blind); gh diagnostic: %s\n' \
         "${pr_num}" "$(tr '\n' ' ' < "${probe_err}")" >&2
       probe_indeterminate=$((probe_indeterminate + 1))
       continue
     fi
+    [[ ! -s "${probe_err}" ]] || cat "${probe_err}" >&2  # a date read all the same: its kept file is damaged or was refused
     if [[ -z "${commit_at}" ]]; then
       echo "ci-janitor: head commit timestamp probe returned an empty timestamp for PR #${pr_num} — skipping (not retriggering blind)" >&2
       probe_indeterminate=$((probe_indeterminate + 1))

@@ -6,12 +6,14 @@ restarts nothing. Every read that cannot answer raises :class:`MeasureError`, so
 
 The tick markers are the ones ``scripts/merge-janitor-tick.sh`` writes: a header
 ``=== <prefix>-merge-janitor tick <UTC instant> (pid N) ===``, then ``=== tick OK <UTC instant> ===`` on a
-success, or a line carrying ``merge-janitor-tick FAILED`` on a failure. A tick with neither (a lock skip,
-or one still running) has no outcome and is not graded.
+success, ``=== tick OK (deferred: <why>) <UTC instant> ===`` when a spent GitHub bucket put it off, or a line
+carrying ``merge-janitor-tick FAILED`` on a failure. A tick with none of them (a lock skip, or one still running)
+has no outcome and is not graded.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import shutil
@@ -26,7 +28,7 @@ from check_platform.rows import MeasureError
 #: How much of a log's end is read: about 600 merge-janitor ticks, enough to measure a long failure streak.
 TAIL_BYTES = 4 * 1024 * 1024
 TICK_HEADER = re.compile(r"^=== \S*merge-janitor tick (\S+) \(pid \d+\) ===$")
-TICK_OK = re.compile(r"^=== tick OK \S+ ===$")
+TICK_OK = re.compile(r"^=== tick OK (?:\(deferred: ([^)]+)\) )?\S+ ===$")
 TICK_FAILED = "merge-janitor-tick FAILED"
 #: A result line that names one of these words is a failure.
 FAILURE_WORD = re.compile(r"\b(FAILED|FATAL)\b")
@@ -54,11 +56,13 @@ class LogTail:
 
 @dataclass(frozen=True)
 class Tick:
-    """One merge-janitor tick: when it started, how it ended (``None``: no outcome) and its error line."""
+    """One merge-janitor tick: when it started, how it ended (``None``: no outcome), its error line, and why it was
+    deferred when it was."""
 
     started: datetime
     outcome: str | None = None
     error: str = ""
+    deferred: str = ""
 
 
 def read_tail(path: Path, limit: int = TAIL_BYTES) -> LogTail:
@@ -79,8 +83,9 @@ def read_tail(path: Path, limit: int = TAIL_BYTES) -> LogTail:
 def _ended(tick: Tick, line: str) -> Tick:
     if tick.outcome is not None:
         return tick
-    if TICK_OK.match(line):
-        return Tick(tick.started, OK)
+    ended = TICK_OK.match(line)
+    if ended:
+        return Tick(tick.started, OK, deferred=ended.group(1) or "")
     if TICK_FAILED in line:
         return Tick(tick.started, FAILED, line.strip())
     return tick
@@ -109,6 +114,11 @@ def failure_streak(finished: Sequence[Tick]) -> list[Tick]:
             break
         streak.append(tick)
     return streak[::-1]
+
+
+def deferred_streak(finished: Sequence[Tick]) -> list[Tick]:
+    """The deferred ticks at the end of ``finished``, oldest first."""
+    return list(itertools.takewhile(lambda tick: bool(tick.deferred), reversed(finished)))[::-1]
 
 
 def newest_result(lines: Sequence[str], pattern: str) -> str | None:

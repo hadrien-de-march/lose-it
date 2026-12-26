@@ -361,7 +361,9 @@ _slot_ref_proc_env_rows() {
     [[ -n "$pid" && "$uid" == "$me" ]] || continue
     # NULs AND newlines become spaces: a newline inside a value would split this process into two rows.
     # A live pid can refuse for an instant while it execs or exits (#3778), so it is read twice before that counts.
-    if ! _worktree_capture text text_diag _slot_ref_read_environ "$root/$pid" && { sleep 0.5; ! _worktree_capture text text_diag _slot_ref_read_environ "$root/$pid"; }; then
+    # One with no /proc entry left is over: no wait. ROWS always names three, the ps that made it, its timeout and shell.
+    if ! _worktree_capture text text_diag _slot_ref_read_environ "$root/$pid" && { [[ ! -d "$root/$pid" ]] \
+      || { sleep 0.5; ! _worktree_capture text text_diag _slot_ref_read_environ "$root/$pid"; }; }; then
       # Gone, exiting (ESRCH while /proc lingers) or an unreaped zombie (environ EACCES); Ubuntu-measured, #3415.
       if [[ ! -d "$root/$pid" || "$text_diag" == *"No such process"* ]] || _slot_ref_proc_exited "$root/$pid"; then continue; fi
       echo "worktree-claim: REFUSAL_REASON=PROBE_FAILURE_ARGV_ENV refusing to auto-reclaim '$wt_path': cannot read $root/$pid/environ of live same-uid pid $pid: $text_diag" >&2

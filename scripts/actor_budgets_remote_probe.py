@@ -14,7 +14,8 @@ past its age. What it adds is the per-actor split the Mac measure makes:
   :data:`SAMPLE_SECONDS` divided by the elapsed time; disk: ``du -skx`` of its ``WorkingDirectory`` (the runner and
   its ``_work`` tree), bounded by :data:`DU_SECONDS`;
 * ``other processes``: what the host uses beyond its runners (Docker job containers, system services), RAM only;
-* totals: the cores, the RAM and the root file system, with no research floor (none is reserved on a CI box).
+* totals: the cores (and how many the whole box had in use over the sample), the RAM and the root file system, with no
+  research floor (none is reserved on a CI box).
 
 A reading the host could not give is ``null`` with its cause, never 0. Nothing here writes on the host.
 """
@@ -54,12 +55,14 @@ got() {{
     val=
   fi
 }}
+awk '/^cpu /{{busy=$2+$3+$4+$7+$8; printf "stat0\\t%.0f\\t%.0f\\n", busy, busy+$5+$6+$9}}' /proc/stat
 t0=$(date +%s%N)
 for u in $units; do
   got "$u" cpu0 systemctl show -p CPUUsageNSec --value "$u"; printf 'cpu0\\t%s\\t%s\\n' "$u" "$val"
 done
 sleep {SAMPLE_SECONDS}
 t1=$(date +%s%N)
+awk '/^cpu /{{busy=$2+$3+$4+$7+$8; printf "stat1\\t%.0f\\t%.0f\\n", busy, busy+$5+$6+$9}}' /proc/stat
 for u in $units; do
   got "$u" cpu1 systemctl show -p CPUUsageNSec --value "$u"; printf 'cpu1\\t%s\\t%s\\n' "$u" "$val"
 done
@@ -197,6 +200,17 @@ def _row(repo: str, parts: Mapping[str, float | int | None]) -> dict[str, object
             "cpus": parts["cpus"], "disk": sized}
 
 
+def _busy_cpus(tagged: Mapping[str, list[list[str]]], name: str, cores: int) -> dict[str, float]:
+    """``used``, the cores in use over the sample window; empty when the counters are absent or did not move, so
+    the reading is missing and never 0. Idle, I/O wait and the time stolen by the hypervisor are not use."""
+    if not tagged.get("stat0") or not tagged.get("stat1"):
+        return {}
+    (busy0, all0), (busy1, all1) = _one(tagged, "stat0", 2, name), _one(tagged, "stat1", 2, name)
+    if all1 <= all0 or busy1 < busy0:
+        return {}
+    return {"used": round(cores * (busy1 - busy0) / (all1 - all0), 2)}
+
+
 def _totals(tagged: Mapping[str, list[list[str]]], name: str, held: int | None) -> dict[str, object]:
     (cores,) = _one(tagged, "nproc", 1, name)
     total_kib, available_kib = _one(tagged, "mem", 2, name)
@@ -208,7 +222,8 @@ def _totals(tagged: Mapping[str, list[list[str]]], name: str, held: int | None) 
     if held is not None:
         disk.update({"used": round(held / GIB, 1), "used_bytes": held,
                      "left": round((free_kib * KIB) / GIB, 1)})
-    return {"cpus": {"capacity": cores, "research_floor": 0.0, "left": float(cores)},
+    return {"cpus": {"capacity": cores, "research_floor": 0.0, "left": float(cores),
+                     **_busy_cpus(tagged, name, cores)},
             "ram_gib": {"capacity": round(ram_total, 1), "research_floor": 0.0, "left": round(ram_total, 1),
                         "used": round(ram_used, 1)},
             "disk_gib": disk}

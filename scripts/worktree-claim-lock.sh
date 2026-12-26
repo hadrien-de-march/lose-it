@@ -221,6 +221,7 @@ _claim_note_held_slot() {
 # scope.
 _claim_reclaim_stale_lock() {
   local existing_wt_path stale_fingerprint
+  _claim_may_inspect_stale || return 0
   if ! stale_fingerprint="$(_lock_fingerprint "$ld")"; then
     WORKTREE_CLAIM_AUTO_CLEAN_REFUSED=1
     slot_skip_reasons+=("  - $sname: stale lock metadata unreadable: $stale_fingerprint; leave ownership intact")
@@ -245,6 +246,20 @@ _claim_reclaim_stale_lock() {
     [[ -z "$__r__claim_reclaim_stale_lock" ]] || return 0
   fi
   return 0
+}
+
+# The probes of a stale slot (lsof, git status) run under the mutex every claim waits on. After the first one, a walk
+# that has held it for CLAIM_STALE_INSPECT_SECONDS leaves the later stale slots to the cleanup, which probes unlocked,
+# and goes on to a free index. UNVALIDATED: 20 s. Runs in _claim_reclaim_stale_lock's scope.
+CLAIM_STALE_INSPECT_SECONDS=20 CLAIM_STALE_INSPECTED=0
+_claim_may_inspect_stale() {
+  if [[ "$CLAIM_STALE_INSPECTED" -eq 0 || $((SECONDS - CLAIM_BEGAN_AT)) -lt "$CLAIM_STALE_INSPECT_SECONDS" ]]; then
+    CLAIM_STALE_INSPECTED=1
+    return 0
+  fi
+  slot_skip_reasons+=("  - $sname: stale lock not inspected: this claim has held the shared mutex for $((SECONDS - CLAIM_BEGAN_AT)) s; left to 'bash ${_wc_entry} clean --auto-safe' and the hourly reclaim")
+  __r__claim_reclaim_stale_lock=0
+  return 1
 }
 
 # Re-check the slot is inactive and its lock unchanged since inspection, then replace the lock with ours

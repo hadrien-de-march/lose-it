@@ -16,15 +16,16 @@ from zoneinfo import ZoneInfo
 
 from check_platform import reviews_medium_history as history
 from check_platform.context import Context, guarded
-from check_platform.reviews_medium_verdict import UNLABELLED
-from check_platform.reviews_read import UNNAMED, Review
+from check_platform.reviews_medium_verdict import NOT_ASKED, UNLABELLED
+from check_platform.reviews_read import MIN_REVIEWS, UNNAMED, Review
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "reviews"
 ROW_INFLOW = "review_medium_inflow"
 ROW_RECURRENCE = "review_medium_class_recurrence"
 KNOB = "check_platform.medium_inflow"
-TARGET_INFLOW = f"own MEDIUMs per review at or under the bar of `{KNOB}`, and not rising two weeks running"
+TARGET_INFLOW = (f"own MEDIUMs per review at or under the bar of `{KNOB}`, and not rising two weeks running "
+                 f"(graded from n >= {MIN_REVIEWS})")
 TARGET_RECURRENCE = f"a class with a fix in `{KNOB}.fixes` stays well under its count of the week before the fix"
 
 
@@ -106,10 +107,11 @@ def one_per_head(reviews: Sequence[Review]) -> list[Review]:
 
 
 def class_counts(reviews: Sequence[Review]) -> Counter[str]:
-    """MEDIUMs per class, re-posts included. A verdict without the class line counts :data:`UNLABELLED`."""
+    """MEDIUMs per class, re-posts included. A verdict without the class line counts :data:`NOT_ASKED`: its reviewer
+    never got the question, which is no :data:`UNLABELLED` answer."""
     counts: Counter[str] = Counter()
     for review in reviews:
-        classes = (UNLABELLED,) * review.medium if review.medium_classes is None else review.medium_classes
+        classes = (NOT_ASKED,) * review.medium if review.medium_classes is None else review.medium_classes
         if len(classes) != review.medium or review.carried_medium > review.medium:
             raise MeasureError("read the MEDIUM classes of a verdict", f"PR #{review.pr} head {review.head[:12]} has "
                                f"{review.medium} MEDIUM(s), {len(classes)} class(es) and {review.carried_medium} "
@@ -118,24 +120,40 @@ def class_counts(reviews: Sequence[Review]) -> Counter[str]:
     return counts
 
 
+def without_class(counts: Counter[str]) -> list[str]:
+    """One sentence per reason why MEDIUMs have no class, with their number; empty when every MEDIUM has one."""
+    unasked, unnamed = counts[NOT_ASKED], counts[UNLABELLED]
+    said = []
+    if unasked:
+        said.append(f"{unasked:,} of {sum(counts.values()):,} MEDIUMs come from reviews that were not asked for a "
+                    "class: their verdicts have no class line")
+    if unnamed:
+        said.append(f"{unnamed:,} MEDIUMs were asked for a class and carry none")
+    return said
+
+
 def _counts_text(counts: Counter[str]) -> str:
-    ranked = sorted(counts, key=lambda cid: (0 - counts[cid], cid))
-    return "by class: " + (", ".join(f"{cid} {counts[cid]}" for cid in ranked) or "none")
+    ranked = sorted(counts.keys() - {NOT_ASKED, UNLABELLED}, key=lambda cid: (0 - counts[cid], cid))
+    named = ", ".join(f"{cid} {counts[cid]}" for cid in ranked) or "none"
+    return "; ".join([f"by class: {named}", *without_class(counts)])
 
 
 def _today(ctx: Context) -> date:
     return ctx.now.astimezone(ZoneInfo(ctx.board.timezone)).date()
 
 
-def _bar(rules: Policy, today: date) -> tuple[Fraction | None, str]:
-    """The bar in force today (``None`` before the first one), and the sentence that says since or from when."""
+def _bar(rules: Policy, today: date) -> tuple[Fraction, Status, str]:
+    """The bar to read against today, the status of a reading that misses it, and the sentence that says since or
+    from when it applies. Before the first bar applies, a reading is held to it already, and a miss only warns."""
+    first = rules.bars[0][1]
     if rules.target_from is None:
-        return None, f"set `{KNOB}.target_from` to the day the class fixes and checks were in place"
+        return first, Status.WARN, (f"the bar of {float(first):.2f} has no start date: set `{KNOB}.target_from` to the "
+                                    "day the class fixes and checks were in place")
     starts = [(rules.target_from + timedelta(days=days), bar) for days, bar in rules.bars]
     live = [(start, bar) for start, bar in starts if start <= today]
     if not live:
-        return None, f"the bar of {float(starts[0][1]):.2f} applies from {starts[0][0]}"
-    return live[-1][1], f"the bar of {float(live[-1][1]):.2f} applies since {live[-1][0]}"
+        return first, Status.WARN, f"the bar of {float(first):.2f} applies from {starts[0][0]}"
+    return live[-1][1], Status.FAIL, f"the bar of {float(live[-1][1]):.2f} applies since {live[-1][0]}"
 
 
 def _reading(ctx: Context, reviews: Sequence[Review]) -> history.Week:
@@ -150,20 +168,22 @@ def inflow_row(ctx: Context, reviews: Sequence[Review], rules: Policy) -> Row:
     value = (f"{current.mediums} own MEDIUMs over {current.reviews} reviews = {float(current.per_review):.2f} per "
              "review; trend " + ", ".join(f"{week.week} {float(week.per_review):.2f}" for week in shown)
              + f"; {_counts_text(counts)}")
-    bar, when = _bar(rules, _today(ctx))
-    if bar is None:
-        return Row(ROW_INFLOW, SECTION, Status.WARN, value, TARGET_INFLOW, (), f"not graded yet: {when}")
-    rising = history.rising_two_weeks(shown)
+    bar, missed, when = _bar(rules, _today(ctx))
+    if current.reviews < MIN_REVIEWS:
+        value += f"; n under {MIN_REVIEWS}, not graded"
+        return Row(ROW_INFLOW, SECTION, Status.NA, value, TARGET_INFLOW, (when,))
+    # A week under MIN_REVIEWS is shown, never graded: without it the run of consecutive weeks is broken.
+    rising = history.rising_two_weeks([week for week in shown if week.reviews >= MIN_REVIEWS])
     if current.per_review <= bar and not rising:
         return Row(ROW_INFLOW, SECTION, Status.PASS, value, TARGET_INFLOW, (when,))
     why = "rose two weeks running" if rising else f"is above {float(bar):.2f}"
-    return Row(ROW_INFLOW, SECTION, Status.FAIL, value, TARGET_INFLOW, (when,), f"the inflow {why}: give the largest "
+    return Row(ROW_INFLOW, SECTION, missed, value, TARGET_INFLOW, (when,), f"the inflow {why}: give the largest "
                f"class a structural fix (a guard or a shared helper) and record it in `{KNOB}.fixes`")
 
 
 def _missing_classes_decide(counts: Counter[str], graded: Sequence[str], rules: Policy) -> bool:
     """Whether a PASS would end if the MEDIUMs without a class all belonged to one fixed class."""
-    missing = counts[UNLABELLED]
+    missing = counts[UNLABELLED] + counts[NOT_ASKED]
     share = Fraction(sum(counts[cid] for cid in graded) + missing, sum(counts.values()) or 1)
     return share > rules.share_at_most or any(
         Fraction(counts[cid] + missing, rules.fixes[cid].baseline) > rules.pass_at_most for cid in graded)
@@ -192,8 +212,8 @@ def recurrence_row(ctx: Context, reviews: Sequence[Review], rules: Policy) -> Ro
                    f"over the bar ({over or 'the share in fixed classes'}): read those MEDIUMs and extend the fix")
     if _missing_classes_decide(counts, graded, rules):
         return Row(ROW_RECURRENCE, SECTION, Status.UNKNOWN, value, TARGET_RECURRENCE, (),
-                   f"{counts[UNLABELLED]} MEDIUMs have no class and could hide a class that came back: find why their "
-                   "verdicts name none (`review.medium_classes`)")
+                   f"{counts[UNLABELLED] + counts[NOT_ASKED]} MEDIUMs have no class and could hide a class that came "
+                   "back: find why their verdicts name none (`review.medium_classes`)")
     return Row(ROW_RECURRENCE, SECTION, Status.PASS, value, TARGET_RECURRENCE)
 
 

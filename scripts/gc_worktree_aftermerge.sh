@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by gc-merged-pr-worktrees.sh: free a worktree a fixed time AFTER its PR merged or closed (hstack#4316).
 #
-# Operator, 2026-11-14 ~16:03 Paris, verbatim: "the worktree should be freed automatically one hour after merge"
+# Operator, 2026-11-14 ~16:03 Paris: a worktree is freed automatically one hour after its PR merges
 # (recorded as DECIDED on lose-it#18222). Under --free-after-merge-hours N a worktree whose branch's PR has
 # been MERGED or CLOSED for at least N hours is removed when ALL of these hold, and reported otherwise:
 #

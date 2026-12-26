@@ -20,7 +20,8 @@ The verdict, on the first line of the text and in ``verdict`` of ``--json``:
 * ``OVER``: at least one is; each is named with its reading, its budget and the measure's time. A lower bound (a
   partial disk sum) above the budget is OVER.
 * ``UNKNOWN``: the check cannot tell (no history, a stale one under ``--no-measure``, an unreadable config, a
-  budgeted reading the measure could not take, a lower bound under the budget, an unknown runtime).
+  budgeted reading the measure could not take, a lower bound under the budget, an unknown runtime, or a measure
+  with no row of any actor of the repo: an actor missing BESIDE another of its repo was idle and reads 0).
 
 Exit status: 0 for OK and for UNKNOWN (which warns on stderr and NEVER refuses), 75 for OVER (EX_TEMPFAIL: shed or
 refuse NEW work and try later; running work is never stopped), 2 for a usage error. ``--override REASON`` turns an
@@ -47,7 +48,7 @@ import actor_budgets_history as history
 from actor_budgets_cells import note_text, reading_notes
 from actor_budgets_config import OTHER_REPO, RESOURCES, Budget, Budgets
 from actor_budgets_credit import freed_since, layout_name, of_actor
-from actor_budgets_newest import Newest, newest_due
+from actor_budgets_newest import Newest, newest_due, unseen_causes
 from actor_resources_config import ConfigError, Layout
 from actor_resources_procs import repo_of_path
 from worktree_events import log_path as events_log
@@ -97,8 +98,7 @@ def config_path(explicit: str, env: Mapping[str, str], fallback: Path) -> tuple[
 def resolve_repo(layout: Layout, repo: str, cwd: str) -> tuple[str, str]:
     """``(repo, how it was found)``: ``--repo`` by name or alias, else the root holding ``--cwd``, else ``other``."""
     if repo:
-        known = layout_name(layout, repo)
-        if known is not None:
+        if (known := layout_name(layout, repo)) is not None:
             return known, f"--repo {repo}"
         return repo, f"--repo {repo}, a name the layout does not know (only `default` can budget it)"
     if cwd:
@@ -249,8 +249,7 @@ def _credit(check: Check, sources: Sources, line: history.Line) -> tuple[float |
     if unreadable:
         return None, (f"the worktree event log {events_log()} holds {unreadable} unreadable line(s): the disk freed "
                       "since the measure is unknown; repair the log")
-    misplaced = _unplaced(events, sources.layout, (check.repo, check.runtime))
-    if misplaced:
+    if misplaced := _unplaced(events, sources.layout, (check.repo, check.runtime)):
         return None, misplaced
     freed, count = freed_since(events, sources.layout, (check.repo, check.runtime), since)
     if count:
@@ -273,8 +272,9 @@ def evaluate(check: Check, sources: Sources, resources: Sequence[str], max_age_h
         return check
     credit, why = _credit(check, sources, line) if "disk_gib" in asked else (0.0, "")
     row = actor_row(line, sources.layout, check.repo, check.runtime)
-    unread = history.unread_causes(line, check.runtime, row)
-    if row is None:  # an unread resource is UNKNOWN, never 0, so the note claims 0 only for what the measure read
+    unseen = unseen_causes(line, sources.layout, check.repo, asked) if row is None else {}
+    unread = {**unseen, **history.unread_causes(line, check.runtime, row)}
+    if row is None and not unseen:  # an unread resource is UNKNOWN, never 0: the note claims 0 only for what was read
         check.notes.append("the newest measure has no row for this actor: each reading the measure took is 0")
     for cause in dict.fromkeys(unread[name] for name in asked if name in unread):  # why a cell is UNKNOWN (#5737)
         check.notes.append(cause)

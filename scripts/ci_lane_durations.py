@@ -40,8 +40,6 @@ import ci_shard_durations as store
 from ci_lane_pytest_args import declared_duration_source
 from ci_unit_shard_files import DEFAULT_UNMEASURED_SECONDS, read_durations_map, stale_map_message, warn_stale
 
-#: The ``pytest.durations`` value selecting this module; absence keeps the size proxy.
-RUN_SNAPSHOT = "run_snapshot"
 #: Where the collection plugin appends one JSON row per test phase.
 DURATION_FILE_ENV = "HSTACK_EXECUTION_DURATION_FILE"
 

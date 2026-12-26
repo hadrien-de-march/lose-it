@@ -63,7 +63,7 @@ class EvidenceConfig:
     #: ``partition_paths`` entries that only take tests OFF the lanes; see ``deploy_evidence_partition``.
     fast_platform: bool = True
     subtractive_paths: tuple[str, ...] = ()
-    #: ``assignment`` (OPERATOR RULING 2026-11-09 "Fingerprint the partition") or ``blob``; see
+    #: ``assignment`` (OPERATOR RULING 2026-11-09, a digest of the partition) or ``blob``; see
     #: ``deploy_evidence_partition``.
     partition_fence: str = "assignment"
     by_hand_statuses: tuple[str, ...] = ()

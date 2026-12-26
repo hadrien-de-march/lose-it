@@ -23,12 +23,14 @@ graded on ``ci_pool_tier_wait_bulk`` against a bound that grows with the run: se
 
 The GitHub read is a DESIGNED SAMPLE (``pool_tier_github``, ``pool_tier_sample``; hstack#5711): every row says
 ``sampled N of M runs over 7 d``, and only an accidental shortfall (a run whose jobs answer 404, the call budget
-running out, a slice a listing cap cut) makes it truncated and keeps a tier from grading PASS. The bulk row is never
-silently absent: a truncated sample that found no bulk run reads UNMEASURED, a failed read UNKNOWN. It never grades
-PASS while a dispatched run's jobs are unread: the worst bulk run of the window could be that one.
-A listing stops at an instant before the read, so runs that complete meanwhile do not move it. One that changes all the
-same (a deleted run) is read once more in the same run (the raced pages are evicted first); a listing that changes
-again stays UNKNOWN.
+running out, a slice a listing cap cut, a listing that kept changing) makes it truncated and keeps a tier from
+grading PASS. The bulk row is never silently absent: a truncated sample that found no bulk run reads UNMEASURED, a
+failed read UNKNOWN. It never grades PASS while a dispatched run's jobs are unread: the worst bulk run of the window
+could be that one.
+A listing stops at an instant before the read, so runs that complete meanwhile do not move it, and runs created in the
+same second may change places in it (``pool_tier_settle``). One that changes all the same (a deleted run) is read once
+more in the same board run (the raced pages are evicted first). A listing that changes again is left out and named: the
+sample is truncated and the other repositories' waits are graded. With no other run listed the rows read UNKNOWN.
 """
 
 from __future__ import annotations
@@ -39,7 +41,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from check_platform import pool_tier_github
 from check_platform.context import Context, as_list, expand, guarded, parse_instant
 from check_platform.pool_queue_wait import LEDGER_VERSION, STALE_HEARTBEAT_SECONDS, WINDOW_DAYS, _duration, p90
 from check_platform.pool_tier_bulk import BulkRun
@@ -53,11 +54,12 @@ ROW_PREFIX = "ci_pool_tier_wait_"
 TIERS = ("review", "quality", "control", "tests")
 UNTIERED = "untiered"
 BULK_ROW = ROW_PREFIX + "bulk"
-#: A sample a read error, the call budget or a listing cap cut short is never graded green: the unread runs could
-#: change the verdict. A DESIGNED sample (``pool_tier_sample``) that read everything it planned is not truncated.
-_CAPPED_ACTION = ("the sample was truncated (a read error, the GitHub call budget or a listing cap), so a PASS is not "
-                  "proven: the next board run reads on from the cache; read the truncation named in the value if it "
-                  "stays")
+#: A sample cut short (a read error, the call budget, a listing cap, a listing that kept changing) is never graded
+#: green: the unread runs could change the verdict. A DESIGNED sample (``pool_tier_sample``) that read everything it
+#: planned is not truncated.
+_CAPPED_ACTION = ("the sample was truncated (a read error, the GitHub call budget, a listing cap or a listing that "
+                  "kept changing), so a PASS is not proven: the next board run reads on from the cache; read the "
+                  "truncation named in the value if it stays")
 _COVERAGE_ACTION = ("the jobs of some dispatched runs were not read (outside the sample, or a failed read), so a "
                     "worse bulk run could be among them: read their job counts, or add their workflow to "
                     "pool_tier_sample.BULK_WORKFLOW_FILES")
@@ -219,25 +221,11 @@ def _rows(ctx: Context, path: Path) -> list[Row]:
     return rows + ([_untiered_row(untiered, evidence)] if untiered else [])
 
 
-_LISTING_RACE = "completed listing changed during pagination"
-
-
-def _read_sample(ctx: Context, tier_of: TierOf, since: datetime) -> tuple[Sample, str]:
-    """One pagination race is read again, on the first attempt's call ceiling. A second race stays the failure, so a
-    listing that keeps moving never grades PASS, and the reread is not a fresh budget."""
-    limit = ctx.gh.calls + pool_tier_github.MAX_LIVE_CALLS
-    try:
-        return github_waits(ctx, tier_of, since, limit=limit), ""
-    except MeasureError as exc:
-        if not exc.detail.startswith(f"{_LISTING_RACE}:"):
-            raise
-        print(f"check-platform: {exc}; retrying the tier-wait listing once", file=sys.stderr)
-    return github_waits(ctx, tier_of, since, limit=limit), "; listing reread once"
-
-
 def _github_rows(ctx: Context, jobs: list[Tiered], since: datetime, evidence: tuple[str, ...]) -> list[Row]:
-    sample, retry_note = _read_sample(ctx, tier_of_jobs(jobs, since), since)
-    note = f"; sampled {sample.read} of {sample.listed} runs over {WINDOW_DAYS} d{retry_note}"
+    sample = github_waits(ctx, tier_of_jobs(jobs, since), since)
+    note = f"; sampled {sample.read} of {sample.listed} runs over {WINDOW_DAYS} d"
+    if sample.unsettled.reread:
+        note += f"; listing reread once ({', '.join(sample.unsettled.reread)})"
     capped = bool(sample.truncated)
     if sample.dropped:
         note += f"; dropped {len(sample.dropped)} unreadable run(s): {'; '.join(sample.dropped)}"

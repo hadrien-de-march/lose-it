@@ -40,6 +40,14 @@ consult. Two things are structural here instead:
 
 The suffix's CONTENTS are still never inspected — only its delimiters are
 counted. Reading the contents is the defect this module exists to abolish.
+
+TWO PARAMETRISED IDS ON ONE LINE are read as two ids: the label script joins ids
+with spaces, so that is a normal line. The same string could also be ONE id whose
+parameter holds ``] ... [``. The set of FILES is safe either way (the one-id
+reading names no file that the several-ids reading leaves out), but a single id
+is not: a caller that compares ids between two texts asks ``one_id_reading``
+first. The opposite case, a field that the scan keeps whole although it could be
+several ids (``t[[] b.py::u[]]``), WOULD leave out a file, so it is refused.
 """
 
 from __future__ import annotations
@@ -62,6 +70,15 @@ _HAS_TEST_PART = re.compile(r"\.py::")
 
 _OPEN, _CLOSE = "[", "]"
 
+#: A second node id INSIDE one scanned field: ``t[[] b.py::u[]]`` is one field by
+#: depth, and also the two ids ``t[[]`` and ``b.py::u[]]``. Both readings are
+#: possible only when the last bracket before the inner id closes (the first id
+#: can end there) and the next one is the inner id's own opener, so
+#: ``t[see b.py::u[1]]`` and ``t[a[b] in c.py]`` stay one id. An id or a bare file
+#: without brackets needs no rule: a later id has to close the field, and that
+#: one is found.
+_INNER_ID = re.compile(r"\][^\[\]]*\s\(?[A-Za-z0-9_./+-]+\.py::[^\s\[\]]*\[")
+
 #: The producer's OWN elisions, which no parser can undo.
 #:
 #: ``scripts/ci-publish-pytest-failed-labels.sh`` keeps only the first
@@ -76,7 +93,12 @@ _TRUNCATED_TAIL = "..."
 
 @dataclass(frozen=True)
 class Resolved:
-    """Every field of the text was accounted for; ``ids`` is COMPLETE."""
+    """Every field of the text was accounted for; ``ids`` is COMPLETE.
+
+    Where ``one_id_reading(text)`` gives a reason, ``ids`` is the several-ids
+    reading of a text that could also be one id. ``files`` misses no file of
+    any reading: a text where it would is ``Unresolved``.
+    """
 
     ids: frozenset[str]
 
@@ -199,13 +221,6 @@ def parse(text: str, *, require_test_part: bool = True) -> ParseResult:
             f"the parameter brackets in {text!r} do not balance, so a node id "
             f"was split by the producer's own formatting and cannot be recovered"
         )
-    span = _continuable_suffix(scanned)
-    if span is not None:
-        return Unresolved(
-            f"the parameter suffix opened in {span[0]!r} could continue across "
-            f"whitespace to the bracket closed in {span[1]!r}, so {text!r} may "
-            f"hold one node id or several and cannot be attributed"
-        )
     return _classify_fields(scanned, text, require_test_part=require_test_part)
 
 
@@ -215,9 +230,9 @@ def _classify_fields(
     """Classify each scanned field as a node id, ignorable prose, or a refusal.
 
     Split from ``parse`` for the code-size cap; ``parse`` keeps the whole-text
-    refusals (elision, unbalanced brackets, a continuable suffix) and this
-    decides field by field. ANY field that cannot be accounted for makes the
-    WHOLE text ``Unresolved`` — no partial id set is ever returned.
+    refusals (elision, unbalanced brackets) and this decides field by field. ANY
+    field that cannot be accounted for makes the WHOLE text ``Unresolved`` — no
+    partial id set is ever returned.
     """
     found: set[str] = set()
     for field in scanned:
@@ -225,6 +240,12 @@ def _classify_fields(
         if _CANDIDATE.match(candidate):
             if require_test_part and not _HAS_TEST_PART.search(candidate):
                 continue
+            if _INNER_ID.search(candidate):
+                return Unresolved(
+                    f"the field {field!r} could be one node id or several, because "
+                    f"a second one starts inside its brackets, so {text!r} may name "
+                    f"a test file that would be left out"
+                )
             found.add(candidate)
         elif ".py" in candidate:
             # A field that mentions a test file but is not one. Reported, never
@@ -256,9 +277,8 @@ def _classify_fields(
             # INSIDE the id the suffix must close after it, which leaves the
             # stray `]` that `fields` already rejects — so only bracket-bearing
             # fields are ambiguous, and only they are refused. A bracket field
-            # AFTER an earlier opener was already refused by
-            # `_continuable_suffix`, whether or not it is itself an id; this
-            # branch catches the remainder (a leading `[gw3]`, a lone aside).
+            # that IS a node id is read as the next id of the list; what that
+            # leaves open is said by `one_id_reading`, not refused here.
             #
             # Refusing costs a rerun suppression at worst (an `[gw3]` xdist
             # marker in the prose makes the text unreadable and the janitor
@@ -273,15 +293,31 @@ def _classify_fields(
     return Resolved(frozenset(found))
 
 
+def one_id_reading(text: str) -> str | None:
+    """Why ``text``, read as several ids, could also be ONE id — or ``None``.
+
+    For a caller that compares single ids between two texts. ``t[foo] u.py::v[x]``
+    and ``t[foo] u.py::v[y]`` share the id ``t[foo]`` when each is read as two
+    ids, and share nothing when each is one id with a long parameter; counting
+    the shared id as a repetition would be a guess. Says nothing about a text
+    that ``parse`` refuses: unbalanced brackets, or an id inside a field.
+    """
+    span = _continuable_suffix(fields(text) or [])
+    if span is None:
+        return None
+    return (
+        f"the parameter suffix opened in {span[0]!r} could continue across "
+        f"whitespace to the bracket closed in {span[1]!r}, so {text!r} may "
+        f"hold one node id or several"
+    )
+
+
 def _continuable_suffix(scanned: list[str]) -> tuple[str, str] | None:
     """The first ``(opener, closer)`` field pair one split suffix could span.
 
     A suffix is opaque, so ``tests/a.py::t[foo] tests/b.py::u[x]`` is EITHER two
     ids OR the single id whose parameter is ``foo] tests/b.py::u[x`` — the same
-    string, and no scan can tell which. It does not matter that the later field
-    is itself a well-formed id: resolving it as two keeps the fabricated
-    ``tests/a.py::t[foo]``, and ``...u[x]`` / ``...u[y]`` on two attempts then
-    read as that one case failing twice. Any field holding ``[`` followed by any
+    string, and no scan can tell which. Any field holding ``[`` followed by any
     later field holding ``]`` is that shape; a field with no ``[`` cannot open a
     suffix (test names hold no whitespace), so nothing earlier can span it.
     """

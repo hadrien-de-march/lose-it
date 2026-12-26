@@ -52,6 +52,7 @@ from _deferral_theme_split import (
     moved_from,
     render_moved,
     render_split,
+    split_by_writers,
     split_marker,
     split_problems,
     split_targets,
@@ -99,9 +100,15 @@ class Split:
     def trusted(self, number: int) -> list[str]:
         """Tracker *number*'s bodies through the writer check, every done tick not by the watchdog blanked: the old
         tracker's open sections, which the seal-by-split proof requires on the named trackers."""
-        row = dtt._view(self.run_gh, repo=self.repo, number=number)
-        return void_trusted_bodies(_comment_rows(row, number), self.permission_for, run_gh=self.run_gh,
-                                   repo=self.repo, tracker=number)
+        rows = _comment_rows(dtt._view(self.run_gh, repo=self.repo, number=number), number)
+        split_by_writers(rows, self.permission_for)  # the proof reads the last split comment of these bodies
+        return void_trusted_bodies(rows, self.permission_for, run_gh=self.run_gh, repo=self.repo, tracker=number)
+
+    def named(self) -> tuple[int, ...] | None:
+        """The trackers the old tracker's last ``Split into`` comment names, each such comment by a writer."""
+        row, bodies = self.bodies(self.old)
+        split_by_writers(_comment_rows(row, self.old), self.permission_for)
+        return split_targets(bodies)
 
     def view(self, number: int) -> tuple[str, Sequence[str]]:
         """``(title, writer-checked bodies)`` of tracker *number*, as ``split_problems`` reads a named tracker."""
@@ -166,8 +173,7 @@ def find_landed(split: Split) -> list[int]:
     keeps its moves (never posted twice). Returns the trackers read."""
     texts = {(s.parent, s.source_sha): text for s, text in split.moves}
     numbers = [n for n in dtt.open_numbers(split.run_gh, repo=split.repo, title=split.title) if n != split.old]
-    named = split_targets(split.bodies(split.old)[1]) or ()
-    numbers += [n for n in named if n != split.old and n not in numbers]
+    numbers += [n for n in split.named() or () if n != split.old and n not in numbers]
     for number in numbers:
         row, bodies = split.bodies(number)
         if row.get("title") != split.title or not _live(split, row, number):
@@ -177,8 +183,8 @@ def find_landed(split: Split) -> list[int]:
         if marked and not here and not dtt.is_sealed(row, bodies):
             split.pending.append(number)
         for counted in here:
-            source = moved_from(counted.body)
-            if source != (split.old, counted.parent) or (counted.parent, counted.source_sha) not in texts:
+            if (moved_from(counted.body) != (split.old, counted.parent)
+                    or (counted.parent, counted.source_sha) not in texts):
                 continue
             expected = texts[(counted.parent, counted.source_sha)]
             if _key(counted, counted.body) != _key(counted, expected):
@@ -232,9 +238,7 @@ def plan_lines(split: Split) -> list[str]:
     return lines
 
 
-def _room(split: Split, number: int | None, text: str) -> bool:
-    if number is None:
-        return False
+def _room(split: Split, number: int, text: str) -> bool:
     row, bodies = split.bodies(number)
     return not dtt.is_sealed(row, bodies) and has_room_to_split(row, bodies, number, text)
 
@@ -253,9 +257,7 @@ def _new_target(split: Split) -> int:
 
 def post_move(split: Split, section: Section, text: str, current: int | None) -> int:
     """Post one moved section on *current* while it has room, else on a newly filed tracker; read it back."""
-    target = current if _room(split, current, text) else None
-    if target is None:
-        target = _new_target(split)
+    target = current if current is not None and _room(split, current, text) else _new_target(split)
     split.pause()
     split.run_gh(["issue", "comment", str(target), "--repo", split.repo, "--body", text])
     if _key(section, text) not in {_key(s, s.body) for s in counted_sections(split.bodies(target)[1])[0]}:
@@ -269,8 +271,7 @@ def close_old(split: Split, *, already_closed: bool = False) -> list[int]:
     """Post the ``Split into`` comment (unless the last one names these trackers already), prove seal-by-split on a
     fresh read, then close (a tracker already closed by its split is only repaired, never reopened or closed again)."""
     targets = list(dict.fromkeys(split.landed[_key(s, t)] for s, t in split.moves))
-    posted = split_targets(split.bodies(split.old)[1])
-    if posted is None or list(posted) != targets:
+    if (posted := split.named()) is None or list(posted) != targets:
         split.pause()
         split.run_gh(["issue", "comment", str(split.old), "--repo", split.repo, "--body", render_split(targets)])
     problems = split_problems(split.old, split.title, split.trusted(split.old), split.view)
@@ -303,9 +304,9 @@ def run_split(split: Split, *, dry_run: bool, lock_root: Path = dtt.LOCK_ROOT) -
     if closed:
         problems = split_problems(split.old, split.title, split.trusted(split.old), split.view)
         if not problems and _moves_live(split):
-            return {"tracker": split.old, "targets": list(split_targets(split.bodies(split.old)[1]) or ()),
-                    "posted": 0, "closed": True, "already": True}
-        if split_targets(split.bodies(split.old)[1]) is None:
+            return {"tracker": split.old, "targets": list(split.named() or ()), "posted": 0, "closed": True,
+                    "already": True}
+        if split.named() is None:
             raise SplitError(f"#{split.old} is {row.get('state')} and not proven split: " + "; ".join(problems))
     theme = THEME_TITLE_RE.match(split.title)
     assert theme is not None  # load() refused any other title
@@ -324,7 +325,7 @@ def _moves_live(split: Split) -> bool:
     :func:`_holds_live`, the watchdog's own predicate): a destination closed by hand fails it, and the run repairs
     instead of reporting done. Each target is read, and judged live, ONCE for all the sections: a read per section
     spent GitHub calls that grew with sections times targets (WealthVibeManager#181)."""
-    targets = split_targets(split.bodies(split.old)[1]) or ()
+    targets = split.named() or ()
     read = functools.cache(split.bodies)
     held = functools.cache(lambda target: {_key(s, s.body) for s in counted_sections(read(target)[1])[0]})
     live = functools.cache(lambda target: _live(split, read(target)[0], target))
@@ -336,23 +337,22 @@ def split_discharges(run_gh: GhRunner, *, repo: str, number: int, row: Mapping[s
     """Seal-by-split, for a reader of a CLOSED theme tracker *row* (the Medium Defer Watchdog's recovery): ``True``
     only when its ``Split into`` comment holds, every open section is counted verbatim on the named trackers
     (``split_problems``), and the moved section of parent #*parent* at *source_sha* (never another round of the
-    parent) sits on one that is OPEN or closed by a PR, by link or by its closing commit (a moved section closed by
-    hand is judged on its own tracker, never hidden behind the split). A row with no ``Split into``
-    comment (the caller has read its comment list already) reads ``False`` with no call; an unreadable read refuses."""
-    comments = row.get("comments")
-    texts = [str(c.get("body") or "") for c in comments if isinstance(c, dict)] if isinstance(comments, list) else []
-    if row.get("state") != "CLOSED" or split_targets(texts) is None:
+    parent) sits on one that is OPEN or closed by a PR, by link or by its closing commit (one closed by hand is
+    judged on its own tracker). No ``Split into`` comment: ``False``, no call. A non-writer's or a bad read refuses."""
+    if row.get("state") != "CLOSED":
         return False
     split = Split(run_gh, repo, number, permission_for, lambda: None, title=str(row.get("title") or ""))
     try:
-        bodies = void_trusted_bodies(_comment_rows(row, number), permission_for, run_gh=run_gh, repo=repo,
-                                     tracker=number)
-        targets = split_targets(bodies)
-        if targets is None or split_problems(number, split.title, bodies, split.view):
+        rows = _comment_rows(row, number)
+        if not split_by_writers(rows, permission_for):
+            return False
+        bodies = void_trusted_bodies(rows, permission_for, run_gh=run_gh, repo=repo, tracker=number)
+        if split_problems(number, split.title, bodies, split.view):
             return False
         open_here = [s for s in section_state(bodies, tracker=number).open_sections
                      if s.parent == parent and s.source_sha == source_sha]
-        return bool(open_here) and any(_holds_live(split, target, open_here[-1]) for target in targets)
+        return bool(open_here) and any(_holds_live(split, target, open_here[-1])
+                                       for target in split_targets(bodies) or ())
     except (SplitError, ThemeSectionError) as exc:
         raise OrchestrateDeferError(f"theme tracker #{number}: its split cannot be read: {exc}") from exc
 

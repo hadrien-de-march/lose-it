@@ -38,8 +38,9 @@ KEPT_FAILURES = 40
 KEPT_COUNTED = 100
 KEPT_CLEARED = 20
 SHOWN_PRS = 10
-#: The end of the name of a job of named test files: which part of the list it runs, and the digest of its files.
-NAMED_FILES = re.compile(r"\bfiles \d+/\d+ \([0-9a-f]{8}\)$")
+#: The end of the name of a job of named test files, or of the whole-tree job that runs beside them: which part of
+#: the list it runs, and the digest of its files.
+NAMED_FILES = re.compile(r"\b(?:files|whole tree) \d+/\d+ \([0-9a-f]{8}\)$")
 TEST_FILE = re.compile(r"((?:backend/)?tests/[^\s:]+\.py)(?:::|$)")
 
 

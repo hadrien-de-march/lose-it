@@ -1,4 +1,6 @@
 name: Main Red Issue
+# The run it reads is in the title: the board compares these titles with the runs that ended (`main_red/record`).
+run-name: Main Red Issue — run ${{ github.event.workflow_run.id || inputs.run_id }}
 
 # Keep ONE rolling issue (label `pytest-freshness`) that names every job red on
 # the default branch, and close it when they are green again. Where the merge
@@ -25,6 +27,14 @@ on:
     # Only the workflows that hold a judged job: a run of any other would wait in the one line below for nothing.
     workflows: ["Main CI"]
     types: [completed]
+  # GitHub sends no `workflow_run` for a run that a workflow's own token started. The last job of Main CI starts this
+  # workflow for those (`announce-end`), and an operator can for a run that was missed.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The id of the ended run to read.
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -38,7 +48,8 @@ jobs:
     if: >-
       ${{ (github.event.workflow_run.head_branch == github.event.repository.default_branch
       && github.event.workflow_run.conclusion != 'skipped')
-      || contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion) }}
+      || contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)
+      || github.event_name == 'workflow_dispatch' }}
     concurrency:
       # ONE group for every job: each reads the issue the one before it wrote, so two can never open two issues.
       # `queue: max` keeps the waiting ones; the default would drop all but the newest. It sits on the JOB, so a
@@ -67,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
           MAIN: ${{ github.event.repository.default_branch }}
         # --judged: the start of a job's name, and the workflow that runs it on the default branch.
         run: |

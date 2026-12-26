@@ -4,8 +4,8 @@
 Why this exists (measured 2026-09-09 in a consumer repository; the ``#NNNN``
 numbers in this tool's comments are that repository's PRs and issues). An
 agent-review verdict raised a DESIGN_CONFLICT offering two options. The PR's
-owning session prompted the operator and was ruled **Option 1, "bound and
-report"**, implemented it, and recorded the ruling in the code as an
+owning session prompted the operator and was ruled **Option 1** (bound and
+report), implemented it, and recorded the ruling in the code as an
 ``OPERATOR RULING 2026-09-09`` comment. Roughly an hour later a SECOND session
 hit the same verdict, prompted the operator with the same two options, and was
 ruled **Option 2** — the exact opposite. Both prompts genuinely reached the

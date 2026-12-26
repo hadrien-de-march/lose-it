@@ -5,15 +5,14 @@ One account's REST core bucket is shared by every session and daemon that runs `
 (``gh_quota_floor.py``, hstack#3982) keeps only the shared ``rate_limit`` reading, so on 2026-11-11, with the
 bucket empty for the last half hour before each refill, nobody could say who was spending it.
 
-``record`` appends one JSON line per call to an hourly file beside the floor's readings
-(``ledger-<UTC YYYYMMDDHH>.jsonl``). ``python3 gh_quota_ledger.py report [--hours N]`` sums the last hours by caller.
-A caller is named by ``HSTACK_GH_CALLER`` when set, else the launchd job (``XPC_SERVICE_NAME``), else what the
-parent process runs.
+``record`` appends one JSON line per call to an hourly file beside the floor's readings (``ledger-<UTC
+YYYYMMDDHH>.jsonl``). ``python3 gh_quota_ledger.py report [--hours N]`` sums the last hours by caller. A caller is
+named by ``HSTACK_GH_CALLER`` when set, else the launchd job (``XPC_SERVICE_NAME``), else what the parent runs.
 
 What it sees: every call through ``.safety-hooks/gh-only/gh`` (the daemons' entry point, every class), plus the calls
 the ``gh`` wrapper hands to the floor (every command that can send a request, of every class; hstack#6506). It cannot
 see a caller running the real ``gh`` by path or talking to the API without ``gh``.
-A paginated read is one line though it sends one request per page; the report counts those apart.
+A paginated read is one line: ``requests`` holds how many it sent; without it the report counts ``PAGINATED_CALLS``.
 
 What a line holds is an ALLOWLIST, so no caller-supplied text can reach it (operator, 2026-11-11, after four
 #4186 review rounds each found a new spelling past a narrower check):
@@ -29,8 +28,10 @@ What a line holds is an ALLOWLIST, so no caller-supplied text can reach it (oper
   damage keeps that diagnosis;
 - ``http_status``, the status a ``gh api --include`` read printed first (``gh_quota_status``, hstack#6796), so a 304
   to the caller's own conditional request reads free; such a line is written once the call ends;
+- ``requests``, what a paginated read sent (``gh_quota_pages``), or ``requests_unread``: gh's log did not read;
 - ``credential``: ``user``, ``app_installation`` or ``unknown`` (a call that can reach a host other than github.com),
   from the token's documented prefix only (``gh_quota_credential``, hstack#5526); a line without it reads ``unknown``;
+- ``bucket``: whose quota it spent, by the name of that login's reading file beside this one (``login_tag``);
 - of the calling process, the executable itself, or for an interpreter only the exact forms
   ``<interpreter> <existing file>`` (for Python also after switches that take no value, ``-u``, ``-I -B``) and
   ``python -m <module>`` (``script_of``), never a scan of its arguments. The calling process is the parent, or past a
@@ -64,9 +65,10 @@ from gh_quota_caller import (  # noqa: E402 - ditto
     script_name,
 )
 from gh_quota_caller import interpreter as _interpreter  # noqa: E402 - ditto
-from gh_quota_credential import credential_class  # noqa: E402 - ditto
+from gh_quota_credential import credential_class, ledger_fields, login_tag  # noqa: E402 - ditto
 
 KEEP_HOURS = 48
+PAGINATED_CALLS = 2  # a paginated line without ``requests``, like the board's ``gh_callers.PAGINATED_CALLS``
 CACHE_OUTCOMES = {"hit-304", "hit-floor", "miss", "bypass", "damaged", "store-error", "credential-unresolved",
                   "unavailable", "hit-porcelain", "shadow-same", "shadow-differ", "shadow-miss"}
 CACHE_CAUSES = {"corrupt-json", "schema", "base64", "checksum", "permission", "oserror", "timeout",
@@ -222,7 +224,8 @@ def ledger_path(root: Path, now: float) -> Path:
 def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, env: Mapping[str, str],
                now: float, parent: str, cache: str = "bypass", cache_cause: str = "", bypass_cause: str = "",
                cache_log_error: str = "", remaining: int | None = None, revalidated_304: bool = False, via: str = "",
-               credential: str = "unknown", http_status: int | None = None, stopped_mid_run: bool = False) -> bytes:
+               credential: str = "unknown", http_status: int | None = None, stopped_mid_run: bool = False,
+               requests: int | None = None, bucket: str = "") -> bytes:
     """One call as one JSON line of allowlisted fields; each free field is capped, so the line stays atomic."""
     shape = call_shape(argv)
     entry: dict[str, object] = {
@@ -232,17 +235,16 @@ def entry_line(argv: Sequence[str], *, klass: str, rest_read: bool, refused: boo
         "paginated": "--paginate" in argv, "caller": caller_label(env, parent), "parent": parent,
         "command": command_field(shape["command"]), "method": method_field(shape["method"]),
         "endpoint": endpoint_field(shape["endpoint"]), "query": query_present(shape["endpoint"]),
-        "credential": credential if credential in CREDENTIAL_CLASSES else "unknown",
+        **ledger_fields(credential, bucket),
     }
     if isinstance(remaining, int) and not isinstance(remaining, bool) and remaining >= 0:
         entry["remaining"] = remaining
     # A read stopped mid-run was sent, then the floor stopped it: not `refused`, which never reached GitHub.
-    flags = (("revalidated_304", revalidated_304), ("stopped_mid_run", stopped_mid_run))
-    entry.update({name: True for name, on in flags if on})
+    flags = {"revalidated_304": revalidated_304, "stopped_mid_run": stopped_mid_run, "requests_unread": requests == 0}
+    entry.update({name: True for name, on in flags.items() if on})
+    entry.update({name: value for name, value in (("requests", requests), ("via", via[:MAX_FIELD_CHARS])) if value})
     if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
         entry["http_status"] = http_status
-    if via:
-        entry["via"] = via[:MAX_FIELD_CHARS]
     allowlisted = (("cache_cause", cache_cause, CACHE_CAUSES), ("cache_log_error", cache_log_error, CACHE_CAUSES),
                    ("bypass_cause", bypass_cause if cache == "bypass" else "", BYPASS_CAUSES))
     entry.update({name: value for name, value, allowed in allowlisted if value in allowed})
@@ -256,7 +258,7 @@ def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, r
            env: Mapping[str, str], now: float | None = None, parent_pid: int | None = None, cache: str = "bypass",
            cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
            revalidated_304: bool = False, real_gh: str = "", http_status: int | None = None,
-           stopped_mid_run: bool = False, caller: tuple[str, str] | None = None) -> None:
+           stopped_mid_run: bool = False, caller: tuple[str, str] | None = None, requests: int | None = None) -> None:
     """Append one call to its hourly file in one O_APPEND write; ``real_gh`` answers ``credential_class``.
 
     ``caller`` is :func:`parent_script`'s answer when the caller has it already: that function starts a process,
@@ -268,7 +270,8 @@ def record(argv: Sequence[str], *, klass: str, rest_read: bool, refused: bool, r
     line = entry_line(argv, klass=klass, rest_read=rest_read, refused=refused, env=env, now=now, parent=parent,
                       cache=cache, cache_cause=cache_cause, cache_log_error=cache_log_error, remaining=remaining,
                       revalidated_304=revalidated_304, credential=credential_class(real_gh, env, argv, root),
-                      bypass_cause=bypass_cause, via=via, http_status=http_status, stopped_mid_run=stopped_mid_run)
+                      bypass_cause=bypass_cause, via=via, http_status=http_status, stopped_mid_run=stopped_mid_run,
+                      requests=requests, bucket=login_tag(env, argv))
     path = ledger_path(root, now)
     fresh = not path.exists()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -318,9 +321,14 @@ def load(root: Path, since: float) -> tuple[list[dict[str, object]], list[str]]:
     return rows, damaged
 
 
+def requests_of(row: Mapping[str, object]) -> int:
+    """The requests one line stands for: its counted ``requests``, else the stated weight of a paginated read."""
+    return int(str(row.get("requests") or (PAGINATED_CALLS if row.get("paginated") else 1)))
+
+
 def summarise(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
-    """Per (caller, class, credential): REST reads, of which paginated, refused calls, other calls; most REST reads
-    first. A line written before hstack#5526 has no credential and reads ``unknown``, never ``user``."""
+    """Per (caller, class, credential): REST requests, of which lines paginated, refused calls, other calls; most
+    requests first. A line written before hstack#5526 has no credential and reads ``unknown``, never ``user``."""
     totals: dict[tuple[str, str, str], dict[str, int]] = {}
     for row in rows:
         key = (str(row.get("caller", "?")), str(row.get("class", "?")), str(row.get("credential", "unknown")))
@@ -328,7 +336,7 @@ def summarise(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
         if row.get("refused"):
             counts["refused"] += 1
         elif row.get("rest_read"):
-            counts["rest_reads"] += 1
+            counts["rest_reads"] += requests_of(row)
             counts["paginated"] += 1 if row.get("paginated") else 0
         else:
             counts["other"] += 1
@@ -339,8 +347,8 @@ def summarise(rows: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
 
 def render(table: Sequence[Mapping[str, object]], hours: float, root: Path) -> str:
     """The summary as a fixed-width table, REST reads also per hour."""
-    lines = [f"gh calls recorded in {root} over the last {hours:g} h (a paginated read is one line, "
-             "however many pages it sent)",
+    lines = [f"gh calls recorded in {root} over the last {hours:g} h (a paginated read counts its pages, "
+             f"{PAGINATED_CALLS} when they were not counted)",
              f"{'caller':<44} {'class':<9} {'credential':<16} {'REST reads':>10} {'/h':>7} {'paginated':>9} "
              f"{'refused':>7} {'other':>6}"]
     for row in table:

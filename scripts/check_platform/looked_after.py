@@ -1,6 +1,6 @@
 """``looked_after`` section: the repositories with no session of their own that this repository looks after.
 
-OPERATOR REQUEST 2026-12-23: "In check platform, add the repos of which the repo is responsible". Each entry of
+OPERATOR REQUEST 2026-12-23: the board shows the repositories this one is responsible for. Each entry of
 ``check_platform.responsible_for`` gets four rows, ``<name>`` being the repository's name:
 
 * ``looked_after_main/<name>``: the newest decided run of each workflow on its default branch. A red one FAILs.

@@ -12,7 +12,9 @@ two values, read from the base like `fast_platform`, so a PR cannot change its o
   `merge_gate.focus_shed_checks`, the tests-green gate and the preflight's CI-agreement check are not
   merge gates: whatever is red after the merge is fixed afterwards. A HIGH, a `DESIGN_CONFLICT`, a
   verdict for another head, a MEDIUM-only verdict without its validated deferral, a conflict, a
-  `do-not-merge` hold and a live writer lease of another handler still refuse. The merge janitor's
+  `do-not-merge` hold and a live writer lease of another handler still refuse. So does a head that
+  brings a file or a function over its size limit (`scripts/size_merge_gate.py`, exit 17, founders'
+  decision, 24 December 2026), whatever this key says. The merge janitor's
   prefilter owes no lane and its rendered `REQUIRED_CHECKS_GATE_MERGE` is `False`.
 - **`checks`**: the `fast_platform` gate below, unchanged.
 
@@ -48,6 +50,14 @@ one is installed, else the canonical ruff/mypy/pytest and frontend body. A repos
 quick subset at PR time puts that subset in its hook. The top-level boolean
 `fast_platform_pr_tests: false` in the BASE `.hstack.yaml` keeps the STATIC gate only
 (`run-local-quality-gate.sh --static`: lint, type-check, no test, the hook not called).
+
+hstack itself sets `false`, since its suite takes hours: its own `quality` job runs the guards of the changed
+records, then the test files the PR adds or edits, then for at most 30 s the tests that name the PR's changed code
+(`record_coupled_tests.py --changed-tests --source-tests 30`). A failed one turns `quality` red and does what any
+red `quality` does (below): it is a report under `merge.gate: review_and_no_conflict` and gates under `checks`. A
+test the PR did not touch can be red because `main` already is, so compare with `main` before changing the PR.
+What did not run is named in the job summary with its reason, and is not a failure. A test marked `full_history` reads
+older commits than the job's checkout holds, so it is left to the shards.
 
 - **Default `true`** since hstack#7354 (it was `false` from hstack#4475); strings, numbers and
   null are rejected by `hstack sync` and by the PR workflow. It reaches a consumer at its next

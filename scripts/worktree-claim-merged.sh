@@ -2,7 +2,7 @@
 # worktree-claim helpers: free the worktrees of merged or closed PRs from the hourly reclaim (hstack#4316).
 # Sourced by worktree-claim-clean.sh.
 #
-# Operator, 2026-11-14 ~16:03 Paris, verbatim: "the worktree should be freed automatically one hour after merge"
+# Operator, 2026-11-14 ~16:03 Paris: a worktree is freed automatically one hour after its PR merges
 # (recorded as DECIDED on lose-it#18222). The top-level `clean --auto-safe` that the hourly host
 # reclaim tick runs hands the repository to gc-merged-pr-worktrees.sh --free-after-merge-hours, which removes a
 # worktree whose PR has been MERGED or CLOSED for that long (rules and refusals: gc_worktree_aftermerge.sh), and
@@ -35,7 +35,7 @@ _clean_free_after_merge() {
     echo "ERROR: clean: $gc is not installed beside worktree-claim.sh, so worktrees of merged PRs were not freed." >&2
     return "$CLEAN_MERGED_FAILED_RC"
   fi
-  if _clean_cap_reached; then
+  if _clean_cap_reached "$CLEAN_DEADLINE_EPOCH"; then
     echo "clean merged: not run: this sweep's --max-seconds=${CLEAN_MAX_SECONDS} cap was reached during the slot sweep; the next sweep frees the worktrees of merged PRs"
     return 0
   fi

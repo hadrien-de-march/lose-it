@@ -91,7 +91,6 @@ from _coordination_helpers import (  # noqa: E402
     classify_fragment,
     first_non_empty_line,
     fragment_paths,
-    gh_json_result,
     list_remote_fragments,
     repo_root_default,
 )
@@ -104,9 +103,6 @@ _FRAGMENT_NAME_RE = FRAGMENT_NAME_RE
 _repo_root_default = repo_root_default
 _fragment_paths = fragment_paths
 _classify_fragment = classify_fragment
-_first_non_empty_line = first_non_empty_line
-_gh_json_result = gh_json_result
-_list_remote_fragments = list_remote_fragments
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:

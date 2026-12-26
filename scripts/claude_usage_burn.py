@@ -45,6 +45,8 @@ since 00:00 Paris: main vs subagent burn, the main activity split with its mecha
 classifier of ``claude_usage_burn_kinds``, launches by model and effort with the Haiku count, the cold-wake
 records; hstack#4315). Every ``gauge`` also ends with an ``account`` line: the account %/h of this Mac's
 transcripts and the hours of weekly limit left at that rate, or ``unknown`` without a usable weekly reading.
+``windows`` prints the ``sessions`` block of ``report --json`` for several windows ending at one instant (default 1 h
+and 3 h) from one read of the transcripts.
 
 Per-model weekly meters (hstack#4403): Fable has its OWN weekly limit, so ``gauge`` prints a ``fable meter`` line
 beside the general figure (the session's, or the average per active session), graded against its own budget
@@ -121,6 +123,7 @@ from claude_usage_burn_model import (
     parse_weights,
 )
 from claude_usage_burn_sources import DEFAULT_SOURCES_FILE
+from claude_usage_burn_windows import add_hours_argument, cmd_windows
 
 # The gauge's modules sit beside this entry point (split for the fleet size caps, hstack#3317).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -284,10 +287,18 @@ def _add_budget(sub: argparse._SubParsersAction[_Parser]) -> None:
     parse_budget_args(sub.add_parser("budget", help="%% of the weekly limit per hour, per account, repo and source"))
 
 
+def _add_windows(sub: argparse._SubParsersAction[_Parser]) -> None:
+    windows = sub.add_parser("windows", help="the sessions of report --json for several windows, from one read")
+    _common(windows)
+    _names_and_now(windows)
+    add_hours_argument(windows)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="claude_usage_burn.py", description=_DESCRIPTION)
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
-    for add in (_add_report, _add_calibrate, _add_gauge, _add_agent_budget, _add_agents, _add_audit, _add_budget):
+    for add in (_add_report, _add_calibrate, _add_gauge, _add_agent_budget, _add_agents, _add_audit, _add_budget,
+                _add_windows):
         add(sub)
     return parser
 
@@ -302,6 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "agents": cmd_agents,
         "audit": cmd_audit,
         "budget": cmd_budget,
+        "windows": cmd_windows,
     }
     try:
         return handlers[args.command](args)
@@ -311,5 +323,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    install_cache()  # the CLI only: a warm run reads only the lines it can count; a failure is one stderr note
+    installed = install_cache()  # the CLI only: a warm run decodes only what is new; a failure is one stderr note
+    if installed is not None:
+        installed.listings = {}  # one run is one snapshot: its scans share one listing of the transcripts
     raise SystemExit(main())

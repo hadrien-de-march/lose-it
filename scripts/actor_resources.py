@@ -67,6 +67,7 @@ PROCESS_RESOURCES = ("ram_gib", "cpus")
 JOB_ATTRIBUTION = "job_attribution"
 DiskByActor = dict[tuple[str, str], disk_reader.DiskUsage]
 NetByActor = disk_reader.NetRates
+Procs = dict[int, proc_reader.Proc]
 
 
 def build_roots(layout: Layout) -> list[tuple[str, str]]:
@@ -87,6 +88,16 @@ def host_capacity(home: Path) -> table.Capacity:
     disk = shutil.disk_usage(home)
     ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     return table.Capacity(os.cpu_count() or 0, ram, disk.free, disk.total)
+
+
+def settle_misread(before: Procs, after: Procs, seconds: float) -> Procs:
+    """``before``, where a process ``ps`` misread (it reads as new, too old for ``seconds``) has its later time: 0 used."""
+    old = {pid: proc for pid, proc in after.items() if proc.cpu_seconds > seconds * (os.cpu_count() or math.inf)
+           and (pid not in before or before[pid].cpu_seconds > proc.cpu_seconds)}
+    for pid, proc in old.items():
+        print(f"actor_resources: pid {pid} ({proc.comm}): {proc.cpu_seconds:.0f} CPU seconds and no usable earlier time, "
+              f"more than the host can run in {seconds:.1f} s; its CPU use counts 0", file=sys.stderr)
+    return {**before, **old}
 
 
 def _deadline_cause(exc: proc_reader.DeadlineError) -> str:
@@ -120,7 +131,7 @@ def sample(args: argparse.Namespace, layout: Layout, roots: list[tuple[str, str]
     except proc_reader.DeadlineError as exc:  # both snapshots were read: their interval and vanished count stand
         usage, vanished = job_rows(jobs, jobs_note, procs_unread=True), sum(pid not in after for pid in before)
         return (usage, elapsed, vanished, jobs, unlabelled, unread, jobs_note), _deadline_cause(exc)
-    usage, vanished = proc_reader.attribute(before, after, ctx)
+    usage, vanished = proc_reader.attribute(settle_misread(before, after, elapsed), after, ctx)
     usage = {**job_rows(jobs, jobs_note, procs_unread=False), **usage}
     return (usage, elapsed, vanished, jobs, unlabelled, unread, jobs_note), ""
 

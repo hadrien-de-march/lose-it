@@ -3,7 +3,7 @@
 #
 # A consumer never falls back to HSTACK_REPO. Every shell on the shared host exports HSTACK_REPO, so a consumer
 # whose own <PREFIX>_REPO was not exported claimed a worktree of the HSTACK repository instead of its own: measured
-# 2026-12-05 21:4x Paris, the agent room runner serving the lvm member claimed ~/ClaudeWorktrees/lvm/lvm with origin
+# 2026-12-05 21:4x Paris, the agent room runner serving the lvm member claimed a worktree of the lvm pool with origin
 # hadrien-de-march/hstack, and the session it ran there answered from the wrong repository (hstack#5874 fixed that
 # runner by exporting LVM_REPO; this fixes the script for every other caller). A consumer resolves <PREFIX>_REPO,
 # else the shared checkout of the repository this script belongs to. hstack itself (prefix HSTACK) is unchanged.

@@ -10,8 +10,10 @@ Ported from the reference consumer's ``pytest_offload_wait.py`` and ``recover_ru
   whatever the number of failures; if the final read fails too, the route gives no result and leaves the run alone;
 * no read is sent at or past a deadline except the ONE final read, never retried, that judges the run there; a read
   that RETURNS at or past the deadline is not used;
-* a dispatch whose answer names no run (a timeout, a network error, an empty answer) may still have been accepted: its
-  run is looked up by request id (``recover_run``) before the route gives up; the dispatch is never sent twice.
+* a poll may be answered by the listing this machine's requests share (``Watch.within``, loseit-reference-2026-12/n39);
+  the final read never is;
+* a dispatch GitHub accepted without naming its run has one: it is looked up by request id (``recover_run``) before
+  the route gives up, and that dispatch is never sent again. A lost one is ``agent_pytest_start``'s.
 
 Guard tests: tests/test_agent_pytest_wait.py
 """
@@ -47,14 +49,11 @@ class RunCancelled(RemoteRefusal):
     """The run passed a deadline and GitHub accepted its cancellation: no result."""
 
 
-class RunMayLive(RemoteRefusal):
-    """No result, and the dispatched run is neither finished nor cancelled: its scratch tag must stay."""
-
-
 @dataclass(frozen=True)
 class Watch:
     """One dispatched run: ``read`` sends ONE status request, ``cancel`` asks GitHub to cancel the run, and ``since`` is
-    the clock time the current deadline counts from: the dispatch, then the first read out of the queue."""
+    the clock time the current deadline counts from: the dispatch, then the first read out of the queue. ``within`` is
+    a poll given the seconds left: it may answer from the machine's shared listing, and sends nothing past them."""
 
     read: Callable[[], str]
     cancel: Callable[[], None]
@@ -63,6 +62,7 @@ class Watch:
     since: float
     start_deadline: float
     finish_deadline: float
+    within: Callable[[float], str] | None = None
 
     def left(self, deadline: float) -> float:
         return deadline - (self.clock() - self.since)
@@ -81,7 +81,7 @@ def read_status(watch: Watch, deadline: float) -> str | None:
     misses = 0
     while True:
         try:
-            status = watch.read()
+            status = watch.within(watch.left(deadline)) if watch.within else watch.read()
         except TRANSIENT_READ_ERRORS as exc:
             misses += 1
             say(f"WARNING: reading the run's state failed (miss {misses} in a row; the run is not cancelled, only read "
@@ -94,8 +94,8 @@ def read_status(watch: Watch, deadline: float) -> str | None:
 
 
 def judge_at_deadline(watch: Watch, why: str, still: Callable[[str], bool]) -> str:
-    """ONE final read at an expired deadline: a run that moved on proceeds; one that cannot be read is left alone and
-    one that did not move is cancelled, both with a refusal."""
+    """ONE final read at an expired deadline, never the shared listing's: a run that moved on proceeds; one that cannot
+    be read is left alone and one that did not move is cancelled, both with a refusal."""
     try:
         status = watch.read()
     except TRANSIENT_READ_ERRORS as exc:
@@ -157,7 +157,7 @@ def recover_run(lane: Lane, owner: Owner, missing: RemoteRefusal, sleep: Callabl
         failure = "no run of this request showed"
         mine: list[dict[str, object]] = []
         try:
-            mine = request_runs(runs_in(lane, *owner.window()), owner.request_id)
+            mine = request_runs(runs_in(lane, *owner.window(), owner.request_id), owner.request_id)
         except (RemoteRefusal, ValueError, KeyError, TypeError) as exc:
             failure = f"its lookup by request id failed too: {exc}"
             say(f"WARNING: looking up the run of request {owner.request_id} in {lane.repo}: {failure}")

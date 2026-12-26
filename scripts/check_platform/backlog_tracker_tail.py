@@ -4,7 +4,8 @@ Ported from a consumer repository's board (row ``issues_tracker_tail``, its retr
 its 16 open deferral trackers were over 24 h old and only two had a fix PR) as row d2 of the consumer-port
 programme (DECIDED on hstack#5198: the donor's coverage is kept).
 
-How it differs from ``backlog_issue/<N>``, which FAILs an issue only when no OPEN PR closes or addresses it:
+How it differs from ``backlog_issue/<N>``, which FAILs an issue only when no OPEN PR closes or addresses it (a
+theme's trackers are graded by that same rule, in the theme's one ``backlog_theme/<theme>`` row):
 
 * it FAILs a tracker that an open PR links ONLY through GitHub's sidebar (``closingIssuesReferences`` with no
   mention in the PR's text): ``backlog_issue/<N>`` WARNs on that tracker, because the link closes it on merge, but no

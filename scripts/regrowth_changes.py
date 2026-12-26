@@ -111,10 +111,12 @@ def _plain_name(path: str) -> str:
 def _targets(files: dict[str, str]) -> dict[str, str]:
     """The file each list of parts makes, by the path of the list."""
     try:
-        return {path: str(json.loads(text)["target"]) for path, text in files.items()
-                if path.startswith(f"{ASSEMBLIES}/")}
+        found = {path: json.loads(text)["target"] for path, text in files.items() if path.startswith(f"{ASSEMBLIES}/")}
     except (ValueError, KeyError, TypeError) as error:
         raise GitError(f"an assembly.json under {ASSEMBLIES}/ names no target: {error!r}") from error
+    if wrong := [path for path, target in found.items() if not isinstance(target, str)]:
+        raise GitError(f"the target is not a path in {', '.join(wrong)}")
+    return found
 
 
 def _after(repo: Path, head: str, row: _Row, blobs: dict[str, str]) -> str:

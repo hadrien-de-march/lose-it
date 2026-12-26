@@ -156,21 +156,25 @@ def _worse(current: Finding, kind: int, label: str) -> Finding:
     return (kind, label) if kind > current[0] else current
 
 
+def piped_stages(reading: list[tuple[str, str, bool]]) -> Iterator[tuple[str, str, list[str]]]:
+    """``(operator before it, piece, words)`` per piece of one reading pass (``reading_passes``); a newline right after
+    ``|`` continues the pipeline, so the empty piece between them is dropped and the next piece reads as piped."""
+    piped = False
+    for before, piece, _alternate in reading:
+        raw, _fed = words_of(piece)
+        if piped and before == "\n" and not raw:
+            continue
+        if piped and before == "\n":
+            before = "|"
+        piped = before == "|" and not raw
+        if not piped:
+            yield before, piece, raw
+
+
 def _stages(script: str) -> Iterator[tuple[str, str, list[str]]]:
-    """``(operator before it, piece, words)`` per piece; a newline right after ``|`` continues the pipeline, so the
-    empty piece between them is dropped and the next piece reads as piped. Every reading pass of a command holding a
-    substitution is read, one after the other (``reading_passes``, hstack#6755)."""
+    """``piped_stages`` of every reading pass of ``script``, one after the other (hstack#6755)."""
     for reading in reading_passes(script):
-        piped = False
-        for before, piece, _alternate in reading:
-            raw, _fed = words_of(piece)
-            if piped and before == "\n" and not raw:
-                continue
-            if piped and before == "\n":
-                before = "|"
-            piped = before == "|" and not raw
-            if not piped:
-                yield before, piece, raw
+        yield from piped_stages(reading)
 
 
 def _operand_after_case(script: str) -> bool:

@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 """SubagentStop hook: a subagent waits on its OWN background work inside its stop, so its parent is never woken.
 
-hstack#5779 (a consumer's retro finding F20261122-90d587; operator 2026-12-03: "Fix it properly"). A Claude Code
-subagent that ends its turn while its own background work runs (a ``run_in_background`` Bash waiter, an
-auto-backgrounded command, a ``Monitor``) makes the harness send its parent an interim ``<task-notification>`` ("... is
-waiting on its own background work"), and each one wakes the parent's main thread. Measured in the consumer on
-2026-12-03 00:00-16:05 Paris: 79 interim against 21 final agent notifications (3.76 per finished agent, target 0.25),
-one waiter per phase (test run, push, review gate, merge) each followed by an end of turn, which no brief can stop.
+hstack#5779. A subagent that ends its turn while its own background work runs (a ``run_in_background`` Bash waiter, a
+``Monitor``) makes the harness wake its parent with an interim notice (2026-12-03: 79 interim against 21 final ones).
 
 This hook receives ``background_tasks`` (Claude Code 2.1.335) and, when the stopping subagent owns a running task (the
 harness says one of the agent's own Bash or Monitor calls started it; an id its commands merely printed, a sibling's in
 a listing say, is not its own), waits inside the stop for that work's first event (a shell task's process exits, a
-monitor emits a line or reaches its expiry), then answers ``decision: block`` with the output tail: the turn never
-ends, so no interim notice is sent.
+monitor emits a line or reaches its expiry), then answers ``decision: block`` with the output tail.
 
 Bounds, so it never traps an agent: no own running task allows the stop at once (a final stop is never held). One stop
 waits at most ``HSTACK_SUBAGENT_STOP_WAIT_SECONDS`` (default 540), below the 600 s after which the harness kills a
@@ -22,7 +17,8 @@ is reported at most once per agent. ``HSTACK_SUBAGENT_STOP_WAIT=off`` allows eve
 (which allows the stop) and any gap in the writer probe is appended to
 ``$HSTACK_AGENT_AUDIT_DIR/subagent-stop-wait.jsonl``. The harness's own internal agents (prompt suggestions, ``/btw``)
 stop through this hook too, with an empty ``agent_type`` and no transcript: logged ``harness_internal``. Stdlib only;
-registered for ``SubagentStop`` only, so a main session's own ``Stop`` is never touched.
+registered for ``SubagentStop`` only, so a main session's own ``Stop`` is never touched. For the pinned reviewer of a
+session review (docs/session-review.md) it sends the evidence instead.
 """
 
 from __future__ import annotations
@@ -382,6 +378,10 @@ def main(stdin: str, probe: Probe | None = None) -> int:
         if not isinstance(payload, dict):
             raise ValueError(f"hook input is a {type(payload).__name__}, expected an object")
         who = {key: payload.get(key) for key in ("session_id", "agent_id", "agent_type")}
+        if payload.get("agent_type") == "session-reviewer" and payload.get("hook_event_name") == "SubagentStop":
+            from session_review_submit import on_stop
+            log({**who, "decision": "allow", **on_stop(payload)})
+            return 0
         reason, record = decide(payload, probe or Probe())
     except Exception as exc:  # noqa: BLE001 - any failure allows the stop: a hook must never trap an agent
         detail = f"{type(exc).__name__}: {exc}"

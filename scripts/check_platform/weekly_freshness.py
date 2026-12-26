@@ -9,6 +9,7 @@ archive, and this row says so on the board too, with the action that fixes it.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from check_platform import archive, kpi_config
 from check_platform.context import Context, parse_instant, state_dir
@@ -28,14 +29,19 @@ def _full_online(summary: dict[str, object], repo: str, sections: set[str]) -> b
             and len(flags["sections"]) == len(sections))
 
 
-def collect(ctx: Context) -> list[Row]:
+def full_online_readings(ctx: Context, archive_dir: Path) -> list[dict[str, object]]:
+    """The archived summaries of this repository's full online boards, oldest first."""
     from check_platform.sections import SECTIONS  # noqa: PLC0415 - the registry imports this module
 
+    full = set(board_registry(SECTIONS, ctx.board.sections))
+    return [row for row in archive.read_history(archive_dir) if _full_online(row, ctx.repo, full)]
+
+
+def collect(ctx: Context) -> list[Row]:
     settings = kpi_config.load()
     target = f"a completed full-board online archive within {settings.weekly_max_age_days} days"
     archive_dir = archive.directory(state_dir(ctx.board, ctx.home))
-    full = set(board_registry(SECTIONS, ctx.board.sections))
-    candidates = [row for row in archive.read_history(archive_dir) if _full_online(row, ctx.repo, full)]
+    candidates = full_online_readings(ctx, archive_dir)
     if not candidates:
         return [Row(ROW, SECTION, Status.UNMEASURED, f"no completed full-board online archive in {archive_dir}",
                     target, (), ACTION)]

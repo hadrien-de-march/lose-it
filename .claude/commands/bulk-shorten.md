@@ -155,7 +155,9 @@ Failure modes: <each way a split can change behaviour -> the test that holds it>
 Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
 Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
 
-You are a code-shortening agent working on the repository at <repo root from Step 0>.
+You are a code-shortening agent. Claim your own worktree first, as this repository's
+`CLAUDE.md` says, and work only there. Never edit, branch or commit in the shared
+checkout or in <repo root from Step 0>, the folder this brief was written in.
 
 Your batch of oversized files:
 1. <path> (<N> lines, owner: <agent-or-module>)
@@ -171,7 +173,7 @@ Rules:
 - After all files, run the repo's full quality gate: `scripts/run-local-quality-gate.sh` if present, otherwise the lint + type-check + test commands from CLAUDE.md. Run ONLY the gates for languages present in this repo.
 - Do NOT touch files outside your assigned batch.
 - If a file has no test coverage, add a basic smoke test before refactoring.
-- Work on branch <BRANCH_NAME> (the exact name the orchestrator assigned you in its spawn loop above) off the latest origin/main; commit each file independently with the message "Shorten <file>: extract <what>". When the batch is done, push the branch and open a PR.
+- In your worktree, work on branch <BRANCH_NAME> (the exact name the orchestrator assigned you in its spawn loop above) off the latest origin/main; commit each file independently with the message "Shorten <file>: extract <what>". When the batch is done, push the branch and open a PR.
 
 Pattern abstraction tasks:
 - When extracting a repeated pattern into a shared module, replace ALL call sites (not just one) with calls to the new shared function.

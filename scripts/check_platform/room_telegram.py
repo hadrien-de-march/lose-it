@@ -1,7 +1,7 @@
 """``host`` rows ``room_telegram/<room>``: is each declared room listener's room CONNECTED to Telegram, as its hub says?
 
-OPERATOR ORDER 2026-12-09 ~08:35 Paris, verbatim: *"add in check platform a fail if the listener is not connected to
-telegram"*. The operator's Telegram message reaches a listener through a chain: Telegram, the room's relay (a
+OPERATOR ORDER 2026-12-09 ~08:35 Paris: the board FAILs when the listener is not connected to
+Telegram. The operator's Telegram message reaches a listener through a chain: Telegram, the room's relay (a
 ``hstack room telegram --room <room>`` process polling ``getUpdates`` for the room's chat), the hub, the listener.
 This row grades the relay's presence, and ``room_inbound`` keeps grading its polling health.
 

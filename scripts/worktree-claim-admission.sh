@@ -279,14 +279,13 @@ _claim_report_disk_refusal() {
   echo "  * Release one idle slot once its owner is confirmed gone: bash ${_wc_entry} release <slot-name> --force" >&2
   echo "  * The floor itself is ${min_free_env_var_name} (whole GiB, default ${DEFAULT_MIN_FREE_GIB}); it may be raised, and only the operator lowers it (${floor_override_env_var_name})." >&2
   _claim_urgent_refusal_hint
-  [[ -z "${ADMISSION_CLEAN_OUTPUT:-}" ]] || _admission_report_reclaimable "$ADMISSION_CLEAN_OUTPUT"
   return 0
 }
 
 # Idle slots the auto-safe cleanup KEPT (stale heartbeat, carrying work or unreadable), read from that cleanup's
 # own `slot=… class=… action=keep … stale=true … path=…` report lines. Sets ADMISSION_IDLE_ROWS to
 # `<kib|?>\t<slot>\t<path>` rows (largest first) and ADMISSION_IDLE_UNSIZED to the idle slots beyond the sizing
-# bound. Called in place, never in a subshell.
+# bound. A size not read within the claim's limit is `?`. Called in place, never in a subshell.
 _admission_collect_idle_slots() {
   local line name path du_out kib sized=0 du_out_diag
   ADMISSION_IDLE_ROWS="" ADMISSION_IDLE_UNSIZED=0
@@ -300,7 +299,11 @@ _admission_collect_idle_slots() {
       continue
     fi
     sized=$(( sized + 1 ))
-    if _worktree_capture du_out du_out_diag du -sk -- "$path"; then kib="${du_out%%[[:space:]]*}"; else kib="?"; fi
+    kib="?"
+    _claim_limit_left 0 0
+    if [[ "$CLAIM_LEFT" -gt 0 ]] && _worktree_capture du_out du_out_diag _claim_run_for "$CLAIM_LEFT" du -sk -- "$path"; then
+      kib="${du_out%%[[:space:]]*}"
+    fi
     [[ "$kib" =~ ^[0-9]+$ ]] || kib="?"
     ADMISSION_IDLE_ROWS+="${kib}"$'\t'"${name}"$'\t'"${path}"$'\n'
   done <<< "$1"
@@ -313,6 +316,8 @@ _admission_report_reclaimable() {
   local kib name path shown=0 size
   _admission_collect_idle_slots "$1"
   if [[ -z "$ADMISSION_IDLE_ROWS" ]]; then
+    # A cleanup that did not reach the end of the pool proves nothing about the rest (_claim_report_cleanup_left).
+    [[ -z "${clean_unfinished:-}" && "$1" != *not_surveyed=* ]] || return 0
     echo "worktree-claim: the auto-safe cleanup kept no idle slot to release: the disk is held by live or unpublished work (see 'bash ${_wc_entry} list') or by something outside this pool (docs/disk_hygiene.md)." >&2
     return 0
   fi

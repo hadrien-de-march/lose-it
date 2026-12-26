@@ -101,6 +101,8 @@ def _run_claude(
     ``CLAUDE_CODE_OAUTH_TOKEN_FALLBACK`` on the retry).
     """
     env = os.environ.copy()
+    # The agent wrapper drops a login it is not told to keep, and says nothing on the stderr read below.
+    env["HSTACK_AGENT_KEEP_VARIABLES"] = "CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY"
     if env_extra is not None:
         env.update(env_extra)
     return subprocess.run(

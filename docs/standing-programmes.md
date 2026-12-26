@@ -1,11 +1,10 @@
 # Standing programmes: ruled plans never stall
 
-OPERATOR RULING 2026-11-14 ~12:58 Paris: *"I TOLD YOU TO FUCKING MAKE STUFF DEPLOYABLE ANYTIME"*,
-*"DEPLOY SHOULD NOT BREAK PROD"*, *"update all the stuff so that this shit does not happen again"*.
-A ruled seven-PR plan stalled for 11 hours after its first PR, and an agent answered "can we deploy
-at any moment?" from scratch instead of from the plan. Answered interactively at 13:10 Paris:
-"Rule + check", the rule in the managed CLAUDE.md block ("Ruled programmes never stall") and a check
-that goes red when a plan has unbuilt PRs and nothing in flight.
+OPERATOR RULING 2026-11-14 ~12:58 Paris: a deploy is possible at any time and never breaks production,
+and the plan that delivers it does not stall again. That ruled seven-PR plan had stalled for 11 hours
+after its first PR, and an agent answered "can we deploy at any moment?" from scratch instead of from
+the plan. Ruled at 13:10 Paris: a rule and a check, the rule in the managed CLAUDE.md block ("Ruled
+programmes never stall") and a check that goes red when a plan has unbuilt PRs and nothing in flight.
 
 A **standing programme** is a plan the operator ruled: several PRs toward one outcome. Until the plan
 is done, an agent or a PR is in flight on it at every check-in, and a merged PR launches the next one

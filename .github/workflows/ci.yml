@@ -4354,6 +4354,10 @@ jobs:
           AGENT_REVIEW_STAGE_PROBE: ${{ vars.AGENT_REVIEW_STAGE_PROBE }}
           AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS: ${{ vars.AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS }}
           AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS: ${{ vars.AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS }}
+          # A read of GitHub that meets a 5xx is tried again after these waits, within this many seconds in all;
+          # from review.github_read_retry of .hstack.yaml (default 10 and 30, 300).
+          AGENT_REVIEW_GITHUB_READ_WAITS: "10 30"
+          AGENT_REVIEW_GITHUB_READ_TOTAL_SECONDS: "300"
           # hstack#3010: an over-limit claude/grok stage reviews the PR completely
           # in bounded parts plus one cross-contract request instead of failing.
           # Baked from ``review.packed_review`` (default "0": it turns one failed

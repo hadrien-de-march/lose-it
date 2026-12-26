@@ -10,8 +10,9 @@ Ported from the reference consumer's ``pytest_offload_remote.py``, ``pytest_offl
 * the tag pushes of one host queue on ONE lock (``push_slot``): nine at once at load 309 kept one 5 min 25 s in its
   pre-push hook, past the push timeout (2026-12-09). The wait for the lock is not part of ``PUSH_TIMEOUT_SECONDS``;
 * the dispatch asks GitHub for the run it created (``return_run_details``), so the run's id comes back with it;
-* each poll is ONE GraphQL query on the run's own page, never REST: a waiting caller spends no REST call per tick,
-  and the answer must name the dispatched run id and this request's run-name (``agent-pytest <request> <sha>``);
+* a request's own read of its run is ONE GraphQL query on the run's own page. Most polls are answered by the listing
+  the requests of one machine share (``agent_pytest_shared_runs``). Either answer must name the dispatched run id and
+  this request's run-name (``agent-pytest <request> <sha>``);
 * the result is the run's artifact, which names the SHA it tested. Any job of a run can upload an artifact under any
   name, so the artifact is accepted only when its files match the SEAL the run's trusted recorder job printed on its
   own check run (``agent_pytest_record.seal_of``, hstack#6124): one more GraphQL query, once the run has completed.
@@ -43,8 +44,11 @@ from agent_pytest_record import (
     seal_of,
 )
 from agent_pytest_url import scrubbed, without_credential
+from agent_pytest_whole import run_whole, sent_again
 
 WORKFLOW = "agent-pytest.yml"
+#: How old a stored answer the managed ``gh`` wrapper may give without asking GitHub (60 s by default).
+POLL_FLOOR_ENV = "HSTACK_GH_POLL_FLOOR_SECONDS"
 TAG_PREFIX = "agent-pytest"
 #: The workflow's ``name:``: a fresh run's title until GitHub renders the run-name (~15 s after a dispatch). Accepted
 #: only beside a queued status; beside a later one the read is retried (a warm runner was faster than the title, #6006).
@@ -104,10 +108,16 @@ class Result:
 
 def run_cmd(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """Run ``argv`` within its own time budget, or within ``timeout`` when that is shorter. The credential of a URL
-    in a git argv goes through the environment (``agent_pytest_url``), never through the process list."""
+    in a git argv goes through the environment (``agent_pytest_url``), never through the process list. A command the
+    route may send again is stopped whole at its limit (``agent_pytest_whole``). GitHub itself confirms every listing
+    of runs: one that lacks a run is the proof that sends a dispatch again, frees a slot or deletes a tag."""
     own = PUSH_TIMEOUT_SECONDS if argv[:1] == ["git"] else GH_TIMEOUT_SECONDS
     limit = own if timeout is None else min(own, timeout)
     argv, env = without_credential(argv, os.environ)
+    if any(f"/{WORKFLOW}/runs?" in word for word in argv):
+        env = {**os.environ, POLL_FLOOR_ENV: "0"}
+    if sent_again(argv):
+        return run_whole(argv, cwd, limit, env)
     return subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True, check=False, timeout=limit)
 
 
@@ -218,8 +228,9 @@ def push_slot(what: str, path: Path | None = None, clock: LockClock | None = Non
         os.close(fd)
 
 
-def _create_tag(run: Runner, root: Path, sha: str, tag: str, what: str) -> None:
+def create_tag(run: Runner, root: Path, sha: str, tag: str) -> None:
     """Create the local tag, once more after a timeout unless that call had made it; any other failure refuses."""
+    what = f"creating the scratch tag {tag}"
     try:
         checked(run, ["git", "tag", tag, sha], root, what)
     except CommandFailed as exc:
@@ -232,30 +243,11 @@ def _create_tag(run: Runner, root: Path, sha: str, tag: str, what: str) -> None:
             raise RemoteRefusal(f"{what}: the tag exists at {at}, not at {sha}") from exc
 
 
-def push_tag(run: Runner, root: Path, sha: str, tag: str) -> None:
-    """Create the local tag and push it, queued on the host's lock; the refspec's source makes it read as a tag push."""
+def send_tag(run: Runner, root: Path, tag: str) -> None:
+    """Push the local tag, queued on the host's lock; the refspec's source makes it read as a tag push."""
     what = f"pushing the scratch tag {tag}"
-    _create_tag(run, root, sha, tag, what)
     with push_slot(what):
         checked(run, ["git", "push", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], root, what)
-
-
-def dispatch(run: Runner, root: Path, repo: str, ref: str, inputs: dict[str, str]) -> int:
-    """Dispatch ``WORKFLOW`` on ``ref``; the id of the run GitHub says it created."""
-    argv = ["gh", "api", "--method", "POST", f"repos/{repo}/actions/workflows/{WORKFLOW}/dispatches",
-            "-f", f"ref={ref}", "-F", "return_run_details=true"]
-    for key, value in inputs.items():
-        argv += ["-f", f"inputs[{key}]={value}"]
-    out = checked(run, argv, root, f"dispatching {WORKFLOW} on {repo}@{ref}")
-    try:
-        run_id = json.loads(out)["workflow_run_id"]
-    except (ValueError, KeyError, TypeError):
-        run_id = None
-    if type(run_id) is int and run_id > 0:
-        return run_id
-    raise RemoteRefusal(f"the dispatch was accepted but its answer names no run ({out.strip()[-300:]!r}): cancel the "
-                        f"run titled 'agent-pytest {inputs.get('request_id', '')}' at "
-                        f"https://github.com/{repo}/actions/workflows/{WORKFLOW}")
 
 
 def state_argv(repo: str, run_id: int) -> list[str]:

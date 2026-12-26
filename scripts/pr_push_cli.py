@@ -158,6 +158,7 @@ def _report_recorded(entries: list[dict[str, object]]) -> int:
         print(
             f"pr-push-record: recorded {entry['repo']}@{entry['branch']} at "
             f"{entry['sha']} as {entry['session_id']}"
+            + (f", Claude session {entry['claude_session']}" if "claude_session" in entry else "")
         )
     return 0
 

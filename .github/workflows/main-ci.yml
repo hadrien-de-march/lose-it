@@ -3,7 +3,6 @@ name: Main CI
 # "main CI passed" without naming WHICH commit it passed on.
 run-name: Main CI — ${{ inputs.quality_only == 'true' && 'quality' || github.event_name }} on ${{ inputs['merge_sha'] || github.sha }}
 
-# ---------------------------------------------------------------------------
 # CANONICAL MAIN CI (hstack porting program, Prompt 16). Rendered only for a
 # consumer whose `.hstack.yaml` names this file in `focus_review.full_main_ci`.
 #
@@ -14,18 +13,8 @@ run-name: Main CI — ${{ inputs.quality_only == 'true' && 'quality' || github.e
 # MODES come from `scripts/main_ci_mode_select.py` (`main_ci.mode_select`):
 #   workflow_dispatch -> full (the focus-waiver post-merge verification)
 #   schedule          -> full (rendered only with `main_ci.full_schedule_cron`)
-#   push              -> skip (rendered only with `main_ci.mode_select: true`):
-#                        a push runs NO heavy lane — its PR CI and the next
-#                        full run are its gates — and stamps NO verdict, so a
-#                        skipped push can never read as a verified `main`.
-# `delta` needs the coverage selector (Prompt 7) and a host last-tested stamp, neither of which this template carries;
-# the selector is asked with an unprovable docs reason, so it can never answer delta here, and the select job refuses
-# any mode it does not implement rather than verify less.
-#
-# Why a SEPARATE workflow and not a `push` trigger on `ci.yml`: a push run on
-# ci.yml publishes check rows under the PR run's names and can mask it
-# (hstack#1193); no job name here matches a ci.yml check.
-# ---------------------------------------------------------------------------
+#   push              -> skip (rendered only with `main_ci.mode_select: true`): a push runs NO heavy lane — its PR CI
+#                        and the next full run are its gates — and stamps NO verdict: it never reads as a verified `main`.
 on:
   workflow_dispatch:
     inputs:
@@ -436,3 +425,14 @@ jobs:
         env:
           MERGE_SHA: ${{ needs.select-main-mode.outputs.sha || github.sha }}
         run: echo "Main CI did NOT RUN on ${MERGE_SHA} because the gate was refused host admission and no test ran."
+
+  announce-end:  # GitHub announces no run that a workflow's own token started, so this one says its end itself
+    needs: [main-ci-quality, main-ci-verdict]
+    if: ${{ always() && (github.actor == 'github-actions[bot]' || github.triggering_actor == 'github-actions[bot]') }}
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 5
+    continue-on-error: true  # never the commit's verdict; the board's `main_red/record` row reports a missed run
+    permissions: {actions: write}
+    steps:
+      - env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}", GH_CONFIG_DIR: "${{ runner.temp }}/gh-config-isolated", REPO: "${{ github.repository }}", MAIN: "${{ github.event.repository.default_branch }}", RUN_ID: "${{ github.run_id }}"}
+        run: gh workflow run main-red-issue.yml --repo "${REPO}" --ref "${MAIN}" --field "run_id=${RUN_ID}"

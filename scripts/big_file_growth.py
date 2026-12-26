@@ -1,4 +1,4 @@
-"""No file goes over the limit (2,000 lines), and a file already over it never grows.
+"""No file goes over the limit (2,000 lines, 800 for test code), and a file already over it never grows.
 
 The 400-line cap reads Python only, skips tests and lets a file already over it grow. This one reads tests, shell,
 YAML, styles and docs too. ``regrowth.py`` runs it; its settings are ``quality.file_growth`` (``regrowth_config.py``).
@@ -14,13 +14,15 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, physical_lines  # noqa: E402
+from function_size_cap import is_exempt_path, is_test_path, physical_lines  # noqa: E402
 from regrowth_changes import Change  # noqa: E402
 from regrowth_config import FileGrowthPolicy  # noqa: E402
 
 #: Written by a tool, one entry after the other.
 RECORDS = ("CHANGELOG.md", "pnpm-lock.yaml")
 #: The list of paths a generator writes inside a script: it grows with every file added anywhere.
+SCRIPT_TEST = re.compile(r"\.(test|spec)\.\w+$")
+PROSE_AND_SETTINGS = (".md", ".yml", ".yaml", ".toml", ".css", ".scss", ".sql")
 PATH_LIST = re.compile(r"^# CANONICAL_PATHS_BEGIN\n\w+='(\[.*?\])'\n# CANONICAL_PATHS_END$", re.MULTILINE | re.DOTALL)
 
 
@@ -48,6 +50,16 @@ def judged(path: str, policy: FileGrowthPolicy) -> bool:
             and not is_exempt_path(path, policy.exempt_paths))
 
 
+def _is_test_code(path: str) -> bool:
+    """Test code in any language; a document or a settings file beside the tests is not."""
+    folders = {"e2e", "__tests__"}.intersection(PurePosixPath(path).parts)
+    return _suffix(path) not in PROSE_AND_SETTINGS and bool(is_test_path(path) or folders or SCRIPT_TEST.search(path))
+
+
+def limit_of(path: str, policy: FileGrowthPolicy) -> int:
+    return min(policy.limit, policy.test_limit) if _is_test_code(path) else policy.limit
+
+
 def _is_source(change: Change) -> bool:
     """A file without a suffix counts when it is a script."""
     return bool(_suffix(change.path) or change.after.startswith("#!"))
@@ -58,8 +70,10 @@ def refusals(changes: Iterable[Change], policy: FileGrowthPolicy) -> list[str]:
     grown: list[str] = []
     for change in changes:
         before, after = hand_lines(change.before), hand_lines(change.after)
-        if after > max(policy.limit, before) and _is_source(change):
+        limit = limit_of(change.path, policy)
+        if after > max(limit, before) and _is_source(change):
             was = f"{before} -> {after} lines" if change.before else f"new file, {after} lines"
             also = f" (and {change.copies} identical copies)" if change.copies else ""
-            grown.append(f"{change.path}: {was}, limit {policy.limit}{also}")
+            how = "; split it by behaviour into test_<thing>_<part>.py" if limit < policy.limit else ""
+            grown.append(f"{change.path}: {was}, limit {limit}{also}{how}")
     return grown

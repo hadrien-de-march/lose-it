@@ -1,14 +1,15 @@
 """``backlog`` section: the repository's open issues and open PRs, graded.
 
-OPERATOR request 2026-11-15 (hstack#4379), verbatim: "for Check-platform, add open iossues without
-open PRs as fail, open issues with PRs as Warn, open PRs as fail", then ~10:05 Paris: "PRs in Draft
-is one more Fail". Corrected the same evening (hstack#4410), verbatim "This is wrong": ONE ROW PER ITEM, so the
+OPERATOR request 2026-11-15 (hstack#4379): an open issue with no open PR is a FAIL, an open issue with a PR a WARN, an
+open PR a FAIL, then ~10:05 Paris: a draft PR
+is one more FAIL. Corrected the same evening (hstack#4410): ONE ROW PER ITEM, so the
 section's FAIL, WARN and PASS counts equal the item counts. ``backlog_issue/<N>``: FAIL with no open PR on it,
 WARN with one. ``backlog_pr/<N>``: FAIL per open PR. ``backlog_draft/<N>``: one more FAIL per draft. A kind with
 no item is one PASS row (``backlog_issues``, ``backlog_prs``, ``backlog_drafts``). Every open issue and PR
-counts, whatever its label (a deferred-medium tracker included). A deferral tracker differs only in its ACTION
-(hstack#4980): it never offers a hand close, because the Medium Defer Watchdog re-files a tracker closed without a
-merged PR and its audit step fails on it. ``issues_tracker_tail/<N>`` (``backlog_tracker_tail``, consumer-port row d2) also
+counts, whatever its label; the open trackers of one THEME count once, as ``backlog_theme/<theme>``
+(``backlog_themes``). A per-parent deferral tracker differs only in its ACTION (hstack#4980): it never offers
+a hand close, because the Medium Defer Watchdog re-files a tracker closed without a merged PR and its audit step
+fails on it. ``issues_tracker_tail/<N>`` (``backlog_tracker_tail``, consumer-port row d2) also
 FAILs a tracker over 24 h that no PR's TEXT names, a sidebar link notwithstanding.
 
 An open PR ADDRESSES issue #N by one of three signals, and the row names which matched. PRIMARY: GitHub lists
@@ -22,7 +23,7 @@ fixed in the consumers (a retired-file prune, a sync) is not FAIL while its PRs 
 GitHub says the PR will close the issue, ``addresses`` when a body line starts ``Addresses <owner>/<repo>#N``.
 One GraphQL query (paginated at 100) reads both listings; it goes through the board's counted and
 cached reader. An unreadable answer, a partial one or ``--offline`` with no cached answer is
-UNKNOWN naming why (OPERATOR ruling 2026-11-15 on hstack#4381, "UNKNOWN, exit 2"), never a PASS.
+UNKNOWN naming why (OPERATOR ruling 2026-11-15 on hstack#4381: UNKNOWN exits 2), never a PASS.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from _own_pr_review_state_followup import unfenced_lines
 from deferral_tracker_probe import TRACKER_BODY_MARKER, TRACKER_LABEL_CANONICAL, TRACKER_TITLE_PREFIXES
 
-from check_platform import backlog_runless, backlog_theme_cap, backlog_tracker_tail
+from check_platform import backlog_runless, backlog_theme_cap, backlog_themes, backlog_tracker_tail
 from check_platform.context import Context
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 
@@ -129,6 +130,7 @@ class Item:
     #: A deferral tracker, named as ``deferral_tracker_probe`` names one: by the producers' title, the label only they
     #: apply or the Rule 3 ``**Source SHA:**`` body line. Only an issue's ACTION reads it (hstack#4980, #4982).
     tracker: bool = False
+    created: str = ""  # an issue's createdAt, for a theme's oldest age; empty for a PR
 
 
 @dataclass(frozen=True)
@@ -314,8 +316,8 @@ def read(ctx: Context) -> Backlog:
     for raw in raw_issues:
         for closer in _foreign_closers(raw, ctx.repo):
             closers.setdefault(_int(raw.get("number"), "issue number"), []).append(closer)
-    issues = tuple(Item(_int(i.get("number"), "issue number"), str(i.get("title", "")), tracker=_is_tracker(i))
-                   for i in raw_issues)
+    issues = tuple(Item(_int(i.get("number"), "issue number"), str(i.get("title", "")), tracker=_is_tracker(i),
+                        created=str(i.get("createdAt", ""))) for i in raw_issues)
     heads = tuple(backlog_runless.head(pr, item.number, ctx.board.pr_ci_workflow) for pr, item in zip(raw_prs, prs))
     tail = (backlog_tracker_tail.tail(raw, item.number, ctx.repo, ctx.now, raw_prs)
             for raw, item in zip(raw_issues, issues) if item.tracker)
@@ -338,20 +340,25 @@ def _closers(closers: tuple[Closer, ...]) -> str:
     return ", ".join(f"PR {c.repo}#{c.pr} {c.signal}" for c in closers)
 
 
+def _grade(backlog: Backlog, number: int) -> tuple[Status, str]:
+    """An open issue's status and its reading, a theme tracker's included."""
+    closers = backlog.closers.get(number)
+    return (Status.WARN, _closers(closers)) if closers else (Status.FAIL, "no open PR closes or addresses it")
+
+
+def _issue_row(issue: Item, status: Status, reading: str) -> Row:
+    actions = {Status.FAIL: (ACTION_UNADDRESSED, ACTION_TRACKER),
+               Status.WARN: (ACTION_ADDRESSED, f"drive the named PR to merge; {ACTION_TRACKER}")}
+    value = f"#{issue.number} {_short(issue.title)}{backlog_themes.flag(issue.title)}: {reading}"
+    return _row(f"{ROW_ISSUE}/{issue.number}", status, value, TARGET_ISSUE, actions[status][issue.tracker])
+
+
 def _issue_rows(backlog: Backlog) -> list[Row]:
-    if not backlog.issues:
-        return [_row(ROW_ISSUES, Status.PASS, "no open issue", TARGET_ISSUE, "")]
-    out: list[Row] = []
-    for issue in backlog.issues:
-        row_id, title = f"{ROW_ISSUE}/{issue.number}", _short(issue.title)
-        closers = backlog.closers.get(issue.number)
-        if closers is None:
-            out.append(_row(row_id, Status.FAIL, f"#{issue.number} {title}: no open PR closes or addresses it",
-                            TARGET_ISSUE, ACTION_TRACKER if issue.tracker else ACTION_UNADDRESSED))
-        else:
-            out.append(_row(row_id, Status.WARN, f"#{issue.number} {title}: {_closers(closers)}", TARGET_ISSUE,
-                            f"drive the named PR to merge; {ACTION_TRACKER}" if issue.tracker else ACTION_ADDRESSED))
-    return out
+    singles = [issue for issue in backlog.issues if backlog_themes.theme_of(issue.title) is None]
+    if singles:
+        return [_issue_row(issue, *_grade(backlog, issue.number)) for issue in singles]
+    besides = " besides the theme trackers (backlog_theme rows)" if backlog.issues else ""
+    return [_row(ROW_ISSUES, Status.PASS, f"no open issue{besides}", TARGET_ISSUE, "")]
 
 
 def _pr_rows(backlog: Backlog) -> list[Row]:
@@ -371,7 +378,7 @@ def _draft_rows(backlog: Backlog) -> list[Row]:
 
 
 def rows(backlog: Backlog) -> list[Row]:
-    """One row per open issue, per open PR and per draft; one PASS row for a kind with no item."""
+    """One row per open issue but the theme trackers, per open PR and per draft; one PASS row for an empty kind."""
     return [*_issue_rows(backlog), *_pr_rows(backlog), *_draft_rows(backlog)]
 
 
@@ -387,13 +394,6 @@ def collect(ctx: Context) -> list[Row]:
                    (backlog_theme_cap.ROW, backlog_theme_cap.TARGET),
                    (backlog_runless.ROW_NONE, backlog_runless.target(ctx)))
         return [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
-    return [*rows(reading), *backlog_tracker_tail.rows(ctx.now, reading.tail),
-            *backlog_runless.rows(ctx, reading.heads), *_theme_cap_rows(ctx, reading)]
-
-
-def _theme_cap_rows(ctx: Context, reading: Backlog) -> list[Row]:
-    """The ``issues_theme_cap`` rows (16 KB cap of open sections); their own failed read is ONE UNKNOWN row."""
-    try:
-        return backlog_theme_cap.rows(ctx.gh, ctx.repo, reading.issues)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
-        return [unknown_row(backlog_theme_cap.ROW, SECTION, backlog_theme_cap.TARGET, exc)]
+    return [*rows(reading), *backlog_themes.rows(ctx, reading.issues, lambda number: _grade(reading, number)),
+            *backlog_tracker_tail.rows(ctx.now, reading.tail), *backlog_runless.rows(ctx, reading.heads),
+            *backlog_themes.cap_rows(ctx, reading.issues)]

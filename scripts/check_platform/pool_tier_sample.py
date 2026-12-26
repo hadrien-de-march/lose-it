@@ -13,8 +13,8 @@ run's jobs can never fit the board's GitHub call budget (hstack#5711). The sampl
 * every BULK CANDIDATE (:func:`is_bulk_candidate`) is read besides, first: a bulk run is rare, graded on its own row
   and never allowed to hide behind the sampling.
 
-No GitHub call is made here; :func:`recorded_picks` alone touches the board's cache. The checks of a listing's entries and pages (:func:`run_of`,
-:func:`page_problem`, :func:`first_page_change`) are here too, for ``pool_tier_github``, which reads them.
+No GitHub call is made here; :func:`recorded_picks` alone touches the board's cache. The check of a listing's entries
+(:func:`run_of`) is here too, for ``pool_tier_github``, which reads them.
 """
 
 from __future__ import annotations
@@ -68,23 +68,6 @@ def run_of(entry: dict[str, object], path: str) -> Run:
     except ValueError as exc:
         raise MeasureError(f"gh api {path}", f"run {run_id} created_at {entry.get('created_at')!r}: {exc}") from exc
     return Run(run_id, attempt, event, created, workflow_file(str(entry.get("path") or "")), status == "completed")
-
-
-def page_problem(total: int, seen: set[int], again: int, runs: list[Run], page: int) -> str | None:
-    """Why page ``page`` does not belong to the listing page 1 counted, or ``None``."""
-    if again != total:
-        return f"page 1 counted {total} runs, page {page} counts {again}"
-    repeated = [run.id for run in runs if run.id in seen]
-    # a run left the front and another entered: the same total, shifted pages
-    return f"run {repeated[0]} repeated on page {page} at total_count {total}" if repeated else None
-
-
-def first_page_change(total: int, first: list[int], again: int, now: list[int]) -> str:
-    """What moved on page 1, as the runs that left and entered (never the 100 entries of each read: the row value is
-    cut at a few hundred characters and would hide the change)."""
-    gone, new = [run for run in first if run not in now], [run for run in now if run not in first]
-    return (f"the first page changed at total_count {total} -> {again}: left {gone[:4]} ({len(gone)}), entered "
-            f"{new[:4]} ({len(new)})" + ("" if gone or new else ", same runs in another order"))
 
 
 def is_bulk_candidate(run: Run) -> bool:

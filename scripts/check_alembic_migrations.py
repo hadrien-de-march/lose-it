@@ -13,7 +13,9 @@ carries is printed and refuses nothing, so its repair can merge), and when a mig
 
 * is new and declares no ``migration_class``, or drops the class it had;
 * declares a class in a form that states nothing (an unknown class, no reason, a value computed at run time);
-* contradicts its class (``alembic_migration_class.py`` holds the classes and the tripwire).
+* contradicts its class (``alembic_migration_class.py`` holds the classes and the tripwire);
+* goes after a data-gated migration that is not declared applied, or declares a gate that says nothing
+  (``alembic_data_gate.py``).
 
 An edited migration that never had a class still needs none: it predates the rule.
 
@@ -27,8 +29,9 @@ opt-in merge guard refuses it. No approval is asked of a migration: its class sa
 Knobs, the optional ``alembic:`` block of ``.hstack.yaml``, read from the BASE of a change so that a change cannot
 relax its own check: ``versions_dir``; ``single_head: false`` for a repository that keeps several heads on purpose
 (branch labels, ``upgrade heads``); ``migration_classes: false`` to check the graph alone; ``row_keys``, each table's
-primary and unique key columns, without which no ``row_bounded`` UPDATE or DELETE on it is proven keyed; and
-``hot_tables``, the tables a ``check_widen`` migration may never name.
+primary and unique key columns, without which no ``row_bounded`` UPDATE or DELETE on it is proven keyed;
+``hot_tables``, the tables a ``check_widen`` migration may never name; and ``import_roots``, the directories Python
+imports the application from, where a ``row_bounded`` migration's helpers are read (``alembic_migration_helpers.py``).
 
 Usage
     python3 scripts/check_alembic_migrations.py --base origin/main     # HEAD against main
@@ -51,7 +54,8 @@ from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from alembic_migration_bounded import Limits  # noqa: E402 - sys.path bootstrap must precede the import
+from alembic_data_gate import declared_gate, misplaced_gates  # noqa: E402 - sys.path bootstrap precedes the import
+from alembic_migration_bounded import Limits  # noqa: E402 - same bootstrap
 from alembic_migration_class import (  # noqa: E402 - same bootstrap
     CLASS_NAME,
     CLASS_NAMES,
@@ -59,6 +63,7 @@ from alembic_migration_class import (  # noqa: E402 - same bootstrap
     class_violations,
     declared_class,
 )
+from alembic_migration_helpers import ReadModule, application_modules, default_roots  # noqa: E402 - same bootstrap
 from alembic_migration_source import REASON_NAME, table_name  # noqa: E402 - same bootstrap
 from alembic_union_graph import (  # noqa: E402 - same bootstrap
     Migration,
@@ -77,7 +82,7 @@ from function_size_cap_git import GitError, paths_in_revision, read_revision  # 
 NAME = "check_alembic_migrations"
 CONFIG_PATH = ".hstack.yaml"
 BLOCK = "alembic"
-KEYS = ("versions_dir", "single_head", "migration_classes", "row_keys", "hot_tables")
+KEYS = ("versions_dir", "single_head", "migration_classes", "row_keys", "hot_tables", "import_roots")
 _TEMPLATE = "script.py.mako"
 _FORK_HINT = ("each was right on its own branch: join them with a no-op merge migration (`alembic merge`), "
               "never by renumbering one")
@@ -93,6 +98,12 @@ class Policy:
     single_head: bool = True
     migration_classes: bool = True
     limits: Limits = field(default_factory=Limits)
+    #: Where Python imports the application from ("" is the repository's root); empty: ``default_roots``.
+    import_roots: tuple[str, ...] = ()
+
+    def modules(self, repo: Path, revision: str, paths: frozenset[str], directory: str) -> ReadModule:
+        """The reader of the application modules the migrations of ``directory`` import at ``revision``."""
+        return application_modules(repo, revision, paths, self.import_roots or default_roots(directory))
 
 
 @dataclass
@@ -120,7 +131,8 @@ def read_policy(text: str, source: str) -> Policy:
     return Policy(checked_versions_dir(directory) if isinstance(directory, str) else None,
                   _flag(values, "single_head", source), _flag(values, "migration_classes", source),
                   Limits(_row_keys(values.get("row_keys", {}), source),
-                         _names(values.get("hot_tables", []), f"{source}: `{BLOCK}.hot_tables`", empty=True)))
+                         _names(values.get("hot_tables", []), f"{source}: `{BLOCK}.hot_tables`", empty=True)),
+                  _import_roots(values.get("import_roots", []), source))
 
 
 def _flag(values: Mapping[object, object], key: str, source: str) -> bool:
@@ -146,6 +158,14 @@ def _row_keys(value: object, source: str) -> dict[str, frozenset[str]]:
             for table, columns in cast(dict[str, object], value).items()}
 
 
+def _import_roots(value: object, source: str) -> tuple[str, ...]:
+    items = cast(list[object], value) if isinstance(value, list) else [None]
+    if not all(isinstance(item, str) for item in items):
+        raise CheckError(f"{source}: `{BLOCK}.import_roots` must be a list of repo-relative directories ('.' for the "
+                         f"root); got {value!r}")
+    return tuple("" if item == "." else checked_versions_dir(str(item)) for item in items)
+
+
 def _holds(paths: frozenset[str], directory: str) -> bool:
     """Whether ``directory`` itself holds a ``.py`` file, as alembic reads it (never recursively)."""
     return any(path.startswith(f"{directory}/") and path.endswith(".py") and "/" not in path[len(directory) + 1:]
@@ -159,7 +179,7 @@ def environments(paths: frozenset[str]) -> list[str]:
     return sorted(f"{root}versions" for root in roots if f"{root}env.py" in paths and _holds(paths, f"{root}versions"))
 
 
-def _directories(paths: frozenset[str], policy: Policy) -> list[str]:
+def migration_directories(paths: frozenset[str], policy: Policy) -> list[str]:
     """The configured directory when it holds version files, else every environment found."""
     if policy.versions_dir is not None and _holds(paths, policy.versions_dir):
         return [policy.versions_dir]
@@ -181,7 +201,7 @@ def _base_graph(sources: list[tuple[str, str]], verdict: Verdict) -> RevisionGra
     return RevisionGraph(tuple(migrations))
 
 
-def _class_findings(path: str, text: str, before: str | None, limits: Limits) -> list[str]:
+def _class_findings(path: str, text: str, before: str | None, limits: Limits, read: ReadModule) -> list[str]:
     """Why one added or edited migration is refused for its class. ``before`` is its text in the base, if any."""
     tree = ast.parse(text, filename=path)
     try:
@@ -193,7 +213,16 @@ def _class_findings(path: str, text: str, before: str | None, limits: Limits) ->
             return [f"{path}: a new migration with no declared class; {_DECLARE_HINT}"]
         return [f"{path}: drops the class it declared in the base; {_DECLARE_HINT}"] if _declared(before) else []
     return [f"{path}: declared {declaration.migration_class.value}, but {why}"
-            for why in class_violations(declaration, tree, limits)]
+            for why in class_violations(declaration, tree, limits, read)]
+
+
+def _gate_findings(path: str, text: str) -> list[str]:
+    """Why the data gate one added or edited migration declares is refused, if it declares one that says nothing."""
+    try:
+        declared_gate(ast.parse(text, filename=path))
+    except DeclarationError as error:
+        return [f"{path}: {error}"]
+    return []
 
 
 def _declared(text: str) -> bool:
@@ -203,7 +232,8 @@ def _declared(text: str) -> bool:
         return True
 
 
-def _judge(before: list[tuple[str, str]], after: list[tuple[str, str]], policy: Policy, *, change: bool) -> Verdict:
+def _judge(before: list[tuple[str, str]], after: list[tuple[str, str]], policy: Policy, read: ReadModule, *,
+           change: bool) -> Verdict:
     """The verdict on one environment: ``after`` against ``before`` (empty for a tree judged on its own)."""
     verdict = Verdict()
     base, head, old = _base_graph(before, verdict), _graph(after), dict(before)
@@ -217,11 +247,14 @@ def _judge(before: list[tuple[str, str]], after: list[tuple[str, str]], policy: 
         else:
             verdict.findings.append(finding.summary)
     verdict.notes += inherited_defects(base, head)
-    if change and policy.migration_classes:
-        texts = {item.revision: old[item.path] for item in base.migrations}
-        for item, (path, text) in zip(head.migrations, after):
-            if texts.get(item.revision) != text:
-                verdict.findings += _class_findings(path, text, texts.get(item.revision), policy.limits)
+    inherited = misplaced_gates(base, old)
+    verdict.findings += [why for pair, why in misplaced_gates(head, dict(after)).items() if pair not in inherited]
+    texts = {item.revision: old[item.path] for item in base.migrations}
+    for item, (path, text) in zip(head.migrations, after):
+        if change and (previous := texts.get(item.revision)) != text:
+            verdict.findings += _gate_findings(path, text)
+            if policy.migration_classes:
+                verdict.findings += _class_findings(path, text, previous, policy.limits, read)
     return verdict
 
 
@@ -235,8 +268,8 @@ def _base_entries(repo: Path, base: str, directory: str, after: list[tuple[str, 
     if _holds(paths, directory):
         return version_files(repo, base, directory)
     blobs = {blob for _path, blob in after}
-    gone = [version_files(repo, base, old) for old in sorted({*environments(paths), *_directories(paths, policy)})
-            if not _holds(head_paths, old)]
+    held = {*environments(paths), *migration_directories(paths, policy)}
+    gone = [version_files(repo, base, old) for old in sorted(held) if not _holds(head_paths, old)]
     shared = {len(blobs & {blob for _path, blob in entries}): entries for entries in gone}
     return shared[max(shared)] if max(shared, default=0) else []
 
@@ -248,7 +281,7 @@ def collect(repo: Path, base: str | None, head: str) -> dict[str, Verdict]:
     policy = read_policy(config, f"{CONFIG_PATH} at {rule}")
     verdicts: dict[str, Verdict] = {}
     head_paths = paths_in_revision(repo, head)
-    directories = _directories(head_paths, policy)
+    directories = migration_directories(head_paths, policy)
     if policy.versions_dir is not None and policy.versions_dir not in directories:
         verdicts[policy.versions_dir] = Verdict(notes=[f"`{BLOCK}.versions_dir` holds no version file at {head}"])
     for directory in directories:
@@ -256,7 +289,7 @@ def collect(repo: Path, base: str | None, head: str) -> dict[str, Verdict]:
         before = _base_entries(repo, base, directory, after, head_paths, policy) if base else []
         if after != before:
             verdicts[directory] = _judge(batch_sources(repo, before), batch_sources(repo, after), policy,
-                                         change=base is not None)
+                                         policy.modules(repo, head, head_paths, directory), change=base is not None)
     return verdicts
 
 

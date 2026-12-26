@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 from actor_budgets_cells import Track, cell, coverage_of, grouped, note_text, reading_notes, settle, stamp_ages, track
+from actor_budgets_cells import one_disk_source as one_disk_source
 from actor_budgets_cells import percentile90 as percentile90  # re-exported: callers read it here
 from actor_budgets_config import GENERIC_SOURCE, RESOURCES, Budget, Budgets
 from actor_budgets_history import Line, attribution_unmeasured, disk_room, disk_slack, parse_time, unmeasured
@@ -82,7 +83,7 @@ def _key(row: Mapping[str, object]) -> Key:
 def collect(lines: Sequence[Line]) -> dict[Key, Series]:
     """Every actor of the window with its readings oldest first; ``latest`` comes from the newest line only."""
     found: dict[Key, Series] = {}
-    for index, line in enumerate(lines):
+    for index, line in enumerate(one_disk_source(lines)):
         rows = line.get("actors")
         for row in rows if isinstance(rows, list) else []:
             if not isinstance(row, dict):

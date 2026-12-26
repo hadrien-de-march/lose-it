@@ -33,7 +33,7 @@ _TEXT_KEYS = ("timezone", "state_dir", "state_dir_env", "cost_snapshot_dir", "re
               "freshness_issue_label", "shard_wall_workflow", "branch_verdict_context")
 COST_SCOPES = ("owner", "repo", "none")
 SHARD_WALL_MODES = ("suite-shards", "single-job")
-_NUMBER_KEYS = ("pr_lane_bound_seconds", "freshness_max_age_hours", "quality_commit_limit")
+_NUMBER_KEYS = ("pr_lane_bound_seconds", "freshness_max_age_hours", "quality_commit_limit", "proof_commit_ceiling")
 
 
 class BoardConfigError(RuntimeError):
@@ -92,6 +92,8 @@ class BoardConfig:
     branch_verdict_context: str
     #: How many newest first-parent commits the exact-quality lookup examines.
     quality_commit_limit: int
+    #: The most first-parent commits the proof-window walk reads (``check_platform.proof_walk``).
+    proof_commit_ceiling: int
     #: Argv of the optional production fleet reader (``--live``); empty = no such reader.
     fleet_command: tuple[str, ...]
     #: CPUs the host's compute pool must keep reserved; ``None`` (a config rendered before this key has none): no row.
@@ -384,7 +386,7 @@ def load(path: Path = CONFIG_PATH) -> BoardConfig:
         branch_verdict_context=text["branch_verdict_context"],
         pr_lane_bound_seconds=numbers["pr_lane_bound_seconds"],
         freshness_max_age_hours=numbers["freshness_max_age_hours"],
-        quality_commit_limit=numbers["quality_commit_limit"],
+        quality_commit_limit=numbers["quality_commit_limit"], proof_commit_ceiling=numbers["proof_commit_ceiling"],
         control_checks=_names(payload, "control_checks", path), fleet_command=_names(payload, "fleet_command", path),
         host_pool_min_reserve_cpu=_reserve_floor(payload, path),
         pool_served_ledger=_optional_text(payload, "pool_served_ledger", path)

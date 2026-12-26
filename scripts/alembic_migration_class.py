@@ -25,9 +25,10 @@ names each statement it KNOWS rewrites, backfills, drops or takes a lock for the
 assembled from values only known at run time, a helper imported from the application, a SQLAlchemy statement built
 before it is executed, a volatile column default, or a foreign key's lock on the table it references: the ``reason``
 and its reviewer stay the control for those. ``row_bounded`` and ``check_widen`` are closed lists
-(``alembic_migration_bounded.py``). ``needs_window`` promises nothing, so nothing contradicts it.
+(``alembic_migration_bounded.py``, ``alembic_migration_widen.py``). ``needs_window`` promises nothing, so nothing
+contradicts it.
 
-This module is pure (no git, no import of the migration): ``check_alembic_migrations.py`` calls it.
+Nothing here imports a migration. ``check_alembic_migrations.py`` and the deploy's ``deploy_migrations.py`` call it.
 """
 
 from __future__ import annotations
@@ -39,8 +40,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Final
 
-from alembic_migration_bounded import Limits, WidenTarget, check_widen_violations, row_bounded_violations
+from alembic_migration_bounded import Limits, row_bounded_violations
+from alembic_migration_helpers import ReadModule
 from alembic_migration_source import REASON_NAME, UNREAD, applied_nodes, called, part_of, table_name, text_of
+from alembic_migration_widen import WidenTarget, check_widen_violations
 from alembic_union_bindings import dynamic_binding_lines
 from alembic_union_graph import module_level_value
 
@@ -57,6 +60,8 @@ class MigrationClass(enum.Enum):
 
 
 CLASS_NAMES: Final = tuple(item.value for item in MigrationClass)
+#: The classes a deploy may apply by itself at any hour.
+ANY_HOUR: Final = frozenset({MigrationClass.ONLINE_SAFE, MigrationClass.ROW_BOUNDED, MigrationClass.CHECK_WIDEN})
 
 #: SQL an ``online_safe`` revision must not carry. ``DROP TRIGGER`` and ``DROP FUNCTION`` are absent on purpose: the
 #: idempotent pattern is ``DROP TRIGGER IF EXISTS`` then ``CREATE TRIGGER`` on a table the same revision creates.
@@ -103,7 +108,7 @@ class Declaration:
     widen: WidenTarget | None = None
 
 
-def _literal(tree: ast.Module, name: str) -> object | None:
+def plain_literal(tree: ast.Module, name: str) -> object | None:
     """The value a plain module-level assignment gives ``name``; None when the file never binds it."""
     lines = dynamic_binding_lines(tree, name, allow_reflection=True)
     if lines:
@@ -138,7 +143,7 @@ def _widen_target(value: object) -> WidenTarget:
 
 def declared_class(tree: ast.Module) -> Declaration | None:
     """What the version file declares, or None when it declares no class; DeclarationError when it is malformed."""
-    name, reason, widen = (_literal(tree, item) for item in (CLASS_NAME, REASON_NAME, WIDEN_NAME))
+    name, reason, widen = (plain_literal(tree, item) for item in (CLASS_NAME, REASON_NAME, WIDEN_NAME))
     if name is None:
         if reason is not None or widen is not None:
             raise DeclarationError(f"declares `{REASON_NAME if widen is None else WIDEN_NAME}` without `{CLASS_NAME}`")
@@ -197,14 +202,14 @@ def _online_safe_violations(tree: ast.Module) -> tuple[str, ...]:
     return tuple(sorted(found | set(_index_violations(calls, texts))))
 
 
-def class_violations(declaration: Declaration, tree: ast.Module, limits: Limits) -> tuple[str, ...]:
-    """What in the file contradicts its declaration, one line per cause."""
+def class_violations(declaration: Declaration, tree: ast.Module, limits: Limits, read: ReadModule) -> tuple[str, ...]:
+    """What in the file, and in the helpers ``read`` finds for a ``row_bounded`` one, contradicts its declaration."""
     if declaration.migration_class is MigrationClass.NEEDS_WINDOW:
         return ()
     if not any(isinstance(node, ast.FunctionDef) and node.name == "upgrade" for node in tree.body):
         return ("no upgrade() function is defined at module level",)
     if declaration.migration_class is MigrationClass.ROW_BOUNDED:
-        return row_bounded_violations(tree, limits)
+        return row_bounded_violations(tree, limits, read)
     if declaration.widen is not None:
         return check_widen_violations(tree, declaration.widen, limits)
     return _online_safe_violations(tree)

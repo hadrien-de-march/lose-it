@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A repo-relative documentation citation on a governance surface must resolve to a tracked file (hstack#4331).
 
-Port of lose-it's "Dangling documentation references" rule (#7114, operator ruling 2026-11-14 "loseit is
-the reference"). ``CLAUDE.md``, ``AGENTS.md``, ``README.md``, the top level of ``docs/`` and ``scripts/*.md``
+Port of lose-it's "Dangling documentation references" rule (#7114, operator ruling 2026-11-14: QTP is
+the reference). ``CLAUDE.md``, ``AGENTS.md``, ``README.md``, the top level of ``docs/`` and ``scripts/*.md``
 cite ``docs/<name>.md`` as the authority for a rule; a renamed or never-written doc leaves the pointer dead and
 the next agent invents the rule. There is NO allowlist: a dangling citation is fixed (write the doc, or repoint
 the citation), never registered. What counts as a citation is in ``scripts/doc_citations.py``.

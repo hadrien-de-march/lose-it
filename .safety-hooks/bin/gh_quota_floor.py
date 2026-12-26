@@ -216,8 +216,8 @@ def supervise(real_gh: str, argv: Sequence[str], env: Mapping[str, str], klass: 
     """Run an admitted read as a child; stop one that may send more requests with exit 75 once a bucket it can reach
     is at the floor mid-run."""
     child = subprocess.Popen([real_gh, *(cache.argv if cache else argv)], cwd=cwd,
-                             env=cache.env if cache else None, stdout=cache.stdout if cache else None,
-                             stderr=subprocess.PIPE if cache or events else None)
+                             env=getattr(cache, "child_env", cache.env) if cache else None,
+                             stdout=cache and cache.stdout, stderr=subprocess.PIPE if cache or events else None)
     output = StreamingOutput(child, cache, events) if cache or events else child
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, lambda received, _frame: child.send_signal(received))
@@ -258,7 +258,7 @@ def _wait_child(child: subprocess.Popen[bytes], output: StreamingOutput | subpro
 def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool, cache: str = "bypass",
               cache_cause: str = "", cache_log_error: str = "", remaining: int | None = None, bypass_cause: str = "",
               revalidated_304: bool = False, real_gh: str = "", env: Mapping[str, str] | None = None,
-              http_status: int | None = None, stopped: bool = False) -> None:
+              http_status: int | None = None, stopped: bool = False, requests: int | None = None) -> None:
     """Append the call to the ledger (hstack#4183), its credential read from ``env``, the environment the call was
     sent with (#5791 review); a failed record is said on stderr and never blocks the call."""
     if LEDGER_ERROR is not None:
@@ -268,7 +268,8 @@ def note_call(gh_args: Sequence[str], klass: str, rest_read: bool, refused: bool
         record_call(gh_args, klass=klass, rest_read=rest_read, refused=refused, root=quota_root(os.environ),
                     env=os.environ if env is None else env, cache=cache, cache_cause=cache_cause,
                     cache_log_error=cache_log_error, remaining=remaining, revalidated_304=revalidated_304,
-                    real_gh=real_gh, bypass_cause=bypass_cause, http_status=http_status, stopped_mid_run=stopped)
+                    real_gh=real_gh, bypass_cause=bypass_cause, http_status=http_status, stopped_mid_run=stopped,
+                    requests=requests)
     except Exception as exc:  # noqa: BLE001 - the ledger must never stand between a caller and GitHub
         print(f"hstack/gh: call ledger write failed ({type(exc).__name__}: {exc}); this call is not recorded",
               file=sys.stderr)
@@ -367,7 +368,8 @@ def _note_cache_call(real_gh: str, gh_args: Sequence[str], klass: str, rest_read
     note_call(gh_args, klass, rest_read, refused=False, cache=outcome, cache_cause=cause, real_gh=real_gh, env=env,
               cache_log_error=events.log_error if events else "", remaining=events.remaining if events else None,
               revalidated_304=events.revalidated_304 if events else False, bypass_cause=events.bypass if events else "",
-              http_status=events.http_status if events else None, stopped=stopped)
+              http_status=events.http_status if events else None, stopped=stopped,
+              requests=events.requests if events else None)
 
 
 def main(argv: Sequence[str], *, admitted: Callable[..., int] = _run_admitted) -> int:

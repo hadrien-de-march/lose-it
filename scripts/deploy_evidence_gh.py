@@ -86,11 +86,3 @@ def gh(args: Sequence[str], *, login: str = "") -> subprocess.CompletedProcess[s
     """Run ``gh <args>``; the caller judges the return code (never raised here)."""
 
     return run(["gh", *args], env=gh_env(login))
-
-
-def is_not_found(proc: subprocess.CompletedProcess[str]) -> bool:
-    return "HTTP 404" in proc.stderr or "Not Found" in proc.stderr
-
-
-def is_forbidden(proc: subprocess.CompletedProcess[str]) -> bool:
-    return "HTTP 403" in proc.stderr or "Forbidden" in proc.stderr

@@ -518,6 +518,10 @@ do-not-merge hold still refuse here; so does a live writer lease of another
 handler, read again right before the merge (exit 6). checks keeps the
 lane gates described above. Any other value refuses, naming the file.
 
+The PR itself is read once more right before the merge, because the gates and
+the hooks take minutes: a do-not-merge label added meanwhile refuses (exit 9);
+a closed, draft, retargeted, moved or conflicting PR refuses (exit 1).
+
 --urgent-lane (danger plan row H2, founders' decision 2026-12-17): ask for the
 urgent lane. A PR whose body carries, alone on its line, ``Danger: <row id>
 <incident comment URL>`` may merge WITHOUT waiting for its Agent Review verdict.
@@ -1696,6 +1700,22 @@ merge_hold_lets_through() {
   [[ "$rc" -eq 0 ]] || printf 'WARNING: the merge hold check of PR #%s broke (exit %s); no hold is applied\n' "$2" "$rc" >&2
 }
 
+# The PR itself, read once more: a label, a state, a base or a conflict that changed while the gates ran.
+# merge_final_read.py holds the rule and prints the refusal; its exit status is returned (9: do-not-merge).
+final_read_lets_through() {
+  local helper pull
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_final_read.py"
+  if [[ ! -f "$helper" ]]; then
+    printf 'guarded-gh-pr-merge: NOTE %s is missing (re-run hstack sync); the PR is not read again\n' "$helper" >&2
+    return 0
+  fi
+  if ! pull="$(pr_view_json_read "$2" "$1" state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,labels)"; then
+    printf 'REFUSED: PR #%s could not be read again right before the merge\n' "$2" >&2
+    return 1
+  fi
+  "$OPERATOR_SIGNOFF_PYTHON" -I "$helper" --pr "$2" --head "$3" --base "$4" <<<"$pull"
+}
+
 # The PR's writer lease, read once more: the preflight and the janitor read it before this script starts, and the gates
 # take minutes. merge_writer_lease.py holds the rule and prints the refusal; a missing one is named and refuses nothing.
 writer_lease_lets_through() {
@@ -1707,6 +1727,19 @@ writer_lease_lets_through() {
   fi
   root="$(git rev-parse --show-toplevel)" || return 1
   python3 "$helper" "$1" "$root"
+}
+
+# The size limits (founders' decision, 24 December 2026): size_merge_gate.py runs the size check on the exact head and
+# prints the refusal, under every merge.gate. $4 is the PR's JSON: its body may carry the check's own way out.
+size_limits_let_through() {
+  local helper root
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/size_merge_gate.py"
+  if [[ ! -f "$helper" ]]; then
+    printf 'guarded-gh-pr-merge: REFUSED: %s is missing: re-run hstack sync, then merge\n' "$helper" >&2
+    return 1
+  fi
+  root="$(git rev-parse --show-toplevel)" || return 1
+  python3 "$helper" --pr "$1" --head "$2" --base-branch "$3" --repo-root "$root" <<<"$4"
 }
 
 # Detects an explicit caller-supplied ``--match-head-commit`` among the
@@ -1812,15 +1845,10 @@ merge_args_disable_auto_unarm() {
   [[ "$unarm" == 1 ]]
 }
 
-# hstack#6502 (PR C slice 2): ``gh pr view <pr> --repo <repo> --json <fields>``,
-# read over REST by gh_pr_view_rest.py in the exact same shape and enum values,
-# because GitHub's GraphQL burst limit refused every gh pr view while REST kept
-# answering. A failed REST read falls back, named on stderr, to the same
-# gh pr view; a read that fails both ways exits non-zero, so every caller keeps
-# its fail-closed path and message. Run by the same non-shim interpreter that
-# parses the payload (hstack#1600). HSTACK_PR_VIEW_TRANSPORT=graphql (the kill
-# switch) makes the gh pr view call itself; a copy of this gate without the
-# helper beside it (a partial sync) says so and reads with gh pr view, as before.
+# ``gh pr view <pr> --repo <repo> --json <fields>`` over REST (gh_pr_view_rest.py), same shape and enum values:
+# GitHub's GraphQL burst limit refuses gh pr view while REST answers (hstack#6502). A failed REST read falls back to
+# gh pr view, named on stderr; failing both ways exits non-zero. Run by the non-shim interpreter (hstack#1600).
+# HSTACK_PR_VIEW_TRANSPORT=graphql is the kill switch; without the helper (a partial sync) gh pr view is used, named.
 pr_view_json_read() {
   local helper
   helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/gh_pr_view_rest.py"
@@ -1869,11 +1897,8 @@ print((json.load(sys.stdin).get("state") or "").strip())' 2>"$tmp_stderr")" || p
   printf '%s\n' "$state"
 }
 
-# The merge is a fact on GitHub, not a return code (hstack#1766). A consumer
-# run of this script passed every gate, ``gh pr merge`` merged nothing, and
-# the run still ended with status 0 -- a daemon loop that reads only the
-# status would have recorded a merge that never happened. So after gh returns
-# the PR state is read back. A zero gh status with a clean MERGED is a merge.
+# The merge is a fact on GitHub, not a return code: gh pr merge has exited 0 having merged nothing (hstack#1766).
+# So the PR state is read back. A zero gh status with a clean MERGED is a merge.
 # Anything else (a timeout after GitHub took the merge, a failed branch deletion, a queued --auto) is ambiguous:
 # merge_landing_state.py proves it by reads, from a checkout of that repository only; unproven is exit 12, never sent again.
 verify_merge_consummated() {
@@ -4147,15 +4172,8 @@ print(json.dumps({
 }
 
 
-# Run one merge-boundary verifier with its stderr diagnostic CAPTURED, replay
-# that diagnostic on stderr byte-for-byte, and leave it in the file named by $1
-# so the caller can fold the real expected/observed values into its structured
-# blocker string instead of the placeholder "(diagnostic on stderr)".
-#
-# The verifier runs in THIS shell -- no command substitution, no subshell -- so
-# its temp-file cleanup, its traps and its return status behave exactly as they
-# do on a direct call. Only its stderr is rerouted, and it is replayed in full.
-#
+# Run one merge-boundary verifier in THIS shell (its traps, cleanup and status behave as on a direct call), with its
+# stderr captured in the file named by $1, for the caller's blocker string, and replayed in full.
 # $1 = diagnostic capture path, $2.. = the verifier command and its arguments.
 run_merge_boundary_verifier() {
   local _diag_path="$1"
@@ -4168,12 +4186,8 @@ run_merge_boundary_verifier() {
 }
 
 
-# Flatten a captured merge-boundary diagnostic into ONE line for the
-# ``--check-only`` JSON blocker list. Before hstack#1594 the three boundary
-# blockers carried only "(diagnostic on stderr)", so a dashboard reading the
-# documented JSON surface received a generic failure and could not show the
-# expected/observed values that explain the refusal. Truncated because a
-# verifier diagnostic is unbounded and this string is one JSON list entry.
+# Flatten a captured merge-boundary diagnostic into ONE line for the ``--check-only`` JSON blocker list, so a reader of
+# that JSON sees the expected and observed values (hstack#1594). Truncated: it is one JSON list entry.
 merge_boundary_diag_summary() {
   GUARDED_BOUNDARY_DIAG_PATH="$1" python3 -c 'import os
 path = os.environ["GUARDED_BOUNDARY_DIAG_PATH"]
@@ -4181,12 +4195,8 @@ try:
     with open(path, encoding="utf-8", errors="replace") as handle:
         raw = handle.read()
 except OSError as exc:
-    # NOT an empty string. Swallowing this reported "the verifier emitted no
-    # diagnostic" -- a statement about the VERIFIER -- when what actually
-    # happened was that this reader could not open the capture file. The two
-    # are opposite problems and the JSON surface showed only the wrong one, so
-    # the real I/O or permission cause never reached the operator
-    # (hstack#1594 MEDIUM). The errno and the path are what make it actionable.
+    # Never an empty string: it would read as "the verifier emitted no diagnostic" when this reader
+    # could not open the capture file (hstack#1594).
     raw = "diagnostic unreadable: {}: {} ({})".format(type(exc).__name__, exc.strerror or exc, path)
 flat = " ".join(raw.split())
 if len(flat) > 800:
@@ -8554,16 +8564,10 @@ print(json.dumps(payload))')"; then
   local validation_ok
   validation_ok="$(printf '%s' "${validation}" | python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["ok"] else "false")')"
 
-  # The remaining preconditions are evaluated HERE, before the --check-only
-  # report, and they COLLECT rather than exit. Reporting before them let
-  # ``--check-only --match-head-commit <wrong-sha>`` answer would_merge:true
-  # while the identical real invocation refused with exit 1 -- a checker more
-  # permissive than the thing it checks (round-2 HIGH on hstack#1588). Every one
-  # of them is read-only, so running them under --check-only merges nothing.
-  #
-  # Collecting does not change the normal path: each check still prints its own
-  # diagnostic at the same moment, each still short-circuits the ones after it,
-  # and the run still ends in exit 1 -- just a few lines later.
+  # The remaining preconditions are evaluated HERE, before the --check-only report, and they COLLECT rather than exit:
+  # reported before them, ``--check-only --match-head-commit <wrong-sha>`` answered would_merge:true where the real run
+  # refused (hstack#1588). All are read-only, so a --check-only run merges nothing. On the normal path each still
+  # prints its own diagnostic and still short-circuits the ones after it.
   local -a late_blockers=()
   local late_blocker_rc=1
   local validated_head_sha=""
@@ -8672,6 +8676,11 @@ print(sha)')"; then
     fi
   fi
   if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]] && ! run_merge_boundary_verifier \
+    "$boundary_diag_file" size_limits_let_through "$pr_number" "$validated_head_sha" "$base_ref_name" "$pr_json"; then
+    late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
+    late_blocker_rc=17
+  fi
+  if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]] && ! run_merge_boundary_verifier \
     "$boundary_diag_file" merge_hold_lets_through "$repo_full_name" "$pr_number" "$validated_head_sha"; then
     late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
     late_blocker_rc=16
@@ -8681,19 +8690,25 @@ print(sha)')"; then
     late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
     late_blocker_rc=6
   fi
+  if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]]; then
+    local _final_rc=0
+    run_merge_boundary_verifier "$boundary_diag_file" \
+      final_read_lets_through "$repo_full_name" "$pr_number" "$validated_head_sha" "$base_ref_name" || _final_rc=$?
+    if [[ "$_final_rc" -ne 0 ]]; then
+      late_blockers+=("$(merge_boundary_diag_summary "$boundary_diag_file")")
+      late_blocker_rc="$_final_rc"
+    fi
+  fi
   if [[ -n "$boundary_diag_file" ]]; then
     rm -f "$boundary_diag_file"
   fi
 
-  # ``--check-only`` reports the verdict and stops. It now sits after EVERY
-  # gate and immediately before the only line that can reach ``gh pr merge``,
-  # so exit 0 means a real invocation at this instant would have proceeded.
-  # The flag can only make this script exit EARLIER, so it cannot relax a gate
-  # -- including under ultramerge, which relaxes Rule 1 only and never this
-  # boundary (hstack#1588).
+  # ``--check-only`` stops here, after EVERY gate: exit 0 means a real run would have merged now. The flag only makes
+  # this script exit EARLIER, so it relaxes no gate, under ultramerge too (hstack#1588).
   if [[ "$check_only_mode" == "1" ]]; then
     local _validation_held _check_rc=1
     _validation_held="$(printf '%s' "${validation}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("held") or "")')"
+    [[ "$late_blocker_rc" != 9 ]] || _validation_held="do-not-merge"
     if [[ "$validation_ok" == "true" && ${#late_blockers[@]} -eq 0 ]]; then
       _check_rc=0
     elif [[ "$_validation_held" == "do-not-merge" ]]; then
@@ -8701,12 +8716,8 @@ print(sha)')"; then
     elif [[ ${#late_blockers[@]} -gt 0 ]]; then
       _check_rc="$late_blocker_rc"
     fi
-    # Captured to a VARIABLE, not consumed through ``< <(...)``. A process
-    # substitution does not expose the extractor exit status to this shell, so
-    # a failed extraction (malformed or empty ``validation``) silently produced
-    # ZERO entries and the report went out as "blocked, blockers: []" -- a
-    # refusal with its reasons deleted, which is the shape this whole surface
-    # exists to prevent (hstack#1594 review).
+    # Captured to a VARIABLE: a process substitution hides the extractor exit status, and a failed extraction would
+    # report "blocked, blockers: []", a refusal without its reasons (hstack#1594).
     local -a _all_blockers=()
     local _blocker_text _blocker_rc=0
     _blocker_text="$(printf '%s' "${validation}" | python3 -c 'import json,sys
@@ -8721,11 +8732,8 @@ for item in json.load(sys.stdin).get("errors") or []:
       [[ -n "$_blocker_line" ]] && _all_blockers+=("$_blocker_line")
     done <<< "$_blocker_text"
     _all_blockers+=(${late_blockers+"${late_blockers[@]}"})
-    # stderr BEFORE the report, because ``emit_check_only_report`` EXITS. The
-    # stderr printer further down is unreachable in check-only mode, so without
-    # this a refusal -- including a ``review.medium_blocks_merge`` block --
-    # appeared only on JSON stdout and left the operator log with no cause at
-    # all. Both surfaces carry it, as they do for the hold and the stub guard.
+    # stderr BEFORE the report, because ``emit_check_only_report`` EXITS: the printer further down is unreachable here,
+    # and the log would name no cause.
     if [[ "$_check_rc" -ne 0 ]]; then
       printf 'Blocked merge for PR #%s (check-only):\n' "$pr_number" >&2
       local _blocker
@@ -8769,26 +8777,16 @@ for item in payload["errors"]:
   fi
   if [[ ${#late_blockers[@]} -gt 0 ]]; then
     echo "Blocked merge for PR #${pr_number} at the final merge boundary." >&2
+    [[ "$late_blocker_rc" != 9 ]] || printf '%s\n' "held=do-not-merge"
     exit "$late_blocker_rc"
   fi
-  # Route through ``agent-action-audit.sh`` so the originating agent
-  # (slug + engine + pid + parent + cmd argv) lands in the audit log
-  # before gh runs. Without this, "which agent merged this PR?" is
-  # unanswerable: all agents authenticate via the operator's PAT so
-  # merge-commit metadata (``merged_by`` + ``committer: web-flow``)
-  # is identical regardless of source. Falls back to the direct call
-  # when the wrapper isn't on disk (old consumer hasn't synced yet).
+  # Route through ``agent-action-audit.sh`` so the originating agent (slug, engine, pid, parent, argv) is logged before
+  # gh runs: every agent merges with one account, so the merge commit names none. Direct call where it is missing.
   local audit_script
   audit_script="$(dirname "${BASH_SOURCE[0]}")/agent-action-audit.sh"
-  # Default the merge method to --squash when the caller chose none
-  # (hstack#1766). gh refuses to merge non-interactively without one, and its
-  # usage dump lands right under the gate's own final-boundary line. Squash is
-  # the fleet's shape: every merge in these repos is one squash commit per PR
-  # (``git log --merges`` on any consumer main is empty), so the default
-  # reproduces what every caller already passes by hand. An un-arm
-  # (``--disable-auto``) is not a merge and gets no method.
-  # ``${merge_args+...}`` because an empty array under ``set -u`` is an error
-  # on the bash 3.2 that ships with macOS.
+  # --squash when the caller chose no method: gh refuses to merge without one, and every merge here is one squash
+  # commit (hstack#1766). An un-arm (``--disable-auto``) is not a merge and gets no method. ``${merge_args+...}``:
+  # an empty array under ``set -u`` is an error on the bash 3.2 of macOS.
   local merge_is_unarm=0
   if merge_args_disable_auto_unarm ${merge_args+"${merge_args[@]}"}; then
     merge_is_unarm=1

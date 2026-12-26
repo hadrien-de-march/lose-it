@@ -273,8 +273,9 @@ def _single_verdict(
     partial = sum(1 for _key, observed, had_unreadable in real if had_unreadable or not observed)
     note = (
         f"; {partial} of {len(real)} attempt(s) had at least one lane whose "
-        f"description could not be parsed (producer-elided, blank, or not a "
-        f"well-formed node-id list) and could not be fully checked for repetition"
+        f"description could not be parsed into certain node ids (producer-elided, "
+        f"blank, not a well-formed node-id list, or bracketed ids side by side that "
+        f"could be one id) and could not be fully checked for repetition"
         if partial
         else ""
     )

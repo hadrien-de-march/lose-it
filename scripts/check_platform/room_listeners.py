@@ -1,7 +1,7 @@
 """``host`` rows ``room_listener/<room>/<member>``: is each agent-room listener this repository declares up?
 
-OPERATOR ORDER 2026-12-07 ~11:05 Paris, verbatim: "why these fucking listeners are getting down? Add then in your
-check-platform", then "and for each repos their own listeners in their own check-platform". A session answers a room
+OPERATOR ORDER 2026-12-07 ~11:05 Paris: a room listener that goes down shows on the board, and each repository
+checks its own listeners on its own board. A session answers a room
 through a ``channel`` member and a listener: a background ``hstack room wait <room> --for <member>`` loop re-armed
 after each message, since 2026-12-07 one ``hstack room listen`` that keeps running. On 12-07 one loop stayed down
 about 20 minutes and two operator messages sat unseen while no row said so.
@@ -23,7 +23,7 @@ One row per ``check_platform.room_listeners`` entry, read-only (it never posts, 
   reader past the room's ``reader_stale_after``, the one wake notice posted), naming since when;
 - FAIL when the listener's heartbeat (``~/.hstack/agent-room/<room>/listen-<member>.beat``, written by
   ``hstack room listen`` at least every 30 s) is missing, older than 2 min, or names a dead pid, saying which
-  (operator, 2026-12-07 ~17:11 Paris, QTP room #807: *"I want no more failing"*; a listener whose CLI build was
+  (operator order, 2026-12-07 ~17:11 Paris: the listeners stop failing; a listener whose CLI build was
   deleted looped on "No such file or directory" for 1 h 20 while its process still matched): so "no listener" reads
   apart from "slow answer";
 - FAIL when an operator message to the member or to no one has had no answer from a member for longer than the

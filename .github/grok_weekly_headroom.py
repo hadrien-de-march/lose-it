@@ -216,6 +216,13 @@ def default_state_file() -> Path:
     return Path(cache).expanduser() / "hstack" / "grok-weekly-headroom.json"
 
 
+def _kind(exc: Exception) -> str:
+    """What failed, publishable: the class, and for a file or a program the system's own reason. Never the content."""
+    if isinstance(exc, OSError) and exc.strerror:
+        return f"{type(exc).__name__}, errno {exc.errno}: {exc.strerror}"
+    return type(exc).__name__
+
+
 def kept_reading(state_file: Path, now: float) -> tuple[Reading | None, str]:
     """The last good reading of this Grok home, while its week still runs, or None; then why a file that is there
     could not be read, without its content."""
@@ -228,7 +235,7 @@ def kept_reading(state_file: Path, now: float) -> tuple[Reading | None, str]:
     except FileNotFoundError:
         return None, ""
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-        return None, f"the last reading kept in {state_file} cannot be read ({type(exc).__name__})"
+        return None, f"the last reading kept in {state_file} cannot be read ({_kind(exc)})"
     return (reading if reading.read_at <= now < reading.resets_at else None), ""
 
 
@@ -240,7 +247,7 @@ def keep_reading(state_file: Path, reading: Reading) -> str:
         partial.write_text(json.dumps({**reading._asdict(), "home": grok_home()}), encoding="utf-8")
         os.replace(partial, state_file)
     except OSError as exc:
-        return f"the reading could not be kept in {state_file} ({type(exc).__name__})"
+        return f"the reading could not be kept in {state_file} ({_kind(exc)})"
     return ""
 
 
@@ -249,7 +256,7 @@ def _store(cache_file: Path, answer: dict[str, object]) -> str:
     try:
         cache_file.write_text(json.dumps(answer), encoding="utf-8")
     except OSError as exc:
-        return f"the verdict could not be stored in {cache_file} ({type(exc).__name__})"
+        return f"the verdict could not be stored in {cache_file} ({_kind(exc)})"
     return ""
 
 
@@ -268,7 +275,7 @@ def _why(exc: Exception) -> str:
     if isinstance(exc, BillingError):
         return exc.cause
     if isinstance(exc, OSError):
-        return f"the grok CLI could not be started ({type(exc).__name__})"
+        return f"the grok CLI could not be started ({_kind(exc)})"
     if isinstance(exc, json.JSONDecodeError):
         return "grok agent stdio printed a line that is not JSON"
     return str(exc)
@@ -355,16 +362,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"grok_weekly_headroom: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
     cache_file = Path(args.cache_file) if args.cache_file else None
-    answer, unstored = _cached(cache_file, args.rung, reserve), ""
+    answer, note = _cached(cache_file, args.rung, reserve), ""
     if answer is None:
         state_file = Path(args.state_file) if args.state_file else default_state_file()
         verdict = evaluate(reserve, state_file, lambda: billing(args.grok_bin, args.timeout), time.time())
         answer = report(verdict, args.rung, reserve)
         if cache_file is not None and (unstored := _store(cache_file, answer)):
-            answer = report(verdict._replace(note=_joined(verdict.note, unstored)), args.rung, reserve)
+            verdict = verdict._replace(note=_joined(verdict.note, unstored))
+            answer = report(verdict, args.rung, reserve)
+        note = verdict.note
     print(json.dumps(answer, sort_keys=True) if args.format == "json" else answer["summary"], flush=True)
-    if unstored:  # after the answer: the cascade reads both streams as one line and looks for its start
-        print(f"grok_weekly_headroom: {unstored}", file=sys.stderr)
+    if note:  # after the answer: the cascade reads both streams as one line and looks for its start
+        print(f"grok_weekly_headroom: {note}", file=sys.stderr)
     return EXIT_CODES[str(answer["verdict"])]
 
 

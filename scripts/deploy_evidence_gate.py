@@ -104,15 +104,15 @@ def branch_tip(config: EvidenceConfig) -> str:
 def _full_run_live(config: EvidenceConfig, sha: str) -> str:
     """Why no dispatch is needed when only a FULL run on ``sha`` can answer (hstack#6890), or ``""``.
 
-    A targeted run never defines the shard set, and a run on another commit does not prove this one, so neither
+    A targeted run never defines the shard set, and a run that tests another commit proves nothing here, so neither
     suppresses the dispatch. One exception keeps repeated gate calls from piling up runs: a dispatch tests the branch
     tip, so a full run already live there is not repeated, and the message says it does not prove ``sha``.
     """
     producer = config.producer_workflow
-    heads = {str(run.get("head_sha")) for run in _live_runs(config, producer)
-             if run.get("event") in shards.COMPLETE_EVENTS and shards.live_producer_tests_head(config, run)
-             and shards.TARGETED_RUN_MARK not in str(run.get("display_title"))}
-    if sha in heads:
+    full = [run for run in _live_runs(config, producer) if run.get("event") in shards.COMPLETE_EVENTS
+            and shards.TARGETED_RUN_MARK not in str(run.get("display_title"))]
+    heads = {str(run.get("head_sha")) for run in full if shards.live_producer_tests_head(config, run)}
+    if sha in heads or any(shards.live_dispatch_banks(run, producer, config, sha) for run in full):
         return f"a full {producer} run on {sha} is already live; it will bank the proofs"
     for workflow, job in config.shard_callers:
         if any(run.get("head_sha") == sha and shards.live_caller_banks(config, workflow, job, run)

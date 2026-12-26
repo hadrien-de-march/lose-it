@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,9 @@ from pytest_freshness_gh import GhRunner, WatchdogInputError, all_jobs, read_jso
 
 RED = frozenset({"failure", "timed_out", "startup_failure"})
 DECISIVE = RED | {"success"}
+#: Main CI's last job names its own run, which ends seconds after it: read again, this often and this far apart.
+RUN_END_READS = 13
+RUN_END_SECONDS = 10.0
 #: One listing page of main's completed runs: how far back a job's last green is looked for.
 MAIN_RUNS = 20
 #: Main CI is dispatched for one commit and names it at the end of its run title; the run's own head is the tip.
@@ -155,7 +159,16 @@ class Reader:
         return read_json(self.gh(["api", f"repos/{self.repo}/{path}"]), f"`gh api repos/{self.repo}/{path}`")
 
     def run(self, run_id: int) -> Run:
-        return parse_run(self._get(f"actions/runs/{run_id}"), f"run {run_id}")
+        """The run once it has ended: before that its conclusion, and any job still open, would read as nothing."""
+        for read in range(RUN_END_READS):
+            if read:
+                time.sleep(RUN_END_SECONDS)
+            row = self._get(f"actions/runs/{run_id}")
+            status = _text(row, "status", f"run {run_id}") if isinstance(row, dict) else ""
+            if status in {"", "completed"}:
+                return parse_run(row, f"run {run_id}")
+        raise WatchdogInputError(f"run {run_id} is still {status!r} after {(RUN_END_READS - 1) * RUN_END_SECONDS:g} s, "
+                                 "expected 'completed'; re-run this job once it has ended")
 
     def jobs(self, run_id: int) -> list[Job]:
         """The run's judged jobs that finished green or red."""
@@ -227,8 +240,7 @@ class Reader:
                 log = self._log(f"repos/{self.repo}/actions/jobs/{job.job_id}/logs")
             except WatchdogInputError as exc:
                 print(f"main-red-issue: log of job {job.job_id} ({job.name}) unreadable: {exc}", file=sys.stderr)
-                if job.conclusion in RED:
-                    self.unread.add(job.job_id)
+                self.unread.add(job.job_id)
                 self.said[job.job_id] = Found((UNREADABLE,), precise=False), Tested()
             else:
                 self.said[job.job_id] = parse_log(log, job.red_step), files_of(log, job.conclusion)
@@ -241,6 +253,11 @@ class Reader:
             if f"unknown flag: {ALLOW_ESCAPES}" not in str(exc):
                 raise
             return self.gh(["api", path])  # a gh too old to know the flag never refused colour codes
+
+    def all_green(self, run: Run) -> bool:
+        """Whether ``run``, its jobs already read, is a complete run with every judged job green: a job it lacks ran
+        under another name. GitHub calls a run with a skipped job a success too, and that job did not run."""
+        return run.conclusion == "success" and TARGETED_MARK not in run.title and run.run_id not in self.cut
 
     def blind(self, run_id: int) -> str:
         """The names of the run's own jobs whose log could not be read, ``""`` when there is none, from what was read:

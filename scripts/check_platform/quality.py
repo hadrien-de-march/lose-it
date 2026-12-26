@@ -3,12 +3,14 @@
 Two readings, from one listing of commits and one listing of runs, both through the board's counted reader:
 
 * ``decided``: the newest first-parent commit that carries a DECIDED verdict commit status
-  (``check_platform.branch_verdict_context``, green or red), which it is, and when the status was stamped. The
-  ``main`` section grades it against the proof window when no freshness watchdog is declared.
-* ``exact``: the newest first-parent commit whose exact-SHA quality is green by the evidence gate's own rule: a run
-  of one of ``quality_run_events`` named ``quality_run_title`` whose quality job
-  ``ensure_exact_quality_decide.decide`` accepts. The ``deploy`` section grades it, and the ``main`` section grades
-  whether it sits on the tip.
+  (``check_platform.branch_verdict_context``, green or red), which it is, and when the status was stamped, read by
+  the proof-window walk (``check_platform.proof_walk``), which may read past ``quality_commit_limit`` up to
+  ``proof_commit_ceiling``. The ``main`` section grades it against the proof window when no freshness watchdog is
+  declared.
+* ``exact``: among the newest ``quality_commit_limit``, the newest first-parent commit whose exact-SHA quality is
+  green by the evidence gate's own rule: a run of one of ``quality_run_events`` named ``quality_run_title`` whose
+  quality job ``ensure_exact_quality_decide.decide`` accepts. The ``deploy`` section grades it, and the ``main``
+  section grades whether it sits on the tip.
 
 A quality run is matched to the commit it TESTED by the ``{sha}`` its run name carries (hstack#3339): a dispatched
 run's ``head_sha`` is the branch tip, not the tested commit.
@@ -24,20 +26,20 @@ from zoneinfo import ZoneInfo
 
 from check_platform.context import (TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, parse_instant,
                                     readable_epoch)
+from check_platform.proof_walk import STOPS, hit_record, walk
 from check_platform.rows import MeasureError
 from check_platform.run_links import cached_pairs, link_note, link_or_stand_in
 
 COMMAND = "python3 scripts/ensure_exact_quality.py"
-# Versioned: a record cached before ``tip_run`` or ``tip_red`` existed is never read (ToDoVibeManager #108, #5009).
-CACHE_KEY = "quality_verdicts:v2"
+# Versioned: a record cached before ``tip_run`` and ``tip_red`` (ToDoVibeManager #108, #5009), or before the proof
+# walk's ``walked`` and ``walk_stop``, existed is never read.
+CACHE_KEY = "quality_verdicts:v3"
 RUN_PAGE = 100
+#: GitHub's largest commit page; a longer chain is read in several listings.
+COMMIT_PAGE = 100
 COMMITS_JQ = "[.[]|{sha,parents:[.parents[].sha],date:.commit.committer.date}]"
 RUNS_JQ = ("[.workflow_runs[]|{id,event,status,conclusion,created_at,run_attempt,run_started_at,"
            "title:.display_title,url:.html_url}]")
-STATUSES_JQ = "[.[]|{context,state,url:.target_url,created_at}]"
-GREEN_STATE = "success"
-#: Commit-status states that are a verdict; ``pending`` is a run still in flight.
-DECIDED_STATES = frozenset({GREEN_STATE, "failure", "error"})
 #: The workflow-run ``status`` values GitHub gives a run that is still in flight. Only these earn the tip grace: a null
 #: or unknown status is no evidence that the run is active (hstack#4993).
 IN_FLIGHT_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
@@ -77,10 +79,14 @@ class InFlightRun:
 @dataclass(frozen=True)
 class Reading:
     tip: str
+    #: The commits the ``exact`` reading examined: at most ``quality_commit_limit``.
     examined: int
-    #: ``None`` when none of the examined commits carries a decided run.
+    #: ``None`` when none of the ``walked`` commits carries a decided status.
     decided: Hit | None
     decided_green: bool
+    #: How many commits the proof walk read statuses of, and why it stopped (``proof_walk.STOPS``).
+    walked: int
+    walk_stop: str
     #: ``None`` when none of the examined commits has a green exact-SHA quality run.
     exact: Hit | None
     #: The tip's OWN exact-SHA quality run while it has not completed (queued, in progress...); ``None`` when none.
@@ -102,27 +108,26 @@ def _decide_module() -> ModuleType:
     return ensure_exact_quality_decide
 
 
-def _commit_page(ctx: Context, start: str) -> list[dict[str, object]]:
+def _commit_page(ctx: Context, start: str, limit: int) -> list[dict[str, object]]:
     """One listing of the commits reachable from ``start`` (a branch or a SHA), ``start`` itself first."""
-    path = f"repos/{ctx.repo}/commits?sha={start}&per_page={ctx.board.quality_commit_limit}"
+    path = f"repos/{ctx.repo}/commits?sha={start}&per_page={min(limit, COMMIT_PAGE)}"
     listing = as_list(ctx.gh.json(path, jq=COMMITS_JQ, ttl=TTL_LIVE_SECONDS), f"commits from {start}")
     if not listing:
         raise MeasureError(f"gh api {path}", "the branch lists no commit")
     return listing
 
 
-def _first_parent_chain(ctx: Context) -> list[dict[str, object]]:
-    """The newest ``quality_commit_limit`` first-parent commits of the branch, tip first.
+def _first_parent_chain(ctx: Context, limit: int) -> list[dict[str, object]]:
+    """The newest ``limit`` first-parent commits of the branch, tip first.
 
     A listing holds EVERY reachable commit, so a merge's side-branch commits can push its first parent
     off the page. The walk then asks again FROM that parent: it stops at the limit or at the root
     commit, never at a page boundary.
     """
-    limit = ctx.board.quality_commit_limit
     chain: list[dict[str, object]] = []
     start: object = ctx.evidence.branch
     while start is not None and len(chain) < limit:
-        listing = _commit_page(ctx, str(start))
+        listing = _commit_page(ctx, str(start), limit)
         wanted: object = listing[0]["sha"]
         for commit in listing:
             if commit["sha"] != wanted or len(chain) >= limit:
@@ -148,34 +153,6 @@ def _runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
     return out
 
 
-def _hit(commit: dict[str, object], behind: int, run: dict[str, object]) -> dict[str, object]:
-    epoch = int(parse_instant(str(commit["date"])).timestamp())
-    # A run GitHub listed with no link keeps a stand-in, never the text None (hstack#5048).
-    link = link_or_stand_in(run.get("url"), f"the run for {str(commit['sha'])[:9]}")
-    return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": epoch, "run_url": link}
-
-
-def _decided(ctx: Context, chain: list[dict[str, object]]) -> tuple[dict[str, object] | None, bool]:
-    """The newest commit carrying a DECIDED verdict status, and whether it is green.
-
-    The verdict is the commit status the quality workflow stamps on the commit it verified
-    (``check_platform.branch_verdict_context``), never a run's conclusion: a run that skipped the
-    verification also concludes ``success``, and stamps nothing. A pending status decides nothing.
-    """
-    context = ctx.board.branch_verdict_context
-    for behind, commit in enumerate(chain):
-        path = f"repos/{ctx.repo}/commits/{commit['sha']}/statuses?per_page={RUN_PAGE}"
-        statuses = as_list(ctx.gh.json(path, jq=STATUSES_JQ, ttl=TTL_LIVE_SECONDS), f"statuses of {commit['sha']}")
-        for status in statuses:  # GitHub lists them newest first
-            if status.get("context") != context or status.get("state") not in DECIDED_STATES:
-                continue
-            stamped = status.get("created_at")
-            hit = {**_hit(commit, behind, status),
-                   "stamped_epoch": int(parse_instant(stamped).timestamp()) if isinstance(stamped, str) else None}
-            return hit, status.get("state") == GREEN_STATE
-    return None, False
-
-
 def _quality_job_green(ctx: Context, sha: str, run: dict[str, object], decide: ModuleType) -> bool:
     """Whether the gate's own decision accepts this quality-only run as a green on ``sha``."""
     path = f"repos/{ctx.repo}/actions/runs/{run['id']}/jobs?per_page=100"
@@ -199,7 +176,7 @@ def _exact(ctx: Context, chain: list[dict[str, object]], runs: dict[str, list[di
         for run in runs.get(sha, []):
             if run.get("title") == title and run.get("conclusion") == "success" and _quality_job_green(
                     ctx, sha, run, decide):
-                return _hit(commit, behind, run)
+                return hit_record(commit, behind, run)
     return None
 
 
@@ -322,11 +299,13 @@ def _attempt_start(run: dict[str, object], attempt: int) -> tuple[int | None, st
 
 def _measure(ctx: Context) -> dict[str, object]:
     decide = _decide_module()
-    chain = _first_parent_chain(ctx)
-    runs = _runs_by_sha(ctx)
-    decided, green = _decided(ctx, chain)
+    limit = ctx.board.quality_commit_limit
+    # Only the no-watchdog proof row reads the walk past the limit; a watchdog repository keeps its old lookup.
+    ceiling = ctx.board.proof_commit_ceiling if ctx.board.freshness_workflow is None else limit
+    listed = _first_parent_chain(ctx, max(limit, ceiling))  # one listing serves both readings
+    chain, runs = listed[:limit], _runs_by_sha(ctx)
     tip_run, rejected, unclocked, unlinked = _tip_in_flight(ctx, str(chain[0]["sha"]), runs)
-    return {"tip": chain[0]["sha"], "examined": len(chain), "decided": decided, "decided_green": green,
+    return {"tip": chain[0]["sha"], "examined": len(chain), **walk(ctx, listed[:ceiling]),
             "exact": _exact(ctx, chain, runs, decide), "tip_run": tip_run, "tip_rejected": rejected,
             "tip_unclocked": unclocked, "tip_red": _tip_red(ctx, str(chain[0]["sha"]), runs),
             "tip_unlinked": unlinked}
@@ -393,7 +372,11 @@ def read(ctx: Context) -> Reading:
                          "link"), (rejected, "lists status {}, not an in-flight status"), (unclocked, "earns no grace: {}")):
         for url, why in pairs:
             _diagnose(f"the tip run {url} on {tip[:9]} " + words.format(why))
-    return Reading(tip=tip, examined=int(str(raw.get("examined", 0))), decided=_as_hit(raw.get("decided")),
-                   decided_green=bool(raw.get("decided_green")), exact=_as_hit(raw.get("exact")),
+    decided, stop, walked = _as_hit(raw.get("decided")), raw.get("walk_stop"), raw.get("walked")
+    if stop not in STOPS or (decided is None) == (stop == "decided") or not _positive(walked):
+        raise MeasureError(COMMAND, f"the cached proof walk ({stop!r} after {walked!r} commits) disagrees with its "
+                           f"decided hit {decided}; delete the board's cache.json")
+    return Reading(tip=tip, examined=int(str(raw.get("examined", 0))), decided=decided, walked=int(str(walked)),
+                   walk_stop=str(stop), decided_green=bool(raw.get("decided_green")), exact=_as_hit(raw.get("exact")),
                    tip_run=tip_run, tip_rejected=rejected + legacy, tip_unclocked=unclocked, tip_red=tip_red,
                    tip_unlinked=unlinked)

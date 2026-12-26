@@ -45,6 +45,27 @@ def coverage_of(row: Mapping[str, object]) -> list[int] | None:
     return None
 
 
+def _disk_rows(line: Mapping[str, object]) -> list[Mapping[str, object]]:
+    rows = line.get("actors")
+    return [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)
+            and row.get("disk_gib") is not None]
+
+
+def one_disk_source(lines: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    """``lines`` (oldest first) with every disk reading of another ``disk_source`` than its actor's newest one read as
+    null: two sources are two measures, so an older one is no sample, no peak and no trend of the newer one."""
+    newest = {row.get("actor"): row.get("disk_source") for line in lines for row in _disk_rows(line)}
+    found = []
+    for line in lines:
+        other = [row for row in _disk_rows(line) if row.get("disk_source") != newest[row.get("actor")]]
+        rows = line.get("actors")
+        if other and isinstance(rows, list):
+            line = {**line, "actors": [{**row, "disk_gib": None, "partial": []} if row in other else row
+                                       for row in rows]}
+        found.append(line)
+    return found
+
+
 def reading_notes(row: Mapping[str, object]) -> dict[str, dict[str, object]]:
     """resource -> ``{"reading_note": why}`` for each reading the history row marks (``reading_notes`` there)."""
     found = row.get("reading_notes")

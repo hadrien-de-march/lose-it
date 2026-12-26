@@ -139,6 +139,25 @@ lane_retry_exit() {  # exit 75 naming the lane: no slot came free within its dea
   echo "pr-push: NOT PUSHED - no push-lane slot came free within its deadline (exit 75; the holders are named above); retry: bash scripts/pr-push.sh$(printf ' %q' "$@")" >&2
   exit 75
 }
+# A session review (docs/session-review.md) that this branch has started is sent or given up before the push. Without its
+# folder on this machine nobody has started one, and nothing runs. Only a review that is open refuses the push.
+session_review="${script_dir}/session_review.py"
+if [ -f "$session_review" ] && [ -d "${HSTACK_SESSION_REVIEW_DIR:-${HOME:-}/.hstack/session-review}" ]; then
+  case "$lane_kind" in
+    skip\ *) ;;
+    *)
+      review_status=0
+      (cd "$repo_root" && python3 "$session_review" push-ready) >&2 || review_status=$?
+      if [ "$review_status" -eq 4 ]; then
+        echo "pr-push: REFUSED - a session review of this branch is open (named above); nothing was pushed." >&2
+        exit 4
+      fi
+      if [ "$review_status" -ne 0 ]; then
+        echo "pr-push: WARNING: the open session reviews could not be read (exit $review_status, cause above); the push goes on" >&2
+      fi
+      ;;
+  esac
+fi
 # The static rules (scripts/prepush_static_rules.py, `pr_push.prepush_static_rules` in .hstack.yaml), FIRST and outside the
 # lane: text scans of the changed files, on this host, so a push that breaks one is refused before the preflight and
 # the guard set below spend minutes. The git pre-push hook runs them again on the pushed commit, for the pushes that
@@ -188,6 +207,11 @@ case "${PR_PUSH_STATIC_PREFLIGHT:-}" in
         in_lane preflight python3 "$preflight" run --repo-root "$repo_root" >&2 || preflight_status=$?
         if [ "$preflight_status" -eq 75 ]; then
           lane_retry_exit "$@"
+        fi
+        # 6, never 75, from the preflight itself: 75 is the lane's, and the two waits have different causes.
+        if [ "$preflight_status" -eq 6 ]; then
+          echo "pr-push: NOT PUSHED - the PR base could not be read, so the static preflight judged nothing (exit 75; the cause is named above); retry: bash scripts/pr-push.sh$(printf ' %q' "$@")" >&2
+          exit 75
         fi
         if [ "$preflight_status" -eq 2 ]; then
           echo "pr-push: REFUSED - invalid preflight, lane or pre-push guard configuration (cause above); nothing was pushed." >&2
@@ -287,6 +311,8 @@ if [ "$push_rc" -ne 0 ]; then
   else
     echo "pr-push: git push failed with exit $push_rc. Nothing is recorded." >&2
   fi
+  # git still ends its report with a line that reads "Done": name each ref the remote refused, so nobody reads a success.
+  awk -F '\t' '/^!/ { print "pr-push: REJECTED, this ref did not move: " $2 " " $3 }' "$porcelain_out" >&2
   exit "$push_rc"
 fi
 if [ "$tee_rc" -ne 0 ]; then
@@ -300,3 +326,11 @@ python3 "$recorder" record-push-result \
   --repo-root "$repo_root" \
   --porcelain-file "$porcelain_out" \
   --refs-before-file "$refs_before"
+
+# A review lent by another session counts only when GitHub knows which session pushed (docs/session-review.md).
+# The push has landed, so a failure here is said and never changes the exit code.
+if [ -f "$session_review" ]; then
+  (cd "$repo_root" && python3 "$session_review" pushed \
+    --porcelain-file "$porcelain_out" --refs-before-file "$refs_before") >&2 \
+    || echo "pr-push: WARNING - the push landed but GitHub has no record of its session, so no other session can lend a review of it. The session that pushed runs: python3 scripts/session_review.py pushed" >&2
+fi

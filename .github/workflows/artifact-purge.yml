@@ -107,6 +107,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
           REPO: ${{ github.repository }}
+          # Calls of this token's hourly allowance left to the other jobs (`gh_quota.artifact_purge_reserve`).
+          API_RESERVE: "400"
           MAX_AGE_HOURS: ${{ inputs.max_age_hours || '24' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
@@ -176,6 +178,52 @@ jobs:
           rm -f "${cutoff_err}"
           echo "artifact-purge: cutoff=${cutoff} (max_age_hours=${max_age_hours}, dry_run=${DRY_RUN})"
 
+          # Every job of the repository spends one hourly REST allowance. This purge makes a
+          # counted call, its own listing included, only while more than API_RESERVE calls are
+          # left. Other jobs spend at the same time, so the allowance is read again once
+          # ALLOWANCE_EVERY calls were counted (GitHub does not count `rate_limit`). A later reading
+          # only lowers the budget: an hour that resets during the purge is left to the others.
+          ALLOWANCE_EVERY=10
+          budget=""
+          unread_calls=0
+          deleted=0
+          read_allowance() {
+            local api_left
+            if ! api_left="$(gh api rate_limit --jq '.resources.core.remaining')"; then
+              echo "::error::artifact-purge: cannot read the API allowance of the CI token for ${REPO}; nothing more is deleted (deleted=${deleted})" >&2
+              exit 1
+            fi
+            case "${api_left}" in
+              ''|*[!0-9]*)
+                echo "::error::artifact-purge: cannot use the API allowance of the CI token for ${REPO}: it reads '${api_left}', not a number; nothing more is deleted (deleted=${deleted})" >&2
+                exit 1
+                ;;
+            esac
+            unread_calls=0
+            if [ -z "${budget}" ] || [ "$((api_left - API_RESERVE))" -lt "${budget}" ]; then
+              budget=$((api_left - API_RESERVE))
+            fi
+          }
+          # can_spend N: do N more counted calls leave the reserve whole?
+          can_spend() {
+            if [ -z "${budget}" ] || [ "${unread_calls}" -ge "${ALLOWANCE_EVERY}" ]; then
+              read_allowance
+            fi
+            [ "${budget}" -ge "$1" ]
+          }
+          charge() {
+            budget=$((budget - 1))
+            unread_calls=$((unread_calls + 1))
+          }
+          # The reads before the first deletion: without a call to spare the purge ends here.
+          charge_read_of() {
+            if ! can_spend 1; then
+              echo "::warning::artifact-purge: nothing deleted, all left for the next run: reading $1 would go under the ${API_RESERVE} API calls kept for the other CI jobs"
+              exit 0
+            fi
+            charge
+          }
+
           # Stream artifacts older than the cutoff into a per-run temp file.
           # NOT a fixed ``/tmp/...`` path: this job used to run on
           # ``ubuntu-latest``, where every job got its own VM and a constant
@@ -184,16 +232,60 @@ jobs:
           # the per-repo ``concurrency`` group does not serialise ACROSS repos,
           # so two purges would read and delete from each other's candidate
           # list.
-          # ``--paginate`` walks every page; the jq filter selects by
+          # The loop walks every page; the awk filter selects by
           # the artifact's ``created_at`` (NOT ``updated_at`` — the
           # GitHub API only mutates ``updated_at`` on download, which
           # would let frequently-downloaded artifacts evade the
           # cutoff and accumulate forever).
           candidates="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-candidates.XXXXXX")"
           PURGE_TMP_FILES+=("${candidates}")
-          gh api "repos/${REPO}/actions/artifacts" --paginate \
-            --jq ".artifacts[] | select(.created_at < \"${cutoff}\") | \"\(.id) \(.workflow_run.id // \"none\") \(.created_at) \(.size_in_bytes) \(.name)\"" \
-            > "${candidates}"
+          # One listing, 100 per page, serves every selection below. Each page is one counted call.
+          pages="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-pages.XXXXXX")"
+          PURGE_TMP_FILES+=("${pages}")
+          listing="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-listing.XXXXXX")"
+          PURGE_TMP_FILES+=("${listing}")
+          page=1
+          rows_before=0
+          while :; do
+            charge_read_of "page ${page} of the artifact list"
+            if ! gh api "repos/${REPO}/actions/artifacts?per_page=100&page=${page}" \
+              --jq '"total \(.total_count)", (.artifacts[] | "\(.id) \(.workflow_run.id // "none") \(.created_at) \(.size_in_bytes) \(.name)")' \
+              >> "${pages}"; then
+              echo "::error::artifact-purge: cannot read page ${page} of the artifact list of ${REPO}; nothing deleted" >&2
+              exit 1
+            fi
+            # An empty page is the end; a short one may still be followed by others.
+            rows="$(awk '$1 != "total" { n++ } END { print n + 0 }' "${pages}")"
+            if [ "${rows}" = "${rows_before}" ]; then
+              break
+            fi
+            rows_before="${rows}"
+            page=$((page + 1))
+          done
+          # An upload during the listing moves an artifact onto two pages: keep it once.
+          awk '$1 != "total"' "${pages}" | LC_ALL=C sort -u > "${listing}"
+          # Each page also names the total. The smallest one leaves out what was uploaded or expired meanwhile.
+          # Every artifact is judged on its own row, so a listing that ends short of it only deletes less; a
+          # listing with no row at all must not read as an empty store.
+          listed="$(wc -l < "${listing}" | tr -d ' ')"
+          total="$(awk '$1 == "total" && $2 !~ /^[0-9]+$/ { bad = $2; exit }
+            $1 == "total" && (least == "" || $2 + 0 < least + 0) { least = $2 }
+            END { print (bad != "" ? bad : least) }' "${pages}")"
+          case "${total}" in
+            ''|*[!0-9]*)
+              echo "::error::artifact-purge: the artifact list of ${REPO} names no total (got '${total}'); nothing deleted" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${listed}" -lt "${total}" ]; then
+            if [ "${listed}" = "0" ]; then
+              echo "::error::artifact-purge: the artifact list of ${REPO} came back empty but names ${total} artifacts; nothing deleted" >&2
+              exit 1
+            fi
+            echo "::warning::artifact-purge: the artifact list of ${REPO} ended at ${listed} of ${total} artifacts; the others wait for the next run"
+          fi
+          LC_ALL=C awk -v cutoff="${cutoff}" \
+            '($3 "") < (cutoff "")' "${listing}" > "${candidates}"
 
           candidate_count="$(wc -l < "${candidates}" | tr -d ' ')"
           echo "artifact-purge: candidates=${candidate_count}"
@@ -220,64 +312,86 @@ jobs:
           # (API outage). Discarding stderr made the final "see
           # per-id stderr above" message point to evidence that did
           # not exist — hstack#964 LOW finding follow-up.
-          deleted=0
           failed=0
           already_gone=0
           skipped_live=0
+          left_for_next=0
           err_log="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-error.XXXXXX")"
           PURGE_TMP_FILES+=("${err_log}")
           # An artifact of a run that is still queued or in progress is never
           # deleted, whatever its age: a run re-attempted a day later, or one
           # queued behind a saturated pool, still owns the artifacts of its
           # earlier attempts, and deleting them mid-run breaks the very job
-          # that uploaded them. Ask the API for the owning run's status; only
-          # `completed` -- or a run that no longer exists (HTTP 404) -- frees
-          # its artifacts. An unreadable status skips the artifact and counts
-          # as a failure, so the purge goes red instead of guessing.
-          run_status_cache="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-runs.XXXXXX")"
-          PURGE_TMP_FILES+=("${run_status_cache}")
+          # that uploaded them. A finished run can be re-attempted at any time,
+          # so its status is read right before EVERY deletion: a `completed` is
+          # never used twice. That is two calls per deletion; the reference consumer
+          # counted 1,518 artifacts of 1,517 runs on 2026-12-23, shard attestations
+          # aside, so a status kept per run saved it next to nothing. Only
+          # `completed`, or a run that no longer exists (HTTP 404), frees an
+          # artifact. An unreadable status keeps it and counts as a failure, so
+          # the purge goes red instead of guessing. The
+          # candidates are grouped by run, so a run whose artifacts are kept is
+          # asked once. stderr is kept apart from the status so a gh warning can
+          # never read as a status value.
+          owner=""
+          owner_state=""
           status_err="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-status.XXXXXX")"
           PURGE_TMP_FILES+=("${status_err}")
-          # Memoised per run: one run usually owns many artifacts, so this
-          # costs one API call per run, not per artifact. stderr is kept apart
-          # from the status so a gh warning can never read as a status value.
-          owning_run_status() {
-            local cached run_status
-            cached="$(awk -v run="$1" '$1 == run { print $2; exit }' "${run_status_cache}")"
-            if [ -n "${cached}" ]; then
-              printf '%s\n' "${cached}"
-              return 0
-            fi
-            if run_status="$(gh api "repos/${REPO}/actions/runs/$1" --jq '.status' 2>"${status_err}")"; then
-              if [ -z "${run_status}" ]; then
-                echo "empty status for run $1" > "${status_err}"
-                return 1
-              fi
+          read_owner_state() {
+            owner="$1"
+            if owner_state="$(gh api "repos/${REPO}/actions/runs/${owner}" --jq '.status' 2>"${status_err}")"; then
+              case "${owner_state}" in
+                ''|null)
+                  echo "no status in the answer for run ${owner}" > "${status_err}"
+                  owner_state="unreadable"
+                  ;;
+              esac
             elif grep -q "HTTP 404" "${status_err}"; then
-              run_status="completed"
+              owner_state="completed"
             else
-              return 1
+              owner_state="unreadable"
             fi
-            printf '%s %s\n' "$1" "${run_status}" >> "${run_status_cache}"
-            printf '%s\n' "${run_status}"
           }
+          by_run="$(mktemp "${TMPDIR:-/tmp}/hstack-artifact-purge-by-run.XXXXXX")"
+          PURGE_TMP_FILES+=("${by_run}")
+          LC_ALL=C sort -s -n -k2,2 "${candidates}" > "${by_run}"
+          echo "artifact-purge: API calls this purge may still make=${budget}, kept for other jobs=${API_RESERVE}"
           while read -r id run_id rest; do
             if [ -z "${id}" ]; then
               continue
             fi
-            if [ "${run_id}" != "none" ]; then
-              if ! run_status="$(owning_run_status "${run_id}")"; then
-                failed=$((failed + 1))
-                echo "artifact-purge: cannot read the status of run ${run_id} owning artifact id=${id}; NOT deleting it: $(head -1 "${status_err}")" >&2
-                printf 'id=%s run=%s status-read failed\n%s\n---\n' "${id}" "${run_id}" "$(cat "${status_err}")" >> "${err_log}"
+            if [ "${run_id}" = "none" ]; then
+              if ! can_spend 1; then
+                left_for_next=$((left_for_next + 1))
                 continue
               fi
-              if [ "${run_status}" != "completed" ]; then
-                skipped_live=$((skipped_live + 1))
-                echo "artifact-purge: artifact id=${id} belongs to run ${run_id} (status=${run_status}); kept until that run completes"
-                continue
+            else
+              if [ "${run_id}" != "${owner}" ] || [ "${owner_state}" = "completed" ]; then
+                # Room for the status read and for the deletion it allows, so
+                # that nothing, not even an allowance read, comes between them.
+                if ! can_spend 2; then
+                  left_for_next=$((left_for_next + 1))
+                  continue
+                fi
+                charge
+                read_owner_state "${run_id}"
               fi
+              case "${owner_state}" in
+                completed) ;;
+                unreadable)
+                  failed=$((failed + 1))
+                  echo "artifact-purge: cannot read the status of run ${run_id} owning artifact id=${id}; NOT deleting it: $(head -1 "${status_err}")" >&2
+                  printf 'id=%s run=%s status-read failed\n%s\n---\n' "${id}" "${run_id}" "$(cat "${status_err}")" >> "${err_log}"
+                  continue
+                  ;;
+                *)
+                  skipped_live=$((skipped_live + 1))
+                  echo "artifact-purge: artifact id=${id} belongs to run ${run_id} (status=${owner_state}); kept until that run completes"
+                  continue
+                  ;;
+              esac
             fi
+            charge
             # ``set -e`` would abort the loop the first time
             # ``gh api`` returns non-zero, because the command-
             # substitution's exit status propagates to the
@@ -307,8 +421,11 @@ jobs:
                   ;;
               esac
             fi
-          done < "${candidates}"
-          echo "artifact-purge: deleted=${deleted} already_gone=${already_gone} skipped_live=${skipped_live} failed=${failed} candidates=${candidate_count}"
+          done < "${by_run}"
+          echo "artifact-purge: deleted=${deleted} already_gone=${already_gone} skipped_live=${skipped_live} left_for_next_run=${left_for_next} failed=${failed} candidates=${candidate_count}"
+          if [ "${left_for_next}" -gt "0" ]; then
+            echo "::warning::artifact-purge: ${left_for_next} of ${candidate_count} artifacts left for the next run, to keep ${API_RESERVE} API calls for the other CI jobs"
+          fi
 
           # ANY genuine failure is loud, and loud means an Actions annotation
           # rather than a line in stderr. Tolerating partial failure used to be

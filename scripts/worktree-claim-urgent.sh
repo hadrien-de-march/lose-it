@@ -2,9 +2,9 @@
 # worktree-claim: the --urgent claim (hstack#4582). Sourced by worktree-claim-admission.sh; runs in cmd_claim's
 # scope and reads its locals (agent, disk_refusal).
 #
-# OPERATOR RULING 2026-11-19 (relayed by the QTP Execution session, ~11:25 Paris), verbatim, in order: "have the
-# floor lowered for urgent tasks", "urgent is the exception not the rule", "when there is money at risk or my
-# approval", and for money at risk "examples: accidental trading or machines spawn without limits".
+# OPERATOR RULING 2026-11-19 (~11:25 Paris): the floor is lowered for urgent tasks; urgent is the exception, not the
+# rule; it needs money at risk or the operator's approval; money at risk is, for example, accidental trading or
+# machines spawned without limits.
 #
 # `claim <agent> --urgent <kind>:<what>` lowers the free-space floor for THAT claim only, to
 # <PREFIX>_WORKTREE_URGENT_MIN_FREE_GIB / HSTACK_WORKTREE_URGENT_MIN_FREE_GIB (default 10 GiB: a full checkout

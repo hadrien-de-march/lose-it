@@ -7,7 +7,8 @@ follow-up called it (``_mdw_theme._tick_one``), so a tracker whose last tick lan
 ``scripts/_theme_close_done.py`` (0ca18311df), which found 13 such trackers.
 
 ``medium_defer_watchdog --close-done-theme-trackers`` runs it, from the repository-wide sweep of
-``medium-defer-watchdog.yml``. It never ticks: a section no tick covers keeps its tracker open. With ``--dry-run``
+``medium-defer-watchdog.yml``. It never ticks: a section no tick covers keeps its tracker open, and the parents still
+open go to ``_mdw_theme_catch_up``, which makes a lost tick again from this one reading. With ``--dry-run``
 the rule runs with its close command recorded instead of sent, so a dry run and a real run decide alike.
 
 Bound: one listing, then at most :data:`MAX_TRACKERS` trackers a run. With more candidates than that, the window
@@ -42,7 +43,7 @@ from codex_own_pr._mdw_config import GhRunner, _gh_json
 #: 2026-12-22.
 MAX_TRACKERS = 100
 #: How GitHub words its primary and secondary rate limits in ``gh``'s stderr.
-_RATE_LIMIT_RE = re.compile(r"rate limit|\bHTTP 429\b", re.IGNORECASE)
+RATE_LIMIT_RE = re.compile(r"rate limit|\bHTTP 429\b", re.IGNORECASE)
 
 
 @dataclass
@@ -51,6 +52,8 @@ class PassReport:
 
     closed: list[int] = field(default_factory=list)
     left_open: dict[int, str] = field(default_factory=dict)
+    #: ``{tracker left open: its open parents}``; ``None`` for one not read, because it holds one comment at most.
+    open_parents: dict[int, frozenset[int] | None] = field(default_factory=dict)
     refused: dict[int, str] = field(default_factory=dict)
     later: list[int] = field(default_factory=list)
 
@@ -104,9 +107,9 @@ def last_tick(comments: Sequence[Mapping[str, object]], permission_for: Permissi
 
 
 def close_if_done(run_gh: GhRunner, repo: str, tracker: int, listed: int, permission_for: PermissionFor, *,
-                  apply: bool) -> tuple[bool, str]:
-    """The rule on one open tracker of *listed* comments: whether it closed it (without *apply*: would), and the
-    rule's own words."""
+                  apply: bool) -> tuple[bool, str, frozenset[int]]:
+    """The rule on one open tracker of *listed* comments: whether it closed it (without *apply*: would), the
+    rule's own words, and the parents still open at its last read."""
     def view(gh: GhRunner, *, repo: str, number: int) -> Mapping[str, object]:
         return _tracker_view(gh, repo=repo, number=number, at_least=listed)
 
@@ -122,8 +125,8 @@ def close_if_done(run_gh: GhRunner, repo: str, tracker: int, listed: int, permis
         return run_gh(args) if apply else ""
 
     ticked_by = last_tick(comments, permission_for)
-    said, _ = bound.close_when_done(send, repo, tracker, state, ticked_by, view, permission_for)
-    return bool(closes), said.lstrip("; ")
+    said, last = bound.close_when_done(send, repo, tracker, state, ticked_by, view, permission_for)
+    return bool(closes), said.lstrip("; "), frozenset(last.open_parents)
 
 
 def sweep(run_gh: GhRunner, repo: str, permission_for: PermissionFor, *, apply: bool, day: int) -> PassReport:
@@ -131,21 +134,22 @@ def sweep(run_gh: GhRunner, repo: str, permission_for: PermissionFor, *, apply: 
     counts = open_theme_trackers(run_gh, repo)
     candidates = [number for number, count in counts.items() if count >= 2]
     window = todays_window(candidates, day)
-    report = PassReport(left_open={number: "" for number, count in counts.items() if count < 2},
+    unread = [number for number, count in counts.items() if count < 2]
+    report = PassReport(left_open=dict.fromkeys(unread, ""), open_parents=dict.fromkeys(unread),
                         later=sorted(set(candidates) - set(window)))
     for at, tracker in enumerate(window):
         try:
-            closed, said = close_if_done(run_gh, repo, tracker, counts[tracker], permission_for, apply=apply)
+            closed, said, still = close_if_done(run_gh, repo, tracker, counts[tracker], permission_for, apply=apply)
         except (ThemeSectionError, OrchestrateDeferError) as exc:
             report.refused[tracker] = " ".join(str(exc).split())
-            if _RATE_LIMIT_RE.search(str(exc)):
+            if RATE_LIMIT_RE.search(str(exc)):
                 report.later = sorted([*report.later, *window[at + 1:]])
                 break
             continue
         if closed:
             report.closed.append(tracker)
         else:
-            report.left_open[tracker] = said
+            report.left_open[tracker], report.open_parents[tracker] = said, still
     return report
 
 
@@ -166,14 +170,17 @@ def _today() -> int:
     return dt.datetime.now(dt.UTC).date().toordinal()
 
 
-def run_pass(run_gh: GhRunner, *, repo: str, apply: bool, today: Callable[[], int] = _today) -> int:
+def run_pass(run_gh: GhRunner, *, repo: str, apply: bool, today: Callable[[], int] = _today,
+             open_parents: dict[int, frozenset[int] | None] | None = None) -> int:
     """The whole pass, printed: on stderr when any tracker was refused, so a caller that keeps only the stderr of a
     failed command reads which and why. 1 when the listing or any tracker was refused; the bound alone is not a
-    failure."""
+    failure. *open_parents*, when given, receives the trackers left open and their open parents."""
     try:
         report = sweep(run_gh, repo, repo_permission(repo), apply=apply, day=today())
     except (ThemeSectionError, OrchestrateDeferError) as exc:
         print(f"theme-close-done: REFUSED, no tracker read: {exc}", file=sys.stderr)
         return 1
+    if open_parents is not None:
+        open_parents.update(report.open_parents)
     print(render(repo, report, apply=apply), file=sys.stderr if report.refused else sys.stdout)
     return 1 if report.refused else 0

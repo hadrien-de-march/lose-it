@@ -10,6 +10,10 @@ wrote 66 GB, and on a loaded host one save took 20 s. Two rules bound that cost:
 - **Retention.** An answer is only ever served to the configuration that measured it (the ``<scope>|`` prefix of its
   key), so the entries of another configuration are kept one day, for a second checkout on the same host, and this
   configuration's seven. Before, each configuration change left a full copy behind for a week: 120 of those 132 MB.
+
+Two boards of one host may run at once. A save first takes in what another board saved since this one read the file (the
+newer of two answers to one key wins), so neither erases what the other paid GitHub calls for, and leaves out what that
+board dropped. A file that broke meanwhile is refused at every save until it is repaired, never written over.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from pathlib import Path
 from typing import Final
 
 from check_platform.rows import MeasureError
+from check_platform.state_lock import locked
 
 #: Entries of the run's own configuration older than this are dropped when the cache is saved.
 CACHE_RETENTION_SECONDS: Final = 7 * 86400
@@ -71,27 +76,66 @@ class AnswerCache:
         self._entries: dict[str, Entry] | None = None
         self._unsaved = False
         self._next_save = -math.inf
+        #: The file as this cache last read or wrote it, and the keys dropped and written since; a dropped one with the
+        #: instant up to which its answers are refused.
+        self._seen: tuple[int, int, int] | None = None
+        self._dropped: dict[str, float] = {}
+        self._written: set[str] = set()
+
+    def _stamp(self) -> tuple[int, int, int] | None:
+        try:
+            found = self._path.stat()
+        except FileNotFoundError:
+            return None
+        return found.st_ino, found.st_mtime_ns, found.st_size
+
+    def _read(self) -> dict[str, Entry]:
+        stamp = self._stamp()  # before the read: a file replaced meanwhile is read again at the next save
+        try:
+            loaded = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            loaded = {}
+        except (OSError, ValueError) as exc:
+            raise MeasureError(f"read {self._path}", f"cache unreadable ({exc}); delete it") from exc
+        entries = cache_entries(loaded, self._path)
+        self._seen = stamp  # only a file that could be read counts as seen
+        return entries
 
     def entries(self) -> dict[str, Entry]:
         if self._entries is None:
-            try:
-                loaded = json.loads(self._path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                loaded = {}
-            except (OSError, ValueError) as exc:
-                raise MeasureError(f"read {self._path}", f"cache unreadable ({exc}); delete it") from exc
-            self._entries = cache_entries(loaded, self._path)
+            self._entries = self._read()
         return self._entries
+
+    def _take_in(self) -> None:
+        """Follow what another board saved since this one last read or wrote the file: its new answers come in, except
+        those this one dropped or older, and the ones it dropped go, except those this one measured."""
+        mine = self.entries()
+        if self._stamp() == self._seen:
+            return
+        disk = self._read()
+        for key in mine.keys() - disk.keys() - self._written:
+            del mine[key]
+        for key, entry in disk.items():
+            held, at = mine.get(key), float(str(entry["at"]))
+            newer = held is None or at > float(str(held["at"]))
+            if newer and at > self._dropped.get(key, -math.inf):
+                mine[key] = entry
 
     def put(self, key: str, data: object) -> None:
         self.entries()[key] = {"at": self._now, "data": data}
+        self._dropped.pop(key, None)
+        self._written.add(key)
         self._changed()
 
     def drop(self, keys: Iterable[str]) -> None:
         if self._read_only:
             return
         for key in keys:
-            self.entries().pop(key, None)
+            held = self.entries().pop(key, None)
+            # The answer dropped can come from a board that started after this one, so be newer than ``now``.
+            measured = self._now if held is None else float(str(held["at"]))
+            self._dropped[key] = max(self._now, measured, self._dropped.get(key, -math.inf))
+            self._written.discard(key)
         self._changed()
 
     def _changed(self) -> None:
@@ -114,15 +158,23 @@ class AnswerCache:
         if self._read_only or not self._unsaved:
             return
         started = self._clock()
-        kept = {key: entry for key, entry in self.entries().items() if self._kept(key, entry)}
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        # One temporary file per process: two boards of one host may save at the same time.
+        self.entries()  # an unreadable file is named before anything is written beside it
+        with locked(self._path.parent):
+            self._take_in()
+            kept = {key: entry for key, entry in self.entries().items() if self._kept(key, entry)}
+            self._replace(kept)
+        self._entries, self._unsaved = kept, False
+        ended = self._clock()
+        self._next_save = ended + self._gap * (ended - started)
+
+    def _replace(self, kept: dict[str, Entry]) -> None:
+        # One temporary file per process: a board that died while saving leaves nothing another one writes into.
         tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps(kept), encoding="utf-8")
             os.replace(tmp, self._path)
         finally:
             tmp.unlink(missing_ok=True)
-        self._entries, self._unsaved = kept, False
-        ended = self._clock()
-        self._next_save = ended + self._gap * (ended - started)
+        self._seen = self._stamp()
+        self._dropped.clear()
+        self._written.clear()

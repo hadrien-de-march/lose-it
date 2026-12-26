@@ -68,20 +68,6 @@ jobs:
       run:
         working-directory: tested
     steps:
-      # hstack#6156: this repository names no runner class for the recorder apart from this job's, so one runner
-      # could take both, and a reused runner keeps what tested code left on it (the cached actions too). Nothing
-      # is tested and the recorder job never runs: the caller reads "no result". Set
-      # `agent_pytest.recorder_runner_labels`.
-      - name: Refuse to test without a recorder runner of its own
-        working-directory: ${{ github.workspace }}
-        env:
-          AGENT_PYTEST_OVERLAP: "one runner could take both the tested and the recorder job of agent-pytest.yml: the recorder labels ['ubuntu-latest'] share ['ubuntu-latest'] with the tested labels ['ubuntu-latest']. The pool reuses a runner job after job, so the recorder could run what tested code left on it (hstack#6156). Set `agent_pytest.recorder_runner_labels` (or `ci_control_workflow_runner_labels`, or `runner_targets: {profile: universal-pool}`, whose light tier is `pool-light`) to a runner class the tested job never uses."
-        run: |
-          echo "agent-pytest: REFUSED, no result: ${AGENT_PYTEST_OVERLAP}" >&2
-          # The caller reads this annotation's title (agent_pytest_remote.OVERLAP_TITLE) to name the setting.
-          echo "::error title=agent-pytest recorder overlap::set agent_pytest.recorder_runner_labels: ${AGENT_PYTEST_OVERLAP}"
-          exit 1
-
 
       # This workflow's own revision (github.workflow_sha), fetched fresh into `trusted/`: the caller dispatches the
       # default branch's copy of this file, so a PR cannot change that revision. Nothing an earlier job left at the
@@ -218,8 +204,8 @@ jobs:
     # Also when the tested job failed (a red test run is a result) or was cut short (then: no result, said). Never
     # (`false`) when one runner could take both jobs (hstack#6156, the tested job's first step says why): GitHub then
     # never assigns the recorder to a machine tested code may have run on.
-    if: ${{ false }}
-    runs-on: [ubuntu-latest]
+    if: ${{ !cancelled() }}
+    runs-on: [ubuntu-24.04]
     timeout-minutes: 10
     env:
       PYTHONDONTWRITEBYTECODE: "1"

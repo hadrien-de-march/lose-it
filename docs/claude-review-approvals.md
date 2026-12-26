@@ -69,7 +69,7 @@ The fleet row `fleet_claude_gate/<repository>` (section `fleet_claude_gate`) gra
 
 ## One plan account per review, and no bursts
 
-Founders' decisions, 2026-12-18 (hstack#6573): "One plan account, then API" and "plan has a hard cap to prevent bursts".
+Founders' decisions, 2026-12-18 (hstack#6573): one plan account, then the API key; and a hard cap on the plan login, to prevent bursts.
 
 - **One plan account per review.** A review uses at most one plan Claude rung (`claude`, `claude2`, `claude3`, `claude4` or `claude-fallback`). When it fails, times out or is exhausted, the cascade goes straight to `claude-api`; every later plan rung is skipped with `<rung>: skipped: one plan Claude account per review`.
 - **At most one plan-login review in flight per repository**, across every runner. The lock is the repository label `hstack-claude-plan-lock`: creating a label is atomic, so the run that creates it holds it, and deletes it after the cascade. A lock older than the review's whole budget (the longer of `AGENT_REVIEW_TOTAL_TIMEOUT_SECONDS` and the reviewer timeout) plus 10 minutes is a crashed run's and is taken over. Taking over and releasing both run under a second label, `hstack-claude-plan-lock-mutation`, and re-read the lock there; every delete names the label's node id as read, so two runs never both take over one expired lock (or guard), and a run never deletes a lock or guard a successor re-created. A failed label call quotes GitHub's own cause; only `already_exists` reads as another review's lock.

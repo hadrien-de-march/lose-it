@@ -2,5 +2,6 @@
   "search_heavy_roots": [],
   "full_rerun_rules": [],
   "launch_overload": {"enabled": true, "min_errors": 2, "window_minutes": 10},
-  "ask_first": {"folders": [], "production": {"databases": [], "servers": []}, "rules": [], "turned_off": []}
+  "ask_first": {"folders": [], "production": {"databases": [], "servers": []}, "rules": [], "turned_off": []},
+  "agent_sessions": {"kept": ["GH_TOKEN", "GITHUB_TOKEN", "*_CLAIM_TOKEN", "*_LEASE_TOKEN", "*_DEPLOY_LOCK_TOKEN", "HSTACK_WORKTREE_RELEASE_TOKEN", "HSTACK_WORKTREE_RELEASE_PRIVATE", "HSTACK_DEFERRAL_OWNER_TOKEN", "HSTACK_SECRETS_DIR", "*_TOKEN_FILE", "*_TOKENS_FILE", "*_KEY_FILE", "*_KEY_PATH", "*_KEYCHAIN_SERVICE", "HSTACK_RUNNER_TOKENS_REPOS_BASE", "HSTACK_RUNNER_TOKENS_REPO_GROUP", "HSTACK_RUNNER_TOKENS_REPO_DIR", "*_OUTPUT_TOKENS", "*_THINKING_TOKENS", "*_CONTEXT_TOKENS", "*_CAP_TOKENS", "GIT_CONFIG_KEY_*"], "secret_words": ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL", "PRIVATE", "COOKIE"]}
 }

@@ -73,6 +73,8 @@ QUALITY_KEYS = (
     "size_cap_exempt_paths",
     "full_tree_size_gate",
     "file_cap_crossing",
+    "size_merge_gate",
+    "block_size_cap",
     "doc_citations",
     "doc_citation_surfaces",
     "followup_closes_tracker",
@@ -136,7 +138,7 @@ def _safe_load(config_text: str, source: str) -> object:
             "(the size-cap policy lives in that file and is never guessed)"
         ) from exc
     try:
-        return yaml.safe_load(config_text)
+        return yaml.load(config_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # ten times faster
     except yaml.YAMLError as exc:
         raise KnobError(f"could not parse {source}: {exc}") from exc
 
@@ -247,6 +249,7 @@ def parse_block(raw: object, source: str) -> SizeCapPolicy:
     prefixes = _prefixes(raw.get("size_cap_exempt_paths", []), source)
     full_tree = _flag(raw.get("full_tree_size_gate", False), source)
     crossing = _flag(raw.get("file_cap_crossing", True), source, key="file_cap_crossing")
+    _flag(raw.get("size_merge_gate", True), source, key="size_merge_gate")  # read by size_merge_gate.py at a merge
     _patch_policy(raw, source)  # validated here too, so a malformed ratchet knob fails the size-cap gate alike
     _doc_policy(raw, source)  # likewise the citation knobs
     _followup_flag(raw, source)  # and the follow-up tracker knob

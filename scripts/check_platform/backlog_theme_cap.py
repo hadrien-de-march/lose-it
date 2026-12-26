@@ -7,7 +7,7 @@ posted since the ruling landed on open sections that, with it, crossed the cap (
 the writer refuses that, so a breach is two hosts racing or a hand post. Trackers already past the cap before the
 ruling keep draining and are not flagged.
 
-Rows ``issues_theme_split/<N>`` (OPERATOR RULING 2026-12-13, DECIDED c7666578944, "Grade first, then split") judge the
+Rows ``issues_theme_split/<N>`` (OPERATOR RULING 2026-12-13, DECIDED c7666578944: grade, then split) judge the
 seal-by-split rule (``_deferral_theme_split.split_problems``): each tracker an open theme tracker's moved section names
 (``Moved from #<N>``) that is CLOSED FAILs unless its ``Split into`` comment names trackers holding every one of its
 open sections verbatim. A tracker still open (a split in progress) is not judged.

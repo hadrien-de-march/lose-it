@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Is an OUTSTANDING converger outcome still the LIVE fact about ``main``?
 
-WHY THIS EXISTS (operator ruling 2026-09-03, "correct its logic")
-=================================================================
+WHY THIS EXISTS (operator ruling 2026-09-03)
+============================================
 The outcome ledger is deliberately STICKY: a terminal outcome stays
 outstanding until a human says they ACTED on it, and an outstanding
 ``verified_red`` makes a merge wrapper that gates on it REFUSE every

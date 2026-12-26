@@ -342,8 +342,8 @@ def _graded_row(ctx: Context, gates: list[Lane], bound: float, value: str, targe
     if max(lane.wall_seconds for lane in gates) < bound:
         return Row(LANE_ROW, SECTION, Status.PASS, f"{value}; no job record shows work at or over the bound; "
                    f"{measured.count}", target, measured.evidence or (prs,))
-    # PASS, not WARN: the operator's option reads "marks a run whose job setup and cleanup took far longer than usual
-    # as overloaded instead of FAIL, and shows that label. The board turns green after the next sync", and on this
+    # PASS, not WARN (operator decision): a run whose job setup and cleanup took far longer than usual is labelled
+    # overloaded instead of failing the row, and the board must turn green after the next sync, while on this
     # board a WARN is not green (TVM read a WARN count as not fully green on 2026-11-23). The lane met its target
     # on its own work; the host's relief is #4703 fixes 1 and 3, named in the value so the label is never silent.
     median_text = f"{measured.baseline:.0f}s" if measured.baseline is not None else "n/a"

@@ -13,11 +13,11 @@ guard never relaxes: a red fixed by moving its test to Mac-only must read as a
 new partition, or that red would block every refresh.
 
 The ASSIGNMENT fence (``partition_fence: assignment``, the default; OPERATOR
-RULING 2026-11-09 "Fingerprint the partition", ported from the reference
-consumer: "A proof counts when the file→shard assignment, computed by the
+RULING 2026-11-09, ported from the reference
+consumer): a proof counts when the file→shard assignment, computed by the
 verifier's own code over the target tree, is identical to the one its run used.
 An option-parsing or wall-check change then voids nothing, and a real
-re-partition still voids exactly what moved."). A head whose inputs differ from
+re-partition still voids exactly what moved. A head whose inputs differ from
 the target's ONLY in files whose whole effect on a shard job is its assignment
 (the suite-shards group's ``assignment_inputs``), beside subtractive ones that
 pass the test above, is no longer refused outright: each of its shard jobs
@@ -108,6 +108,10 @@ class PartitionFence:
         if theirs is None:
             return False
         return theirs == self.target or self._only_added(dict(set(theirs) - set(self.target)))
+
+    def identical(self, head: str) -> bool:
+        """The rule for a run of ``head`` that tested the target itself: every input the same, no superset."""
+        return self.compatible(head) and self.cache[head] == self.target
 
     def assignment_for(self, head: str) -> dict[str, str] | None:
         """The target's digests when ``head`` (read by :meth:`compatible` first) may prove by assignment, else

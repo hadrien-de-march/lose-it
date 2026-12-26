@@ -44,10 +44,22 @@ PYTEST_CONFIG: Final = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")
 #: bracket never closes is taken with the rest of the line, so it names no real test and nothing is waived on it.
 _ENTRY = re.compile(r"^(FAILED|ERROR) ((?:(?! -(?: |$))[^\[])+(?:\[.*?\])?(?= -(?: |$)|$)|.+)")
 _SUMMARY_HEADING = re.compile(r"^=+ short test summary info =+\s*$", re.MULTILINE)
+#: An object's repr: ``<T at 0x7f..>``, also with one ``<..>`` inside it, as in ``<function f.<locals>.g at 0x7f..>``.
+_REPR = re.compile(r"<(?=[^\s<>])(?:[^<>]|<[^<>]*>)*>")
+#: In a repr, a quoted text (the only group) or an address.
+_QUOTED_OR_ADDRESS = re.compile(r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|\bat 0x[0-9a-fA-F]+""")
+
+
+def _masked_repr(shown: re.Match[str]) -> str:
+    """The repr without its addresses. A text it quotes is a value (``<E.BAD: 'invalid byte at 0x10'>``) and stays, but
+    for the reprs in that text."""
+    return _QUOTED_OR_ADDRESS.sub(lambda part: _REPR.sub(_masked_repr, part[1]) if part[1] else "at 0x?", shown[0])
+
+
 #: The address in an object's repr, pytest's numbered temporary folder, xdist workers, and the folder the runner works
-#: in. A hexadecimal number anywhere else is a value: two of them are two failures.
-_MASKS: Final = (
-    (re.compile(r"\bat 0x[0-9a-fA-F]+"), "at 0x?"),
+#: in. A hexadecimal number anywhere else (``invalid byte at 0x10``) is a value: two of them are two failures.
+_MASKS: Final[tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...]] = (
+    (_REPR, _masked_repr),
     (re.compile(r"pytest-of-[^/\s]+/pytest-\d+"), "pytest-of-?/pytest-?"),
     (re.compile(r"\bgw\d+\b"), "gw?"),
     (re.compile(r"/[^\s'\":]*/_work/"), "?/_work/"),

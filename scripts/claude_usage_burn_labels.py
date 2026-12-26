@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import claude_usage_burn_scan as scanner
 from claude_usage_burn_model import BurnError, JsonObject, open_regular
 from claude_usage_burn_scan import _as_obj, classify_path, list_transcripts
 from claude_usage_json_prefix import JSON_UNICODE_ESCAPE, NonJson, is_partial_tail
@@ -68,9 +69,22 @@ def _name_of_kind(obj: JsonObject | None, kind: str) -> tuple[str, str] | None:
     return kind, present_label(f"{kind} {name}", obj[name])
 
 
+def _kept_names(path: Path) -> NameFound | None:
+    """The names the transcript cache keeps of ``path``, brought up to its end; None without a cache, or when the file
+    cannot be read (the read below then says why)."""
+    if scanner.CACHE is None:
+        return None
+    from claude_usage_burn_kept import transcript_names  # here: it applies this module's ``name_line``
+
+    return transcript_names(scanner.CACHE, path)
+
+
 def transcript_name_fails(path: Path, listed: bool = False) -> NameFound:
     """The LAST name of each kind in a main transcript and every unreadable name source, each with its record
     type ("" for the file); a ``listed`` path that is missing is a named failure."""
+    kept = _kept_names(path)
+    if kept is not None:
+        return kept
     names: dict[str, str] = {}
     fails: list[Fail] = []
     marks: dict[str, int] = {}
@@ -192,7 +206,7 @@ def classified_mains(root: Path, projects: dict[str, set[str]] | None = None
     """EVERY main transcript of each session as ``classify_path`` classifies them, and why the root could not be
     listed ("" when it was); ``projects`` receives that listing's index."""
     try:
-        paths = list_transcripts(root)
+        paths = scanner.listing(root, list_transcripts)
     except BurnError as exc:
         return {}, f"transcript listing of {root}: {exc}"
     index_session_projects(root, paths, {} if projects is None else projects)

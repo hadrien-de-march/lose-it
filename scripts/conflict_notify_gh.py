@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 import conflict_notice as cn
+from gh_backoff import AMBIGUOUS_MARKERS, PRIMARY_MARKERS, SECONDARY_MARKERS
 
 #: ``(argv after the gh binary, stdin)`` -> stdout; raises :class:`GhError` on a non-zero exit.
 GhCall = Callable[[Sequence[str], "str | None"], str]
@@ -29,8 +30,10 @@ REREAD_WAIT_SECONDS: Final = 5.0
 NOTICE_JQ: Final = f'.[] | select(.body | test("^{cn.MARKER_OPENING}")) | {{id, login: .user.login, body}} | @json'
 GH_TIMEOUT_SECONDS: Final = 120
 #: How the gh wrapper's quota floor words a refusal (exit 75), also when a helper quotes it in its own failure.
-REFUSED: Final = re.compile(r"hstack/gh: QUOTA (?:FLOOR|UNKNOWN) - ")
+REFUSED: Final = re.compile(r"hstack/gh: QUOTA (FLOOR|UNKNOWN) - ")
 RESET_IN: Final = re.compile(r"\(in (\d+) s\)")
+#: ``gh_quota_deferral.GITHUB_SPENT``, which ships only with the merge janitor; a test holds the two equal.
+GITHUB_SPENT: Final = (*SECONDARY_MARKERS, *AMBIGUOUS_MARKERS, *PRIMARY_MARKERS, "rate_limited")
 
 
 class GhError(RuntimeError):
@@ -38,25 +41,29 @@ class GhError(RuntimeError):
 
 
 class GhRefused(RuntimeError):
-    """The gh quota floor refused a call: it refuses every other call of this run too, until ``reset``.
+    """The gh quota floor or GitHub's rate limit refused a call: every other call of this run would be refused too.
 
-    ``reset`` is None when the refusal names none (the quota could not be read).
+    ``reset`` is None when the refusal names none; ``spent`` is False when the wrapper could not read the quota.
     """
 
-    def __init__(self, message: str, reset: datetime | None) -> None:
+    def __init__(self, message: str, reset: datetime | None, *, spent: bool) -> None:
         super().__init__(message)
         self.reset = reset
+        self.spent = spent
 
 
 def refusal(what: str, output: str) -> GhRefused | None:
     """The refusal quoted in a failed command's ``output``, in the wrapper's own words (the calls left, the floor, the
-    reset, or why the quota was unread); None when the command failed for another reason."""
+    reset, or why the quota was unread) or in GitHub's; None when the command failed for another reason."""
     quoted = REFUSED.search(output)
     if quoted is None:
-        return None
+        if not any(marker in output.lower() for marker in GITHUB_SPENT):
+            return None
+        return GhRefused(f"{what} was refused by GitHub's rate limit: {output.strip()[-400:]}", None, spent=True)
     wait = RESET_IN.search(output)
     reset = datetime.now(UTC) + timedelta(seconds=int(wait[1])) if wait else None
-    return GhRefused(f"{what} was refused by the gh quota floor: {output[quoted.start():].strip()}", reset)
+    return GhRefused(f"{what} was refused by the gh quota floor: {output[quoted.start():].strip()}", reset,
+                     spent=quoted[1] == "FLOOR")
 
 
 @dataclass

@@ -401,7 +401,8 @@ jobs:
         # those sections ticked on the theme trackers it references; one it closes (`Fixes #N`) closes once,
         # whatever is left (hstack#5572). A no-op in per_parent mode and for a PR naming no sections. ``always()``: a
         # failed reconcile above must not leave a merged follow-up's sections unticked. A dispatch naming one PR
-        # ticks it too, so a merge whose tick never ran is backfilled (founders' decision 2026-12-21).
+        # ticks it too, so a merge whose tick never ran is backfilled (founders' decision 2026-12-21); the daily sweep
+        # below makes a lost tick again by itself.
         if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != ''))
         env:
           WATCHDOG_PR: ${{ github.event.pull_request.number || inputs.pr }}
@@ -420,6 +421,8 @@ jobs:
         # The tick above closes a tracker at its last tick. One whose close failed there, or whose ticks are older
         # than that rule (founders' decision 2026-12-21), had nobody to close it: this pass asks the same rule of
         # every open theme tracker, a bounded number a run. A tracker it cannot read stays open and fails the step.
+        # Then it ticks the follow-ups merged in the last 7 days whose sections are still open on those trackers,
+        # by the rule of the tick above: a tick lost to a rate limit or a dead runner is made again here.
         if: always() && env.SWEEP == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

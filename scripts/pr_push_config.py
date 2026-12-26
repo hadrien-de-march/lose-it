@@ -142,17 +142,67 @@ def _load_pr_push_policy(config_path: Path) -> PRPushPolicy:
 
 
 def configured_static_preflight(target_root: Path) -> tuple[str, ...] | None:
-    """``pr_push.static_preflight`` of ``target_root``'s ``.hstack.yaml``, or None.
+    """The checks ``target_root``'s ``.hstack.yaml`` lists under ``pr_push.static_preflight``, or None.
 
-    None when the repository has no ``.hstack.yaml`` (nothing configured: the
-    caller runs its own default list). Raises :class:`ConfigUnavailableError`
-    when the file exists but cannot be read, for the reason given there; the
-    caller decides, loudly, what to do about it.
+    None when the repository lists none (no file, or no such key): the caller
+    runs its own default list. The policy then holds the default of the
+    INSTALLED ``hstack``, which can be newer than this script and name a check
+    it does not have, or older and lack one it has. A list in the file is
+    returned as it stands. Raises :class:`ConfigUnavailableError` when the file
+    exists but cannot be read, for the reason given there; the caller decides,
+    loudly, what to do about it.
     """
     config_path = target_root / ".hstack.yaml"
     if not config_path.is_file():
         return None
-    return _load_pr_push_policy(config_path).static_preflight
+    listed = _load_pr_push_policy(config_path).static_preflight
+    return listed if _lists_static_preflight(config_path) else None
+
+
+def _lists_static_preflight(config_path: Path) -> bool:
+    """Whether the file itself has the key; ``load_config`` has accepted the file by now."""
+    import yaml
+
+    block = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("pr_push")
+    return block is not None and "static_preflight" in block
+
+
+class DeclaredCheck(Protocol):
+    """The fields of ``hstack.pr_push_preflight_checks_policy.PreflightCheck`` the scripts read."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def command(self) -> tuple[str, ...]: ...
+    @property
+    def remedy(self) -> str: ...
+    @property
+    def cwd(self) -> str: ...
+    @property
+    def needs(self) -> tuple[str, ...]: ...
+    @property
+    def reads(self) -> tuple[str, ...]: ...
+    @property
+    def python(self) -> str: ...
+    @property
+    def uses_base(self) -> bool: ...
+
+
+def configured_preflight_checks(target_root: Path) -> tuple[tuple[DeclaredCheck, ...], str]:
+    """``pr_push.preflight_checks`` of ``target_root``'s ``.hstack.yaml``, and the repository's env prefix.
+
+    Raises :class:`ConfigUnavailableError` when the file exists but cannot be read: the preflight then refuses. An
+    installed ``hstack`` that predates the key refuses a config that declares it, so a missing field means none.
+    """
+    config_path = target_root / ".hstack.yaml"
+    if not config_path.is_file():
+        return (), ""
+    checks = getattr(_load_pr_push_policy(config_path), "preflight_checks", ())
+    if not checks:
+        return (), ""
+    from hstack.config import load_config
+
+    return checks, load_config(config_path).repo.env_var_prefix
 
 
 def configured_lane(target_root: Path) -> tuple[int, int, int]:

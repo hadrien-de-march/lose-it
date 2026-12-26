@@ -260,7 +260,7 @@ def _reads_env_file(name: str, args: Sequence[str]) -> bool:
     return any(env_file(a) for a in operands)
 
 
-def _ssh_script(args: Sequence[str]) -> str:
+def ssh_script(args: Sequence[str]) -> str:
     """The remote command of ``ssh <args>``: every word after the destination, joined as the remote shell reads it."""
     i = 0
     while i < len(args) and args[i].startswith("-") and args[i] != "--":
@@ -276,7 +276,7 @@ def _unreadable_substitution(words: Sequence[str]) -> bool:
     return any(("$(" in w or "`" in w) and SECRET_WORDS.search(w) for w in words)
 
 
-def _secret_run_command(words: Sequence[str]) -> list[str]:
+def secret_run_command(words: Sequence[str]) -> list[str]:
     """The command ``hstack secret run <name>... -- <command>`` starts, else none. Python may run hstack too: as a
     module (``python3 -m hstack``, ``-mhstack``, ``-Im hstack.cli``) or by the path of its script."""
     name = name_of(words)
@@ -298,10 +298,10 @@ def _wrapped_kind(name: str, words: list[str], script_kind: ScriptKind, remote: 
     if name == "eval":
         return script_kind(" ".join(words[1:]), remote)
     if name == "ssh":
-        return script_kind(_ssh_script(words[1:]), True)
+        return script_kind(ssh_script(words[1:]), True)
     if name in _RUNNERS and _RUNNERS[name] & set(words[1:]):
         return max((stage_kind(words[i:], script_kind, True) for i in range(2, len(words))), default=NONE)
-    launched = _secret_run_command(words)
+    launched = secret_run_command(words)
     return stage_kind(launched, script_kind, remote) if launched else NONE
 
 
@@ -334,5 +334,5 @@ def interprets_stdin(raw: Sequence[str]) -> bool:
     name = name_of(words)
     if name in _SHELLS:
         return inner_script(words) is None
-    launched = _secret_run_command(words)
+    launched = secret_run_command(words)
     return interprets_stdin(launched) if launched else name == "ssh" or name in _RUNNERS

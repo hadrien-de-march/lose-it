@@ -225,7 +225,7 @@ def _action(late: Head, workflow: str, repo: str) -> str:
                 f"or zero jobs) and cannot be retried: run the documented re-check {_code_span(command)} once, then "
                 "read its jobs; if it fails the same way, fix the workflow file before anything else")
     return (f"no run exists to rerun: check `{workflow}`'s triggers and path filters against PR #{late.pr}. A runless "
-            "head fails closed and is escalated (CLAUDE.md \"CI retries preserve PR state and head identity\"): post "
+            "head fails closed and is escalated (CI retries preserve PR state and head identity): post "
             f"`USER DECISION REQUIRED:` on PR #{late.pr} naming head {late.sha[:12]}. Never push an empty commit, "
             "close and reopen the PR, or dispatch a workflow to make a run appear")
 

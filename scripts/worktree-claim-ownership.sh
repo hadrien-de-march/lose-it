@@ -2,7 +2,7 @@
 # worktree-claim helpers: when an agent is OVER and when a caller may release a slot it does not stand in
 # (hstack#4316). Sourced by worktree-claim-clean.sh and worktree-claim-release.sh.
 #
-# Operator ruling 2026-11-14 ~15:05 Paris, "Release + reap, full default": a slot is released when its agent
+# Operator ruling 2026-11-14 ~15:05 Paris: a slot is released when its agent
 # ends, the reaper takes the CLEAN, PUSHED trees of finished agents (their PR may still be open: the branch stays
 # on the remote, so nothing is lost and the tree is recreated on demand), and a full checkout stays the default.
 #

@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from actor_budgets_credit import layout_name
 from actor_budgets_history import Line, parse_time, read_log, timed_line
+from actor_resources_config import Layout
 
 #: ``taken_at`` as ``json.dumps`` writes it, spaced or compact. Inside a JSON string its quotes would be escaped.
 _STAMP = re.compile(rb'"taken_at"\s*:\s*"([^"\\]*)"')
@@ -60,3 +63,14 @@ def newest_due(log: Path, now: datetime.datetime) -> Newest:
         future.append(str(found[1].get("taken_at")))
         fallback = fallback or found[1]
     return Newest(fallback, unreadable, tuple(future))
+
+
+def unseen_causes(line: Line, layout: Layout, repo: str, resources: Sequence[str]) -> dict[str, str]:
+    """resource -> why ``line`` says nothing of an actor of ``repo`` it has no row for: it holds no row of ``repo`` at
+    all, of any runtime. Empty when it holds one: the measure then saw the repo, and an absent actor of it was idle."""
+    rows = line.get("actors")
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and (layout_name(layout, str(row.get("repo") or "")) or row.get("repo")) == repo:
+            return {}
+    return dict.fromkeys(resources, f"the newest measure has no row for any actor of {repo}, so whether this one was "
+                                    "idle or was not measured is unknown")

@@ -4,16 +4,19 @@
 # Operator decision 2026-11-03 on hstack#3856: a merge no longer cancels the targeted shards (.hstack.yaml
 # merge_gate.run_after_merge_checks), and "a red result is posted on the merged PR and filed as an issue to fix".
 # ci.yml's `pytest-targeted (report)` and `quality (report)` jobs run this only when their lane failed. Before the
-# merge, the PR's own red rows are the report, so this exits 0 having posted nothing.
+# merge, the PR's own red rows are the report, so this exits 0 having posted nothing. So it does for a run of a commit
+# that is not the one that merged (an old run started again): its tests say nothing about the merged code.
 #
 # Env: REPO (owner/name), PR_NUMBER, RUN_ID, RUN_URL; LANE, the lane's check name (default pytest-targeted); gh
 # authenticated through GH_TOKEN.
-# Exit 0: posted, or nothing to post. Exit 1: an answer it could not read (it never guesses "not merged").
+# Exit 0: posted, or nothing to post. Exit 1: an answer it could not read (it never guesses "not merged"), or a report
+# posted without the failed jobs, because the run lists none.
 set -euo pipefail
 : "${REPO:?}" "${PR_NUMBER:?}" "${RUN_ID:?}" "${RUN_URL:?}"
 LANE="${LANE:-pytest-targeted}"
 
-merged="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.merged')"
+pr="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '"\(.merged) \(.head.sha)"')"
+read -r merged merged_head <<< "$pr"
 case "$merged" in
   false)
     echo "${LANE}-report: PR #${PR_NUMBER} is not merged; its own red rows are the report."
@@ -25,10 +28,24 @@ case "$merged" in
     exit 1
     ;;
 esac
+run_head="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq '.head_sha')"
+for sha in "$merged_head" "$run_head"; do
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error title=${LANE}-report::merged head '${merged_head}' of PR #${PR_NUMBER}, head '${run_head}' of run ${RUN_ID}: not two commit ids; refusing to guess which commit was tested." >&2
+    exit 1
+  fi
+done
+if [[ "$run_head" != "$merged_head" ]]; then
+  echo "${LANE}-report: run ${RUN_ID} tested ${run_head}, and PR #${PR_NUMBER} merged ${merged_head}; nothing to post."
+  exit 0
+fi
 
 failed="$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
   --jq ".jobs[] | select((.name == \"${LANE}\" or (.name | startswith(\"${LANE} (\"))) and .conclusion == \"failure\") | .name")"
+status=0
 if [[ -z "$failed" ]]; then
+  echo "::error title=${LANE}-report::run ${RUN_ID} of PR #${PR_NUMBER} lists no failed ${LANE} job, though this report runs only after one; the issue names none: ${RUN_URL}" >&2
+  status=1
   failed="(no failed job row could be read; see the run)"
 fi
 title="${LANE} is red after the merge of #${PR_NUMBER}"
@@ -51,3 +68,4 @@ fi
 gh pr comment "$PR_NUMBER" --repo "$REPO" \
   --body "${LANE} finished red after this PR merged (${RUN_URL}); filed as #${issue}." > /dev/null
 echo "${LANE}-report: PR #${PR_NUMBER} merged with a red ${LANE} run; reported in issue #${issue}."
+exit "$status"

@@ -47,6 +47,7 @@ from gh_quota_credential import (
     bucket_host,  # noqa: E402
 )
 from gh_quota_ledger import TOKEN_SHAPES
+from gh_quota_pages import PagedRead, wants_count
 from gh_quota_seen import reading_digest, record, seen_path, token_identity
 from gh_quota_status import StatusRead, wants_status
 
@@ -290,15 +291,18 @@ def _porcelain(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: 
 
 
 def prepare(real_gh: str, argv: Sequence[str], env: Mapping[str, str], root: Path,
-            events: CacheEvents | None = None) -> CachedRequest | StatusRead | PorcelainRequest | None:
+            events: CacheEvents | None = None) -> CachedRequest | StatusRead | PagedRead | PorcelainRequest | None:
     """Prepare an eligible GET; unknown identities preserve stdout/exit code and queue a cache warning.
 
     An ineligible call returns ``None`` with ``events.bypass`` naming why, for the call ledger, or, for a
-    ``--include`` read, a ``StatusRead`` that relays its stdout unchanged and keeps its HTTP status (hstack#6796)."""
+    ``--include`` read, a ``StatusRead`` that relays its stdout unchanged and keeps its HTTP status (hstack#6796),
+    or for a paginated one a ``PagedRead`` that counts its requests."""
     events = events or CacheEvents(root / "etag-cache")
     request = _request(argv, env)
     if isinstance(request, str):
         events.bypass = request
+        if wants_count(argv, env):
+            return PagedRead(argv, env, events)
         held = _porcelain(real_gh, argv, env, root, events)
         if held is not None:
             return held

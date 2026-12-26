@@ -138,7 +138,7 @@ _preserve_holder_pids() {
   local wt_path="$1" sname="$2" lsof_rc=0 out="" out_diag
   if command -v lsof >/dev/null 2>&1; then
     # An unlocked survey reads the shared snapshot's pids (hstack#5680); the locked step walks the slot.
-    _survey_snapshot_pids out "$wt_path" || _worktree_capture out out_diag lsof +D "$wt_path" -F p || lsof_rc=$?
+    _survey_snapshot_pids out "$wt_path" || _worktree_capture out out_diag _wc_few_files lsof +D "$wt_path" -F p || lsof_rc=$?
     out="$(printf '%s\n' "$out" | sed -n 's/^p\([0-9][0-9]*\)$/\1/p' | sort -un)"
   fi
   # hstack#3388: holders that name the slot only in argv/PYTHONPATH/VIRTUAL_ENV (no cwd, no open file).

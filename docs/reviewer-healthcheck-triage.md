@@ -45,7 +45,7 @@ The canonical reviewer cascade (operator directive 2026-09-22) is `codex` → `g
 
 ## Codex weekly-headroom gate — a codex rung never spends extra credits
 
-OPERATOR RULING 2026-10-05, verbatim: *"I want to use codex up to the weekly limit, and not use the extra credits. Add a hook that checks that weekly limit is not reached before using it. Make it used only if there is more than 5% weekly limit left."*
+OPERATOR RULING 2026-10-05: Codex is used up to its weekly limit and never on extra credits. A hook checks the weekly limit before each use, and Codex runs only with more than 5 % of the weekly limit left.
 
 A ChatGPT-plan Codex account past its weekly allowance does NOT refuse: `codex exec` keeps answering and draws on purchased credits (measured that day: `used_percent: 100` on the weekly window, `credits.has_credits: true`, reviews still served). The refusal-based quota detection can therefore never see it. So `agent-review.sh` asks first: before ANY codex invocation — the `--healthcheck` ping, the pre-stage probe and the review itself — `codex_weekly_headroom_gate` runs the sibling `codex_weekly_headroom.py` with the runner's `CODEX_HOME` (`$CODEX_HOME` or `~/.codex`). The helper makes one free, read-only `GET https://chatgpt.com/backend-api/wham/usage` with the token from `auth.json` (sent in a header from the process — never printed, never in argv; `auth.json` is written only by the token refresh below) and reads the WEEKLY window, identified by `limit_window_seconds == 604800`, never by position (it is `primary_window` on some plans and `secondary_window`, behind a 5-hour primary, on others). Headroom is `100 - used_percent`. A cascade run asks once per rung.
 

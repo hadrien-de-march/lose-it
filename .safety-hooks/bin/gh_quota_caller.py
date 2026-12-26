@@ -57,6 +57,12 @@ INLINE_CODE = {
     "ruby": re.compile(r"-|-[acnplsw]*e.*", re.DOTALL),
 }
 NO_SCRIPT = "(no script file)"
+#: macOS: the ``sysctl`` name of a process's arguments (CTL_KERN, KERN_PROCARGS2) and its ``kern.argmax``, the most
+#: they and the environment take together; the ``proc_pidinfo`` flavour whose 136-byte answer holds the parent pid at
+#: byte 16.
+KERN_PROCARGS2, ARGUMENT_BYTES = (1, 49), 1024 * 1024
+PROC_PIDTBSDINFO, BSDINFO_BYTES = 3, 136
+PS_PRINTS_AS_IS = re.compile(rb"[ -\[\]-~]+")
 
 Words = Sequence[str]
 
@@ -145,13 +151,52 @@ def is_gh_layer(words: Words, groups: Collection[str], verbs: Collection[str],
     return len(words) > 3 and words[2] in groups and words[3] in verbs
 
 
+def command_line(raw: bytes) -> str:
+    """The line ``ps -ww -o command=`` prints for one ``KERN_PROCARGS2`` answer of macOS (the number of arguments, the
+    program's path, NUL padding, the arguments, the environment), or ``""`` when only ``ps`` can say: an answer that is
+    cut off or blank, and a line ``ps`` would escape (a control character, a backslash, a byte outside ASCII)."""
+    count = int.from_bytes(raw[:4], sys.byteorder)
+    words = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+    line = b" ".join(words[:count]) if 0 < count < len(words) else b""  # each argument ends with a NUL
+    return line.decode("ascii") if line.strip() and PS_PRINTS_AS_IS.fullmatch(line) else ""
+
+
+def _kernel_answer(column: str, pid: int) -> str:
+    """What ``ps`` prints for ``pid``, read from the macOS kernel without starting a process; ``""`` when the kernel
+    does not answer (the process is gone, or another user's) or the platform is another, so that ``ps`` is asked."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import ctypes  # 4 ms, on the one platform without /proc
+
+        system = ctypes.CDLL(None)
+    except (ImportError, OSError):
+        return ""  # a Python built without it: ps gives the same answer
+    buffer = ctypes.create_string_buffer(ARGUMENT_BYTES)
+    if column == "ppid=":
+        size = system.proc_pidinfo(pid, PROC_PIDTBSDINFO, ctypes.c_uint64(0), buffer, BSDINFO_BYTES)
+        return str(int.from_bytes(buffer[16:20], sys.byteorder)) if size == BSDINFO_BYTES else ""
+    used = ctypes.c_size_t(ARGUMENT_BYTES)
+    failed = system.sysctl((ctypes.c_int * 3)(*KERN_PROCARGS2, pid), 3, buffer, ctypes.byref(used), None,
+                           ctypes.c_size_t(0))
+    # An answer longer than the buffer keeps its END, the environment, which must never be read as the arguments.
+    return "" if failed or used.value >= ARGUMENT_BYTES else command_line(ctypes.string_at(buffer, used.value))
+
+
 def _ps(column: str, pid: int) -> subprocess.CompletedProcess[str]:
-    """One column of ``pid``, asked once per gh call: the App identity and the ledger both name the caller."""
+    """One column of ``pid``, asked once per gh call: the App identity and the ledger both name the caller. ``ps`` is
+    started only when the kernel's own answer is missing or would read differently (2026-12-24: every gh call on the
+    shared Mac started it one to three times, about 25,000 calls an hour)."""
     from gh_quota_credential import once  # beside this file
 
-    return once(("ps", column, str(pid)),
-                lambda: subprocess.run(["ps", "-ww", "-o", column, "-p", str(pid)], capture_output=True, text=True,
-                                       timeout=5, check=False))
+    def ask() -> subprocess.CompletedProcess[str]:
+        argv = ["ps", "-ww", "-o", column, "-p", str(pid)]
+        known = _kernel_answer(column, pid)
+        if known:
+            return subprocess.CompletedProcess(argv, 0, known + "\n", "")
+        return subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False)
+
+    return once(("ps", column, str(pid)), ask)
 
 
 def parent_words(pid: int) -> list[str]:

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# worktree-claim: the ONE sweep shared by the claims that are over their disk budget. Sourced by worktree-claim-budget.sh; not
-# executable on its own.
+# worktree-claim: the time one claim may take before it answers, and the ONE sweep shared by the claims that are over
+# their disk budget. Sourced by worktree-claim-budget.sh; not executable on its own.
 #
 # Measured in a consumer repository on 2026-12-23, 21:12 to 00:10 Paris, at load ~500 on 16 cores: eight claims over budget
 # each ran the whole auto-safe sweep of the same 120 to 220 folders, at the same time. One took about three hours, freed
@@ -15,20 +15,33 @@
 #    refuses, and the sweep goes on for the next claim. So the limit never meets a removal, and a pool that takes an hour
 #    to survey is surveyed to its end instead of being started again from its first folder by every claim.
 #  * WHICH folder may go is decided by ``clean --auto-safe`` alone, as before, restricted to the pool root.
-#  * A claim inside a caller's mutex transaction cannot wait for a sweep that needs that mutex: it uses a fresh result,
-#    or sweeps in its own process under the mutex it holds, and the limit then stops that sweep between two folders.
+#  * A claim inside a caller's mutex transaction cannot wait for a sweep that needs that mutex, and never sweeps under
+#    it: every claim of the host would wait for that walk. It uses a fresh result, or refuses and says so.
 #
 # State, per pool root, in ${LOCK_PREFIX}-budget-sweep-<checksum of the root>/, private to this user:
 #   flight     the kernel lock's file          progress   "<surveyed> <folders> <released> <freed KiB>"
 #   sweeper    the sweep's pid, start time     result     end (epoch), status, summary
 #   sweep.log  the output of the latest sweeps, a line per folder; emptied by _claim_budget_begin_log
 
+# The limit of a whole claim. Measured in a consumer repository on 2026-12-24: claims waited 1 h 39 to 4 h 28 for a
+# cleanup of the pool they ran themselves. Each step that can wait or walk takes what is left of CLAIM_TIME_LIMIT: the
+# shared sweep, the cleanup of an exhausted pool, the sizes in a refusal, and the wait for the mutex. Work on the slot
+# the claim has taken (fetch, checkout) is not cut: it would be lost. What a cleanup did not reach is the hourly reclaim's.
+# UNVALIDATED: 120 s, what an agent's own shell call allows by default.
+claim_limit_env_var_name="${repo_env_prefix:-HSTACK}_WORKTREE_CLAIM_LIMIT_SECONDS"
+CLAIM_TIME_LIMIT="${!claim_limit_env_var_name:-${HSTACK_WORKTREE_CLAIM_LIMIT_SECONDS:-120}}"
+# UNVALIDATED: what a cleanup leaves of the limit for the steps after it, and the shortest wait for the mutex.
+CLAIM_ANSWER_RESERVE_SECONDS=30
+# How long past its own cap the claim lets a cleanup write its summary.
+CLAIM_CLEAN_GRACE_SECONDS=5
+CLAIM_BEGAN_AT="$SECONDS" CLAIM_LEFT=0
+
 # UNVALIDATED: ten minutes. A folder becomes reapable after hours without a heartbeat and the measure is hourly, so a
 # second survey this soon finds what the first one found; a release meanwhile is credited by the check itself.
 CLAIM_BUDGET_SWEEP_FRESH_SECONDS=600
-# UNVALIDATED: 240 s, long enough for a sweep on a quiet host, short enough that a refused agent hears it in minutes.
+# UNVALIDATED: 90 s, the claim's limit less its reserve; never more than what is left of that limit.
 claim_budget_sweep_limit_env_var_name="${repo_env_prefix:-HSTACK}_WORKTREE_BUDGET_SWEEP_LIMIT_SECONDS"
-CLAIM_BUDGET_SWEEP_LIMIT="${!claim_budget_sweep_limit_env_var_name:-${HSTACK_WORKTREE_BUDGET_SWEEP_LIMIT_SECONDS:-240}}"
+CLAIM_BUDGET_SWEEP_LIMIT="${!claim_budget_sweep_limit_env_var_name:-${HSTACK_WORKTREE_BUDGET_SWEEP_LIMIT_SECONDS:-90}}"
 CLAIM_BUDGET_SWEEP_SAY_EVERY=30
 # worktree_clean_flight.ALREADY_RUNNING_RC: another sweep of this pool root holds the flight.
 CLAIM_BUDGET_SWEEP_RUNNING_RC=8
@@ -38,8 +51,70 @@ CLAIM_BUDGET_SWEEP_RETRY_SECONDS=15
 CLAIM_SWEEP_DIR="" CLAIM_SWEEP_PID="" CLAIM_SWEEP_LAUNCHED="" CLAIM_SWEEP_RETRY_AT=0 CLAIM_SWEEP_SAID=""
 CLAIM_SWEEP_REAPED=""  # how the refusal names the reap: "after reaping", or that it is not finished
 
+_claim_limit_check() {
+  [[ ! "$CLAIM_TIME_LIMIT" =~ ^[1-9][0-9]{0,5}$ ]] || return 0
+  echo "ERROR: worktree-claim: ${claim_limit_env_var_name} (or HSTACK_WORKTREE_CLAIM_LIMIT_SECONDS) must be a whole number of seconds from 1 to 999999; got '${CLAIM_TIME_LIMIT}'. Nothing was claimed." >&2
+  return 1
+}
+
+# ``_claim_limit_left <reserve> <least>``: set CLAIM_LEFT to the seconds left of the claim's limit, less RESERVE, and at
+# least LEAST.
+_claim_limit_left() {
+  CLAIM_LEFT=$((CLAIM_TIME_LIMIT - (SECONDS - CLAIM_BEGAN_AT) - $1))
+  [[ "$CLAIM_LEFT" -ge "$2" ]] || CLAIM_LEFT="$2"
+}
+
+# ``_claim_run_for <seconds> <command...>``: the command, ended by SIGALRM after that long. For reads only.
+_claim_run_for() {
+  python3 -c 'import os, signal, sys
+signal.alarm(int(sys.argv[1]))
+os.execvp(sys.argv[2], sys.argv[2:])' "$@"
+}
+
+# Unlocked parent, in _claim_after_deferred_clean's scope: one auto-safe cleanup, of the whole pool for the scope "disk",
+# else of this agent's slots, as a command in a process group of its own. Never a subshell: there ``$$`` stays the
+# claim's pid, and the live-process check, which reads /proc/$$ on Linux, keeps every folder once the claim has ended.
+# It stops between two folders at its cap; the claim does not wait past that, so a removal
+# under way is ended by that process, never cut. Sets clean_output, clean_diag and, when the claim went on without it,
+# clean_unfinished (its pid) and clean_log: its output then stays in that folder, which the refusal names, because what
+# it says after the answer is said nowhere else. Returns the cleanup's status, 0 for one still at its last folder.
+_claim_clean_within_limit() {
+  local out diag pid stop rc=0
+  local -a sweep=("$BASH" "$_wc_entry" clean --claim-cleanup --auto-safe)
+  [[ "$1" == disk ]] || sweep+=("$agent")
+  clean_log="$(mktemp -d "${TMPDIR:-/tmp}/hstack-claim-cleanup.XXXXXX")" || return 1
+  out="${clean_log}/clean.out" diag="${clean_log}/clean.err"
+  _claim_limit_left "$CLAIM_ANSWER_RESERVE_SECONDS" 1
+  stop=$((SECONDS + CLAIM_LEFT + CLAIM_CLEAN_GRACE_SECONDS))
+  echo "worktree-claim: one auto-safe cleanup pass, at most ${CLAIM_LEFT} s of this claim's ${CLAIM_TIME_LIMIT} s (${claim_limit_env_var_name})." >&2
+  set -m
+  "${sweep[@]}" "--max-seconds=${CLAIM_LEFT}" </dev/null >"$out" 2>"$diag" &
+  pid=$!
+  set +m
+  while kill -0 "$pid" 2>/dev/null && [[ "$SECONDS" -lt "$stop" ]]; do sleep 0.2; done
+  if kill -0 "$pid" 2>/dev/null; then clean_unfinished="$pid"; else wait "$pid" || rc=$?; fi
+  clean_output="$(<"$out")" && clean_diag="$(<"$diag")" || return 1
+  [[ -n "$clean_unfinished" ]] || rm -rf -- "$clean_log"
+  return "$rc"
+}
+
+# What the cleanup of a refused claim did not do, and what to do about it. Nothing when it surveyed every folder.
+_claim_report_cleanup_left() {
+  local left=""
+  [[ ! "$clean_output" =~ not_surveyed=([0-9]+) ]] || left="${BASH_REMATCH[1]} claimed folder(s) were not looked at"
+  [[ -z "$clean_unfinished" ]] || left="it was still at one folder, which process ${clean_unfinished} finishes before it stops, and the folders after that one were not looked at (what it says until then: ${clean_log})"
+  [[ -n "$left" ]] || return 0
+  echo "worktree-claim: the cleanup did not reach the end of the pool in the time of a claim (${claim_limit_env_var_name}=${CLAIM_TIME_LIMIT}): ${left}. They are left to the hourly reclaim. Claim again after it, or run the whole cleanup outside a claim now: bash ${_wc_entry} clean --auto-safe" >&2
+}
+
+# The wait limit of a claim over its budget: checked, then cut to what is left of the claim's own limit.
 _claim_budget_check_sweep_limit() {
-  [[ ! "$CLAIM_BUDGET_SWEEP_LIMIT" =~ ^[1-9][0-9]{0,5}$ ]] || return 0
+  if [[ "$CLAIM_BUDGET_SWEEP_LIMIT" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    _claim_limit_left "$CLAIM_ANSWER_RESERVE_SECONDS" 1
+    [[ "$CLAIM_BUDGET_SWEEP_LIMIT" -gt "$CLAIM_LEFT" ]] || return 0
+    CLAIM_BUDGET_SWEEP_LIMIT="$CLAIM_LEFT" claim_budget_sweep_limit_env_var_name="$claim_limit_env_var_name"
+    return 0
+  fi
   echo "ERROR: worktree-claim: ${claim_budget_sweep_limit_env_var_name} (or HSTACK_WORKTREE_BUDGET_SWEEP_LIMIT_SECONDS) must be a whole number of seconds from 1 to 999999; got '${CLAIM_BUDGET_SWEEP_LIMIT}'. Nothing was claimed." >&2
   return 1
 }
@@ -139,6 +214,10 @@ _claim_budget_begin_log() {
 # ``clean`` as a command: ``--budget-sweep=<pool root>`` is the internal form a claim starts, without the merged-PR step,
 # which spans every pool and asks GitHub (worktree-claim-merged.sh).
 cmd_clean_command() {
+  if [[ "${1:-}" == --claim-cleanup ]]; then  # internal: _claim_clean_within_limit, without the merged-PR step
+    cmd_clean "${@:2}"
+    return
+  fi
   if [[ "${1:-}" != --budget-sweep=* ]]; then
     CLEAN_RUNS_MERGED_STEP=1
     cmd_clean "$@"
@@ -156,8 +235,7 @@ cmd_clean_command() {
 }
 
 # Sweep this pool root in this process, recorded for the claims that wait. Only a survey that reached the last folder
-# leaves a result: one that the transaction's limit or a failed locked step stopped would keep the next claim from
-# sweeping the rest.
+# leaves a result: one that a failed locked step stopped would keep the next claim from sweeping the rest.
 _claim_budget_run_sweep() {
   local rc=0 start="" CLEAN_OWN_ROOT="$WORKTREE_ROOT" CLEAN_PROGRESS_FILE="${CLAIM_SWEEP_DIR}/progress" CLEAN_SLOTS_TOTAL
   if _claim_budget_sweeper; then
@@ -170,8 +248,7 @@ _claim_budget_run_sweep() {
   _claim_budget_write progress "0 ${CLEAN_SLOTS_TOTAL} 0 0" || return 1
   cmd_clean --auto-safe || rc=$?
   CLAIM_SWEEP_SAID="$(_claim_budget_progress)"
-  if _claim_budget_complete_status "$rc" \
-     && [[ -z "${CLEAN_DEADLINE_EPOCH:-}" || "$(date +%s)" -lt "$CLEAN_DEADLINE_EPOCH" ]]; then
+  if _claim_budget_complete_status "$rc"; then
     _claim_budget_write result "$(date +%s)" "$rc" "$CLAIM_SWEEP_SAID" || return 1
   fi
   rm -f -- "${CLAIM_SWEEP_DIR}/progress" "${CLAIM_SWEEP_DIR}/sweeper"  # the result is written first: a waiter sees it
@@ -235,7 +312,7 @@ _claim_budget_share_sweep() {
   if _claim_budget_fresh_result; then
     echo "worktree-claim: ${CLAIM_SWEEP_SAID}; it is not swept again within ${CLAIM_BUDGET_SWEEP_FRESH_SECONDS} s." >&2
   elif [[ -n "${HSTACK_WORKTREE_MUTATION_FD+x}" ]]; then
-    _claim_budget_sweep_in_transaction
+    _claim_budget_say_no_sweep_in_transaction
   else
     local how
     how="starting the sweep of its $(_claim_budget_count_folders) folders"
@@ -247,19 +324,12 @@ _claim_budget_share_sweep() {
   return 0
 }
 
-# Inside a caller's transaction: this claim holds the mutex a separate sweep would need at every folder.
-_claim_budget_sweep_in_transaction() {
-  local rc=0
-  if _claim_budget_sweeper; then
-    CLAIM_SWEEP_REAPED="before the end of the reap of"
-    CLAIM_SWEEP_SAID="a sweep of that pool is running (pid ${CLAIM_SWEEP_PID}, $(_claim_budget_progress)) and needs the mutex this claim's caller holds, so it was not waited for"
-    return 0
-  fi
-  echo "worktree-claim: sweeping its $(_claim_budget_count_folders) folders under the mutex its caller holds, at most ${CLAIM_BUDGET_SWEEP_LIMIT} s." >&2
-  CLEAN_DEADLINE_EPOCH=$(($(date +%s) + CLAIM_BUDGET_SWEEP_LIMIT))
-  _claim_budget_run_sweep >&2 || rc=$?
-  CLEAN_DEADLINE_EPOCH=""
-  CLAIM_SWEEP_SAID="its own sweep, inside its caller's transaction, ended with status ${rc} (${CLAIM_SWEEP_SAID})"
+# Inside a caller's transaction: this claim's caller holds the mutex a sweep needs at every folder, and which every claim
+# of the host waits on.
+_claim_budget_say_no_sweep_in_transaction() {
+  CLAIM_SWEEP_REAPED="without a reap of"
+  CLAIM_SWEEP_SAID="this claim runs inside its caller's mutex transaction, where nothing is swept; end that transaction, then claim again"
+  ! _claim_budget_sweeper || CLAIM_SWEEP_SAID="a sweep of that pool is running (pid ${CLAIM_SWEEP_PID}, $(_claim_budget_progress)) and needs the mutex this claim's caller holds, so it was not waited for"
 }
 
 # The claim is refused whatever a sweep frees: have one run for the next measure, without waiting for it.

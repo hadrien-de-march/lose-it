@@ -11,15 +11,13 @@ with N <= 150; ``Waits: foreground chunks of at most <N<=150> s on <exit conditi
 investigation adds ``Scope: <the one question>``; mechanical adds ``Runbook: <commands>``. ``Programme: <id>[/<row>]``,
 when present, must be well formed, and ``Shape: <shape id>`` must match the plan's ``plan_shape`` when the plan declares
 one (``brief_lint_shape.py``, row a2). A weekday-date pair wrong in Europe/Paris is refused (``brief_lint_weekday.py``).
-A code brief without the week's ``Class checks:`` block is warned, never refused (``brief_lint_classes.py``).
-
+What only warns (the ``Class checks:`` block, the effort, the scope, the estimate, the plan): ``brief_lint_notes.py``.
 Rollout mode, ``agent_rules.brief_lint_mode`` in ``.hstack.yaml`` (or ``$HSTACK_BRIEF_LINT_MODE``): ``warn`` (the
 default) lets the launch through and shows every defect as a warning; ``refuse`` refuses it with exit 2 and FAILS CLOSED
 on an unreadable payload or any error; ``off`` skips the lint. ``Brief lint override: <reason>`` passes a refusal,
 logged to ``$HSTACK_AGENT_AUDIT_DIR/brief-lint-overrides.jsonl`` (default ``~/.hstack/agent-audit``). A fork is exempt.
 The hook runs beside ``agent_effort_gate.py`` on the Agent tool and never replaces it.
-
-CLI: ``python3 scripts/brief_lint.py [--model <model>] <brief file | ->`` exits 0 clean, 1 with every defect named.
+CLI: ``python3 scripts/brief_lint.py [--model <model>] [--effort <effort>] <brief file | ->``: 0 clean, 1 with defects.
 Hook: ``python3 scripts/brief_lint.py --hook`` (Agent PreToolUse payload on stdin). In ``refuse`` mode a missing or
 differently worded ``Waits:``, ``Handoff:`` or (critical) ``Changes:`` line is repaired, not refused: the launch is
 allowed with the corrected brief as ``updatedInput`` (``brief_lint_repair.py``). A free-text value is at most 402
@@ -204,12 +202,13 @@ def lint(text: str, model: str | None = None, root: Path | None = None) -> list[
     return defects
 
 
-def class_note(text: str) -> str:
-    """The warning about the brief's ``Class checks:`` block, its own failure included; it never refuses."""
+def notes(text: str, root: Path | None, launch: dict[str, object]) -> str:
+    """The warnings that never refuse (``brief_lint_notes.py``), their own failure included; ``launch``: tool input."""
     try:
-        return str(load_sibling("brief_lint_classes").warning(text, Path(__file__).resolve().parent))
+        module = load_sibling("brief_lint_notes")
+        return str(module.notes(text, root or Path(__file__).resolve().parents[1], launch, load_sibling))
     except Exception as error:  # noqa: BLE001 - not swallowed: the warning names it
-        return f"brief_lint: the `Class checks:` block was not checked ({type(error).__name__}: {error})."
+        return f"brief_lint: the brief's warnings were not checked ({type(error).__name__}: {error})."
 
 
 def file_mode(root: Path) -> str:
@@ -286,7 +285,7 @@ def refusal(defects: list[str], *, warn: bool) -> str:
 def hook_verdict(raw: str, mode: str, log: Path, root: Path | None = None) -> tuple[int, str]:
     """The hook's exit code and message for one payload under ``mode``; an error raises."""
     launch = None if mode == "off" else hook_launch(raw)
-    defects, note = (lint(*launch, root), class_note(launch[0])) if launch else ([], "")
+    defects, note = (lint(*launch, root), notes(launch[0], root, json.loads(raw)["tool_input"])) if launch else ([], "")
     if not defects:
         return 0, note
     override = honoured_override(launch[0]) if launch else None
@@ -364,6 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Lint a subagent brief (exact Key: value lines)")
     parser.add_argument("brief", nargs="?", help="the brief file, or - for stdin")
     parser.add_argument("--model", help="the model the launch sets (fable, opus, sonnet, haiku)")
+    parser.add_argument("--effort", help="the effort the launch sets; read by the effort and estimate warnings")
     parser.add_argument("--hook", action="store_true", help="run as the Agent PreToolUse hook (payload on stdin)")
     return parser
 
@@ -390,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     defects = lint(text, args.model)
     for defect in defects:
         print(f"brief_lint: {args.brief}: {defect}", file=sys.stderr)
-    if note := class_note(text):
+    if note := notes(text, None, {"model": args.model, "effort": args.effort}):
         print(note, file=sys.stderr)
     return 1 if defects else 0
 

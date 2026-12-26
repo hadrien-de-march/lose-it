@@ -8,7 +8,7 @@ from collections.abc import Sequence
 
 from check_platform import api_budget
 from check_platform.context import Context
-from check_platform.rows import NO_ACTION_NEEDED, Row, counts, exit_code
+from check_platform.rows import NO_ACTION_NEEDED, Row, Status, counts, exit_code
 
 SCHEMA_VERSION = 1
 WIDTH = 118
@@ -36,11 +36,22 @@ def _row_lines(row: Row) -> list[str]:
     return lines
 
 
+def danger_lead(rows: Sequence[Row]) -> list[str]:
+    """Every DANGER row whole, ahead of the sections: money at risk now is never something to scroll to. Nothing on
+    a board without one; each row prints again in its own section, so the counts still add up there."""
+    danger = [row for row in rows if row.status is Status.DANGER]
+    if not danger:
+        return []
+    return [f"== DANGER, act on these first ({len(danger)}) ==", *(line for row in danger for line in _row_lines(row)),
+            ""]
+
+
 def render_table(ctx: Context, sections: dict[str, list[Row]]) -> str:
     """Section blocks, each with its totals line, then the board's totals and the GitHub cost."""
     every = [row for rows in sections.values() for row in rows]
     title = f"check-platform — {ctx.repo} — {ctx.when(ctx.now)}"
     out = [title + (" — OFFLINE (cache only)" if ctx.offline else ""), ""]
+    out += danger_lead(every)
     for name, rows in sections.items():
         out.append(f"== {name} ==")
         for row in rows:
