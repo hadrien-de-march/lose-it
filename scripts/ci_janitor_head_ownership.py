@@ -53,7 +53,7 @@ from pathlib import Path
 #: insert below (this file's own directory) because ``REPO_ROOT`` is also
 #: this module's ``--repo-root`` CLI default, passed to
 #: ``impact_map_store.load_effective`` for the actual (rendered) repo layout
-#: (agent-review HIGH: a hardcoded ``parents[2]`` broke default CLI operation
+#: (a hardcoded ``parents[2]`` broke default CLI operation
 #: for every consumer once rendered).
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -64,7 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROOT_KEY_PREFIX = "repo-root:"
 #: The donor's own coverage-impact map nests everything under ``backend/``, so
 #: that is the default here too — but a CONSUMER'S map is not obligated to
-#: share that layout (agent-review MEDIUM: hardcoding it made ``--repo-root``
+#: share that layout (hardcoding it made ``--repo-root``
 #: unable to change the mapping for a repo-root-shaped consumer, e.g. hstack
 #: itself, which carries no ``backend/`` directory at all). Every function
 #: below that used to read the module-level constant now takes
@@ -99,7 +99,7 @@ def named_test_files(
 
     Parsed with the SHARED reader (``scripts/pytest_node_id``) rather than a
     local regex, so this file cannot drift back into truncating a parametrised
-    id the way its sibling oracle did (agent-review HIGH on #8408; the same
+    id the way its sibling oracle did (#8408; the same
     class as issue #8529 finding 1).
     """
     parsed = pytest_node_id.parse(evidence or "", require_test_part=False)
@@ -107,7 +107,7 @@ def named_test_files(
         # ``None``, not ``[]``. An empty list reads as "nothing failed here" and
         # would let `decide` clear the head; the caller must be forced to tell
         # the two apart, which is why `Unresolved` offers no id set to fall
-        # back on (agent-review HIGH, #8408 round 6).
+        # back on (#8408).
         return None
     files = set()
     for path in parsed.files:
@@ -131,10 +131,10 @@ def _unresolved_parse_reason(evidence: str) -> str | None:
 
     ``named_test_files`` returns a bare ``None`` on an Unresolved parse (by
     design — the caller must be forced to distinguish "empty" from
-    "unreadable", agent-review HIGH #8408 round 6), which also discards
+    "unreadable", #8408), which also discards
     WHY it was unreadable. Re-running the same parse here to recover the
     reason is cheaper than threading a second return value through every
-    caller of ``named_test_files`` (agent-review MEDIUM: a hardcoded generic
+    caller of ``named_test_files`` (a hardcoded generic
     message replaced the real cause — elision vs. a split parameter bracket
     are different, actionable diagnoses).
     """
@@ -228,7 +228,7 @@ def _verdict_for(
 
 def _emit(token: str) -> None:
     """Write ``token`` to stdout ALWAYS, and mirror it to stderr when it is
-    ``indeterminate`` (agent-review MEDIUM): exit stays 0 either way — a
+    ``indeterminate``: exit stays 0 either way — a
     non-zero return would abort the janitor tick under ``set -e``, the
     documented contract this whole module cluster shares — but a detected
     failure must not be invisible to process supervision and logs just

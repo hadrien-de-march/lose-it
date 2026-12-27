@@ -90,8 +90,7 @@ def _killswitch_engaged(self: PRDaemon) -> bool:
         daemon is exactly what it has to be able to stop: while this check
         read the codex-own sentinel alone, creating the shared file stopped
         the Claude loop and left this daemon polling and spending, which is
-        the opposite of the one-switch-stops-both promise (round-9 review
-        HIGH on hstack#1633).
+        the opposite of the one-switch-stops-both promise (hstack#1633).
       * CODEX-OWN file: ``$CODEX_OWN_PR_DAEMON_DISABLE_FILE`` (default
         ``~/.codex/codex-own-pr-daemon.disabled``).
 
@@ -206,7 +205,7 @@ def _register_ultramerge_watch_refs(self: PRDaemon) -> None:
     # is a genuine state-file integrity failure (corrupt /
     # unwritable ``watch_refs.json`` etc.) — NOT caught here, so
     # it surfaces loud rather than letting the poll continue with
-    # a silently stale watch set. (hstack#819 round-1 MEDIUM:
+    # a silently stale watch set. (hstack#819:
     # don't mask state-file failures behind a broad except.)
     register_ultramerge_overrides(
         self.config.state_dir,

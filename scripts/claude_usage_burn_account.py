@@ -170,11 +170,12 @@ def _server_runway(direct: Direct, burn: Callable[[], Burn], hours: float, now: 
     to_reset, used, source = _hours_to(direct.now.resets_at, now), direct.now.used, direct.source(now)
     if direct.per_hour is not None:
         source += f"; rate from the server's own steps over the last {hours:g} h"
+        source += f"; a part of the history was not read ({direct.rate_why})" if direct.rate_why else ""
         return Runway(hours_left(direct.per_hour, used), to_reset, "", direct.per_hour, used, source, True)
     burned = burn()
-    source += f"; rate from this Mac's transcripts ({direct.rate_why})"
     if burned.per_hour is None:
         return Runway(None, None, f"{burned.why}; {direct.rate_why}", None, used, source, True)
+    source += f"; rate from this Mac's transcripts ({direct.rate_why})"
     return Runway(hours_left(burned.per_hour, used), to_reset, "", burned.per_hour, used, source, True)
 
 
@@ -217,7 +218,8 @@ def account_runway(root: Path, readings: Sequence[Reading], weights: Weights, ra
 def _left_text(runway: Runway) -> str:
     """The end of the ``account:`` line: the hours left and what they rest on."""
     if runway.per_hour is None or runway.used is None:
-        return f"weekly limit left at that rate: unknown ({runway.why})"
+        reason = "; ".join(filter(None, (runway.why, runway.source)))
+        return f"weekly limit left at that rate: unknown ({reason})"
     rate = f"the account's {runway.per_hour:.2f} %/h" if runway.server else "that rate"
     return f"weekly limit left at {rate}: {hours_left_text(runway.per_hour, runway.used)}; {runway.source}"
 
@@ -231,13 +233,10 @@ def account_lines(
     per_hour = None if uncounted or rate is None else effective / hours / rate
     missing = "this Mac's %/h is unknown"
     runway = account_runway(root, readings, weights, rate, lambda: Burn(per_hour, missing), hours, now)
-    known = runway.server and runway.hours_left is not None
     if uncounted:
-        rest = f"this Mac's %/h is unknown; {_left_text(runway)}" if known else (
-            "the account %/h and the hours of weekly limit left are unknown")
         return [f"{head}: INCOMPLETE: {uncounted} transcript record(s) in the last {hours:g} h could not be "
-                f"counted, so {rest}"]
+                f"counted, so {missing}; {_left_text(runway)}"]
     if per_hour is None:
-        rest = _left_text(runway) if known else "weekly limit left: unknown (no rate to convert it)"
-        return [f"{head}: UNCALIBRATED: {_n(effective / hours)} effective tokens/h over the last {hours:g} h; {rest}"]
+        return [f"{head}: UNCALIBRATED: {_n(effective / hours)} effective tokens/h over the last {hours:g} h; "
+                f"{_left_text(runway)}"]
     return [f"{head}: {per_hour:.2f} %/h over the last {hours:g} h; {_left_text(runway)}"]

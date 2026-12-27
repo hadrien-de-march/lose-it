@@ -243,7 +243,7 @@ def _confirmation_for(
     kind can make this tick reap something it otherwise would not — both only
     postpone a confirmation — but a witness directory that is permanently
     unreadable disables WEDGED recovery forever while looking exactly like an
-    endless run of first sightings (agent-review MEDIUM).
+    endless run of first sightings.
     """
     if witness_file is None:
         return None

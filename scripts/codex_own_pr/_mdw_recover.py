@@ -298,7 +298,7 @@ def _recent_merged_prs(run_gh: GhRunner, *, repo: str, limit: int) -> list[int]:
     # exactly like "that PR was not merged": ``[null]`` or
     # ``[{"number": "12"}]`` would yield no targets and the sweep would
     # exit 0 having checked nothing — the per-row form of the very
-    # conflation this module was fixed for (hstack#1614 review MEDIUM).
+    # conflation this module was fixed for (hstack#1614).
     return [_merged_row_number(row, index=index, repo=repo) for index, row in enumerate(rows)]
 
 

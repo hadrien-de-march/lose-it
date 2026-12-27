@@ -101,7 +101,7 @@ def attempt_start_field(run: dict[str, Any]) -> tuple[str, str]:
     carries NO attempt start at ALL, and the field NAME is returned so every
     caller can say which one it used.
 
-    A PRESENT but MALFORMED `run_started_at` (agent-review HIGH: `42` instead
+    A PRESENT but MALFORMED `run_started_at` (`42` instead
     of a timestamp string) must NOT silently fall through to `created_at` the
     same way an ABSENT key does — that is #7205 by a different route, the
     original run's creation time standing in for the current attempt's start,
@@ -135,7 +135,7 @@ def live_job_statuses(jobs: list[Any]) -> list[str]:
     """
     live: list[str] = []
     for index, job in enumerate(jobs):
-        # agent-review HIGH: `job.get(...)` on a non-dict element (e.g. a
+        # `job.get(...)` on a non-dict element (e.g. a
         # `null` entry in `jobs`) raised AttributeError, crashing the CLI
         # with exit 1 and NO token at all — the exact contract this whole
         # module promises never to break.
@@ -193,12 +193,12 @@ def readiness_or_indeterminate(
     Unreadable is NOT ready: the caller must refuse the rerun rather than let a
     data fault pass as permission, matching every other probe in the sweeps.
 
-    ``payload`` is untyped ``object``, not ``dict[str, Any]`` (agent-review
-    HIGH): decoded JSON `null` or a bare list satisfies neither type checker
-    nor caller intent, but nothing PREVENTS ``json.loads`` from producing one,
-    and ``payload.get(...)`` on either crashed with an uncaught
-    AttributeError — exit 1, no token at all, breaking the one contract every
-    docstring in this module cluster promises.
+    ``payload`` is untyped ``object``, not ``dict[str, Any]``: decoded JSON
+    `null` or a bare list satisfies neither type checker nor caller intent,
+    but nothing PREVENTS ``json.loads`` from producing one, and
+    ``payload.get(...)`` on either crashed with an uncaught AttributeError —
+    exit 1, no token at all, breaking the one contract every docstring in this
+    module cluster promises.
     """
     if not isinstance(payload, dict):
         return Decision(
@@ -235,7 +235,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _emit(decision: Decision) -> None:
     """Write the token to stdout ALWAYS, and mirror it to stderr when it is
-    ``INDETERMINATE`` (agent-review MEDIUM): exit stays 0 either way — a
+    ``INDETERMINATE``: exit stays 0 either way — a
     non-zero return would abort the janitor tick under ``set -e``, the
     documented contract this whole module cluster shares — but a detected
     failure must not be invisible to process supervision and logs just

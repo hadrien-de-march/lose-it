@@ -45,6 +45,7 @@ from check_platform.machine_readings import (
 from check_platform.rows import VALUE_CHARS, Row, Status, unknown_row
 
 SECTION: Final = "host"
+PLACE: Final = 90
 BLIND_ROW, USE_ROW, UNDECLARED_ROW = "machines", "machine_use/", "machines_undeclared_use"
 COVERAGE: Final = 0.83  #: 20 h of 24, 5.8 d of 7: an overnight gap of the recorder is tolerated, a missing day is not
 PRESENCE_TARGET: Final = "the machine's newest measure answered (it declares no CPU share)"

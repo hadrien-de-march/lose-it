@@ -396,9 +396,9 @@ Paste the emitted block into the PR thread.
    advance and have a statement naming it signed before the finding exists.
    Narrowed as far as the released format allows: a statement must name
    EXACTLY ONE verdict token, the demanded one, so one signature cannot
-   enumerate a window of candidate seconds (hstack#1748 round 18). Only a
+   enumerate a window of candidate seconds (hstack#1748). Only a
    verdict that proves it was never edited can carry a discharge, which removes
-   the edit path, where the actor picks the body and the second (round 19). The
+   the edit path, where the actor picks the body and the second. The
    remaining gap is closable only by committing the signature to something the
    actor cannot pre-image: a signing timestamp checked against the verdict's
    publication, or a gate-issued challenge. Both add a field to the signed

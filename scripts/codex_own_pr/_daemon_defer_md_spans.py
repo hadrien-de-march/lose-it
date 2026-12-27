@@ -27,9 +27,9 @@ if "_exec_source_part" not in globals():
 # so a backtick run on it never pairs with one on the heading. ``## Metadata
 # `draft`` + newline + a Source-SHA field renders the field (measured
 # 2026-08-21); sharing the heading's paragraph paired the heading's stray
-# backtick across the boundary and dropped the field (round-54 review of
-# hstack#1566). A list item or a blockquote line, by contrast, OPENS a
-# paragraph the next line continues, so those keep sharing.
+# backtick across the boundary and dropped the field (hstack#1566). A list
+# item or a blockquote line, by contrast, OPENS a paragraph the next line
+# continues, so those keep sharing.
 _SINGLE_LINE_BLOCK_RE = re.compile(
     r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$|=+[ \t]*$"
     r"|\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$)"
@@ -67,14 +67,13 @@ def _closing_run(runs: list[tuple[int, int]], opener: int, ids: list[int]) -> in
 # paragraph above it into a heading, so a ``**Source SHA:**`` line underlined
 # that way is a HEADING, not this deferral's field -- and reading it as a field
 # let an unrelated issue satisfy the tracker predicate and be refreshed
-# (measured 2026-08-21; round-66 review of hstack#1566).
+# (measured 2026-08-21; hstack#1566).
 _SETEXT_UNDERLINE_LINE_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 
 
 # A GitHub display-math block: a line that is exactly ``$$``, its contents, and
 # a closing ``$$`` line. Content there renders as MATH, so a heading or a
-# Source-SHA line inside one is not a marker a reader sees (round-75 review of
-# hstack#1566).
+# Source-SHA line inside one is not a marker a reader sees (hstack#1566).
 #
 # HONEST LIMIT: the /markdown API this module's other rules were measured
 # against does NOT process ``$$`` -- it renders those lines literally -- so the

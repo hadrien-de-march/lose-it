@@ -32,8 +32,7 @@ source "${SCRIPT_DIR}/host_ci_config.sh"
 # branch, NOT here: `uninstall` and `status` use no root, and resolving up front
 # made both abort whenever the two root names conflicted or the config failed to
 # parse — so the one incident where an operator most needs to remove or inspect
-# the loaded job was the one where the tool refused to run (hstack#1508 review
-# HIGH).
+# the loaded job was the one where the tool refused to run (hstack#1508).
 # The prefix the healer must resolve the pool root under at RUNTIME, persisted
 # into the plist below: a launchd-started healer has no checkout context, so
 # without it the healer defaults to HSTACK and a consumer pool under
@@ -42,14 +41,14 @@ source "${SCRIPT_DIR}/host_ci_config.sh"
 # resolve_runner_pool_env_prefix) from .hstack.yaml, so this installer no longer
 # needs to resolve full repo identity just to learn the prefix, and it can no
 # longer persist HSTACK on a consumer host merely because the installing shell
-# happened to carry no prefix in its environment (hstack#1508 review HIGH).
+# happened to carry no prefix in its environment (hstack#1508).
 #
 # The PREFIX alone is resolved here, before the label, because the launchd label
 # is pool-scoped and every subcommand needs it. Persisting a per-pool prefix into
 # a job whose Label (and therefore PLIST_PATH) was FIXED left two isolated pools
 # on one host sharing a single launchd job: installing the second healer unloaded
 # and overwrote the first, so only the last pool installed was ever healed
-# (hstack#1508 review HIGH). Resolving the prefix cannot abort `uninstall` and
+# (hstack#1508). Resolving the prefix cannot abort `uninstall` and
 # `status` for the reason the ROOT resolution did — it never compares the two
 # root names, so a root CONFLICT still leaves both subcommands usable; only an
 # unparseable .hstack.yaml stops them, and naming the pool in the environment
@@ -66,7 +65,7 @@ LABEL="com.hstack.runner-self-heal"
 # The log basename is scoped with the label. Pool-specific jobs writing to ONE
 # pair of log files cannot be told apart afterwards: the healer's messages name
 # runners, and two pools can hold same-named runners, so a failure could not be
-# attributed to a pool from the logs alone (hstack#1508 review MEDIUM).
+# attributed to a pool from the logs alone (hstack#1508).
 LOG_BASENAME="runner-self-heal"
 if [[ "${RUNNER_POOL_ENV_PREFIX}" != "HSTACK" ]]; then
   if ! LABEL_SUFFIX="$(printf '%s' "${RUNNER_POOL_ENV_PREFIX}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"; then
@@ -196,7 +195,7 @@ case "${cmd}" in
       # "HSTACK_RUNNERS_ROOT" on a host whose root came from LOSEIT_RUNNERS_ROOT
       # sends the operator to fix a variable that is not in play; setting the
       # legacy name to a second value is then a split-brain the child refuses
-      # (hstack#1508 review round 13 MEDIUM).
+      # (hstack#1508).
       echo "ERROR: ${RUNNER_POOL_ROOT_VAR:-HSTACK_RUNNERS_ROOT} must be an absolute path: got '${RUNNERS_ROOT}' — refusing to install" >&2
       exit 1
     fi
@@ -220,7 +219,7 @@ case "${cmd}" in
       # Same rule as the relative-root refusal above: name the variable the
       # shared resolver actually selected. Naming the legacy one on a prefixed
       # host sends the operator to set a SECOND root value, which the resolver
-      # then refuses as a split-brain (hstack#1508 review round 14 MEDIUM).
+      # then refuses as a split-brain (hstack#1508).
       echo "ERROR: ${RUNNER_POOL_ROOT_VAR:-HSTACK_RUNNERS_ROOT} is a symlink: '${RUNNERS_ROOT}' — point it at the physical pool directory (the healer refuses a symlink root at runtime); refusing to install" >&2
       exit 1
     fi
@@ -237,10 +236,10 @@ case "${cmd}" in
     # NO legacy migration here. The guard above refuses whenever a legacy healer
     # is loaded or has a plist, so by this point there is nothing to retire and
     # the whole move-aside / restore / commit dance was unreachable. Retiring a
-    # working healer mid-install was the source of the round 6-9 ordering
-    # findings; not doing it at all is what removes them (hstack#1508 review
-    # round 10). Uninstall keeps the retirement, where there is no replacement to
-    # load afterwards and so no window to get wrong.
+    # working healer mid-install was the source of ordering defects; not doing it
+    # at all is what removes them (hstack#1508). Uninstall keeps the retirement,
+    # where there is no replacement to load afterwards and so no window to get
+    # wrong.
     safe_unload || exit 1
     if ! launchctl load -w "${PLIST_PATH}"; then
       echo "ERROR: failed to load ${LABEL} from ${PLIST_PATH}" >&2
@@ -254,7 +253,7 @@ case "${cmd}" in
     # The SAME host-wide lock as install. Without it, an uninstall can confirm
     # the job absent, a concurrent install can then write and load a fresh plist,
     # and the `rm -f` below deletes it — leaving a LOADED healer with no plist to
-    # unload it by, while uninstall reports success (hstack#1508 review round 10).
+    # unload it by, while uninstall reports success (hstack#1508).
     # Both commands mutate the same launchd job, so both must hold the lock.
     _take_healer_install_lock || exit 1
     # DO NOT delete the plist on a real unload failure — removing it would strand

@@ -2,8 +2,8 @@
 
 ``size_merge_gate.py`` (a merge) and ``size_push_gate.py`` (a push) both obey ``check_function_size_cap.py``, run from
 beside this file, by name: exit 0 passes, 1 refuses, anything else is no answer. An answer is kept in
-``<git common dir>/hstack-size-gate/``, under a key made of the two commits, the pull request's text and the scripts
-beside this one, so it never outlives the check that gave it.
+``<git common dir>/hstack-size-gate/``, under a key made of the two commits, the pull request's text, the scripts
+beside this one and ``ON_MAIN``, so it never outlives the check that gave it.
 
 Sizes only: ``HSTACK_SIZE_LIMITS_ONLY=1`` tells the check to leave out its limits on added comments and its search for
 residue, which stay with the CI ``quality`` job.
@@ -24,6 +24,8 @@ from typing import NamedTuple
 HERE = Path(os.path.abspath(__file__)).parent
 CHECK = HERE / "check_function_size_cap.py"
 GIT_SECONDS = 120
+#: Set to 1 by ``size_main_check.py``: the check then obeys no line that lets a size through.
+ON_MAIN = "HSTACK_SIZE_ON_MAIN"
 KEPT_DAYS = 30
 
 
@@ -58,7 +60,7 @@ def _scripts_state() -> str:
 
 def _kept_file(root: Path, base: str, head: str, body: str) -> Path:
     common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    key = "\0".join((base, head, body, _scripts_state()))
+    key = "\0".join((base, head, body, _scripts_state(), os.environ.get(ON_MAIN, "")))
     return common / "hstack-size-gate" / f"{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()}.json"
 
 

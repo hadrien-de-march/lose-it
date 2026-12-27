@@ -18,8 +18,15 @@ part of the key, so a shifted pre-existing error stays quiet. Errors in a follow
 An error line the gate cannot parse (no file and line), or a mypy that exits 1 with no parsed error, is a
 mypy failure that prints those lines, never "no new error" (hstack#7275).
 
-STRICTNESS is the consumers': strict, ``disallow_any_explicit``, ``warn_unused_ignores``, Python 3.12, no
-config file; sibling imports resolve through ``MYPYPATH=templates/scripts`` (the scripts bootstrap
+A FILE MYPY CANNOT READ. Checked as a plain script, a file with ``if __package__: from . import x`` stops mypy at
+once (exit 2, "No parent module"), and nothing else is checked. A project that checks it as a package needs that
+form, so it is legal here. mypy then runs again without that file, and what imports it sees ``Any``, until no such
+file stops it. The error counts like any other: a new one is refused, one the base has too is quiet. Each file left
+out is named on stdout. Any other stop of mypy is a failure of this gate.
+
+STRICTNESS is the consumers': strict, ``disallow_any_explicit``, ``warn_unused_ignores``, Python 3.12; the config
+file is empty, or holds only ``follow_imports = skip`` for the files mypy cannot read;
+sibling imports resolve through ``MYPYPATH=templates/scripts`` (the scripts bootstrap
 ``sys.path`` the same way).
 
 Usage:
@@ -41,6 +48,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 SCRIPTS_DIR = "templates/scripts"
@@ -54,9 +62,9 @@ MYPY_FLAGS = [
     "--no-pretty",
     "--show-error-codes",
     "--no-incremental",
-    "--config-file",
-    "",
 ]
+#: What mypy says before it stops at a relative import in a file it was given, or followed, as a plain script.
+NO_PARENT = "No parent module -- cannot perform relative import"
 ERROR_LINE = re.compile(r"^(?P<file>[^:\n]+\.pyi?):\d+: error: (?P<message>.*)$")
 #: The severity of any mypy line, whatever its location looks like: the first one on the line is its own.
 SEVERITY = re.compile(r"(?:^|: )(?P<severity>error|warning|note): ")
@@ -114,20 +122,45 @@ def count_errors(output: str, returncode: int, *, where: str) -> Counter[Key]:
     return found
 
 
-def mypy_errors(root: Path, files: list[str], python: str) -> Counter[Key]:
-    """Run strict mypy in ``root`` over ``files`` and count its errors by (file, message)."""
-    existing = [f for f in files if (root / f).is_file()]
-    if not existing:
-        return Counter()
+def unreadable(errors: Iterable[Key]) -> list[str]:
+    """The files of ``errors`` that stop mypy at a relative import."""
+    return sorted({file for file, message in errors if message == NO_PARENT})
+
+
+def _run_mypy(root: Path, files: list[str], skipped: list[str], python: str) -> subprocess.CompletedProcess[str]:
+    """Strict mypy in ``root`` over ``files``; an import of a ``skipped`` file is not followed."""
+    config = root / "mypy-ratchet.ini"
+    sections = [f"[mypy-{Path(file).stem}]\nfollow_imports = skip\n" for file in skipped]
+    config.write_text("".join(["[mypy]\n", *sections]), encoding="utf-8")
     env = {**os.environ, "MYPYPATH": SCRIPTS_DIR, "MYPY_CACHE_DIR": str(root / ".mypy_cache")}
-    command = [python, "-m", "mypy", *MYPY_FLAGS, *existing]
+    command = [python, "-m", "mypy", *MYPY_FLAGS, "--config-file", str(config) if skipped else "", *files]
     try:
-        done = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=False)
     except OSError as exc:
         raise RatchetError(f"cannot run {python} -m mypy in {root}: {exc}") from exc
-    if done.returncode not in (0, 1) or (done.returncode == 1 and done.stderr.strip()):
-        raise RatchetError(f"mypy exited {done.returncode} in {root}: {(done.stderr or done.stdout).strip()[:2000]}")
-    return count_errors(done.stdout, done.returncode, where=str(root))
+
+
+def mypy_errors(root: Path, files: list[str], python: str) -> Counter[Key]:
+    """Run strict mypy in ``root`` over ``files`` and count its errors by (file, message).
+
+    A file mypy cannot read (module text) is left out of the next run, its own errors kept. Each run leaves out at
+    least one more file, so the runs end; a stop that names no further one is a failure.
+    """
+    left = [f for f in files if (root / f).is_file()]
+    found: Counter[Key] = Counter()
+    while left:
+        done = _run_mypy(root, left, unreadable(found), python)
+        if done.returncode == 2 and not done.stderr.strip():
+            stopped = count_errors(done.stdout, done.returncode, where=str(root))
+            if further := set(unreadable(stopped)) - set(unreadable(found)):
+                found.update({key: count for key, count in stopped.items() if key[0] in further})
+                left = [f for f in left if f not in further]
+                continue
+        if done.returncode not in (0, 1) or (done.returncode == 1 and done.stderr.strip()):
+            shown = (done.stderr or done.stdout).strip()[:2000]
+            raise RatchetError(f"mypy exited {done.returncode} in {root}: {shown}")
+        return found + count_errors(done.stdout, done.returncode, where=str(root))
+    return found
 
 
 def new_errors(repo: Path, base: str, head: str, python: str) -> list[str]:
@@ -140,6 +173,8 @@ def new_errors(repo: Path, base: str, head: str, python: str) -> list[str]:
         head_dir, base_dir = Path(tmp, "head"), Path(tmp, "base")
         export_revision(repo, head, head_dir)
         at_head = mypy_errors(head_dir, files, python)
+        for file in unreadable(at_head):
+            print(f"scripts mypy ratchet: {file} was not checked: mypy cannot read its relative import in a script.")
         if not at_head:
             return []
         export_revision(repo, base, base_dir)

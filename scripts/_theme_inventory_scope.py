@@ -75,7 +75,7 @@ def pr_body_sections(pr_body: object) -> frozenset[int] | None:
 
     ``_deferral_theme_close.declared_sections`` itself, the grammar the close check and the watchdog tick by, which
     reads the prose only (outside fences and blockquotes): the parents graded and the parents ticked are one set
-    (#5647 rounds 1 and 2). A malformed line is a ``ThemeSectionError`` (a ``ValueError``), never read as absent."""
+    (#5647). A malformed line is a ``ThemeSectionError`` (a ``ValueError``), never read as absent."""
     return declared_sections(pr_body if isinstance(pr_body, str) else "")
 
 
@@ -142,7 +142,7 @@ def verified_folded(pr_body: object, tracker: int, body: str, destination_body: 
 
 def _declared_partials(prose: str) -> set[int]:
     """Each ``Partially addresses #N ([tracker] stays open: <remainder>)`` of *prose* whose parenthesis CLOSES, counted
-    with its nesting (an inner ``(CI)`` closes nothing), around a non-blank remainder (hstack#5642, #5647 round 1)."""
+    with its nesting (an inner ``(CI)`` closes nothing), around a non-blank remainder (hstack#5642, #5647)."""
     found: set[int] = set()
     for match in _PARTIALLY_ADDRESSES_RE.finditer(prose):
         depth, end = 1, match.end()

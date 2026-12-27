@@ -51,8 +51,8 @@ def _seam() -> ModuleType:
 def _tracker_candidate_queries() -> list[list[str]]:
     """The label enumerations, every state: they depend on no text matching at
     all, so they also find a tracker stamped with an ABBREVIATED Source SHA,
-    which ``_bounded_sha_matches`` accepts as a 7-to-40 hex prefix (hstack#1517
-    review HIGH). The head-in-body and exact-title candidates come from the
+    which ``_bounded_sha_matches`` accepts as a 7-to-40 hex prefix
+    (hstack#1517). The head-in-body and exact-title candidates come from the
     shared listing (``_listed_candidates``), never from GitHub's issue search.
     """
     return [["--label", label] for label in (DEFERRED_MEDIUM_LABEL, "codex:fix")]
@@ -77,15 +77,15 @@ def _refuse_saturated_label_page(
     Reached only after every candidate has been judged and NONE was a valid
     tracker. A saturated page cannot cause a duplicate filing once a match is
     already in hand, so refusing while holding one aborted reconciliation for a
-    PR that had nothing to file (hstack#1517 review HIGH). The refusal survives
+    PR that had nothing to file (hstack#1517). The refusal survives
     for the genuinely-unmatched case, which is the one where an unseen tracker
     beyond the window would become a duplicate.
 
     The remedy names the ONE knob that shrinks the scan without breaking dedup.
-    Stripping the label would shrink it too, and was recommended here until
-    round 21 — but the label IS part of tracker identity, so an unlabelled
-    tracker stops being found at all and the next run files a replacement for a
-    finding that was already fixed (hstack#1517 review MEDIUM).
+    Stripping the label would shrink it too, and was once recommended here —
+    but the label IS part of tracker identity, so an unlabelled tracker stops
+    being found at all and the next run files a replacement for a finding that
+    was already fixed (hstack#1517).
     """
     raise OrchestrateDeferError(
         f"the '{query[1]}' scan for {repo} filled its {limit}-issue window, "
@@ -116,7 +116,7 @@ def _tracker_query_page(
     depends on what the OTHER queries found, which only the caller knows, so the
     condition is RECORDED on the page (``_LabelScanPage.saturated``, which
     ``_tracker_candidate_rows`` reads back) instead of raised on the spot
-    (hstack#1517 review HIGH).
+    (hstack#1517).
 
     Label scans are cached per (repo, query) — repo-wide and head-independent, so
     one enumeration answers every PR in a sweep. The cache feeds DISCOVERY only:
@@ -125,7 +125,7 @@ def _tracker_query_page(
     A saturated page is cached like any other, carrying the window state observed
     when it was fetched, so a warm cache still refuses (it cannot "skip the
     raise" the way a cached refusal once did) and a page later grown by a local
-    filing still does not (hstack#1517 review HIGH). Keyed by repo AND query so a
+    filing still does not (hstack#1517). Keyed by repo AND query so a
     second repo in one process cannot read the first one's rows; the SHA and
     title searches are not cached, being per-head by construction.
     """
@@ -158,7 +158,7 @@ class _TrackerCandidates:
 
     ``saturated_queries`` is carried rather than raised so the caller can judge
     every candidate first: a saturated page is only a problem when no valid
-    tracker was found (hstack#1517 review HIGH).
+    tracker was found (hstack#1517).
     """
 
     rows: list[dict[str, object]]
@@ -205,15 +205,14 @@ def _reread_issue_row(
     Discovery may answer from a label page enumerated earlier in the sweep, and a
     row snapshotted ``OPEN`` can have been closed since. Accepting that snapshot
     reported "already tracked" and suppressed the recovery this watchdog exists
-    to perform — the SILENT direction (hstack#1517 review HIGH).
+    to perform — the SILENT direction (hstack#1517).
 
     Rows are selected for re-read on IDENTITY alone (``_provisional_tracker``),
     which is what keeps this to roughly one request per PR about to be reported
     already-tracked rather than one per candidate on a repo-wide label page. It
     is also why no state or closure rule may run before it: those rules exist to
     be answered from THIS response, and answering them from the snapshot deletes
-    the candidate they were going to be applied to (hstack#1517 review round 24
-    HIGH).
+    the candidate they were going to be applied to (hstack#1517).
 
     What remains un-re-read is a snapshot whose IDENTITY fields (label, Source
     SHA, finding records) differ from the live issue's. That direction at worst
@@ -255,7 +254,7 @@ def _tracker_row_identity(row: dict[str, object]) -> int | None:
     IDENTITY only — the number and the label. STATE is deliberately NOT read
     here: it is the field a discovery row is most likely to be stale about, and
     rejecting a candidate on a snapshot's state kept the live re-read that exists
-    to correct it from ever happening (hstack#1517 review round 24 HIGH).
+    to correct it from ever happening (hstack#1517).
     ``_tracker_live_state`` reads it, off the re-read row.
 
     Accepts the new ``deferred-medium`` label OR the legacy ``codex:fix`` label
@@ -269,7 +268,7 @@ def _tracker_row_identity(row: dict[str, object]) -> int | None:
     the match CASE-INSENSITIVE, as GitHub label names are — a repo whose label
     reads ``Deferred-Medium`` holds the same label as ``deferred-medium``, and
     reading it as unlabelled here means the watchdog files a duplicate beside a
-    tracker it already had (hstack#1566 review HIGH).
+    tracker it already had (hstack#1566).
     """
     number = row.get("number")
     if isinstance(number, bool):
@@ -297,7 +296,7 @@ def _tracker_live_state(row: dict[str, object], *, number: int) -> str:
     issues are ``OPEN`` or ``CLOSED``; a third value is a malformed response
     about OUR tracker, and returning ``None`` for it made ``_accepted_tracker``
     report "not the tracker", which files a duplicate beside the real one and
-    calls it a recovery (hstack#1517 review round 25 MEDIUM). A row that is
+    calls it a recovery (hstack#1517). A row that is
     somebody else's tracker, or no tracker at all, never gets this far.
     """
     raw_state = row.get("state")
@@ -318,7 +317,7 @@ def _refuse_two_source_shas(number: int, source_shas: list[str]) -> NoReturn:
     NOT an ordinary non-match. Folding corruption into the same rejection as
     "this tracker is for another head" let a body carrying two identical
     current-head lines fall through to filing a duplicate while reporting
-    success (hstack#1517 review MEDIUM). Refuse, name the issue, and let ``main``
+    success (hstack#1517). Refuse, name the issue, and let ``main``
     count it per PR.
     """
     raise OrchestrateDeferError(
@@ -376,8 +375,8 @@ def _tracker_head_mismatch(
     # The `any(...)` guard keeps the two-Source-SHA refusal PROPORTIONATE. The
     # candidate set includes a repo-wide LABEL scan, so without it a single
     # malformed issue belonging to some other PR aborted every PR in the sweep —
-    # one corrupt body anywhere becoming a fleet-wide outage (hstack#1517 review
-    # HIGH). Corruption is only ours to refuse when the tracker claims OUR head;
+    # one corrupt body anywhere becoming a fleet-wide outage (hstack#1517).
+    # Corruption is only ours to refuse when the tracker claims OUR head;
     # otherwise it is somebody else's tracker and an ordinary non-match.
     if len(source_shas) > 1 and any(
         _bounded_sha_matches(sha, spec.current_head) for sha in source_shas

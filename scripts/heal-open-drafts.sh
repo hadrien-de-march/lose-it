@@ -145,7 +145,7 @@ while IFS= read -r pr; do
   # label step fails (label missing, permission, transient API error),
   # the PR stays in draft so the next poll retries from a safe state.
   # The previous order (ready → label) could leave a ready-for-review
-  # PR without the hold when labelling failed silently (hstack#919 HIGH).
+  # PR without the hold when labelling failed silently (hstack#919).
   if ! _label_err="$(gh pr edit "${repo_args[@]}" "$pr" --add-label "$label" 2>&1 >/dev/null)"; then
     echo "heal-open-drafts: 'gh pr edit $pr --add-label $label' failed; leaving PR as draft (next poll will retry). cause: $_label_err" >&2
     rc=6

@@ -136,8 +136,7 @@ def _load_declared_plist(plist: Path, skip_list: _SkipList) -> dict[str, object]
     "cannot read" and a generic fail-closed exit: nothing named the skip-list
     source, the line, or the fact that a standing declaration had just been
     WITHHELD. The operator then has no way to know which line to look at, which
-    is the whole diagnostic contract for a declared plist (review of
-    hstack#1542).
+    is the whole diagnostic contract for a declared plist (hstack#1542).
 
     The verdict is unchanged -- unreadable is still fail-closed, and a
     declaration may only ever speak for a plist whose identity was actually
@@ -170,7 +169,7 @@ def _strip_comment(raw: str) -> str:
     plist were replaced with one actually labelled ``com.example``, the
     stale-declaration guard would compare the truncated assertion against the
     new label, agree, and let an inconclusive observation skip the replacement
-    owner (review of hstack#1542).
+    owner (hstack#1542).
 
     Whole-line only, and now merely a courtesy: a declaration is JSON, and a
     line beginning with a hash is not valid JSON, so a comment could not be
@@ -263,7 +262,7 @@ def _parse_declaration(entry: str, source: Path, number: int) -> _SkipDeclaratio
     other: the rightmost delimited marker is required when the PATH contains
     the marker text, and the first is required when the LABEL does. No position
     satisfies both, so the format stopped inferring and started declaring
-    (hstack#1542 review rounds 3, 4, 6 and 7).
+    (hstack#1542).
 
     Every byte either field may hold is now expressible, escaping is JSON's
     standard and total rule rather than one this file invents, and a malformed
@@ -279,8 +278,7 @@ def _parse_declaration(entry: str, source: Path, number: int) -> _SkipDeclaratio
     # with no way for the operator to say otherwise. An operator who writes a
     # PATTERN expecting expansion is still refused by name, and at the same
     # moment: ``_assert_declared_plist_exists`` runs on the very next line of
-    # the load loop, and a pattern is not the name of any file (hstack#1542
-    # review round 15 DESIGN_CONFLICT).
+    # the load loop, and a pattern is not the name of any file (hstack#1542).
     if not Path(declared_path).is_absolute():
         raise _seam().RunnerLaunchAgentError(
             f"LaunchAgent skip list {source} line {number} declares relative plist "

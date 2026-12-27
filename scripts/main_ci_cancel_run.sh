@@ -18,7 +18,7 @@
 # (main_ci_supersede_still_valid.sh). The poll between them takes seconds, long
 # enough for a queued free-reap candidate to absorb the plain cancel and then
 # start; force-cancelling it would spend a preemption the K budget never
-# authorised (review HIGH on hstack#2289 07941090d).
+# authorised (hstack#2289 07941090d).
 #
 # Exit 0: the run is completed (cancelled by us, or already terminal).
 # Exit 1: the run is still live after force-cancel, or a call failed; the reason

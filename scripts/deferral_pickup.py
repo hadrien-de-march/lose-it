@@ -174,7 +174,7 @@ def assignee_signal(
     # NOT ``or []``: a FALSY malformed container ({}, "", 0, false) would be
     # converted into a valid empty list BEFORE the shape check could see it, so
     # ``assignees: {}`` still produced "OK — yours to work". The fallback was
-    # doing the very filtering this change removes (agent-review HIGH on #7183).
+    # doing the very filtering this change removes (#7183).
     # OPERATOR RULING 2026-08-21 (#7183, Option A): a present-but-``null`` field
     # REFUSES, exactly like an absent one. ``gh`` returns ``[]`` for an empty
     # list and never ``null``, so ``null`` is a schema shift — and the

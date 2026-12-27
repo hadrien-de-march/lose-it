@@ -1,6 +1,6 @@
 """Is a ``ci-lane-failure`` statuses PAYLOAD even readable at all?
 
-Split out of ``ci_janitor_lane_evidence.py`` (agent-review MEDIUM: that
+Split out of ``ci_janitor_lane_evidence.py`` (that
 module exceeded the 400-line cap) — this half answers "can the shape of this
 payload be trusted at all", a self-contained question
 ``ci_janitor_lane_evidence.classify`` asks BEFORE it asks anything about
@@ -17,7 +17,7 @@ from typing import Any
 #: credentials"}``, a rate-limit response, ...) than a statuses page — ``gh
 #: api --paginate`` on a LIST endpoint always emits an ARRAY, never a bare
 #: object, so a dict lacking these is the signature of something upstream
-#: having gone wrong, not of a clean head (agent-review MEDIUM).
+#: having gone wrong, not of a clean head.
 _STATUS_ENTRY_KEYS = frozenset({"context", "state"})
 
 
@@ -28,17 +28,17 @@ def first_unreadable_item(payload: object) -> str | None:
     ``flatten_pages`` only ever keeps dict-shaped items; anything else —
     ``null``, a bare string, a number — is silently filtered out rather than
     raising, so a page like ``[null]`` collects to an EMPTY list and reports
-    "no live status" exactly like a genuinely empty page (agent-review
-    MEDIUM: stdin ``[[null]]`` exited 0 with ``none|...`` and no diagnostic
-    at all). Checked BEFORE flattening, walking the identical shape
-    ``flatten_pages`` walks, so nothing it would drop goes unreported.
+    "no live status" exactly like a genuinely empty page (stdin ``[[null]]``
+    exited 0 with ``none|...`` and no diagnostic at all). Checked BEFORE
+    flattening, walking the identical shape ``flatten_pages`` walks, so
+    nothing it would drop goes unreported.
 
     A payload that is a dict (a bare status object; ``first_malformed_entry``
     validates it) is not this check's job. Anything else that is not a list
     — including ``None`` and JSON ``null`` — is equally unreadable
-    (agent-review MEDIUM, rounds 2 and 4: stdin ``7``, ``"not-a-list"``, an
-    empty stdin coerced to ``[]``, and a literal ``null`` all fell through
-    every check and read as a clean head with empty stderr; ``gh api
+    (stdin ``7``, ``"not-a-list"``, an empty stdin coerced to ``[]``, and a
+    literal ``null`` all fell through every check and read as a clean head
+    with empty stderr; ``gh api
     --paginate`` on a LIST endpoint never legitimately emits any of these).
     """
     if isinstance(payload, dict):
@@ -93,12 +93,12 @@ def first_malformed_entry(entries: list[dict[str, Any]]) -> str | None:
     (``{"message": "Bad credentials"}``, a rate-limit response, ...) than a
     real status row — ``gh api --paginate`` on a LIST endpoint never emits
     one — and reporting it as ``none`` (a clean head) hides a genuine API
-    error as though the head carried no red at all (agent-review MEDIUM: the
+    error as though the head carried no red at all (the
     first fix checked only a bare top-level dict, missing
     ``[[{"message": "..."}]]`` — a properly paginated array whose sole entry
     is the error body).
 
-    KEY PRESENCE is not enough (agent-review MEDIUM, round 2): a status with
+    KEY PRESENCE is not enough: a status with
     ``state: null`` carries both keys and still names no real state, so it
     matches neither ``"success"`` nor ``FAILING_STATES`` in ``live_failures``
     and silently reads as clean. Both fields must be non-empty STRINGS.

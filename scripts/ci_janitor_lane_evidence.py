@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Is a head's red REPEATABLE, or did one lane fail once?
 
-THE INFERENCE THIS EXISTS TO STOP (agent-review HIGH on #8408). The first
+THE INFERENCE THIS EXISTS TO STOP (#8408). The first
 revision of the janitor's cause-aware rerun gate read a ``ci-lane-failure``
 commit status on the head and called it DETERMINISTIC. That status records
 THAT a lane failed. It does not record that the lane fails REPEATABLY, and the
@@ -134,7 +134,7 @@ class Verdict(NamedTuple):
     ``incomplete`` is decided where the evidence is read, not recovered later
     by grepping the token for a word: the grep read ``unreadable`` out of prose,
     so any wording that happened to contain it -- or stopped containing it --
-    silently changed what reached stderr (agent-review MEDIUM, #1873).
+    silently changed what reached stderr (#1873).
     """
 
     token: str
@@ -198,12 +198,12 @@ def enumerate_failing_ids(
     """Every node id named across EVERY live failure — or ``Unresolved``.
 
     THE ONE CONSTRUCTOR, and it REFUSES to build a complete set out of an
-    incomplete input. That refusal is the whole point: rounds 2, 3, 5 and 6 of
-    #8408's review were all the same class, because "was the failure set fully
-    enumerated?" was carried by a boolean beside the data that each new call
-    site had to remember to consult. ``ambiguous = ambiguous or …`` is a line
-    anyone can forget to write; a constructor that cannot return ``Resolved``
-    from an unenumerable input is not.
+    incomplete input. That refusal is the whole point: #8408's review were all
+    the same class, because "was the failure set fully enumerated?" was
+    carried by a boolean beside the data that each new call site had to
+    remember to consult. ``ambiguous = ambiguous or …`` is a line anyone can
+    forget to write; a constructor that cannot return ``Resolved`` from an
+    unenumerable input is not.
 
     TWO ways an input is unenumerable, and the second is the one that bit:
 
@@ -213,13 +213,13 @@ def enumerate_failing_ids(
       ids, so the aggregate LOOKED complete while carrying nothing about that
       failure. If it came from the head's own change, ownership would clear the
       head on a set that never mentioned it and prescribe a base merge for a
-      regression the head introduced (agent-review HIGH, #8408 round 6).
+      regression the head introduced (#8408).
 
     So a zero-id failure is an unresolved CONTRIBUTION, not an empty one. The
     caller gets ``Resolved`` only when every failure named at least one test and
     every one of them was readable.
 
-    A THIRD way (agent-review HIGH, #1873): a bare file beside a real node id
+    A THIRD way (#1873): a bare file beside a real node id
     (``t[foo] tests/owned.py``) is silently DROPPED by the default parse, so the
     set looks complete while one entry vanished. ``parse_id_list`` reports it as
     ``Unresolved`` instead, and is shared with the uncapped channel so the two
@@ -256,17 +256,17 @@ def _single_verdict(
     newest: str, attempts: list[tuple[str, frozenset[str], bool]]
 ) -> Verdict:
     """The ``single|...`` verdict, naming any attempt with UNPARSEABLE evidence
-    mixed into it — fully elided, or partially (agent-review MEDIUM, round
-    8): a truncated lane sitting beside a readable one in the SAME attempt
-    left no trace once ``group_by_attempt`` unioned them, so ``had_unreadable``
-    is what actually answers "could this attempt's history hide a repeat?",
-    not merely "is this attempt's signature set empty?"
+    mixed into it — fully elided, or partially: a truncated lane sitting beside
+    a readable one in the SAME attempt left no trace once ``group_by_attempt``
+    unioned them, so ``had_unreadable`` is what actually answers "could this
+    attempt's history hide a repeat?", not merely "is this attempt's signature
+    set empty?"
 
     A lane that named no test (``FAILED: quality``) is NOT unparseable: its
     exact text is its signature and was compared in full, so it adds no note
-    (agent-review MEDIUM, #1873). The synthetic ``DROPPED_UNPARSEABLE`` entry
+    (#1873). The synthetic ``DROPPED_UNPARSEABLE`` entry
     is not an attempt, so it is kept out of the attempt count an operator
-    reads and reported in its own clause (agent-review LOW, #1873).
+    reads and reported in its own clause (#1873).
     """
     real = [entry for entry in attempts if entry[0] != DROPPED_UNPARSEABLE]
     dropped = len(real) != len(attempts)
@@ -302,8 +302,7 @@ def _classify_failures(failures: list[dict[str, Any]], channel: Channel | None =
         # Every attempt's ONLY evidence was elided (or blank) — `signatures`
         # deliberately returns nothing for those, so `single` would misreport
         # "one real, unrepeated failure" when the truth is "no attempt's
-        # description could be trusted to identify a specific test at all"
-        # (agent-review HIGH on this PR).
+        # description could be trusted to identify a specific test at all".
         return Verdict(
             f"indeterminate|every failing attempt's description was "
             f"producer-elided (truncated before this text was written) or "
@@ -322,7 +321,7 @@ def _classify_failures(failures: list[dict[str, Any]], channel: Channel | None =
     # PREFIX (ci_janitor_head_ownership.unenumerable_reason greps for it as a
     # substring) — the reason is appended, never substituted for it, so the
     # marker check keeps working while the cause is no longer silently
-    # dropped (agent-review MEDIUM: hiding both the cause and the offending
+    # dropped (hiding both the cause and the offending
     # evidence left an operator nothing to act on).
     listed = (
         " ".join(sorted(enumerated.ids))
@@ -332,7 +331,7 @@ def _classify_failures(failures: list[dict[str, Any]], channel: Channel | None =
     # Count the attempts that CARRIED the repeated signature, not every row in
     # the grouping: the synthetic run-less diagnostic entry appended by
     # _finalize_groups has an empty signature and corroborates nothing, and an
-    # operator reads this number as the observation count (agent-review LOW).
+    # operator reads this number as the observation count.
     corroborating = sum(1 for _key, observed, _had_unreadable in attempts if repeated in observed)
     return Verdict(
         f"deterministic|{repeated} failed on {corroborating} separate "

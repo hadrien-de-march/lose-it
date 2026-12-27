@@ -17,7 +17,7 @@
 # WITHIN the daemon's GH_CONFIG_DIR (still isolated from peer
 # daemons), and only logs login names — never tokens.
 #
-# Three review MEDIUMs from #946 are addressed in this layer:
+# Three defects found in #946 are addressed in this layer:
 #   1. ``gh repo view`` stderr captured + echoed so operators see the
 #      real cause (GitHub down, malformed slug, credential read fail)
 #      instead of every failure looking like "switch accounts".
@@ -74,7 +74,7 @@ _collect_authenticated_logins() {
 _self_heal_to_resolvable_account() {
   _collect_authenticated_logins
   if [[ "$_AUTH_STATUS_RC" -ne 0 ]]; then
-    # QTP#2457 MEDIUM #2: gh auth status itself failed (corrupt
+    # QTP#2457: gh auth status itself failed (corrupt
     # hosts.yml, keyring unreadable, gh outage…). The previous form
     # piped the error stream straight into awk and lost the cause —
     # the operator only saw the generic no-account/no-resolve _die 7

@@ -59,7 +59,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 # yields `scripts` — a real directory with none of the Python siblings in it.
 # `pwd -P` only resolves symlinks IN THAT DIRNAME's own path, never the
 # trailing symlink FILE itself, so it lands on the wrong directory too.
-# Resolve the symlink chain by hand instead (agent-review HIGH: a push made
+# Resolve the symlink chain by hand instead (a push made
 # the way `own-pr.md`/`.hstack.yaml` recommend, through `scripts/pr-push.sh`,
 # was refused as "the push recorder is missing").
 source_path="${BASH_SOURCE[0]}"

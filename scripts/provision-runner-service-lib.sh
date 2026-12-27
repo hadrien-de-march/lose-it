@@ -38,10 +38,9 @@ restart_runner_service() {
   # 0 when launchd loaded the job and its process died. Reading the status alone
   # here cleared the restart marker and reported a listener that is not running
   # as restarted -- the identical defect, on the identical tool, one function
-  # away (round-11 review of hstack#1727).
-  # ``>&2``, not ``>/dev/null``: svc.sh explains a refused stop on its stdout,
-  # and the die below names the operation without the reason (round-12 review of
-  # hstack#1727).
+  # away (hstack#1727). ``>&2``, not ``>/dev/null``: svc.sh explains a refused
+  # stop on its stdout, and the die below names the operation without the reason
+  # (hstack#1727).
   svc_sh_bounded "$dir" stop >&2 \
     || die "could not STOP the service for ${name} after refreshing its PATH (its own output is above). The file is updated but the running listener still has the old one; restart it by hand before trusting this host."
   local restart_rc=0
@@ -64,8 +63,7 @@ restart_runner_service() {
 # ``failed`` exits 1, so a load that FAILS is caught by the status. But a load
 # that SUCCEEDS while the process immediately dies prints ``Stopped`` and
 # returns 0 -- and reading that as started is what clears the pending-restart
-# marker and reports a runner that is offline as running (review of
-# hstack#1727).
+# marker and reports a runner that is offline as running (hstack#1727).
 #
 # So the check is svc.sh's OWN verdict, read from its stdout, which the caller
 # was discarding. Anything that is not ``Started:`` is not started, including
@@ -86,8 +84,7 @@ SERVICE_CAPTURE=""
 # read simply became an EMPTY string -- and empty output is not ``Started:``.
 # An unreadable capture was therefore indistinguishable from a listener that
 # did not come up: the caller installed a service that was probably already
-# running, or lost the one diagnostic naming why it had not (round-16 review of
-# hstack#1727).
+# running, or lost the one diagnostic naming why it had not (hstack#1727).
 #
 # Hands the text back through a global rather than returning it, because ``die``
 # inside a command substitution exits only that subshell -- the trap this file's
@@ -108,8 +105,8 @@ service_start_reports_started() {
   SERVICE_START_PID=""
   # A capture file we cannot create is OUR failure, not the service's. Returning
   # 1 made it indistinguishable from "the listener did not come up", so the
-  # caller went on to INSTALL a service that was probably running (round-12
-  # review of hstack#1727). Fatal in place, naming what could not be created.
+  # caller went on to INSTALL a service that was probably running (hstack#1727).
+  # Fatal in place, naming what could not be created.
   out_file="$(mktemp "${TMPDIR:-/tmp}/hstack-svc-out.XXXXXX")" \
     || die "could not create a temp file to capture svc.sh output in ${TMPDIR:-/tmp}. Refusing to guess whether the listener started."
   err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-svc-err.XXXXXX")" \
@@ -142,7 +139,7 @@ service_start_pid() {
 # 2026-08-23 two runners on a second host were configured, reported a PID,
 # showed ``online``, and failed every job they accepted -- the tell was
 # invisible from the launchd side, which is where this function looks instead
-# (round-17 review of hstack#1727).
+# (hstack#1727).
 #
 # Polled, because registration is not instant: the listener opens its long poll
 # to the broker after launchd returns, so the first query legitimately answers
@@ -155,7 +152,7 @@ RUNNER_ONLINE_POLL_SECONDS="${RUNNER_ONLINE_POLL_SECONDS:-3}"
 # interval: at zero, ``waited`` never increases and the deadline is never
 # reached, so the one thing this confirmation promises -- that it is bounded --
 # is exactly what a zero would remove, turning a refusal into an infinite API
-# poll (round-18 review of hstack#1727). A timeout of 0 is legitimate and means
+# poll (hstack#1727). A timeout of 0 is legitimate and means
 # "ask once"; a poll interval of 0 is not.
 #
 # ``| 0)`` was how that rejection used to be spelled, and it let ``00`` through
@@ -163,7 +160,7 @@ RUNNER_ONLINE_POLL_SECONDS="${RUNNER_ONLINE_POLL_SECONDS:-3}"
 # and ``$(( waited + 00 ))`` is still zero. The shared rule refuses the whole
 # family instead of the one member that was noticed -- see
 # ``is_plain_whole_number`` for why a leading zero is never safe here
-# (round-23 review of hstack#1727).
+# (hstack#1727).
 require_whole_number "$RUNNER_ONLINE_TIMEOUT" 0 "RUNNER_ONLINE_TIMEOUT" \
   "It bounds how long provisioning waits for the server to report the runner; 0 means ask once."
 require_whole_number "$RUNNER_ONLINE_POLL_SECONDS" 1 "RUNNER_ONLINE_POLL_SECONDS" \
@@ -193,9 +190,9 @@ _report_online_timeout() {
 confirm_online_to_github() {
   local name="$1" state="" status="" step=0 remaining=0
   # ONE CLOCK, not a sum of the parts. Three rounds patched this bound by adding
-  # another component to an accumulator: the sleep could overshoot it (round 25),
-  # the request was not bounded at all (round 27), and the request's DURATION was
-  # never counted (round 29) -- with a 90s timeout, a 3s poll and 29s requests
+  # another component to an accumulator: the sleep could overshoot it,
+  # the request was not bounded at all, and the request's DURATION was
+  # never counted -- with a 90s timeout, a 3s poll and 29s requests
   # the confirmation ran for about seventeen minutes and then reported failing
   # "after 90s". A component sum is only ever as right as its list of components,
   # and that list had been wrong three times.
@@ -207,9 +204,9 @@ confirm_online_to_github() {
   SECONDS=0
   while :; do
     # The request may not outlive what is LEFT of the bound; its own cap knows
-    # nothing about this loop (round-30). _request_budget also charges the
+    # nothing about this loop. _request_budget also charges the
     # termination grace to this bound rather than letting _gh_stop spend it on
-    # top (agent-review MEDIUM on hstack#1727); it lives beside the grace it
+    # top (hstack#1727); it lives beside the grace it
     # subtracts.
     _request_budget "$(( RUNNER_ONLINE_TIMEOUT - SECONDS ))"
     state="$(GH_REQUEST_TIMEOUT="$REQUEST_BUDGET" runner_state "$name")"
@@ -220,7 +217,7 @@ confirm_online_to_github() {
     # catch: a listener that accepts a job and then dies reads ``true offline``,
     # so the collapsed answer was ``busy`` and provisioning confirmed, cleared
     # the pending-restart marker and reported success for a runner that is no
-    # longer there (round-25 review of hstack#1727).
+    # longer there (hstack#1727).
     status="$(runner_state_status)"
     case "$state" in
       idle) note "  the server confirms ${name} is idle"; return 0 ;;
@@ -240,14 +237,14 @@ confirm_online_to_github() {
     # interval whatever remained of the timeout, so the two knobs did not
     # compose: RUNNER_ONLINE_TIMEOUT=1 with RUNNER_ONLINE_POLL_SECONDS=1000
     # blocked for 1000 seconds before failing, i.e. the bound the caller asked
-    # for was accepted and a different one was honoured (round-25 review of
-    # hstack#1727). The remaining time is the cap, and it is at least 1 because
-    # the loop only reaches here with ``waited`` strictly below the timeout --
-    # which is also why the validated poll floor of 1 keeps this terminating.
+    # for was accepted and a different one was honoured (hstack#1727). The
+    # remaining time is the cap, and it is at least 1 because the loop only
+    # reaches here with ``waited`` strictly below the timeout -- which is also
+    # why the validated poll floor of 1 keeps this terminating.
     #
     # The QUERY's own duration is bounded by ``_gh_bounded``, not counted here.
     # Counting only these sleeps described the part of the wait this loop
-    # controls and called it the whole bound (round-27 review of hstack#1727);
+    # controls and called it the whole bound (hstack#1727);
     # the request now cannot exceed GH_REQUEST_TIMEOUT, so both halves are
     # bounded and neither is inferred from the other.
     step="$RUNNER_ONLINE_POLL_SECONDS"
@@ -273,10 +270,10 @@ service_is_installed() {
   # returning 0 for everything else that exited 0 meant an unrecognised status
   # was read as "installed" -- so a service that is absent, reported in wording
   # this does not know, took the unload/reload path instead of being installed,
-  # which is the guess the refusal below exists to prevent (round-22 review of
-  # hstack#1727). ``svc.sh status`` prints the plist path followed by
-  # ``Started:`` or ``Stopped`` when the service IS there, and ``not installed``
-  # when it is not; anything else is a version this cannot read.
+  # which is the guess the refusal below exists to prevent (hstack#1727).
+  # ``svc.sh status`` prints the plist path followed by ``Started:`` or
+  # ``Stopped`` when the service IS there, and ``not installed`` when it is not;
+  # anything else is a version this cannot read.
   case "$out" in
     *"not installed"*) return 1 ;;
     *"Started:"* | *"Stopped"*) [ "$rc" -eq 0 ] && return 0 ;;
@@ -298,13 +295,12 @@ service_is_installed() {
 # launchd service outlived a ``config.sh remove --local`` is installed, loaded
 # and not running, so it failed BOTH halves: start because the job was loaded,
 # install because the plist existed -- and provisioning died on a runner that
-# needed only a reload (round-19 review of hstack#1727).
+# needed only a reload (hstack#1727).
 #
 # BOTH streams are captured. Redirecting stderr onto stdout and stdout to
 # /dev/null keeps stderr and throws stdout away, and this tool prints its
 # failures to stdout: the refusal then carried a return code and nothing else,
-# for the one failure whose cause is not guessable (round-14 review of
-# hstack#1727).
+# for the one failure whose cause is not guessable (hstack#1727).
 # Refuse to stop a listener the server says is serving a job.
 #
 # Its own function because two call sites now need the identical question and a
@@ -333,7 +329,7 @@ _repair_service() {
     # listener came up between the probe and here and may by now have accepted a
     # job. Stopping it then records that job as a failure on somebody's pull
     # request head, which is the one harm this whole script is organised around
-    # (round-30 review of hstack#1727).
+    # (hstack#1727).
     #
     # ``restart_runner_service`` already asks this question before its stop; this
     # was the stop that did not, so the rule is applied at the site that was

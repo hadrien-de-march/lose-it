@@ -38,7 +38,7 @@ def _resolve_shared_disable_sentinel_path() -> str:
     and to this daemon, and two spellings of "the shared sentinel" would be a
     kill-switch that stops some of what it names.
 
-    This is the file that closes the hole the round-9 review found: a RUNNING
+    This is the file that closes one hole: a RUNNING
     codex daemon read ONLY its own sentinel, so creating the shared one stopped
     the Claude loop while the codex daemon polled on — the exact opposite of the
     "ONE kill-switch stops BOTH executors" this feature promises."""
@@ -62,7 +62,7 @@ def _engaged_disable_sentinel() -> tuple[str, str] | None:
         It was MISSING from the runtime set (only the legacy daemon file was
         read), so creating it after a codex daemon started left that daemon
         polling and spending while the Claude daemon's per-poll gate honoured
-        it (round-13 review HIGH on hstack#1633).
+        it (hstack#1633).
       * ``codex-legacy`` — ``$CODEX_OWN_PR_DAEMON_DISABLE_FILE`` /
         ``~/.codex/codex-own-pr-daemon.disabled``. The older daemon-scoped
         name, kept working so a sentinel already in the field keeps meaning.
@@ -89,9 +89,8 @@ def _disable_sentinel_present() -> bool:
 # then the per-executor one, then the legacy daemon-scoped one. The daemon used
 # to read only the last of these, so ``OWN_PR_DISABLED=1`` stopped Claude and
 # the direct wrappers while a codex daemon started under it ran anyway, which
-# defeats the one-switch guarantee this feature promises (round-10 review HIGH
-# on hstack#1633). Kept as ONE tuple so a knob added to the bash helper has one
-# place to be added here.
+# defeats the one-switch guarantee this feature promises (hstack#1633). Kept as
+# ONE tuple so a knob added to the bash helper has one place to be added here.
 _STARTUP_DISABLE_ENV_VARS: tuple[str, ...] = (
     "OWN_PR_DISABLED",
     "CODEX_OWN_PR_DISABLED",

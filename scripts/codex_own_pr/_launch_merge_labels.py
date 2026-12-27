@@ -147,7 +147,7 @@ def _run_finish_deferred_merge(*, pr_number: int, repo_root: str) -> bool:
     (would create duplicate work), but the recovery script still needs
     to run to complete the merge. Without this helper, the caller fell
     through to ``launch_for_pr`` and spawned a parent LLM session on
-    top of the existing defer comment. Hstack #780 round-4 HIGH.
+    top of the existing defer comment (Hstack #780).
 
     Returns True only when the PR transitions to ``state=MERGED`` after
     the script exits — rc=0 alone isn't sufficient (the recovery script
@@ -193,7 +193,7 @@ def _pr_state_is_merged(*, pr_number: int, repo_root: str) -> bool:
             cwd=repo_root, timeout=10.0,
         )
     except (subprocess.SubprocessError, OSError) as exc:
-        # Round-6 MEDIUM (#790): collapsing every subprocess error into
+        # #790: collapsing every subprocess error into
         # a bare ``return False`` made auth/rate-limit/network failures
         # look identical to "PR not merged" in the daemon log. Surface
         # the exception type + message so post-recovery probe failures
@@ -207,7 +207,7 @@ def _pr_state_is_merged(*, pr_number: int, repo_root: str) -> bool:
         )
         return False
     if state_proc.returncode != 0:
-        # Round-6 MEDIUM (#790): same rationale — include rc + stderr so
+        # #790: same rationale — include rc + stderr so
         # the operator can distinguish auth/rate-limit/network errors
         # from a legitimately-not-yet-merged response.
         logger.warning(

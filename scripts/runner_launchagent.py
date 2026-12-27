@@ -210,7 +210,7 @@ globals().update({name: value for name, value in _SPLIT_EARLIER.items() if name 
 
 # A NOTE ON WHAT IS NOT HERE: the flattened command line.
 #
-# Rounds 3-10 of hstack#1542 read ``ps -o command=`` as a last-resort source,
+# hstack#1542 read ``ps -o command=`` as a last-resort source,
 # for the one case kernel descriptors were thought to miss -- an interpreter
 # running a script inside the runner root. Five successive rules were needed to
 # make containment against a flattened argv safe (both-sided boundaries, an

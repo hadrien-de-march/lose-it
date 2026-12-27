@@ -32,7 +32,7 @@ the push.
 
 | Command | When |
 |---|---|
-| `prepare --anyway` | also start when a review machine is free; Claude's weekly meter then gives its last reading only |
+| `prepare --anyway` | also start when a review machine is free; without a fresh figure of Claude Code itself, the newest reading of the last 24 hours then counts as the least that is used, and with none the review starts with a warning |
 | `prepare --reason "..."` | a third review of the branch, or a later one, with no HIGH in the last one |
 | `tests <run id>` | start the server test run that a PASS needs, with exactly the test files of that review; it starts nothing where the tests run after the merge |
 | `submit <run id>` | the stop hook could not send the evidence (GitHub did not answer, the log was not written yet) |

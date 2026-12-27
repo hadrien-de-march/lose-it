@@ -107,19 +107,19 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
       echo "ci-janitor: Main CI run ${run_id} changed status from decision-time ${expected_status} to ${live_run_status} before cancellation; refusing the stale K-budget decision and retrying next tick" >&2
       exit 1
     fi
-    # did_start ground-truth revalidation (hstack#1432 round-15 HIGH, operator
+    # did_start ground-truth revalidation (hstack#1432, operator
     # option A). A FREE-reap candidate — decision-time status a pre-start state
     # (queued/pending/waiting/requested) that had NOT occupied a runner, so
     # decision-time did_start=false — can have its gate approved, RUN a job, and
     # return to a SECOND pre-start gate (waiting/requested) before this readback. Its
     # status is unchanged and its attempt is unchanged, so every check above passes,
     # yet it now occupied a runner and is no longer free: cancelling it as free would
-    # spend a cancellation OUTSIDE the K/K+2 starvation bound. The round-14 fix
-    # compared run_started_at > created_at, but GitHub stamps BOTH to the SAME second
-    # on a zero-queue instant start, so a run that started AND re-gated within that
-    # one second reads run_started_at == created_at (not strictly greater) — the
-    # timestamp test cleared it and the free reap was still wrongly cancelled. Re-probe
-    # the per-run jobs API AUTHORITATIVELY instead (the SAME query
+    # spend a cancellation OUTSIDE the K/K+2 starvation bound. An earlier form compared
+    # run_started_at > created_at, but GitHub stamps BOTH to the SAME second on a
+    # zero-queue instant start, so a run that started AND re-gated within that one
+    # second reads run_started_at == created_at (not strictly greater) — the timestamp
+    # test cleared it and the free reap was still wrongly cancelled. Re-probe the
+    # per-run jobs API AUTHORITATIVELY instead (the SAME query
     # main_ci_supersede_runs.sh uses to disambiguate did_start): a run with >=1 job
     # whose started_at is non-null provably occupied a runner, with no same-second
     # blind spot. Refuse the stale free cancellation and let the next tick recompute
@@ -128,8 +128,8 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
     # started-then-gate-held run carries expected_did_start=true and an
     # in_progress-expected cancel carries a non-pre-start expected_status, so neither
     # reaches this branch (avoiding a jobs-API call on every K-bounded cancel). A
-    # jobs-probe FAILURE is FATAL — did_start must never be GUESSED, symmetric with
-    # the helper's fail-loud jobs probe; the next tick retries when the API recovers.
+    # jobs-probe FAILURE is FATAL — did_start must never be GUESSED, symmetric with the
+    # helper's fail-loud jobs probe; the next tick retries when the API recovers.
     if [[ "${expected_did_start}" == "false" ]]; then
       case "${expected_status}" in
         queued|pending|waiting|requested)
@@ -201,7 +201,7 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
     esac
     # The held path polls between the plain cancel and its force-cancel; the
     # SAME revalidation the canceller workflow's helper runs then re-checks the
-    # decision before the force-cancel (review HIGH on hstack#2289 07941090d).
+    # decision before the force-cancel (hstack#2289 07941090d).
     sweep3_still_eligible() {
       bash "${SWEEPS_DIR}/main_ci_supersede_still_valid.sh" "${REPO}" "${run_id}" \
         "${expected_status}" "${expected_attempt}" "${expected_did_start}" ${superseder:+"${superseder}"}
@@ -317,9 +317,9 @@ while IFS=$'\t' read -r run_id run_name run_workflow_path run_event run_head_sha
     job_count="${job_ages%% *}"; youngest_age="${job_ages##* }"
     # ZERO in_progress jobs is NOT a zombie: the run is between jobs with work
     # QUEUED (waiting for a runner under saturation) or is already finishing —
-    # there is no stuck job whose runner died, so never cancel it (agent-review
-    # HIGH on #4967: an early job completing with dependents still queued
-    # returned "0 0" and the old fall-through cancelled healthy CI at 75m).
+    # there is no stuck job whose runner died, so never cancel it (#4967: an
+    # early job completing with dependents still queued returned "0 0" and the
+    # old fall-through cancelled healthy CI at 75m).
     if [[ "${job_count}" -eq 0 ]]; then
       echo "alive: ${run_name} run ${run_id} is ${age}s old but has NO in_progress job (between jobs / queued under saturation) — not a dead-runner zombie. Skipping."
       continue

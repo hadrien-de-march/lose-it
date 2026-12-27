@@ -7,7 +7,7 @@ Two properties here are load-bearing and were both defects once.
 requests unless ``--include-prs`` is passed. A ruling most often lives in a PR
 COMMENT — the #8652 ruling that motivated this whole tool did — so an
 issues-only query would have returned a confident zero for the exact case the
-tool exists to catch (agent-review HIGH on PR #8698).
+tool exists to catch (PR #8698).
 
 **Every ``gh`` response is SCHEMA-CHECKED, and a malformed one names the repo
 and the query.** An exit-0 blank body, a ``[null]``, or a row with no identity
@@ -253,7 +253,7 @@ def _register_comment_scope_row(
     # too so `main()` exits non-zero and prints the INCOMPLETE stderr
     # diagnostic. Without this, a caller reading only the exit code sees a
     # clean 0 for a search that silently dropped a row it could not resolve
-    # (agent-review MEDIUM, tracker #10406).
+    # (tracker #10406).
     report.failures.append(message)
 
 

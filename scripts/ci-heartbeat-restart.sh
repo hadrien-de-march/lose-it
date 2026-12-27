@@ -41,7 +41,7 @@ if [[ "$lima_proc_probe_ok" -eq 1 && "$lima_vm_probe_ok" -eq 1 && "$colima_probe
       last_epoch=0
     fi
     if (( now_epoch - last_epoch > 600 )); then
-      # Acknowledged background start (round-10 finding 7): stamp the cooldown +
+      # Acknowledged background start: stamp the cooldown +
       # record the remediation ONLY AFTER the launch is confirmed alive, so an
       # immediate launch/redirect failure cannot suppress retries for 10 min behind
       # a false remediation. A non-acknowledged start is surfaced loud and leaves the
@@ -78,7 +78,7 @@ elif [[ "$lima_proc_probe_ok" -eq 1 && "$lima_age_probe_ok" -eq 1 && ( "$colima_
     fi
     if (( now_epoch - last_epoch > 600 )); then
       wedge_cleanup_ok=1
-      # TOCTOU re-verification (round-10 finding 5): youngest_lima_age gated this
+      # TOCTOU re-verification: youngest_lima_age gated this
       # branch off an EARLIER lima_pids snapshot (~180 lines up). A `colima start`
       # launched SINCE that snapshot would be murdered by the old pattern-based
       # `pkill -f 'colima start'` (it matched ARGV, not the proven-stale pid set).
@@ -102,15 +102,14 @@ elif [[ "$lima_proc_probe_ok" -eq 1 && "$lima_age_probe_ok" -eq 1 && ( "$colima_
       if [[ "$wedge_cleanup_ok" -eq 1 ]]; then
         sleep 3
         # Re-prove NO fresh Colima/Lima instance exists IMMEDIATELY before the
-        # force-stop (round-11 finding 3, generalized in round-12 finding 1). The
-        # freshness proof + SIGTERM + 3s settle above open a window in which a
-        # legitimate `colima start` can begin; `colima stop --force` runs AFTER that
-        # window, so without a re-check it would tear down the fresh boot. Use the
-        # SAME shared pre-stop guard the graceful `colima stop` uses — it re-runs the
-        # live lima_live_instances inventory AND re-enumerates young colima-start/
-        # limactl wrappers (the round-11 pid re-verify was pid-only, so a fresh
-        # instance with no young wrapper slipped past) — and ABORT loud on any fresh
-        # instance rather than kill it.
+        # force-stop. The freshness proof + SIGTERM + 3s settle above open a window
+        # in which a legitimate `colima start` can begin; `colima stop --force` runs
+        # AFTER that window, so without a re-check it would tear down the fresh boot.
+        # Use the SAME shared pre-stop guard the graceful `colima stop` uses — it
+        # re-runs the live lima_live_instances inventory AND re-enumerates young
+        # colima-start/ limactl wrappers (a pid re-verify alone was pid-only, so a
+        # fresh instance with no young wrapper slipped past) — and ABORT loud on any
+        # fresh instance rather than kill it.
         if ! _wedge_prestop="$(_abort_if_fresh_lima_instance)"; then
           problems+=("wedged Colima cleanup: ${_wedge_prestop} — a fresh Colima/Lima boot appeared during the SIGTERM settle window; ABORTING 'colima stop --force' to avoid tearing down a legitimate boot; NOT reporting remediation or stacking a new start")
           wedge_cleanup_ok=0
@@ -120,7 +119,7 @@ elif [[ "$lima_proc_probe_ok" -eq 1 && "$lima_age_probe_ok" -eq 1 && ( "$colima_
         fi
       fi
       if [[ "$wedge_cleanup_ok" -eq 1 ]]; then
-        # Acknowledged background start (round-10 finding 7): stamp the cooldown +
+        # Acknowledged background start: stamp the cooldown +
         # record the remediation ONLY AFTER the launch is confirmed alive; a
         # non-acknowledged start is surfaced loud and leaves the cooldown UNstamped
         # so the next tick retries rather than being suppressed for 10 min.
@@ -325,7 +324,7 @@ _await_tw_reclaim_start() { # _await_tw_reclaim_start <pid> <marker>
     # a recycled pid can no longer fake an acknowledgement the way it could for
     # the command-line match this replaced. rc1 (no such process) is the single
     # answer ps decides here and it is unambiguous; rc>1 means ps itself could
-    # not run, which is INDETERMINATE and never a confirmed exit (round-20).
+    # not run, which is INDETERMINATE and never a confirmed exit.
     capture_cmd ps -p "$_pid" -o pid=
     if [[ "$CAP_RC" -eq 1 ]]; then
       TW_START_REASON="pid=${_pid} left the process table without recording a start in ${_marker}"

@@ -64,9 +64,9 @@ def launch_for_pr(
         # ``launch_failure_count`` budget. Transient VM pressure
         # routinely takes more than 2 polls to clear, so capping
         # preflight refusals at the same threshold as actual launch
-        # failures retired healthy PRs prematurely (QTP #1693 round-7
-        # HIGH). The new dedicated counter has its own much-higher cap
-        # so transient pressure backs off without retiring while a
+        # failures retired healthy PRs prematurely (QTP #1693). The
+        # new dedicated counter has its own much-higher cap so
+        # transient pressure backs off without retiring while a
         # permanently broken host still eventually surfaces
         # "max_preflight_refusals".
         record_preflight_refusal(

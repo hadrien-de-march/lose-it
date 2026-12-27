@@ -14,7 +14,7 @@
 # CI would stamp a commit green that its own dependencies would fail. A reuse
 # key has to model every dependency source pip reads (-r/-c includes, line
 # continuations, setuptools dynamic `file =` metadata, ...), and each model
-# missed one (review rounds 3-7 on hstack#2212). A venv built from scratch from
+# missed one (hstack#2212). A venv built from scratch from
 # the checked-out manifests has no key to get wrong. Speed comes from pip's own
 # wheel cache, which is keyed by what pip actually resolved. Main CI runs per
 # waived merge or per schedule tick, never per PR, so the rebuild is affordable.

@@ -1,0 +1,176 @@
+name: Revert proof
+
+# Does each test a pull request adds or changes FAIL without the change it names? The new and changed tests run twice
+# here, on the head and with the pull request's source files put back to its merge base (scripts/revert_proof.py). A
+# test that still passes there is a warning: an annotation, this run's summary, and a count on the platform board
+# (`ci_revert_proof`, which reads the name of the artifact below).
+#
+# It never gates a merge. The verdict never fails the job, a proof that cannot run says `not measured` with its
+# reason, and hstack does not let pull requests start it where every check gates the merge.
+#
+# Rendered by hstack sync from `agent_pytest:` in .hstack.yaml, block `revert_proof` (src/hstack/revert_proof_knobs.py).
+on:
+
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # A pull request that touches no test file has nothing to prove, and takes no runner.
+    paths:
+
+      - "tests/**/test_*.py"
+
+
+  workflow_dispatch:
+
+# The pull request's code runs in this job, with a token that can only read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: revert-proof-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  revert-proof:
+    name: revert proof (warning only)
+    # A fork's code never runs on this repository's own runners.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      REVERT_PROOF_BASE: origin/${{ github.base_ref || github.event.repository.default_branch }}
+      REVERT_PROOF_TEST_ROOTS: "[\"tests\"]"
+      REVERT_PROOF_WORKDIR: "."
+    steps:
+      - name: Check out the head with its history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Keyed on the run and the attempt: a reused runner keeps what an earlier job left in its temporary folder.
+      - name: Name the verdict's folder
+        run: echo "REVERT_PROOF_OUT=${RUNNER_TEMP}/revert-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Find the new and changed tests
+        id: plan
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 -I scripts/revert_proof.py plan --base "$REVERT_PROOF_BASE" --out-dir "$REVERT_PROOF_OUT" \
+            --test-roots "$REVERT_PROOF_TEST_ROOTS" --workdir "$REVERT_PROOF_WORKDIR"
+
+
+      - name: Check for existing python3.12
+        # ``actions/setup-python@v5`` defaults its tool cache to
+        # ``/Users/runner/hostedtoolcache`` on macOS, which the self-
+        # hosted macOS runner (running as ``hadriendemarch`` or any
+        # non-``runner`` user) can't write — the step fails with
+        # ``mkdir: /Users/runner: Permission denied``. Probe first:
+        # when ``python3.12`` is already on PATH (typical on self-
+        # hosted macOS via ``brew install python@3.12``), skip
+        # setup-python entirely. On ubuntu-latest the probe misses
+        # and setup-python runs normally.
+        id: probe_python
+        run: |
+          if ! command -v python3.12 >/dev/null 2>&1; then
+            echo "python3.12 not on PATH; setup-python will install it"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          # ``venv`` below needs ensurepip, and "on PATH" does not prove it: a
+          # Debian/Ubuntu runner image ships /usr/bin/python3.12 WITHOUT the
+          # python3.12-venv package (hstack#4464, #4703), so this probe used to
+          # skip setup-python there and the venv step then died on ensurepip.
+          # Homebrew's and setup-python's interpreters carry it.
+          elif ! ensurepip_err="$(python3.12 -I -c 'import ensurepip' 2>&1)"; then
+            # The interpreter's own words, so a missing shared library reads as what it is, not as "no ensurepip".
+            echo "python3.12 on PATH ($(command -v python3.12)) cannot import ensurepip, so it cannot build the venv; setup-python will install a complete one. It said:"
+            printf '%s\n' "$ensurepip_err" | sed 's/^/  /'
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "python3.12 already on PATH: $(command -v python3.12)"
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure Python 3.12 via setup-python (fallback)
+        if: steps.probe_python.outputs.present != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+
+      # From the repository root, whatever agent_pytest.working_directory is: agent-pytest.yml runs the same script
+      # there (scripts/agent_pytest_run.py). Only pytest starts in the working directory.
+      - name: Prepare the checkout (agent_pytest.setup)
+        id: setup
+        if: ${{ steps.plan.outputs.needed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          REVERT_PROOF_SETUP: "python3.12 -m venv .venv-agent-pytest\n.venv-agent-pytest/bin/python -m pip install -e '.[dev]'\n"
+        run: bash -c "$REVERT_PROOF_SETUP"
+
+      - name: Run the tests on the head, then on the merge base's source
+        id: proof
+        if: ${{ steps.setup.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          REVERT_PROOF_COMMAND: "[\".venv-agent-pytest/bin/python\", \"-m\", \"pytest\"]"
+          REVERT_PROOF_PYTEST_ARGS: "[]"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/revert_proof.py run --base "$REVERT_PROOF_BASE" --out-dir "$REVERT_PROOF_OUT" \
+            --test-roots "$REVERT_PROOF_TEST_ROOTS" --workdir "$REVERT_PROOF_WORKDIR" \
+            --command "$REVERT_PROOF_COMMAND" --pytest-args "$REVERT_PROOF_PYTEST_ARGS" \
+            --time-cap 600 --max-tests 120
+
+      # The proof puts the head back itself. This covers a proof that was cancelled or killed on the reverted source.
+      - name: Put the checkout back on the head
+        if: ${{ always() && steps.proof.outcome != '' && steps.proof.outcome != 'skipped' }}
+        continue-on-error: true
+        run: git checkout --force --quiet HEAD
+
+      # Inline, with no file of the checkout, so it answers also when the steps above left the checkout unusable.
+      - name: Say the verdict
+        id: verdict
+        if: ${{ !cancelled() }}
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          PROOF_OUTCOME: ${{ steps.proof.outcome }}
+        run: |
+          set -euo pipefail
+          out="${REVERT_PROOF_OUT:-${RUNNER_TEMP}/revert-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
+          mkdir -p "$out"
+          verdict=""
+          if [[ -f "$out/verdict.txt" ]]; then verdict="$(head -n 1 "$out/verdict.txt")"; fi
+          case "$verdict" in
+            warn|pass|skip|not-measured) ;;
+            *)
+              verdict="not-measured"
+              reason="the job ended without a verdict (plan: ${PLAN_OUTCOME:-not run}, setup: ${SETUP_OUTCOME:-not run}, proof: ${PROOF_OUTCOME:-not run}); its log names the cause"
+              printf 'NOT MEASURED: %s\n' "$reason" > "$out/headline.txt"
+              printf '## Revert proof: not measured\n\n%s\n' "$reason" > "$out/summary.md"
+              printf '{"verdict": "not-measured", "reason": "%s"}\n' "$reason" > "$out/report.json"
+              printf '%s\n' "$verdict" > "$out/verdict.txt"
+              ;;
+          esac
+          level="notice"
+          if [[ "$verdict" == "warn" || "$verdict" == "not-measured" ]]; then level="warning"; fi
+          printf '::%s title=Revert proof::%s\n' "$level" "$(head -n 1 "$out/headline.txt")"
+          cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          { echo "verdict=${verdict}"; echo "out=${out}"; } >> "$GITHUB_OUTPUT"
+
+      # The board counts these by name; nothing else reads them.
+      - name: Keep the verdict for the platform board
+        if: ${{ !cancelled() && steps.verdict.outputs.verdict != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: revert-proof-${{ steps.verdict.outputs.verdict }}
+          path: ${{ steps.verdict.outputs.out }}
+          # The board reads 7 days.
+          retention-days: 8
+          if-no-files-found: error
+          overwrite: true

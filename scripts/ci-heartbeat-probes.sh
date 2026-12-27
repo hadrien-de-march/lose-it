@@ -164,21 +164,20 @@ probe_pool_capacity() { # probe_pool_capacity <token>
 # Can EVERY queued job of ONE zombie run start right now? The pool-wide probe
 # above is only an early out: an idle CPU-only runner says nothing about a GPU
 # job whose GPU runner is busy, and cancelling that job destroys work that was
-# waiting for its own runner type (agent-review HIGH). So the run's jobs are
+# waiting for its own runner type. So the run's jobs are
 # fetched (bounded + tokened like every gh call here) and matched against the
 # runner list probe_pool_capacity just wrote, by the SAME per-job label match
 # the janitor's wedge argument uses; a job in the FRESH payload that already
 # started or finished refuses too (the run moved on after the queue snapshot,
-# agent-review HIGH on a862310fa). ATTEMPT IDENTITY: the >6h age belongs to the
-# attempt the queue snapshot saw, so the FRESH run object and EVERY fresh job
-# must still report that run_attempt; a rerun in between (a seconds-old attempt
-# whose queued jobs look exactly like a zombie's) or a missing/malformed attempt
-# refuses, naming run id, snapshot attempt and observed attempt (agent-review
-# HIGH on c733ef090). The run object is read LAST, nearest the cancel, and the
-# queue snapshot only NOMINATES: that run object must itself prove id, attempt,
-# `queued` status and its OWN run_started_at >6h old (ci_heartbeat_zombie_license).
-# Returns 0 only on a proven `compatible`; every failure sets RUN_CAPACITY_DETAIL
-# to a named cause and returns 1.
+# a862310fa). ATTEMPT IDENTITY: the >6h age belongs to the attempt the queue
+# snapshot saw, so the FRESH run object and EVERY fresh job must still report that
+# run_attempt; a rerun in between (a seconds-old attempt whose queued jobs look
+# exactly like a zombie's) or a missing/malformed attempt refuses, naming run id,
+# snapshot attempt and observed attempt (c733ef090). The run object is read LAST,
+# nearest the cancel, and the queue snapshot only NOMINATES: that run object must
+# itself prove id, attempt, `queued` status and its OWN run_started_at >6h old
+# (ci_heartbeat_zombie_license). Returns 0 only on a proven `compatible`; every
+# failure sets RUN_CAPACITY_DETAIL to a named cause and returns 1.
 RUN_CAPACITY_DETAIL=""
 # Bounded, tokened GET of one zombie payload into a file; a failure names $4.
 fetch_zombie_json() { # fetch_zombie_json <token> <api path> <out file> <label>
@@ -327,20 +326,20 @@ reap_queue_zombies() { # reap_queue_zombies <token> <space-separated <run id>@<s
 # single later tick would chain straight into a destructive gate. Each streak
 # persists the epoch of its last observation in a sidecar; this helper reports
 # whether that sidecar still proves the streak is consecutive. The streak must
-# be RESET (rc 1) when the CURRENT epoch is itself non-numeric/empty (round-9
-# finding 1: a bad `date +%s` makes the streak's freshness UNVERIFIABLE, so it
-# fails toward reset — it must NEVER let a caller advance a count on an unknowable
-# "now"), or the sidecar is missing, unreadable, non-numeric, dated in the FUTURE
-# (stored > now: a corrupt clock/value whose NEGATIVE age would otherwise sneak
-# past a plain `> stale` comparison — round-8 finding 3), or older than the stale
-# window (round-7 thrash + round-8 phantom findings). Only a numeric non-future
-# "now" AND a present, numeric, non-future, within-window timestamp return rc 0
-# (fresh — the streak may chain). On rc 1 the human-readable reason is echoed on
-# stdout (no trailing newline) so the caller can fold it into its loud problem;
-# rc 0 echoes nothing. Bash-3.2 safe. Every epoch is validated (`^[0-9]{1,15}$`)
-# and base-10-normalized (`10#`) BEFORE arithmetic here, so the caller no longer
-# pre-guards the "now": routing a bad now through this single mechanism is what
-# keeps every "current epoch invalid" path on the reset side.
+# be RESET (rc 1) when the CURRENT epoch is itself non-numeric/empty (a bad `date
+# +%s` makes the streak's freshness UNVERIFIABLE, so it fails toward reset — it
+# must NEVER let a caller advance a count on an unknowable "now"), or the sidecar
+# is missing, unreadable, non-numeric, dated in the FUTURE (stored > now: a
+# corrupt clock/value whose NEGATIVE age would otherwise sneak past a plain `>
+# stale` comparison), or older than the stale window (thrash and phantom kicks).
+# Only a numeric non-future "now" AND a present, numeric, non-future,
+# within-window timestamp return rc 0 (fresh — the streak may chain). On rc 1 the
+# human-readable reason is echoed on stdout (no trailing newline) so the caller
+# can fold it into its loud problem; rc 0 echoes nothing. Bash-3.2 safe. Every
+# epoch is validated (`^[0-9]{1,15}$`) and base-10-normalized (`10#`) BEFORE
+# arithmetic here, so the caller no longer pre-guards the "now": routing a bad now
+# through this single mechanism is what keeps every "current epoch invalid" path
+# on the reset side.
 _streak_ts_fresh() { # _streak_ts_fresh <now-epoch> <ts-file> <stale-secs>
   local _now="$1" _tsf="$2" _stale="$3" _raw _age
   if [[ ! "$_now" =~ ^[0-9]{1,15}$ ]]; then
@@ -367,7 +366,7 @@ _streak_ts_fresh() { # _streak_ts_fresh <now-epoch> <ts-file> <stale-secs>
   return 0
 }
 
-# ── 0. State-dir writability precondition (round-14 HIGH 2/3) ────────
+# ── 0. State-dir writability precondition ────────
 # The §10 thrash and §11 phantom governors accrue CONSECUTIVE-tick streaks in
 # $HB_DIR and NEUTRALIZE them with `rm -f` when the condition clears. If $HB_DIR
 # is read-only/unwritable this tick, NEITHER the streak increment NOR its
@@ -387,7 +386,7 @@ if ! _hbw_err="$( { : > "$_hbw_probe"; } 2>&1 )"; then
   hb_dir_writable=0
   problems+=("heartbeat state dir ${HB_DIR} is NOT writable this tick ($(printf '%s' "${_hbw_err:-<no stderr>}" | tr '\n' ' ')) — the §10 thrash and §11 phantom governors cannot maintain OR neutralize their consecutive-tick streak counters, so this tick fails CLOSED: no burst drain, no phantom kickstart, no streak increment; the streaks are UNVERIFIABLE and a recovered tick treats them as broken (non-consecutive)")
 else
-  # round-15 HIGH 1: verify the DELETE half too. An ACL that permits create but
+  # Verify the DELETE half too. An ACL that permits create but
   # denies unlink leaves the probe file behind, yet the create-only check above
   # would keep hb_dir_writable=1 — even though the §10/§11 neutralizing rm's can
   # never land. Capture the rm stderr AND confirm the file is actually gone; a

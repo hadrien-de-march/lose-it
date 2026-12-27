@@ -154,7 +154,7 @@ class _LabelScanPage:
     cached page: in a repo holding ``_TRACKER_LABEL_SCAN_LIMIT - 1`` trackers the
     first recovery of the sweep appends row number ``_TRACKER_LABEL_SCAN_LIMIT``,
     and a length-derived reading then refuses every later unmatched PR against a
-    page GitHub had returned COMPLETE (hstack#1517 review HIGH). Recording the
+    page GitHub had returned COMPLETE (hstack#1517). Recording the
     state separately fixes both directions: a locally appended row cannot
     manufacture saturation, and a genuinely full page stays saturated however the
     cached rows are mutated afterwards.
@@ -189,7 +189,7 @@ def reset_label_scan_cache() -> None:
 # with its DECLARED count captured. The count is not decoration: a body headed
 # ``### MEDIUM (0)`` with one bullet under it is self-contradictory, and
 # discarding the number let it be accepted as an already-tracked match
-# (hstack#1517 review MEDIUM).
+# (hstack#1517).
 _TRACKER_SEVERITY_HEADING_RE = re.compile(
     r"^(?:HIGH|MEDIUM|LOW)(?: \((?P<count>\d+)\))?$"
 )
@@ -202,7 +202,7 @@ _TRACKER_SEVERITY_HEADING_LEVEL = 3
 # the limit, so the label scan really does walk past the first API page. A FULL
 # page is a REFUSAL, not a warning: at that point a tracker beyond the window
 # cannot be ruled out, and proceeding would file the duplicate this whole path
-# exists to prevent (hstack#1517 review HIGH).
+# exists to prevent (hstack#1517).
 _TRACKER_LABEL_SCAN_LIMIT = 1000
 
 

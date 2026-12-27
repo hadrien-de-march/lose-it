@@ -1,7 +1,7 @@
 """Where a validated fragment body LANDS in the audit document.
 
 Split out of ``_ci_audit_helpers`` when that file crossed the 400-line
-budget (review of hstack#1604). The seam is the one the entry point
+budget (hstack#1604). The seam is the one the entry point
 already works in two steps: read and validate a fragment, then fold its
 body under the right heading. This module is the second step and imports
 the first; nothing in ``_ci_audit_helpers`` imports back, so the fence
@@ -64,7 +64,7 @@ over_wide_row_reason = _HELPERS.over_wide_row_reason
 
 #: The heading comparison the VALIDATION also uses. Defined once in the
 #: helpers module so a fragment cannot be accepted by one spelling of the
-#: question and mis-targeted by another (round-15 review).
+#: question and mis-targeted by another.
 _heading_names = _HELPERS.heading_names
 
 
@@ -91,7 +91,7 @@ def find_heading(lines: list[str], title: str, audit_path: Path | None = None) -
     document carrying both last year's and this year's section the expected
     shape rather than a freak one -- and folding into the obsolete one then
     DELETES the fragment, so the content is neither where it was asked to go
-    nor anywhere else (round-6 review).
+    nor anywhere else.
     """
     matches = [
         index for index, _line in _outside_fences(lines) if _opens_section(lines, index, title)
@@ -149,8 +149,8 @@ def leading_table_delimiter(
     This is the ONE reader of "where is the destination table": the insert
     point walks its rows from here, and the width a fragment row must fit is
     the cell count of this very line (``table_width``). Two readers of the
-    same document is how round 28 validated rows against a constant while the
-    fold located the table by its real header (round-29 review).
+    same document is how rows were once validated against a constant while
+    the fold located the table by its real header.
 
     Fenced code is skipped so an example table in a fence is never mistaken
     for the real one.
@@ -172,7 +172,7 @@ def leading_table_delimiter(
     # delimiter row to have the SAME number of cells as the header, and a
     # mismatch means the pair is not a table at all -- so a two-cell prose line
     # above a one-column `|---|` was selected as the table, the fragment went
-    # in after it as loose text, and its source was deleted (round-27 review).
+    # in after it as loose text, and its source was deleted.
     delimiters = sorted(
         index
         for index in live
@@ -229,7 +229,7 @@ def _require_rows_fit(section: str, body: str, width: int, title: str, audit_pat
     validates a fragment on its own and cannot know it. Refusing here costs
     nothing -- the fold runs before the journal, the audit write and the
     consume -- and guessing a width instead is how a consumer's two-column
-    table swallowed a three-cell row and deleted its source (round-29 review).
+    table swallowed a three-cell row and deleted its source.
     """
     reason = over_wide_row_reason(section, body, width)
     if reason is None:
@@ -247,7 +247,7 @@ def _require_no_unclosed_fence(lines: list[str], audit_path: Path, where: str) -
     position-inserting branches need it, at different scopes -- a prose section
     (``section_end`` runs to EOF when its fence never closes) and a ``finding``
     appended at the end of the WHOLE document, which having no section to scope
-    a check to is how it went without one (agent-review HIGH on #1604). The
+    a check to is how it went without one (#1604). The
     table branch needs none: a row inside a fence is not a row.
     """
 
@@ -343,7 +343,7 @@ def write_atomic(path: Path, text: str, verify_before_rename=None) -> None:
     # of the document. rename carries the mode with it, so every collect used
     # to hand the audit back owner-only -- unreadable to a CI or service
     # account that could read it before, and changed by a command whose job is
-    # to add a row (round-5 review). The mode of the file being REPLACED is
+    # to add a row. The mode of the file being REPLACED is
     # what the result should have; with no file there yet, 0644 through the
     # umask is what an ordinary create would have produced.
     try:
@@ -379,4 +379,4 @@ def _current_umask() -> int:
 # and the journal is what knows those bytes. The plain unlink-by-name that
 # used to live here had no other caller once both the ordinary and the
 # recovery path went through the journal, and keeping an unconditional delete
-# around is how the next refactor reaches for it (round-29 review).
+# around is how the next refactor reaches for it.

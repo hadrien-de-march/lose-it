@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeGuard
+from typing import TYPE_CHECKING, TypeGuard
 from zoneinfo import ZoneInfo
 
 from deploy_evidence_config import EvidenceConfig
@@ -35,7 +35,11 @@ from deploy_evidence_gh import GhCredentialError, credential_hint, gh
 
 from check_platform import answer_cache
 from check_platform.config import BoardConfig
+from check_platform.job_log_gone import why_gone
 from check_platform.rows import BOARD_COMMAND, MeasureError, OfflineMiss, Row, raise_for_gh_failure, unknown_row
+
+if TYPE_CHECKING:
+    from check_platform.room_listeners import Rooms
 
 #: A listing that changes with every push or merge.
 TTL_LIVE_SECONDS = 300
@@ -115,9 +119,11 @@ def pinned_gh(login: str) -> GhRunner:
 
 
 def _stdout_or_raise(argv: list[str], proc: subprocess.CompletedProcess[str]) -> str:
-    """A finished ``gh`` call's stdout, or a :class:`MeasureError` naming the call and its stderr tail."""
+    """A finished ``gh`` call's stdout, or a :class:`MeasureError` naming the call, why a job log is gone and the
+    stderr tail."""
     if proc.returncode != 0:
-        raise_for_gh_failure(f"gh {' '.join(argv)}", (proc.stderr or proc.stdout).strip()[-STDERR_TAIL_CHARS:])
+        said = (proc.stderr or proc.stdout).strip()
+        raise_for_gh_failure(f"gh {' '.join(argv)}", why_gone(argv, said) + said[-STDERR_TAIL_CHARS:])
     return proc.stdout
 
 
@@ -311,6 +317,8 @@ class Context:
     live: bool = False
     pr_sample: int = 10
     home: Path = field(default_factory=Path.home)
+    #: The hub reads this run has made, for every row that grades the same rooms.
+    rooms: Rooms = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.gh.scope = config_fingerprint(self.evidence, self.board)

@@ -2,7 +2,7 @@
 """Append one disk-runway sample to the ledger the board's ``host_disk_runway`` row grades (hstack#4684).
 
     disk_runway_record.py [--ledger ~/.hstack/disk-runway.jsonl] [--volume ~] [--floor-gib 20] [--keep-days 14]
-        [--host NAME] [--growers-file <ledger>.growers] [--growers-budget-seconds 20]
+        [--host NAME] [--growers-file <ledger>.growers] [--growers-budget-seconds 20] [--low-priority]
 
 Run it hourly (a timer, or the host's reclaim tick). Each run appends ONE JSON line:
 
@@ -189,8 +189,7 @@ def check_keep_days(value: int) -> int:
 
 def check_now(now: datetime) -> datetime:
     """The clock a public function takes: a timezone-AWARE ``datetime``, else ``ValueError`` naming the clock (a naive
-    one would make the cutoff naive and fail the comparison with an aware sample AFTER the append was committed; a zone
-    is never inferred)."""
+    one would fail the comparison with an aware sample AFTER the append was committed; a zone is never inferred)."""
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError(f"now must be a timezone-aware datetime, got {now!r}")
     return now.astimezone(UTC)  # UTC once: timedelta on a zoned value subtracts wall time across a DST change
@@ -320,7 +319,7 @@ def _absolute_paths(parser: argparse.ArgumentParser, ns: argparse.Namespace) -> 
 
 
 def _same(first: str, second: str) -> bool:
-    """One file: the same WALKED path (never realpath'd again, round 39), or the same inode when both exist."""
+    """One file: the same WALKED path (never realpath'd again), or the same inode when both exist."""
     try:
         return first == second or os.path.samefile(first, second)
     except FileNotFoundError:
@@ -370,7 +369,8 @@ def _record(ns: argparse.Namespace, ledger: Path, now: datetime) -> int:
         print(f"disk_runway_record: socket.gethostname() returned {host!r}; pass --host NAME", file=sys.stderr)
         return 1
     try:
-        growers = disk_runway_growers.growers_of(ledger, ns.growers_file, int(ns.growers_budget_seconds), ns.volume)
+        growers = disk_runway_growers.growers_of(ledger, ns.growers_file, int(ns.growers_budget_seconds), ns.volume,
+                                                 low_priority=bool(ns.low_priority))
         line = disk_runway_growers.with_growers(_sample(Path(str(ns.volume)), int(ns.floor_gib), host, now), growers)
         dropped, malformed = _append_report(ledger, line, int(ns.keep_days), now)
     except ValueError as exc:

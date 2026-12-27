@@ -20,7 +20,7 @@ the supersede, split, fold and listing readers. A follow-up's MATERIAL is read t
 classifier's and the reviewer's through :func:`void_checked_theme_body`, the tick's digest rebuild
 (``_deferral_theme_tick_bound.graded_material``) through :func:`void_checked_bodies`, so the three hash one text, and
 the close check through :func:`void_trusted_bodies`. BEFORE the watchdog, the ledger readers, the supersede and the
-split stopped at a void seal (QuantTradingPoule#26798 MEDIUM, 2026-12-21: once the sections before it were ticked,
+split stopped at a void seal (QuantTradingPoule#26798, 2026-12-21: once the sections before it were ticked,
 the watchdog could close a tracker whose section after the void seal was still open).
 """
 

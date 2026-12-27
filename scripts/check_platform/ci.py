@@ -1,19 +1,15 @@
 """Section ``ci``: how fast the merge-gating PR jobs are under the base fast_platform rule.
 
-Target: every merge-gating PR job under ``check_platform.pr_lane_bound_seconds``
-of job wall while the base ``fast_platform`` rule is ON (the fleet's ruling is
-180 s: "PR test lanes under fast-platform target < 3 min"; the bound itself
-breaks it). Under the rule the jobs that gate a merge are ``quality`` and
-``managed-drift-guard`` (``GATE_CHECKS``); unless the base sets
-``fast_platform_pr_tests: false`` the PR-time tests run INSIDE ``quality``, so
-its wall carries them (hstack#4475, hstack#7354). Measured on the heads of the most recent
-merged PRs: ONE ``check-runs`` read per head (the rows GitHub's merge box
-shows), bounded by ``--prs``. NA with the rule OFF (the target is only set for
-fast-platform) or when the sample holds no merged PR head. A job at or over the
-bound whose runner was OVERLOADED (``OVERLOAD_FACTOR``: the host's set-up and
-clean-up far above the sample's median while the job's own work was under the
-bound) is labelled so, raw wall and overhead shown, and leaves the row PASS
-instead of FAIL (hstack#4703); its job record is read only then.
+Target: every merge-gating PR job under ``check_platform.pr_lane_bound_seconds`` of job wall while the base
+``fast_platform`` rule is ON (the fleet's ruling is 180 s: "PR test lanes under fast-platform target < 3 min"; the bound
+itself breaks it). Under the rule the jobs that gate a merge are ``quality`` and ``managed-drift-guard``
+(``GATE_CHECKS``); unless the base sets ``fast_platform_pr_tests: false`` the PR-time tests run INSIDE ``quality``, so
+its wall carries them (hstack#4475, hstack#7354). Measured on the heads of the most recent merged PRs: ONE
+``check-runs`` read per head (the rows GitHub's merge box shows), bounded by ``--prs``. NA with the rule OFF (the target
+is only set for fast-platform) or when the sample holds no merged PR head. A job at or over the bound whose runner was
+OVERLOADED (``OVERLOAD_FACTOR``: the host's set-up and clean-up far above the sample's median while the job's own work
+was under the bound) is labelled so, raw wall and overhead shown, and leaves the row PASS instead of FAIL (hstack#4703);
+its job record is read only then.
 """
 
 from __future__ import annotations
@@ -23,7 +19,7 @@ from datetime import datetime
 from statistics import median
 
 from check_platform import (
-    fixed_runner_idle, gate_starvation, pool_full_disk,
+    fixed_runner_idle, gate_starvation, lane_machine, pool_full_disk,
     pool_app_coverage,
     pool_blind,
     pool_feeder,
@@ -43,6 +39,7 @@ from check_platform.rows import BOARD_COMMAND, MeasureError, Row, Status
 from check_platform.windows import rule_active
 
 SECTION = "ci"
+PLACE = 10
 MAX_PR_SAMPLE = 15
 LANE_ROW = "ci_pr_lane_wall"
 REVIEW_ROW = "ci_agent_review_latency"
@@ -142,10 +139,7 @@ def _job(ctx: Context, job_id: int) -> dict[str, object]:
 
 def _never_ran(ctx: Context, row: dict[str, object]) -> bool:
     """A cancelled job that never reached a runner (no runner, no step): its "wall" was queue time."""
-    path = f"repos/{ctx.repo}/actions/jobs/{row.get('id')}"
-    job = ctx.gh.json(path, jq=JOB_JQ, ttl=TTL_SETTLED_SECONDS)
-    if not isinstance(job, dict):
-        raise MeasureError(f"gh api {path}", f"expected a job object, got {job!r}"[:200])
+    job = _job(ctx, int(str(row.get("id"))))
     return not job.get("runner") or not job.get("steps")
 
 
@@ -210,8 +204,8 @@ def _overhead(job: dict[str, object], job_id: object = "?") -> Overhead | str:
                     (done_start - setup_end).total_seconds())
 
 
-def _lane_overhead(ctx: Context, lane: Lane) -> tuple[Overhead | None, str]:
-    """A gating lane's runner overhead and own work, or None and the reason it could not be read, named on its line.
+def _lane_overhead(ctx: Context, lane: Lane) -> tuple[Overhead | None, str, str]:
+    """A gating lane's runner overhead and own work, or None and the reason it could not be read; then its runner.
 
     A job record GitHub cannot serve (purged, 404, offline cache miss) or cannot be read leaves the lane's wall
     standing and only its overhead unknown: the lane keeps its plain FAIL and SAYS why it was not labelled, which
@@ -221,12 +215,12 @@ def _lane_overhead(ctx: Context, lane: Lane) -> tuple[Overhead | None, str]:
     try:
         job = _job(ctx, lane.job_id)
     except MeasureError as exc:
-        return None, f"runner overhead unreadable (actions/jobs/{lane.job_id}: {exc.detail})"
+        return None, f"runner overhead unreadable (actions/jobs/{lane.job_id}: {exc.detail})", ""
     # Outside the try: a malformed instant is a changed API shape and turns the row UNKNOWN (hstack#4708).
-    measured = _overhead(job, lane.job_id)
+    measured, runner = _overhead(job, lane.job_id), str(job.get("runner") or "")
     if isinstance(measured, str):
-        return None, f"runner overhead unreadable (actions/jobs/{lane.job_id}: {measured})"
-    return measured, ""
+        return None, f"runner overhead unreadable (actions/jobs/{lane.job_id}: {measured})", runner
+    return measured, "", runner
 
 
 def _overloaded_label(lane: Lane, measured: Overhead | None, baseline: float | None, bound: float) -> str:
@@ -243,12 +237,12 @@ def _overloaded_label(lane: Lane, measured: Overhead | None, baseline: float | N
     return f"overloaded, overhead {measured.seconds:.0f}s vs median {baseline:.0f}s"
 
 
-def _lane_line(lane: Lane, note: str) -> str:
-    """One evidence line: the raw wall always, then the overload label or why the overhead could not be read."""
+def _lane_line(lane: Lane, *notes: str | None) -> str:
+    """One evidence line: the raw wall always, then the overload label or why it is unread, and a slow machine."""
     line = f"{lane.name} {lane.wall_seconds:.0f}s (PR #{lane.pr})"
     if not lane.ran_to_verdict:
         line = f"{line} cancelled mid-run, a lower bound"
-    return f"{line}: {note}" if note else line
+    return f"{line}: {'; '.join(filter(None, notes))}" if any(notes) else line
 
 
 def _lane_row(ctx: Context, heads: Heads, lanes: list[Lane]) -> Row:
@@ -279,6 +273,7 @@ class Measured:
     evidence: tuple[str, ...]
     failing: list[Lane]
     count: str
+    machines: dict[int, str]  #: job id -> its machine under the speed floor, for a lane over the bound
 
 
 def _measure(ctx: Context, gates: list[Lane], bound: float) -> Measured:
@@ -292,7 +287,7 @@ def _measure(ctx: Context, gates: list[Lane], bound: float) -> Measured:
     # one (review of hstack#4706). The evidence keeps one line per PR.
     jobs = {lane.job_id: lane for lane in gates}
     overheads = {job_id: _lane_overhead(ctx, lane) for job_id, lane in jobs.items()}
-    read = [measured.seconds for measured, _reason in overheads.values() if measured is not None]
+    read = [measured.seconds for measured, _reason, _runner in overheads.values() if measured is not None]
     # The median of the records that happened to read is not the sample's median: with overheads 10/10/80/80 under
     # the bound, two purged 80 s records drop it from 80 s to 10 s and turn a FAIL into a label (review of
     # hstack#4706). No record, no baseline: every unreadable lane is shown with its cause and nothing is labelled.
@@ -309,7 +304,7 @@ def _measure(ctx: Context, gates: list[Lane], bound: float) -> Measured:
     def note(lane: Lane) -> str:
         # A lane failed by the record's own work under a shorter check-run wall says so, or the operator sees
         # "175s" against a 180 s bound and cannot tell why it fails (hstack#4708).
-        measured, reason = overheads[lane.job_id]
+        measured, reason, _runner = overheads[lane.job_id]
         if labels[lane.job_id] or measured is None:
             return labels[lane.job_id] or reason
         if lane.wall_seconds < bound <= measured.work_seconds:
@@ -317,13 +312,15 @@ def _measure(ctx: Context, gates: list[Lane], bound: float) -> Measured:
         return ""
 
     shown = [lane for lane in gates if over(lane) or labels[lane.job_id] or overheads[lane.job_id][0] is None]
-    evidence = tuple(_lane_line(lane, note(lane)) for lane in shown)
+    broke = {lane.job_id: (overheads[lane.job_id][2], lane.started_epoch) for lane in shown if over(lane)}
+    machines, unread = lane_machine.slow_machines(ctx, broke)
+    evidence = tuple(_lane_line(lane, note(lane), machines.get(lane.job_id)) for lane in shown)
     failing = [lane for lane in shown if over(lane) and not labels[lane.job_id]]
     shown_ids = {lane.job_id for lane in shown}
     count = (f"{len(shown_ids)} job(s) shown, {sum(1 for job_id in shown_ids if labels[job_id])} overloaded, runner "
              f"overhead read on {len(read)} of {len(overheads)} gating job(s)"
-             + ("" if complete else ", no baseline from an incomplete sample"))
-    return Measured(baseline, evidence, failing, count)
+             + ("" if complete else ", no baseline from an incomplete sample") + unread)
+    return Measured(baseline, evidence, failing, count, machines)
 
 
 def _graded_row(ctx: Context, gates: list[Lane], bound: float, value: str, target: str, prs: str) -> Row:
@@ -338,7 +335,8 @@ def _graded_row(ctx: Context, gates: list[Lane], bound: float, value: str, targe
     if measured.failing:
         slow = max(measured.failing, key=lambda lane: lane.wall_seconds)
         action = (f"open `{slow.name}` on PR #{slow.pr} (`gh pr checks {slow.pr}`), find its slow step, and make "
-                  "it faster (raise `check_platform.pr_lane_bound_seconds` for a longer test suite)")
+                  "it faster (raise `check_platform.pr_lane_bound_seconds` for a longer test suite)"
+                  + lane_machine.advice(measured.machines.get(slow.job_id)))
         return Row(LANE_ROW, SECTION, Status.FAIL, f"{value}; {measured.count}", target, measured.evidence, action)
     if max(lane.wall_seconds for lane in gates) < bound:
         return Row(LANE_ROW, SECTION, Status.PASS, f"{value}; no job record shows work at or over the bound; "

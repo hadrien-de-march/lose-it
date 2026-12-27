@@ -121,7 +121,7 @@ def _take_slot(lock_dir: str, slots: int) -> tuple[int, str] | None:
     """Lock one free slot of ``slots`` without blocking -> (fd, name), or None.
 
     A memory-admitted lane holds a slot too, so a lane on the slot path counts
-    it and an explicit HSTACK_CI_HOST_SEMAPHORE_SLOTS caps it (#2115 round 3).
+    it and an explicit HSTACK_CI_HOST_SEMAPHORE_SLOTS caps it (#2115).
     Any lock error other than "busy" raises, and the caller degrades loudly.
     """
     for slot in range(1, slots + 1):
@@ -277,8 +277,7 @@ def _semaphore_limits() -> tuple[int, int, int, str] | None:
     # ceiling imposes and which cannot simply be raised.
     #
     # An earlier revision of this change said 15 minutes and the description said so
-    # too; charging assignment to the budget is what moved it to 12 (review of
-    # hstack#1646).
+    # too; charging assignment to the budget is what moved it to 12 (hstack#1646).
     timeout = _env_positive_int("HSTACK_CI_HOST_SEMAPHORE_TIMEOUT_SECONDS", "720")
     if timeout is None:
         return None

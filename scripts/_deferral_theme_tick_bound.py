@@ -24,7 +24,7 @@ graded RESOLVED in its ``### Deferred originals`` section, and no time is compar
   otherwise tick text no review graded.
 
 A verdict that cannot be mapped (no verdict by the Actions bot on the merged head, or no complete ``### Deferred
-originals`` section) raises naming the PR: the tick is a failed step, never a silent no-op (QTP #23391 MEDIUM).
+originals`` section) raises naming the PR: the tick is a failed step, never a silent no-op (QTP #23391).
 """
 
 from __future__ import annotations

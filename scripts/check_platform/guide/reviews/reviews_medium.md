@@ -1,0 +1,4 @@
+| Row | Grades |
+|---|---|
+| `review_medium_inflow` | New MEDIUMs per review, one verdict per head, by class and over four weeks. PASS at or under the bar; FAIL over it, or after two weekly rises in a row. Before the first bar applies, or without `target_from`: WARN over `first_per_review` or on those rises. NA under 20 reviews. Absent when no named reviewer answered. Limits: `medium_inflow`. Detail: `reviews_medium.py`. |
+| `review_medium_class_recurrence` | Per class with a fix in `medium_inflow.fixes`: its MEDIUMs in the window over its count of the week before the fix. FAIL when the fix did not hold. WARN when it held in part, or fixed classes keep too large a share. UNKNOWN when MEDIUMs without a class could decide. PASS otherwise. NA without a fix old enough. Detail: `reviews_medium.py`. |

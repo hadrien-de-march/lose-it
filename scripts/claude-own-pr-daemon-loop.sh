@@ -11,8 +11,7 @@ _loop_require_pidfile_ownership() {
   # a record that could be lost while the loop kept running: ``cmd_stop``
   # then took its no-pidfile branch, found no stranded child, printed "not
   # running" and returned 0, and ``cmd_restart`` read that as a completed
-  # stop and started a SECOND daemon beside this one (agent-review HIGH on
-  # hstack#1633 round 38).
+  # stop and started a SECOND daemon beside this one (hstack#1633).
   #
   # Fixing the PRODUCER rather than teaching ``cmd_stop`` to guess: a lost
   # pidfile is restored within one poll instead of never.
@@ -207,10 +206,10 @@ _loop_meta_fix_step() {
 _loop_reap_finished_markers() {
   for marker in "$ACTIVE_DIR"/*; do
     [[ -f "$marker" ]] || continue
-    # ONE checked read for both the pid and the note (round-16 review HIGH).
+    # ONE checked read for both the pid and the note.
     if ! _own_pr_read_marker "$marker"; then
       # UNREADABLE is not EMPTY: never delete what could not be read -- it
-      # may protect a live child (round-15 review HIGH on hstack#1633).
+      # may protect a live child (hstack#1633).
       log "PR #$(basename "$marker"): marker $marker could not be read; KEEPING it and NOT launching a second writer"
       continue
     fi
@@ -283,15 +282,15 @@ _loop_check_killswitch() {
   # sessions and worktrees alive, and ``loop_cleanup`` releases the daemon's
   # SLOT but signals no children — so exiting on the spot would leave
   # autonomous spend and worktree mutation running under an operator who was
-  # told the switch had stopped them (hstack#1620 review round 1 HIGH). One
+  # told the switch had stopped them (hstack#1620). One
   # definition of "is the switch engaged" is still consulted; only the
-  # sequencing is the caller's.
-  # The helper's contract reserves rc=3 for ENGAGED and rc=0 for open.
-  # Anything else is an integrity failure — a missing (127), non-executable
-  # (126), or misconfigured (2) helper — and must NOT be reported as an
-  # operator kill-switch: doing so would terminate the daemon's work, label
-  # it an operator action, and exit 0, hiding a broken install behind a
-  # message that says everything went as intended (round 2 MEDIUM).
+  # sequencing is the caller's. The helper's contract reserves rc=3 for
+  # ENGAGED and rc=0 for open. Anything else is an integrity failure — a
+  # missing (127), non-executable (126), or misconfigured (2) helper — and
+  # must NOT be reported as an operator kill-switch: doing so would
+  # terminate the daemon's work, label it an operator action, and exit 0,
+  # hiding a broken install behind a message that says everything went as
+  # intended.
   local _ks_rc=0
   bash "${SCRIPT_DIR}/_own_pr_killswitch.sh" --check claude || _ks_rc=$?
   if (( _ks_rc != 0 && _ks_rc != 3 )); then
@@ -302,7 +301,7 @@ _loop_check_killswitch() {
       # The EXIT trap removes the pidfile on the way out, so without this the
       # next start finds no pidfile AND no stranded record and launches beside
       # the survivor -- a non-zero status nobody is reading is not a guard
-      # (review round 6 of hstack#1633).
+      # (hstack#1633).
       _record_stranded_stop "an unreadable kill-switch left ${TERMINATED_STRANDED_CHILDREN} child process(es) unconfirmed"
     fi
     exit 1
@@ -315,7 +314,7 @@ _loop_check_killswitch() {
       # while a child is demonstrably still running, spending and mutating a
       # worktree — the exact silent-failure shape this whole gate exists
       # against, and worse than no switch because the operator now believes
-      # the spend is cut (hstack#1620 review round 3 HIGH). The status is the
+      # the spend is cut (hstack#1620). The status is the
       # only channel launchd and a wrapping script can read.
       log_err "kill-switch: ${TERMINATED_STRANDED_CHILDREN} child PID(s) could not be confirmed dead — the requested stop is INCOMPLETE; investigate ps -ef | grep claude"
       # Same reason as above: the status is read by launchd and a wrapping

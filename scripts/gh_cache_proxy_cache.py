@@ -171,7 +171,7 @@ class CacheEntry:
       GitHub's rate-limit ``reset`` field. The ``is_fresh`` method
       MUST receive both clocks separately — passing the monotonic
       clock to the rate-limit comparison would keep rate-limited
-      entries fresh long past the real reset (round-2 review HIGH).
+      entries fresh long past the real reset.
     """
 
     key: str
@@ -286,7 +286,7 @@ class GhRunner:
         # the corruption becomes indistinguishable from content gh really
         # sent, so the client reproduced mangled bytes under the ORIGINAL
         # success status with nothing anywhere saying the response had been
-        # altered (round-15 review). Escaping instead keeps the fact
+        # altered. Escaping instead keeps the fact
         # recoverable, and ``_undecodable_reason`` below is what acts on it --
         # the daemon never serves or caches such a response.
         return (
@@ -309,10 +309,10 @@ def _exit_status(returncode: int | None) -> int:
     SIGTERM reports -15. That is a Python convention, not a process exit
     status, and putting it on the wire made the client refuse the whole
     response as malformed and re-run gh uncached -- so a cacheable call ran
-    twice and the signal death was reported as a client-side protocol fault
-    (round-13 review). A shell reports the same death as 128+signal, which is
-    what every caller of this wrapper already knows how to read, so the
-    translation happens once, here, where the signal number is still known.
+    twice and the signal death was reported as a client-side protocol fault.
+    A shell reports the same death as 128+signal, which is what every caller
+    of this wrapper already knows how to read, so the translation happens
+    once, here, where the signal number is still known.
     """
 
     if returncode is None:
@@ -338,7 +338,7 @@ def redact_gh_argv(argv: list[str]) -> list[str]:
     The refusal path logs the whole argument list so an operator can see WHICH
     call came back undecodable. Logging it verbatim wrote
     ``-H 'Authorization: Bearer …'`` -- and anything passed through
-    ``-f``/``-F``/``--input`` -- into the daemon log (round-19 review HIGH). The
+    ``-f``/``-F``/``--input`` -- into the daemon log. The
     VALUE after a header/field/input flag is masked, in both the split
     (``-H value``) and attached (``-Hvalue`` / ``--header=value``) spellings,
     and so is any free-standing token that looks like a credential. The
@@ -377,7 +377,7 @@ def _undecodable_reason(stdout: str, stderr: str) -> str | None:
     cache that answers such a call has two honest options: reproduce the bytes
     exactly, or say it cannot. It has no third option of quietly substituting
     replacement characters, which is what it used to do, under gh's own exit
-    status, with no diagnostic (round-15 review).
+    status, with no diagnostic.
 
     Detection is the encode that the client would otherwise perform: a stream
     the runner had to escape carries lone surrogates, and no UTF-8 encoder

@@ -29,6 +29,7 @@ loads the config, so a typo stops the sync::
           clears:                     # optional: the fact `plan` and `close` read; without it they skip the source
             evaluator: board_row      # board_row | fixing_pr_merged | tracker_sealed
             board_row: main_shards    # required by board_row, refused by the others
+          max_silence_hours: 6        # optional, only if the opener rewrites the text each run: longer is a WARN
           cap: 1                      # required; null when no bound is ruled
           basis: "one rolling issue"  # required: where the cap, or its absence, comes from
           ruling: "..."               # optional
@@ -52,7 +53,7 @@ SECTION: Final = "issue_flow"
 KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "close_cap", "hourly_apply",
                          "verify_on_review", "sources"})
 SOURCE_REQUIRED: Final = frozenset({"id", "kind", "owner", "match", "close", "condition", "cap", "basis"})
-SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears"}
+SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears", "max_silence_hours"}
 MATCH_KEYS: Final = frozenset({"marker", "title", "labels", "authors", "not_authors"})
 CLEARS_KEYS: Final = frozenset({"evaluator", "board_row"})
 DEFAULT_DAYS: Final = 7
@@ -179,6 +180,8 @@ def _source(where: str, raw: object) -> Source:
         openers=_texts(f"{where}.openers", row["openers"]) if "openers" in row else (),
         ruling=_text(f"{where}.ruling", row["ruling"]) if "ruling" in row else "",
         clears=_clears(f"{where}.clears", row["clears"]) if "clears" in row else None,
+        max_silence_hours=(_count(f"{where}.max_silence_hours", row["max_silence_hours"])
+                           if "max_silence_hours" in row else None),
     )
 
 

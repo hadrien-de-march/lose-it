@@ -62,7 +62,7 @@ fi
 # unconditionally: on a host whose root came from <PREFIX>_RUNNERS_ROOT that
 # would send the operator to fix a variable that is not in play, and setting the
 # legacy name to a second value is then the split-brain the resolver refuses
-# (hstack#1508 review round 17 MEDIUM).
+# (hstack#1508).
 case "${RUNNERS_ROOT}" in
   /*) ;;
   *)
@@ -94,7 +94,7 @@ LAUNCHD_DOMAIN="gui/$(id -u)"
   echo "install-ci-heartbeat FAILED: heartbeat script not found at ${HEARTBEAT_SCRIPT} — ci-heartbeat.sh must sit next to this installer" >&2
   exit 1
 }
-# Disposable-checkout guard (round-14 MEDIUM 3). The launchd agent points at
+# Disposable-checkout guard. The launchd agent points at
 # HEARTBEAT_SCRIPT forever, so installing from a checkout that later gets pruned
 # strands the agent silently. The old path list matched only tmp dirs and a
 # capitalized `/Worktrees/`, missing common disposable shapes: a GitHub Actions
@@ -152,7 +152,7 @@ mkdir -p "${HOME}/Library/LaunchAgents" "${STATE_DIR}"
 # MUST be persisted too: on a .hstack.yaml-less env-only install the launched
 # heartbeat has no file to re-derive the prefix from, so without it every
 # operational override would resolve under an EMPTY prefix and the tick would
-# fail loud forever (hstack#1502 review HIGH).
+# fail loud forever (hstack#1502).
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 # The pool root is persisted under BOTH names the resolver honors, and the value
 # read here is the resolver's OUTPUT (resolve_runner_pool_root exports the root it
@@ -160,7 +160,7 @@ xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>
 # happened to carry. Persisting only the ambient HSTACK_RUNNERS_ROOT meant a host
 # whose pool came from <PREFIX>_RUNNERS_ROOT, or from the default, persisted
 # NOTHING, so the launchd heartbeat re-derived a root the installer had not
-# validated (hstack#1508 review HIGH). Only one name is emitted when the prefix IS
+# validated (hstack#1508). Only one name is emitted when the prefix IS
 # HSTACK: two identical <key> entries would make plutil reject the plist AFTER the
 # installer already replaced the working one.
 _pool_root_vars=(HSTACK_RUNNERS_ROOT)

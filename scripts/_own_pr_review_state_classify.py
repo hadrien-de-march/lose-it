@@ -330,7 +330,7 @@ def _unresolved_original_result(facts: ReviewFacts, counts: JsonObject) -> JsonO
 
 
 def _stale_inventory_result(facts: ReviewFacts, counts: JsonObject) -> JsonObject:
-    """Round 5 of #4704: grades of another inventory than the CURRENT trackers' authorize nothing, PASS included."""
+    """#4704: grades of another inventory than the CURRENT trackers' authorize nothing, PASS included."""
     return {
         "state": "no_review",
         "rationale": (

@@ -14,6 +14,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 10
 ROW = "host_pool_reserve"
 #: ``host-compute``'s default config, under the home directory.
 CONFIG = Path(".config", "hstack", "compute-pool.json")

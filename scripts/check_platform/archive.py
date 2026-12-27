@@ -84,6 +84,11 @@ def read_history(archive_dir: Path) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: parse_instant(row["timestamp"]))
 
 
+def readings_of(archive_dir: Path, repo: str) -> list[dict[str, Any]]:
+    """The summaries of ``repo``'s readings only, oldest first."""
+    return [row for row in read_history(archive_dir) if str(row["repo"]).lower() == repo.lower()]
+
+
 def collector_sha(repo_root: Path) -> str:
     """The exact commit of the board that measured, never a guessed one."""
     result = run_command(["git", "rev-parse", "HEAD"], cwd=repo_root)

@@ -4,7 +4,7 @@
 # that script's shell: same variables, options and traps. Not executable on its own.
 
 PHANTOM_THRESHOLD=3
-# Time-anchor for each per-runner phantom streak (round-8 finding 2). Like the
+# Time-anchor for each per-runner phantom streak. Like the
 # §10 thrash count, a persisted per-runner count only proves a CONSECUTIVE
 # streak when its last observation is recent: a count of 2 that survives a
 # reboot/daemon-outage would let the first later candidate tick reach
@@ -49,7 +49,7 @@ _phantom_reset_all() { # _phantom_reset_all <reason>
   done
 }
 if [[ "${hb_dir_writable:-1}" -ne 1 ]]; then
-  # round-14 HIGH 2/3: §0 found $HB_DIR unwritable — PHANTOM_DIR lives under it, so
+  # §0 found $HB_DIR unwritable — PHANTOM_DIR lives under it, so
   # per-runner streaks can be neither advanced nor cleared this tick, and a failed
   # neutralizing rm would leave a reusable count that reaches the kick threshold
   # once permissions recover WITHIN the window (on a non-consecutive streak). Fail
@@ -148,17 +148,17 @@ fi
 
 if [[ "${#problems[@]}" -eq 0 ]]; then state="HEALTHY"; else state="DEGRADED"; fi
 
-# round-12 finding 3 + round-13 finding 5: the heartbeat-log HEALTHY record is the
-# DURABLE on-disk healthy signal, so its writability must be verified HERE — before
+# The heartbeat-log HEALTHY record is the DURABLE on-disk healthy signal, so its
+# writability must be verified HERE — before
 # status.json and last_state commit HEALTHY below — WITHOUT yet committing the
-# actual "$ts HEALTHY" line. round-12 originally WROTE the line here; but then a
+# actual "$ts HEALTHY" line. It was once WRITTEN here; but then a
 # LATER STATE_FILE/serializer failure reclassified the tick to DEGRADED and the
-# tail appended a contradictory "$ts DEGRADED" line at the SAME $ts (round-13
-# finding 5 — two contradictory records for one tick). So this PROBES appendability
-# only (a zero-byte append that writes no record): a failure still reclassifies the
-# tick DEGRADED (round-12: an unwritable/directory $LOG can never persist a HEALTHY
-# status), while the single durable log line is committed once, at the log-write
-# tail below, only after the FINAL state is known — HEALTHY or DEGRADED, never both.
+# tail appended a contradictory "$ts DEGRADED" line at the SAME $ts (two
+# contradictory records for one tick). So this PROBES appendability only (a
+# zero-byte append that writes no record): a failure still reclassifies the tick
+# DEGRADED (an unwritable/directory $LOG can never persist a HEALTHY status), while
+# the single durable log line is committed once, at the log-write tail below, only
+# after the FINAL state is known — HEALTHY or DEGRADED, never both.
 log_append_failed=0
 if [[ "$state" == "HEALTHY" ]]; then
   if ! _log_append_err="$( { : >> "$LOG"; } 2>&1 )"; then
@@ -168,15 +168,15 @@ if [[ "$state" == "HEALTHY" ]]; then
   fi
 fi
 
-# State-file writability PROBE (round-14 HIGH 1). The authoritative last_state
+# State-file writability PROBE. The authoritative last_state
 # record — the file the NEXT tick reads for prev_state and the recovery notify
 # below fires off — is the SINGLE SOURCE OF TRUTH for "was this tick healthy", so
 # it is committed LAST and ONCE, via an atomic temp+rename (a POSIX rename is
 # atomic: a torn/partial write is impossible). But a STATE_FILE that cannot be
 # written must reclassify the tick DEGRADED HERE — before status.json commits — so
-# the failure reaches the status payload (round-6: a persistence failure invisible
+# the failure reaches the status payload (a persistence failure invisible
 # to status.json exited "healthy") and the durable log line below records DEGRADED,
-# never a HEALTHY it cannot back (round-13 finding 5). This PROBES writability with
+# never a HEALTHY it cannot back. This PROBES writability with
 # a temp file it immediately removes; the durable atomic commit happens at the tail,
 # only after the FINAL state is known — HEALTHY only when every advisory write landed.
 if [[ -e "$STATE_FILE" && ! -f "$STATE_FILE" ]]; then

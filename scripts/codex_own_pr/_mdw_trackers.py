@@ -69,7 +69,7 @@ def _provisional_tracker(
     CLOSED and that was REOPENED during the sweep: neither text query returns
     such a row, so the rejection removed the only candidate, the live re-read
     that would have seen it OPEN never happened, and the watchdog filed a
-    duplicate beside it (hstack#1517 review round 24 HIGH).
+    duplicate beside it (hstack#1517).
     """
     number = _tracker_row_identity(row)
     if number is None:
@@ -194,14 +194,14 @@ def _existing_tracking_issue_any_state(
     "already tracked" forever and never get a real-fix run.
 
     Two passes, because DISCOVERY and ACCEPTANCE have different freshness needs
-    (hstack#1517 review HIGH). Discovery may answer from the cached repo-wide
+    (hstack#1517). Discovery may answer from the cached repo-wide
     label pages, so it judges IDENTITY only — label, Source SHA, finding records
     — and every state-dependent and closure-dependent judgement waits for the
     live re-read of the ONE issue about to be acted on. A row snapshotted
     ``OPEN`` and closed since is therefore judged as the CLOSED issue it now is
     and, lacking a merged closing PR, stops suppressing the recovery it used to
     suppress; a row snapshotted ``CLOSED`` and REOPENED since still reaches that
-    re-read, where it is accepted (hstack#1517 review round 24 HIGH — judging
+    re-read, where it is accepted (hstack#1517 — judging
     closure on the snapshot dropped such a row before the re-read could correct
     it, and for a differently-titled, abbreviated-SHA tracker the cached label
     page is the only thing that returns it at all).

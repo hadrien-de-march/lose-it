@@ -350,7 +350,7 @@ def _repo_from_hstack_yaml(env: Mapping[str, str], here: str) -> str | None:
     canonical shell-snapshot prefix), fall back to
     ``repo.slug.upper()`` if the prefix field is absent
     (older yamls). If no env var matches, fall back to the
-    discovered yaml directory. Round-6 follow-up MEDIUM.
+    discovered yaml directory.
     """
     probe = Path(here).resolve()
     for candidate in (probe, *probe.parents):

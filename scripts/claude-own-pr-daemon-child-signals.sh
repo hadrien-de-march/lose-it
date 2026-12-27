@@ -5,8 +5,8 @@
 _signal_live_children() {
 # An unlistable $ACTIVE_DIR yields no markers, and this pass feeds ``cmd_stop``'s
 # completeness: seeing nothing would report a clean stop over every session
-# whose marker it could not read (found by the round-34 discovery rule, same
-# class as the mark reader). It is counted stranded instead.
+# whose marker it could not read (same class as the mark reader). It is counted
+# stranded instead.
 if ! _own_pr_dir_is_inspectable "$ACTIVE_DIR" "the in-flight child markers"; then
   printf 'ERROR: %s could not be listed, so this stop did NOT see the in-flight children; it is INCOMPLETE\n' "$ACTIVE_DIR" >&2
   stranded=$((stranded + 1))
@@ -22,7 +22,7 @@ if compgen -G "$ACTIVE_DIR/*" >/dev/null; then
     # unreadable marker would have exited before the REMAINING markers were
     # signalled at all -- and every existing test invoked ``cmd_stop ||
     # rc=$?``, where errexit is disabled, so none of them could see it
-    # (review of hstack#1592).
+    # (hstack#1592).
     _signal_one_child_marker "$marker" || true
   done
 fi
@@ -39,7 +39,7 @@ while (( index < ${#child_pids[@]} )); do
     # Reached only when the wrapper ignored SIGTERM for longer than its own
     # cleanup window. SIGKILL now takes its ``_release_child_worktree``
     # with it, so the pool slot leaks -- say so rather than reporting a
-    # clean stop (review of hstack#1592).
+    # clean stop (hstack#1592).
     printf 'WARNING: PR #%s child PID %s did not exit within its own cleanup window; SIGKILLing it, which skips the worktree release\n' \
       "${child_labels[$index]}" "${child_pids[$index]}" >&2
     kill -9 "${child_pids[$index]}" 2>/dev/null || true
@@ -105,7 +105,7 @@ _record_stranded_stop() {
   # guard tests ``-e``, so the obstruction refuses the start by itself: the
   # case where persistence failed must not be the case that starts beside a
   # live child. Say so anyway, because an operator who deletes the confusing
-  # thing at that path is deleting the guard (review of hstack#1592).
+  # thing at that path is deleting the guard (hstack#1592).
   printf 'ERROR: could not write the stranded record %s (%s)\n' "$STRANDED_FILE" "$reason" >&2
   if [[ -e "$STRANDED_FILE" ]]; then
     printf 'whatever occupies that path will still block a start; investigate it rather than removing it blindly\n' >&2
@@ -141,15 +141,15 @@ _record_stranded_stop() {
 # arithmetic wrapping an over-long digit string into a plausible PID).
 # $1: the RECORD PATH. Records are keyed ``<pr>.<generation>`` so that a PR
 # driven again does not overwrite the record of a previous generation whose
-# claude is still alive (review of hstack#1633).
-# Parse one record into ``_CHILD_RECORD_PID`` / ``_CHILD_RECORD_TOKEN`` /
+# claude is still alive (hstack#1633). Parse one record into
+# ``_CHILD_RECORD_PID`` / ``_CHILD_RECORD_TOKEN`` /
 # ``_CHILD_RECORD_MARKER``.
 #
 # The record is ``<pid>TAB<start instant>TAB<launch argv>``. The third field
-# arrived with the round-8 review HIGH: the start instant is one-second
-# precise, so it cannot tell a PID recycled INSIDE that second from the child
-# that was recorded -- see ``_own_pr_identity_matches_record``.
-# rc=0 parsed, rc=1 no such record, rc=2 present but unusable (and said so).
+# is needed because the start instant is one-second precise, so it cannot
+# tell a PID recycled INSIDE that second from the child that was recorded --
+# see ``_own_pr_identity_matches_record``. rc=0 parsed, rc=1 no such record,
+# rc=2 present but unusable (and said so).
 _CHILD_RECORD_PID=""
 _CHILD_RECORD_TOKEN=""
 _CHILD_RECORD_MARKER=""
@@ -179,7 +179,7 @@ _own_pr_read_child_record() {
     # ABSENT only when the directory it would be in can be inspected: ``-e`` is
     # false for an unsearchable ancestor too, and the caller reads rc=1 as
     # "there is no session here", which is a clean stop over one it could not
-    # see (found by the round-34 discovery rule, same class as the mark reader).
+    # see (same class as the mark reader).
     _own_pr_dir_is_inspectable "${pid_file%/*}" "the child record ${pid_file}" || return 2
     return 1
   fi
@@ -217,17 +217,17 @@ _own_pr_read_child_record() {
 #   * the LAUNCH ARGV, by CONTAINMENT. ``lstart`` is one-second precise, so a
 #     PID recycled inside the second the child started presents the very same
 #     instant, and the sweep would then have called the replacement ours
-#     (round-8 review HIGH on hstack#1633). The arguments this daemon passed
+#     (hstack#1633). The arguments this daemon passed
 #     are a fact the replacement cannot inherit from the number it was handed.
 #
-# What this identity is FOR, since hstack#1633 round 29: deciding whether a live
+# What this identity is FOR, since hstack#1633: deciding whether a live
 # pid is still the session a record or a note describes, for REPORTING it and
 # for keeping that PR's writer lease alive. It is NOT what authorises a signal,
-# and nothing here signals a claude session by name any more -- round 28 showed
-# why no post-hoc check can: a second own-pr invocation with identical arguments
-# can be handed the stale pid inside the same one-second ``lstart`` resolution,
-# and there is no finer observation available on this platform. Sessions are
-# ended by the lifeline instead (see OWN_PR_CHILD_WRAPPER).
+# and nothing here signals a claude session by name any more -- no post-hoc
+# check can: a second own-pr invocation with identical arguments can be handed
+# the stale pid inside the same one-second ``lstart`` resolution, and there is
+# no finer observation available on this platform. Sessions are ended by the
+# lifeline instead (see OWN_PR_CHILD_WRAPPER).
 #
 # CONTAINMENT rather than equality, and the recorded argv is what the daemon
 # LAUNCHED rather than a command line it observed, because every ``exec`` in
@@ -244,7 +244,7 @@ _own_pr_read_child_record() {
 # rather than waved through, because containment of an empty string is true of
 # every process alive.
 #
-# THREE answers, not two (round-9 review HIGH). "The full marker is not in the
+# THREE answers, not two. "The full marker is not in the
 # live command line" has TWO causes that a boolean collapses into one: the PID
 # now names a DIFFERENT process, or the readout of OUR process was incomplete
 # or ambiguous. The consequences are not symmetric -- calling a live child
@@ -265,10 +265,10 @@ _OWN_PR_IDENTITY_LEAD_CHARS=24
 # rc=3 LEGACY -- a two-field record from before the launch argv was part of the
 # identity. That is NOT a mismatch: returning 1 for it made the caller log
 # "reused", DELETE the record and report a clean stop, which during an upgrade
-# left a live claude running with its only tracking record gone (round-11
-# review HIGH on hstack#1633). It is not a match either -- containment of an
-# empty argv is true of every process alive -- so it gets its own answer and
-# the caller keeps the record and fails the stop.
+# left a live claude running with its only tracking record gone (hstack#1633).
+# It is not a match either -- containment of an empty argv is true of every
+# process alive -- so it gets its own answer and the caller keeps the record
+# and fails the stop.
 _own_pr_identity_matches_record() {
   local live="$1" lead
   [[ -n "$_CHILD_RECORD_MARKER" ]] || return 3
@@ -304,19 +304,19 @@ _own_pr_child_claude_pid() {
   # The probe could not answer: we cannot tell a live orphan from an absent
   # one, and reporting absence would call the stop clean.
   (( token_rc == 2 )) && return 2
-  # The recorded pid is confirmed ABSENT, and since hstack#1633 round 29 that
+  # The recorded pid is confirmed ABSENT, and since hstack#1633 that
   # is the END of the session, not the start of a hunt for its descendants. The
   # recorded pid is the RESIDENT WRAPPER: it ends its child's process group and
   # reaps it before exiting, so its absence is proof that the group is gone.
-  # (The old code probed "the group behind the recorded pid" here, and round 28
-  # showed that probe could never establish ownership: a member's start instant
-  # proves when it existed, never when it JOINED the group.)
+  # (The old code probed "the group behind the recorded pid" here, and that
+  # probe could never establish ownership: a member's start instant proves when
+  # it existed, never when it JOINED the group.)
   if (( token_rc == 1 )); then
     # ABSENT is only proof that the group is gone when the wrapper exited under
     # its own steam: it ends its child's process group and reaps it before it
     # goes. A wrapper that exited UNACCOUNTED said the opposite -- that it could
     # NOT tell -- so its absence proves nothing and the record stays
-    # (agent-review HIGH on hstack#1633 round 31).
+    # (hstack#1633).
     local unaccounted_rc=0
     _own_pr_record_is_unaccounted "$pid_file" || unaccounted_rc=$?
     if (( unaccounted_rc == 0 )); then
@@ -350,7 +350,7 @@ _own_pr_judge_identity() {
     # opening but not all of it, which is what an incomplete readout of OUR
     # child looks like. Keep the record, signal nothing, and fail the stop, so
     # the next sweep looks again instead of a clean stop being reported over a
-    # claude that is still spending (round-9 review HIGH).
+    # claude that is still spending.
     log_err "child-claude: PR #${pr} PID ${pid} identity is INDETERMINATE (recorded launch argv '${_CHILD_RECORD_MARKER}', live identity '${live_token}'): the live command line carries the argv's opening but not all of it, so this is an incomplete readout rather than a different process; KEEPING the record and NOT signalling it"
     return 2
   fi

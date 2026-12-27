@@ -40,7 +40,7 @@ class Finding:
 def lossy_title_warning(findings: list[Finding], marker: str, source: str) -> str | None:
     """The stderr line for a body that dropped title channels, or ``None``.
 
-    hstack#1507 round 26 MEDIUM. The drop marker is BODY-WIDE, so this used to
+    hstack#1507. The drop marker is BODY-WIDE, so this used to
     say "every title filed from it is the LOSSY rendered cell" and "each issue
     created by this run records that" -- both false on a MIXED body. An entry
     whose title was empty, or one the per-title bound withheld, carries no
@@ -86,7 +86,7 @@ def refuse_omitted_entries(body: str, source: str) -> None:
     """Raise if the verdict comment admits it does not carry every entry.
 
     Raised BEFORE a single Finding is built, so no issue is created and no audit
-    comment is posted from an incomplete body (hstack#1507 round 13): the audit
+    comment is posted from an incomplete body (hstack#1507): the audit
     comment is what the merge gate reads as proof that every redirect was filed.
     """
     omitted = entries_omitted_marker(body)
@@ -127,8 +127,8 @@ def parse_redirect_findings(body: str, source: str) -> list[Finding]:
     findings = [_finding(entry, source) for entry in parse_redirect_entries(body, source)]
     # Not a refusal: every entry is present, so the set is complete. It is the
     # FIDELITY of each title that degraded, and that is disclosed rather than
-    # made fatal (hstack#1507 round 19). AFTER the entries are built, because the
-    # warning names WHICH of them the drop affected (round 26).
+    # made fatal (hstack#1507). AFTER the entries are built, because the
+    # warning names WHICH of them the drop affected.
     dropped = title_channels_dropped_marker(body)
     if dropped:
         warning = lossy_title_warning(findings, dropped, source)

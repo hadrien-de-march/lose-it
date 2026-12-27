@@ -2,7 +2,7 @@
 # Post a red advisory lane's result on a PR that has ALREADY merged, and file it as an issue (hstack#3856, hstack#7354).
 #
 # Operator decision 2026-11-03 on hstack#3856: a merge no longer cancels the targeted shards (.hstack.yaml
-# merge_gate.run_after_merge_checks), and "a red result is posted on the merged PR and filed as an issue to fix".
+# merge_gate.run_after_merge_checks), and a red result is posted on the merged PR and filed as an issue to fix.
 # ci.yml's `pytest-targeted (report)` and `quality (report)` jobs run this only when their lane failed. Before the
 # merge, the PR's own red rows are the report, so this exits 0 having posted nothing. So it does for a run of a commit
 # that is not the one that merged (an old run started again): its tests say nothing about the merged code.
@@ -40,8 +40,11 @@ if [[ "$run_head" != "$merged_head" ]]; then
   exit 0
 fi
 
+# Each failed job with its failed steps: the step says whether the code is broken or only the PR's own text was judged.
 failed="$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-  --jq ".jobs[] | select((.name == \"${LANE}\" or (.name | startswith(\"${LANE} (\"))) and .conclusion == \"failure\") | .name")"
+  --jq ".jobs[] | select((.name == \"${LANE}\" or (.name | startswith(\"${LANE} (\"))) and .conclusion == \"failure\")
+    | [.steps[]? | select(.conclusion == \"failure\") | .name] as \$steps
+    | .name + (if (\$steps | length) > 0 then \": \" + (\$steps | join(\", \")) else \"\" end)")"
 status=0
 if [[ -z "$failed" ]]; then
   echo "::error title=${LANE}-report::run ${RUN_ID} of PR #${PR_NUMBER} lists no failed ${LANE} job, though this report runs only after one; the issue names none: ${RUN_URL}" >&2
@@ -51,7 +54,7 @@ fi
 title="${LANE} is red after the merge of #${PR_NUMBER}"
 body="$(printf '%s\n\n%s\n%s\n\n%s\n' \
   "\`${LANE}\` of #${PR_NUMBER} finished red after it merged: ${RUN_URL}" \
-  "Failed jobs:" \
+  "Failed jobs, each with its failed steps (most steps after them did not run):" \
   "$(printf '%s\n' "$failed" | sed 's/^/- /')" \
   "A merge does not cancel this lane, so this issue is the report. Fix the failure in a PR that closes it.")"
 

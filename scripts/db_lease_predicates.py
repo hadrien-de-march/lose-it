@@ -83,7 +83,7 @@ def known_holder(data: Lease | None, host: str) -> tuple[str | None, int]:
     # RELEASED record keeps its epoch as the sequence marker, and comparing a live
     # peer observation against it discarded the peer: alpha releases epoch 2,
     # observes beta still holding epoch 1, and `known_holder` reported NOBODY, so
-    # alpha minted epoch 3 and wrote alongside beta (round 5 of hstack#1773).
+    # alpha minted epoch 3 and wrote alongside beta (hstack#1773).
     # "This host has since legitimately taken it" is a statement about HOLDING it,
     # so it is conditioned on holding it.
     local_held = isinstance(local, str) and bool(local)
@@ -93,7 +93,7 @@ def known_holder(data: Lease | None, host: str) -> tuple[str | None, int]:
     # `acquire` of an unheld dataset with exit 3 ("held by the PEER at epoch
     # 0"), and turned a live PRIMARY that recorded the same observation into
     # DIVERGED with heartbeat blocked at 8 -- writes stopped on evidence that
-    # cannot exist (agent-review HIGH on hstack#1773).
+    # cannot exist (hstack#1773).
     if isinstance(peer, str) and peer and peer != host and peer_epoch >= 1 and (
         not local_held or peer_epoch >= local_epoch
     ):
@@ -104,7 +104,7 @@ def known_holder(data: Lease | None, host: str) -> tuple[str | None, int]:
     # not an absence of information. Skipping it left the earlier foreign-holder
     # record standing: alpha hands epoch 2 to beta, later observes beta unheld at
     # epoch 3, and `status` still reported beta holding epoch 2 while `acquire`
-    # refused instead of minting epoch 4 (agent-review HIGH on hstack#1773).
+    # refused instead of minting epoch 4 (hstack#1773).
     #
     # It supersedes only a record naming SOMEONE ELSE, and only from at or ahead
     # of that record's epoch. A peer saying "I hold nothing" says nothing about a
@@ -116,7 +116,7 @@ def known_holder(data: Lease | None, host: str) -> tuple[str | None, int]:
     # holder -- and so the obsolete handed-away record won: alpha hands epoch
     # 2 to beta, beta takes epoch 3 and hands epoch 4 back, and alpha, having
     # observed `--peer-holder alpha --peer-epoch 4`, still read beta at epoch 2
-    # and refused its own acquire (agent-review HIGH on hstack#1773, round 36).
+    # and refused its own acquire (hstack#1773).
     # The newest observed epoch wins. STRICTLY newer only: at the SAME epoch a
     # claim naming this host against a record naming beta is the conflict that
     # must keep refusing.
@@ -135,7 +135,7 @@ def next_epoch(data: Lease | None) -> int:
     """One past the highest epoch this host knows about, local or peer.
 
     `epoch_of(data) + 1` alone re-issued an epoch the peer had already used, so
-    two hosts could both believe they held epoch 1 (round 1 of hstack#1773).
+    two hosts could both believe they held epoch 1 (hstack#1773).
     """
     return max(epoch_of(data), peer_epoch_of(data)) + 1
 
@@ -155,8 +155,7 @@ def _transfer_explains(data: Lease, other: str | None, peer_epoch: int) -> bool:
     early unless `holder == host`. So the field is never both present and equal
     to `other` on any record this function sees. Driven end to end -- acquire,
     handoff, observe, revert, reading the file back at each step -- `handed_from`
-    is only ever the local name or absent (agent-review round 10 raised a
-    dependency on this arm; the arm itself was the defect).
+    is only ever the local name or absent (the arm itself was the defect).
 
     A dead exemption is worse than none: it reads as a safety carve-out, so the
     next reader reasons about a case the code cannot reach. The giver's own
@@ -191,10 +190,10 @@ def is_forked(data: Lease | None, host: str) -> bool:
     so an observation of the peer holding it while this host does is a fork
     whatever the epochs.
 
-    Round 2 caught only the equal-epoch case. Drill 6 then produced a fork with
-    the peer BEHIND — a force-take by a host that never observed the other mints
-    epoch 1, so on reunion this host at epoch 3 saw "not ahead, not equal" and
-    both stayed PRIMARY (round 4 of hstack#1773). The peer-AHEAD case remains
+    An earlier form caught only the equal-epoch case. Drill 6 then produced a
+    fork with the peer BEHIND — a force-take by a host that never observed the
+    other mints epoch 1, so on reunion this host at epoch 3 saw "not ahead, not
+    equal" and both stayed PRIMARY (hstack#1773). The peer-AHEAD case remains
     `is_stale_primary`.
 
     Exactly three RECORDED facts say the chains met, and only those:
@@ -211,12 +210,12 @@ def is_forked(data: Lease | None, host: str) -> bool:
         return False
     # A RELEASED PEER STILL NAMES WHO MINTED THE EPOCH IT KEPT. `peer_holder` is
     # None for an observed release, so reading only that name missed a fork the
-    # moment one side released (round-8 HIGH). Both names now feed ONE rule
+    # moment one side released. Both names now feed ONE rule
     # rather than two: an earlier revision gave the released case its own weaker
     # test -- equal epochs only -- and that let a real fork through. With alpha
     # at epoch 3 and a never-met beta having minted, written and released epoch
     # 1, the epochs differ, so the release read as ordinary history and alpha
-    # stayed PRIMARY over beta's unreconcilable writes (round-9 HIGH). "Behind"
+    # stayed PRIMARY over beta's unreconcilable writes. "Behind"
     # means SUPERSEDED only when a RECORDED transfer says this host was there
     # for it, which is exactly what the shared rule asks.
     other = foreign_peer(data, host)
@@ -229,7 +228,7 @@ def is_forked(data: Lease | None, host: str) -> bool:
     # exit 0 and the next `acquire` minted epoch 3 as PRIMARY over a second
     # chain it had been TOLD about; the same nameless observe could even restore
     # PRIMARY on a record where a NAMED fork had already blocked heartbeat at
-    # exit 8 (agent-review HIGH on hstack#1773).
+    # exit 8 (hstack#1773).
     #
     # ONLY THE AHEAD SHAPE. `_unheld_needs_releaser` already refuses a nameless
     # EQUAL-epoch observation at the surface that would record it, and a peer
@@ -252,7 +251,7 @@ def is_forked(data: Lease | None, host: str) -> bool:
     # reported UNHELD, exit 0, and the next `acquire` minted epoch 3 as PRIMARY
     # with no divergence marker -- two chains that never met, both released,
     # which is exactly what the EQUAL-epoch form of this already calls DIVERGED
-    # (agent-review HIGH on hstack#1773). The epochs differing is not evidence
+    # (hstack#1773). The epochs differing is not evidence
     # the chains met.
     #
     # So the early return keeps only the case its delegate covers, and a
@@ -268,8 +267,8 @@ def is_forked(data: Lease | None, host: str) -> bool:
     # knows no more about them than one that has released. The same history
     # read REPLICA exit 0 with the peer holding and DIVERGED exit 8 once it
     # released, so a sync agent gating on the exit code re-synced over the
-    # unreplicated branch in the first shape (agent-review MEDIUM on
-    # hstack#1773). Both shapes now take the shared rule below.
+    # unreplicated branch in the first shape (hstack#1773). Both shapes now
+    # take the shared rule below.
     if peer_epoch > epoch and local_holds(data, host):
         return False
     if peer_minted_over_local_release(data, host) or continuation_verified(data, host):
@@ -280,9 +279,7 @@ def is_forked(data: Lease | None, host: str) -> bool:
         # `handed_from` arm left no exemption for the ordinary release-then-
         # reacquire: beta releases the epoch alpha handed it, alpha observes
         # the release, alpha acquires above it -- and the carried release then
-        # read as a fork, blocking heartbeat on a lease nobody ever contested
-        # (agent-review HIGH, round 11, on a regression this PR introduced in
-        # round 10).
+        # read as a fork, blocking heartbeat on a lease nobody ever contested.
         #
         # The discriminator is NOT the epoch ordering -- a never-met peer is
         # also "behind" -- it is WHEN the observation arrived relative to the
@@ -299,7 +296,7 @@ def _minted_knowing(data: Lease) -> bool:
     Asked of the OBSERVATION COUNTER, not of two wall clocks. `last_sync_at`
     and `acquired_at` are both adjustable, and a clock that moves backwards
     reorders them -- the same defect `revert` was carrying, in the predicate
-    that answers the same question (agent-review HIGH on hstack#1773). Fixing
+    that answers the same question (hstack#1773). Fixing
     one and leaving the other is how this file has found the next site every
     round, so the two moved together.
 
@@ -338,7 +335,7 @@ def _still_the_mint_snapshot(field: str, data: Lease, minted_with: dict[str, obj
     unheld sighting, not a peer that has moved. Reading it as movement lifted
     the continuation exemption on the record this host minted with that very
     sighting in hand -- ``status`` flipped to DIVERGED and the acquire token
-    stopped heartbeating (agent-review HIGH on hstack#1773).
+    stopped heartbeating (hstack#1773).
 
     Asymmetric on purpose: a releaser CHANGING (beta, then gamma) is a
     different actor and still lifts it, and a releaser DISAPPEARING is not a
@@ -356,15 +353,15 @@ def displaced_chain(data: Lease | None, host: str) -> tuple[str | None, int] | N
     """The peer chain a force-take would displace, or None if it displaces nothing.
 
     `force-take` chose its displaced party from `known_holder`, which ranks by
-    epoch and so names THIS host whenever the peer is behind. Round 9 patched
-    the fork case only, and the other half of divergence was left uncovered:
-    `is_forked` delegates peer-AHEAD-while-holding to `is_stale_primary`, so a
-    stale primary force-took itself -- printing "FORCE-TOOK ... from alpha"
-    over its own name, writing `divergence_possible=False` and NO `taken_from`,
-    and turning a DIVERGED record into a clean PRIMARY. The marker this command
-    exists to write was skipped on the one command that always needs it, and
-    the displaced host's unseen writes stopped being discoverable at all
-    (agent-review HIGH on hstack#1773).
+    epoch and so names THIS host whenever the peer is behind. A first fix
+    covered the fork case only, and the other half of divergence was left
+    uncovered: `is_forked` delegates peer-AHEAD-while-holding to
+    `is_stale_primary`, so a stale primary force-took itself -- printing
+    "FORCE-TOOK ... from alpha" over its own name, writing
+    `divergence_possible=False` and NO `taken_from`, and turning a DIVERGED
+    record into a clean PRIMARY. The marker this command exists to write was
+    skipped on the one command that always needs it, and the displaced host's
+    unseen writes stopped being discoverable at all (hstack#1773).
 
     So displacement is asked ONCE, of both halves of divergence together.
 
@@ -373,7 +370,7 @@ def displaced_chain(data: Lease | None, host: str) -> tuple[str | None, int] | N
     one -- the same reading `is_forked` now takes -- so it reports a
     displacement whose name is None rather than no displacement. Callers must
     branch on the None RESULT, not on a None name; a missing name is exactly
-    how the round-1 bug wrote `taken_from=None` and called it a self-take.
+    how a bug wrote `taken_from=None` and called it a self-take.
     """
     if data is None:
         return None

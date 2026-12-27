@@ -39,8 +39,8 @@ _terminate_child_claude_for_cleanup() {
   # this path, and cleanup went on to release the worktree slot, the lease and
   # the records over descendants that may still be running. Whether the verdict
   # was recorded depended on whether cleanup or ``drive_pr`` looked first
-  # (agent-review HIGH on hstack#1633 round 39). It is an un-reaped child
-  # either way, so its status is still there to be collected.
+  # (hstack#1633). It is an un-reaped child either way, so its status is still
+  # there to be collected.
   if kill -0 "$own_pid" 2>/dev/null; then
     kill -TERM "$own_pid" 2>/dev/null || true
   fi
@@ -91,9 +91,9 @@ _strand_unaccounted_child() {
 # Split out of _terminate_child_claude_for_cleanup for the size cap (#1489) and called in place, so it runs in
 # _terminate_child_claude_for_cleanup's scope.
 _read_child_claude_record() {
-  # The record is CROSS-CHECKED, never the thing signalled (round-16 review
-  # HIGH): a record naming another pid describes a child this drive did not
-  # launch, and the only pid signalled here is the in-scope one.
+  # The record is CROSS-CHECKED, never the thing signalled: a record naming
+  # another pid describes a child this drive did not launch, and the only
+  # pid signalled here is the in-scope one.
   if [[ -n "$pid_file" && -f "$pid_file" ]]; then
     _raw="$(cat "$pid_file" 2>&1)" || _read_rc=$?
     if (( _read_rc != 0 )); then
@@ -162,9 +162,9 @@ _adopt_pidfile() {
     # failure into "no owner", and the write below then put this loop's pid
     # over it -- but a pid file that is write-only, or on a filesystem
     # answering EIO, may name another LIVE loop. Both then poll and spend, and
-    # ``status``/``stop`` reach only whichever pid wrote last (agent-review
-    # HIGH on hstack#1633 round 45). A file that exists and cannot be read
-    # says NOTHING about its owner, so this loop refuses rather than assume.
+    # ``status``/``stop`` reach only whichever pid wrote last (hstack#1633). A
+    # file that exists and cannot be read says NOTHING about its owner, so
+    # this loop refuses rather than assume.
     local existing
     if ! existing="$(cat "$PIDFILE" 2>&1)"; then
       log_err "cmd_loop: PID file ${PIDFILE} exists and could NOT be read (${existing:-no diagnostic}); refusing to adopt it for this loop (PID $$), because an unreadable file may name another live daemon and overwriting it would leave two loops polling with only one of them stoppable"
@@ -180,7 +180,7 @@ _adopt_pidfile() {
     # leaves, and the very case this refusal was written for -- fell through
     # every check and was overwritten. A second loop then polled and spent
     # beside the first until the original reached its next ownership check
-    # (agent-review HIGH on hstack#1633 round 47).
+    # (hstack#1633).
     #
     # The remedy is stated because refusing here stops the daemon starting:
     # an operator who knows no loop is running deletes the file.
@@ -192,7 +192,7 @@ _adopt_pidfile() {
       # rc=1, NOT 0. Returning success let a loop that had lost the pidfile to
       # another LIVE daemon carry on untracked: both loops kept polling, both
       # spent, and a later stop reached only the one named in the file
-      # (agent-review HIGH on hstack#1633 round 39). The caller ends this loop
+      # (hstack#1633). The caller ends this loop
       # instead. A different live owner is still never clobbered.
       log_err "cmd_loop: PID file ${PIDFILE} already owned by live PID ${existing}; not adopting it for this loop (PID $$)"
       return 1

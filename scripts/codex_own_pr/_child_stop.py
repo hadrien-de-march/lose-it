@@ -116,7 +116,7 @@ def _writer_runtime_is_live(state_dir: str, pr_number: int) -> bool:
             # Uninspectable (ps/proc probe failed) → fail safe by RETAINING the
             # lease, but surface the cause: a silent retain leaves operators with
             # an unexplained 6h-TTL wait (the same hidden-failure anti-pattern
-            # this PR fixes for the ps-probe path). hstack#1150 review MEDIUM.
+            # this PR fixes for the ps-probe path) (hstack#1150).
             print(
                 f"{exc} Could not verify writer liveness for pr={pr_number}; "
                 "treating the writer as alive and RETAINING its PR-writer lease "

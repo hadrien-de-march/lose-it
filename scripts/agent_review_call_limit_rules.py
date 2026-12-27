@@ -22,6 +22,7 @@ RESET_MARGIN_SECONDS = 5
 #: GitHub's documented wait when a refusal names neither a reset nor ``retry-after``.
 UNNAMED_WAIT_SECONDS = 60
 OWN_CALL_SECONDS = 60  # a probe, a lookup, the closing comment
+LAST_LOOK_SECONDS = 20  # the lookup before the closing comment, in the time the job keeps free for its end
 _LIMIT = re.compile(r"API rate limit (?:already )?exceeded|secondary rate limit|abuse detection mechanism"
                     r"|\b(?:HTTP|status code:) 429\b", re.IGNORECASE)
 _STATUS_PATH = re.compile(r"repos/[^/]+/[^/]+/statuses/([0-9a-f]{40})")
@@ -62,11 +63,19 @@ def cause(answer: Answer) -> str:
     return f"exited {answer.code}: {' '.join(answer.err.decode('utf-8', 'replace').split())[-300:] or 'no stderr'}"
 
 
+def asks_graphql(args: Sequence[str]) -> bool:
+    """Whether this is ``gh api graphql``, also with options before ``graphql``."""
+    return list(args[:1]) == ["api"] and "graphql" in args[1:]
+
+
 def limited(args: Sequence[str], answer: Answer) -> bool:
     """Whether GitHub refused this call for its call limit; the payload of an answer is never read for the words."""
-    if list(args[:2]) == ["api", "graphql"]:
+    if asks_graphql(args):
+        text = answer.out.decode("utf-8", "replace")
+        if "-i" in args:
+            text = text.replace("\r\n", "\n").partition("\n\n")[2]
         with contextlib.suppress(ValueError):  # a --jq result is no envelope: gh's exit status and stderr decide
-            value = json.loads(answer.out)
+            value = json.loads(text)
             errors = value.get("errors") if isinstance(value, dict) else None
             if any(isinstance(error, dict) and error.get("type") in _LIMIT_TYPES for error in errors or ()):
                 return True
@@ -75,7 +84,7 @@ def limited(args: Sequence[str], answer: Answer) -> bool:
 
 def probe_args(args: Sequence[str], err: bytes, repo: str) -> list[str]:
     """A cheap real call that counts against the limit ``args`` met: GraphQL and REST have separate ones."""
-    if list(args[:2]) == ["api", "graphql"] or b"graphql" in err.lower():
+    if asks_graphql(args) or b"graphql" in err.lower():
         return ["api", "-i", "graphql", "-f", "query={rateLimit{remaining resetAt}}"]
     return ["api", "-i", f"repos/{repo}"]
 
@@ -99,7 +108,10 @@ def read_limit(gh: Gh, args: Sequence[str], clock: Callable[[], float]) -> tuple
         said += f", no reset named, so {UNNAMED_WAIT_SECONDS} s assumed"
     else:
         ready_at = now
-    ended = f"was refused, {cause(answer)}" if refused else "was answered" if answer.code == 0 else cause(answer)
+    if answer.code == 0:
+        ended = "was refused inside its answer" if refused else "was answered"
+    else:
+        ended = f"was refused, {cause(answer)}" if refused else cause(answer)
     return ready_at, f"the probe gh {' '.join(args[:3])} {ended}, {said}"
 
 
@@ -110,8 +122,8 @@ def judged_of(comment: str) -> list[str]:
 
 def same_input(mine: str, other: str) -> bool:
     """Whether two verdict comments judged the same head and text; one that names no text counts as the same text."""
-    judged = judged_of(other)
-    return bool(judged) and judged_of(mine)[:len(judged)] == judged
+    pairs = list(zip(judged_of(mine), judged_of(other)))
+    return bool(pairs) and all(first == second for first, second in pairs)
 
 
 def blocks(comment: str) -> bool:
@@ -144,6 +156,33 @@ def is_there(args: Sequence[str], rows: Sequence[dict[str, object]]) -> bool:
     return any(all(row[name] == value for name, value in fields.items()) for row in rows)
 
 
+def comments_since(repo: str, number: str, since: float) -> list[str]:
+    """The call that lists the comments since then, and an hour before: this host's clock is not GitHub's."""
+    path = f"repos/{repo}/issues/{number}/comments?per_page=100&since={iso(since - 3600)}"
+    return ["api", "--paginate", path, "--jq", ".[] | @json"]
+
+
+def rows_of(answer: Answer) -> list[dict[str, object]]:
+    """The rows of a listing asked for with ``--jq '.[] | @json'``: one a line."""
+    return [json.loads(line) for line in answer.out.decode("utf-8").splitlines() if line.strip()]
+
+
+def blocked_meanwhile(gh: Gh, repo: str, since: float, env: Mapping[str, str]) -> bool:
+    """Whether another review blocked the input of this one, which began at ``since``. It is the last look before the
+    closing comment, so it is made once. When it fails, that comment is posted all the same: it passes nothing."""
+    mine = f"**SHA:** `{env['REVIEW_SHA']}`\n**Body SHA256:** `{env.get('AGENT_REVIEW_BODY_SHA256') or ''}`"
+    lookup = comments_since(repo, env["PR_NUMBER"], since)
+    answer = gh(lookup, None, LAST_LOOK_SECONDS)
+    try:
+        if answer.code != 0:
+            raise ValueError(cause(answer))
+        recent = [str(row["body"] or "") for row in rows_of(answer) if str(row["created_at"]) >= iso(since)]
+        return any(blocks(body) and same_input(mine, body) for body in recent)
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"::warning::whether another review has answered is not known: {lookup[2]}: {error!r}", flush=True)
+        return False
+
+
 def is_overruled(args: Sequence[str], rows: Sequence[dict[str, object]], since: float) -> bool:
     """Whether another review blocks what ``args`` would pass: the same head and text, or a newer failed status."""
     if is_comment(args):
@@ -158,6 +197,7 @@ def is_overruled(args: Sequence[str], rows: Sequence[dict[str, object]], since: 
 #: What follows a review without a verdict: the same job runs again, or nothing does, because the head it judged is gone
 #: or because the verdict of another review stands.
 AGAIN, NEW_HEAD, STANDS = "again", "new head", "stands"
+OVERRULED = "another review of the same input blocks the merge, and its verdict stands"
 
 
 class Withheld(Exception):

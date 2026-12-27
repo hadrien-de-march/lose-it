@@ -49,6 +49,7 @@ from check_platform.gh_logins import one_allowance, readings
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 30
 ROW = "host_gh_callers"
 WINDOW_SECONDS = 3600
 TOP_CALLERS = 5

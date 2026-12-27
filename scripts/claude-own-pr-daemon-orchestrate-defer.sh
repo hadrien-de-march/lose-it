@@ -82,7 +82,7 @@ _resolve_daemon_owner_slug() {
   # NOT the ``ENV_VAR_PREFIX_LOWER`` fallback ``agent_slug`` carries — those
   # diverge in hstack-self (prefix=``hstack`` but daemon role=``codex``), and
   # an owner intake can't resolve makes the ``deferred-medium`` issue ownerless so
-  # no real-fix PR is produced (hstack#1104 agent-review HIGH; #422 fail-closed).
+  # no real-fix PR is produced (hstack#1104; #422 fail-closed).
   # Mirrors ``codex-fix-issue.sh::followup_agent_slug`` exactly (default=""
   # so the implicit last-resort ``codex`` fallback in ``resolve_daemon_agent``
   # is NOT used here — an empty result is handled loudly by the caller).
@@ -192,7 +192,7 @@ _daemon_orchestrate_defer() {
   # Capture rc/stderr like the surrounding probes instead of swallowing
   # the cause with `2>/dev/null || echo ""`: an auth/rate-limit/network
   # gh failure must be logged loudly, not silently downgraded to the
-  # `#<pr>` fallback (hstack#1104 agent-review MEDIUM).
+  # `#<pr>` fallback (hstack#1104).
   local _parent_url="" _parent_url_stderr="" _parent_url_rc=0 _parent_ref="#${pr}"
   _defer_parent_ref
   # ``Owner: <slug>`` is REQUIRED — ``codex-fix-issue.sh`` parses it
@@ -217,7 +217,7 @@ _daemon_orchestrate_defer() {
   # match is reused, but its body is FIRST rewritten to the current
   # findings (a reused OPEN issue may have been filed by an earlier,
   # different-SHA attempt, so reusing it as-is would cross-link the
-  # current head to stale findings — hstack#1104 agent-review HIGH). A
+  # current head to stale findings — hstack#1104). A
   # CLOSED-only title match is NOT reused (resolved tracker); only the
   # absence of an OPEN match creates a new issue.
   local issue_number="" issue_title_match="" issue_title_match_state=""

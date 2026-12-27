@@ -65,8 +65,8 @@ def assert_production_resolve_callers_pass_marker_tag(
     body and parse THAT as Python — the canonical codex runner wraps
     the call in such a heredoc. A substring check on the raw source
     would silently pass when ``marker_tag`` appears in a comment or
-    string literal without being a real kwarg (hstack#554 review
-    MEDIUM); the AST parse closes that gap.
+    string literal without being a real kwarg (hstack#554); the AST parse
+    closes that gap.
 
     The check walks ``roots`` (typically the repo's ``templates/``,
     ``scripts/``, and ``src/hstack/resources/templates/`` trees), skips
@@ -121,7 +121,7 @@ def _shell_file_diagnostics(path: Path, content: str) -> list[str]:
 
     Extract Python heredocs, parse each, AND track heredoc spans so we
     can flag ANY ``resolve_claude_command_path`` occurrence that falls
-    OUTSIDE every heredoc (#555 review MEDIUM-2: a shell file with a
+    OUTSIDE every heredoc (#555: a shell file with a
     recognised heredoc could still contain a separate call in raw shell
     text and the previous "if heredoc_count == 0" gate would silently
     accept it).

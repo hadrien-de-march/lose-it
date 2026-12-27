@@ -11,7 +11,7 @@ monkeypatch ``daemon_module._utc_now_iso`` and
 through to the recovery path. A direct ``from codex_own_pr.snapshots
 import latest_escalation_comment`` import would bind the name once at
 module load time and bypass any later patch on the daemon-module
-binding (hstack#377 round-1 review MEDIUM, deferred to #380).
+binding (hstack#377, deferred to #380).
 """
 
 from __future__ import annotations
@@ -193,7 +193,7 @@ def recover_block_anchor_if_missing(
     # synthetic. A newer timestamp can also be a REAL escalation that a
     # fresher earlier poll already observed; blindly moving such an
     # anchor backwards to an older visible escalation would re-enable
-    # stale-reply reuse (review HIGH on PR #383).
+    # stale-reply reuse (PR #383).
     latest = latest_escalation_comment(snapshot)
     if latest is not None and _should_upgrade_to_visible_real_escalation(state, latest):
         _upgrade_anchor_to_real_escalation(state_dir, pr_number, state, latest[0])

@@ -2,7 +2,7 @@
 """A COMMIT closer, and whether a merged pull request carried it.
 
 Split out of ``deferral_closure_probe`` when that module reached the 400-line
-budget (round-14 review of hstack#1576). The seam is the one the closure
+budget (hstack#1576). The seam is the one the closure
 categories already draw: a tracker is closed either by a pull request or by a
 commit, and the commit path has its own question -- did a merged pull request
 carry this commit onto the default branch -- with its own paging and its own
@@ -85,7 +85,7 @@ def _commit_closure(
         # one identifier a human would use to check it made the finding both
         # definitive and unverifiable, at exit 1 -- the code that means
         # findings rather than the one that means "I could not read the
-        # response" (review of hstack#1576).
+        # response" (hstack#1576).
         raise _unreadable(repo, number, f"a Commit closer reports oid={raw_oid!r}")
     merged = _merged_associated_prs(repo, number, closer, default_branch)
     carrier = _merge_commit_owner(merged, raw_oid, default_branch)
@@ -222,7 +222,7 @@ def _merged_associated_prs(
         # A malformed pageInfo silently read as "no more pages", so an
         # unreadable response became evidence of a DIRECT PUSH -- the strongest
         # finding this probe can report, manufactured from a field it could not
-        # parse (review of hstack#1576).
+        # parse (hstack#1576).
         raise _unreadable(
             repo, number, f"associatedPullRequests pageInfo is {page_info!r}"
         )
@@ -230,14 +230,14 @@ def _merged_associated_prs(
     # response carrying one merged node plus a null or true hasNextPage was
     # accepted, so malformed or truncated associated-PR evidence passed
     # unexamined -- and that evidence is what the report shows a human
-    # (review of hstack#1576).
+    # (hstack#1576).
     has_more = _bool_field(repo, number, page_info, "hasNextPage")
     # Refused whenever the connection is truncated, not only when the first
     # page happens to contain nothing merged. One merged node on page 1 made
     # this return a KNOWINGLY partial list, so later merged PRs and their
     # branches were dropped from the evidence a human reads -- silently, and
     # exactly when a tracker has the most associated work to account for
-    # (review of hstack#1576).
+    # (hstack#1576).
     if has_more:
         _refuse_truncated_associations(repo, number, merged)
     return merged

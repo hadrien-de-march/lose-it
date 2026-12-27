@@ -38,14 +38,15 @@ from check_platform.run_links import link_note, link_or_stand_in, links
 from check_platform.watchdog_runs import completed_runs, runs_path
 
 SECTION = "main"
+PLACE = 10
 TIP_ROW = "main_quality_on_tip"
 PROOF_ROW = "main_pytest_proof_window"
 CADENCE_ROW = "main_watchdog_cadence"
 ISSUE_ROW = "main_verdict_issue"
 RUNS_JQ = "[.workflow_runs[]|{id,run_attempt,status,conclusion,created_at,html_url}]"
 #: The proof row's projection: it also orders by when each run's current attempt began (hstack#5064). The cadence
-#: row keeps ``RUNS_JQ``, so a listing cached under it, by that row or by an earlier release, still answers it (round 2
-#: of #5163), and so does the proof row offline for a first attempt (hstack#5168).
+#: row keeps ``RUNS_JQ``, so a listing cached under it, by that row or by an earlier release, still answers it (#5163),
+#: and so does the proof row offline for a first attempt (hstack#5168).
 ATTEMPT_RUNS_JQ = "[.workflow_runs[]|{id,run_attempt,status,conclusion,created_at,run_started_at,html_url}]"
 #: What the proof row adds when it graded, offline, a listing cached under ``RUNS_JQ`` (hstack#5168).
 LEGACY_LISTING_NOTE = "; read offline from a watchdog run listing cached under the older projection"

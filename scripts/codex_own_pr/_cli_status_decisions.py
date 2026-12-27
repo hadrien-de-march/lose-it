@@ -205,11 +205,10 @@ def _render_open_pr_entry(
     if snapshot is not None:
         _record_open_pr_user_decision(pr_number, snapshot, phase, reason, config, pending_user_decisions)
     # hstack#343: enumerate every blocker class for this PR. hstack#351
-    # round-10 redesign (option C): probe degradation lands in a SEPARATE
-    # ``STATUS INCOMPLETE`` section, not a synthetic ``BLOCKER_DAEMON``
-    # entry. Look up ``_fetch_required_check_names`` through the cli
-    # module so test patches at ``cli_module._fetch_required_check_names``
-    # apply.
+    # redesign (option C): probe degradation lands in a SEPARATE ``STATUS
+    # INCOMPLETE`` section, not a synthetic ``BLOCKER_DAEMON`` entry. Look
+    # up ``_fetch_required_check_names`` through the cli module so test
+    # patches at ``cli_module._fetch_required_check_names`` apply.
     _record_open_pr_blockers(pr_number, state, snapshot, phase, reason, blockers_by_class, probe_degraded_entries)
 
 

@@ -84,7 +84,7 @@ _TRACKING_ISSUE_SOURCE_SHA_RE = re.compile(
 # adoptable. A matcher WIDER than the producer therefore hands the producer a
 # stranger's issue to body-overwrite: the retired ``^## Source \S+ findings$``
 # accepted ``## Source: findings``, ``## Source repro findings`` and every other
-# heading no mode writes (hstack#1566 review HIGH). Built from the builder so
+# heading no mode writes (hstack#1566). Built from the builder so
 # adding a mode cannot leave the two out of step in either direction.
 _TRACKING_ISSUE_FINDINGS_HEADING_RE = re.compile(
     "(?m)^(?:{})[ \t]*$".format(
@@ -111,7 +111,7 @@ _CODE_FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<rest>.*)$")
 # is an ordinary line INSIDE a fenced example -- so everything below it became
 # visible to the heading check, and an unrelated open ``codex:fix`` issue that
 # merely demonstrated the tracker shape could be adopted and body-overwritten
-# (hstack#1566 review HIGH).
+# (hstack#1566).
 
 def _fence_opener(line: str) -> str | None:
     """The fence run this line OPENS, or ``None`` when it opens none.
@@ -123,7 +123,7 @@ def _fence_opener(line: str) -> str | None:
     in the watchdog the severity section over-collected and a duplicate tracker
     was filed (hstack#1526); in the producer a tracker whose body began with such
     a span lost its visible identity fields, so discovery rejected it and filed
-    the duplicate it exists to prevent (round-45 review of hstack#1566). A TILDE
+    the duplicate it exists to prevent (hstack#1566). A TILDE
     fence carries no such restriction: its info string may hold backticks and
     tildes alike (measured with the /markdown API, 2026-08-21).
     """
@@ -158,8 +158,8 @@ def _closes_fence(line: str, open_fence: str) -> bool:
 # Unicode line/paragraph separators, which Markdown renders INSIDE a line;
 # splitting on them and rejoining with "\n" manufactured the line starts the
 # line-anchored field regexes then matched, so ``text\f## Source MEDIUM
-# findings\f**Source SHA:** ...`` read as a tracker (round-32 review of
-# hstack#1566). Every line split in the identity pipeline goes through here.
+# findings\f**Source SHA:** ...`` read as a tracker (hstack#1566). Every line split
+# in the identity pipeline goes through here.
 _MARKDOWN_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
 
 
@@ -176,12 +176,12 @@ def _markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
 # tag, and treating it as literal is the hiding direction either way -- a
 # span GitHub forms (``` `<code>|` ``` outside a table, measured 2026-08-21:
 # the bare ``</code>`` after it is a kind-7 opener) was read as a real tag and
-# exposed the heading (round-52 review of hstack#1566).
+# exposed the heading (hstack#1566).
 _LINE_CODE_SPAN_RE = re.compile(_SIGNOFF_CODE_SPAN_PATTERN.replace(r"[^\r\n|]", r"[^\r\n]"))
 if _LINE_CODE_SPAN_RE.pattern == _SIGNOFF_CODE_SPAN_PATTERN:
     # A bare ``assert`` here died with no context when the grammar came from a
     # module that satisfied the attribute check but is not the sign-off scanner
-    # (round-69 review of hstack#1566): name what was expected and where it
+    # (hstack#1566): name what was expected and where it
     # came from, like every other refusal on this path.
     raise ImportError(
         f"the operator_signoff grammar loaded from {getattr(_signoff, '__file__', '<unknown location>')} "
@@ -195,7 +195,7 @@ if _LINE_CODE_SPAN_RE.pattern == _SIGNOFF_CODE_SPAN_PATTERN:
 # ``<code>``, and a later bare ``</code>`` is therefore a STRAY closer that opens
 # a type-7 block (measured 2026-08-21). The pairing counted the escaped opener as
 # real, paired the closer with it, and exposed a heading GitHub keeps inside that
-# block (round-73 review of hstack#1566).
+# block (hstack#1566).
 _ESCAPED_TAG_RE = re.compile(r"(\\+)<")
 
 
@@ -222,15 +222,14 @@ def _defang_tags_in_code_spans(text: str) -> str:
     `` `<code>` `` is literal text GitHub renders as code; the HTML-block walk,
     the tag-pairing counter and the nesting-aware parser all read raw text and
     took it for an open tag -- pairing a later bare ``</code>`` with it and
-    then swallowing the rest of the body as an unclosed block (round-43
-    review of hstack#1566). Only the ``<`` goes: the span's other text -- the
-    canonical Source-SHA value lives in one -- stays where the field regex
-    reads it.
+    then swallowing the rest of the body as an unclosed block (hstack#1566).
+    Only the ``<`` goes: the span's other text -- the canonical Source-SHA
+    value lives in one -- stays where the field regex reads it.
     """
     defanged = _LINE_CODE_SPAN_RE.sub(lambda span: span.group(0).replace("<", " "), text)
     # A span that CROSSES a line ending is a span too: `` `example``, newline,
     # ``<code>``, newline, ``end` `` renders as one code span and the tag in it
-    # is literal (measured 2026-08-21; round-61 review of hstack#1566 -- the
+    # is literal (measured 2026-08-21; hstack#1566 -- the
     # nesting parser took it for an open tag and hid the rest of the body).
     pieces: list[str] = []
     cursor = 0
@@ -249,10 +248,10 @@ def _outside_code_fences(body: str) -> str:
     claim to be one. Searching the raw Markdown could not tell the two apart, so
     an ordinary ``codex:fix`` bug report that merely DEMONSTRATED
     ``## Source MEDIUM findings`` in a fence satisfied the identity check — and
-    the caller then body-overwrote that stranger's issue (hstack#1566 review
-    HIGH). Losing a real heading to an unclosed fence is the SAFE direction: the
-    issue is simply not adopted, which costs a duplicate tracker rather than
-    destroying someone else's writing.
+    the caller then body-overwrote that stranger's issue (hstack#1566). Losing a
+    real heading to an unclosed fence is the SAFE direction: the issue is simply
+    not adopted, which costs a duplicate tracker rather than destroying someone
+    else's writing.
 
     Deliberately a DENYLIST of fenced spans rather than an allowlist of
     "prose-looking" lines: an allowlist has to enumerate every construct that
@@ -271,8 +270,8 @@ def _outside_code_fences(body: str) -> str:
                 # One EMPTY line stands where the block was: a fence ends the
                 # paragraph before it and the text after it starts a new one,
                 # so ``Preamble`` + fence + ``**Source SHA:** ...`` must not read
-                # as one paragraph once the fence is gone (round-42 review of
-                # hstack#1566; GitHub renders the stamp as its own paragraph).
+                # as one paragraph once the fence is gone (hstack#1566; GitHub
+                # renders the stamp as its own paragraph).
                 out.append("")
                 continue
             out.append(line)

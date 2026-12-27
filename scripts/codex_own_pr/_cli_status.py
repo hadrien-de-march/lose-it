@@ -99,7 +99,7 @@ def _worktree_pool_agent(cli: ModuleType, config: DaemonConfig) -> str:
         # exception abort ``daemon status`` mid-section. Same
         # hidden-failure class as the excluded-PRs renderer
         # above; both call sites must guard the same resolver
-        # (#449 review MEDIUM round-2).
+        # (#449).
         print(
             f"NOTE: status could not resolve daemon agent for "
             f"worktree-pool section (repo_root={config.repo_root!r}): "

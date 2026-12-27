@@ -47,10 +47,10 @@ def _split_superseded(text: str) -> tuple[str, list[str]]:
     lines and nothing else. An adopted or hand-written tracker can carry the
     heading followed by RAW text -- a second ``**Source SHA:**`` field among
     it -- and carrying that over verbatim left two live fields standing, so
-    the watchdog refused the refreshed tracker as corrupt (round-46 review
-    of hstack#1566). When any section fails the shape the provenance is
-    ambiguous and the WHOLE text is the live part: the refresh then demotes
-    all of it once, blockquoted and fenced, off every line start.
+    the watchdog refused the refreshed tracker as corrupt (hstack#1566).
+    When any section fails the shape the provenance is ambiguous and the
+    WHOLE text is the live part: the refresh then demotes all of it once,
+    blockquoted and fenced, off every line start.
     """
     marker = "\n" + _SUPERSEDED_BODY_HEADING
     live, separator, rest = text.partition(marker)
@@ -82,16 +82,16 @@ def _superseded_parts(body: str, previous: str) -> tuple[str, list[str]]:
     own: that heading is the ONE boundary this module reads back, and a live
     body containing it would split wrong on the next refresh -- the bound would
     move live findings out as history instead of refusing an oversized live
-    body (round-29 review of hstack#1566). The findings text is the reviewer's,
+    body (hstack#1566). The findings text is the reviewer's,
     so this is a refusal, never a rewrite.
 
     The LIVE part of the previous body is what stood above its own superseded
     section; the sections below it are history already kept. Re-wrapping the
     whole previous body nested that history one level deeper on every refresh
     and, worse, made a plain RETRY of the same deferral see ``previous != body``
-    and append the current findings again, without bound (round-25 review of
-    hstack#1566). So: an unchanged live part is idempotent, a changed one is
-    demoted ONCE, and the history is carried over verbatim.
+    and append the current findings again, without bound (hstack#1566). So: an
+    unchanged live part is idempotent, a changed one is demoted ONCE, and the
+    history is carried over verbatim.
     """
     if _contains_superseded_heading(body):
         raise OrchestrateDeferError(
@@ -121,14 +121,14 @@ def _body_preserving(body: str, previous: str) -> str:
     Source-SHA scan, the merge gate's Source-SHA and finding-record readers --
     are line-anchored and do not honour fences, so a fenced copy alone still
     presented the old ``**Source SHA:**`` and the old records as a second set
-    and the watchdog refused the refreshed tracker as corrupt (round-27
-    review of hstack#1566). The ``> `` prefix puts the old text off every
-    line start for all of them; the fence inside the quote keeps the old body
-    rendering as a demonstration, not as live headings and task boxes, and is
-    longer than the longest backtick run inside ``previous`` so a fence the
-    previous body itself contained cannot close ours early. An empty previous
-    body, or one identical to ``body``, adds nothing. The structure behind the
-    text is ``_superseded_parts``; this is its rendering.
+    and the watchdog refused the refreshed tracker as corrupt (hstack#1566).
+    The ``> `` prefix puts the old text off every line start for all of them;
+    the fence inside the quote keeps the old body rendering as a
+    demonstration, not as live headings and task boxes, and is longer than the
+    longest backtick run inside ``previous`` so a fence the previous body
+    itself contained cannot close ours early. An empty previous body, or one
+    identical to ``body``, adds nothing. The structure behind the text is
+    ``_superseded_parts``; this is its rendering.
     """
     live, sections = _superseded_parts(body, previous)
     return live + "".join(sections)
@@ -146,7 +146,7 @@ _MOVED_HISTORY_LEAD = (
 # cycles A -> B -> A produces a chunk byte-identical to one an EARLIER refresh
 # already posted, and the multiset then reads the later occurrence as already
 # present, skips it, and the body drops it -- losing writing from an
-# append-only history (round-71 review of hstack#1566).
+# append-only history (hstack#1566).
 #
 # The stamp is a digest of the ISSUE BODY THE MOVE WAS COMPUTED FROM, together
 # with the moved text. That is exactly the fact separating the two cases the
@@ -160,8 +160,7 @@ _MOVED_HISTORY_STAMP = "\n\n<!-- hstack-overflow move={digest} chunk={index}/{to
 # Room the packer must leave for that stamp. Rendered at an index and total no
 # real move reaches, so one reservation covers every chunk: packing to the exact
 # limit and appending afterwards produced a comment GitHub rejects, which failed
-# the whole refresh instead of moving the history (round-72 review of
-# hstack#1566).
+# the whole refresh instead of moving the history (hstack#1566).
 _MOVED_HISTORY_STAMP_RESERVE = len(_MOVED_HISTORY_STAMP.format(digest="0" * 16, index=10**9, total=10**9))
 
 
@@ -176,12 +175,12 @@ def _bounded_for_issue_body(live: str, sections: list[str]) -> tuple[str, list[s
 
     A refresh that appended without bound grew past GitHub's limit after a few
     large rounds, and the edit then failed, which blocked the reuse and the
-    deferral with it (round-28 review of hstack#1566). The live body is never
+    deferral with it (hstack#1566). The live body is never
     cut: if it alone is over the limit there is nothing to move and the caller
     is told so, loudly. The boundary between live and history is the one
     ``_superseded_parts`` produced, never re-read from the text -- a live body
     that happened to contain the heading must not have its findings moved out
-    as history (round-29 review of hstack#1566).
+    as history (hstack#1566).
     """
     kept_sections = list(sections)
     moved: list[str] = []
@@ -202,7 +201,7 @@ def _posted_comment_bodies(*, repo: str, number: int) -> collections.Counter[str
 
     A multiset, not a set: a history that cycles A -> B -> A moves two equal
     chunks, and a retry after a partial post must repost the one still missing
-    rather than treat both as present (round-31 review of hstack#1566).
+    rather than treat both as present (hstack#1566).
     """
     raw = _run_gh([
         "api", "--paginate", f"repos/{repo}/issues/{number}/comments", "--jq", ".[] | .body | @base64",
@@ -217,7 +216,7 @@ def _decoded_comment_row(row: str, *, repo: str, number: int) -> str:
     except (ValueError, UnicodeDecodeError) as exc:
         # ``binascii.Error`` is a ``ValueError``. A malformed row from a
         # successful call named here, not as a raw decoding traceback the
-        # orchestrator cannot catch (round-60 review of hstack#1566).
+        # orchestrator cannot catch (hstack#1566).
         raise OrchestrateDeferError(
             f"gh api comments for {repo} issue #{number} returned a row that is not base64 UTF-8: "
             f"{row[:80]!r} ({exc})"

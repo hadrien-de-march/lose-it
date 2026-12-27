@@ -14,8 +14,8 @@
 # whether it can HASH while `sha256_hex` chose by whether it RESOLVES, so on a
 # host with a broken `shasum` and a working `sha256sum` preflight passed via
 # `sha256sum` and provisioning then hashed with `shasum` and aborted -- the
-# rehearsal proving a tool the run does not use (agent-review HIGH on
-# hstack#1727 r34). Every path below now goes through `_checksum_select`.
+# rehearsal proving a tool the run does not use (hstack#1727). Every path
+# below now goes through `_checksum_select`.
 
 # The PATH the runner will get, whenever that is known. The probe and the call
 # must agree: probing the caller's PATH while running under the runner's picks
@@ -47,7 +47,7 @@ _checksum_digest() {
 # PROVED BY HASHING, not by resolving: `command -v` is satisfied by a broken or
 # wrong-architecture binary too, so `--dry-run` reported the host ready and the
 # applied run downloaded the archive and failed at verification -- the rehearsal
-# lying about the run it rehearses (agent-review MEDIUM on hstack#1727 r33). The
+# lying about the run it rehearses (hstack#1727). The
 # probe hashes the empty string against its known digest: no temp file, and a
 # tool that cannot produce THAT cannot verify an archive.
 _EMPTY_SHA256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -57,8 +57,8 @@ _checksum_tool_works() {
   ( PATH="$(_checksum_path)" && export PATH && command -v "$tool" >/dev/null 2>&1 ) \
     || { _CHECKSUM_REFUSALS="${_CHECKSUM_REFUSALS} ${tool}: not found on that PATH."; return 1; }
   # stderr is KEPT and quoted in the refusal: it is the only thing that tells a
-  # wrong-architecture or broken binary from a missing one (agent-review MEDIUM
-  # on hstack#1727, review of 7b320a6f6).
+  # wrong-architecture or broken binary from a missing one (hstack#1727, review
+  # of 7b320a6f6).
   out="$(printf '' | _checksum_digest "$tool" 2>&1)" || rc=$?
   # Matched at the start of ANY line, because stderr is merged in: under
   # `bash -x` the trace lines precede the digest, and a prefix match refused a
@@ -99,7 +99,7 @@ _checksum_select() {
 # three sites had spelled this out, and they had already drifted -- the
 # environment stamp hardcoded ``shasum`` while preflight and the archive
 # verifier both accept ``sha256sum``, so a host with only the GNU tool passed
-# every check and then failed while stamping (round-4 review of hstack#1727).
+# every check and then failed while stamping (hstack#1727).
 sha256_hex() {
   local out=""
   _checksum_select || return 1

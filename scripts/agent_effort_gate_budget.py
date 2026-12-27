@@ -199,7 +199,7 @@ def burn_tokens(snapshot: Snapshot, paths: Iterable[Path], cut: float, until: fl
 class GeneralCapError(ValueError):
     """An unreadable general cap: its message points at the Fable check warning when that warning, always in the same
     hook output, already names the parse error (``GENERAL_NAMED``); ``diagnostic`` keeps the full parse error for the
-    override audit, which must explain itself alone (#5188 round 3)."""
+    override audit, which must explain itself alone (#5188)."""
 
     def __init__(self, diagnostic: str, already_named: bool) -> None:
         super().__init__(GENERAL_NAMED if already_named else diagnostic)

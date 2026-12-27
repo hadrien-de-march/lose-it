@@ -5,14 +5,14 @@
 # Retire (delete) the child record $1 because $2 -- CHECKED. ``rm -f`` used to
 # run unchecked in every retiring branch, so a record that could not be
 # removed was still reported as retired and the stop as complete, leaving a
-# persistent record behind a "success" (round-13 review MEDIUM on hstack#1633).
+# persistent record behind a "success" (hstack#1633).
 # rc=1 with the path and the error named when the record is still there.
 # The UNACCOUNTED gate lives HERE, at the ONE place a record is removed, and
 # not at each caller. It was written at one caller -- the absent-wrapper branch
 # -- and the REUSED-pid branch beside it retired the record with no such check,
 # so a sweep that met a recycled number deleted an unresolved session's record
 # and mark and ended its artifact-based lease hold over descendants that may
-# still be running (agent-review HIGH on hstack#1633 round 39). A pid being
+# still be running (hstack#1633). A pid being
 # reused says something about the NUMBER; it says nothing about the process
 # that used to hold it.
 #
@@ -61,7 +61,7 @@ _own_pr_retire_child_record() {
 # not answer. Three states for the same reason ``_own_pr_pid_is_alive`` has
 # them: discarding ps's status and diagnostic made "ps could not run" read as
 # "the process is gone", and the caller then reported a clean stop for a live
-# orphan (review of hstack#1633).
+# orphan (hstack#1633).
 _own_pr_pid_ps_token() {
   local pid="$1" fmt="$2" what="$3" out rc=0
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
@@ -70,7 +70,7 @@ _own_pr_pid_ps_token() {
   # launchd (C/UTC) and read from an operator terminal (fr_FR/CEST) described
   # the same live process with different bytes -- the reader then called the
   # PID REUSED, deleted the record, and reported a clean stop with claude still
-  # running (review of hstack#1633). This host does switch locale in practice:
+  # running (hstack#1633). This host does switch locale in practice:
   # its ps and bash emit French. Pinning both sides here makes the token depend
   # on the process, not on who is looking at it.
   #
@@ -83,7 +83,7 @@ _own_pr_pid_ps_token() {
   # one used to read as "this PID is not ours", which deletes the record and
   # reports a clean stop while claude keeps spending. A guarantee that severe
   # should be stated in the command, not inherited from the caller's plumbing
-  # (round-9 review HIGH on hstack#1633).
+  # (hstack#1633).
   out="$(LC_ALL=C TZ=UTC ps -ww -p "$pid" -o "$fmt" 2>&1)" || rc=$?
   if (( rc == 0 )); then
     # ps returned 0, so the process EXISTS. Nothing decided after this point
@@ -94,7 +94,7 @@ _own_pr_pid_ps_token() {
     # failing tr/sed therefore yielded an empty token that the old
     # ``[[ -n "$out" ]] || return 1`` reported as "this PID is not there",
     # retiring a LIVE wrapper record and reporting a clean stop while claude
-    # kept spending (agent-review HIGH on hstack#1633 round 37).
+    # kept spending (hstack#1633).
     #
     # ``set -o pipefail`` is global here, so the assignment status IS the
     # pipeline status and a failing tr is visible even with errexit suppressed.
@@ -133,7 +133,7 @@ _own_pr_pid_start_token() {
 # over", and that inference is sound ONLY because the wrapper ends its child's
 # process group and reaps it before exiting. It does NOT hold when the wrapper
 # exited $OWN_PR_CHILD_UNACCOUNTED: a readiness timeout or a failed group join
-# can leave descendants behind (agent-review HIGH on hstack#1633 round 31). The
+# can leave descendants behind (hstack#1633). The
 # supervisor is the only process that ever sees that status, so it writes it
 # down here and the reader asks.
 #
@@ -185,15 +185,15 @@ _own_pr_record_is_unaccounted() {
   # ``-e`` is false for BOTH "there is no mark" and "I was not allowed to look":
   # an unsearchable directory above it answers exactly like an absent file, and
   # reading that as absence let the caller retire the record and launch another
-  # writer onto a checkout an unaccounted session may still hold (agent-review
-  # HIGH on hstack#1633 round 33). So absence is only reported when the
-  # directory it would be in can actually be inspected.
+  # writer onto a checkout an unaccounted session may still hold (hstack#1633).
+  # So absence is only reported when the directory it would be in can actually
+  # be inspected.
   _own_pr_dir_is_inspectable "${mark%/*}" "the UNACCOUNTED mark of ${pid_file}" || return 2
   # Inspectable and empty is still not proof, and the remaining case is the one
   # a readable-but-NOT-WRITABLE mark directory produces: the write failed, the
   # reader can look, and it truthfully finds nothing -- so an UNACCOUNTED
   # session reads as an ordinary one and the caller picks the pid keep-alive
-  # for a wrapper that has already exited (agent-review HIGH on hstack#1633).
+  # for a wrapper that has already exited (hstack#1633).
   #
   # That case leaves a trace somewhere ELSE, and it leaves it deliberately: a
   # failed mark write escalates to the daemon-wide stranded record, which lives
@@ -246,10 +246,10 @@ _own_pr_pr_has_unaccounted_record() {
   for mark in "$dir/${pr}."*; do
     [[ -e "$mark" || -L "$mark" ]] || continue
     # A mark whose RECORD is gone is inert, and saying so is what keeps a
-    # failed mark-removal from wedging this PR for ever (agent-review MEDIUM on
-    # hstack#1633 round 33). It is sound because a record is only retired once
-    # the session behind it was PROVEN over -- ``_own_pr_child_claude_pid``
-    # refuses to retire a marked record precisely so that this can be trusted.
+    # failed mark-removal from wedging this PR for ever (hstack#1633). It is
+    # sound because a record is only retired once the session behind it was
+    # PROVEN over -- ``_own_pr_child_claude_pid`` refuses to retire a marked
+    # record precisely so that this can be trusted.
     record="${CHILD_CLAUDE_PID_DIR}/${mark##*/}"
     if [[ ! -e "$record" && ! -L "$record" ]]; then
       log_err "child-claude: PR #${pr}: IGNORING the UNACCOUNTED mark ${mark} -- the record it belongs to (${record}) is gone, so that session was proven over; delete the mark to silence this"
@@ -273,14 +273,14 @@ _own_pr_drop_unaccounted_mark() {
 
 # Mint the record path for ONE drive of PR $1 under supervisor pid $2:
 # ``$CHILD_CLAUDE_PID_DIR/<pr>.<pid>.<16 hex>``. Every key this file has tried
-# to DERIVE from the supervisor -- its pid (round 7), its pid plus start
-# second (round 8) -- could be derived again by a later supervisor handed the
+# to DERIVE from the supervisor -- its pid, its pid plus start
+# second -- could be derived again by a later supervisor handed the
 # same pid inside the same second, and that drive's unconditional ``rm -f`` of
 # "its" path deleted a surviving orphan's only record, after which a stop
-# reported clean over a claude still spending (round-10 review HIGH on
-# hstack#1633). 64 bits from ``/dev/urandom`` are not a property of the
-# supervisor at all, so no later drive can land on them; the pid stays in the
-# name as a human-readable hint and nothing parses past the leading ``<pr>``.
+# reported clean over a claude still spending (hstack#1633). 64 bits from
+# ``/dev/urandom`` are not a property of the supervisor at all, so no later
+# drive can land on them; the pid stays in the name as a human-readable hint
+# and nothing parses past the leading ``<pr>``.
 _own_pr_new_child_record_path() {
   local pr="$1" pid="$2" nonce=""
   local od_out="" od_rc=0
@@ -290,7 +290,7 @@ _own_pr_new_child_record_path() {
     # Fall back to a key no two drives of this shell share, and SAY WHY: a
     # silent fixed fallback would be the derivable key all over again, and a
     # degrade message that hides od's own error sends nobody to the cause
-    # (round-14 review MEDIUM on hstack#1633).
+    # (hstack#1633).
     nonce=""
     log_err "child-claude: /dev/urandom could not supply a record nonce (od rc=${od_rc}: ${od_out:-no output}); using \$RANDOM and the clock for PR #${pr} supervisor ${pid}"
     nonce="$(printf '%04x%04x%04x%08x' "$RANDOM" "$RANDOM" "$RANDOM" "$(date +%s)")"
@@ -316,7 +316,7 @@ _own_pr_create_child_record() {
 # and SIGKILL, so ``wait`` could block for ever on a process nothing can end).
 # ``drive_pr`` used to log "NOT waiting on it" and then wait unconditionally,
 # so an unsignalable or stuck child wedged the supervisor despite the log
-# (round-11 review HIGH on hstack#1633). A stranded child is logged with its
+# (hstack#1633). A stranded child is logged with its
 # record path -- the record is KEPT so a later stop can still find it -- and
 # rc=1 is returned without waiting. Runs in the caller's shell (no subshell),
 # because ``wait`` only reaches a child of the shell that calls it.
@@ -333,11 +333,11 @@ _own_pr_await_child_or_strand() {
 # pid. The path is per-drive, so nothing else should ever be there; the content
 # check is what makes that an invariant rather than an assumption, because a
 # record this drive did not write describes a child it must not erase from
-# every later stop's view (round-10 review HIGH on hstack#1633). rc=1 and the
+# every later stop's view (hstack#1633). rc=1 and the
 # record KEPT when it names another pid OR when it cannot be read -- a read
 # failure used to become an empty first field and the record was then deleted
-# with no diagnostic, losing the audit and the later-stop handle (round-11
-# review MEDIUM); an absent or empty record is nothing to keep.
+# with no diagnostic, losing the audit and the later-stop handle; an absent or
+# empty record is nothing to keep.
 _own_pr_drop_own_child_record() {
   local pid_file="$1" own_pid="$2" first="" err=""
   [[ -n "$pid_file" ]] || return 0
@@ -361,8 +361,7 @@ _own_pr_drop_own_child_record() {
 # and owns the rule; this only observes.
 #
 # The start instant alone was NOT an identity -- see that function for the
-# same-second PID recycle it could not rule out (round-8 review HIGH on
-# hstack#1633).
+# same-second PID recycle it could not rule out (hstack#1633).
 #
 # The PARENT pid deliberately stays OUT of the observation, though it would
 # also distinguish a replacement: ORPHANED claude sessions are exactly what

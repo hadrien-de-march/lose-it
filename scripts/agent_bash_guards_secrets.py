@@ -9,7 +9,7 @@ guard stops accidental output and cheap evasions (``e''nv``, a planted ``python3
 ``cd`` it cannot follow); a determined hostile agent is answered by the broker redesign of hstack#6212 (agents never
 hold secret values), because no command filter can stop ``python3 -c`` printing ``os.environ``.
 
-ALLOWED: exactly these commands (round 10 of hstack#6211, DECIDED comment 7618884708), each matched on the WHOLE
+ALLOWED: exactly these commands (hstack#6211, DECIDED comment 7618884708), each matched on the WHOLE
 shell-normalised command, with nothing added (no other word, stage, redirection, assignment prefix or comment):
 
 * ``env -0 | python3 scripts/redact_env.py``
@@ -20,10 +20,10 @@ shell-normalised command, with nothing added (no other word, stage, redirection,
 each optionally ending in ``--keys-only``, the redactor named ``scripts/redact_env.py`` from the repository root or
 by its trusted absolute path. A command holding any character outside a small set (``#``, ``$``, a backtick, ``;``,
 ``&``, ``<``, ``>``, a backslash, a newline, ...) is never a template, so a comment or an expansion cannot hide in one.
-Any other command that prints an environment is REFUSED, whatever follows it (round-9 findings: a commented pipe, a
+Any other command that prints an environment is REFUSED, whatever follows it (a commented pipe, a
 ``PATH=`` prefix on the redactor, a key-stripping JSON template, a redirection into the redactor). An env file
 (``.env``) is never readable by agents, in any form, not even its key names through the redactor (OPERATOR DECISION
-2026-12-11 on hstack#6211, round 9): shell quoting and line continuations cannot be bounded safely, and secrets reach
+2026-12-11 on hstack#6211): shell quoting and line continuations cannot be bounded safely, and secrets reach
 agents through the broker of hstack#6212.
 
 Detected (a deny-list, so a further way around it is a follow-up, not a hole in the templates): every form
@@ -73,7 +73,7 @@ Finding = tuple[int, str]
 # The only characters a template may hold: no comment, expansion, redirection, list operator or escape can be built.
 _TEMPLATE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-./|'\"{}")
 _ANY_NAME = ""
-# Where the ``python3`` a template runs may really live (round 11 of hstack#6211, DECIDED under the operator's
+# Where the ``python3`` a template runs may really live (hstack#6211, DECIDED under the operator's
 # delegation): the bare name is resolved on the hook's PATH, then through its symlinks, and must land under one of
 # these system or package-manager roots, so a ``python3`` planted earlier on PATH never receives the raw dump.
 # Homebrew links ``/opt/homebrew/bin/python3`` into its Cellar, so the Cellar roots count with the bin roots.
@@ -145,7 +145,7 @@ def label_of(raw: list[str], limit: int = _LABEL_CHARS) -> str:
 
 def logged_command(command: str) -> str:
     """What the override log keeps of an overridden ``command``: its masked label (``label_of``) over every word, never
-    the raw text (round 10's HIGH: ``API_TOKEN=x env`` must not reach the log with ``x``)."""
+    the raw text (``API_TOKEN=x env`` must not reach the log with ``x``)."""
     try:
         return label_of(shlex.split(command), _LOGGED_CHARS)
     except ValueError:

@@ -132,8 +132,8 @@ def _await_self_fix_step(self: PRDaemon, proc: subprocess.Popen[str]) -> tuple[b
             # than silently leaving the wedged sidecar running
             # in the background. The PGID equals the PID under
             # ``start_new_session=True`` so no lookup is needed
-            # (and the lookup would race the leader exit).
-            # hstack#909 review MEDIUM + round-3 HIGH.
+            # (and the lookup would race the leader exit)
+            # (hstack#909).
             _seam().logger.warning(
                 "daemon_self_fix step did not reap within 5s of "
                 "SIGKILL to pgid=%d (pid=%d) — wedged in kernel; "

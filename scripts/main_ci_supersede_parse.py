@@ -226,10 +226,10 @@ def run_needs_jobs_probe(run: MainCiRun) -> bool:
     * a live ``waiting``/``requested`` row — these deployment/approval-gate states
       can be reached EITHER before the first job (never ran) OR after earlier jobs
       already occupied a runner (an ``in_progress`` run whose next job hit the
-      gate). ``decide`` free-reaps a pre-start row ONLY when ``not did_start``
-      (round-12), so a same-second instant start that then gate-held must be PROVEN
-      started or it is wrongly free-reaped past the K/K+2 bound (round-13 HIGH), and
-      a live row never otherwise carries a jobs-API-enriched flag.
+      gate). ``decide`` free-reaps a pre-start row ONLY when ``not did_start``, so a
+      same-second instant start that then gate-held must be PROVEN started or it is
+      wrongly free-reaped past the K/K+2 bound, and a live row never otherwise
+      carries a jobs-API-enriched flag.
 
     Rows that need NO probe: ``queued``/``pending`` are pre-runner by definition (a
     run cannot return to them after starting), so ``did_start`` is unambiguously
@@ -254,7 +254,7 @@ def _print_ambiguous_ids(
     list here to learn EXACTLY which rows to spend a per-run jobs API call on — a
     bounded set: equal/null-timestamp cancelled runs back to the last completion,
     plus the live PRE-START rows whose free-reap-vs-K-bound decision now needs a
-    ground-truth ``did_start`` (round-13). Live main-branch pre-start runs are few,
+    ground-truth ``did_start``. Live main-branch pre-start runs are few,
     so the enrichment stays small.
     """
     for run in runs:

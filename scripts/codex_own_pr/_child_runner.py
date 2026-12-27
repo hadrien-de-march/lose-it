@@ -62,7 +62,7 @@ def _resolve_executing_runner_path(worktree_root: str) -> str | None:
     # var; hard-coding ``HSTACK_REPO`` made this probe refuse
     # ``--engine claude`` on non-hstack repos with a thin worktree
     # wrapper and only the shared ``.bak``, even when the shared
-    # runner DOES support the env var. (#451 round-4 review MEDIUM.)
+    # runner DOES support the env var. (#451)
     shared_root = repo_env_var_value(worktree_root, "REPO") or ""
     candidates = [os.path.join(worktree_root, "scripts", "codex-own-pr.sh")]
     if shared_root:
@@ -109,15 +109,14 @@ def _runner_supports_engine_env(worktree_root: str) -> bool:
     Why a literal-marker check, not semantic inference: every prior
     matcher (substring, then regex) had a false-pass shape — comments
     and log strings can mimic any text-based dispatch signal we tried
-    to grep for (#451 review rounds 5–6 mapped two such shapes). The
+    to grep for (#451 mapped two such shapes). The
     only reliable signal is an EXPLICIT GROUND-TRUTH CLAIM by the
     canonical-bash author: a unique marker that operators do not
     accidentally type, that the probe greps for as a literal, and
     that we version (``:v1``, ``:v2``, …) in lock-step with the
     engine-dispatch contract if it ever changes shape. This redesign
-    came out of the round-6 USER DECISION REQUIRED escalation,
-    option A. Single deterministic check via
-    ``_resolve_executing_runner_path``."""
+    is option A of a USER DECISION REQUIRED escalation. Single
+    deterministic check via ``_resolve_executing_runner_path``."""
     runner_path = _resolve_executing_runner_path(worktree_root)
     if runner_path is None:
         return False

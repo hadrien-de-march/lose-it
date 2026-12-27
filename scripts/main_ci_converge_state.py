@@ -9,7 +9,7 @@ THE OUTCOME LEDGER MOVED. Everything about what a converger CONCLUDED — the
 append-only ledger, its own short-lived lock, the review/ack contract and the
 verified-RED classification — now lives in
 ``scripts/main_ci_converge_outcomes.py``. It was split out on the 400-line file
-cap (agent-review MEDIUM, #7650) along the seam these two halves already had:
+cap (#7650) along the seam these two halves already had:
 this module remembers what a converger is doing RIGHT NOW, that one remembers
 what it concluded, which by design outlives the process.
 
@@ -130,8 +130,7 @@ def read_state(path: Path) -> dict[str, object]:
     naming the file and the cause: mapping it to ``{}`` made ``status`` report
     "no converger has published a round yet" and exit 0 over a broken file —
     the same conflation #2305 removed from the review snapshot
-    (``main_ci_converge_review._read_reported_snapshot``; review MEDIUM on
-    #2305, hstack#2315).
+    (``main_ci_converge_review._read_reported_snapshot``; #2305, hstack#2315).
     """
     if not path.exists():
         return {}
@@ -152,7 +151,7 @@ class ConvergeRun:
     Lives here rather than in ``main_ci_converge`` because it IS the
     remembering: ``publish`` overwrites the live state each round and
     ``finish`` durably records the TERMINAL outcome, which is the only way a
-    detached converger's verdict reaches anyone (the #7650 HIGH).
+    detached converger's verdict reaches anyone (#7650).
     """
 
     def __init__(self, args: argparse.Namespace) -> None:
@@ -185,7 +184,7 @@ class ConvergeRun:
         inferred them from the flush's exit code plus the ledger rows that
         vanished, which lost a red whenever the same flush then failed its
         dispatch (a different exit code) and labelled green SHAs red in a round
-        with mixed verdicts (review HIGH on #2305).
+        with mixed verdicts (#2305).
         """
         for result in discharges:
             for verified in result.red:
@@ -214,7 +213,7 @@ class ConvergeRun:
         """The ROUND cap is reached, or the deadline itself has passed. Not
         "the deadline would pass during the next sleep": that expired the loop a
         whole interval early, so ``--max-sec 60`` with a 300 s interval gave up
-        after ONE round (review HIGH on #2305). The sleep is capped instead —
+        after ONE round (#2305). The sleep is capped instead —
         :meth:`sleep_seconds` — so one last round runs AT the deadline."""
         return self._rounds_exhausted() or time.monotonic() >= self.deadline
 

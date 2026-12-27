@@ -17,6 +17,7 @@ from check_platform.declared_sections import board_registry
 from check_platform.rows import Row, Status
 
 SECTION = "archive"
+PLACE = 10
 ROW = "archive_full_board_ran"
 ACTION = ("run `scripts/check-platform --archive-tick` and read why the scheduled archiver did not run "
           "(`scripts/check-platform --print-schedule` prints its launchd agent)")

@@ -179,7 +179,7 @@ def decide(payload: object, root: Path, now: float) -> str | None:
 
 def _remember(root: Path, room: str, member: str, now: float, session: str) -> str | None:
     """Record the block's cooldown; a cooldown that cannot be written is logged and the reminder is still given, so
-    one unwritable room never hides another's block (hstack#6811 round 2). The failure is also returned as a warning
+    one unwritable room never hides another's block (hstack#6811). The failure is also returned as a warning
     for that member's reason: without its cooldown the reminder may come back at the very next stop (hstack#6766)."""
     try:
         remember_block(root, room, member, now)

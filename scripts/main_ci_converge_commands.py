@@ -2,7 +2,7 @@
 """The converger's READ-ONLY commands: ``status``, ``report`` and ``ack``.
 
 Split out of ``scripts/main_ci_converge.py`` on the 400-line file cap
-(agent-review MEDIUM, #7650). The seam is real rather than arithmetic: that
+(#7650). The seam is real rather than arithmetic: that
 module DECIDES and LOOPS — it spawns a converger and drives the batch toward a
 verdict — while these three only READ what has already been concluded and say
 it to a human. Nothing here starts, stops, or influences a converger.
@@ -67,7 +67,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # command — documented "Read-only" on the line above — rotate the token an
     # operator's pending `ack` had to quote. A monitor polling `status` could
     # therefore keep an outstanding verdict permanently un-acknowledgeable
-    # (agent-review MEDIUM #7737, deferred from #7650).
+    # (#7737, #7650).
     rc = _say_what_is_unacknowledged(args.outcomes, args.repo_root)
     return rc if rc != RC_CONVERGED or state_ok else RC_UNACCOUNTED
 
@@ -77,7 +77,7 @@ def _say_last_state(path: Path) -> bool:
 
     An absent file is "no round yet" and is fine; a file that exists but is
     unreadable, malformed or not an object is a failed read, and ``status``
-    must not exit 0 over it (review MEDIUM on #2305, hstack#2315).
+    must not exit 0 over it (#2305, hstack#2315).
     """
     try:
         state = read_state(path)
@@ -123,7 +123,7 @@ def _say_what_is_unacknowledged(outcomes: Path, repo_root: Path) -> int:
         _say_one_unacknowledged(item)
     # Deliberately NOT printing an ack token: this command did not review them,
     # and handing one out here is exactly the write that made `status` unsafe
-    # to poll (agent-review MEDIUM #7737).
+    # to poll (#7737).
     log(
         "  To ACT on these, review them with "
         "'bash scripts/main-ci-batch-converge.sh report' — it prints the token "
@@ -146,7 +146,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     verified-RED used to be two SEPARATE reads of the ledger, so a red outcome
     landing between them was displayed but not classified — and this returned
     the WARN code for a main that was proven broken, which is the single case
-    the distinction exists for (agent-review HIGH, #7650).
+    the distinction exists for (#7650).
 
     It is also the APPLYING path for supersession: an outcome every SHA of
     which a LATER completed run has covered stops being outstanding here, so
@@ -168,7 +168,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
     it must name WHICH review it answers. ``--token`` comes from the ``report``
     (or ``ensure``) that displayed them; a stale token means somebody reviewed
     a different set in between, and refusing is the only answer that does not
-    clear outcomes this operator never saw (agent-review HIGH, #7650).
+    clear outcomes this operator never saw (#7650).
     """
     try:
         cleared = acknowledge(args.outcomes, args.token)

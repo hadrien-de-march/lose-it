@@ -12,8 +12,9 @@ ratchet guard measure with one ruler.
 WHY DIFF-SCOPED: 23.5% of the reference consumer's functions were already over the cap (2026-08-20), so a gate on
 the whole tree would red every branch. Debt a change does not grow past the cap is never reported.
 
-The diff mode also runs ``regrowth.py``: no file grows past 2,000 lines, and a change does not pile up comments, and
-no added line carries chat words, private paths or review narration (``source_hygiene.py``).
+The diff mode also runs ``regrowth.py``: no file grows past 2,000 lines, a change does not pile up comments, and no
+added line carries chat words, private paths or review narration (``source_hygiene.py``). It also holds the 400 lines
+of a file in every language, the cap of shell functions, and the growth of what is already over its cap.
 
 CONFIGURATION
 =============
@@ -65,6 +66,7 @@ from function_size_cap import (  # noqa: E402 — sys.path bootstrap must preced
     function_cap_for,
     is_exempt_path,
     measure_definitions,
+    paired_definitions,
     violates_function_cap,
 )
 from function_size_cap_bash import BashUnavailable  # noqa: E402 — same bootstrap
@@ -91,6 +93,12 @@ from function_size_cap_git import (  # noqa: E402 — same bootstrap
 from function_size_cap_ledger import read_ledger, verified_managed_paths  # noqa: E402 — same bootstrap
 from function_size_cap_relocations import RelocationDebt, read_snapshots  # noqa: E402
 from regrowth import run as run_regrowth  # noqa: E402
+from size_deferral import HOW as HOW_TO_DEFER  # noqa: E402
+from size_deferral import deferral, on_main  # noqa: E402
+from size_refusal import advice, longest_parts, python_body  # noqa: E402
+
+
+FILE_UNIT = "<file>"
 
 
 @dataclass(frozen=True)
@@ -100,11 +108,12 @@ class Violation:
     count: int
     cap: int
     reason: str
+    move: str = ""  #: how many lines are too many, and what to move
 
     def render(self) -> str:
         return (
             f"  {self.path}:{self.unit} has {self.count} lines "
-            f"(must be < {self.cap}) — {self.reason}"
+            f"(must be < {self.cap}) — {self.reason}{self.move}"
         )
 
 
@@ -144,23 +153,8 @@ def changed_python_files(
 
 
 def _match_debt(over_head: list[Definition], over_base: list[Definition]) -> list[Definition]:
-    """The over-cap head definitions NOT accounted for by over-cap base definitions.
-
-    Each over-cap base definition excuses at most ONE over-cap head definition
-    of the same qualname: first one with the same decorators, then any left.
-    So deleting an ``@overload`` stub leaves the unchanged implementation
-    excused, while a NEW over-cap setter beside an over-cap getter is not.
-    """
-    remaining = list(over_base)
-    unmatched: list[Definition] = []
-    for definition in over_head:
-        same = next((base for base in remaining if base.signature == definition.signature), None)
-        if same is not None:
-            remaining.remove(same)
-        else:
-            unmatched.append(definition)
-    excused = min(len(remaining), len(unmatched))
-    return unmatched[excused:]
+    """The over-cap head definitions of one name that no over-cap base definition excuses."""
+    return [definition for definition, old in paired_definitions(over_head, over_base) if old is None]
 
 
 def _unit(qualname: str, definition: Definition, group_size: int) -> str:
@@ -207,7 +201,10 @@ def _function_violations(
         over_base = [d for d in base.get(qualname, []) if violates_function_cap(d.count, path=base_path, cap=cap)]
         for definition in _match_debt(over_head, over_base):
             reason = _reason(group, base.get(qualname), base_unreadable)
-            violations.append(Violation(path, _unit(qualname, definition, len(group)), definition.count, limit, reason))
+            move = advice(definition.count - limit + 1, "a function of its own",
+                          longest_parts(python_body(head_text, qualname)), numbered=False)
+            unit = _unit(qualname, definition, len(group))
+            violations.append(Violation(path, unit, definition.count, limit, reason, move))
     return violations
 
 
@@ -235,7 +232,8 @@ def _file_violation(
     breach = file_cap_breach(path, base_path, base_text, head_text, crossing=crossing)
     if breach is None:
         return None
-    return Violation(path, "<file>", breach[0], MAX_FILE_PHYSICAL_LINES, breach[1])
+    move = advice(breach[0] - MAX_FILE_PHYSICAL_LINES + 1, "another file", longest_parts(head_text))
+    return Violation(path, FILE_UNIT, breach[0], MAX_FILE_PHYSICAL_LINES, breach[1], move)
 
 
 def _head_text(repo_root: Path, head: str, path: str) -> str | None:
@@ -312,11 +310,15 @@ def resolve_range(repo_root: Path, args: argparse.Namespace) -> tuple[str, str]:
     return base, head
 
 
-def _report(violations: list[Violation]) -> None:
-    print(f"::error::{len(violations)} code-size cap violation(s) introduced by this change")
+def _report(violations: list[Violation], deferred: str | None) -> None:
+    said = f"let through by '{deferred}'" if deferred else "introduced by this change"
+    print(f"::{'warning' if deferred else 'error'}::{len(violations)} code-size cap violation(s) {said}")
     print("\n".join(violation.render() for violation in violations))
+    if deferred:
+        return
     print("How to split: one part with a job of its own (checking, building, choosing, reporting) becomes a function or "
           "a file with its own name; drop no behaviour. Limits: docs/engineering-standards.md, 'Code size limits'.")
+    print(HOW_TO_DEFER)
 
 
 def _head_policy(repo_root: Path, head: str) -> SizeCapPolicy:
@@ -341,7 +343,7 @@ def _run_full_tree(repo_root: Path, args: argparse.Namespace, base: str, head: s
 
 def _run(repo_root: Path, args: argparse.Namespace) -> int:
     base, head = resolve_range(repo_root, args)
-    policy = load_policy(repo_root, base)
+    policy = load_policy(repo_root, head if on_main() else base)  # main's own settings may end its red
     # Full-tree mode first: `quality.function_size_cap: false` turns off the DIFF
     # ratchet only, never `--enforce` or `quality.full_tree_size_gate: true`.
     if args.full_tree:
@@ -353,14 +355,19 @@ def _run(repo_root: Path, args: argparse.Namespace) -> int:
     notes: list[str] = []
     managed = verified_managed_paths(repo_root, base, head, required=args.require_managed_ledger, notes=notes)
     violations = collect_violations(repo_root, base=base, head=head, policy=policy, notes=notes, managed=managed)
-    regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes, refused=bool(violations))
+    deferred = deferral(repo_root, base, head)
+    refused = bool(violations) and deferred is None
+    regrown = run_regrowth(repo_root, base, head, policy.regrowth, policy.exempt_prefixes, refused=refused,
+                           named=frozenset(item.path for item in violations if item.unit == FILE_UNIT))
     for note in notes:
         print(f"::warning::function-size-cap: {note}")
     if violations:
-        _report(violations)
+        _report(violations, deferred)
+    if refused:
         return 1
     head_label = "working tree" if head == WORKING_TREE else head[:12]
-    verdict = "REFUSED: no function or file over its cap, but see the refusal(s) above" if regrown else "clean"
+    verdict = ("nothing refused" if deferred else "clean", "REFUSED, see above",
+               "NO ANSWER, see above: shell functions are not measured")[regrown]
     print(f"function-size-cap: {verdict} ({base[:12]} → {head_label}, cap {policy.function_cap})")
     return regrown
 

@@ -64,7 +64,7 @@ EOF
 # bounded grace, then KILL -- and REAP it.
 #
 # A single TERM is a request: a process that traps or ignores it does not stop,
-# and the ``wait`` after it would block forever (round-28 review of hstack#1727).
+# and the ``wait`` after it would block forever (hstack#1727).
 # SIGKILL cannot be trapped, so the escalation is what makes a bound a bound.
 # The tree is read ONCE, before the first signal: a descendant whose parent then
 # dies is re-parented to launchd and could no longer be found by walking down.
@@ -130,7 +130,7 @@ run_runner_script_bounded() {
 # ``exec`` so the PID being waited for IS config.sh, and both send config.sh's
 # stdout to stderr: it is the one place config.sh explains a refusal (running as
 # root, a spent token, a name policy), and on stdout it could be mistaken for
-# this script's own output (review of hstack#1727). A background job's stdin is
+# this script's own output (hstack#1727). A background job's stdin is
 # /dev/null, so a config.sh that prompts reads EOF instead of waiting forever.
 _config_sh_remove_local() {
   cd "$1" || exit 1
@@ -139,7 +139,7 @@ _config_sh_remove_local() {
 
 # The token travels in the ENVIRONMENT, never argv: on macOS every user can read
 # a process's argv while its environment is readable only by its owner and root
-# (agent-review HIGH on hstack#1727). ``ACTIONS_RUNNER_INPUT_TOKEN`` is the
+# (hstack#1727). ``ACTIONS_RUNNER_INPUT_TOKEN`` is the
 # runner's OWN mechanism. It is read from the CALLER's ``token`` local rather
 # than passed as an argument so it never appears in an xtrace of this call.
 # ``cd ... || exit 1``: a failed cd must not run ``./config.sh`` in the caller's

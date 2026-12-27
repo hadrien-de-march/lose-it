@@ -329,4 +329,7 @@ def collect(ctx: Context) -> list[Row]:
     if cfg is None:
         return [Row(row_id, SECTION, Status.NA, "no scaler log declared: check_platform.gate_starvation is unset",
                     "no target") for row_id in ROW_IDS]
+    if not cfg.gate_kinds:
+        return [Row(row_id, SECTION, Status.NA, "no gate kind declared: check_platform.gate_starvation.gate_kinds is "
+                    "empty", "no target") for row_id in ROW_IDS]
     return grade(cfg, ctx.now, ctx.home, ctx.when)

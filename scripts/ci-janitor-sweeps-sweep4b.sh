@@ -385,4 +385,4 @@ fi
 # cleanup outright. Deferring the expansion removes the whole class rather than
 # quoting around it; both variables are assigned above and neither is ever
 # reassigned, so the trap can only ever see the paths it is meant to remove.
-trap 'rm -f "${probe_err}" "${slot_job_evidence}" "${JANITOR_LEDGER:-}"' EXIT
+trap 'rm -f "${probe_err}" "${slot_job_evidence}" "${JANITOR_LEDGER:-}" "${JANITOR_LEDGER:+${JANITOR_LEDGER}.floor}"' EXIT

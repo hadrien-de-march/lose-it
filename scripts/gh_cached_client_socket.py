@@ -98,7 +98,7 @@ def is_socket(path):
 # (a symlink loop or an untraversable HSTACK_GH_CACHE_SOCK) still emitting the
 # contradiction it was introduced to remove: that branch had no type to report,
 # so it fell through to "Start it with ..." right after saying the OS error was
-# the remedy (round-7 review MEDIUM). Every branch that answers "not a usable
+# the remedy. Every branch that answers "not a usable
 # socket" now supplies its own sentence, so a new branch cannot silently
 # inherit the daemon-start advice.
 SOCKET_PATH_UNUSABLE_REMEDY = None
@@ -184,7 +184,7 @@ def request_response_line():
     # anything in this protocol -- so a perfectly valid response carrying one of
     # them inside gh stdout was cut short, failed to parse as JSON, and took the
     # malformed-response fallback: gh re-run uncached, against a reply that was
-    # never malformed (round-5 review MEDIUM). The daemon frames one response
+    # never malformed. The daemon frames one response
     # per LF; this reads exactly that frame.
     if not data.strip():
         return ""
@@ -195,9 +195,9 @@ def request_response_line():
         # a single healthy frame and never reached the multi-frame refusal
         # below. An empty frame is the same desynchronisation that one says is
         # unknowable: a daemon writing twice, or a foreign process on the
-        # socket, with this client silently picking the frame it liked
-        # (round-13 review). Whitespace is trimmed AFTER the framing now, not
-        # before it, so the wire delimiter is read as it was sent.
+        # socket, with this client silently picking the frame it liked.
+        # Whitespace is trimmed AFTER the framing now, not before it, so the
+        # wire delimiter is read as it was sent.
         fall_back(
             f"gh-cached: daemon at {SOCKET_PATH} returned an EMPTY first "
             f"response frame followed by more bytes, so the reply is not one "

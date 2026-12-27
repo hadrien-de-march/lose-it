@@ -44,7 +44,7 @@ def _fetch_required_check_names(
     ``None`` and ``cause`` is a short human description of the
     failure mode (gh missing, timeout, rc + stderr head, parse
     error, payload shape mismatch) suitable for inclusion in the
-    operator-facing footer entry. hstack#351 round-10 redesign
+    operator-facing footer entry. hstack#351 redesign
     (option C): callers render probe degradation in a separate
     ``STATUS INCOMPLETE`` section rather than as a synthetic
     ``BLOCKER_DAEMON`` entry — keeps the blocker taxonomy
@@ -55,7 +55,7 @@ def _fetch_required_check_names(
     ``snapshot.checks`` (which also includes optional/advisory
     jobs). The status command needs the required subset to filter
     ``snapshot.checks`` so only required failures surface under
-    CHECKS BLOCKED (hstack#351 round-3 MEDIUM).
+    CHECKS BLOCKED (hstack#351).
     """
     cmd = [gh_executable(), "pr", "checks", str(pr_number), "--required", "--json", "name"]
     try:
@@ -100,12 +100,11 @@ def _parse_required_checks(pr_number: int, result: subprocess.CompletedProcess[s
     #   8 — at least one required check is pending
     #   other — actual probe failure (auth, network, repo not
     #           found, gh missing, etc.)
-    # Per round-7 + round-8 review, an rc-allowlist invited the
-    # next reviewer to find another documented rc that emits
-    # valid JSON (the rc set keeps growing). Per Step-Back
-    # Discipline, the SIGNAL axis is parse-success (round-9
-    # redesign): parse the JSON when present and accept whenever
-    # parse succeeds, since rcs that carry a real failure mode
+    # An rc-allowlist always misses another documented rc that
+    # emits valid JSON (the rc set keeps growing). Per Step-Back
+    # Discipline, the SIGNAL axis is parse-success: parse the
+    # JSON when present and accept whenever parse succeeds,
+    # since rcs that carry a real failure mode
     # (auth/network/repo-not-found/gh-missing) all emit empty
     # stdout — tested by the empty-stdout-with-nonzero-rc guard
     # below.
@@ -144,8 +143,7 @@ def _required_names_from_entries(pr_number: int, parsed: list[object]) -> tuple[
     # name, wrong type) signals the response shape we expected has
     # drifted, so the partial set we'd otherwise return would
     # silently suppress real required-check failures (caller treats
-    # ``set()`` as "no required checks at all"). hstack#351 round-5
-    # MEDIUM 2.
+    # ``set()`` as "no required checks at all") (hstack#351).
     names: set[str] = set()
     for index, entry in enumerate(parsed):
         if not isinstance(entry, dict):
@@ -188,8 +186,8 @@ def _blocker_label(
     ``required_check_names`` mirrors the parameter on
     ``classify_pr_blockers``: when provided, the checks branch only
     surfaces checks whose name is in the set. ``None`` falls back to
-    listing every check (matches the classifier's fallback). hstack#351
-    round-3 MEDIUM.
+    listing every check (matches the classifier's fallback)
+    (hstack#351).
     """
     if blocker_class == BLOCKER_REVIEW:
         decision = getattr(snapshot, "review_decision", "") or ""
@@ -264,8 +262,8 @@ def _bucket_check(
         pending.append(f"{name}({status.lower()})")
     elif status == "COMPLETED" and conclusion in {"PENDING", "EXPECTED"}:
         # StatusContext (legacy commit statuses) — actual
-        # GitHub state lives in ``conclusion``. hstack#351
-        # round-2 MEDIUM.
+        # GitHub state lives in ``conclusion``
+        # (hstack#351).
         pending.append(f"{name}({conclusion.lower()})")
     elif status == "COMPLETED" and conclusion in _FAILING_CHECK_CONCLUSIONS:
         failing.append(f"{name}({conclusion.lower()})")

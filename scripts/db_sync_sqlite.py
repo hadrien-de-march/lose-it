@@ -5,7 +5,7 @@ and not database (the dataset's `sidecars`). Both move under the same lease and
 by the same atomicity rule, because a half-synced sidecar is as wrong as a
 half-synced database and nothing downstream can tell them apart. The file name
 and the sidecars come from the dataset's `options`; this canonical asset names
-no consumer's layout (round 2 of hstack#1774).
+no consumer's layout (hstack#1774).
 
 WHY `VACUUM INTO` AND NOT A FILE COPY: a live database has a WAL, so the bytes on
 disk are not the database until a checkpoint. A copy opens, reads, and silently
@@ -70,7 +70,7 @@ def _sidecar_files(directory: Path) -> list[Path]:
 
     `Path.rglob` swallows `PermissionError`: an unlistable directory yields
     nothing, so the estimate under-counted silently (review of the
-    Main-CI-red fix for hstack#1774 round 3). `os.walk` with an `onerror`
+    Main-CI-red fix for hstack#1774). `os.walk` with an `onerror`
     that raises is the walk that cannot skip. A sidecar that does not exist
     yet has no files, exactly as before.
     """
@@ -108,7 +108,7 @@ class SqliteAdapter(SqliteDivergenceExport):
 
         A laptop whose root is empty -- or a holder whose peer root is -- is not
         seeded, so the planner routes it through the seed branch and a metered
-        host refuses the full copy there (round 2 of hstack#1774).
+        host refuses the full copy there (hstack#1774).
         """
         return self._db(self.local_root).is_file() and self._db(self.peer_root).is_file()
 
@@ -157,7 +157,7 @@ class SqliteAdapter(SqliteDivergenceExport):
         """The database plus the DECLARED sidecars -- what a transfer moves, not the whole root.
 
         Summing every file under the root counted unrelated files, so a root
-        bigger than the hourly budget could never fit (round 5 of hstack#1774).
+        bigger than the hourly budget could never fit (hstack#1774).
         A source root that does not exist yet reports 0: a first run is not a skip.
         """
         source_root, _ = self._roots(direction)
@@ -176,15 +176,15 @@ class SqliteAdapter(SqliteDivergenceExport):
             except FileNotFoundError:
                 continue
             except OSError as error:
-                # RAISED, not skipped: skipping under-counted silently, the
-                # same swallowed measurement as round 3 of hstack#1774.
+                # RAISED, not skipped: skipping under-counted silently, a
+                # swallowed measurement (hstack#1774).
                 raise AdapterError(f"could not size {item}: {error}", stderr=str(error)) from error
             if S_ISREG(info.st_mode):
                 total += info.st_size
         return total
 
     def sync(self, dataset: str, *, direction: str) -> Transfer:
-        """One landing into the target, holding its lock for the whole of it (round 8)."""
+        """One landing into the target, holding its lock for the whole of it."""
         source_root, target_root = self._roots(direction)
         with landing_lock(self._db(target_root)) as since:
             sweep_orphans(self._db(target_root), [target_root / name for name in self.sidecars], since)
@@ -228,7 +228,7 @@ class SqliteAdapter(SqliteDivergenceExport):
                 # adapter, and the agent catches only that — so a permissions or
                 # disk failure here crashed the tick before it could write any
                 # degraded status, which is the one thing the status file exists
-                # to prevent (round 1 of hstack#1774). An unreadable source file
+                # to prevent (hstack#1774). An unreadable source file
                 # and an unwritable target directory are the SAME class of
                 # failure as a failed copy, so reading and creating live inside
                 # the wrapper too; a guard that starts one line late converts
@@ -312,7 +312,7 @@ class SqliteAdapter(SqliteDivergenceExport):
 
 
 def _build(dataset: str, options: Mapping[str, object]) -> SqliteAdapter:
-    """Registered so a dataset naming `sqlite` resolves to this adapter (round 1 of hstack#1774)."""
+    """Registered so a dataset naming `sqlite` resolves to this adapter (hstack#1774)."""
     return SqliteAdapter(
         local_root=Path(require_option(options, "local_root", "sqlite")).expanduser(),
         peer_root=Path(require_option(options, "peer_root", "sqlite")).expanduser(),

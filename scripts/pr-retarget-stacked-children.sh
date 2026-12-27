@@ -127,7 +127,7 @@ fi
 # the PR number and current base for the diagnostic. Fail CLOSED on
 # any gh/API failure — silently coercing the failure to an empty
 # child set means the parent merge proceeds without retargeting and
-# GitHub auto-closes stacked children. (KLLM PR #380 round-1 HIGH.)
+# GitHub auto-closes stacked children. (KLLM PR #380)
 # --limit 500 overrides gh's default 30-item cap. Without it, a parent
 # with 31+ stacked children would silently drop the tail of the list
 # and the dropped child PRs auto-close when the parent head branch is

@@ -42,7 +42,7 @@
 # launchd-started family member (runner-maintain, the healer and their
 # installers) has no checkout context and never resolves identity, yet must land
 # on the SAME prefix as the heartbeat that spawned it or the pool splits in two
-# (hstack#1508 review HIGH). Prints five lines: github, slug, github_login,
+# (hstack#1508). Prints five lines: github, slug, github_login,
 # host_ci.runner_plist_owners, env_var_prefix.
 #
 # The parser is ONE Python program fed to ``python3 -`` on stdin, assembled from
@@ -746,11 +746,10 @@ resolve_host_ci_config() {
   # Same three-way answer the pool-prefix reader gets, from the same helper. A
   # `-f` test here read a directory or dangling `.hstack.yaml` as ABSENT and then
   # synthesized HOST_CI_ENV_PREFIX=HSTACK below, which every later reader trusted
-  # (hstack#1508 review round 13 HIGH).
-  # Recovery clause: this reader refuses an unusable config BEFORE any
-  # HSTACK_HOST_CI_* override is consulted, so the file itself is the only thing
-  # a reader here can act on — pointing them at the env prefix would be advice
-  # that changes nothing (hstack#1508 review round 16 MEDIUM).
+  # (hstack#1508). Recovery clause: this reader refuses an unusable config BEFORE
+  # any HSTACK_HOST_CI_* override is consulted, so the file itself is the only
+  # thing a reader here can act on — pointing them at the env prefix would be
+  # advice that changes nothing (hstack#1508).
   _host_ci_config_file_state "${config_path}" \
     "Fix or remove it: repo identity refuses a config it cannot read, so no HSTACK_HOST_CI_* override — the env prefix included — substitutes for the file on this path." \
     || config_file_state=$?
@@ -927,7 +926,7 @@ _host_ci_resolve_env_prefix() {
 # the members that resolve identity first: runner-maintain.sh (spawned per tick by
 # the heartbeat) and the healer's installer never do, so under a consumer prefix
 # they silently resolved the HSTACK pool while the heartbeat drove the consumer one
-# — the split-brain the whole resolver exists to prevent (hstack#1508 review HIGH).
+# — the split-brain the whole resolver exists to prevent (hstack#1508).
 # The config is located relative to THIS file rather than the caller, so it needs
 # no cooperation from a member that never set HOST_CI_SCRIPT_DIR, and it is always
 # the same repo the sibling scripts belong to.
@@ -935,8 +934,7 @@ _host_ci_resolve_env_prefix() {
 # one. Prints the prefix; prints nothing and succeeds when the host has no config
 # at all (an env-only install). Returns 1 when a config EXISTS but cannot supply a
 # prefix: that is a config error, and defaulting to HSTACK there resolved a
-# DIFFERENT pool than any <PREFIX>_RUNNERS_ROOT the host sets (hstack#1508 review
-# HIGH).
+# DIFFERENT pool than any <PREFIX>_RUNNERS_ROOT the host sets (hstack#1508).
 # How usable is the .hstack.yaml at $1? ONE definition, used by every reader.
 #
 #   0 — usable: a readable regular file.
@@ -952,7 +950,7 @@ _host_ci_resolve_env_prefix() {
 # override there is actionable — while `resolve_host_ci_config` rejects state 2
 # ahead of every HSTACK_HOST_CI_* fallback it has, so naming it there points the
 # reader at a knob that leaves the failure exactly where it was
-# (hstack#1508 review round 16 MEDIUM).
+# (hstack#1508).
 #
 # Two readers answering this differently is itself the defect. `resolve_host_ci_config`
 # tested `-f` alone, so an unusable file read as ABSENT and it SYNTHESIZED
@@ -961,7 +959,7 @@ _host_ci_resolve_env_prefix() {
 # fired for a caller that had already resolved identity. With <PREFIX>_RUNNERS_ROOT
 # set, the heartbeat scanned the DEFAULT pool while standalone runner-maintain
 # refused the same host — the family split-brain this resolver exists to prevent
-# (hstack#1508 review round 13 HIGH).
+# (hstack#1508).
 #
 # `-e` follows symlinks, so a dangling link is neither -e nor -f; `-L` is what
 # distinguishes it from genuine absence.
@@ -1073,9 +1071,9 @@ _host_ci_publish_pool_root() {
   # name the override actually in play. Telling an operator to fix
   # HSTACK_RUNNERS_ROOT on a host whose root came from LOSEIT_RUNNERS_ROOT sends
   # them to change the wrong one, and setting the legacy name to a second value
-  # is then the split-brain this function refuses (hstack#1508 review round 13
-  # MEDIUM). With neither set, it names the variable to SET, which is the
-  # prefixed one (identical to the legacy name under the HSTACK prefix).
+  # is then the split-brain this function refuses (hstack#1508). With neither
+  # set, it names the variable to SET, which is the prefixed one (identical to
+  # the legacy name under the HSTACK prefix).
   if [[ -n "${prefixed}" ]]; then
     RUNNER_POOL_ROOT_VAR="${prefix}_RUNNERS_ROOT"
   elif [[ -n "${legacy}" ]]; then
@@ -1086,7 +1084,7 @@ _host_ci_publish_pool_root() {
   # Publish the decision to the ENVIRONMENT, not just this shell. The heartbeat
   # spawns runner-maintain.sh, which re-resolves from scratch; leaving the answer
   # in an unexported variable let the child land on a DIFFERENT root — the exact
-  # split-brain this resolver exists to prevent (hstack#1508 review HIGH). Both
+  # split-brain this resolver exists to prevent (hstack#1508). Both
   # names are exported to the SAME value, so the divergence check in the caller still
   # refuses a genuine operator conflict while a child sees one consistent view
   # whichever name it reads. This is also what makes the installers persist the

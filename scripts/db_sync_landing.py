@@ -1,12 +1,12 @@
 """Landing a file under a name an application reads: atomic, one at a time, and leaving no debris.
 
-Split out of `db_sync_sqlite.py` at the 400-line cap (round 9 of hstack#1774),
+Split out of `db_sync_sqlite.py` at the 400-line cap (hstack#1774),
 along a seam the adapter already had: these primitives know nothing about a
 dataset, only about putting a staged file where a reader expects the real one.
 
-- `staged_file` reserves a UNIQUE staging name beside the target (round 8: a
+- `staged_file` reserves a UNIQUE staging name beside the target (a
   fixed name was shared by a push and a pull into one file) and REMOVES it on
-  every path that does not rename it into place (round 9: a failed or killed
+  every path that does not rename it into place (a failed or killed
   landing left a full-size snapshot behind, every time).
 - `landing_lock` lets one landing into a target run at a time, across processes,
   and reports when it was taken so `sweep_orphans` can clear what a killed
@@ -31,7 +31,7 @@ from db_sync_adapter import AdapterError
 STAGING_SUFFIX = ".incoming"
 # The EXACT name `staging_path` mints: `<name>.<8 mkstemp characters>.incoming`.
 # Matching the bare suffix swept a real data file that merely ends in `.incoming`
-# (review of hstack#1774, round 10); only a name this module could have made is debris.
+# (hstack#1774); only a name this module could have made is debris.
 _MKSTEMP_TAIL = r"\.[a-z0-9_]{8}" + re.escape(STAGING_SUFFIX)
 
 
@@ -79,8 +79,8 @@ def atomic_place(staged: Path, target: Path) -> None:
     exists to close.
 
     THE TARGET KEEPS ITS MODE: `os.replace` keeps the STAGED file's 0644, so a
-    landing on a replica `demote` made 0444 made it writable again (round 5 of
-    hstack#1774). Here, because every landing passes through this function.
+    landing on a replica `demote` made 0444 made it writable again
+    (hstack#1774). Here, because every landing passes through this function.
     """
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +96,7 @@ def staging_path(target: Path, suffix: str) -> Path:
 
     The fixed `.incoming` name was shared by a push and a pull into the same
     file, so one run hashed and renamed the other's half-written snapshot onto
-    the app's path (round 8 of hstack#1774). `mkstemp` reserves a unique name;
+    the app's path (hstack#1774). `mkstemp` reserves a unique name;
     it is emptied so `VACUUM INTO` may write it.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +112,7 @@ def landing_lock(target: Path) -> Iterator[float]:
 
     A second run arriving while one lands (a manual run overlapping a tick, or
     both hosts' ticks landing into one replica) is told so by name; the next
-    tick lands (round 8 of hstack#1774).
+    tick lands (hstack#1774).
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     lock = target.parent / f".{target.name}.landing.lock"
@@ -138,7 +138,7 @@ def land_database(staged: Path, target: Path) -> None:
 
     A rename swaps the file under the name but leaves the name's `-wal` /
     `-journal`, and SQLite replays a non-empty one into whatever file now
-    carries the name: old frames over new pages (round 6 of hstack#1774). They
+    carries the name: old frames over new pages (hstack#1774). They
     cannot be deleted safely (a live reader of the old file relies on them) and
     cannot be swapped in the same atomic step, so a landing with one present is
     REFUSED, naming it; once whoever wrote it checkpoints or closes -- a replica

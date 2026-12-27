@@ -46,11 +46,11 @@ elif [[ "$governor_thrashing" -eq 1 && "$thrash_ticks" -ge 2 && "$has_burst" -eq
       problems+=("burst governor: booted out ${_label} but FAILED to shelf ${_bp} ($(printf '%s' "${_mv_err:-<no stderr>}" | tr '\n' ' ')) — a reboot could resurrect it; move it to ${BURST_SHELF} manually")
     fi
   done
-  # Post-drain backoff reset (Class A sibling of round-10 finding 4). This zeroes
-  # the streak after a drain so it can't re-fire every tick. An UNCHECKED write
-  # here silently left the pre-drain count (>=2) on disk: once a fresh burst
-  # runner reappeared next tick the stale count would insta-drain it WITHOUT the
-  # >=2-tick confirmation. Check the write and neutralize on failure.
+  # Post-drain backoff reset. This zeroes the streak after a drain so it can't
+  # re-fire every tick. An UNCHECKED write here silently left the pre-drain count
+  # (>=2) on disk: once a fresh burst runner reappeared next tick the stale count
+  # would insta-drain it WITHOUT the >=2-tick confirmation. Check the write and
+  # neutralize on failure.
   if ! _ttd_err="$( { echo 0 > "$THRASH_TICKS_FILE"; } 2>&1 )"; then
     problems+=("thrash-ticks post-drain reset WRITE failed at ${THRASH_TICKS_FILE}: $(printf '%s' "${_ttd_err:-<no stderr>}" | tr '\n' ' ') — a surviving stale count could re-trigger the burst drain without the >=2-tick confirmation")
     _thrash_neutralize_stale_count

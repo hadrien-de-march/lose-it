@@ -120,7 +120,7 @@ _refuse_truncated_worktree_list() {
 # are dynamically scoped, so this sees the caller's ``wt``/``br``/``lock``/
 # ``bare``/``write_failed`` exactly as a nested function did — the nesting only
 # cost the parser three ``unset -f`` lines and pushed it over the 30-line cap
-# (review of hstack#1597).
+# (hstack#1597).
 _emit_worktree() {
   if [ -n "$wt" ] && [ "$bare" -eq 0 ] \
     && ! printf '%s\0%s\0%s\0' "$wt" "${br:-DETACHED}" "$lock"; then
@@ -132,7 +132,7 @@ _emit_worktree() {
 
 # git ALWAYS terminates the last record with the empty-NUL separator, so a
 # stream that ends mid-record was truncated: refuse rather than emit a partial
-# one and report success (review of hstack#1597).
+# one and report success (hstack#1597).
 _refuse_if_record_incomplete() {
   if [ -n "$attr" ]; then
     _refuse_truncated_worktree_list "$attr"
@@ -278,8 +278,8 @@ derive_slug() {
 # Returned through a GLOBAL, never through stdout. ``$( )`` strips every
 # trailing newline from what it captures, so a primary checkout whose path ENDS
 # in a newline came back one byte short -- and a path ending in a newline is the
-# precise case this whole change exists to carry intact, so the round-1 fix
-# destroyed its own subject on the way out (review of hstack#1597).
+# precise case this whole change exists to carry intact, so the first fix
+# destroyed its own subject on the way out (hstack#1597).
 FIRST_WORKTREE=""
 
 # Reads through ``_capture_worktree_list``, the SAME checked helper the
@@ -287,7 +287,7 @@ FIRST_WORKTREE=""
 # ``-z`` failed at this call -- which happens FIRST -- and the operator was told
 # "git named no main working tree" instead of the version/requirement/remedy
 # that helper prints. One command must not have two error stories, least of all
-# when the worse one is the one that fires (review of hstack#1597).
+# when the worse one is the one that fires (hstack#1597).
 #
 # The helper also keeps stderr OUT of the NUL data stream, which is why no
 # errfile argument is needed any more: with ``2>&1`` a warning printed by a

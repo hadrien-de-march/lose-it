@@ -40,7 +40,7 @@ The canonical reviewer cascade (operator directive 2026-09-22) is `codex` → `g
    gh variable set AGENT_REVIEW_REVIEWERS --body "<the recorded prior value>"   # or: gh variable delete AGENT_REVIEW_REVIEWERS
    gh variable set AGENT_REVIEW_PRIMARY --body "<the recorded prior value>"     # or: gh variable delete AGENT_REVIEW_PRIMARY
    ```
-7. Empty-commit retriggers can prove the fix after the runner is repaired, but they do not repair the healthcheck, and they are not how to re-run a review. To re-run a review after fixing the cascade, rerun only the exact existing job: `gh run rerun --job <agent-review job id>` — never close/reopen the PR, never push an empty commit, and never dispatch a whole workflow to manufacture a replacement event. `.github/workflows/review-infra-rerun.yml` does exactly this by itself (hstack#5392): every 15 minutes it re-runs that job of an open PR whose newest verdict on its head is INFRASTRUCTURE, after the earliest `QUOTA-REFUSED … resets at <UTC>` time the verdict names, or `review.infra_rerun.backoff_minutes` after a verdict that names none, at most `review.infra_rerun.max_attempts` times per head, and records each attempt in a PR comment. A cause that waiting does not fix (an expired login, a size bound) still needs the steps above first.
+7. Empty-commit retriggers can prove the fix after the runner is repaired, but they do not repair the healthcheck, and they are not how to re-run a review. To re-run a review after fixing the cascade, rerun only the exact existing job: `gh run rerun --job <agent-review job id>` — never close/reopen the PR, never push an empty commit, and never dispatch a whole workflow to manufacture a replacement event. `.github/workflows/review-infra-rerun.yml` does exactly this by itself (hstack#5392): every 15 minutes it re-runs that job of an open PR whose newest verdict on its head is INFRASTRUCTURE, after the earliest `QUOTA-REFUSED … resets at <UTC>` time the verdict names, or `review.infra_rerun.backoff_minutes` after a verdict that names none, at most `review.infra_rerun.max_attempts` times per head, and records each attempt in a PR comment. A verdict that names a signed-out reviewer is not re-run on that backoff: it waits until a reviewer is seen answering on another PR, or until the login alert says that it is signed in again. A cause that waiting does not fix (an expired login, a size bound) still needs the steps above first.
 8. If every reviewer engine is down and cannot be repaired immediately, post a `USER DECISION REQUIRED:` PR comment with the choices: wait for the exhausted engine's quota, run `claude setup-token`, or have the user merge through the documented override path.
 
 ## Codex weekly-headroom gate — a codex rung never spends extra credits
@@ -115,17 +115,45 @@ After the cascade, the held slot is settled once: `verdict:<V>` when a Claude ve
 
 Three operator tools (hstack#4534). An agent never reads, prints or receives a token: it may only open the install window.
 
+**Where the logins live.** On a Mac runner `scripts/load-runner-tokens.sh` looks for each login at every review job, in this order:
+
+1. the secret store of the user the runner runs as: one file per login, named like the variable, in `~/.config/hstack/secrets` (or the absolute path in `HSTACK_SECRETS_DIR`), which `hstack secret run --files` checks and reads. Not the login Keychain: a runner's session cannot read it;
+2. the `.env` file, as before.
+
+The job's log names every login, never a value:
+
+| Line | Meaning |
+|---|---|
+| `<KEY>: from this host's secret store` | nothing to do |
+| `<KEY>: still lives in a file (<path>); this host's secret store did not give it` | it was loaded; move it when you can |
+| `<KEY>: only the job's own environment has it …` | the runner's own `.env` or its service sets it; it was loaded as before |
+| `<KEY>: this host's secret store may hold it and did not hand it over: <why>` | the `.env` file was read instead. Why: no hstack command (`HSTACK_CLI`, `~/.local/bin/hstack`, then `PATH`), one that cannot start (its Python is gone), a file another user can read, a value that is not one line, no answer in 60 s, or a host whose `hstack secret run` goes to a broker |
+| the annotation "Reviewer login not loaded" | the store did not hand it over and no `.env` has it: that reviewer cannot run |
+| `found nowhere, so a reviewer that signs in with one of them cannot run: <KEY>, …` | neither place has these; right for an account you do not use |
+
+**Moving a Mac runner host's logins into the store**, once per host, by a person, as the user the runners run as:
+
+1. `~/.local/bin/hstack secret run --help` prints a usage line with `--files`. Otherwise install or update the hstack command first.
+2. `install -d -m 700 ~/.config/hstack/secrets`. Keep that folder out of whatever is synced or shared.
+3. Run the installer below for each login and paste the token (the one in use, or a new one from `claude setup-token`). With the folder there, it puts the login into the store and says so.
+4. Start a review and read its log: every login you moved says `from this host's secret store`.
+5. Take the `CLAUDE_CODE_OAUTH_TOKEN…` lines out of the `.env` files once nothing else reads them: every project whose runners are on this host must have synced a loader that asks the store, and `scripts/claude-own-pr-daemon.sh`, where it runs, still reads `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN_FALLBACK` from its `.env`.
+6. `hstack secret copies` lists the dated copies of the runners' `.env` files, which still hold the old logins. Read the list, then `hstack secret copies --remove`.
+
+**A Linux runner is unchanged.** Its listener hands every job the file it read when it started, and the workflow does not run the loader there: its logins stay in that file.
+
 **Which account is behind each key.** `python3 scripts/reviewer_key_accounts.py --env-file <path/to/.env>` probes every variable of `_TOKEN_KEYS` in `scripts/load-runner-tokens.sh` (`CLAUDE_CODE_OAUTH_TOKEN` through `_FALLBACK4`). A `claude setup-token` token cannot read `/api/oauth/profile` (HTTP 403), so for each key present it sends ONE `POST /v1/messages` with `max_tokens: 1`, `anthropic-beta: oauth-2025-04-20` and the Claude Code system line. It prints one row per variable: the HTTP status, `anthropic-ratelimit-unified-7d-utilization`, `anthropic-ratelimit-unified-7d-reset` in Europe/Paris, and `anthropic-organization-id`. A key missing from the file reads `absent`. Nothing else is printed: no token, no other header, no body. To name the account of each key, open each account's claude.ai usage page (Settings → Usage) and match its weekly reset time and percentage to a row. Each account has its own reset instant, so the reset time is the match, and the utilization confirms it. An account that answers 429 still sends the headers. `--model` overrides the probe model (default `claude-haiku-5-5`).
 
-**Installing a new key.** `scripts/install-reviewer-token.sh` is run by the operator in a terminal. An agent runs only `bash scripts/open-reviewer-token-install.sh [same arguments]`, which opens that terminal (macOS `osascript`) and refuses any argument that looks like a token. The installer prompts with `read -rs` and refuses anything that is not `sk-ant-oat01-…` of at least 60 characters. Then it updates every target:
-- a **local** `.env` keeps its inode, owner and mode, and a failure can never lose its other lines (hstack#4547):
+**Installing a new key.** `scripts/install-reviewer-token.sh` is run by the operator in a terminal. An agent runs only `bash scripts/open-reviewer-token-install.sh [same arguments]`, which opens that terminal (macOS `osascript`) and refuses any argument that looks like a token. The installer prompts with `read -rs` and refuses anything that is not `sk-ant-oat01-…` of at least 60 characters. Then it updates every target, and one line per target says where the login went:
+- the **secret store** of the target's host, when that is a Mac with the store's folder and an hstack command, and the target file is the user's own or absent. The new login is written beside the old one, read back through `hstack secret run`, then renamed over it. The `.env` is not touched. If the login cannot be read back, the `.env` is written as below, unless the store holds an older login of that name: then the target fails and nothing changes, because the store is asked first;
+- otherwise a **local** `.env` keeps its inode, owner and mode, and a failure can never lose its other lines (hstack#4547):
   - under a `mkdir` lock beside the file, it is first copied to a sibling backup;
   - the new content is built from that copy in a sibling temp file, `sync`ed, and verified (exactly one key line, every other line unchanged);
   - a change by another writer since the copy aborts the install;
   - only then is the temp copied over the target with one `cat >` and compared. A failed or interrupted copy is restored from the backup, and a failed restore keeps the backup and names it;
-- a **remote** `host:path` is reached over ssh with `StrictHostKeyChecking=yes`, so an unknown host is a failed target and is never trusted on first use. There the new line goes into a temp file, which takes the target's mode and owner and is renamed over it.
+- or a **remote** `host:path`, reached over ssh with `StrictHostKeyChecking=yes`: an unknown host is a failed target and is never trusted on first use. There the new line goes into a temp file, which takes the target's mode and owner and is renamed over it.
 
-It prints `updated N of M targets` and one `FAILED: <target> (<cause>)` line per failure. The cause is one of: `missing`, `not a regular file`, `not writable`, a `verify mismatch` with the key-line count read back, or an ssh / remote-write exit status. `--check` runs `claude -p` once with the new token in its environment. It prints PASS, or `FAIL (exit <n>)` with a fixed class when the answer shows one (`authentication refused`, `usage or rate limit`, `network`); it never prints the answer itself, which could echo the token. Once it has prompted, it clears the clipboard on every exit, a refused paste included. The token moves through `read`, `printf`, a pipe and an environment variable, never an argv, a log or a history file. The key and the targets come from `--key` / `--target` (repeatable) / `--known-hosts`, or else from `.hstack.yaml`, read when the installer runs:
+It prints `updated N of M targets` and one `FAILED: <target> (<cause>)` line per failure. The cause is one of: `missing`, `not a regular file`, `not writable`, a `verify mismatch` with the key-line count read back, a store that keeps an older login, or an ssh / remote-write exit status. `--check` runs `claude -p` once with the new token in its environment. It prints PASS, or `FAIL (exit <n>)` with a fixed class when the answer shows one (`authentication refused`, `usage or rate limit`, `network`); it never prints the answer itself, which could echo the token. Once it has prompted, it clears the clipboard on every exit, a refused paste included. The token moves through `read`, `printf`, a pipe and an environment variable, never an argv, a log or a history file. The key and the targets come from `--key` / `--target` (repeatable) / `--known-hosts`, or else from `.hstack.yaml`, read when the installer runs:
 
 ```yaml
 review:
@@ -137,7 +165,7 @@ review:
     known_hosts: ~/.ssh/known_hosts   # optional
 ```
 
-**Reloading the runners.** A **Mac** runner needs nothing more: `scripts/load-runner-tokens.sh` reads `.env` at every job. A **Linux** runner reads `.env` only when its listener starts, so after an install run `scripts/restart-linux-review-runner.sh --known-hosts <pinned file> <host> <instance>` (`linux-runners` group) for each one. It saves the runner's custom labels from the GitHub API (to `--state-dir`, default `$TMPDIR`), waits until the API reports the runner idle, and runs `scripts/drain-linux-ci-runner.sh … stop` and then `… start`. Then it restores the saved labels with one `PUT …/labels` and reads them back. If any step fails, it prints the command that restores the labels by hand.
+**Reloading the runners.** A **Mac** runner needs nothing more: `scripts/load-runner-tokens.sh` reads the store and `.env` at every job. A **Linux** runner reads `.env` only when its listener starts, so after an install run `scripts/restart-linux-review-runner.sh --known-hosts <pinned file> <host> <instance>` (`linux-runners` group) for each one. It saves the runner's custom labels from the GitHub API (to `--state-dir`, default `$TMPDIR`), waits until the API reports the runner idle, and runs `scripts/drain-linux-ci-runner.sh … stop` and then `… start`. Then it restores the saved labels with one `PUT …/labels` and reads them back. If any step fails, it prints the command that restores the labels by hand.
 
 ## Why this doc exists
 

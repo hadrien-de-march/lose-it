@@ -35,10 +35,9 @@ from typing import NamedTuple
 # claimed a re-export for ``_bool_field``, ``_int_field`` and ``_unreadable`` too,
 # which nothing reaches through this module at all -- their consumers import
 # them from ``deferral_audit_fields`` directly -- so it was asserting a
-# re-export about names that were simply unused (round-18 review of
-# hstack#1576). The ``gh issue list`` row readers moved there in round 20, when
-# this file had six lines of its budget left and the label pass grew a second
-# output; they are called by these names below.
+# re-export about names that were simply unused (hstack#1576). The ``gh issue
+# list`` row readers moved there when this file had six lines of its budget left
+# and the label pass grew a second output; they are called by these names below.
 from deferral_audit_fields import (
     _SCAN_LIMIT_VAR,
     _SEARCH_RESULT_CAP,
@@ -61,8 +60,8 @@ from deferral_audit_fields import default_scan_limit as default_scan_limit
 # _daemon_orchestrate_defer -- and was missing here, so those trackers came
 # back from the broad search and were then filtered out before classification.
 # A manually closed or stale mixed tracker therefore left the scheduled audit
-# exiting 0, which is the one outcome this audit exists to prevent (review of
-# hstack#1576). test_the_prefixes_cover_every_title_the_fleet_produces reads
+# exiting 0, which is the one outcome this audit exists to prevent
+# (hstack#1576). test_the_prefixes_cover_every_title_the_fleet_produces reads
 # the producers and fails when a fourth form appears.
 TRACKER_TITLE_PREFIXES = (
     "Deferred MEDIUM findings from #",
@@ -76,14 +75,14 @@ TRACKER_SEARCH = "Deferred in:title"
 # mutable, and while a title was the only way in, renaming a tracker removed it
 # from the scan entirely -- so a renamed tracker closed by hand without a fix
 # read as an all-clear, which is the one outcome this audit exists to prevent
-# (review of hstack#1576). Two independent signals now, unioned: a rename alone
+# (hstack#1576). Two independent signals now, unioned: a rename alone
 # no longer hides a tracker, and neither does a label someone stripped.
 # BOTH labels, because the canonical one is not the legacy one. Deferral
 # producers file and migrate trackers as ``deferred-medium`` and explicitly
 # REMOVE ``codex:fix``, so a scan that asked only for the legacy label never saw
 # a current tracker by label at all -- the signal was there and pointed at the
 # wrong thing, which is worse than a missing signal because it reads as covered
-# (review of hstack#1576). ``codex:fix`` stays for trackers filed before the
+# (hstack#1576). ``codex:fix`` stays for trackers filed before the
 # migration; a tracker carrying either is worth looking at.
 #
 # The two labels are NOT the same kind of evidence, and the scan treats them
@@ -96,7 +95,7 @@ TRACKER_SEARCH = "Deferred in:title"
 #     whose marker was edited away used to be filtered out by the predicate
 #     below -- the label pass could discover nothing the title and body passes
 #     would not -- and its manual closure then read as an all-clear, the one
-#     outcome this audit exists to prevent (round-20 review of hstack#1576).
+#     outcome this audit exists to prevent (hstack#1576).
 #     Such an issue is now returned SEPARATELY, as ``TrackerScan.label_only``,
 #     for the audit to report by number and title; it is never classified,
 #     because nothing but the label says what it is, and never dropped.
@@ -104,7 +103,7 @@ TRACKER_SEARCH = "Deferred in:title"
 #     on hstack 13 of the 49 issues carrying it are ordinary bug reports and
 #     smoke tests. For it the label alone is NOT evidence -- an unrelated issue
 #     admitted on the label reported a dropped deferral that never existed and
-#     failed the scheduled job (earlier round) -- so a codex:fix issue that
+#     failed the scheduled job -- so a codex:fix issue that
 #     neither a title nor the marker identifies is not a tracker and is
 #     dropped, exactly as a title hit outside the prefixes is.
 TRACKER_LABEL_CANONICAL = "deferred-medium"
@@ -152,7 +151,7 @@ CLOSURE_CATEGORIES = (
 # WITH its evidence (the oid, and every associated merged pull request with
 # the branch it merged into) for a human to judge in seconds, rather than
 # certified either way by an inference that has now been wrong twice
-# (review of hstack#1576). The one exception asks a different question: a commit
+# (hstack#1576). The one exception asks a different question: a commit
 # that IS the merge commit of a merged pull request is judged as that pull
 # request's closure, the same checks included (hstack#2389).
 ACCOUNTED_FOR = ("pull-request", "disposition", "sections-done")
@@ -173,7 +172,7 @@ ASSOCIATED_PR_PAGE_SIZE = 20
 #: is compared against THAT set rather than against `headRefOid`, which moves:
 #: a branch that receives another commit after its pull request merged changes
 #: the head while the recorded merge commit stays put, and a direct push then
-#: read as a merge GitHub performed (round-15 review). A truncated list is
+#: read as a merge GitHub performed. A truncated list is
 #: reported as unverifiable rather than assumed not to contain the commit.
 CLOSER_COMMIT_PAGE_SIZE = 100
 
@@ -189,7 +188,7 @@ class Closure(NamedTuple):
     #: happened the same way -- a manual close, a reopen, and a second manual
     #: close by the same person produce byte-identical triples, so an
     #: acknowledgement granted for the first silently covered the second
-    #: (review of hstack#1576). Defaulted so a Closure built without one still
+    #: (hstack#1576). Defaulted so a Closure built without one still
     #: constructs.
     closed_at: str = ""
     #: The ``ClosedEvent``'s own node id, which is what makes an event
@@ -197,7 +196,7 @@ class Closure(NamedTuple):
     #: at SECOND resolution and the timeline logic here explicitly supports
     #: close/reopen/re-close inside one second, so a same-actor same-second
     #: re-close matched the acknowledgement granted for the closure before it
-    #: and the dropped fix went unreported (round-18 review of hstack#1576).
+    #: and the dropped fix went unreported (hstack#1576).
     #: Empty ONLY for a tracker that names no event at all -- one still open
     #: and never closed.
     event_id: str = ""
@@ -217,7 +216,7 @@ class TrackerScan(NamedTuple):
     carrying the DEDICATED tracker label and nothing else this scan recognises
     -- renamed AND with the marker edited away, or labelled by hand. The label
     is evidence, so they are returned for the audit to REPORT by number and
-    title rather than filtered out (round-20 review of hstack#1576); they are
+    title rather than filtered out (hstack#1576); they are
     not classified, because nothing establishes what they are -- that absence
     is the finding. Disjoint by construction: an issue with a title prefix or
     the marker is a tracker whichever pass found it.
@@ -234,8 +233,7 @@ def _gh(args: list[str]) -> str:
         # An OSError from the EXEC itself -- gh absent, not executable, or the
         # PATH entry gone -- escaped past main's probe-failure handler and left
         # the audit exiting 1, the code reserved for real findings. "I could
-        # not run the tool" is the definition of exit 2 (review of
-        # hstack#1576).
+        # not run the tool" is the definition of exit 2 (hstack#1576).
         raise AuditError(
             f"could not run `gh {' '.join(args)}`: {exc}. The audit needs the GitHub CLI "
             "on PATH and executable; without it no tracker can be probed at all."
@@ -257,9 +255,9 @@ def list_trackers(repo: str, limit: int) -> TrackerScan:
     # ONE window for all three searches. ``Deferred in:title`` reads narrow but
     # is not -- it matches every issue whose title happens to begin that way --
     # and the label and body searches are wide by design, so all three saturate
-    # the same way and all three are refused the same way (review of
-    # hstack#1576). The prefix and marker filters below are what make the
-    # results narrow, and filtering happens AFTER the window.
+    # the same way and all three are refused the same way (hstack#1576). The
+    # prefix and marker filters below are what make the results narrow, and
+    # filtering happens AFTER the window.
     by_title = _search_trackers(repo, limit, ["--search", TRACKER_SEARCH])
     named = [i for i in by_title if _tracker_title(repo, i).startswith(TRACKER_TITLE_PREFIXES)]
     # One pass PER label, not one query for both: ``gh issue list --label a
@@ -279,7 +277,7 @@ def list_trackers(repo: str, limit: int) -> TrackerScan:
     # both removable, and a tracker that lost BOTH -- renamed, and unlabelled --
     # was invisible to this scan while still carrying the marker that identifies
     # it, so its manual closure was omitted and the audit reported an all-clear
-    # over a dropped deferral (review of hstack#1576). The marker is the one
+    # over a dropped deferral (hstack#1576). The marker is the one
     # signal a producer writes into the body and nobody curates afterwards.
     marked = _search_trackers(repo, limit, ["--search", TRACKER_BODY_SEARCH])
     by_body = [i for i in marked if _is_deferral_tracker(repo, i)]
@@ -314,7 +312,7 @@ def _is_deferral_tracker(repo: str, issue: dict[str, object]) -> bool:
 #: is what makes them a safety net -- so a consumer with a hundred unrelated
 #: ``codex:fix`` issues filled the window with them and every scheduled run
 #: exited 2 forever, with no way to pass a bigger ``--limit`` from the rendered
-#: workflow (review of hstack#1576). ``gh issue list`` paginates internally up
+#: workflow (hstack#1576). ``gh issue list`` paginates internally up
 #: to ``--limit``, so a wide default is real coverage rather than a bigger
 #: single page.
 #:
@@ -342,7 +340,7 @@ def _search_trackers(repo: str, limit: int, selector: list[str]) -> list[dict[st
     # ``--limit 2000`` the API returns 1000, ``1000 >= 2000`` is false, and the
     # scan reports clean over every tracker past the cap. Raising the limit --
     # the remedy the old message suggested -- makes it strictly worse, because
-    # above the cap the check can never trip at all (review of hstack#1576).
+    # above the cap the check can never trip at all (hstack#1576).
     #
     # ``--label`` enumerates issues instead and pages without that ceiling, so
     # only the search selectors are capped here.
@@ -376,7 +374,7 @@ def classify_closure(repo: str, number: int) -> Closure:
     """Re-export of the closure probe, so this module stays the ONE entry point.
 
     The classification moved to ``deferral_closure_probe`` when this file
-    crossed its line budget (review of hstack#1576). Callers -- the audit
+    crossed its line budget (hstack#1576). Callers -- the audit
     script and its tests -- should not have to learn where a function lives
     because of a size limit, so the name stays here and delegates. Imported
     lazily because the closure module imports THIS one.

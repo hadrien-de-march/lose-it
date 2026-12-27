@@ -72,7 +72,7 @@ def verdict_starvation_chain(ordered_newest_first: Sequence[StarvationRun]) -> l
     extend nor break the chain. A completed run breaks it only when its
     conclusion is in ``VERDICT_CONCLUSIONS``. A ``stale`` run gives main no
     verdict, so it extends the chain rather than ending it (the donor's
-    agent-review MEDIUM on #6409: four cancels plus one stale read as a 4-run
+    #6409: four cancels plus one stale read as a 4-run
     chain and the breaker kept cancelling into the drought).
     """
     chain: list[StarvationRun] = []
@@ -122,7 +122,7 @@ def attribute_starvation(starved: Sequence[StarvationRun]) -> StarvationAttribut
     Deliberately does NOT read the K chain: that is a different population (it
     stops at the first completion and skips never-started runs), so using its
     count as this chain's numerator would mis-attribute every run the two sets
-    disagree about (the donor's agent-review MEDIUM on #6380).
+    disagree about (the donor's #6380).
     """
     preempted = never_started = other = non_push = 0
     for run in starved:

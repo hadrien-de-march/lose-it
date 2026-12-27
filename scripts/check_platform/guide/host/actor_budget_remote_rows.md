@@ -1,0 +1,5 @@
+| Row | Grades |
+|---|---|
+| `host_actor_budget_remote` | Shown only when the remote host rows below cannot be read. NA when `.hstack.yaml` has no `actor_budgets.remote` block or the checkout lacks its module. UNKNOWN when the config is refused, naming the cause. The board never contacts a remote host itself. Detail: `actor_budget_remote_rows.py`. |
+| `host_actor_budget_remote_history/<host>` | Age of a remote host's newest stored measure. PASS up to 2 h, WARN past 2 h, FAIL past 24 h. UNMEASURED when there is none. UNKNOWN when the newest attempt to read the host failed or a stored line is unreadable. For a research box, a missing, malformed or too old facts file is a failed attempt. Detail: `actor_budget_remote_rows.py`. |
+| `host_actor_budget_remote/<host>/<repo>/<runtime>` | Whether an actor stays within its budget on a remote host (`actor_budgets.remote.budgets`). FAIL when a resource is over. UNKNOWN when the newest attempt failed, the measure is over 24 h old, or a stored line is unreadable. UNMEASURED when a resource has no full reading. PASS otherwise. Detail: `actor_budget_remote_rows.py`. |

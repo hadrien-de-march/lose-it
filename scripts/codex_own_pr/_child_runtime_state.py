@@ -167,7 +167,7 @@ def _claim_release_env(claim_script: str, worktree_root: str) -> tuple[dict[str,
     # Derive ``<repo>`` from ``<repo>/scripts/worktree-claim.sh`` — the
     # canonical layout the claim script is rendered under — and export
     # the repo-scoped ``<PREFIX>_REPO`` plus the generic ``HSTACK_REPO``.
-    # hstack#912 (review HIGH): use OVERWRITE, not ``setdefault``.
+    # hstack#912: use OVERWRITE, not ``setdefault``.
     # ``worktree-claim.sh`` hashes ``REPO`` into the lock-dir prefix,
     # so an inherited ``HSTACK_REPO`` from the parent's drifted env
     # would scan a DIFFERENT lock namespace than the one the claim
@@ -175,11 +175,10 @@ def _claim_release_env(claim_script: str, worktree_root: str) -> tuple[dict[str,
     # paths. The claim_script's own location is the source of truth for
     # which repo owns the slot — pin both env vars to it.
     #
-    # hstack#912 (round-2 review HIGH): use LEXICAL dirname, NOT
-    # ``os.path.realpath``. In hstack's own checkout
-    # ``scripts/worktree-claim.sh`` is a symlink to
-    # ``templates/scripts/worktree-claim.sh``; realpath collapses the
-    # symlink and dirname-of-dirname returns ``<repo>/templates``
+    # hstack#912: use LEXICAL dirname, NOT ``os.path.realpath``. In
+    # hstack's own checkout ``scripts/worktree-claim.sh`` is a symlink
+    # to ``templates/scripts/worktree-claim.sh``; realpath collapses
+    # the symlink and dirname-of-dirname returns ``<repo>/templates``
     # instead of ``<repo>``. The claim ran with ``HSTACK_REPO=<repo>``
     # (the persisted ``shared_repo_root`` in ``_child_salvage``, which
     # also uses lexical paths), so release MUST match — anything else

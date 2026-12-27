@@ -293,13 +293,9 @@ def markers(base: Path, repo: Repo, cmd: Command) -> tuple[Path, ...]:
 
 
 def drop(base: Path, target: Repo | None, kind: str = EVERY_KIND) -> None:
-    """Mark a ``kind`` write to ``target`` (every repository when ``None``); an every-family one also removes the
-    entries it makes stale, while a narrower one leaves them to its marker, since an entry's file names no family."""
+    """Mark a ``kind`` write to ``target`` (every repository when ``None``). The marker alone voids the entries it
+    makes stale; they stay until replaced or swept, so the next call can say that a write voided them."""
     marker(base, target, kind).touch(mode=0o600)  # an existing marker takes the time of this write
-    if kind != EVERY_KIND:
-        return
-    for path in base.glob("*/*.json" if target is None else f"{repo_digest(target)}/*.json"):
-        path.unlink(missing_ok=True)
 
 
 def note_write(argv: Sequence[str], env: Mapping[str, str], root: Path, events: CacheEvents) -> None:

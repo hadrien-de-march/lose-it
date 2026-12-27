@@ -95,7 +95,7 @@ def merged_pr_from_row(row: dict[object, object]) -> MergedPR:
     A malformed row FAILS the listing rather than being skipped: a skipped
     row is a merge whose obligation nobody judged, and the incremental sweep
     would then report success and move its high-water mark past it for good
-    (review HIGH on #2307)."""
+    (#2307)."""
     number = row.get("number")
     merge_commit = row.get("mergeCommit")
     merge_sha = merge_commit.get("oid") if isinstance(merge_commit, dict) else None

@@ -2,7 +2,7 @@
 
 Split out of ``_ci_audit_collect`` when that file crossed the 400-line
 budget, the same way ``_ci_audit_folding`` and ``_ci_audit_body_shape``
-were split before it (review of hstack#1604). Everything here refuses or
+were split before it (hstack#1604). Everything here refuses or
 reports; nothing here mutates. ``_ci_audit_collect`` re-exports the names
 so no call site has to know there is another file.
 """
@@ -30,7 +30,7 @@ def _require_audit_document(audit_path: Path) -> None:
     Checked on EVERY collect, including one that finds no fragments. Deferring
     it until fragments existed made a missing document indistinguishable from
     an empty queue, which is the one case where the operator most needs to be
-    told (review of hstack#1604).
+    told (hstack#1604).
     """
 
     if audit_path.is_symlink():
@@ -90,7 +90,7 @@ def _require_audit_recoverable(audit_path: Path) -> None:
     document dirty, when the edit is exactly what no commit could restore.
 
     Three outcomes, not two, because "git cannot answer" was hiding two very
-    different facts (agent-review DESIGN_CONFLICT on #1604):
+    different facts (#1604):
 
     * git says NOT A REPOSITORY, or git is ABSENT -- there is no tracked
       document here, so the case being prevented cannot arise. No claim, no
@@ -121,9 +121,8 @@ def _require_audit_recoverable(audit_path: Path) -> None:
         # git EXISTS but could not be run -- a permissions problem, a broken
         # interpreter, fork exhaustion. The check did not run, which is not
         # the same as it reporting nothing, and collapsing the two contradicted
-        # the fail-loud rule this gate is written to (agent-review MEDIUM on
-        # #1604, the twin of the DESIGN_CONFLICT fixed one round earlier on the
-        # exit-code path).
+        # the fail-loud rule this gate is written to (#1604, the twin of the
+        # DESIGN_CONFLICT fixed one round earlier on the exit-code path).
         raise SystemExit(
             f"ci_audit_fragments: could not run git to check whether {audit_path} has "
             f"uncommitted changes ({exc!r}). A collect replaces the document, so this "

@@ -195,9 +195,9 @@ _nonshim_python_caller_can_write() {
 # The two were ONE function, and the skip decision inherited the exemption --
 # which inverts the safety it is asking about. Under EUID 0 every path reported
 # "not user controlled", so a caller-writable candidate could emit the marker,
-# name /bin/echo, and have the confirming spawn skipped (hstack#1611 review
-# round 8 HIGH). For a non-root caller the two predicates agree exactly, so the
-# split changes nothing off that path.
+# name /bin/echo, and have the confirming spawn skipped (hstack#1611). For a
+# non-root caller the two predicates agree exactly, so the split changes
+# nothing off that path.
 _nonshim_python_user_controlled() {
   [[ $EUID -ne 0 ]] && _nonshim_python_caller_can_write "$1"
 }
@@ -255,7 +255,7 @@ _nonshim_python_confirm_can_be_skipped() {
   # symlink pointing at root's file reported "not user controlled" while its
   # owner remained free to retarget it. That let a stub exec, name /bin/echo,
   # retarget itself at /usr/bin/python3 on the way out, and have confirmation
-  # skipped -- returning /bin/echo as the interpreter (review of hstack#1611).
+  # skipped -- returning /bin/echo as the interpreter (hstack#1611).
   #
   # The directory test closes the same hole one level up: write access to the
   # containing directory replaces the entry wholesale, no symlink needed.
@@ -275,7 +275,7 @@ _nonshim_python_confirm_can_be_skipped() {
 # is what this check exists to produce. Exit 2 is a DEGRADATION: the check
 # could not run. They were one status, so a detected failure reached the caller
 # looking exactly like a routine "confirmation required" and only ever appeared
-# on stderr (review round 7 of hstack#1611).
+# on stderr (hstack#1611).
 _NONSHIM_PYTHON_PARENT=""
 _nonshim_python_stable_parent() {
   _NONSHIM_PYTHON_PARENT=""
@@ -285,7 +285,7 @@ _nonshim_python_stable_parent() {
   # a dirname that failed contributed the EMPTY string -- and an empty path is
   # neither owned nor writable, so it read as "not user controlled" and the
   # skip was granted. That fails OPEN on exactly the input this clause exists
-  # to refuse (review round 2 of hstack#1611).
+  # to refuse (hstack#1611).
   if ! parent_dir="$(dirname -- "$candidate")" || [[ -z "$parent_dir" ]]; then
     echo "WARN($_nonshim_python_tag): could not take the directory of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
     return 2
@@ -294,7 +294,7 @@ _nonshim_python_stable_parent() {
   # The WHOLE chain, because -O/-w follow symlinked PARENT components: with
   # /tmp/owned-link/python3 and owned-link -> /usr/bin, the final component is
   # no symlink and both ownership tests resolved to root's file, while the
-  # caller stayed free to retarget the link before the probe (review round 3).
+  # caller stayed free to retarget the link before the probe.
   #
   # ``cd``'s stderr is captured on stdout so the diagnostic and the exit status
   # arrive together from ONE probe; on success ``cd`` is silent and the capture
@@ -328,7 +328,7 @@ _nonshim_python_ancestors_uncontrolled() {
     [[ "$ancestor" != "/" ]] || break
     # The SAME rule as the dirname above, which was fixed alone and left its
     # sibling silent: a dirname that succeeds for the immediate parent can
-    # still fail partway up (review of hstack#1611).
+    # still fail partway up (hstack#1611).
     if ! next="$(dirname -- "$ancestor")" || [[ -z "$next" ]]; then
       echo "WARN($_nonshim_python_tag): could not walk above $ancestor while checking the ancestors of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
       return 2
@@ -374,15 +374,14 @@ resolve_nonshim_python() {
   # Decided ONCE, here, before a single probe has executed. Asking after the
   # candidate has run reads whatever the candidate left behind: the previous
   # form ran this check after the exec, so a candidate could change what the
-  # check would see about itself (review of hstack#1611).
+  # check would see about itself (hstack#1611).
   # Status 2 is a DEGRADATION -- the skip question could not be answered -- and
   # is recorded rather than folded into the ordinary "confirmation required".
   # The resolution itself is NOT failed by it: confirming by re-execution is
   # the STRONGER check, so falling back to it is always a safe answer, and
   # failing here would refuse to resolve an interpreter on a host with an odd
   # `dirname`. What was wrong is that the fact reached no further than stderr,
-  # so a caller could not tell a degraded run from a fast one (review round 7
-  # of hstack#1611).
+  # so a caller could not tell a degraded run from a fast one (hstack#1611).
   local skip_confirm=1 skip_rc=0 degraded=""
   _nonshim_python_confirm_can_be_skipped "$start" "$ownership" || skip_rc=$?
   if [[ "$skip_rc" -eq 0 ]]; then
@@ -1444,14 +1443,14 @@ assert_no_other_loaded_runner_owner_entries() {
     # complete. That omission is what makes an inert (rc=4) on-disk plist
     # unsafe to skip: launchd retains a job after its plist is rewritten, so
     # the retained " " job would own this runner while nothing reported it
-    # (hstack#1538 review round 3 HIGH). Unparseable here means UNKNOWN, and
+    # (hstack#1538). Unparseable here means UNKNOWN, and
     # unknown ownership fails closed like every other branch in this function.
     [[ -n "${list_line//[[:space:]]/}" ]] || continue
     read -r _pid _status loaded_label _rest <<<"$list_line"
     # The header is identified by its WHOLE shape, not by its third field.
     # Matching label == "Label" alone also matched a live job actually labelled
     # "Label" — launchd accepts it — so that job was skipped as decoration
-    # (hstack#1538 review round 4 HIGH). No job row can wear this shape: the
+    # (hstack#1538). No job row can wear this shape: the
     # first field is a pid or "-", never the literal PID.
     if [[ "$_pid" == "PID" && "$_status" == "Status" && "$loaded_label" == "Label" ]]; then
       continue

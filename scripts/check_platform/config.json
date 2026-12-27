@@ -86,6 +86,7 @@
   "review_check": "Agent PR Review",
   "review_high_under_min_pr_lines": 400,
   "review_listener_labels": [],
+  "review_logins_max_age_hours": 2,
   "room_listeners": [],
   "schema_version": 1,
   "section_deadline_seconds": 900,

@@ -106,8 +106,7 @@ def _require_running_daemon_state_dir(repo_root: str) -> str:
     binding before returning, so a test patching ``cli_module._pid_is_running``
     must have its patch propagate to ``_worktree_module._pid_is_running``
     here too — otherwise the impl's final liveness check hits the real
-    process probe and reports ``No running daemon found`` (#416 review
-    MEDIUM).
+    process probe and reports ``No running daemon found`` (#416).
     """
     original_resolve_active_state_dir = _worktree_module._resolve_active_state_dir
     original_running_daemon_pid = _worktree_module._running_daemon_pid_for_state_dir
@@ -196,7 +195,7 @@ def _terminate_daemon_and_wait(pid: int) -> None:
 _SUPERVISOR_KILLSWITCH_POLL_SECONDS = 1.0
 
 
-# hstack#1471 round-6 HIGH: the watcher thread is started BEFORE the delegated
+# hstack#1471: the watcher thread is started BEFORE the delegated
 # supervisor loop installs its SIGTERM handler. A sentinel seen in that bootstrap
 # window must not deliver SIGTERM to the DEFAULT action (terminate) — wait up to this
 # long for the real handler to appear so the signal always lands on clean shutdown.
@@ -216,14 +215,14 @@ def _supervisor_killswitch_watch(
     is running it keeps doing periodic GitHub / overflow-dispatch work the entry gate
     can no longer reach. Each spawned ``PRDaemon`` child self-terminates via its own
     per-poll ``_killswitch_engaged``, but the supervisor PROCESS would otherwise
-    survive — bypassing the promised running-daemon self-termination (hstack#1471,
-    HIGH). This runs on a background thread for the loop's lifetime and RE-CHECKS the
-    SAME fail-closed sentinel helper the entry gate uses —
-    ``daemon._engaged_disable_sentinel`` (reused, never a forked second definition,
-    and covering the SHARED sentinel as well as the codex-own one) — invoking
-    ``on_engaged`` with the engaged file the instant it engages so the caller can tear the
-    supervisor down cleanly. The check is at the TOP of each iteration (before the
-    inter-poll wait) so a sentinel already present is acted on immediately.
+    survive — bypassing the promised running-daemon self-termination (hstack#1471). This
+    runs on a background thread for the loop's lifetime and RE-CHECKS the SAME fail-closed
+    sentinel helper the entry gate uses — ``daemon._engaged_disable_sentinel`` (reused,
+    never a forked second definition, and covering the SHARED sentinel as well as the
+    codex-own one) — invoking ``on_engaged`` with the engaged file the instant it engages
+    so the caller can tear the supervisor down cleanly. The check is at the TOP of each
+    iteration (before the inter-poll wait) so a sentinel already present is acted on
+    immediately.
     """
     from codex_own_pr.daemon import _engaged_disable_sentinel
 
@@ -232,7 +231,7 @@ def _supervisor_killswitch_watch(
         # ONE path: the switch now has TWO sentinels (the SHARED
         # ``~/.hstack/own-pr.disabled`` and the codex-own one), so re-deriving a
         # path after a boolean would hand the operator the name of a file that
-        # may not be the one that engaged (round-9 review of hstack#1633).
+        # may not be the one that engaged (hstack#1633).
         engaged = _engaged_disable_sentinel()
         if engaged is not None:
             on_engaged(engaged[1])
@@ -257,7 +256,7 @@ def _supervisor_killswitch_self_terminate(
     closure) so the self-terminate action is unit-testable without sending a real
     signal to the test runner.
 
-    Bootstrap-window guard (hstack#1471 round-6 HIGH): the watcher thread is started
+    Bootstrap-window guard (hstack#1471): the watcher thread is started
     BEFORE the delegated supervisor loop installs its ``SIGTERM`` handler. If the
     sentinel appears in that window, a bare ``SIGTERM`` would take its DEFAULT action
     (terminate), killing the supervisor without the clean child-teardown the
@@ -354,7 +353,7 @@ def _cmd_supervisor_loop(args: argparse.Namespace) -> None:
     window the switch was engaged does no bootstrap/spawn work before refusing.
     Same shared helper as every other daemon-start gate so they cannot diverge.
 
-    MID-RUN kill-switch (hstack#1471, HIGH): the entry gate above only stops a
+    MID-RUN kill-switch (hstack#1471): the entry gate above only stops a
     supervisor forked WHILE the switch was engaged. Once the persistent supervisor
     loop is running it keeps doing periodic GitHub / overflow-dispatch work the
     entry gate cannot reach, and the loop (in ``_supervisor``) never rechecks the

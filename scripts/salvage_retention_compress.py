@@ -78,6 +78,15 @@ def open_by(paths: list[Path], lsof: str = "lsof", *, seconds: float = LSOF_SECO
     return names
 
 
+def held_open(src: Path, lsof: str, seconds_left: Callable[[], float]) -> bool:
+    """Whether a process holds ``src`` open. An lsof the deadline cut short is the deadline, not a failed look."""
+    try:
+        return bool(open_by([src], lsof, seconds=_time_left(src, seconds_left)))
+    except LookFailedError:
+        _time_left(src, seconds_left)
+        raise
+
+
 def _gzip_into(src: Path, tmp: Path, seconds_left: Callable[[], float]) -> str:
     """Write ``src`` gzip'd to ``tmp`` (fsynced); return the sha256 of what was read."""
     digest = hashlib.sha256()
@@ -106,21 +115,32 @@ def _unchanged(path: Path, before: os.stat_result) -> bool:
     return (now.st_ino, now.st_size, now.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
 
 
-def _swap(src: Path, tmp: Path, gz: Path, before: os.stat_result, lsof: str, seconds_left: Callable[[], float]) -> None:
-    """Link the verified temp in as ``gz`` and drop the original, after the last checks."""
+def _publish(src: Path, tmp: Path, gz: Path, before: os.stat_result, sha: str) -> Compressed:
+    """Link the verified temp in as ``gz`` and record its restore line, which must exist before the original can go.
+
+    When that fails (a full disk), the gzip is taken back out: the original is whole, and two copies of it would hold
+    more of the disk than before. Only while the original is still there unchanged; else the gzip stays.
+    """
+    os.link(tmp, gz)  # FileExistsError when a .gz is already there: never overwritten
+    try:
+        os.chmod(gz, before.st_mode & 0o7777)
+        os.utime(gz, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = Compressed(src.name, gz.name, before.st_size, gz.stat().st_blocks * 512, sha)
+        record(src.parent, [result])
+    except (OSError, LookFailedError):
+        if os.path.lexists(src) and _unchanged(src, before):
+            gz.unlink()
+        raise
+    return result
+
+
+def _last_checks(src: Path, before: os.stat_result, lsof: str, seconds_left: Callable[[], float]) -> None:
+    """Right before the gzip is published: ``src`` is unchanged, no process holds it, and the tick has time left."""
     if not _unchanged(src, before):
         raise LookFailedError(f"{src} changed while it was compressed; left as it is")
-    try:
-        held = open_by([src], lsof, seconds=_time_left(src, seconds_left))
-    except LookFailedError:
-        _time_left(src, seconds_left)  # an lsof the deadline cut short is the deadline, not a failed look
-        raise
-    if held:
+    if held_open(src, lsof, seconds_left):
         raise LookFailedError(f"{src} was opened while it was compressed; left as it is")
     _time_left(src, seconds_left)  # the lsof may have used the last seconds: nothing is published past the deadline
-    os.link(tmp, gz)  # FileExistsError when a .gz is already there: never overwritten
-    os.chmod(gz, before.st_mode & 0o7777)
-    os.utime(gz, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def compress(src: Path, lsof: str = "lsof", *, seconds_left: Callable[[], float]) -> Compressed:
@@ -136,9 +156,8 @@ def compress(src: Path, lsof: str = "lsof", *, seconds_left: Callable[[], float]
         sha = _gzip_into(src, tmp, seconds_left)
         if _gunzip_sha(tmp, src, seconds_left) != sha:
             raise LookFailedError(f"the gzip of {src} does not decompress to the same sha256; left as it is")
-        _swap(src, tmp, gz, before, lsof, seconds_left)
-        result = Compressed(src.name, gz.name, before.st_size, gz.stat().st_blocks * 512, sha)
-        record(src.parent, [result])  # the restore line must exist before the original can disappear
+        _last_checks(src, before, lsof, seconds_left)
+        result = _publish(src, tmp, gz, before, sha)
         os.unlink(src)
         return result
     except OSError as exc:
@@ -171,7 +190,11 @@ def _recorded(note: Path) -> list[dict[str, object]]:
         return []
     if note.is_symlink():
         raise LookFailedError(f"{note} is a symlink, not this tool's record; nothing recorded")
-    rows = json.loads(note.read_text(encoding="utf-8")).get("files", [])
+    try:
+        body = json.loads(note.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise LookFailedError(f"{note} cannot be read: {exc}; nothing recorded") from exc
+    rows = body.get("files", []) if isinstance(body, dict) else None
     if not isinstance(rows, list) or not all(isinstance(r, dict) and _plain(r.get("gz")) for r in rows):
         raise LookFailedError(f"{note} names a file that is not a plain name in the entry; nothing recorded")
     return rows
@@ -207,7 +230,8 @@ def _sha_file(path: Path, seconds_left: Callable[[], float]) -> str:
 
 
 def record(entry: Path, done: list[Compressed]) -> None:
-    """Append ``done`` to the entry's SALVAGE-RETENTION.json (atomic rewrite). A gzip already recorded is skipped."""
+    """Append ``done`` to the entry's SALVAGE-RETENTION.json (atomic rewrite; a failed one removes its temp at once).
+    A gzip already recorded is skipped."""
     note = entry / NOTE
     old = _recorded(note)
     known = {row.get("gz") for row in old}
@@ -222,5 +246,8 @@ def record(entry: Path, done: list[Compressed]) -> None:
             "restore": shlex.join(["gunzip", "-k", "--", *(str(entry / str(row["gz"])) for row in rows)]),
             "files": rows}
     tmp = entry / f".{NOTE}{TMP_MARK}{os.getpid()}"
-    tmp.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, note)
+    try:
+        tmp.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, note)
+    finally:
+        tmp.unlink(missing_ok=True)

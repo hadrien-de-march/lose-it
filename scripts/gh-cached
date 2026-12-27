@@ -151,10 +151,9 @@ set -uo pipefail
 # this wrapper never produces, and one a caller cannot tell from a 127 gh
 # itself returned for a missing subcommand binary. The client normalizes this
 # in exec_gh; the shell paths did not, so a host with no gh (and, before the
-# python3 checks below, no python3 either) returned an off-contract status
-# (round-5 review MEDIUM). Checked ONCE here, ahead of every exec site, rather
-# than wrapped around each of them: there is nothing between here and them that
-# can put gh on PATH.
+# python3 checks below, no python3 either) returned an off-contract status.
+# Checked ONCE here, ahead of every exec site, rather than wrapped around each
+# of them: there is nothing between here and them that can put gh on PATH.
 if ! command -v gh >/dev/null 2>&1; then
   echo "gh-cached: gh is not on PATH, so this wrapper cannot run the call at all. The 126 below is this wrapper saying gh never ran; it is NOT a status gh produced (gh produces its own only when it runs). Install gh, or fix PATH." >&2
   exit 126

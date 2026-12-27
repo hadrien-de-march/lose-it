@@ -19,8 +19,8 @@ the tree. A tree with no recorded release is judged by rules 1 and 2 alone.
     gc_recent_activity.py read-limit --config <main checkout>/.hstack.yaml   # prints the read limit in seconds
 
 The grace is ``worktrees.reap_grace_minutes`` of the main checkout's ``.hstack.yaml`` (default 30; 0 turns the
-guard off). ``worktrees.gc_read_limit_seconds`` (default 120) is the most one read inside a worktree may run
-(gc_worktree_read_bound.sh). A malformed value is refused with exit 2, naming the file and the value: never a
+guard off). ``worktrees.gc_read_limit_seconds`` (default 120) is the most one read of the merged-worktree sweep may
+run (gc_worktree_read_bound.sh). A malformed value is refused with exit 2, naming the file and the value: never a
 silent default.
 """
 from __future__ import annotations

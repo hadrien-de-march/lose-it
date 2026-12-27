@@ -7,6 +7,8 @@ in print order:
 * ``merge_hold`` (:mod:`merge_hold_row`): the live merge hold, only while there is one;
 * ``merge_flow_dirty`` (:mod:`merge_conflicts`, row b4b): each conflicting PR's age and owner, from its notice;
 * ``merge_flow_green_to_merge_latency`` (:mod:`merge_flow_latency`): minutes from a verdict to its merge, 24 h;
+* ``merge_flow_clean_reviews_open`` and ``merge_flow_deferred_unmerged`` (:mod:`merge_flow_clean`,
+  :mod:`merge_flow_deferred`): the open PRs that could merge now, by a clean review or by postponed findings;
 * ``main_post_merge_shards`` (:mod:`main_post_merge`): the post-merge refresher's newest verdict on main's shards;
 * ``main_deploy_candidate_dispatches`` (:mod:`main_dispatch_outcomes`): producer dispatches not ending in success.
 * ``urgent_lane_review/<pr>`` (:mod:`urgent_lane_reviews`, danger plan row H3): each urgent-lane merge of 7 days and
@@ -27,6 +29,7 @@ from check_platform import (
     merge_conflicts,
     merge_flow_clean,
     merge_flow_config,
+    merge_flow_deferred,
     merge_flow_latency,
     merge_flow_open,
     merge_hold_row,
@@ -36,6 +39,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import Row
 
 SECTION: Final = "merge_flow"
+PLACE: Final = 10
 CONFIG_NAME: Final = ".hstack.yaml"
 
 
@@ -61,6 +65,8 @@ def collect(ctx: Context) -> list[Row]:
                  lambda: merge_flow_latency.build(ctx, settings().green_to_merge_minutes)),
         *guarded(merge_flow_clean.ROW, SECTION, merge_flow_clean.target(merge_flow_config.DEFAULT_GREEN_TO_MERGE),
                  lambda: merge_flow_clean.build(ctx, settings().green_to_merge_minutes)),
+        *guarded(merge_flow_deferred.ROW, SECTION, merge_flow_deferred.target(merge_flow_config.DEFAULT_GREEN_TO_MERGE),
+                 lambda: merge_flow_deferred.build(ctx, settings().green_to_merge_minutes)),
         *guarded(main_post_merge.ROW, SECTION, main_post_merge.TARGET, post_merge),
         *guarded(main_dispatch_outcomes.ROW, SECTION,
                  main_dispatch_outcomes.target(workflow, merge_flow_config.DEFAULT_DISPATCH_TARGET),

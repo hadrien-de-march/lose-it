@@ -14,7 +14,8 @@ two values, read from the base like `fast_platform`, so a PR cannot change its o
   verdict for another head, a MEDIUM-only verdict without its validated deferral, a conflict, a
   `do-not-merge` hold and a live writer lease of another handler still refuse. So does a head that
   brings a file or a function over its size limit (`scripts/size_merge_gate.py`, exit 17, founders'
-  decision, 24 December 2026), whatever this key says. The merge janitor's
+  decision, 24 December 2026), whatever this key says, unless the change carries the line
+  `Size deferred: <why now>` (founders' decision, 25 December 2026). The merge janitor's
   prefilter owes no lane and its rendered `REQUIRED_CHECKS_GATE_MERGE` is `False`.
 - **`checks`**: the `fast_platform` gate below, unchanged.
 

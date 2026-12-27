@@ -98,8 +98,8 @@ ACTIVE_DIR="${STATE_DIR}/active"
 # operator-typed ``stop`` and a launchd-started daemon's kill-switch — are
 # DIFFERENT processes from the one that wrote it and need not share a ``$TMPDIR``
 # (macOS gives launchd and a terminal different per-user temp dirs). A path the
-# reader cannot reconstruct is a grandchild the kill cannot observe, which is
-# the whole hstack#1620 round-3 HIGH.
+# reader cannot reconstruct is a grandchild the kill cannot observe, which is the
+# defect of hstack#1620.
 CHILD_CLAUDE_PID_DIR="${STATE_DIR}/child-claude-pids"
 # Where a record is marked UNACCOUNTED: the supervisor writes one of these
 # when its wrapper exits $OWN_PR_CHILD_UNACCOUNTED, i.e. when the wrapper
@@ -125,16 +125,14 @@ OWN_PR_STRANDED_IDENTITY_UNKNOWN_LIMIT="${OWN_PR_STRANDED_IDENTITY_UNKNOWN_LIMIT
 # DETACHED keep-alive: under ``set -u`` a non-numeric value makes ``(( ))`` fail
 # with an unbound-variable error, and the caller has already backgrounded that
 # subshell and reported success -- so the lease would expire in silence while
-# the stranded session may still own the checkout (agent-review HIGH on
-# hstack#1633).
+# the stranded session may still own the checkout (hstack#1633).
 #
 # Called from the paths that CONSUME it, not at top level before dispatch. Run
 # unconditionally at load, it refused every subcommand alike: an inherited
 # malformed value made ``stop`` and ``status`` exit 2 without ever reaching
 # ``cmd_stop``, so the one command that could end an already-running daemon was
-# disabled by a knob that command never reads (agent-review MEDIUM on
-# hstack#1633 round 38). Refusing is still loud and still happens before any
-# lease is taken.
+# disabled by a knob that command never reads (hstack#1633). Refusing is still
+# loud and still happens before any lease is taken.
 _validate_stranded_identity_unknown_limit() {
   case "$OWN_PR_STRANDED_IDENTITY_UNKNOWN_LIMIT" in
     "" | *[!0-9]*)
@@ -162,7 +160,7 @@ _validate_stranded_identity_unknown_limit() {
 # assessed -- and ``cmd_start`` only refuses on a pidfile whose PID is ALIVE,
 # so a kept pidfile naming a dead daemon never blocked anything either. The
 # guarantee the stop printed was therefore unenforceable in both directions
-# (review of hstack#1592). This file is written by the stop itself, after it
+# (hstack#1592). This file is written by the stop itself, after it
 # knows the answer, and nothing else deletes it.
 STRANDED_FILE="${STATE_DIR}/stranded"
 WATCHFILE="${STATE_DIR}/watch.txt"
@@ -185,14 +183,14 @@ else
   TOKENS_FILE="${STATE_DIR}/tokens.env"
 fi
 ACTIVE_TOKEN_FILE="${STATE_DIR}/active_token"
-# ---- Numbers that arrive from outside this process (hstack#1633 round 44) ----
+# ---- Numbers that arrive from outside this process (hstack#1633) ----
 #
 # Bash reads a leading-zero literal as OCTAL, so ``08`` -- which every
 # digit-only validation in this file accepts, and which a crontab, a config
 # file or a two-digit habit produces -- makes the arithmetic FAIL rather than
-# compare, and the surrounding ``if`` then takes its false branch. Round 43
-# fixed one knob that way and left its siblings, so the same finding came back
-# one round later at another one. This is the boundary those numbers now cross.
+# compare, and the surrounding ``if`` then takes its false branch. Fixing one
+# knob that way leaves its siblings open to the same defect. This is the
+# boundary those numbers now cross.
 #
 # 0 = ``_OWN_PR_DECIMAL`` holds the base-ten value; 1 = not a plain digit
 # string; 2 = too long to survive the arithmetic (bash WRAPS past 2^63, which
@@ -218,7 +216,7 @@ _own_pr_decimal() {
 # Zero is a whole number, and a knob that divides is ended by it: with
 # ``HSTACK_DAEMON_FLEET_EVERY_N_CYCLES=0`` the poll loop's modulo is a division
 # by zero, which under ``set -e`` kills the daemon on its first cycle instead
-# of refusing the value (agent-review HIGH on hstack#1633 round 45). Knobs
+# of refusing the value (hstack#1633). Knobs
 # where zero is meaningful -- a cap of "no retries", a cooldown of "none" --
 # simply do not pass one.
 _own_pr_knob_number() {
@@ -237,7 +235,7 @@ _own_pr_knob_number() {
 # `CLAUDE_DAEMON_INTERVAL=garbage` let `cmd_start` report success and fork the
 # loop, whose first `sleep "$INTERVAL"` then failed under `set -e` and killed
 # the daemon -- a daemon reported started, gone one cycle later, with no line
-# naming the value that did it (agent-review HIGH on hstack#1633 round 45).
+# naming the value that did it (hstack#1633).
 #
 # Minimum 60, not 0 or 1 (hstack#4872): a zero poll interval is a spin that pins a core and floods the API, and
 # every poll spends the REST bucket one account shares with every session, janitor and scaler (it reached 0 twice

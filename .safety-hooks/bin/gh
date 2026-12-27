@@ -75,7 +75,7 @@ set -eu
 # discard, `exit 0` -- because an empty alias map with status 0 is exactly what
 # a machine with no aliases returns. That map made `gh p merge` (alias `p` ->
 # `pr`) look like a command with no alias to expand, so it reached the real gh
-# UNCLASSIFIED and walked past the merge guard (agent-review HIGH).
+# UNCLASSIFIED and walked past the merge guard.
 #
 # So the probe is told about the re-entry through a file its PARENT created and
 # named in the environment. An impostor in the middle can rewrite the status and
@@ -346,7 +346,7 @@ _classify_gh_argv() {
       # (incl. ``=false``/``=true``) is NOT the un-arm — gh proceeds to MERGE,
       # so a later ``=value`` must RESET the exemption a prior bare flag set
       # (``--disable-auto --disable-auto=false --squash`` is a real merge —
-      # agent-review HIGH on #1035).
+      # #1035).
       --disable-auto) _cls_disable_auto=1 ;;
       --disable-auto=*) _cls_disable_auto=0 ;;
       --repo|-R|--hostname) _skip=1 ;;
@@ -373,9 +373,8 @@ _classify_gh_argv() {
 # of the three carried its own ``close|reopen`` list, so when the 2026-09-11
 # ruling unblocked ``close`` the authorization went on modelling a verb nothing
 # could ever block -- an authorization path no command could reach, and tests
-# asserting behaviour that no longer existed (agent-review HIGH on hstack#1748
-# round 26). Adding a verb back to the guard now re-arms authorization for it in
-# the same edit.
+# asserting behaviour that no longer existed (hstack#1748). Adding a verb back
+# to the guard now re-arms authorization for it in the same edit.
 _is_blocked_state_verb() {
   case "$1" in
     reopen) return 0 ;;
@@ -542,7 +541,7 @@ disable_auto="$_cls_disable_auto"
 OPERATOR_AUTH_HOST_VAR="LOSEIT_OPERATOR_AUTH_HOST"
 # Lowercased only inside the blocked-mutation branch below: it forks, and this
 # point is reached by EVERY gh call in every agent session, nearly all of which
-# never read it (agent-review LOW on hstack#1748 round 29).
+# never read it (hstack#1748).
 _OA_ENTRY_HOST="${!OPERATOR_AUTH_HOST_VAR:-github.com}"
 
 # Normalize an entry's repository spec to "<owner>/<repo>", lowercased, or
@@ -654,7 +653,7 @@ _oa_ensure_checkout_key() {
 # because a silently-skipped bad entry surfaces as the generic block and hides
 # that an authorization was attempted and mis-spelled.
 # The loud refusal for a mis-spelled authorization. Its own function for the
-# 30-line cap (agent-review MEDIUM on hstack#1748 round 8); the parser is then
+# 30-line cap (hstack#1748); the parser is then
 # only the validation rules, which is the part worth reading.
 _oa_report_malformed_entry() {
   local _entry="$1"
@@ -699,10 +698,10 @@ _oa_report_unnormalizable_entry() {
 # stderr is CAPTURED while only the normalization OUTPUT is discarded. Sending
 # both to /dev/null mapped an execution failure onto the malformed-entry
 # result, so a correctly-spelled entry produced a spelling complaint and the
-# real cause was lost (agent-review MEDIUM on hstack#1748 round 17).
-# ``_oa_normalize_repo`` never writes to stderr and returns 1 for exactly its
-# malformed cases, so stderr output -- or any status but 0 and 1 -- is the
-# normalizer failing rather than the entry being wrong.
+# real cause was lost (hstack#1748). ``_oa_normalize_repo`` never writes to
+# stderr and returns 1 for exactly its malformed cases, so stderr output -- or
+# any status but 0 and 1 -- is the normalizer failing rather than the entry
+# being wrong.
 _oa_entry_repo_is_wellformed() {
   local _spec="$1" _err _rc=0
   _err="$(_oa_normalize_repo "$_spec" 2>&1 >/dev/null)" || _rc=$?
@@ -712,7 +711,7 @@ _oa_entry_repo_is_wellformed() {
     # failure. Returning the same status as "malformed" made the caller add a
     # spelling complaint on top of it, so the operator was told both that the
     # normalizer had crashed AND that they had typed the entry wrongly
-    # (agent-review MEDIUM on hstack#1748 round 18).
+    # (hstack#1748).
     return 2
   fi
   [ "$_rc" -eq 0 ]
@@ -743,7 +742,7 @@ _operator_authorization_parse_entry() {
       # them is discarded in silence: 'pr reopen owner/repo#junk#7384' parsed as
       # repository owner/repo and number 7384 and AUTHORIZED the mutation,
       # where the entry is malformed and owed the loud refusal below
-      # (agent-review MEDIUM on hstack#1748).
+      # (hstack#1748).
       case "${_oa_num#*#}" in *"#"*) _ok=0 ;; esac
       _oa_repo="${_oa_num%%#*}"
       _oa_num="${_oa_num##*#}"
@@ -751,9 +750,8 @@ _operator_authorization_parse_entry() {
       # '/repo', 'owner/' and 'a/b/c', which the matcher's normaliser then
       # refused -- so the entry quietly matched nothing instead of earning the
       # loud refusal this validator promises for every malformed authorization
-      # (agent-review MEDIUM on hstack#1748 round 12). One definition of "a
-      # well-formed repository spec", asked here too. Host-less: an entry names
-      # a repository, never a host.
+      # (hstack#1748). One definition of "a well-formed repository spec", asked
+      # here too. Host-less: an entry names a repository, never a host.
       _oa_entry_repo_is_wellformed "$_oa_repo" || case "$?" in
         2) _ok=0 ; _oa_already_reported=1 ;;
         *) _ok=0 ;;
@@ -784,8 +782,8 @@ _operator_authorization_parse_entry() {
 # Split an authorization value on ';' and hand each field to $2, in order.
 #
 # ONE definition, because two had already drifted: the empty-field rule diverged
-# between the validator and the matcher, and round 12's globbing hole had to be
-# closed at both (agent-review MEDIUM on hstack#1748 round 13).
+# between the validator and the matcher, and a globbing hole had to be
+# closed at both (hstack#1748).
 #
 # ``set --`` cannot be lifted out of a function -- it sets THAT function's
 # positional parameters -- so the iterator owns the split and calls BACK. Bash
@@ -795,7 +793,7 @@ _operator_authorization_parse_entry() {
 # NOGLOB while splitting: unquoted expansion is splitting AND pathname
 # expansion, so without it 'pr reopen *' expanded against the working directory
 # and a file named "pr reopen 7384" turned a malformed authorization into a valid
-# one (agent-review HIGH on hstack#1748 round 12). The caller's setting is
+# one (hstack#1748). The caller's setting is
 # restored, never assumed.
 #
 # NO empty-field skip: an empty field is malformed, not absent, and the callback
@@ -824,7 +822,7 @@ _oa_for_each_entry() {
 # reached when the argv yields an unambiguous target, so a malformed entry
 # combined with (say) an unknown gh flag produced only the generic block --
 # contradicting the loud malformed-entry contract the parser exists to keep
-# (agent-review MEDIUM on hstack#1748). Malformedness is a property of the
+# (hstack#1748). Malformedness is a property of the
 # operator's variable alone, so it is checked from the variable alone.
 #
 # Reporting a malformed entry does NOT authorize anything: the parser exits
@@ -932,7 +930,7 @@ _operator_authorization_allows() {
 # it counts 7384 as the third POSITIONAL — while gh itself reads 7384 as the
 # value of ``--comment`` and reopens **7385**. An authorization for 7384 would
 # have passed that through and reopened a PR the operator never named
-# (agent-review HIGH on hstack#1748).
+# (hstack#1748).
 #
 # So the target is resolved only from an argv this wrapper can read the same way
 # gh does, and ANY doubt yields empty (i.e. no authorization, still blocked):
@@ -957,7 +955,7 @@ _operator_authorization_allows() {
 #   ambiguous   -- an unknown flag; the caller must not authorize anything
 #
 # Its own function because ``_authorizable_target`` reached 39 executable lines
-# against the fleet's 30-line cap (agent-review MEDIUM on hstack#1748 round 8),
+# against the fleet's 30-line cap (hstack#1748),
 # along the seam that was already there: classifying one token and accumulating
 # the scan are two jobs.
 _oa_classify_arg() {
@@ -968,7 +966,7 @@ _oa_classify_arg() {
     # repository is addressed (``gh pr edit --help`` INHERITED FLAGS:
     # ``-R, --repo [HOST/]OWNER/REPO``). Every spelling is passed on to gh's
     # resolution unchanged -- an empty attached value included, which gh reads
-    # as "no override" (agent-review HIGH on hstack#1748 round 25).
+    # as "no override" (hstack#1748).
     #
     # Passing it on beats refusing: an agent working across a fleet of repos
     # passes --repo routinely, and a guard that refuses the legitimate case is
@@ -986,10 +984,10 @@ _oa_classify_arg() {
     # This is an ALLOWLIST on purpose. The previous ``--*=*) : ;;`` accepted
     # EVERY unknown ``--opt=value``, which let ``--repo=other/project`` and any
     # future target-redirecting flag through while the separate-token spelling
-    # was refused (agent-review HIGH on hstack#1748).
+    # was refused (hstack#1748).
     --comment=*|-c=*) _oa_arg_kind="option" ;;
     # ``--delete-branch``/``-d`` is NOT named here. It is a flag of ``gh pr
-    # close`` (rounds 14/15 refused it by name so the operator was told the
+    # close`` (once refused by name so the operator was told the
     # command also deleted the head branch), and ``close`` is no longer a
     # blocked mutation, so no argv carrying it can reach this classifier. On
     # ``reopen`` it is simply an unknown flag, which the ``-*`` arm below
@@ -1001,9 +999,9 @@ _oa_classify_arg() {
 }
 
 # The collected positionals, validated into ``_cls_auth_target`` or left empty.
-# Split out of ``_authorizable_target`` for the 30-line cap (agent-review MEDIUM
-# on hstack#1748 round 8): scanning argv and judging the operand shape are two
-# jobs, and only the second is worth reading on its own.
+# Split out of ``_authorizable_target`` for the 30-line cap (hstack#1748):
+# scanning argv and judging the operand shape are two jobs, and only the second
+# is worth reading on its own.
 _oa_target_from_positionals() {
   local _n="$1" _p1="$2" _p2="$3" _p3="$4"
   [ "$_n" = "3" ] || return 0
@@ -1018,7 +1016,7 @@ _oa_target_from_positionals() {
 # the scan loop cannot leave one of them set.
 #
 # Its own function because ``_authorizable_target`` stood AT the 30-line limit
-# rather than under it (agent-review MEDIUM on hstack#1748 round 10).
+# rather than under it (hstack#1748).
 _oa_absorb_flag_value() {
   _skip=0
   if [ "$_repo_next" = "1" ]; then

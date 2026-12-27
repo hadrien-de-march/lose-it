@@ -150,7 +150,7 @@ _cancellation_loop_state_path() {
   # calculated against. Every observation then fails to record, the guard can
   # never reach a SECOND consecutive observation, and the runner is silently
   # unhealable forever -- the same shape as the unwritable state directory this
-  # function already reports (round-3 review MEDIUM). ``LC_ALL=C`` inside the
+  # function already reports. ``LC_ALL=C`` inside the
   # subshell makes the expansion byte-oriented; it costs one fork, and only on
   # the state-path derivation.
   local base_prefix

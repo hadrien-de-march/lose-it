@@ -5,6 +5,8 @@ All live under ``quality:`` in ``.hstack.yaml``; ``false`` turns one off, and a 
     quality:
       file_growth:                 # big_file_growth.py
         limit: 2000                # no file passes it, and a file already over it never grows
+        test_limit: 800            # the same for a file of test code
+        code_limit: 400            # other code must stay under it, and never grows once at or over it; false: no such rule
         exempt_paths: [research/]  # research folders; replaces the default list
         suffixes: [.py, .sh]       # the languages judged; replaces the default list
       added_prose:                 # prose_ratchet.py
@@ -23,9 +25,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from function_size_cap import MAX_FUNCTION_EXECUTABLE_LINES
+
 DEFAULT_LIMIT = 2000
 #: A test file may be twice as long as other code.
 DEFAULT_TEST_LIMIT = 800
+#: Other code must stay under this many lines, as the 400-line cap of ``function_size_cap.py`` says for Python.
+DEFAULT_CODE_LIMIT = 400
 DEFAULT_FREE_LINES = 40
 DEFAULT_CODE_PER_PROSE = 3
 DEFAULT_RESEARCH_PATHS = ("coordination/", "research/")
@@ -33,7 +39,7 @@ DEFAULT_SUFFIXES = (
     ".py", ".sh", ".bash", ".zsh", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".swift", ".kt",
     ".sql", ".toml", ".yml", ".yaml", ".md",
 )
-GROWTH_KEYS = ("limit", "test_limit", "exempt_paths", "suffixes")
+GROWTH_KEYS = ("limit", "test_limit", "code_limit", "exempt_paths", "suffixes")
 PROSE_KEYS = ("free_lines", "code_per_prose", "exempt_paths")
 HYGIENE_KEYS = ("kinds", "exempt_paths")
 HYGIENE_KINDS = ("profanity", "chat quote", "session link", "private path", "assistant as reason", "manual as reason",
@@ -50,6 +56,8 @@ class FileGrowthPolicy:
     enabled: bool = True
     limit: int = DEFAULT_LIMIT
     test_limit: int = DEFAULT_TEST_LIMIT
+    #: A file of code outside the tests with this many lines or more never grows; ``None``: only the limits above hold.
+    code_limit: int | None = DEFAULT_CODE_LIMIT
     exempt_paths: tuple[str, ...] = DEFAULT_RESEARCH_PATHS
     suffixes: tuple[str, ...] = DEFAULT_SUFFIXES
 
@@ -75,13 +83,17 @@ class SourceHygienePolicy:
 
 @dataclass(frozen=True)
 class RegrowthPolicy:
-    """The settings of the three checks."""
+    """The settings of the checks that ``regrowth.py`` runs."""
 
     file_growth: FileGrowthPolicy = FileGrowthPolicy()
     added_prose: AddedProsePolicy = AddedProsePolicy()
     source_hygiene: SourceHygienePolicy = SourceHygienePolicy()
     #: ``quality.block_size_cap``: the limits of a class, a literal table and a script function (``block_size.py``).
     block_size_cap: bool = True
+    #: ``quality.function_size_cap`` for shell functions (``function_growth_shell.py``); ``None`` where it is ``false``.
+    function_cap: int | None = MAX_FUNCTION_EXECUTABLE_LINES
+    #: The same cap where ``quality.function_growth`` is on: a function already over it never grows.
+    growing_function_cap: int | None = MAX_FUNCTION_EXECUTABLE_LINES
 
 
 def _settings(raw: dict[object, object], key: str, allowed: tuple[str, ...]) -> dict[object, object] | None:
@@ -122,6 +134,24 @@ def _paths(block: dict[object, object], key: str, valid_path: Callable[[object],
     return _strings(block.get("exempt_paths", list(DEFAULT_RESEARCH_PATHS)), f"{key}.exempt_paths", valid_path, shape)
 
 
+def _code_limit(block: dict[object, object]) -> int | None:
+    if block.get("code_limit") is False:
+        return None
+    return _count(block, "file_growth", "code_limit", DEFAULT_CODE_LIMIT)
+
+
+def _function_caps(raw: dict[object, object]) -> tuple[int | None, int | None]:
+    """The cap of functions, and the same where ``quality.function_growth`` is on (it is, unless the cap is off)."""
+    size = raw.get("function_size_cap", MAX_FUNCTION_EXECUTABLE_LINES)
+    cap = size if isinstance(size, int) and not isinstance(size, bool) else None
+    growth = raw.get("function_growth", cap is not None)
+    if not isinstance(growth, bool):
+        raise ValueError(f"`quality.function_growth` must be true or false; got {growth!r}")
+    if growth and cap is None:
+        raise ValueError(f"`quality.function_growth: true` needs `quality.function_size_cap`, a number; got {size!r}")
+    return cap, cap if growth else None
+
+
 def parse_regrowth(raw: dict[object, object], valid_path: Callable[[object], bool]) -> RegrowthPolicy:
     """The three policies from the ``quality`` mapping; a ``ValueError`` names the key and what it must be."""
     growth, prose = FileGrowthPolicy(enabled=False), AddedProsePolicy(enabled=False)
@@ -130,6 +160,7 @@ def parse_regrowth(raw: dict[object, object], valid_path: Callable[[object], boo
         growth = FileGrowthPolicy(
             limit=_count(block, "file_growth", "limit", DEFAULT_LIMIT),
             test_limit=_count(block, "file_growth", "test_limit", DEFAULT_TEST_LIMIT),
+            code_limit=_code_limit(block),
             exempt_paths=_paths(block, "file_growth", valid_path),
             suffixes=_strings(block.get("suffixes", list(DEFAULT_SUFFIXES)), "file_growth.suffixes", _suffix,
                               "a file suffix like '.py'"),
@@ -147,4 +178,4 @@ def parse_regrowth(raw: dict[object, object], valid_path: Callable[[object], boo
     blocks = raw.get("block_size_cap", True)
     if not isinstance(blocks, bool):
         raise ValueError(f"`quality.block_size_cap` must be true or false; got {blocks!r}")
-    return RegrowthPolicy(growth, prose, hygiene, blocks)
+    return RegrowthPolicy(growth, prose, hygiene, blocks, *_function_caps(raw))

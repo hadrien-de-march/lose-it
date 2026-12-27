@@ -57,7 +57,7 @@ if [[ "$base_should_pause" -eq 0 ]]; then
   elif [[ "${base_resume_wait:-0}" -gt 0 ]]; then
     problems+=("base-pool throttle: paused runner(s) still down: their last start failed and load ${load1} is over ${load_limit}, so the next try is in ${base_resume_wait}s, or at the first tick under the limit")
   elif [[ -s "$BASE_THROTTLE_PAUSED" ]]; then
-    # Explicitly CHECK the read redirection opened (round-13 finding 4): a bare
+    # Explicitly CHECK the read redirection opened: a bare
     # `done < "$file"` never inspects whether the open succeeded, so a transient
     # open failure would read as an empty ledger and blindly rewrite it. Open on a
     # dedicated fd and fail loud if it does not; the `! -f`/`! -r` guards above
@@ -160,7 +160,7 @@ else
   base_running=0
   base_pause_label=""
   base_pause_runner=""
-  # UNIQUE runner ROOTS counted so far this tick (round-18 HIGH). Several own-repo
+  # UNIQUE runner ROOTS counted so far this tick. Several own-repo
   # plists can resolve to the SAME runner root — hence the SAME live Listener PID —
   # so counting per-PLIST inflates base_running: three duplicate plists over ONE idle
   # runner read as 3, the floor check passes on a phantom surplus, and §10c stops the
@@ -170,7 +170,7 @@ else
   for _bp in "$LAUNCH_AGENTS"/actions.runner.${HOST_CI_REPO//\//-}.*.plist; do
     [[ -e "$_bp" ]] || continue
     # Exclude burst plists by matching the burst-plist LABEL shape against the
-    # plist BASENAME — NOT the full absolute path (round-14 MEDIUM 2). A bare
+    # plist BASENAME — NOT the full absolute path. A bare
     # `case "$_bp" in *"${BURST_PREFIX}"*)` tested the burst prefix against the
     # whole path, so a directory component that merely contained the slug (e.g.
     # a `/Users/<slug>-temp-admin` home) silently skipped EVERY base plist,
@@ -197,7 +197,7 @@ else
       problems+=("base-pool throttle: Listener liveness probe FAILED for ${_blabel} (pgrep rc=${CAP_RC}: ${CAP_ERR:-<no stderr>}) — cannot verify the pool; skipping without counting or pausing it")
       continue
     fi
-    # DEDUP by runner ROOT (round-18 HIGH): a runner backed by several plists shares
+    # DEDUP by runner ROOT: a runner backed by several plists shares
     # ONE Listener PID, so count — and consider for pause — each unique root EXACTLY
     # once. A root already counted this tick is skipped entirely: never re-counted
     # into base_running (which would defeat the floor and let this throttle stop the

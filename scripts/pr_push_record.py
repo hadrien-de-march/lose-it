@@ -138,7 +138,7 @@ class UnattributableSessionError(PushRecordError):
     this is raised, ``git push`` has ALREADY SUCCEEDED: a codex daemon or
     any other caller that never set ``HSTACK_SESSION_ID`` and is no Claude
     session must not have a successful push reported back to it as
-    a script failure (agent-review MEDIUM) -- the record is still correctly
+    a script failure -- the record is still correctly
     refused, only the EXIT CODE differs.
     """
 

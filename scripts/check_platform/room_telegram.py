@@ -29,6 +29,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 140
 NONE_ROW = "room_telegram"
 ROW_PREFIX = "room_telegram/"
 #: The launchd label ``hstack room service install --telegram <room>`` writes (``hstack.agent_room.serve``).

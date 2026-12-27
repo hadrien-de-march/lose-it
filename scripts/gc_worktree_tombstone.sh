@@ -212,7 +212,7 @@ gc_resume_tombstones() {
     || die "the worktree list of $REPO_ROOT could not be read to finish the tombstones of earlier sweeps; see the refusal above" 3
   while IFS= read -r -d '' path && IFS= read -r -d '' branch && IFS= read -r -d '' lock; do
     gc_read_scope_begin "$path"
-    gc_resume_registration "$path" "$branch" "$lock"
+    GC_READ_JUDGING=1 gc_resume_registration "$path" "$branch" "$lock"
     gc_read_scope_end "$path"
   done <"$list"
   rm -f "$list"
@@ -266,7 +266,7 @@ gc_finish_tombstone() {
     log "WOULD FINISH tombstone  $tomb ($branch, $(size_label "$size_kb"))"
     return 0
   fi
-  gc_remove_tombstone "$tomb" "$branch" "$size_kb" "$force"
+  GC_READ_JUDGING=0 gc_remove_tombstone "$tomb" "$branch" "$size_kb" "$force"
 }
 
 # Prints a tombstone's porcelain status -- ignored content included unless --reap-ignored -- and
@@ -350,7 +350,7 @@ gc_record_tombstone_reap() {
 # ``loseit-3.v2.backup`` would credit the reap to ``loseit-3`` and could clear an unrelated claim (hstack#5605). Only the
 # ASCII suffix goes through the regex, never the slot name: under a UTF-8 locale ``.`` cannot match a byte that is
 # not valid UTF-8, and a slot name may hold one (#5616 review). The ten digits are spelled out because a ``[0-9]``
-# range collates by locale: under en_US.UTF-8 it also accepts ``²`` and the fullwidth digits (#5616 review, round 2).
+# range collates by locale: under en_US.UTF-8 it also accepts ``²`` and the fullwidth digits (#5616).
 gc_tombstone_reap_event() {
   local name="${1##*/}" parent="${1%/*}" origin stem suffix suffix_re='^\.[0123456789]+\.[0123456789]+$'
   stem="${name%.*.*}"

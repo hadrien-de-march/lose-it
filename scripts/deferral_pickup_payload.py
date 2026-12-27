@@ -117,7 +117,7 @@ def fetch_tracker(repo: str, issue_number: int) -> dict[str, object]:
 def _require_requested_issue(
     parsed: dict[str, object], issue_number: int, repo: str
 ) -> None:
-    """The payload must be the issue we ASKED for (agent-review HIGH).
+    """The payload must be the issue we ASKED for.
 
     Everything downstream substitutes ``issue_number`` into its own messages
     and its own matching, so the identity of the returned object is never

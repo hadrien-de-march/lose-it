@@ -19,7 +19,7 @@ finds or files:
 This module holds the TEXT of that tracker and its sections, with no gh call
 of its own. The section marker sits at a fixed POSITION (line 1 of the
 comment), so a reviewer text quoting it elsewhere never makes a rerun skip its
-own section. It carries a digest of the part's findings (round 2): a later
+own section. It carries a digest of the part's findings: a later
 review of the SAME head that changed a finding yields a new marker, so its part
 is appended rather than skipped behind the stale text.
 """

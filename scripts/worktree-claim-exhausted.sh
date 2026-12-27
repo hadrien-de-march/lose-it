@@ -287,14 +287,17 @@ _claim_refusal_eval_line() {
 
 # ``_claim_locked_child <report-file|""> claim <agent> ...``: one claim attempt under the mutex, held at most
 # CLAIM_HOLD_BOUND_SECONDS (hstack#5683); an empty report file means the attempt may not defer (the retry). The
-# wait for the mutex is what is left of the claim's limit, unless the caller set its own; a claim whose steps before it
-# used that up still waits CLAIM_ANSWER_RESERVE_SECONDS, or its whole limit where that is shorter.
+# wait for the mutex is what is left of the claim's limit, unless the caller set its own. A claim whose steps before it
+# used the limit up is refused without asking for the mutex: nothing is claimed after the limit.
 _claim_locked_child() {
-  local report="$1" rc=0 least="$CLAIM_ANSWER_RESERVE_SECONDS"
+  local report="$1" rc=0
   shift
-  [[ "$least" -le "$CLAIM_TIME_LIMIT" ]] || least="$CLAIM_TIME_LIMIT"
-  _claim_limit_left 0 "$least"
+  _claim_limit_left 0 0
   local wait_limit="${HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS:-$CLAIM_LEFT}"
+  if [[ -z "${HSTACK_WORKTREE_MUTATION_MAX_WAIT_SECONDS:-}" && "$CLAIM_LEFT" -eq 0 ]]; then
+    echo "ERROR: worktree-claim: the steps before the shared mutex used up the claim's limit (${claim_limit_env_var_name}=${CLAIM_TIME_LIMIT} s). Nothing was claimed: claim again, what they cleaned stays cleaned." >&2
+    return 75
+  fi
   HSTACK_WORKTREE_CLAIM_DEFER_REPORT="$report" HSTACK_WORKTREE_CLAIM_CALLER_PID="$PPID" \
     HSTACK_WORKTREE_CLAIM_PARENT_PID="$$" HSTACK_WORKTREE_CLAIM_HANDOFF="$CLAIM_SPLIT_HANDOFF" \
     HSTACK_WORKTREE_CLAIM_CARRY="$CLAIM_SPLIT_CARRY" HSTACK_WORKTREE_CLAIM_START="$CLAIM_SPLIT_START" \

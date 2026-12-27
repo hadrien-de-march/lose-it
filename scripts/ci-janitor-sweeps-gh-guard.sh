@@ -4,10 +4,10 @@
 
 # Keep the mutation guard and diagnostic ledger around every listing. Only the
 # transport changes: individual plain GETs can use the quota wrapper's ETags.
-# Split out of gh for the size cap (#1489) and called in place, so it runs in gh's scope.
+# Split out of _gh_listing_transport for the size cap (#1489) and called in place, so it runs in gh's scope.
 # A count race the adapter explains and accepts is also appended to count-race-settled.log in the state directory:
 # the sweep discards the stderr of a listing that succeeds, so the end-of-tick gate prints that file instead.
-_gh_listing_transport() {
+_gh_send() {
   local item
   if [[ "${1:-}" == api && "${api_method}" == GET ]]; then
     for item in "$@"; do
@@ -20,6 +20,67 @@ _gh_listing_transport() {
     done
   fi
   command gh "$@"
+}
+
+# One call. After the gh wrapper's quota floor refused a read, the reads of this tick that would use the same login
+# are refused here in the same words, without a call: each refusal counts on the board row gh_rest_floor. It lasts at
+# most 60 s and never past the reset the refusal names, and a repeat never makes it last longer. Writes are always sent.
+# A refusal that cannot be kept ends in 74, not 75: every later read would be refused by the wrapper and counted.
+# Split out of gh for the size cap (#1489) and called in place, so it runs in gh's scope.
+_gh_listing_transport() {
+  local rc=0 err now login="" floor="${JANITOR_LEDGER:+${JANITOR_LEDGER}.floor}"
+  [[ -z "${floor}" ]] || _gh_read_login
+  if [[ -z "${login}" ]]; then
+    _gh_send "$@"
+    return
+  fi
+  now="$(date +%s)"
+  if [[ -e "${floor}" ]] && awk -v login="${login}" -v now="${now}" \
+      '$1 == login && $2 > now { found = 1 } END { exit !found }' "${floor}"; then
+    echo "hstack/gh: QUOTA FLOOR - not asked: the same login was refused less than 60 s ago" >&2
+    return 75
+  fi
+  err="$(mktemp)"
+  _gh_send "$@" 2>"${err}" || rc=$?
+  cat "${err}" >&2
+  if [[ "${rc}" -ne 0 ]] && ! _gh_note_floor; then
+    echo "ci-janitor: cannot keep the quota refusal in ${floor} (gh exit ${rc})" >&2
+    rc=74
+  fi
+  rm -f "${err}"
+  return "${rc}"
+}
+
+# Keep the end of a refusal the wrapper itself just gave: "<login> <epoch>", one line each.
+# Split out of _gh_listing_transport for the size cap (#1489) and called in place, so it runs in its scope.
+_gh_note_floor() {
+  local said left=60
+  said="$(grep -F 'hstack/gh: QUOTA FLOOR - ' "${err}")" || return 0
+  if [[ "${said}" =~ \(in\ ([0-9]+)\ s\) ]] && (( BASH_REMATCH[1] < left )); then
+    left="${BASH_REMATCH[1]}"
+  fi
+  printf '%s %s\n' "${login}" "$(( $(date +%s) + left ))" >> "${floor}"
+}
+
+# Set login to what the gh wrapper picks the login of this REST read from: the token at hand (the runner probe has
+# its own), the call class, the repository and the kind of endpoint (gh_app_token.py required_permission). It stays
+# empty for a write and for a path outside repos/. A body makes a call a POST unless it names GET.
+# Split out of _gh_listing_transport for the size cap (#1489) and called in place, so it runs in its scope.
+_gh_read_login() {
+  local path="${joined#* repos/}" token=tick
+  local -a part=()
+  [[ "${api_seen}" -eq 1 && "${api_method}" == GET && "${path}" != "${joined}" ]] || return 0
+  [[ "${api_body}" -eq 0 || "${joined}" =~ \ (-X|--method)[\ =]?GET\  ]] || return 0
+  path="${path%% *}"
+  IFS=/ read -r -a part <<< "${path%%\?*}"
+  if [[ -n "${CI_JANITOR_RUNNER_PROBE_TOKEN:-}" && "${GH_TOKEN:-}" == "${CI_JANITOR_RUNNER_PROBE_TOKEN}" ]]; then
+    token=probe
+  fi
+  login="${token}/${HSTACK_GH_CLASS:-default}/${part[0]:-}/${part[1]:-}/${part[2]:-}"
+  case "${part[2]:-}" in
+    actions) login+="/${part[3]:-}" ;;
+    commits) login+="/${part[4]:-}" ;;
+  esac
 }
 
 # Refuse GraphQL, any pull/issue write but creating a comment, pr/issue close or reopen, and every command

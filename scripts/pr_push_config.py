@@ -18,7 +18,7 @@ itself, so every verdict it produces must be UNKNOWN rather than a guessed OWN.
 regex over the raw file: a hand-rolled line pattern accepted a comment after
 a quoted value as part of the path, swallowed an unquoted value's trailing
 comment INTO the path, and read any ``record_dir:`` key anywhere in the file,
-not only inside ``pr_push:`` (agent-review MEDIUM). The real parser rejects
+not only inside ``pr_push:``. The real parser rejects
 all three shapes the same way ``hstack sync`` would.
 """
 
@@ -60,7 +60,7 @@ class ConfigUnavailableError(RuntimeError):
     interpreter (a consumer whose installed ``hstack`` predates
     ``PRPushPolicy``, or whose ``pr-push.sh`` runs under a bare ``python3``
     outside the venv ``hstack`` actually lives in -- measured as a real gap
-    in the "safe to recommend universally" promise, agent-review MEDIUM),
+    in the "safe to recommend universally" promise),
     and a malformed ``.hstack.yaml`` ``load_config`` itself refuses. Named so
     a caller can choose to treat "cannot determine" the same as "not
     configured" — a push that reaches this point has ALREADY succeeded

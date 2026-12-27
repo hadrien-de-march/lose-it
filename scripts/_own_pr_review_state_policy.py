@@ -66,7 +66,7 @@ def _checkout_root(module_dir: Path) -> str:
 def _read_review_medium_blocks_merge(base_ref: str = "main") -> bool:
     """Read ``review.medium_blocks_merge`` from the BASE branch config
     (``git show origin/<base_ref>:.hstack.yaml``), NOT the PR worktree
-    (hstack#1331 review MEDIUM). Reading the worktree would let a PR that flips
+    (hstack#1331). Reading the worktree would let a PR that flips
     the knob be classified against its own edited value while the base-owned
     merge gate (``guarded-gh-pr-merge.sh``) still enforces the base value —
     routing the daemon toward a deferral the gate would refuse (or vice versa).
@@ -172,7 +172,7 @@ def _unreadable_after_fetch(base_ref: str, ref: str) -> bool:
     # The tree lists .hstack.yaml but ``_show_base`` could not read the
     # blob. Re-run ``git show`` capturing stderr so the fail-closed names
     # the real cause (partial-clone lazy-fetch/network/auth failure)
-    # instead of a generic message (hstack#1381 review MEDIUM).
+    # instead of a generic message (hstack#1381).
     return _fail_closed(
         base_ref,
         "base tree contains .hstack.yaml but git show could not read its "
@@ -189,7 +189,7 @@ def _base_tree_lacks_config(base_ref: str, ref: str) -> bool | None:
         # ``CalledProcessError.__str__`` reports only the command + rc, so
         # surface the CAPTURED ``git ls-tree`` stderr (a partial-clone,
         # network, or auth cause) instead of a generic message despite
-        # ``capture_output=True`` (hstack#1381 review MEDIUM).
+        # ``capture_output=True`` (hstack#1381).
         detail = f"fetch succeeded but base tree is unreadable: {exc}"
         tree_stderr = getattr(exc, "stderr", None)
         if tree_stderr:
@@ -207,7 +207,7 @@ def _show_base_stderr(ref: str) -> str:
     failure mode: it runs inside the same fail-closed branch, so a
     timeout/exec failure here has to degrade to the generic message
     rather than escape through ``main`` and crash the classifier
-    (hstack#1381 review HIGH).
+    (hstack#1381).
     """
     try:
         show_probe = bounded_read(["git", "show", f"{ref}:.hstack.yaml"], cwd=git_cwd())
@@ -249,7 +249,7 @@ def _review_mapping(base_ref: str, config_text: str) -> dict[object, object] | b
     # keys), agreeing with the merge gate (resolve_medium_blocks_merge, which
     # parses the same bytes the same way) BY CONSTRUCTION rather than a
     # hand-rolled line lexer that kept mis-reading exotic shapes
-    # (hstack#1381 review HIGH: nested review, flow-style, quoted keys).
+    # (hstack#1381: nested review, flow-style, quoted keys).
     try:
         import yaml
     except ImportError:
@@ -305,7 +305,7 @@ def _read_review_fix_mediums_with_high(base_ref: str = "main") -> bool:
 def read_review_grades_originals(
     base_ref: str = "main", *, show_base: Callable[[str], str | None] | None = None
 ) -> bool:
-    """Read ``review.grades_originals`` from the BASE branch config (hstack#4702, round 8 of #4704).
+    """Read ``review.grades_originals`` from the BASE branch config (hstack#4702, #4704).
 
     The EXPLICIT capability of the repository's reviewer: ``true`` only where
     the rendered Agent Review grades a follow-up's deferred originals (the

@@ -5,11 +5,11 @@ MEASURED 2026-12-05 on one long session (a 505 MB main transcript, 248 subagent 
 effort were refused as "could not be measured": the gate re-read every transcript in full on every launch and passed
 its ``DEADLINE_S``, while the measured burn was under its cap. The snapshot's ``Reader`` keeps a pass for ONE decision.
 
-Kept per transcript path in ``$HSTACK_AGENT_AUDIT_DIR/transcript-cache/`` (written atomically, dropped once unseen for
-``KEEP_S``): the file's identity, size and mtime, the end of its last COMPLETE line, and everything a ``Pass`` keeps of
-the lines before it (calls with instants, models, keys and counts; named calls; /goal commands; undecodable lines; the
-tool call ids each call carries, for a launch search). The next pass reads only the bytes after it, each new line
-judged by ``records.line_call`` as a full read judges it: the result is the full read's ``Pass``.
+Kept per transcript path and parsing code in ``$HSTACK_AGENT_AUDIT_DIR/transcript-cache/`` (written atomically, dropped
+once unseen for ``KEEP_S``): the file's identity, size and mtime, the end of its last COMPLETE line, and everything a
+``Pass`` keeps of the lines before it (calls with instants, models, keys and counts; named calls; /goal commands;
+undecodable lines; the tool call ids each call carries, for a launch search). The next pass reads only the bytes after
+it, each new line judged by ``records.line_call`` as a full read judges it: the result is the full read's ``Pass``.
 
 An entry is used only by the parsing code that wrote it (``code_digest``) and for the same file (path, device, inode),
 not shrunk, its mtime unchanged when its size is, the same first and last ``ANCHOR_BYTES`` before the kept end; else
@@ -45,7 +45,7 @@ CACHE_DIR, FORMAT = "transcript-cache", 2  # format 2: an entry carries its PEND
 KEEP_S = 8 * 86400.0
 #: How many bytes at each end of the kept region are compared before a kept entry is trusted.
 ANCHOR_BYTES = 1 << 16
-#: The modules whose code decides what an entry holds: a change to any of them rebuilds every entry once.
+#: The modules whose code decides what an entry holds: a change to any of them builds entries of its own once.
 PARSERS = ("agent_effort_gate_cache.py", "agent_effort_gate_records.py", "agent_effort_gate_snapshot.py")
 
 
@@ -185,17 +185,19 @@ def anchors(head: bytes | bytearray, tail: bytes | bytearray) -> tuple[str, str]
 
 
 class Store:
-    """The cache directory: one entry file per transcript path, named by the path's digest."""
+    """The cache directory: one entry file per transcript path and parsing code, named by the digest of both, so two
+    releases in use on one host never overwrite each other's entries."""
 
     def __init__(self, directory: Path, code: str | None = None) -> None:
-        self.directory, self.code, self.told = directory, code_digest() if code is None else code, False
+        self.directory, self.code = directory, code_digest() if code is None else code
 
     def entry_file(self, path: Path) -> Path:
-        return self.directory / f"{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
+        name = blake2b(self.code.encode() + b"\0" + os.fsencode(str(path)), digest_size=16).hexdigest()
+        return self.directory / f"{name}.json"
 
     def load(self, path: Path) -> Entry | None:
-        """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note, those
-        of other parsing code with ONE note. Opened as a transcript is: a FIFO there never blocks the hook."""
+        """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note.
+        Opened as a transcript is: a FIFO there never blocks the hook."""
         where = self.entry_file(path)
         try:
             with records.open_regular(where) as handle:
@@ -206,9 +208,6 @@ class Store:
             note(f"the entry {where} for {path} is ignored and rebuilt by a full read ({type(error).__name__}: "
                  f"{error})")
             return None
-        if entry.code != self.code and not self.told:  # one note: a session holds hundreds of entries
-            self.told = True
-            note(f"entries kept by other parsing code are rebuilt by a full read, first the one for {path}")
         return entry if entry.code == self.code else None
 
     def save(self, path: Path, entry: Entry) -> None:

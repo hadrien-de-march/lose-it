@@ -247,7 +247,7 @@ _rollup_review_conclusion() {
 # outage cannot accidentally promote standard PRs to the
 # velocity-override mode — but the error gets LOGGED so operators
 # can correlate "my ultramerge-labeled PR didn't trigger ultramerge"
-# with the specific gh failure (QTP #2262 MEDIUM: silent swallow
+# with the specific gh failure (QTP #2262: silent swallow
 # made debugging this opaque).
 # Daemon-orchestrated ultramerge HIGH defer.
 #
@@ -326,7 +326,7 @@ _lookup_existing_open_issue_by_title() {
   # and the closed issue would no longer re-trigger a follow-up PR. So a
   # CLOSED-only title match is treated as "no reusable issue": the caller
   # files a FRESH issue and the closed one stays as audit history
-  # (hstack#1104 agent-review HIGH). The CLOSED-only case is logged, not
+  # (hstack#1104). The CLOSED-only case is logged, not
   # silent. OPEN matches: oldest number wins (deterministic on a race).
   local parent_pr="${1:-}" issue_title="${2:-}"
   if [[ -z "$parent_pr" || -z "$issue_title" ]]; then

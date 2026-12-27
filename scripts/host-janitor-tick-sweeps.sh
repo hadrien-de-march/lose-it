@@ -154,7 +154,7 @@ fi
 # world-readable temp directory under a predictable name, available to every
 # other job running as this user on the shared host. Registering the file for
 # trap cleanup mitigated the ordinary exits and could not, by construction,
-# mitigate the one that matters (agent-review HIGH on #1688).
+# mitigate the one that matters (#1688).
 #
 # A command substitution keeps it in this shell only, which removes the failure
 # mode rather than narrowing it -- and with it the entire secret-file cleanup

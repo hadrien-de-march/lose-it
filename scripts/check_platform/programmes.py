@@ -10,7 +10,8 @@ A repository that does not ship the check reads NA.
 ONE ROW PER PROGRAMME (OPERATOR 2026-12-09: an unfinished programme is a WARN on the board, in every hstack
 repository): ``programme/<id>`` is WARN while the programme is open and moving, FAIL when stalled, NA when
 done or paused, UNKNOWN for a header that cannot be read; ``programmes_goal`` is the goal count line of
-``standing_programmes_kpi.py``. ``programmes_in_flight`` stays as the aggregate verdict of the check, unchanged.
+``standing_programmes_kpi.py``, and ``programmes_ping`` says whether the stall messages are sent
+(:mod:`programme_ping_row`). ``programmes_in_flight`` stays as the aggregate verdict of the check, unchanged.
 """
 
 from __future__ import annotations
@@ -20,11 +21,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from check_platform import open_listing
+from check_platform import open_listing, programme_ping_row
 from check_platform.context import Context, guarded, run_command
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "programmes"
+PLACE = 10
 ROW = "programmes_in_flight"
 SCRIPT = "check_standing_programmes.py"
 KPI_SCRIPT = "standing_programmes_kpi.py"
@@ -161,4 +163,5 @@ def collect(ctx: Context) -> list[Row]:
     if not (ctx.scripts_dir / SCRIPT).is_file():
         return [Row(ROW, SECTION, Status.NA, f"scripts/{SCRIPT} is not shipped in this repository", "no target")]
     return (guarded(ROW, SECTION, TARGET, lambda: _row(ctx))
-            + guarded(GOAL_ROW, SECTION, PROGRAMME_TARGET, lambda: _programme_rows(ctx)))
+            + guarded(GOAL_ROW, SECTION, PROGRAMME_TARGET, lambda: _programme_rows(ctx))
+            + programme_ping_row.collect(ctx))

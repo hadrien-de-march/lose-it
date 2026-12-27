@@ -2,7 +2,7 @@
 """The collect JOURNAL: writing it, reading it, and resolving one left behind.
 
 Split out of ``_ci_audit_collect`` when that module crossed the 400-line budget
-(review of hstack#1604). The seam is a real responsibility, not a line count:
+(hstack#1604). The seam is a real responsibility, not a line count:
 ``--collect`` folds fragments into the audit, and everything here exists for the
 case where it did not finish -- the record of intent, and the rules for reading
 that record afterwards.
@@ -54,8 +54,7 @@ def _audit_digest(audit_path: Path) -> str:
     records digests of TEXT (``folded`` only ever exists as text), while both
     comparisons read raw BYTES -- so on a CRLF audit the two could never match:
     the concurrent-edit guard reported every collect as raced and aborted it,
-    and the crash-recovery path could resolve neither state (review of
-    hstack#1604).
+    and the crash-recovery path could resolve neither state (hstack#1604).
 
     Text, because that is the form the folded document is built in and the form
     the journal already stores. A line-ending change alone is then not a
@@ -74,7 +73,7 @@ def _journal_presence(journal: Path) -> bool:
     and a collect walked straight past an interrupted run record -- the one
     case the record exists for. A path that exists and is not a regular file
     is a broken state, and it now says so instead of reading as absence
-    (review of hstack#1604). A symlink to a real journal is refused for the
+    (hstack#1604). A symlink to a real journal is refused for the
     same reason the fragments directory refuses one: the recovery unlinks
     what it resolves, and following a link would unlink a file nobody named.
     """
@@ -112,7 +111,7 @@ def _write_journal(journal: Path, record: dict[str, str | dict[str, str]]) -> No
     -- any path the collector can write -- fill it with the journal, consume
     the fragments, then unlink only the symlink and report success. O_NOFOLLOW
     fails on the symlink itself, so the run stops before a fragment is touched
-    instead of writing through it (round-6 review).
+    instead of writing through it.
     """
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
@@ -140,8 +139,7 @@ def _read_journal(journal: Path) -> tuple[dict[str, str], str, str]:
         # O_NOFOLLOW on the READ as well. The write side refuses a symlink at
         # this path; a read that follows one accepts a journal somebody else
         # controls, and a journal is the list of fragments recovery deletes.
-        # Refusing one end and trusting the other is not a contract
-        # (round-15 review).
+        # Refusing one end and trusting the other is not a contract.
         descriptor = os.open(journal, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
         raise SystemExit(
@@ -166,15 +164,14 @@ def _resolve_fragment_path(fragments_dir: Path, journal: Path, name: str) -> Pat
     """A journal entry as a path, refusing anything that escapes the directory.
 
     A journal is a FILE, and a file is not a capability: without this, a
-    crafted one turned recovery into an arbitrary unlink (review of
-    hstack#1604).
+    crafted one turned recovery into an arbitrary unlink (hstack#1604).
     """
 
     candidate = fragments_dir / name
     # Containment is not identity. A journal naming ``README.md`` passed
     # every check here -- it IS a direct child of the directory -- so
     # recovery claimed it by rename, deleted it, removed the journal and
-    # reported success (agent-review HIGH on #1604). The journal is only
+    # reported success (#1604). The journal is only
     # ever written from fragment names, so anything that is not one is a
     # journal this program did not write.
     if not FRAGMENT_NAME_RE.match(name):
@@ -206,7 +203,7 @@ def _remove_folded_fragments(
     shape -- in each of the three tightenings it went through -- was two
     pathname operations, and an editor or a rebase that atomically replaced
     the fragment between them had the NEW inode deleted unread while the audit
-    held the OLD body (round-29 review). ``_claim`` moves the inode out from
+    held the OLD body. ``_claim`` moves the inode out from
     under its name in one syscall; everything after that acts on a private
     name nothing else writes, so no window remains between "this is the inode
     that was folded" and "delete it". A replacement written after the claim
@@ -263,7 +260,7 @@ def _finish_interrupted_collect(audit_path: Path, fragments_dir: Path) -> None:
     it in the document, and every version was wrong in a new way -- being
     wrong meant DELETING a fragment whose entry was never written. The
     document cannot answer the question: two identical rows are
-    indistinguishable from one row folded twice (review of hstack#1604).
+    indistinguishable from one row folded twice (hstack#1604).
 
     So the answer is recorded. The journal holds the digest of the audit
     BEFORE the fold and AFTER it, and the current file says which state the
@@ -312,16 +309,16 @@ def _discard_unfolded_journal(
     Unless one of them is GONE. A rebase or a manual cleanup between the crash
     and this run removes a fragment whose entry was never folded, and deleting
     the journal then destroys the only record that the entry ever existed: the
-    run exits 0 having quietly lost a deferral (review of hstack#1604). The
+    run exits 0 having quietly lost a deferral (hstack#1604). The
     journal is the evidence, so it is not discarded while it is still the only
     thing that knows.
     """
     # Resolved, not joined. `fragments_dir / name` answers about whatever the
     # name points at, so a journal naming `../../victim.txt` was "accounted
     # for" whenever that OUTSIDE file happened to exist -- and the journal, the
-    # only record of the unfolded entry, was then deleted on its word (round-26
-    # review). The resolver refuses any name that is not a plain filename in
-    # this directory, which is the same rule the deletion path already applies.
+    # only record of the unfolded entry, was then deleted on its word. The
+    # resolver refuses any name that is not a plain filename in this directory,
+    # which is the same rule the deletion path already applies.
     missing = sorted(
         name
         for name in recorded

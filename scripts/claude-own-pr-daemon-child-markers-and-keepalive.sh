@@ -11,7 +11,7 @@
 # SIGTERM the child recorded in ONE marker, or diagnose why it cannot be.
 #
 # Extracted so the marker loop reads as the three decisions it makes rather
-# than as one 37-line block (review of hstack#1592). Reads and writes
+# than as one 37-line block (hstack#1592). Reads and writes
 # cmd_stop's counters and arrays through bash's dynamic scope, exactly as the
 # inline body did.
 # The signalable PID a marker holds, printed on stdout.
@@ -19,13 +19,13 @@
 # Returns non-zero when the marker cannot be read or holds something that is
 # not a PID -- both of which mean the child is UNKNOWN, so both increment
 # ``stranded`` and neither removes the marker. Split from the signalling
-# itself so each function answers one question (review of hstack#1592).
+# itself so each function answers one question (hstack#1592).
 # The signalable PID a marker holds, published in ``_marker_child_pid``.
 #
 # Returns non-zero when the marker cannot be read or holds something that is
 # not a PID -- both of which mean the child is UNKNOWN, so both increment
 # ``stranded`` and neither removes the marker. Split from the signalling so
-# each function answers one question (review of hstack#1592).
+# each function answers one question (hstack#1592).
 #
 # The answer comes back through a VARIABLE, not stdout: ``$( )`` would run
 # this in a subshell and discard the ``stranded`` increments with it. The
@@ -34,13 +34,13 @@
 # second ``STRANDED ...`` line (see _own_pr_mark_stranded), and every reader
 # that took the WHOLE file as the pid rejected such a marker as malformed --
 # the poll loop then swept it and launched a second writer for a PR whose
-# first child nobody could end (round-14 review HIGH on hstack#1633).
+# first child nobody could end (hstack#1633).
 # rc=1 and the failure LOGGED (path + error) when the marker cannot be read:
 # an unreadable marker is not an empty one. Reading it as "no pid" let the poll
 # sweep and ``drive_pr`` delete a marker that may still protect a live child
-# (round-15 review HIGH on hstack#1633).
-# What the supervisor a marker names is doing, from the first line a checked
-# read already produced ($1 marker path, $2 that raw first line). THREE answers:
+# (hstack#1633). What the supervisor a marker names is doing, from the first
+# line a checked read already produced ($1 marker path, $2 that raw first line).
+# THREE answers:
 #
 #   rc=0 ALIVE            -- a writer is on this PR; do not start another.
 #   rc=1 GONE             -- proven absent; the marker may be retired.
@@ -50,8 +50,7 @@
 #
 # Only a NONEMPTY line that parsed as a pid used to trigger the protective skip,
 # so a truncated marker fell through to ``rm -f`` and a second writer launched
-# beside a session that was still running (agent-review HIGH on hstack#1633
-# round 31).
+# beside a session that was still running (hstack#1633).
 _own_pr_marker_pid_state() {
   local marker="$1" raw="$2" pid="" alive_rc=0
   if [[ -z "${raw//[[:space:]]/}" ]]; then
@@ -79,8 +78,7 @@ _own_pr_marker_pid() {
 # ``_MARKER_NOTE`` (its ``STRANDED ...`` line, or empty); rc=1 with the failure
 # LOGGED when it cannot be read. Every reader takes BOTH from this one read: a
 # second, unchecked read between "note" and "pid" let a marker that became
-# unreadable in between read as "no pid" and be removed (round-16 review HIGH
-# on hstack#1633).
+# unreadable in between read as "no pid" and be removed (hstack#1633).
 _MARKER_PID=""
 _MARKER_NOTE=""
 _own_pr_read_marker() {
@@ -97,7 +95,7 @@ _own_pr_read_marker() {
   [[ "$rest" == "$raw" ]] && return 0
   # ``|| true`` over the whole extraction turned a grep that could not RUN
   # into "no note", so a stranded marker read as ordinary state and the poll
-  # loop could launch a second writer (round-17 review MEDIUM on hstack#1633).
+  # loop could launch a second writer (hstack#1633).
   # grep's rc is now classified: 0 match, 1 no match (the only clean "no
   # note"), anything else is a failure that fails CLOSED like an unreadable
   # marker. The bash-only line split above replaces the ``sed`` whose failure
@@ -116,7 +114,7 @@ _own_pr_read_marker() {
 # The ``STRANDED ...`` note of a marker (rc=0, possibly empty), or rc=1 with
 # the failure LOGGED when the marker cannot be read -- "readable, no note" and
 # "unreadable" are different answers, and only the first may be acted on as
-# "nothing is stranded here" (round-15 review HIGH on hstack#1633).
+# "nothing is stranded here" (hstack#1633).
 _own_pr_marker_stranded_note() {
   _own_pr_read_marker "$1" || return 1
   printf '%s\n' "$_MARKER_NOTE"
@@ -128,11 +126,11 @@ _own_pr_marker_stranded_note() {
 # The note carries the child's IDENTITY (start instant + launch argv) after
 # the human-readable head, TAB-separated, because the record it points at may
 # not exist: when record creation failed, the note is the only handle a later
-# stop has, and a pid alone is not an identity (round-17 review HIGH on
-# hstack#1633). ``_own_pr_note_identity`` parses it back.
-# The process group the wrapper $1 is a MEMBER of, when that group is provably
-# its own claude child's rather than this daemon's. rc=1 when it is not
-# knowable, which is NOT the same as "there is no group" (see the caller).
+# stop has, and a pid alone is not an identity (hstack#1633).
+# ``_own_pr_note_identity`` parses it back. The process group the wrapper $1
+# is a MEMBER of, when that group is provably its own claude child's rather
+# than this daemon's. rc=1 when it is not knowable, which is NOT the same as
+# "there is no group" (see the caller).
 #
 # The wrapper does not LEAD its group: the child execs claude as a group leader
 # and the wrapper then JOINS it, so the group id is the CHILD's pid -- a number
@@ -156,7 +154,7 @@ _own_pr_mark_stranded() {
   local marker="$1" claude_pid="$2" record="$3" token="${4:-}" argv="${5:-}" err="" group=""
   # Read WHILE the session is still there: once the wrapper is gone the group it
   # joined can no longer be asked for, and the group is the only handle on
-  # descendants that outlive it (agent-review HIGH on hstack#1633). ``unknown``
+  # descendants that outlive it (hstack#1633). ``unknown``
   # is written explicitly rather than omitted, so a later reader can tell a note
   # that could not establish the group from one written before this field
   # existed -- both keep the marker, and each says which it was.
@@ -172,21 +170,21 @@ _own_pr_mark_stranded() {
 # loop for as long as the stranded session $3 is still there. A stranded child
 # still holds the checkout, so the cross-worktree exclusion must outlive the
 # supervisor that could not end it; releasing it let the next poll (or a peer
-# daemon) launch a second writer onto a PR still being mutated (round-14 review
-# HIGH on hstack#1633). The lease then expires by its own TTL once the session
-# is gone and this loop stops beating.
+# daemon) launch a second writer onto a PR still being mutated (hstack#1633).
+# The lease then expires by its own TTL once the session is gone and this loop
+# stops beating.
 #
-# "Still there" is an IDENTITY, not a process group and not a bare pid (round-27
-# and round-28 review HIGHs). The pid is the resident wrapper's; it is watched
-# through the same start-instant + launch-argv identity every other reader uses,
-# so a recycled number stops the keep-alive instead of renewing this PR's lease
-# for ever from whatever now holds it. When the identity stops matching -- or
-# cannot be read -- the loop says so and STOPS renewing, and the lease expires
-# by its TTL, which is the correct outcome and not a failure.
+# "Still there" is an IDENTITY, not a process group and not a bare pid. The pid
+# is the resident wrapper's; it is watched through the same start-instant +
+# launch-argv identity every other reader uses, so a recycled number stops the
+# keep-alive instead of renewing this PR's lease for ever from whatever now
+# holds it. When the identity stops matching -- or cannot be read -- the loop
+# says so and STOPS renewing, and the lease expires by its TTL, which is the
+# correct outcome and not a failure.
 #
 # The loop does NOT stop on a transient heartbeat failure -- one ``|| exit``
 # abandoned the lease on the first hiccup, it then expired while the child
-# lived, and a peer could acquire the PR (round-15 review HIGH). It stops when
+# lived, and a peer could acquire the PR. It stops when
 # the session is gone, when its identity no longer matches, or when the lease is
 # AUTHORITATIVELY not ours (see _own_pr_stranded_heartbeat_once). Its stderr
 # goes to the daemon log, never to /dev/null.
@@ -237,8 +235,8 @@ _own_pr_wait_for_ready() {
   # VALIDATED before it reaches arithmetic. An override that is not a positive
   # whole number aborted the daemon inside (( )) at the very moment a keep-alive
   # was starting, instead of producing the refusal this function exists for
-  # (agent-review MEDIUM on hstack#1633 round 36) -- the same defect the
-  # heartbeat interval had, at the knob introduced to fix it.
+  # (hstack#1633) -- the same defect the heartbeat interval had, at the knob
+  # introduced to fix it.
   if [[ ! "$limit" =~ ^[0-9]+$ ]] || (( 10#$limit < 1 )); then
     log_err "${subject}: OWN_PR_LEASE_READY_POLLS='${limit}' is not a positive whole number of polls; falling back to 150"
     limit=150
@@ -247,8 +245,7 @@ _own_pr_wait_for_ready() {
   # spelled base ten and the bound below did not, so ``08`` passed validation
   # and then made every ``(( polls >= limit ))`` error out and take its false
   # branch -- and this wait loops for ever instead of timing out on a child
-  # that never reports itself running (agent-review HIGH on hstack#1633
-  # round 44).
+  # that never reports itself running (hstack#1633).
   limit=$(( 10#$limit ))
   if [[ ! "$gap" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
     log_err "${subject}: OWN_PR_LEASE_READY_POLL='${gap}' is not a number of seconds; falling back to 0.2"
@@ -284,7 +281,7 @@ _own_pr_wait_for_ready() {
 # ``_own_pr_keepalive_confirm`` time out and KILL this keeper, so the lease
 # expired by TTL and a peer writer could take the checkout -- the outcome the
 # keeper exists to prevent, produced by the code meant to preserve it
-# (agent-review HIGH on hstack#1633 round 39). Silence cannot be a message to a
+# (hstack#1633). Silence cannot be a message to a
 # reader whose only failure mode is silence.
 _own_pr_keepalive_signal_ready() {
   local ready="${1:-}" state="${2:-holding}"
@@ -299,7 +296,7 @@ _own_pr_keepalive_signal_ready() {
   # The diagnostic is KEPT and the failure is REPORTED. Discarding both, then
   # returning success, left a child that could not signal readiness running
   # untracked while its launcher timed out and could start a fallback keep-alive
-  # beside it (agent-review MEDIUM on hstack#1633 round 39).
+  # beside it (hstack#1633).
   local _ready_err=""
   # The GROUP is what gets 2>&1: writing ``$(: >"$ready" 2>&1)`` sends stderr
   # into the file as well, capturing nothing (shellcheck SC2328).
@@ -308,7 +305,7 @@ _own_pr_keepalive_signal_ready() {
     # before ``printf`` can fail, so a failure leaves an EMPTY readiness file --
     # and the launcher's wait answers on the file EXISTING. Leaving it there
     # signals readiness on behalf of a child that is about to exit
-    # (agent-review HIGH on hstack#1633 round 40).
+    # (hstack#1633).
     rm -f "$ready" 2>/dev/null || true
     log_err "drive_pr: a lease keep-alive could not write its readiness file ${ready} (${_ready_err:-no diagnostic}); the partial file is removed and it is reporting failure so the child exits rather than running untracked"
     return 1
@@ -334,7 +331,7 @@ _own_pr_keepalive_signal_ready() {
 # tells a permissions denial from an I/O error or a read-only filesystem, so
 # the refusals could name the path and the consequence but never the CAUSE,
 # leaving an operator with one sentence for three different remedies
-# (agent-review MEDIUM on hstack#1633 round 45).
+# (hstack#1633).
 #
 # Both readiness paths clear through here, so neither can drift back to a
 # silent `rm`. Sets `_OWN_PR_READY_RM_ERR` to rm's output, flattened to one
@@ -365,8 +362,7 @@ _own_pr_keepalive_prepare() {
   # So it must be GONE before the fork. ``mktemp`` created it, and an unlink
   # that failed would leave the wait satisfied on its first look -- reporting a
   # keep-alive running whether or not one ever started, which is the whole
-  # failure this handshake exists to catch (agent-review MEDIUM on hstack#1633
-  # round 35).
+  # failure this handshake exists to catch (hstack#1633).
   #
   # Checked by ABSENCE rather than by rm's status: what matters is the state of
   # the path, and a caller that races us to remove it is a success here, not an

@@ -13,7 +13,7 @@ list`` / ``gh workflow run`` / ``gh api`` calls in ``main_ci_slot.py`` carry a
 process's CWD alone. Without ``os.chdir``ing into ``--repo-root`` first,
 running the CLI from repository B with ``--repo-root`` pointing at A would
 survey and dispatch on B while reading and writing A's ledger — silently
-evicting B's runs and leaving A's merges unverified (review HIGH on #2262).
+evicting B's runs and leaving A's merges unverified (#2262).
 Every path argument is resolved to absolute FIRST, so a relative
 ``--ledger``/``--config`` keeps meaning what the caller typed against the
 ORIGINAL working directory, not the new one.
@@ -23,11 +23,11 @@ ORIGINAL working directory, not the new one.
 ``main_ci_slot.default_target()`` — each an INDEPENDENT caller of it — would
 otherwise ignore ``args.config`` entirely: two callers selecting the same
 ledger through different ``--config`` entry points could hold DIFFERENT locks,
-letting concurrent ledger rewrites erase a pending SHA (the other review HIGH
-on #2262). ``_pin_config_env`` freezes the resolved path into that env var
-once, here, before any lock/slot helper runs — skipped only when the path is
-neither explicit nor an existing file, preserving ``default_target()``'s "no
-config, warn once, use defaults" behaviour for a checkout with none.
+letting concurrent ledger rewrites erase a pending SHA (the other defect of
+#2262). ``_pin_config_env`` freezes the resolved path into that env var once,
+here, before any lock/slot helper runs — skipped only when the path is neither
+explicit nor an existing file, preserving ``default_target()``'s "no config,
+warn once, use defaults" behaviour for a checkout with none.
 
 Guard test: tests/test_main_ci_batch.py
 """
@@ -117,7 +117,7 @@ def _apply_config_env_override(args: argparse.Namespace) -> bool:
     """``MAIN_CI_HSTACK_CONFIG`` wins over auto-discovery, exactly like a
     literal ``--config`` — a direct Python invocation with no ``--config``
     must not silently fall back to the checkout's default ``.hstack.yaml``
-    and discard the caller's environment-selected policy (review HIGH): the
+    and discard the caller's environment-selected policy: the
     shell entry point already turns the env var into ``--config`` before
     invoking this CLI, so both entry points must agree. Returns whether the
     resulting ``args.config`` is EXPLICIT (CLI flag or env var), never

@@ -165,7 +165,7 @@ def _service_identity(
     # OUTRANKS the verdict without REPLACING it: ``or`` discarded a fully built
     # inside-root observation and its evidence whenever a declared plist had
     # also changed label, leaving the operator the one message that says
-    # nothing about what the kernel saw (review round 2 of hstack#1542). The
+    # nothing about what the kernel saw (hstack#1542). The
     # combined error keeps the stale error's TYPE, which is what selects exit 5.
     error = _seam()._both_reasons(
         _seam()._stale_declaration_error(verdict.label, path, declared_skips), verdict.error

@@ -17,13 +17,13 @@ if [[ "$ports_used_ok" -eq 1 && "$port_range_ok" -eq 1 && "$tw_local_ok" -eq 1 &
         last_epoch=0
       fi
       if (( now_epoch - last_epoch > 600 )); then
-        # Launch the reclaim helper and CONFIRM it actually started (round-11
-        # finding 1) BEFORE stamping the cooldown + recording the remediation. The
-        # bare fire-and-forget `( nohup python3 ... & )` returns 0 even when the exec
-        # or the log redirect fails immediately, so an unconfirmed launch would
-        # record a FALSE repair and stamp a 10-min cooldown that SUPPRESSES the next
-        # reclaim attempt during low port headroom. Verify (a) the log opens for
-        # append, (b) any marker left by an earlier reclaim can be cleared, and
+        # Launch the reclaim helper and CONFIRM it actually started BEFORE stamping
+        # the cooldown + recording the remediation. The bare fire-and-forget `( nohup
+        # python3 ... & )` returns 0 even when the exec or the log redirect fails
+        # immediately, so an unconfirmed launch would record a FALSE repair and stamp
+        # a 10-min cooldown that SUPPRESSES the next reclaim attempt during low port
+        # headroom. Verify (a) the log opens for append, (b) any marker left by an
+        # earlier reclaim can be cleared, and
         # (c) the reclaim RECORDS ITS OWN START in that marker — an event the
         # reclaim emits, not a `ps` sample taken at a wall-clock instant a loaded
         # host can miss (hstack#1520). The reclaim itself stays ASYNCHRONOUS; only
@@ -37,7 +37,7 @@ if [[ "$ports_used_ok" -eq 1 && "$port_range_ok" -eq 1 && "$tw_local_ok" -eq 1 &
         elif ! _tw_clear_err="$( { rm -f "$_tw_started"; } 2>&1 )" || [[ -e "$_tw_started" ]]; then
           problems+=("loopback-reclaim: cannot clear the previous start marker ${_tw_started}: ${_tw_clear_err:-it is still present after rm -f} — a stale marker would acknowledge a launch that never ran; refusing to launch; cooldown NOT stamped so the next tick retries")
         else
-          # Capture the launched pid DIRECTLY from $! (round-14 MEDIUM 1): a failed
+          # Capture the launched pid DIRECTLY from $!: a failed
           # pid-file write is no longer possible, and a stale read-only pidf can no
           # longer make an unrelated live process read as a running reclaim. nohup
           # execs in place, so $! is also the pid the reclaim records for itself.
@@ -200,14 +200,14 @@ THRASH_TICKS_FILE="$HB_DIR/.thrash-ticks"
 # start the count over so a stale count can never survive a gap or reboot.
 THRASH_TS_FILE="$HB_DIR/.thrash-ticks-ts"
 THRASH_STALE_SECS=180
-# Neutralize a persisted thrash streak whose ZEROING update just failed to land
-# (round-10 finding 4). A failed `echo 0 > THRASH_TICKS_FILE` leaves the PRIOR
-# non-zero count + its still-fresh sidecar timestamp intact, so a later
-# within-window thrashing tick would read that stale count, chain it to >=2, and
-# enter the destructive burst-drain gate DESPITE the intervening non-thrashing
-# observation. Drop BOTH the count file and its time-anchor sidecar so a stale
-# count can neither survive nor read fresh next tick; each removal is loud on
-# failure (a surviving count is the forbidden premature-drain direction).
+# Neutralize a persisted thrash streak whose ZEROING update just failed to land.
+# A failed `echo 0 > THRASH_TICKS_FILE` leaves the PRIOR non-zero count + its
+# still-fresh sidecar timestamp intact, so a later within-window thrashing tick
+# would read that stale count, chain it to >=2, and enter the destructive
+# burst-drain gate DESPITE the intervening non-thrashing observation. Drop BOTH
+# the count file and its time-anchor sidecar so a stale count can neither
+# survive nor read fresh next tick; each removal is loud on failure (a surviving
+# count is the forbidden premature-drain direction).
 _thrash_neutralize_stale_count() {
   local _ttn_err _ttnts_err
   # Do NOT gate the removal on `[[ -e ]]`: `[[ -e "$file" ]]` on an unsearchable
@@ -253,7 +253,7 @@ if [[ "$governor_load_ok" -eq 1 && "$ncpu" =~ ^[0-9]+$ && "$load_limit" -gt 0 ]]
   governor_thrashing=1
 fi
 if [[ "${hb_dir_writable:-1}" -ne 1 ]]; then
-  # round-14 HIGH 2/3: §0 found $HB_DIR unwritable — the thrash-streak counter can
+  # §0 found $HB_DIR unwritable — the thrash-streak counter can
   # be neither advanced nor neutralized this tick, so fail CLOSED. Force
   # thrash_ticks=0 (the drain gate requires >=2, so no burst drain / tree-kill can
   # fire) and DO NOT touch $THRASH_TICKS_FILE below (a failed neutralizing rm would
@@ -278,17 +278,16 @@ elif [[ "$governor_thrashing" -eq 1 ]]; then
       fi
     fi
   fi
-  # Time-anchor the streak via the shared _streak_ts_fresh helper (round-7
-  # finding 1 + round-8 finding 3 + round-9 finding 1). A stored count only
-  # proves a CONSECUTIVE streak when the prior observation is recent AND not in
-  # the future AND the CURRENT epoch is itself trustworthy; a non-numeric "now",
-  # or a missing / unreadable / non-numeric / FUTURE-dated / stale sidecar, all
-  # force the streak to restart, so neither a gap/reboot, a corrupt future
-  # timestamp, NOR a bad `date +%s` can chain a stale count into the >=2 drain
-  # gate on the first high tick. The helper now validates the "now" itself
-  # (round-9 finding 1), so this call is NO LONGER pre-guarded on `$_tt_now`
-  # numeric — a non-numeric now flows through the helper to RESET, never past it
-  # to advance. Only surface when a REAL streak (count>0) is discarded — a fresh
+  # Time-anchor the streak via the shared _streak_ts_fresh helper. A stored
+  # count only proves a CONSECUTIVE streak when the prior observation is recent
+  # AND not in the future AND the CURRENT epoch is itself trustworthy; a
+  # non-numeric "now", or a missing / unreadable / non-numeric / FUTURE-dated /
+  # stale sidecar, all force the streak to restart, so neither a gap/reboot, a
+  # corrupt future timestamp, NOR a bad `date +%s` can chain a stale count into
+  # the >=2 drain gate on the first high tick. The helper now validates the
+  # "now" itself, so this call is NO LONGER pre-guarded on `$_tt_now` numeric —
+  # a non-numeric now flows through the helper to RESET, never past it to
+  # advance. Only surface when a REAL streak (count>0) is discarded — a fresh
   # count==0 needs no note. The non-numeric `date +%s` is also surfaced below.
   if [[ "$((10#$_tt_raw))" -gt 0 ]] \
      && ! _tt_stale_why="$(_streak_ts_fresh "$_tt_now" "$THRASH_TS_FILE" "$THRASH_STALE_SECS")"; then
@@ -310,7 +309,7 @@ elif [[ "$governor_thrashing" -eq 1 ]]; then
 else
   thrash_ticks=0
 fi
-# Persist the counter ONLY when $HB_DIR is writable (round-14 HIGH 2/3): under an
+# Persist the counter ONLY when $HB_DIR is writable: under an
 # unwritable dir this write (and any neutralize) would fail anyway, and the §0 gate
 # already forced thrash_ticks=0 + surfaced the fault, so skip it (a `&&`-guard, not a
 # wrapping if/fi, so the persisted-block slice boundary is unchanged) rather than emit
@@ -318,10 +317,10 @@ fi
 if [[ "${hb_dir_writable:-1}" -eq 1 ]] && ! _ttw_err="$( { echo "$thrash_ticks" > "$THRASH_TICKS_FILE"; } 2>&1 )"; then
   problems+=("thrash-ticks counter WRITE failed at ${THRASH_TICKS_FILE}: $(printf '%s' "${_ttw_err:-<no stderr>}" | tr '\n' ' ') — the governor's consecutive-tick confirmation cannot accumulate while this persists")
   # A FAILED ZEROING update (thrash_ticks==0, a non-thrashing tick) must not leave
-  # the prior non-zero count on disk to chain into the drain gate (round-10
-  # finding 4). Use `|| helper` (never `if/fi`) so the persisted-block slice
-  # boundary is unchanged. A failed ACCUMULATING write leaves a LOWER stale count,
-  # which only DELAYS a drain (the safe direction), so it needs no neutralize.
+  # the prior non-zero count on disk to chain into the drain gate. Use `|| helper`
+  # (never `if/fi`) so the persisted-block slice boundary is unchanged. A failed
+  # ACCUMULATING write leaves a LOWER stale count, which only DELAYS a drain (the
+  # safe direction), so it needs no neutralize.
   [[ "$thrash_ticks" -ne 0 ]] || _thrash_neutralize_stale_count
 fi
 # Enumerate burst runners two ways: loaded/root plists AND live listener procs

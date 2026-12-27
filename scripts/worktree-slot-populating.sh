@@ -76,7 +76,7 @@ slot_populating_lock_dir_readable() {
 }
 
 # 0 unless LOCK_DIR is a directory this reader cannot search (another user's claim on a shared host): its marker
-# cannot be read, which is not "no marker". Said on stderr (#5723 review round 3).
+# cannot be read, which is not "no marker". Said on stderr (#5723).
 slot_populating_lock_searchable() {
   [[ ! -d "$1" || -x "$1" ]] && return 0
   printf "ERROR: worktree-claim: cannot search the claim lock '%s', so whether its claim is still populating cannot be read; it is kept as populating.\n" "$1" >&2

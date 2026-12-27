@@ -260,16 +260,16 @@ log() {
 # that blocks CI on every open PR in the fleet. Two byte-identical, test-locked
 # blocks are the smaller risk.
 disposition_digest_tool_path() {
-  local helper_dir=""
+  local helper_dir="" tool=""
   helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if [[ -f "${helper_dir}/agent-review.sh" ]]; then
-    printf '%s\n' "${helper_dir}/agent-review.sh"
-    return 0
-  fi
-  # A consumer that adopted only the ci template group carries the reviewer at
-  # .github/agent-review.sh instead. Neither path present is a refusal in the
-  # helper below, never a silent pass.
-  printf '%s\n' "${helper_dir}/../.github/agent-review.sh"
+  # The first copy whose parser has the mode (a consumer's own may lack it). One that grep fails on: a name no file has.
+  for tool in "${helper_dir}/agent-review.sh" "${helper_dir}/../.github/agent-review.sh"; do
+    [[ -f "$tool" ]] || continue
+    grep -e '^[[:space:]]*--disposition-issue-digest)' "$tool" >/dev/null && break
+    [[ $? == 1 ]] || { tool+="/(grep cannot read it)"; break; }  # the helper below then refuses and names it
+    tool+="/(it has no digest mode)"  # the last copy: refused and named too
+  done
+  printf '%s\n' "$tool"
 }
 
 verify_disposition_issue_digests() {
@@ -313,7 +313,7 @@ RUN_LINE = re.compile(r"^\*\*Run:\*\*[ \t]+(.+)", re.MULTILINE)
 # no run-id pattern here: a re-run reuses its run id across attempts, so run-id
 # equality proves nothing about WHICH attempt posted a comment, and accepting it
 # as a fallback let a superseded attempt digest stand in for the authoritative
-# one (hstack#1533 round 10). An unmatchable job id is an UNBOUND clearance.
+# one (hstack#1533). An unmatchable job id is an UNBOUND clearance.
 JOB_ID_IN_LINK = re.compile(r"/actions/runs/[0-9]+/job/([0-9]+)")
 # The Agent Review rollup rows the merge gate accepts as review authority. Kept
 # EQUAL to _AGENT_REVIEW_CHECK_NAMES / _MANUAL_AGENT_REVIEW_CHECK_NAMES in that
@@ -333,7 +333,7 @@ DISPOSITION_DIR = "docs/dispositions/"
 # issue-disposition class is decided by this pattern in both places: any OTHER
 # file under DISPOSITION_DIR -- a README, an index, a template -- gets no digest
 # from the reviewer, so requiring a binding for it would refuse a legitimate doc
-# PR forever with no way to satisfy the gate (hstack#1533 round 10).
+# PR forever with no way to satisfy the gate (hstack#1533).
 RECORD_RE = re.compile(r"^docs/dispositions/(\d+)(?:-[^/]*)?\.md$")
 # The verdict-body shapes and head-SHA lines the finding-aware merge gate accepts
 # as review authority, copied VERBATIM from that gate (a test compares each
@@ -619,7 +619,7 @@ def _review_row_recency(row):
     # GitHub ``startedAt`` timestamps are ISO-8601 UTC strings, so lexical
     # ordering is chronological.  Completion time and rollup array order do
     # not prove which attempt STARTED later and must never resolve conflicting
-    # verdicts (hstack#1392 review round 2).
+    # verdicts (hstack#1392).
     return row["started_at"]
 
 
@@ -667,7 +667,7 @@ def _select_fail_closed_review_row(rows):
             # same-timestamp manual blocker (e.g. an infrastructure FAILURE with
             # no deferral comment) that must fail closed. A manual review is not
             # part of the MEDIUM-deferral mechanism, so preferring it can only
-            # tighten the gate, never wave a block through (hstack#1392 HIGH 2).
+            # tighten the gate, never wave a block through (hstack#1392).
             (row["name"].strip().lower() in _MANUAL_AGENT_REVIEW_CHECK_NAMES)
             if has_blocker
             else (row["name"].strip().lower() not in _MANUAL_AGENT_REVIEW_CHECK_NAMES),
@@ -884,7 +884,7 @@ def gate_bound_verdict_candidates(bodies, pr_row):
     #                    publication from a stale verdict of an earlier review
     #                    of the same SHA.
     #
-    # Round 13 read that window proof as an identity and admitted every
+    # An earlier form read that window proof as an identity and admitted every
     # exact-head verdict under a SUCCESS status. It is not one. On a same-SHA
     # rerun whose own verdict is missing or deleted, the surviving older
     # digest-bearing PASS was then accepted, so restoring the disposed issue to
@@ -1149,7 +1149,7 @@ preflight_merge_gate_knob_lines() {
 # NEUTRAL, as ``<name>: status=<s> conclusion=<c>``. Under the base merge.gate
 # review gate (hstack#6696) these gate nothing; the caller only names them.
 preflight_lanes_not_green() {
-  # A manual review name is a review only as a CheckRun, as in the gating selector above (hstack#1392 HIGH 2).
+  # A manual review name is a review only as a CheckRun, as in the gating selector above (hstack#1392).
   printf '%s' "$1" | jq -r '
     def review($n): ($n | ascii_downcase | gsub("^\\s+|\\s+$"; "")) as $x
       | if ($x | IN("agent pr review / review", "agent pr review (manual)")) then (.__typename // "") == "CheckRun"
@@ -1445,7 +1445,7 @@ EOF
     # Fail closed on malformed lease payload. A non-empty, non-{} JSON
     # that jq cannot parse must NOT silently fall through as "no lease"
     # — the lease gate is one of the few safeguards against two
-    # handlers racing the same merge. (KLLM PR #380 round-1 HIGH.)
+    # handlers racing the same merge. (KLLM PR #380)
     if [[ -n "$lease_json" && "$lease_json" != "{}" ]]; then
       if ! printf '%s' "$lease_json" | jq -e . >/dev/null 2>&1; then
         cat >&2 <<EOF
@@ -1531,7 +1531,7 @@ EOF
         # to the literal string ``"<redacted>"``. The compare would
         # mis-classify the real lease holder as another handler and
         # block the daemon/finish path from merging its own PR.
-        # (hstack#765 follow-up HIGH — round 4.)
+        # (hstack#765.)
         #
         # Use the ``check`` subcommand instead: it validates the
         # env-token against the lease server-side (without ever
@@ -1562,8 +1562,7 @@ EOF
             # "not owner" and fall through to the diagnostic block.
             # Any other rc (resolver crash, permission, OSError) is
             # an unexpected failure: surface loudly instead of
-            # silently classifying as "not owner". (hstack#765
-            # follow-up HIGH — round 4.)
+            # silently classifying as "not owner". (hstack#765.)
             cat >&2 <<EOF
 PRE-MERGE FAIL: pr-writer-lease.py check exited rc=$lease_check_rc
 on PR #$PR (lease store: $lease_script, repo-root: $lease_repo_root).
@@ -1852,8 +1851,8 @@ fi
 # Delimit the ar_check fields with the ASCII Unit Separator (U+001F), passed to
 # jq as $sep, NOT a tab: ``read`` with a whitespace IFS collapses the two
 # adjacent delimiters emitted for an EMPTY job_id (a run-only CheckRun authority)
-# and shifts run_id into ar_job_id, killing the run-id binding tier (hstack#1392
-# HIGH 1). A non-whitespace separator preserves empty fields positionally.
+# and shifts run_id into ar_job_id, killing the run-id binding tier
+# (hstack#1392). A non-whitespace separator preserves empty fields positionally.
 _us=$(printf '\037')
 ar_check="$(printf '%s' "$pr_json" | jq -r --arg sep "$_us" '
   def normalized_name($name):
@@ -2047,7 +2046,7 @@ if [[ ( "$ar_name_normalized" == "agent pr review / review" \
         || "$ar_name_normalized" == "agent pr review (manual)" ) \
       && "$ar_status" == "COMPLETED" \
       && "$ar_conclusion" == "SUCCESS" ]]; then
-  # hstack#1392 (HIGH 3): carry the selected mirror's publication timestamp
+  # hstack#1392: carry the selected mirror's publication timestamp
   # (``started_at``) alongside its state, so the ordering proof below can reject
   # a SUCCESS mirror published BEFORE the selected manual attempt started.
   ar_verdict="$(printf '%s' "$pr_json" | jq -r '
@@ -2310,13 +2309,13 @@ walk_earlier_review_attempts() {
 # cite the head SHA. The existence check above (verdict_count) proves a same-SHA
 # bot verdict exists; this binding proves it is the SELECTED attempt's verdict.
 #
-# hstack#1392 (HIGH 2): this binding applies to BOTH SUCCESS and FAILURE
+# hstack#1392: this binding applies to BOTH SUCCESS and FAILURE
 # authorities. A completed FAILURE must not be authenticated by an older
 # attempt's PASS comment (infra-failure masking), and a selected manual SUCCESS
 # must not be authenticated by an OLDER-RUN bot PASS comment that only happens to
 # cite the same head SHA.
 #
-# hstack#1392 (HIGH 1): bind by CI JOB id — a comment carries the job link
+# hstack#1392: bind by CI JOB id — a comment carries the job link
 # (``/actions/runs/<run_id>/job/<job_id>``) that produced it and the selected
 # attempt exposes the same job id via its detailsUrl. The job id is regenerated
 # per re-run attempt, so binding by job id authenticates the EXACT attempt (a
@@ -2329,7 +2328,7 @@ walk_earlier_review_attempts() {
 # closed; missing timestamps cannot prove freshness).
 # Enforce binding when it is EVALUABLE, degrading safely otherwise:
 #   * the selected attempt exposes a job id (a real GitHub payload) — always
-#     enforce, for SUCCESS and FAILURE alike (closes hstack#1392 HIGH 2), OR
+#     enforce, for SUCCESS and FAILURE alike (hstack#1392), OR
 #   * a completed FAILURE — fail closed even without a job id: an infrastructure
 #     failure must never be authenticated by an older attempt's stale comment
 #     (the pre-hstack#1392 FAILURE freshness contract; the window fallback in the
@@ -2428,11 +2427,11 @@ if [[ "$ar_job_id" != "" || "$ar_conclusion" == "FAILURE" ]]; then
   fi
 fi
 if [[ "$binding_evaluable" == "true" && "$bound_verdict_count" == "0" ]]; then
-  # hstack#1392 (MEDIUM): name BOTH the selected attempt's job id and the job
+  # hstack#1392: name BOTH the selected attempt's job id and the job
   # id(s) observed on the same-SHA verdict comment(s), so a wrong-id / wrong-
   # attempt rejection is diagnosable from the log alone (``none`` = a legacy
   # comment carrying no job link; the window proof then governs).
-  # hstack#1392 (HIGH): read the observed job id from the dedicated ``**Run:**``
+  # hstack#1392: read the observed job id from the dedicated ``**Run:**``
   # metadata line, not the whole body — otherwise a finding QUOTING an unrelated
   # ``/actions/runs/<r>/job/<j>`` URL would be misreported as the comment's job id.
   if ! observed_job_ids="$(printf '%s' "$comments_json" \
@@ -2456,7 +2455,7 @@ if [[ "$binding_evaluable" == "true" && "$bound_verdict_count" == "0" ]]; then
              else "none" end)
         ] | (if length == 0 then "none" else (unique | join(",")) end)
       ' 2>&1)"; then
-    # hstack#1392 (MEDIUM): jq captured its own stderr into observed_job_ids via
+    # hstack#1392: jq captured its own stderr into observed_job_ids via
     # 2>&1; preserve that diagnostic in the log BEFORE overwriting it with the
     # ``unavailable`` fallback, so a failed diagnostic extraction is itself
     # diagnosable rather than silently reported as "unavailable".

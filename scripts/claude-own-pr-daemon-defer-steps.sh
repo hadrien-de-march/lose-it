@@ -120,7 +120,7 @@ _defer_create_tracking_issue() {
     return 0
   fi
   # ``|| true`` keeps a no-match ``grep`` (exit 1 under ``set -euo pipefail``) from aborting the daemon BEFORE
-  # the contextual parse-error branch below logs it loudly (hstack#1104 agent-review MEDIUM).
+  # the contextual parse-error branch below logs it loudly (hstack#1104).
   issue_number="$(printf '%s' "$issue_create_out" | grep -oE '/issues/[0-9]+' | grep -oE '[0-9]+$' | head -1 || true)"
   if [[ -z "$issue_number" ]]; then
     log_err "orchestrate-defer: PR #$pr — could not parse tracking-issue number from gh output: $(_clip_for_log "$issue_create_out")"
@@ -170,7 +170,7 @@ _defer_migrate_issue_labels() {
     return 0
   fi
   # Split with the jq exit status CAPTURED: a ``< <(jq ...)`` process substitution swallows a parse failure
-  # and builds a fieldless PATCH that leaves codex:fix attached while reporting success (agent-review MEDIUM).
+  # and builds a fieldless PATCH that leaves codex:fix attached while reporting success.
   if ! desired_labels_lines="$(printf '%s' "$desired_labels_json" | jq -r '.[]' 2>&1)"; then
     log_err "orchestrate-defer: PR #$pr — failed to parse migrated label set for reused tracking issue #${issue_number}: $(_clip_for_log "$desired_labels_lines")"
     __r__defer_migrate_issue_labels=1

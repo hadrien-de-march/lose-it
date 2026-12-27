@@ -19,7 +19,7 @@ hook_restore_debug_guard() {
   # Clearing the inherited guard above and then REFUSING left the shell with no
   # guard at all: re-sourcing with a stale declared repo disarmed the direct
   # escalation protection a previous successful activation had installed, on
-  # the very path this change adds (agent-review HIGH on #1692). Every refusal
+  # the very path this change adds (#1692). Every refusal
   # calls this first.
   #
   # What was cleared is put back VERBATIM. Restoring a guard of this script's
@@ -67,19 +67,19 @@ fi
 # the nine capture sites separately is how the second one shipped.
 #
 # ``cd`` PRINTS the directory it chose whenever it found it through ``CDPATH``.
-# The first cause was the operator's own exported ``CDPATH`` (agent-review HIGH
-# on #1692), closed by clearing it per command. The second is that clearing:
-# ``CDPATH=`` is not "no cdpath", it is a cdpath of ONE EMPTY ENTRY -- the
-# current directory -- and an INTERACTIVE zsh treats a bare relative name found
-# through that entry as a cdpath hit and announces it, ``~``-abbreviated, on
-# stdout. Measured under ``zsh -f -i`` (no rc files, zsh 5.9): ``CDPATH= cd -P
-# scripts`` prints, ``cd -P scripts`` with CDPATH unset does not, and neither
-# ``./scripts`` nor an absolute path prints under any of them. So the documented
-# ``cd $REPO && source scripts/activate-safety-hooks.sh`` -- the one command the
-# operator actually types -- captured ``~/repo/scripts`` plus the real answer,
-# the ``cd`` had SUCCEEDED so the failure branch did not fire, and the two-line
-# value failed one step later with the wrong error named (hstack#1907). Every
-# automated caller is non-interactive, which is why nothing noticed.
+# The first cause was the operator's own exported ``CDPATH`` (#1692), closed by
+# clearing it per command. The second is that clearing: ``CDPATH=`` is not "no
+# cdpath", it is a cdpath of ONE EMPTY ENTRY -- the current directory -- and an
+# INTERACTIVE zsh treats a bare relative name found through that entry as a
+# cdpath hit and announces it, ``~``-abbreviated, on stdout. Measured under
+# ``zsh -f -i`` (no rc files, zsh 5.9): ``CDPATH= cd -P scripts`` prints, ``cd
+# -P scripts`` with CDPATH unset does not, and neither ``./scripts`` nor an
+# absolute path prints under any of them. So the documented ``cd $REPO && source
+# scripts/activate-safety-hooks.sh`` -- the one command the operator actually
+# types -- captured ``~/repo/scripts`` plus the real answer, the ``cd`` had
+# SUCCEEDED so the failure branch did not fire, and the two-line value failed
+# one step later with the wrong error named (hstack#1907). Every automated
+# caller is non-interactive, which is why nothing noticed.
 #
 # The fix is to never hand ``cd`` a bare relative name: a relative path is
 # anchored with ``./`` here, once, and neither shell consults cdpath for a path
@@ -149,7 +149,7 @@ fi
 # processes ``..`` BEFORE following symlinks, so with ``~/bin -> <repo>/scripts``
 # a plain ``cd ~/bin/..`` lands in ``~``: the derived repo was ``~``, it cleared
 # as a detached copy, and the DECLARED repo got the install -- the cross-repo
-# write this whole file exists to prevent (agent-review HIGH on #1692). With
+# write this whole file exists to prevent (#1692). With
 # ``-P`` the ``..`` is taken on the physical path, in both shells; a relative
 # symlink target is joined onto that physical directory for the same reason.
 #
@@ -157,17 +157,16 @@ fi
 # directory this script lives in is renamed, unmounted, or made unsearchable
 # after sourcing, the self side simply disappears -- and an empty self side
 # skips the identity comparison entirely, which hands the install back to
-# $LOSEIT_REPO (agent-review HIGH on #1692). Resolution failures fail CLOSED,
+# $LOSEIT_REPO (#1692). Resolution failures fail CLOSED,
 # with the path and the cause; "there is no repo above me" is decided further
 # down, by the marker walk, on a directory that DID resolve.
 # Cleared before the probe, because this file is SOURCED: the variable outlives
 # the run, in the caller's shell. Setting it only on failure meant one failed
 # source -- or any shell that happened to have that name set already -- made
 # EVERY later source take the refusal, leaving the hooks inactive on a directory
-# that resolved perfectly well (agent-review HIGH on #1692).
-# Every canonicalization below goes through ``hook_physical_dir``, which is
-# where ``cd``'s habit of PRINTING the directory it chose is dealt with -- for
-# the operator's exported ``CDPATH`` (agent-review HIGH on #1692), for the bare
+# that resolved perfectly well (#1692). Every canonicalization below goes through
+# ``hook_physical_dir``, which is where ``cd``'s habit of PRINTING the directory it chose is
+# dealt with -- for the operator's exported ``CDPATH`` (#1692), for the bare
 # relative ``scripts`` that the documented ``source
 # scripts/activate-safety-hooks.sh`` puts into ``dirname`` here (hstack#1907),
 # and for a zsh ``chpwd`` hook or a shell ``cd`` function announcing the
@@ -202,7 +201,7 @@ while :; do
   # script losing track of where it lives, mid-resolution. Ignoring the status
   # left an EMPTY target, which resolved the chain to the containing directory
   # and read as a detached copy: the guard skipped, and the possibly-stale
-  # variable got the install (agent-review HIGH on #1692). Refuse instead.
+  # variable got the install (#1692). Refuse instead.
   if ! hook_link_target="$(readlink "${HOOK_SELF}")"; then
     echo "ERROR: cannot read the symlink ${HOOK_SELF} while resolving this script's own location." >&2
     echo "       Refusing to activate: without its own path this script cannot prove which repo it belongs to." >&2
@@ -229,9 +228,9 @@ fi
 # "detached" discarded the one statement about the target that cannot be stale,
 # skipped the identity guard below, and installed this repo's pre-push guard
 # into whatever OTHER repo the variable named -- the exact hole this guard
-# exists to close, reopened by its own detached-copy branch (agent-review HIGH
-# on #1692). A checkout mid-sync, or one whose payload has not been rendered
-# yet, is still THIS SCRIPT'S REPO.
+# exists to close, reopened by its own detached-copy branch (#1692). A checkout
+# mid-sync, or one whose payload has not been rendered yet, is still THIS
+# SCRIPT'S REPO.
 #
 # So: a repository marker counts, and -- for a consumer installed from an
 # extracted zip, which is not a git repo and does not have to be -- a directory
@@ -242,10 +241,10 @@ fi
 # every git ERROR into proof of detachment: dubious ownership, a malformed
 # gitfile, an unreadable object store -- git refuses, and a half-synced checkout
 # would then clear its own identity and hand authority straight back to the
-# possibly-stale variable, installing into a sibling repo (agent-review HIGH on
-# #1692, the same hole one layer down). "Is there a repository here" is a
-# question about a ``.git`` entry existing; git is needed only later, to decide
-# whether two repositories are the SAME one.
+# possibly-stale variable, installing into a sibling repo (#1692, the same hole
+# one layer down). "Is there a repository here" is a question about a ``.git``
+# entry existing; git is needed only later, to decide whether two repositories
+# are the SAME one.
 #
 # Unreadable directories stop the walk in the KEEP direction: not being able to
 # look is not evidence of absence, and keeping the derived repo only ever leads
@@ -255,7 +254,7 @@ fi
 # extracted, non-git consumer sitting inside SOMEBODY ELSE'S checkout found that
 # checkout's ``.git``, kept HOOK_SELF_ROOT pointing at the child directory, and
 # the install then resolved through ``git -C`` to the ANCESTOR -- writing the
-# child's pre-push hook into the parent repository (agent-review HIGH on #1692).
+# child's pre-push hook into the parent repository (#1692).
 #
 # No legitimate case needs the walk. This file always ships at
 # ``<repo>/scripts/``, so a checkout has ``<repo>/.git`` right there, and a
@@ -312,16 +311,16 @@ fi
 # An UNRESOLVABLE side is a refusal, not a warning. Warning and continuing was
 # the first shape of this fix and it reopened the very hole: a non-git copy that
 # carries a ``.safety-hooks/bin`` would skip the comparison and then install
-# into whatever other repo the variable named (review of hstack#1692).
+# into whatever other repo the variable named (hstack#1692).
 hook_declared_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture the canonicalization diagnostic." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
 # ``cd -P``, not logical ``cd``. Logical ``cd`` processes ``..`` TEXTUALLY,
 # before following symlinks, so a declared path with a symlink followed by
 # ``..`` lands somewhere else than the kernel -- and than ``git -C`` -- would
 # go. Measured: with ``A/link -> B/sub``, ``cd "A/link/.." && pwd -P`` gives
 # ``A`` while ``cd -P "A/link/.." && pwd -P`` and ``git -C "A/link/.."`` both
-# give ``B``. Since round 35 this value IS the install target for a detached
+# give ``B``. This value IS the install target for a detached
 # copy, so the two disagreeing meant the variable named one repo and the guard
-# went to another (agent-review HIGH on #1692, round 37).
+# went to another (#1692).
 #
 # The self side was already physical; every OTHER canonicalization in this file
 # is now physical too, for the same reason and to keep the comparisons
@@ -332,8 +331,7 @@ hook_declared_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to cap
 hook_declared_resolved="$(hook_physical_dir "${SAFETY_HOOKS_ROOT}" 2>"${hook_declared_err}")" || hook_declared_resolved=""
 # Keep the CAUSE. Reducing every failure to an empty string meant a permission
 # error, a rename and a pwd -P failure were indistinguishable downstream, and
-# the refusal that followed could not say which had happened (agent-review
-# MEDIUM on #1692).
+# the refusal that followed could not say which had happened (#1692).
 hook_declared_why="$(tr '\n' ' ' < "${hook_declared_err}")"
 rm -f "${hook_declared_err}"
 if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_declared_resolved}"; then
@@ -343,13 +341,12 @@ if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_d
   # made BOTH identity probes return that repo's common dir: the two sides then
   # "agreed" while naming different directories, the guard passed, and the install
   # went to the routed repo -- the cross-repo write this whole file exists to
-  # prevent (agent-review HIGH on #1692). The install itself is unrouted for the
+  # prevent (#1692). The install itself is unrouted for the
   # same reason: agreeing about identity is worth nothing if the write then lands
-  # somewhere else.
-  # stderr to its own sink on BOTH probes, and surfaced even when git SUCCEEDS.
-  # Replaying it only on the empty-stdout path meant a warning on a successful
-  # rev-parse -- a dubious-ownership advisory, a config deprecation -- was
-  # invisible while activation continued (agent-review MEDIUM on #1692). The
+  # somewhere else. stderr to its own sink on BOTH probes, and surfaced even when
+  # git SUCCEEDS. Replaying it only on the empty-stdout path meant a warning on a
+  # successful rev-parse -- a dubious-ownership advisory, a config deprecation --
+  # was invisible while activation continued (#1692). The
   # install probe already does this; the identity probes now match it.
   hook_self_git_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture git diagnostics." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
   hook_declared_git_err="$(mktemp)" || { rm -f "${hook_self_git_err}"; echo "ERROR: cannot create a temp file to capture git diagnostics." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
@@ -364,23 +361,23 @@ if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_d
   # else's checkout resolves UPWARD to that checkout's common dir -- so if the
   # declared variable names the enclosing checkout, BOTH probes return the same
   # answer, the comparison passes, and the script activates the wrong repository
-  # (agent-review HIGH on #1692). Being inside a repository is not being that
+  # (#1692). Being inside a repository is not being that
   # repository: the self side has to be its own ROOT, or it is unresolvable.
   hook_self_git_note="$(tr '\n' ' ' < "${hook_self_git_err}")"
   hook_declared_git_note="$(tr '\n' ' ' < "${hook_declared_git_err}")"
   rm -f "${hook_self_git_err}" "${hook_declared_git_err}"
   # Keep each probe's STATUS as well as its stderr: a git that exits non-zero
   # WITHOUT writing anything would otherwise produce a refusal whose stated
-  # cause is blank (agent-review MEDIUM on #1692). Only on a NON-ZERO exit --
+  # cause is blank (#1692). Only on a NON-ZERO exit --
   # the root check below rejects a side that git resolved successfully, and
   # stamping "git exit 0" over that explanation reported the wrong cause
-  # (agent-review MEDIUM on #1692).
+  # (#1692).
   (( hook_self_rc == 0 )) || hook_self_git_note="git exit ${hook_self_rc}${hook_self_git_note:+: ${hook_self_git_note}}"
   (( hook_declared_rc == 0 )) || hook_declared_git_note="git exit ${hook_declared_rc}${hook_declared_git_note:+: ${hook_declared_git_note}}"
   if [[ -n "${hook_self_git}" ]]; then
     # The toplevel probe's OWN stderr, not the common-dir probe's: discarding it
     # left a refusal here explained by an unrelated earlier diagnostic
-    # (agent-review MEDIUM on #1692).
+    # (#1692).
     hook_self_top_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture git diagnostics." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
     hook_self_top_rc=0
     hook_self_top="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY -u GIT_CEILING_DIRECTORIES git -C "${HOOK_SELF_ROOT}" rev-parse --path-format=absolute --show-toplevel 2>"${hook_self_top_err}")" || hook_self_top_rc=$?
@@ -390,7 +387,7 @@ if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_d
     # the note was only ever replayed on the non-zero path below, so a git that
     # answered while warning -- a dubious-ownership advisory, a deprecated
     # config key, a filesystem warning -- resolved a toplevel this script then
-    # trusted, with the warning discarded (agent-review MEDIUM on #1692).
+    # trusted, with the warning discarded (#1692).
     if (( hook_self_top_rc == 0 )) && [[ -n "${hook_self_top_note}" ]]; then
       echo "WARNING: git emitted a diagnostic while resolving the toplevel of ${HOOK_SELF_ROOT}: ${hook_self_top_note}" >&2
     fi
@@ -399,8 +396,7 @@ if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_d
     # directory a toplevel and the shell then failing to enter it is a
     # FILESYSTEM fault -- a permission change, an unmounted volume, a deleted
     # directory -- and reporting it as "not the root of a git repository" is the
-    # wrong diagnosis with the real cause thrown away (agent-review MEDIUM on
-    # #1692).
+    # wrong diagnosis with the real cause thrown away (#1692).
     hook_self_cd_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture the canonicalization diagnostic." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
     hook_self_top_resolved="$(hook_physical_dir "${hook_self_top:-/nonexistent}" 2>"${hook_self_cd_err}")" || hook_self_top_resolved=""
     hook_self_cd_note="$(tr '\n' ' ' < "${hook_self_cd_err}")"
@@ -425,11 +421,11 @@ if [[ -n "${HOOK_SELF_ROOT}" ]] && ! hook_same_dir "${HOOK_SELF_ROOT}" "${hook_d
     # Say WHICH side failed and WHY. "not a git repo" was the only thing this
     # refusal ever reported, but a permission error, a dubious-ownership
     # refusal, a malformed gitfile and an unsupported ``--path-format`` all
-    # arrive here and are not the same problem to fix (agent-review MEDIUM on
-    # #1692). Re-ask only the side that failed, on the failure path only, so a
-    # warning on the success path can never pollute the value being compared.
-    # Already captured above, so the failing side is not re-probed: a second
-    # call could answer differently from the one that actually decided.
+    # arrive here and are not the same problem to fix (#1692). Re-ask only the
+    # side that failed, on the failure path only, so a warning on the success
+    # path can never pollute the value being compared. Already captured above,
+    # so the failing side is not re-probed: a second call could answer
+    # differently from the one that actually decided.
     hook_self_why="${hook_self_git_note}"
     hook_declared_why="${hook_declared_git_note}"
     echo "ERROR: \$LOSEIT_REPO names ${SAFETY_HOOKS_ROOT}, which is not the directory this script lives in (${HOOK_SELF_ROOT})," >&2
@@ -453,23 +449,22 @@ fi
 # two are the same REPOSITORY; the same repository is not the same CHECKOUT. A
 # worktree's script sourced while the variable still named the shared checkout
 # took that checkout's possibly stale pre-push payload and put ITS wrappers
-# first on PATH, instead of the copy that was actually sourced (agent-review
-# HIGH on #1692). Only a detached copy, which has no checkout of its own, takes
-# the payload from the declared repo -- there is nowhere else to take it from.
-# Selected AFTER the identity check so that a half-synced checkout named
-# against a sibling repo is refused for the cross-repo mismatch, the cause that
-# matters, rather than for its missing payload.
+# first on PATH, instead of the copy that was actually sourced (#1692). Only a
+# detached copy, which has no checkout of its own, takes the payload from the
+# declared repo -- there is nowhere else to take it from. Selected AFTER the
+# identity check so that a half-synced checkout named against a sibling repo is
+# refused for the cross-repo mismatch, the cause that matters, rather than for
+# its missing payload.
 #
 # The declared side contributes its RESOLVED path, never the raw variable. The
 # raw value is a path the operator's shell hands over and nothing owns: if it
 # is a symlink another account can rewrite, that account can leave it pointing
 # at repo A while the git identity checks and the directory checks above run,
 # then repoint it at a repo of its own before the ``cp`` below -- staging THAT
-# repo's payload into A's already-approved hooks directory (agent-review HIGH
-# on #1692, round 34). ``hook_declared_resolved`` was already computed for the
-# identity comparison, so using it costs nothing and removes the second
-# dereference entirely; every later use goes through HOOK_TARGET_ROOT, which is
-# now a physical path.
+# repo's payload into A's already-approved hooks directory (#1692).
+# ``hook_declared_resolved`` was already computed for the identity comparison,
+# so using it costs nothing and removes the second dereference entirely; every
+# later use goes through HOOK_TARGET_ROOT, which is now a physical path.
 HOOK_TARGET_ROOT="${HOOK_SELF_ROOT:-${hook_declared_resolved}}"
 if [[ -z "${HOOK_TARGET_ROOT}" ]]; then
   # Only reachable for a detached copy whose declared repo would not resolve:
@@ -491,7 +486,7 @@ hook_target_resolved="${HOOK_TARGET_ROOT}"
 # missed a worktree-local one: the worktree's script, sourced while the variable
 # still named the shared checkout, installed .git/hooks/pre-push, announced the
 # guard, and every push from that worktree ran the worktree's hooks instead
-# (agent-review HIGH on #1692). ``git -C <worktree> config --get`` reads both
+# (#1692). ``git -C <worktree> config --get`` reads both
 # the worktree-local config (extensions.worktreeConfig) and the shared one,
 # which is exactly the question: where does Git run hooks for THIS checkout.
 # The identity checks above are the only place the declared checkout is still
@@ -505,12 +500,12 @@ fi
 # PHYSICAL, like the hooks directory and the common directory, and for the same
 # reason: the exclusivity rule is a statement about a PATH, so it can only be
 # made about the path the read actually takes. HOOK_BIN is the source of the
-# ``cp`` -- a third INPUT to that rule, not a new mechanism (agent-review HIGH
-# on #1692, round 35). A linked worktree beneath a group-writable ancestor
-# could be replaced after the identity checks and before the copy, feeding a
-# foreign payload into an already-approved common directory. Resolving it once,
-# here, means every later read of HOOK_BIN -- the copy, the mode stat, the PATH
-# prepend -- names the same inode chain that gets checked.
+# ``cp`` -- a third INPUT to that rule, not a new mechanism (#1692). A linked
+# worktree beneath a group-writable ancestor could be replaced after the
+# identity checks and before the copy, feeding a foreign payload into an
+# already-approved common directory. Resolving it once, here, means every later
+# read of HOOK_BIN -- the copy, the mode stat, the PATH prepend -- names the
+# same inode chain that gets checked.
 hook_bin_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture the canonicalization diagnostic." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
 hook_bin_resolved="$(hook_physical_dir "${HOOK_BIN}" 2>"${hook_bin_err}")" || hook_bin_resolved=""
 hook_bin_why="$(tr '\n' ' ' < "${hook_bin_err}")"
@@ -629,14 +624,13 @@ _hstack_block_sudo_line() {
 # SUCCESSFUL git's warnings into the directory path, so HOOK_GIT_DIR became
 # multiline, HOOK_TARGET became a bogus relative path, and the script could
 # report "Safety hooks active" while the real common-directory hook was never
-# written (agent-review HIGH on #1692).
-# ``git -C <dir>`` DISCOVERS: it walks up until it finds a repository. So a
-# directory that is not itself a checkout resolves to whatever encloses it, and
-# the install lands there. An extracted consumer unpacked inside somebody else's
-# checkout therefore wrote ITS pre-push hook into the surrounding repository --
-# with the declared variable unset, nothing else in this file could catch it,
-# because the self side and the declared side were the same (correct) directory
-# and the comparison was rightly skipped (agent-review HIGH on #1692).
+# written (#1692). ``git -C <dir>`` DISCOVERS: it walks up until it finds a
+# repository. So a directory that is not itself a checkout resolves to whatever
+# encloses it, and the install lands there. An extracted consumer unpacked
+# inside somebody else's checkout therefore wrote ITS pre-push hook into the
+# surrounding repository -- with the declared variable unset, nothing else in
+# this file could catch it, because the self side and the declared side were the
+# same (correct) directory and the comparison was rightly skipped (#1692).
 #
 # The target must be the ROOT of the repository, not merely inside one.
 # ``--show-toplevel`` is the discriminator that keeps linked worktrees working:
@@ -656,8 +650,7 @@ if ! hook_toplevel="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_O
 fi
 # A git that SUCCEEDS can still warn -- a dubious-ownership advisory, a config
 # deprecation. Deleting the capture unread made this the one probe here that
-# swallowed those, while every other one replays them (agent-review MEDIUM on
-# #1692).
+# swallowed those, while every other one replays them (#1692).
 hook_toplevel_note="$(tr '\n' ' ' < "${hook_toplevel_err}")"
 rm -f "${hook_toplevel_err}"
 if [[ -n "${hook_toplevel_note}" ]]; then
@@ -665,7 +658,7 @@ if [[ -n "${hook_toplevel_note}" ]]; then
 fi
 # Substituting the UNCANONICALIZED path on failure made a filesystem error
 # come out as "not the ROOT of a git repository" -- the wrong diagnosis, with
-# the real cause discarded by ``2>/dev/null`` (agent-review MEDIUM on #1692).
+# the real cause discarded by ``2>/dev/null`` (#1692).
 # git just told us this directory is a repository toplevel, so failing to
 # resolve it is a fault worth naming, not a fact about repository structure.
 hook_toplevel_err="$(mktemp)" || {
@@ -684,7 +677,7 @@ rm -f "${hook_toplevel_err}"
 # failure silently folded into an empty string: if the directory became
 # inaccessible after the git probe, comparing against "" reported that it merely
 # SITS INSIDE another repository, which is a statement about repository shape
-# standing in for a filesystem fault (agent-review MEDIUM on #1692).
+# standing in for a filesystem fault (#1692).
 if [[ -z "${hook_target_resolved}" ]]; then
   echo "ERROR: cannot resolve ${HOOK_TARGET_ROOT} to compare it against the repository root git reported: ${hook_declared_why:-no diagnostic}" >&2
   echo "       Refusing to activate rather than reporting a filesystem fault as a repository-shape verdict." >&2
@@ -703,14 +696,14 @@ fi
 # variable names the shared checkout, the payload rightly comes from the
 # worktree -- but baking the worktree's path REPLACED this prefix's record for
 # the shared checkout, and an env-clean commit onto the shared main then went
-# through (hstack#1650 review HIGH). The declared checkout was proven above to
+# through (hstack#1650). The declared checkout was proven above to
 # be the same repository; it must also be a checkout ROOT, or the record would
 # name a directory git never reports as a toplevel and match nothing.
 #
 # With the variable UNSET there is no declaration to take: both sides are this
 # file's own checkout. From a LINKED WORKTREE that would bake the worktree as
 # this prefix's shared checkout, replacing the real record, and an env-clean
-# commit onto the shared main then went through (hstack#1650 review HIGH). The
+# commit onto the shared main then went through (hstack#1650). The
 # shared root is not guessed (the main worktree need not be the shared
 # checkout): activation refuses before anything is staged, and the installed
 # records stay as they are. ``hstack sync``'s refresh from a linked worktree
@@ -792,7 +785,7 @@ HOOK_TARGET="${HOOK_GIT_DIR}/hooks/pre-push"
 # the common directory. Installing there regardless wrote and validated
 # .git/hooks/pre-push, printed "Safety hooks active", and left every push to
 # main unguarded -- the guard reporting itself enabled while absent, the exact
-# shape this file exists to refuse (agent-review HIGH on #1692, round 23).
+# shape this file exists to refuse (#1692).
 # Resolving INTO the configured directory is not the answer either: that path
 # is operator-managed and often a TRACKED directory in the worktree, so writing
 # this guard there dirties the checkout and overwrites a hook of theirs. So a
@@ -817,8 +810,7 @@ hook_hookspath_rc=0
 # So a shell exporting GIT_CONFIG made this probe answer "not set", activation
 # installed into .git/hooks and announced success, and git kept running
 # .githooks/pre-push -- the guard reporting itself enabled where git never
-# looks, which is the failure this whole file exists to refuse (agent-review
-# HIGH on #1692, round 47).
+# looks, which is the failure this whole file exists to refuse (#1692).
 #
 # The GLOBAL and SYSTEM variants are deliberately NOT cleared: they do not
 # diverge, because they change the config stack for push-time git exactly as
@@ -831,7 +823,7 @@ rm -f "${hook_hookspath_err}"
 # set) and status 1 (git for "not set") are the two paths this script actually
 # takes in practice, and on both of them a diagnostic git had written was
 # discarded -- so a config warning that explains why core.hooksPath reads the
-# way it does never reached the operator (agent-review MEDIUM on #1692).
+# way it does never reached the operator (#1692).
 if (( hook_hookspath_rc == 0 || hook_hookspath_rc == 1 )) && [[ -n "${hook_hookspath_detail}" ]]; then
   echo "WARNING: git config emitted a diagnostic while reading core.hooksPath for ${HOOK_TARGET_ROOT} (exit ${hook_hookspath_rc}): ${hook_hookspath_detail}" >&2
 fi
@@ -863,14 +855,13 @@ fi
 # The whole point of this file is that the guard ENDS UP THERE. An unchecked cp
 # meant an unwritable hooks directory printed "Safety hooks active" and returned
 # success with no pre-push guard installed at all -- the safety layer reporting
-# itself enabled while absent, which is worse than refusing (agent-review HIGH
-# on #1692).
+# itself enabled while absent, which is worse than refusing (#1692).
 hook_mkdir_failed=""
 hook_mkdir_err="$(mkdir -p "$(dirname "${HOOK_TARGET}")" 2>&1)" || hook_mkdir_failed=1
 if [[ -n "${hook_mkdir_failed:-}" ]]; then
   # Keep the CAUSE. A permission error, a read-only filesystem and a full disk
   # are three different things to go and fix, and "cannot create" named none of
-  # them (agent-review MEDIUM on #1692).
+  # them (#1692).
   echo "ERROR: cannot create the hooks directory $(dirname "${HOOK_TARGET}"): ${hook_mkdir_err:-mkdir failed without stderr}" >&2
   echo "       Refusing to report the safety hooks active with no pre-push guard installed." >&2
   hook_restore_debug_guard; return 1 2>/dev/null || exit 1
@@ -881,7 +872,7 @@ fi
 # else, activation passes every one of those checks and then writes into a
 # sibling repository, reporting success. That is exactly the cross-repo write
 # this script exists to prevent, arriving by the one route the name checks
-# cannot see (agent-review HIGH on #1692).
+# cannot see (#1692).
 #
 # So the resolved DIRECTORY is required to be inside the resolved git dir, and
 # any existing destination is UNLINKED before the copy: cp then creates a fresh
@@ -889,7 +880,7 @@ fi
 # Each resolution keeps its OWN diagnostic. Reducing every failure to an empty
 # value made the refusal say "unresolvable" and nothing else, so a permission
 # denial, an unmounted volume and a deleted directory were indistinguishable in
-# the activation log (agent-review MEDIUM on #1692).
+# the activation log (#1692).
 hook_resolve_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture the canonicalization diagnostic." >&2; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
 hook_git_dir_resolved="$(hook_physical_dir "${HOOK_GIT_DIR}" 2>"${hook_resolve_err}")" || hook_git_dir_resolved=""
 hook_git_dir_why="$(tr '\n' ' ' < "${hook_resolve_err}")"
@@ -920,10 +911,10 @@ fi
 # a ``hooks`` alias on a path another account can write could satisfy every
 # check above and then be repointed before the move: the guard would be
 # installed outside the directory that was approved, while the raw-path
-# postconditions re-followed the NEW alias and reported success (agent-review
-# HIGH on #1692). ``${hook_target_dir_resolved}`` is the directory this script
-# has just canonicalized AND proved to be inside the resolved git dir, so
-# rebinding to it removes the second traversal rather than trying to re-check
+# postconditions re-followed the NEW alias and reported success (#1692).
+# ``${hook_target_dir_resolved}`` is the directory this script has just
+# canonicalized AND proved to be inside the resolved git dir, so rebinding to
+# it removes the second traversal rather than trying to re-check
 # it. Every later message names the physical path for the same reason: that is
 # where the file actually goes.
 # From here on the destination is the PHYSICAL path, not the spelling that got
@@ -940,10 +931,10 @@ fi
 # renaming ``hooks`` itself is controlled by the parent -- with a shared-writable
 # ``.git`` and a 0755 ``hooks``, another account could replace ``hooks`` after
 # the check and recreate the staging pathname with a payload of its own
-# (agent-review HIGH on #1692, round 30). But naming two directories was still
+# (#1692). But naming two directories was still
 # naming INSTANCES: a hooks directory reached through a symlink hangs under
 # parents neither of them names, and a group-writable one of those is the same
-# hole again (agent-review HIGH on #1692, round 34). So the rule is now the
+# hole again (#1692). So the rule is now the
 # whole PATH: every directory component from ``/`` down to each of the two
 # resolved directories must be owned by the activating uid or by root, carry no
 # group or other write bit, and carry no ACL entry that can GRANT. Checked
@@ -962,10 +953,10 @@ fi
 # can grant another account add_file/delete/add_subdirectory on a 0755
 # activator-owned hooks directory, and that account can then rename the staged
 # directory away, recreate its pathname with a malicious ``pre-push`` and have
-# the ``mv`` below install it -- past both of the checks above (agent-review
-# HIGH on #1692, round 32). PRESENCE is refused rather than interpreted:
-# reading ACL entries means getting a second permission grammar right, in two
-# dialects, to decide a question no fleet checkout actually asks.
+# the ``mv`` below install it -- past both of the checks above (#1692).
+# PRESENCE is refused rather than interpreted: reading ACL entries means
+# getting a second permission grammar right, in two dialects, to decide a
+# question no fleet checkout actually asks.
 #
 # THE BOUNDARY, drawn on purpose. The chain stops at the common directory. An
 # account that can replace the common directory -- that is, write the
@@ -997,9 +988,9 @@ hook_probe_spoke() {
   #
   # ONE contract for every probe whose output an acceptance is built on: a
   # reading produced by a tool that had something to say is not a clean
-  # reading, so it refuses. Round 44 applied this to ``ls -ld`` alone and left
-  # ``ls -lde`` and both ``stat`` flavours discarding a success-path warning
-  # (deferred agent-review MEDIUM on #1692, hstack#1708) -- a per-site rule
+  # reading, so it refuses. An earlier form applied this to ``ls -ld`` alone
+  # and left ``ls -lde`` and both ``stat`` flavours discarding a success-path
+  # warning (#1692, hstack#1708) -- a per-site rule
   # misses the next site, a shared helper does not.
   #
   # ``-s`` is a builtin test, so the clean path -- every component on every
@@ -1016,7 +1007,7 @@ hook_dir_owner_and_mode() {
   # hook_exclusive_why. Results travel through named GLOBALS, not stdout: the
   # first shape ran this helper in a command substitution, and an assignment
   # made in that subshell never reached the caller, so when both stat flavours
-  # failed the refusal carried an EMPTY cause (agent-review MEDIUM on #1692).
+  # failed the refusal carried an EMPTY cause (#1692).
   local dir="$1" stat_err ownmode mode_only bsd_note
   hook_dir_ownmode=""
   # ONE scratch file for the whole walk, created by the caller, rather than a
@@ -1075,8 +1066,8 @@ hook_acl_deny_names_a_principal() {
   # allow entries. It can still REMOVE the access this guard depends on: a deny
   # of search/execute on the hooks directory aimed at one collaborator leaves
   # activation passing for the owner while Git run by that collaborator cannot
-  # reach the installed hook, and their pushes go unguarded (agent-review
-  # DESIGN_CONFLICT on #1692, round 46; operator chose to close it).
+  # reach the installed hook, and their pushes go unguarded (#1692; operator
+  # chose to close it).
   #
   # ``group:everyone deny ...`` is NOT specific and must stay allowed: every
   # stock macOS home carries ``group:everyone deny delete`` -- measured on this
@@ -1108,19 +1099,19 @@ hook_acl_grant_scan() {
   # not two: 0 = at least one GRANTING ACL entry, 1 = none, 2 = the scan itself
   # failed, with hook_exclusive_why set.
   #
-  # GRANTING, not merely present. Round 32 refused ACL PRESENCE on the two
-  # install directories, on the measured ground that no fleet checkout has one.
-  # That measurement covered the terminal directories only. Extended to the
-  # whole ancestor chain it is false: every stock macOS home directory carries
-  # ``group:everyone deny delete``, so presence-refusal would refuse activation
-  # on every machine in the fleet, and the remedy (``chmod -N ~``) would strip
-  # a protective entry and weaken the home directory.
+  # GRANTING, not merely present. An earlier rule refused ACL PRESENCE on the
+  # two install directories, on the measured ground that no fleet checkout has
+  # one. That measurement covered the terminal directories only. Extended to
+  # the whole ancestor chain it is false: every stock macOS home directory
+  # carries ``group:everyone deny delete``, so presence-refusal would refuse
+  # activation on every machine in the fleet, and the remedy (``chmod -N ~``)
+  # would strip a protective entry and weaken the home directory.
   #
   # A DENY entry cannot be the mechanism here. The finding needs another
   # account able to CREATE, RENAME or REPLACE a component; a deny entry only
   # takes a right away and grants nobody anything. So the rule refuses entries
   # that can GRANT. This is still not interpreting WHICH rights an entry names
-  # -- the discipline round 32 set -- it reads one token, allow versus deny,
+  # -- the same discipline -- it reads one token, allow versus deny,
   # which is the single bit deciding whether an entry can grant at all.
   # Measured on the real fleet before choosing: 82 of 82 path components pass,
   # the only hits being the stock deny entry on the operator's home.
@@ -1130,10 +1121,10 @@ hook_acl_grant_scan() {
   # not on PATH at all. Reading any non-zero status as "no match" answered
   # ACL-FREE for a directory whose ACL entries ``ls`` had just listed, so both
   # exclusivity checks accepted an ACL-bearing directory and the guard was
-  # installed where another account can rearrange entries (agent-review HIGH
-  # on #1692, round 33). A scan that did not run is not evidence of absence;
-  # it refuses, carrying grep's status and its own diagnostic, the same shape
-  # as the two ``ls`` forms and the two ``stat`` flavours.
+  # installed where another account can rearrange entries (#1692). A scan that
+  # did not run is not evidence of absence; it refuses, carrying grep's status
+  # and its own diagnostic, the same shape as the two ``ls`` forms and the two
+  # ``stat`` flavours.
   local listing="$1" dir="$2" grep_err rc entries
   hook_acl_reason=""
   # FORK-FREE fast path: ``ls -lde`` prints the header line and then one line
@@ -1179,7 +1170,7 @@ hook_acl_from_mode_marker() {
   # into the very string whose first field is parsed as the mode, so an ``ls``
   # that warned before a successful ``drwxr-xr-x+`` listing had the WARNING
   # parsed as the mode: it matched neither refusal arm and the directory came
-  # out safe (agent-review HIGH on #1692, round 43).
+  # out safe (#1692).
   if ! mode_out="$(ls -ld "${dir}" 2>"${lde_err}")"; then
     # BOTH diagnostics: an ``ls -lde`` that failed on permissions and one that
     # failed because the platform has no ``-e`` are not the same thing to fix.
@@ -1205,16 +1196,16 @@ hook_mode_listing_shows_no_acl() {
   # What follows it is a per-platform marker set, and enumerating it was a
   # mistake: `[+@]?$` rejected GNU's `drwxr-xr-x.`, the SELinux
   # security-context marker, which would have refused at the first component
-  # and left every RHEL-family host with NO push guard at all (agent-review
-  # HIGH on #1692, round 44). Adding `.` to the class would just be the next
-  # character in a list nobody can close.
+  # and left every RHEL-family host with NO push guard at all (#1692).
+  # Adding `.` to the class would just be the next character in a list
+  # nobody can close.
   #
   # So the two ACL markers are matched POSITIVELY below and the rest of the
   # suffix is opaque. That is sound in both directions: on GNU the ACL marker
   # is `+` (measured on coreutils 9.7: a plain directory lists `drwxr-xr-x`
   # and one carrying a POSIX ACL lists `drwxr-xr-x+`), and `.` means a security
   # context and NO acl -- coreutils emits `.` only for the context-only case.
-  # On a BSD-marker ls it is `+` or `@`, which round 43 covers.
+  # On a BSD-marker ls it is `+` or `@`, which is covered too.
   #
   # The type character is DERIVED from what the path is, never widened to "any
   # type": this fallback is also reached for the regular FILES of the wrapper
@@ -1252,7 +1243,7 @@ hook_mode_listing_shows_no_acl() {
   #          refuse. Accepting here was the remaining hole -- the ``/`` probe
   #          above classifies the ls, and an ACL-read fault that takes out
   #          EVERY ``-e`` call, including the probe, walked straight past it
-  #          into this fallback (agent-review HIGH on #1692, round 42).
+  #          into this fallback (#1692).
   #   other  no marker: no ACL to hide behind one, on either platform.
   case "${mode_field}" in
     *+*) hook_exclusive_why="${dir} carries an extended ACL (POSIX ACL entries are grants); another account could swap entries under the install. Inspect it with getfacl ${dir}; clear it with setfacl -b ${dir}"; return 1 ;;
@@ -1280,7 +1271,7 @@ hook_dir_acl_cannot_grant() {
   if acl_out="$(ls -lde "${dir}" 2>"${lde_err}")"; then
     # The same clean-reading rule as the ``ls -ld`` fallback: a listing whose
     # ls warned that the ACL metadata was incomplete must not be scanned into
-    # an acceptance (deferred agent-review MEDIUM on #1692, hstack#1708).
+    # an acceptance (#1692, hstack#1708).
     ! hook_probe_spoke "ls -lde" "${dir}" "${lde_err}" || return 1
     hook_acl_reason=""
     hook_acl_grant_scan "${acl_out}" "${dir}"
@@ -1424,7 +1415,7 @@ hook_path_chain_is_exclusive() {
   # ``.git/hooks`` linked to ``.git/shared/hooks``, a group-writable
   # ``.git/shared`` lets another account replace the hooks directory after the
   # final check, recreate the observed staging path and have the rename install
-  # its own guard (agent-review HIGH on #1692, round 34).
+  # its own guard (#1692).
   #
   # It is also the FIFTH pathname surface this file has closed one at a time --
   # the staged file, the stage directory, the hooks directory, the common
@@ -1474,7 +1465,7 @@ hook_path_chain_is_exclusive() {
 # above it. ``mkdir -p`` created it under the caller's umask -- world-writable
 # under umask 000 -- and accepted an existing one without looking at it, so
 # another account could replace a preserved hook and have it run as the
-# operator on the next allowed commit (hstack#1650 review HIGH). Checking the
+# operator on the next allowed commit (hstack#1650). Checking the
 # hooks directory secures the NAME ``pre-hstack.d``, not the entries inside
 # it. Activation never creates it or moves anything into it (see
 # hook_refuse_foreign_hooks): an operator who chooses to chain a hook puts it
@@ -1600,7 +1591,7 @@ fi
 # previous round stopped ``cp`` writing through a symlink -- destroyed a WORKING
 # guard before knowing a replacement could be produced: a missing or unreadable
 # source left the repository with no pre-push guard at all, which is worse than
-# either state this script chooses between (agent-review HIGH on #1692).
+# either state this script chooses between (#1692).
 #
 # The staged copy lives INSIDE the hooks directory, so the final ``mv`` is a
 # rename within one filesystem and therefore atomic: an interrupted activation
@@ -1613,7 +1604,7 @@ fi
 # BY PATHNAME for the ``cp`` and the ``chmod``: in a group-writable shared hooks
 # directory another account can unlink that file between creation and use and
 # plant a symlink at its name, and ``cp -f``/``chmod`` then write to and re-mode
-# whatever it points at (agent-review HIGH on #1692). Inside a 0700 directory
+# whatever it points at (#1692). Inside a 0700 directory
 # nobody else can create, remove or rename an entry, so a path inside it names
 # the inode this script created; if the directory itself is renamed away, every
 # path operation below fails ENOENT and refuses loudly -- it cannot be made to
@@ -1639,7 +1630,7 @@ hook_discard_stage() {
     done
     # Path and cause on failure, the same as the success path: ``2>/dev/null
     # || true`` hid a cleanup failure that left a directory behind
-    # (agent-review MEDIUM on #1692).
+    # (#1692).
     rmdir_err="$(rmdir "${hook_stage_dir}" 2>&1)" || echo "WARNING: could not remove the staging directory ${hook_stage_dir} while discarding the stage: ${rmdir_err:-rmdir failed without stderr}" >&2
     hook_stage_dir=""
   fi
@@ -1652,7 +1643,7 @@ hook_discard_stage() {
 # ANYWHERE classified a foreign dispatcher that merely referenced our hook as
 # ours, and ``^INSTALLER_PREFIX=`` is an ordinary variable name any foreign hook
 # may define -- both got the consumer's hook overwritten, which is the loss the
-# marker exists to prevent (round-3 and round-4 review HIGHs on hstack#1650).
+# marker exists to prevent (hstack#1650).
 HOOK_MARKER='^# hstack-safety-hook-owner:'
 # The pre-push guard every fleet checkout installed BEFORE the ownership line
 # existed carries no marker. Read as foreign, it would be preserved and chained
@@ -1672,7 +1663,7 @@ hook_is_ours() {
 # reads a file on disk, and eval on it would be arbitrary code execution. An
 # unreadable or unparseable value is an ERROR, not "no records": returning
 # empty there would bake a list with every other checkout missing and report
-# success (hstack#1650 review HIGH).
+# success (hstack#1650).
 _hstack_baked_roots() {
   local target="$1"
   [[ -f "${target}" ]] || return 0
@@ -1736,7 +1727,7 @@ sys.stdout.write("\n".join(records.values()))'
 # LOCATE the old assignment: prints "<start> <end>" offsets. Its extent is
 # SCANNED as a shell word (quote- and escape-aware), because ``.*$`` stops at
 # the first physical line of a multi-record value and left the rest behind as
-# stray shell source (hstack#1650 review HIGH).
+# stray shell source (hstack#1650).
 _hstack_baked_value_extent() {
   python3 -c 'import re, sys
 path = sys.argv[1]
@@ -1787,7 +1778,7 @@ with open(path, "w", encoding="utf-8") as fh:
 # commit -- ``pre-commit`` (git commit), ``pre-merge-commit`` (a merge that
 # commits) and ``pre-applypatch`` (git am) -- because ``pre-commit`` alone
 # left ``git merge --no-ff`` and ``git am`` writing to the shared checkout's
-# main, and the git PATH wrapper delegates both (hstack#1650 review HIGHs).
+# main, and the git PATH wrapper delegates both (hstack#1650).
 # ``cherry-pick`` / ``revert`` / ``rebase`` fire no pre-hook at all; they are
 # refused one layer out, by the wrapper. pre-push goes FIRST so that a payload
 # defect in it is reported the way it always was, before anything else moves.
@@ -1808,7 +1799,7 @@ with open(path, "w", encoding="utf-8") as fh:
 # basename but loses its directory, so a hook that sources helpers beside it
 # (``dirname "$0"``) breaks; renamed beside the guard it keeps its directory
 # but loses the basename a shared dispatcher selects its checks by. Both were
-# review HIGHs on hstack#1650, in turn, and each layout fixed one by causing
+# defects found in hstack#1650, in turn, and each layout fixed one by causing
 # the other -- so no layout is chosen for the consumer. Checked for EVERY hook
 # name BEFORE the staging directory exists, so a refusal touches nothing.
 hook_refuse_foreign_hooks() {
@@ -1901,10 +1892,9 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   #   * BSD ``stat -f %Lp`` on a symlink reports the LINK's own mode -- 0755 --
   #     not the target's. A 0700 payload behind a link therefore sails through
   #     the ``[57][57]`` r-x gate, warns about nothing, and is installed 0755.
-  # Together those silently break the round-27 promise that the installed guard
-  # carries the SHIPPED payload's mode (agent-review DESIGN_CONFLICT on #1692,
-  # round 36). ``-L`` is tested FIRST because ``-f`` follows the link and answers
-  # true for it.
+  # Together those silently break the promise that the installed guard
+  # carries the SHIPPED payload's mode (#1692). ``-L`` is tested FIRST because
+  # ``-f`` follows the link and answers true for it.
   #
   # Measured impact: of 515 ``.safety-hooks/bin/pre-push`` files under
   # ~/VibeCode, 0 are symlinks or non-regular, and ``hstack sync`` writes through
@@ -1916,9 +1906,8 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
     # above already uses. ``2>/dev/null || echo 'an unreadable target'`` reduced a
     # permission denial, a dangling link and a link that vanished between the
     # ``-L`` test and the ``readlink`` to one indistinguishable phrase, and threw
-    # away the exit status that tells them apart (agent-review MEDIUM on #1692,
-    # round 37). The refusal is the same either way -- what changes is whether the
-    # operator can see WHY.
+    # away the exit status that tells them apart (#1692). The refusal is the same
+    # either way -- what changes is whether the operator can see WHY.
     hook_payload_link_err="$(mktemp)" || { echo "ERROR: cannot create a temp file to capture readlink's diagnostic." >&2; hook_discard_stage; hook_restore_debug_guard; return 1 2>/dev/null || exit 1; }
     hook_payload_link_rc=0
     hook_payload_link_dest="$(readlink "${hook_payload_file}" 2>"${hook_payload_link_err}")" || hook_payload_link_rc=$?
@@ -1958,7 +1947,7 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # ``chmod +x`` only ADDED execute bits -- honouring the umask, so under umask
   # 077 the installed guard was 0700: in a group-shared checkout, Git run by any
   # other account could not read it, skipped it, and pushed straight to main
-  # (agent-review HIGH on #1692). The payload ships with the mode it is meant
+  # (#1692). The payload ships with the mode it is meant
   # to run with (hstack sync writes the executable bit explicitly), so that mode
   # is read and applied verbatim. BSD stat (macOS) spells it ``-f %Lp``, GNU
   # stat ``-c %a``; BSD first, GNU as the fallback, and a stat that answers
@@ -1991,7 +1980,7 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # guard that the activator could run and everyone else in a group-shared
   # checkout could not: Git run by another account saw a non-executable hook,
   # skipped it, and allowed the direct push this guard exists to block -- while
-  # activation had reported success (agent-review HIGH on #1692). Consistent with
+  # activation had reported success (#1692). Consistent with
   # the stance on a non-executable payload: a wrong shipped mode is a defect to
   # NAME, not to repair silently. Group AND other need r-x, so each of the last
   # two octal digits must be 5 or 7.
@@ -2004,8 +1993,7 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # file's own mode. ``.git/hooks`` is 0755 and therefore searchable by everyone,
   # so a 0775 installed guard can be rewritten in place by any account in its
   # group -- no write access to either checked directory required -- and the
-  # activator then EXECUTES that file on every push (agent-review DESIGN_CONFLICT
-  # on #1692, round 33).
+  # activator then EXECUTES that file on every push (#1692).
   #
   # So a payload writable by group or other is REFUSED, by name, with its mode
   # and the remedy (hstack#1702). The earlier shape installed it at
@@ -2013,7 +2001,7 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # and never its CONTENTS, which were whatever another account had written into
   # the payload before activation copied it.
   #
-  # Round 36 of #1692 declined refusing on a premise hstack#1702 measured FALSE:
+  # #1692 declined refusing on a premise hstack#1702 measured FALSE:
   # that a host writing a 0775 ``pre-push`` writes a 0775 ``git`` wrapper too,
   # first on PATH, so the group already holds a stronger primitive and refusing
   # defends nothing. ``hstack sync`` no longer writes at the umask (hstack#1699,
@@ -2047,9 +2035,9 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # reads it through), was copied, and the staged file became activator-owned
   # 0155 -- owner execute WITHOUT owner read. `[[ -x ]]` is satisfied by that, so
   # activation reported success while Bash could not read the hook it had just
-  # installed, leaving every push running an unusable guard (agent-review HIGH on
-  # #1692). The mask below only clears group/other write, so the owner digit is
-  # carried through verbatim and has to be right HERE.
+  # installed, leaving every push running an unusable guard (#1692). The mask
+  # below only clears group/other write, so the owner digit is carried through
+  # verbatim and has to be right HERE.
   #
   # Zero-padded before the last three are taken: ``stat`` prints the permission
   # bits without leading zeros, so mode 0055 arrives as "55" and slicing three
@@ -2103,7 +2091,7 @@ for hook_pair in "pre-push:pre-push" "pre-commit:pre-commit" \
   # env-cleaned absolute git call -- and there ``<PREFIX>_REPO`` is unset, so a
   # guard that read the environment matched nothing and let the commit onto
   # shared main through: it failed OPEN in exactly the situations the PATH
-  # wrapper cannot cover (hstack#1650 review HIGH). The records already in an
+  # wrapper cannot cover (hstack#1650). The records already in an
   # installed hstack guard are carried forward (prefix-keyed, so this
   # checkout's own record is replaced, never duplicated); a foreign hook at the
   # target carries none. Baked AFTER the mode checks so the file they examined
@@ -2299,7 +2287,7 @@ fi
 # returned with PATH already prepended and the marker already exported: a
 # fresh interactive shell then carried an "enabled" marker with neither the
 # DEBUG guard nor a pre-push hook, and downstream detection mistook that
-# partial activation for a complete safety layer (agent-review HIGH on #1692).
+# partial activation for a complete safety layer (#1692).
 # Placing the mutations after the LAST refusal is what makes this hold for
 # every refusal, present and future, rather than unwinding each one by hand.
 #

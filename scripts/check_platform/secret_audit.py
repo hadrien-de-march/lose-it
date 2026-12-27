@@ -3,7 +3,9 @@
 Programme agent-secrets-2026-12, row 6. The board audits nothing: it reads ``~/.hstack/secret-audit/<host>.json``, which
 ``hstack secret audit --store`` writes for this host (``this_host``) and a person copies there from another one. That
 file holds names, file modes and counts, never a value, and so does the row. One row for this host, for every machine
-``actor_budgets.remote`` declares, and for every other result in the folder:
+``actor_budgets.remote`` declares, and for every other result in the folder. The audit covers the whole host, so on a
+host several repositories share only the board that owns its cost rows (``check_platform.cost_scope: owner``) grades
+it: every other board shows this host as NA, grades the machines it declares, and leaves the other results out.
 
 * UNMEASURED without a result, or when it is older than :data:`MAX_AGE`: nothing measures by itself, no timer is set;
 * UNKNOWN when the result is unreadable or dated after now, and when the audit could not look at some place: that is
@@ -29,6 +31,7 @@ from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 from check_platform.shared_checkout import listed
 
 SECTION: Final = "host"
+PLACE: Final = 250
 ROW: Final = "secret_audit"
 FOLDER: Final = Path(".hstack") / "secret-audit"
 SCHEMA: Final = 1
@@ -44,6 +47,7 @@ COUNTS: Final = ("looked", "holding")
 LISTS: Final = ("readable", "names", "unknown")
 SHOWN: Final = 3
 COMMAND: Final = "hstack secret audit --store"
+OWNER: Final = "owner"
 TARGET: Final = (f"audited within {MAX_AGE.days} days, every place looked at; no place that can hold a secret readable "
                  "by others, no secret in a container's or a launchd job's environment")
 Kind = Mapping[str, object]
@@ -130,17 +134,27 @@ def _graded(rid: str, when: str, kinds: Mapping[str, Kind], path: Path) -> Row:
 
 
 def _hosts(ctx: Context, folder: Path) -> list[str]:
-    """This host, the declared remote machines, then whatever else has a result."""
-    config, names = ctx.repo_root / CONFIG_NAME, [THIS_HOST]
+    """This host, the declared remote machines, then whatever else has a result; only the machines where another
+    board owns this host."""
+    owner = ctx.board.cost_scope == OWNER
+    config, names = ctx.repo_root / CONFIG_NAME, [THIS_HOST] if owner else []
     if not absent(config):
         loaded = importlib.import_module("actor_budgets_remote").load_optional(config)
         names += [host.name for host in loaded[1].hosts] if loaded is not None else []
-    names += [path.stem for path in listed(folder, "*.json") if not path.name.startswith(".")]
+    if owner:
+        names += [path.stem for path in listed(folder, "*.json") if not path.name.startswith(".")]
     return list(dict.fromkeys(names))
 
 
+def _elsewhere(ctx: Context) -> Row:
+    scope = f"check_platform.cost_scope: {ctx.board.cost_scope}"
+    return Row(f"{ROW}/{THIS_HOST}", SECTION, Status.NA, "the whole host: graded on the board that owns it "
+               f"(check_platform.cost_scope: {OWNER})", TARGET, (scope,))
+
+
 def _rows(ctx: Context) -> list[Row]:
-    folder, rows = ctx.home / FOLDER, []
+    folder = ctx.home / FOLDER
+    rows = [] if ctx.board.cost_scope == OWNER else [_elsewhere(ctx)]
     for host in _hosts(ctx, folder):
         rows += guarded(f"{ROW}/{host}", SECTION, TARGET, lambda host=host: host_row(ctx, host, folder))
     return rows

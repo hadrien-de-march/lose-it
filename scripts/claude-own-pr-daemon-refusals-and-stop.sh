@@ -8,15 +8,15 @@
 # write a regular file there -- a directory left by a botched deploy, say --
 # the obstruction itself must still refuse the start, or the one case where
 # persistence FAILED would be the one case that starts beside a live child
-# (review of hstack#1592).
-# A daemon that cannot write its own state directory must not start.
+# (hstack#1592). A daemon that cannot write its own state directory must not
+# start.
 #
 # This is what makes the stranded contract fail CLOSED. The record write can
 # only fail because that directory is unwritable or the path is obstructed;
 # the obstruction is caught by the -e/-L test below, and this catches the
 # other case -- which the previous revision merely REPORTED, admitting in its
-# own error message that both start entries were left unguarded (review of
-# hstack#1592). Refusing here is independently right: a daemon that cannot
+# own error message that both start entries were left unguarded
+# (hstack#1592). Refusing here is independently right: a daemon that cannot
 # record a pidfile, a marker or a claim cannot be supervised at all.
 _refuse_if_state_dir_unwritable() {
   local dir probe
@@ -26,8 +26,7 @@ _refuse_if_state_dir_unwritable() {
   # marker write then failed inside a call used as an ``if`` condition, where
   # errexit is suppressed, leaving a LIVE child with no marker. cmd_stop then
   # reports a clean stop and a restart launches a second session beside it,
-  # which is the precise race this guard exists to prevent (review of
-  # hstack#1592).
+  # which is the precise race this guard exists to prevent (hstack#1592).
   for dir in "$STATE_DIR" "$ACTIVE_DIR"; do
     mkdir -p "$dir" 2>/dev/null || true
     probe="${dir}/.write-probe.$$"
@@ -46,12 +45,11 @@ _refuse_if_stranded() {
   # record written through a symlink whose target vanished would have let both
   # start entries through -- the one case where persistence failed being the
   # one case that starts beside a live child, which is what this guard exists
-  # to make impossible. ``-L`` catches the link itself (review of hstack#1592).
+  # to make impossible. ``-L`` catches the link itself (hstack#1592).
   [[ -e "$STRANDED_FILE" || -L "$STRANDED_FILE" ]] || return 0
   printf 'REFUSING to start: a previous stop left children unaccounted for.\n' >&2
   # CHECKED: the refusal is useless without the reason, and "could not read
-  # it either" is itself the diagnostic an operator needs (review of
-  # hstack#1592).
+  # it either" is itself the diagnostic an operator needs (hstack#1592).
   if ! cat "$STRANDED_FILE" >&2; then
     printf 'and the record itself could not be read; inspect %s directly\n' "$STRANDED_FILE" >&2
   fi
@@ -82,7 +80,7 @@ cmd_start() {
   # is the race the whole stranded path exists to prevent, and the pidfile
   # could not carry the fact: the loop cleanup removes it when the stopping
   # TERM is handled, and this guard only ever refused on a pidfile whose PID
-  # was ALIVE (review of hstack#1592). The record is explicit instead.
+  # was ALIVE (hstack#1592). The record is explicit instead.
   _refuse_if_state_dir_unwritable || return $?
   _refuse_if_stranded || return $?
   # Parse optional flags.
@@ -96,9 +94,9 @@ cmd_start() {
   # depending on the operator's invocation env.
   #
   # ``--no-ultramerge`` is the EXPLICIT opt-out — a bare ``start`` no
-  # longer silently nukes a previously-persisted marker (hstack#335
-  # MEDIUM). Operators who genuinely want to disable ultramerge type
-  # the negation explicitly; transient operator-typed ``start``
+  # longer silently nukes a previously-persisted marker (hstack#335).
+  # Operators who genuinely want to disable ultramerge type the
+  # negation explicitly; transient operator-typed ``start``
   # invocations preserve the prior mode.
   local ultramerge_set=""
   _start_read_flags "$@"
@@ -206,7 +204,7 @@ readonly CMD_STOP_PIDFILE_UNREMOVED=4
 # unrelated process. And a digits-only test accepts `0`, where `kill 0` signals
 # the whole process group -- the daemon own group included. So the value must
 # survive unchanged as a canonical decimal above 1, or it is not a PID at all
-# (review of hstack#1592).
+# (hstack#1592).
 _own_pr_signalable_pid() {
   local raw="$1" trimmed
   trimmed="${raw#"${raw%%[![:space:]]*}"}"
@@ -219,7 +217,7 @@ _own_pr_signalable_pid() {
   # ``> 1`` test. The following kill then fails on a PID that never existed,
   # and the stop reports clean. No operating system this runs on has a pid
   # above seven digits, so anything longer is not a PID whatever it evaluates
-  # to (review of hstack#1592).
+  # to (hstack#1592).
   (( ${#trimmed} <= 7 )) || return 1
   (( trimmed > 1 )) || return 1
   printf '%s' "$trimmed"
@@ -234,7 +232,7 @@ _own_pr_signalable_pid() {
 # flat one-second escalation SIGKILLed the wrapper in the middle of that, so
 # ``_release_child_worktree`` never ran and the slot leaked -- and the marker
 # was then removed, letting a restart hand the same slot to a new child while
-# the old claude was still being reaped (review of hstack#1592).
+# the old claude was still being reaped (hstack#1592).
 #
 # Derived from the same variable rather than restated as a number, so raising
 # the wrapper's grace cannot silently reintroduce the race.
@@ -245,7 +243,7 @@ _child_stop_grace_seconds() {
     *[!0-9]*)
       # SAID, not silently swallowed: an operator who set a cleanup window and
       # got the default back has no way to learn their value was rejected
-      # otherwise (review of hstack#1592).
+      # otherwise (hstack#1592).
       printf 'WARNING: CLAUDE_DAEMON_CHILD_TERM_GRACE_SECONDS=%s is not a plain positive integer; using 3\n' \
         "$grace" >&2
       grace=3
@@ -269,7 +267,7 @@ _child_stop_grace_seconds() {
   # Under `restart` the OR-list suppresses errexit, so the budget came back
   # EMPTY and the wait collapsed to an immediate SIGKILL: the configured
   # cleanup window skipped and its worktree slot leaked, which is the exact
-  # failure this budget exists to prevent (review of hstack#1592).
+  # failure this budget exists to prevent (hstack#1592).
   printf '%s\n' "$((10#$grace + 2))"
 }
 
@@ -307,7 +305,7 @@ _read_daemon_pid() {
   if (( read_rc != 0 )) || [[ -z "$pid" ]]; then
     # The RAW value is reported, not the validated one: printing the empty
     # string the validator returned hid the corrupt content that caused the
-    # refusal, which is the one fact an operator needs (review of hstack#1592).
+    # refusal, which is the one fact an operator needs (hstack#1592).
     printf 'ERROR: pidfile %s exists but holds no usable PID (read rc=%s, value=%s); refusing to report a clean stop\n' \
       "$PIDFILE" "$read_rc" "${raw_pid:-<empty>}" >&2
     printf 'the pidfile is being KEPT: a daemon may be running and this stop cannot prove otherwise\n' >&2

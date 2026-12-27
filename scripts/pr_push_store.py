@@ -6,12 +6,12 @@ evidence parser are three modules rather than one over-long one. The rule this
 half exists to hold: MALFORMED EVIDENCE IS UNKNOWN, NEVER OWN. Entries were
 once accepted unvalidated and object names compared by PREFIX, so an entry
 reading ``"sha": "a"`` claimed every head starting with ``a`` — the takeover
-mechanism handing a session ownership of arbitrary work (agent-review HIGH on
-#8768). Every entry is schema-checked here — full 40-hex object names, non-empty
-identity strings, a finite timestamp — and the CAUSE of a refusal travels back
-with the empty result instead of being swallowed, because "the file is not
-there" and "the file is there and I cannot trust it" are different findings and
-only the first is a normal fresh-session state.
+mechanism handing a session ownership of arbitrary work (#8768). Every entry is
+schema-checked here — full 40-hex object names, non-empty identity strings, a
+finite timestamp — and the CAUSE of a refusal travels back with the empty result
+instead of being swallowed, because "the file is not there" and "the file is
+there and I cannot trust it" are different findings and only the first is a
+normal fresh-session state.
 """
 
 from __future__ import annotations

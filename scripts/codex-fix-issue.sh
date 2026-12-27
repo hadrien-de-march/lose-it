@@ -96,10 +96,10 @@ from codex_own_pr.state import resolve_daemon_agent
 # ``resolve_daemon_agent`` returns empty instead. The own-pr daemon's
 # cross-agent boundary treats the same implicit fallback as
 # unresolved-foreign, so opening a branch with that prefix would
-# guarantee the daemon refuses to own the resulting PR (#422 review
-# MEDIUM). The caller in ``codex-fix-issue.sh`` treats empty as
-# "no daemon-ownable identity is configured" and fails loud rather
-# than creating an orphan branch.
+# guarantee the daemon refuses to own the resulting PR (#422). The
+# caller in ``codex-fix-issue.sh`` treats empty as "no daemon-ownable
+# identity is configured" and fails loud rather than creating an
+# orphan branch.
 print(resolve_daemon_agent(str(repo_root), default=""))
 PY
 }

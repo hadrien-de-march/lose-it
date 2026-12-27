@@ -242,7 +242,7 @@ def _load_snapshot(path: Path) -> dict[str, float]:
     one is not answered with local weights: this shard PUBLISHES an empty
     snapshot (count mode) through :func:`publish_once` first, so a later
     ``snapshot`` for the run is refused instead of giving a sibling shard
-    different weights (review HIGH on #2246, round 2). If a real snapshot won
+    different weights (#2246). If a real snapshot won
     the race in between, that published one is what is used. Either way every
     shard of the run balances on the ONE file published at ``path``.
     """

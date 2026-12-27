@@ -77,7 +77,7 @@ fi
 # selected — never the legacy name unconditionally: on a host whose root came
 # from <PREFIX>_RUNNERS_ROOT that would send the operator to fix a variable that
 # is not in play, and setting the legacy name to a second value is then the
-# split-brain the resolver refuses (hstack#1508 review round 17 MEDIUM; same
+# split-brain the resolver refuses (hstack#1508; same
 # rule as the healer installer's relative/symlink refusals).
 case "${RUNNERS_ROOT}" in
   /*) ;;
@@ -220,7 +220,7 @@ probe_to_file() { # probe_to_file <stdout_file> <cmd...>
   # path) the "cannot open" error lands in the already-installed PROBE_ERR
   # rather than the caller's stderr. The reverse order leaks that error past
   # PROBE_ERR and the failure branch then reports a causeless FAILED — the very
-  # masking this helper exists to prevent (hstack#1433 round-21 MEDIUM).
+  # masking this helper exists to prevent (hstack#1433).
   "$@" 2>"$PROBE_ERR" > "$_out"
   PROBE_RC=$?
   return "$PROBE_RC"
@@ -356,7 +356,7 @@ read_cooldown_stamp() { # read_cooldown_stamp <stamp-file> -> epoch on stdout
 # Persist a cooldown stamp, failing LOUD on a write error: an unrecorded start
 # would relaunch the background job every tick (the failure the cooldown exists
 # to prevent), so the caller must skip the launch when this returns non-zero.
-# Write via temp+rename (round-19 HIGH): a direct `printf > "$_f"` CANNOT
+# Write via temp+rename: a direct `printf > "$_f"` CANNOT
 # overwrite an EXISTING read-only stamp file, so an expired-but-read-only stamp
 # left the cooldown UNrecorded and the self-heal relaunched every 60s tick. A
 # rename needs write permission on the DIRECTORY, not on the target file, so

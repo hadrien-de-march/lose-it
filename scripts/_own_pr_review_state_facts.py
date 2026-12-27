@@ -101,7 +101,7 @@ def _stale_blocks_merge(medium_blocks_merge: bool, parsed_counts: dict[str, int]
     """Whether a stale deferral cross-link BLOCKS the merge (see ``deferral_stale_blocks_merge``)."""
     # Bound ONCE, here, because two surfaces consume it — the ``--json`` field
     # and the bare-CLI rationale below. Computing it twice is how the rationale
-    # came to contradict the JSON in the first place (review round 5 HIGH).
+    # came to contradict the JSON in the first place.
     return (
         medium_blocks_merge
         and parsed_counts["medium"] > 0
@@ -120,7 +120,7 @@ def compare_deferred_findings(latest_deferral_body: str, body: str, medium: int)
     # findings that did NOT change (re-stamp and merge) and when a push produced
     # DIFFERENT findings before the new cross-link was posted (a repeat
     # deferral, which must be escalated). Those have opposite correct actions,
-    # so rounds 5 and 7 each corrected the PRECEDENCE between two booleans that
+    # so no PRECEDENCE helps between two booleans that
     # cannot distinguish the cases — no order satisfies both. The findings
     # themselves are the discriminator, and they are readable: the cross-link
     # body carries the deferred findings verbatim by protocol.
@@ -131,7 +131,7 @@ def compare_deferred_findings(latest_deferral_body: str, body: str, medium: int)
     # deferred_findings_changed=false, and recommends re-stamping a finding
     # nobody deferred. The merge gate already treats citation+description as the
     # identity, so a looser reading here can bypass the repeat-deferral brake
-    # (review round 8 HIGH on #1585).
+    # (#1585).
     deferred_fingerprints = _finding_fingerprints(
         latest_deferral_body, "MEDIUM", unsectioned_is_all=True
     )
@@ -140,22 +140,21 @@ def compare_deferred_findings(latest_deferral_body: str, body: str, medium: int)
     # at all yields an empty fingerprint set, and reporting that as
     # ``changed=false`` presented "the findings did not oscillate" when the
     # truth was "the artifact could not be read" -- two different states with
-    # the same rendering (review round 10 on #1585). The chosen fallback is
+    # the same rendering (#1585). The chosen fallback is
     # still re-stamping, because an unreadable cross-link is not evidence of a
     # repeat deferral; what changes is that the caller can SEE which of the two
-    # it is.
-    # BOTH sides, for the reason the comment above gives for one of them. An
-    # empty CURRENT set means one of two different things, and they must not
-    # render alike either: the review genuinely carries no MEDIUM finding
-    # (comparable -- they went away, which IS a change), or it carries some
-    # whose citations could not be parsed (NOT comparable). The MEDIUM count is
-    # what separates them, so it is what decides. Without this, an unparseable
-    # current verdict reported "the findings changed" and escalated a repeat
-    # deferral that never happened (review round 18 on #1585).
+    # it is. BOTH sides, for the reason the comment above gives for one of
+    # them. An empty CURRENT set means one of two different things, and they
+    # must not render alike either: the review genuinely carries no MEDIUM
+    # finding (comparable -- they went away, which IS a change), or it carries
+    # some whose citations could not be parsed (NOT comparable). The MEDIUM
+    # count is what separates them, so it is what decides. Without this, an
+    # unparseable current verdict reported "the findings changed" and escalated
+    # a repeat deferral that never happened (#1585).
     # EVERY medium must have parsed, not merely one of them. A partial parse
     # let a MEDIUM=2 review whose single readable citation matched the
     # cross-link report "unchanged" and route to re-stamping, with the second
-    # finding silently absent from the comparison (review round 19 on #1585).
+    # finding silently absent from the comparison (#1585).
     #
     # The Counter counts co-located identical findings separately (see
     # ``_finding_fingerprints``), so this total is exact rather than deduped,
@@ -166,7 +165,7 @@ def compare_deferred_findings(latest_deferral_body: str, body: str, medium: int)
     # parseable record and one citation-less bullet read as fully comparable —
     # and if the current MEDIUM matched the parseable record, the classifier
     # said "unchanged" and recommended RE-STAMP while the unreadable finding
-    # was never compared at all (review round 22 on #1585).
+    # was never compared at all (#1585).
     #
     # A cross-link declares no count of its own, so the yardstick is the one
     # the section supplies: bullets opened versus fingerprints produced.
@@ -230,12 +229,12 @@ def counts_payload(facts: ReviewFacts) -> JsonObject:
         # ``prior_deferral_count``: a cross-link with no parseable Source SHA is
         # failed CLOSED by the gate and cannot be proven to be a prior round, so
         # the prior counter deliberately ignores it while the PR is just as
-        # blocked (review round 1 HIGH on #1585).
+        # blocked (#1585).
         #
         # Decided by the LATEST cross-link, not by whether any of them names the
         # head, because the gate validates only the one it selects. True here
         # PROVES a refusal; false means "not provably stale", never "will
-        # merge" — see ``_scan_deferral_crosslinks`` (review round 3 HIGH).
+        # merge" — see ``_scan_deferral_crosslinks``.
         "deferral_stale": scan.present > 0 and not scan.latest_names_current_head,
         # Whether that staleness actually BLOCKS. ``deferral_stale`` is a fact
         # about the artifacts and is deliberately policy-independent — a
@@ -243,7 +242,7 @@ def counts_payload(facts: ReviewFacts) -> JsonObject:
         # policy. Whether it refuses the merge is a separate question, and
         # overloading the one boolean with both answers made it instruct the
         # consumer to re-stamp under configurations where the gate never
-        # inspects the cross-link at all (review round 4 MEDIUM on #1585).
+        # inspects the cross-link at all (#1585).
         #
         # The predicate MIRRORS the gate's own guard verbatim
         # (``guarded-gh-pr-merge.sh``: MEDIUM_BLOCKS_MERGE_ENABLED and
@@ -283,9 +282,8 @@ def counts_payload(facts: ReviewFacts) -> JsonObject:
         # cross-link was posted (a repeat deferral, which must escalate). Only
         # a POSITIVE here overrides the re-stamp reading: an unparseable or
         # citation-free cross-link is "cannot tell", and cannot-tell must not
-        # silently convert a re-stamp into an escalation (review round 7 HIGH
-        # on #1585, which is why this ADDS a signal rather than reversing the
-        # precedence round 5 established).
+        # silently convert a re-stamp into an escalation (#1585, which is why
+        # this ADDS a signal rather than reversing the precedence).
         "deferred_findings_changed": facts.comparison.changed,
         # ``changed`` is only meaningful when the cross-link could be read at
         # all; this says whether it could.

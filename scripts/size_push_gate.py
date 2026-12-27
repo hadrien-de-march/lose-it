@@ -8,7 +8,9 @@ pre-push hook runs it for every push of a branch, a plain ``git push`` included.
 
 WHAT IS JUDGED. For each pushed branch, what it brings since its merge base with ``origin``'s default branch: the same
 range the merge is judged on (``size_merge_gate.py``), by the same check, ``check_function_size_cap.py`` beside this
-file. Old oversized code the branch does not touch never blocks. A deleted branch and a tag bring nothing.
+file. Old oversized code the branch does not touch never blocks. A deleted branch and a tag bring nothing. The check
+itself obeys the line ``Size deferred: <why now>`` (``size_deferral.py``), here in a commit message, and its refusal
+names it.
 
 A BROKEN CHECK NEVER BLOCKS A PUSH: no answer (a crash, a git error, ``--seconds`` used up by all branches together)
 lets the push go on with a WARNING. The merge is refused there, so nothing slips through. A branch that is refused
@@ -36,7 +38,7 @@ from size_check_answer import CHECK, Answer, NoAnswer, answer_for, git  # noqa: 
 GOES_ON, REFUSED = 0, 17
 #: A slow machine makes nobody wait longer than this for one push.
 SECONDS = 60.0
-HOW = "Split it, commit, and push again."
+HOW = "Split it, or defer it where the check above says how, commit, and push again."
 
 
 class OutOfTime(NoAnswer):

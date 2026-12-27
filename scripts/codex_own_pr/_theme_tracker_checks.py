@@ -157,7 +157,7 @@ def has_room_to_split(row: Mapping[str, object], bodies: Sequence[str], number: 
 
 
 def prove_readable(bodies: Sequence[str], *, where: str, limit: int | None = None) -> None:
-    """Refuse, naming *where*, *bodies* a follow-up could not read as one manifest (QTP #23009 MEDIUM 1): with *limit*
+    """Refuse, naming *where*, *bodies* a follow-up could not read as one manifest (QTP #23009): with *limit*
     ONE section alone, strictly; a whole tracker (hstack#5669) leniently, as follow-ups read it (QTP #24125)."""
     try:
         theme_tracker_body(bodies, limit=limit, lenient=limit is None)
@@ -187,8 +187,7 @@ def counted_round(bodies: Sequence[str], *, parent: int, source_sha: str, tracke
 
     A counted section with OTHER findings (a re-review of the same head that changed them, or another host's post of
     the same round) is refused naming the tracker, the parent and the SHA, never taken as this round's record (QTP
-    #23009 MEDIUM 3, #23018 MEDIUM 3). EVERY section of the round is compared, whatever their order: the manifest
-    counts them all.
+    #23009, #23018). EVERY section of the round is compared, whatever their order: the manifest counts them all.
     """
     try:
         existing = same_round(counted_sections(bodies)[0], parent=parent, source_sha=source_sha)

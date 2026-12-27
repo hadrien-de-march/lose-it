@@ -27,7 +27,7 @@ from typing import Any, Final
 
 #: The only actors whose comment may be read as an Agent Review verdict -- the
 #: same set ``own_pr_review_state.py`` trusts. A user comment shaped like a
-#: verdict must never suppress the failure row (agent-review HIGH on QTP #8312).
+#: verdict must never suppress the failure row (QTP #8312).
 TRUSTED_REVIEW_LOGINS: Final = frozenset({"github-actions[bot]", "github-actions"})
 REVIEW_BODY_RE: Final = re.compile(r"^## Agent Review", re.MULTILINE)
 #: Binding to the ``**SHA:**`` line stops a genuine verdict about an OLDER head

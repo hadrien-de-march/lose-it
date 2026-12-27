@@ -43,12 +43,12 @@ def _finish_deferred_merge_held(result: subprocess.CompletedProcess[str]) -> boo
 #: ``HTTP 404`` is deliberately NOT in this set: an access-layer or proxy 404
 #: follows the same path and would file a fresh tracker the moment the next
 #: request succeeds -- the duplicate this whole module exists to prevent
-#: (round-24 review HIGH on hstack#1566). Only gh's own "this issue is not
-#: there" phrasings establish absence.
-#: Issue-specific phrasings ONLY. ``GraphQL: Could not resolve`` on its own also
-#: matches "Could not resolve to a Repository" -- an auth or slug failure that
-#: the fresh-tracker fallback would turn into a duplicate (round-29 review
-#: MEDIUM on hstack#1566) -- so it is not an absence signal.
+#: (hstack#1566). Only gh's own "this issue is not
+#: there" phrasings establish absence. Issue-specific phrasings ONLY. ``GraphQL:
+#: Could not resolve`` on its own also matches "Could not resolve to a
+#: Repository" -- an auth or slug failure that
+#: the fresh-tracker fallback would turn into a duplicate (hstack#1566) -- so it
+#: is not an absence signal.
 _ISSUE_VIEW_ABSENT = re.compile(r"(?i)(could not resolve to an issue|no issue found)")
 
 
@@ -263,9 +263,9 @@ def _is_followup_pr_title(title: str) -> bool:
 #: NUMBER first; unshared because ``own_pr_review_state`` had no matching
 #: alternative at all, so ``agent/123-medium-followup`` was a follow-up here
 #: and a PARENT there -- routing a MEDIUM verdict to ``medium_only_defer`` and
-#: forcing the recursive deferral this module exists to prevent (round-17
-#: review of hstack#1770). Folding it into the alternation makes all three
-#: modules agree on one spelling.
+#: forcing the recursive deferral this module exists to prevent (hstack#1770).
+#: Folding it into the alternation makes all three modules agree on one
+#: spelling.
 _FOLLOWUP_HEAD_REF_RE = re.compile(
     r"^(?:fix-issue-[0-9]+(?:-|$)"
     r"|(?:" + _FOLLOWUP_SEVERITY_ALT + r")-followup-from-[0-9]+"

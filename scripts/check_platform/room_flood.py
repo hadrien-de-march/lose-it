@@ -26,6 +26,7 @@ from check_platform.room_inbound import RoomRow
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 150
 ROW_PREFIX = "room_flood/"
 CURSOR_FILE = "mirror-cursor.json"
 LOOKBACK = timedelta(hours=24)

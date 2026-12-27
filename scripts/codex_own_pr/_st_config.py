@@ -151,7 +151,7 @@ class PRState:
     # refusal means the host is temporarily under memory pressure or
     # dockerd is hiccuping and the workflow hasn't even attempted to
     # run. Conflating them retired healthy PRs after two short polls
-    # of transient pressure (QTP #1693 round-7 HIGH). The daemon
+    # of transient pressure (QTP #1693). The daemon
     # caps this counter at ``_PREFLIGHT_REFUSAL_CAP`` (much higher
     # than the launch-failure cap) so the workflow eventually
     # surfaces a "permanently broken host" blocker without burning

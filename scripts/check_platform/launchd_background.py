@@ -36,6 +36,7 @@ from check_platform.daemon_logs import STOPPED, printed_last_run
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE: Final = 200
 ROW = "host_launchd_background"
 PREFIX = "com.hstack."
 TARGET: Final = "no loaded com.hstack.* job runs in launchd's Background class, and none without a class fails"

@@ -181,7 +181,7 @@ def _bound_root_verdict(
         # raises on it -- which escaped ``_service_identity``'s guarded exit and
         # killed ``verify-identity`` with a traceback and rc=1, a code the
         # calling shell reads as "failed to inspect" rather than as the
-        # fail-closed UNKNOWN this is (hstack#1542 review round 15 HIGH).
+        # fail-closed UNKNOWN this is (hstack#1542).
         return _seam()._IdentityVerdict(context.label, _seam().RunnerLaunchAgentError(
             f"LaunchAgent {context.label} at {context.path} has "
             f"WorkingDirectory={configured_root!r}, which cannot be canonicalised "

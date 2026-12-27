@@ -102,7 +102,7 @@ def weight_function(
     ``durations is None`` is SIZE mode (no map was given, or it is absent). Any
     dict -- an EMPTY one included -- is DURATION mode: a map that exists but
     measures nothing weighs every file at the seconds default and is reported
-    stale, never silently balanced by byte size (review MEDIUM on #2233).
+    stale, never silently balanced by byte size (#2233).
     """
 
     if durations is None:
@@ -137,7 +137,7 @@ def load_durations(path: str | None, lane: str = "") -> DurationSource | None:
     """The source at ``path`` (:func:`read_duration_source`); ``None`` (size mode) when unset or absent.
 
     A PRESENT map is duration mode even when it is ``{}``. Unreadable or
-    malformed content is refused naming the map (review MEDIUM on #2233), and so
+    malformed content is refused naming the map (#2233), and so
     is a ``lane`` with no table: its siblings may have read theirs.
     """
 
@@ -241,7 +241,7 @@ def _seconds(map_path: Path, key: object, value: object) -> float:
 
     NaN compares false with everything, so one NaN weight made the LPT order
     depend on the process's hash seed: two shard jobs of ONE run computed
-    different partitions and a file ran in neither (review HIGH on #2233). A
+    different partitions and a file ran in neither (#2233). A
     corrupt value is refused, never replaced by a default weight.
     """
 
@@ -255,8 +255,8 @@ def file_sizes(files: Sequence[str]) -> dict[str, float]:
     """Byte size per file (the size-mode weight); a file that cannot be stat'ed is refused.
 
     The file list comes from the checkout, so a missing or unreadable file is a
-    broken listing or checkout -- never silently given a made-up weight (review
-    MEDIUM on #2233). The error names the path and the OS cause.
+    broken listing or checkout -- never silently given a made-up weight
+    (#2233). The error names the path and the OS cause.
     """
 
     sizes: dict[str, float] = {}

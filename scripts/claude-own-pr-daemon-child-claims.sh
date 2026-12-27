@@ -256,7 +256,7 @@ _child_claim_script_or_refuse() {
 _read_child_claim_exports() {
   wt_path="$(sed -n 's/^export WORKTREE_PATH="\(.*\)"$/\1/p' "$claim_raw_file" | head -n1)"
   slot="$(sed -n 's/^export HSTACK_WORKTREE_SLOT="\(.*\)"$/\1/p' "$claim_raw_file" | head -n1)"
-  # HIGH (round 3): the scrubbed claim above minted a FRESH per-slot session
+  # The scrubbed claim above minted a FRESH per-slot session
   # token (env was unset, so worktree-claim generated a new UUID and stored it
   # in the slot lock). Capture the token it emitted so the matching release can
   # present the SAME token; otherwise the release runs with the daemon's startup
@@ -297,12 +297,12 @@ _release_child_worktree() {
     log_err "drive_pr: cannot release child worktree slot '${slot}' — worktree-claim.sh not found"
     return 1
   fi
-  # HIGH (round 3): present the SAME session token the scrubbed claim minted for
+  # Present the SAME session token the scrubbed claim minted for
   # this slot, so ``cmd_release``'s ``_session_token`` matches the slot's stored
   # token and does not refuse as "owned by a different session". Export it under
   # both the generic and repo-scoped names ``worktree-claim`` resolves. When the
   # token is empty (claim did not emit one), fall through to the daemon's
-  # inherited env — the pre-round-3 behavior.
+  # inherited env.
   local -a _release_env=()
   if [[ -n "$token" ]]; then
     _release_env=(env "HSTACK_CLAIM_TOKEN=$token")
@@ -339,7 +339,7 @@ _release_child_worktree() {
 }
 
 # Terminate a live ``/own-pr`` ``claude`` child (and its descendants) and
-# WAIT for it to exit (hstack#1330 HIGH-2). Called from the drive_pr
+# WAIT for it to exit (hstack#1330). Called from the drive_pr
 # ``cleanup`` trap BEFORE ``_release_child_worktree`` so the per-child slot
 # is NEVER returned to the pool while a ``claude``/``git`` process is still
 # running inside its worktree. On a ``cmd_stop`` SIGTERM the trap fires
@@ -365,8 +365,7 @@ _release_child_worktree() {
 # WRITE DOWN that a wrapper exited UNACCOUNTED. Shared by the two places that
 # can observe that status, because they were not sharing it: ``drive_pr`` did
 # all of this and the cleanup path did none of it, so whichever ran FIRST
-# decided whether the verdict was ever recorded (agent-review HIGH on
-# hstack#1633 round 39).
+# decided whether the verdict was ever recorded (hstack#1633).
 #
 # The status is a fact only the shell that waited on the wrapper ever sees, and
 # a later stop reads the wrapper's ABSENCE as proof its group ended unless this
@@ -381,8 +380,7 @@ _own_pr_persist_unaccounted_verdict() {
   # The mark is what a later stop reads, what the launch gate refuses on, and
   # what the lease keep-alive beats for. Without it all three go blind, so this
   # escalates to the daemon-wide stranded record -- which ``drive_pr`` refuses
-  # to launch past -- rather than degrading to a log line (agent-review HIGH on
-  # hstack#1633 round 32).
+  # to launch past -- rather than degrading to a log line (hstack#1633).
   if _record_stranded_stop "PR #${pr}: claude session wrapper ${pid} exited ${status} (UNACCOUNTED) and that verdict could not be written to ${pid_file}'s mark"; then
     log_err "drive_pr: PR #${pr}: the UNACCOUNTED verdict could NOT be written down, so the daemon-wide stranded record ${STRANDED_FILE} was written instead; no writer will be launched until an operator removes it"
   else

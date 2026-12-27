@@ -22,7 +22,8 @@ past it, :class:`WalkBoundError` names the folder and how far the walk got, so a
 unmeasured, never as 0. Given a ``device`` (the ``st_dev`` of the volume whose free space is graded), a root on
 another file system is unreadable and a directory mounted below the root is not entered (counted in
 ``other_filesystems``), nor is a regular file the portable reader sees on another device (a file bind mount):
-removing its files frees nothing there.
+removing its files frees nothing there. Given ``parts`` (:class:`Parts`), the same walk also adds up the private bytes
+of each directory the rule names; the totals stay those of the whole folder.
 """
 
 from __future__ import annotations
@@ -81,6 +82,26 @@ class Usage:
     other_filesystems: int = 0
 
 
+@dataclass
+class Parts:
+    """The parts of one walked folder: ``starts(directory, depth below the root)`` says which directories begin one.
+    Everything below such a directory belongs to it, so a part never holds another part."""
+
+    starts: Callable[[str, int], bool]
+    private_bytes: dict[str, int] = field(default_factory=dict)
+
+    def owner(self, path: str, depth: int, parent: str | None) -> str | None:
+        """The part ``path`` belongs to: its parent's, else itself when it begins one, else none (the root never)."""
+        if parent is None and depth and self.starts(path, depth):
+            self.private_bytes[path] = 0
+            return path
+        return parent
+
+    def add(self, owner: str | None, private_bytes: int) -> None:
+        if owner is not None:
+            self.private_bytes[owner] += private_bytes
+
+
 class AttrList(ctypes.Structure):
     _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16), ("commonattr", ctypes.c_uint32),
                 ("volattr", ctypes.c_uint32), ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
@@ -135,7 +156,7 @@ def open_dir(path: str, root: str | None = None) -> int:
     """A descriptor of the directory ``path``, never through a symlink: without ``root`` (or at it) only the last
     component is refused as a link; below ``root`` the root is opened and EVERY component of the rest is opened
     relative to its parent's descriptor, so a directory anywhere below the root swapped for a symlink after its
-    child was queued is ``OSError`` (``ELOOP``), never the link's tree (hstack#5718, #5754 round 1)."""
+    child was queued is ``OSError`` (``ELOOP``), never the link's tree (hstack#5718, #5754)."""
     if root is None or path == root:
         return os.open(path, _DIR_FLAGS)
     parts = os.path.relpath(path, root).split(os.sep)
@@ -259,27 +280,31 @@ def _foreign(entry: Entry, device: int | None) -> bool:
 
 
 def walk(root: Path, deadline: float, clock: Callable[[], float] = time.monotonic,
-         device: int | None = None) -> Usage:
+         device: int | None = None, parts: Parts | None = None) -> Usage:
     """The private and allocated bytes under ``root``; :class:`WalkBoundError` once ``clock()`` passes ``deadline``,
-    checked after every entry read, so a wide directory stops within its bound. ``device``: see the module text."""
+    checked after every entry read, so a wide directory stops within its bound. ``device``, ``parts``: module text."""
     usage = Usage()
-    stack = [str(root)]
+    stack: list[tuple[str, int, str | None]] = [(str(root), 0, None)]
     while stack:
         _bound(root, usage, len(stack), deadline, clock)
-        path = stack.pop()
+        path, depth, owner = stack.pop()
+        before = usage.private_bytes
         try:
             if not _on_device(root, path, device, usage):
                 continue
+            owner = parts.owner(path, depth, owner) if parts else None
             with closing(_entries(path, str(root))) as entries:
                 for entry in entries:
                     _bound(root, usage, len(stack) + 1, deadline, clock)
                     if entry.objtype == VDIR and not entry.error:
-                        stack.append(os.path.join(path, os.fsdecode(entry.name)))
+                        stack.append((os.path.join(path, os.fsdecode(entry.name)), depth + 1, owner))
                     elif _foreign(entry, device):
                         usage.other_filesystems += 1
                     elif entry.objtype == VREG or entry.error:
                         _count(usage, path, entry)
         except OSError as exc:
             _unreadable(usage, f"{path}: {exc.strerror or exc}")
+        if parts:
+            parts.add(owner, usage.private_bytes - before)
     _bound(root, usage, 0, deadline, clock)
     return usage

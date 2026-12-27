@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh_backoff  # noqa: E402
 from agent_review_call_limit_rules import (  # noqa: E402
     NEW_HEAD,
+    OVERRULED,
     OWN_CALL_SECONDS,
     RESET_MARGIN_SECONDS,
     STANDS,
@@ -47,17 +48,19 @@ from agent_review_call_limit_rules import (  # noqa: E402
     Ending,
     Gh,
     Withheld,
+    blocked_meanwhile,
     cause,
     comment_body,
+    comments_since,
     is_comment,
     is_overruled,
     is_there,
-    iso,
     judged_of,
     limited,
     paris,
     probe_args,
     read_limit,
+    rows_of,
     status_sha,
 )
 
@@ -195,22 +198,21 @@ def effect_there(review: Review, args: Sequence[str]) -> bool:
     """Whether what ``args`` writes is on GitHub already; :class:`Withheld` when that cannot be read, or another review
     decided against it."""
     sha, what = status_sha(args), "comments" if is_comment(args) else "commit statuses"
-    if sha is None:  # an hour of margin: this host's clock is not GitHub's
-        path = f"repos/{review.repo}/issues/{args[2]}/comments?per_page=100&since={iso(review.since - 3600)}"
-    else:
-        path = f"repos/{review.repo}/commits/{sha}/statuses?per_page=100"
-    answer = run_read(review, ["api", "--paginate", path, "--jq", ".[] | @json"], OWN_CALL_SECONDS)
+    lookup = comments_since(review.repo, args[2], review.since)
+    if sha is not None:
+        lookup[2] = f"repos/{review.repo}/commits/{sha}/statuses?per_page=100"
+    answer = run_read(review, lookup, OWN_CALL_SECONDS)
     if answer.code != 0:
-        review.state.say(f"the lookup of {path} {cause(answer)}")
+        review.state.say(f"the lookup of {lookup[2]} {cause(answer)}")
         raise Withheld(f"the {what} could not be read again (gh exited {answer.code})")
     try:
-        rows = [json.loads(line) for line in answer.out.decode("utf-8").splitlines() if line.strip()]
+        rows = rows_of(answer)
         there, overruled = is_there(args, rows), is_overruled(args, rows, review.since)
     except (ValueError, KeyError, TypeError) as error:
-        review.state.say(f"the answer of {path} could not be read ({error!r})")
+        review.state.say(f"the answer of {lookup[2]} could not be read ({error!r})")
         raise Withheld(f"the {what} could not be understood") from error
     if overruled and not there:
-        raise Withheld("another review of the same input blocks the merge, and its verdict stands", STANDS)
+        raise Withheld(OVERRULED, STANDS)
     return there
 
 
@@ -246,8 +248,14 @@ def look_again(review: Review, args: Sequence[str]) -> bool:
         waits = len(review.state.waits())
         if effect_there(review, args):
             return True
-        if is_comment(args):
-            check_judged(review, args)
+        looked = len(review.state.waits())  # the lookup may have waited; the check after it is new all the same
+        try:
+            if is_comment(args):
+                check_judged(review, args)
+        except Withheld:
+            if len(review.state.waits()) == looked or (review.state.folder / "gave-up").exists():
+                raise
+            continue  # it waited itself: another review may have posted since the comments were read
         if len(review.state.waits()) == waits:  # else a check waited itself, and the one before it is old in turn
             return False
 
@@ -299,16 +307,19 @@ def run_call(review: Review, args: Sequence[str], seconds: float | None) -> Answ
     return run_read(review, args, seconds)
 
 
-def finish(code: int, state: State, gh: Gh, env: Mapping[str, str]) -> None:
+def finish(code: int, review: Review, env: Mapping[str, str]) -> None:
     """At the script's exit: when the call limit kept this review from publishing its verdict, say why on the PR.
 
     Sent once by GraphQL and, only when that was refused for the limit too, once by REST: they have separate limits.
     When neither is taken, the job fails without a verdict and ``review_lost_rerun`` starts it again. Where the verdict
     of another review stands, nothing is posted: a newer INFRASTRUCTURE comment would hide it and run this job again.
     """
+    state, gh = review.state, review.gh
     ending = state.ending()
     if code in (0, 130, 143) or ending is None or (state.folder / "published").exists():
         return
+    if ending.then != STANDS and blocked_meanwhile(gh, review.repo, review.since, env):
+        ending = Ending(f"{ending.reason}; {OVERRULED}", STANDS)
     title = "did not run" if ending.reason.startswith("not reviewed") else "published no verdict"
     print(f"::error title=Agent Review {title}::{ending.reason}.", flush=True)
     if ending.then == STANDS:
@@ -362,11 +373,11 @@ def main(argv: Sequence[str], env: Mapping[str, str]) -> int:
     """``finish <exit status>``, or ``call <gh arguments>``."""
     gh, args, folder = real_gh(env), list(argv[1:]), Path(env[STATE_ENV])
     state = State(folder, float(env[MAX_WAIT_ENV]), float(env[UNTIL_ENV]))
-    if argv[0] == "finish":
-        finish(int(args[0]), state, runner(gh, env), env)
-        return 0
     since = float((folder / "started").read_text(encoding="utf-8"))
     review = Review(runner(gh, env), state, env.get("GITHUB_REPOSITORY") or "{owner}/{repo}", since)
+    if argv[0] == "finish":
+        finish(int(args[0]), review, env)
+        return 0
     reads_stdin = any(arg == "-" or arg.endswith("=@-") for arg in args)
     answer = None if reads_stdin else run_call(review, args, float(env[TRY_ENV]) if env.get(TRY_ENV) else None)
     if answer is None:

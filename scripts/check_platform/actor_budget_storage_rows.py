@@ -33,6 +33,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import Row, Status
 
 SECTION = "host"
+PLACE: Final = 80
 NA_ROW = "host_actor_budget_storage"
 TARGET_ROW = "host_actor_budget_storage_target"
 WRITER_ROW = "host_actor_budget_storage_writer"

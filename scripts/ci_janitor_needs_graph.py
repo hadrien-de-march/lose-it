@@ -103,7 +103,7 @@ def _block_list(lines: list[str], after: int, end: int, parent: int) -> list[str
     """The ``- item`` entries under a key whose value continues on later lines.
 
     Items may sit DEEPER than the key or at the key's OWN indent — YAML's
-    compact sequence, ``needs:`` / ``- a`` (agent-review HIGH: stopping at the
+    compact sequence, ``needs:`` / ``- a`` (stopping at the
     key's indent read that form as "no needs" and silently dropped the edge).
     The list ends at the first line shallower than the key, or at the key's
     indent when that line is not an item. A deeper line that is not an item,

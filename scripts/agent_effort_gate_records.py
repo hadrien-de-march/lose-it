@@ -37,7 +37,7 @@ AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # a subagent id: what a resume t
 
 
 class HookInput(NamedTuple):
-    """The hook input fields the Fable gate reads, judged in ONE step (``hook_input``, round 30): the transcript's path
+    """The hook input fields the Fable gate reads, judged in ONE step (``hook_input``): the transcript's path
     (None when unusable, ``problem`` naming the value and the cause) and the subagent id a resume target names ("")."""
     path: Path | None
     problem: str
@@ -207,7 +207,7 @@ def lines(path: Path, deadline: float, listed: Identity | None = None,
     """``path``'s lines as (number, raw), the ONE pass every reader makes: one descriptor, its ``listed`` identity
     verified (a replaced file is a ``ValueError``), the read bounded by its size at the open, then VERIFIED (``verify``)
     as ONE version, nothing appended later. ``seen`` gets that descriptor's stat first (its mtime is the one eligibility
-    judges, round 27); ``resume`` (the cache across hook runs) names, on it, the line boundary and number to begin."""
+    judges); ``resume`` (the cache across hook runs) names, on it, the line boundary and number to begin."""
     within(deadline, path)
     with open_regular(path) as handle:
         opened = fstat_of(handle)
@@ -303,7 +303,7 @@ def line_call(raw: bytes, number: int, path: Path, opened: tuple[Identity, bool]
 
 def decision_warning(prefix: str, what: str, notes: list[str]) -> str:
     """The decision's warning: EVERY diagnostic the decision accumulated (cap source, skipped calls with file:line),
-    rendered the same way on EVERY exit, so no verdict loses one (review of 70c11ee62; round 15)."""
+    rendered the same way on EVERY exit, so no verdict loses one (review of 70c11ee62)."""
     return f"{prefix}: WARNING: " + "; ".join(f"{what}: {note}" for note in notes) if notes else ""
 
 
@@ -375,7 +375,7 @@ def newest(entries: Sequence[tuple[float | None, int, V]], where: str, what: str
     candidates = [entry for entry in entries if entry[0] is None or entry[0] == top]
     if len({(kind or _same)(entry[2]) for entry in candidates}) > 1:
         untimed = [entry[1] for entry in candidates if entry[0] is None]
-        why = (f"line {untimed[0]} has no readable time" if len(untimed) == 1 else  # EVERY untimed line (round 32)
+        why = (f"line {untimed[0]} has no readable time" if len(untimed) == 1 else  # EVERY untimed line
                f"lines {', '.join(str(line) for line in untimed)} have no readable time" if untimed else
                f"lines {', '.join(str(entry[1]) for entry in candidates)} share the newest time")
         raise ValueError(f"the newest {what} in {where} cannot be decided: {why}, and they disagree")

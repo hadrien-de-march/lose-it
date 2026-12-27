@@ -69,7 +69,7 @@ def read_yaml_mapping(path: Path, what: str) -> object:
         parsed = parse_yaml(path.read_text(encoding="utf-8"))
         # `or {}` collapsed `[]`, `false` and `null` into an empty mapping, so a
         # config of the wrong TYPE reached callers as "nothing configured" and
-        # skipped the shape check below (round-11 review of hstack#1736).
+        # skipped the shape check below (hstack#1736).
         return {} if parsed is None else parsed
     except yaml.YAMLError as exc:
         raise DeclarationError(
@@ -95,9 +95,9 @@ def array_literal_problem(
     """A value half the guard CAN read, holding a label set it will not accept.
 
     One read rule, shared with the accounting: a value half is readable when it
-    IS a quoted array or IS a quoted scalar. Round 10 kept two rules -- "is" for
-    accounting, "anywhere" for refusal -- on the reasoning that a bad label set
-    is evidence wherever it sits. Round 12 showed that reasoning is wrong, and
+    IS a quoted array or IS a quoted scalar. An earlier form kept two rules --
+    "is" for accounting, "anywhere" for refusal -- on the reasoning that a bad
+    label set is evidence wherever it sits. That reasoning is wrong, and
     GitHub's own semantics say why: an array INSIDE a call is an ARGUMENT, and
     the call's RESULT is what reaches ``runs-on``.
 
@@ -139,12 +139,12 @@ def _is_accounted_for(value: str, producers: list[str]) -> bool:
     time that distinction has been the finding. ``join(fromJSON('["self",
     "hosted"]'), '-')`` CONTAINS an array and evaluates to ``self-hosted``, so
     counting a nested literal as proof let a declared producer in a sibling
-    branch clear it (hstack#1736 round 10).
+    branch clear it (hstack#1736).
 
-    Accounting and refusal share these readers. Round 10 split them -- "is" here,
-    "anywhere" there -- and round 12 showed the looser half refuses valid
-    workflows, because an array inside a call is an argument and not the
-    ``runs-on``. One rule, both scans.
+    Accounting and refusal share these readers. Splitting them -- "is" here,
+    "anywhere" there -- made the looser half refuse valid workflows, because an
+    array inside a call is an argument and not the ``runs-on``. One rule, both
+    scans.
     """
     direct = _DIRECT_PRODUCER_RE.match(canonical_source(value).strip())
     if direct is not None and (direct.group(1) or direct.group(2)) in producers:
@@ -158,7 +158,7 @@ def unaccounted_values(expr: str, producers: list[str]) -> list[str]:
     Asked of the HALVES, not of the context sources they mention. A source scan
     only notices a half that mentions a context; one computing its result another
     way produced no residue and vanished, so a declared producer in one branch
-    cleared a sibling branch that is a bare label (hstack#1736 rounds 7-9, each
+    cleared a sibling branch that is a bare label (hstack#1736, each
     one instance of the same gap).
 
     Absence of evidence is not evidence of absence: every half must be accounted
@@ -175,7 +175,7 @@ def unaccounted_values(expr: str, producers: list[str]) -> list[str]:
 def value_producers(expr: str) -> list[str]:
     """Producer jobs whose output can REACH the runs-on.
 
-    Two rules, both learned the hard way (hstack#1736 rounds 7 and 8):
+    Two rules, both learned the hard way (hstack#1736):
 
     * value halves ONLY -- a producer named in a condition never reaches the
       runs-on, and counting it judged an always-hosted expression by the
@@ -238,7 +238,7 @@ def expression_jobs(root: Path) -> list[str]:
 
 Entries are ``<workflow-file>:<job-id>`` -- GitHub scopes job ids per workflow,
     so a bare ``build`` would let a checked expression in one file vouch for an
-    unrelated ``build`` in another (review of hstack#1736).
+    unrelated ``build`` in another (hstack#1736).
 
     A name clears an expression in two directions, because both are the same
     claim seen from different ends: the job that CONSUMES the expression
@@ -255,10 +255,9 @@ Entries are ``<workflow-file>:<job-id>`` -- GitHub scopes job ids per workflow,
         return []
     raw = read_yaml_mapping(path, DECLARATION_KEY)
     if not isinstance(raw, dict):
-        # Same reasoning as the malformed-KEY branch below, which round 5 fixed
-        # and this branch was left out of: reading an unusable config as "nothing
-        # is declared" reports every computed runs-on in the repository as
-        # undeclared and names none of them the actual cause.
+        # Same reasoning as the malformed-KEY branch below: reading an unusable
+        # config as "nothing is declared" reports every computed runs-on in the
+        # repository as undeclared and names none of them the actual cause.
         raise DeclarationError(
             f"{path.name}: parsed as {type(raw).__name__}, not a mapping, so no "
             f"{DECLARATION_KEY} could be read from it. A configuration file this "
@@ -271,7 +270,7 @@ Entries are ``<workflow-file>:<job-id>`` -- GitHub scopes job ids per workflow,
         # `else []` read a malformed value as "nothing is declared", so a
         # scalar or a null here produced the generic "not listed" refusal on
         # every expression job in the repository — naming none of them the real
-        # cause, which is one typo in one key (round-5 review of hstack#1736).
+        # cause, which is one typo in one key (hstack#1736).
         # It is not a violation but an "I could not check": the operator may
         # have declared the very job being refused.
         raise DeclarationError(
@@ -292,7 +291,7 @@ def _require_string_entries(path: Path, declared: list[object]) -> None:
         # `str(item)` turned `- ci.yml: build` -- a mapping, which is what that
         # YAML line actually means -- into the literal "{'ci.yml': 'build'}",
         # which matches no job and produced the generic undeclared-job refusal
-        # instead of naming the entry (round-6 review of hstack#1736). The
+        # instead of naming the entry (hstack#1736). The
         # near-miss shape is the one worth naming, because it looks right.
         raise DeclarationError(
             f"{path.name}: {DECLARATION_KEY}[{position}] is {type(item).__name__}, not a string. "

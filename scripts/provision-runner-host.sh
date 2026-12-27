@@ -61,8 +61,8 @@ ENV_FILE=""
 # baked-in path is one operator's workstation layout leaking into a canonical
 # template (CLAUDE.md: no hardcoded user/host references in canonical assets)
 # -- the documented invocation omitted --base-dir, so any host following it
-# silently grew that operator's directory tree (agent-review MEDIUM on
-# hstack#1727). Required below, failing loud when unset.
+# silently grew that operator's directory tree (hstack#1727). Required
+# below, failing loud when unset.
 BASE_DIR=""
 # Force-rewrite of an existing ``.env`` that carries no digest stamp; see
 # env_file_is_current. Off by default: an unstamped env file is refused.
@@ -123,7 +123,7 @@ _need_value() {
 # RUNNER_PATH, DRY_RUN and BASE_DIR from inside functions, at CALL time, so they
 # are sourced BEFORE the arguments are parsed -- which is what lets argument
 # validation use the SAME refusals the runner model uses instead of a second
-# copy: two copies of a rule are two rules (round-23 of hstack#1727).
+# copy: two copies of a rule are two rules (hstack#1727).
 #
 # ``scripts/provision-runner-host.sh`` is a symlink into this directory, so
 # ``dirname "${BASH_SOURCE[0]}"`` would miss the libraries. The link is followed
@@ -172,7 +172,7 @@ while [ "$#" -gt 0 ]; do
     # ``_need_value`` counts arguments; it cannot see that the argument is
             # EMPTY. ``--env-file "$UNSET_VAR"`` therefore read as "no env file"
             # and brought runners online without the environment they were asked
-            # for, silently (round-11 review of hstack#1727).
+            # for, silently (hstack#1727).
     --env-file) _need_value "$@"; [ -n "$2" ] || die "--env-file was given an EMPTY value. That is not 'no env file': it is an unset variable or a typo, and treating it as absent would bring this runner online without the environment it was asked for. Omit the option, or pass a path."; ENV_FILE="$2"; shift 2 ;;
     --adopt-env) ADOPT_ENV="1"; shift ;;
     --consumer-root|--consumer-prefix) _need_value "$@"; set_consumer_option "$1" "$2"; shift 2 ;;
@@ -233,7 +233,7 @@ esac
 # ``--runner-sha256 a``, which a dry run reported as fine although no observed
 # SHA-256 can ever equal it -- so the refusal arrived only after downloading the
 # archive, which is precisely the ordering this preflight exists to invert
-# (round-4 review of hstack#1727).
+# (hstack#1727).
 [ "${#RUNNER_SHA256}" -eq 64 ] \
   || die "--runner-sha256 must be a 64-character SHA-256 digest; got ${#RUNNER_SHA256} characters ('${RUNNER_SHA256}'). No archive can match a digest of another length, so this would fail after the download rather than before it."
 
@@ -307,7 +307,7 @@ download_runner_tarball() {
   # something else entirely -- the pool root is a directory on a shared host.
   # BEFORE the cached branch: a symlinked archive used to take it, verify, and
   # be unpacked from outside --base-dir, while the weaker link-only guard meant
-  # for exactly that sat below this early return (round-18 of hstack#1727).
+  # for exactly that sat below this early return (hstack#1727).
   if require_regular_file_or_absent "$tarball" "the cached runner archive"; then
     cached="$(_sha256_of "$tarball")" \
       || die "a runner archive is already cached at ${tarball} but its SHA-256 could not be computed; refusing to unpack and execute it unverified."
@@ -323,12 +323,12 @@ download_runner_tarball() {
   # do that.
   # ``curl -o`` writes THROUGH a symlink, and BLOCKS forever on a FIFO. A
   # pre-existing ``.part`` aimed at a peer runner's ``.path`` was overwritten by
-  # a download that then verified and completed normally (round-14 review of
-  # hstack#1727). Checked BEFORE the dry-run return so the preview refuses what
-  # the applied run refuses (agent-review MEDIUM on hstack#1727); only the fetch
-  # itself is gated on DRY_RUN. The archive path itself needs no second guard
-  # here: reaching this line means the check above returned 1, which it does
-  # only for a path that does not exist at all.
+  # a download that then verified and completed normally (hstack#1727). Checked
+  # BEFORE the dry-run return so the preview refuses what the applied run
+  # refuses (hstack#1727); only the fetch itself is gated on DRY_RUN. The
+  # archive path itself needs no second guard here: reaching this line means the
+  # check above returned 1, which it does only for a path that does not exist at
+  # all.
   require_regular_file_or_absent "${tarball}.part" "the partial runner download" || :
   if [ "$DRY_RUN" = "1" ]; then
     return 0
@@ -354,7 +354,7 @@ write_host_id() {
   local target="${HOME}/.hstack/host-id" declared="" rc=0
   # ``cat``'s status is read, once: ``[ "$(cat "$target")" != "$HOST_ID" ]``
   # turned an unreadable file into '', reporting a permissions fault as a
-  # machine changing its identity (round-16 of hstack#1727).
+  # machine changing its identity (hstack#1727).
   if require_regular_file_or_absent "$target" "this machine's host-id file"; then
     declared="$(cat "$target")" || rc=$?
     [ "$rc" -eq 0 ] \
@@ -387,7 +387,7 @@ main() {
   # Counted in the shell, not by a substitution around ``seq`` whose status it
   # discards: a missing or failing ``seq`` yielded an empty list, so the loop
   # registered NOTHING while the line below announced the full count and exited
-  # 0 (round-14 review of hstack#1727).
+  # 0 (hstack#1727).
   local i=1
   while [ "$i" -le "$COUNT" ]; do
     register_one "${NAME_PREFIX}-${i}"

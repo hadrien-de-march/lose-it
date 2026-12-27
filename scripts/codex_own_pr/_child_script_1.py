@@ -147,7 +147,7 @@ def part_04(v: ScriptVars) -> str:
         #   * git error (corrupt repo, permission, missing HEAD) →
         #     surface stderr, skip everything, slot leaks loud.
         # Prior ``preserve unflushed work AND leak the slot by design``
-        # behavior (PR #230 round-3) cost real operator time on every
+        # behavior (PR #230) cost real operator time on every
         # daemon-child failure and forced manual ``release --force``
         # cycles; the stash bypass keeps the recoverability guarantee
         # without the leak (issue #229 + QTP daemon wedge live-reported
@@ -180,8 +180,7 @@ def part_05(_v: ScriptVars) -> str:
         # UNIQUE label (pid+ns-ts+branch) — that label was captured
         # BEFORE push and identifies our entry regardless of how many
         # other stashes interleaved between push and lookup. (QTP
-        # #1602 reviewer HIGH 1, plus the round-2 reviewer HIGH 1
-        # follow-up that flagged the rev-parse race.)
+        # #1602, and the rev-parse race.)
         '          local stash_sha\n'
         '          stash_sha="$(cd "$WORKTREE_PATH" && git stash list --format=\'%H %gs\' 2>/dev/null | awk -v lbl="$stash_label" \'index($0, lbl) {print $1; exit}\')"\n'
         '          if [[ -n "$stash_sha" ]]; then\n'
@@ -249,7 +248,7 @@ def part_06(_v: ScriptVars) -> str:
         # (rm -f "$sidecar_path") below uses this to invalidate the
         # sidecar regardless of which branch the salvage logic took
         # — fetch failure, FF-only, multi-merge refusal, or
-        # validated push (hstack#297 round-9 HIGH). Without upfront
+        # validated push (hstack#297). Without upfront
         # resolution, an early exit leaves the sidecar persistent and
         # a later cycle could reuse a stale record.
         '    local sidecar_path=""\n'

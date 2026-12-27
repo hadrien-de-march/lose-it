@@ -183,6 +183,7 @@ ELSEWHERE = {
     "agent-room*": "src/hstack/agent_room/serve.py",
     "*-daemon.*": "src/hstack/commands/daemon_plist.py",
     "dashboard": "src/hstack/commands/dashboard_service.py",
+    "hstackbroker": "src/hstack/secret_broker/broker_install.py",
     "hcloud-ci-review-loop-launchd": "templates/linux-runners/scripts/install-hcloud-ci-scaler-launchd.sh.j2",
     "voice-call": "src/hstack/voice_call/service.py",
     # The host guards, declared in src/hstack/host_guards/.

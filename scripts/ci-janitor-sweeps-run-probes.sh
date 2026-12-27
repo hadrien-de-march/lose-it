@@ -170,7 +170,7 @@ resolve_default_branch_head() {
 }
 
 probe_err="$(mktemp)"
-trap 'rm -f "${probe_err}" "${JANITOR_LEDGER:-}"' EXIT
+trap 'rm -f "${probe_err}" "${JANITOR_LEDGER:-}" "${JANITOR_LEDGER:+${JANITOR_LEDGER}.floor}"' EXIT
 
 # janitor_confirm_completed <run_id> <context> — poll the run (3 reads,
 # CI_JANITOR_FORCE_CANCEL_POLL_SECONDS apart, default 5s) until it reads back
@@ -239,7 +239,7 @@ _confirm_completed_verdict() {
 # eligible, 1 no longer eligible with the reason on stdout, else a failed probe).
 # The held path's readback poll lasts seconds, long enough for a queued free
 # reap to absorb the plain cancel and then START; force-cancelling it would
-# spend a preemption the K budget never authorised (review HIGH on hstack#2289
+# spend a preemption the K budget never authorised (hstack#2289
 # 07941090d). 0 eligible; 1 no longer eligible (noop, the next tick
 # recomputes); a failed probe is fatal, as everywhere else in this script.
 janitor_force_cancel_still_eligible() {
@@ -266,8 +266,8 @@ janitor_force_cancel_still_eligible() {
 # uses for held runs). Returns 0 ONLY on a CONFIRMED completed readback.
 #
 # Failure handling follows the SAME taxonomy janitor_cancel_run already
-# enforces — no new policy (resolves the agent-review DESIGN_CONFLICT on
-# #4982 by applying the established one):
+# enforces — no new policy (resolves #4982 by applying the established
+# one):
 #   * REFUSED + run meanwhile completed  -> benign race, return 1 (no-op).
 #   * REFUSED + run still live:
 #       - refusal_policy=phantom AND the force endpoint repeats the exact
@@ -305,7 +305,7 @@ janitor_force_cancel_run() {
 # Split out of janitor_force_cancel_run for the size cap (#1489) and called in place, so it runs in
 # janitor_force_cancel_run's scope.
 _force_cancel_confirm() {
-  # VERIFIED-LIVE vs UNVERIFIABLE (round-3 taxonomy leg): a readback that
+  # VERIFIED-LIVE vs UNVERIFIABLE: a readback that
   # PROVES the run still live is async lag — tolerated advisory, next tick
   # re-verifies. A readback that FAILED proves NOTHING; treating it as benign
   # would let an expired credential / API outage report a reaped run that was

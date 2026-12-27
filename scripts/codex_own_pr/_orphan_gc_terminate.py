@@ -91,7 +91,7 @@ def _sigkill_and_confirm(
     # is actually gone before declaring it ``terminated`` (lease-sweep
     # eligible): a not-yet-dead PID could still be a live writer, and
     # sweeping its leases would re-introduce the double-writer race
-    # (hstack#1122 fu2 review HIGH). If it does not exit within the brief
+    # (hstack#1122). If it does not exit within the brief
     # confirmation window, ok stays True (we did SIGKILL it) but
     # terminated=False so the sweep leaves its leases to the TTL.
     kill_confirmed = _wait_for_exit(orphan.pid, seconds=sigkill_confirm_seconds, poll_seconds=0.05)

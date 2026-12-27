@@ -5,7 +5,7 @@
 
 # Re-enumerate the CURRENT wedged-cleanup kill targets — the 'colima start'
 # wrappers AND the '/limactl ' pids — and return the proven-stale set to kill BY
-# PID (round-10 finding 5). The old wedged branch reused an EARLIER lima_pids/age
+# PID. The old wedged branch reused an EARLIER lima_pids/age
 # snapshot and then `pkill -f 'colima start'` matched by ARGV, so a fresh boot
 # launched since the snapshot was murdered. rc 0: stdout = the space-separated
 # proven-stale pid set (possibly empty); rc 1: stdout = a human reason (fatal
@@ -14,7 +14,7 @@
 _wedge_stale_targets() { # -> rc0: proven-stale pids ; rc1: reason
   local _targets="" _why
   # Anchor on an ACTUAL colima EXECUTABLE running the `start` subcommand, NOT a
-  # bare 'colima start' substring (round-11 finding 2). A substring match admits
+  # bare 'colima start' substring. A substring match admits
   # any process whose args merely CONTAIN that text — e.g. `tail -F
   # /tmp/colima start.log` — to the kill set; age proves staleness, not
   # executable identity. `^([^[:space:]]*/)?colima` requires the command line to
@@ -41,18 +41,17 @@ _wedge_stale_targets() { # -> rc0: proven-stale pids ; rc1: reason
   printf '%s' "$_targets"
   return 0
 }
-# Launch `colima start` in the background and ACKNOWLEDGE it actually started
-# (round-10 finding 7). The bare `( nohup colima start & )` idiom returns 0 even
-# when the exec or its log redirection fails immediately, so a self-heal branch
-# would stamp a 10-min cooldown and record a remediation over a start that never
-# ran (suppressing retries). Verify (a) the log opens for append AND (b) the
-# child is still alive after a short grace — an immediate exec/redirect failure
-# dies within ~1s while a real boot stays up ~45s. rc 0 = acknowledged (the
-# caller may stamp the cooldown + record the remediation); rc 1 + a human reason
-# on stdout = NOT acknowledged, so the caller must surface it and NOT stamp
-# success (retries stay enabled). Bash-3.2 safe.
-# Why the launched `colima start` (pid $1, log $2) is no longer in the job table:
-# printed, always rc 1. Split out of _ack_colima_start.
+# Launch `colima start` in the background and ACKNOWLEDGE it actually started.
+# The bare `( nohup colima start & )` idiom returns 0 even when the exec or its
+# log redirection fails immediately, so a self-heal branch would stamp a 10-min
+# cooldown and record a remediation over a start that never ran (suppressing
+# retries). Verify (a) the log opens for append AND (b) the child is still alive
+# after a short grace — an immediate exec/redirect failure dies within ~1s while
+# a real boot stays up ~45s. rc 0 = acknowledged (the caller may stamp the
+# cooldown + record the remediation); rc 1 + a human reason on stdout = NOT
+# acknowledged, so the caller must surface it and NOT stamp success (retries stay
+# enabled). Bash-3.2 safe. Why the launched `colima start` (pid $1, log $2) is no
+# longer in the job table: printed, always rc 1. Split out of _ack_colima_start.
 _colima_exit_diagnostic() {
   # Not running. `ps` is consulted only to make the diagnostic specific — it
   # never decides the outcome, so its own failure modes cannot cause a false
@@ -63,7 +62,7 @@ _colima_exit_diagnostic() {
   # run. The OUTCOME is the same for all three — the job left the table, so the
   # boot is not running — but the three must not print the same thing: reporting
   # a FAILED probe as "exited within 2s" discards CAP_RC/CAP_ERR and sends the
-  # reader hunting a launch failure that never happened (#1509 review MEDIUM).
+  # reader hunting a launch failure that never happened (#1509).
   capture_cmd ps -ww -p "$1" -o command=
   if [[ "$CAP_RC" -eq 0 ]]; then
     printf "background 'colima start' did not stay alive (pid=%s left this shell's job table and now belongs to '%s' — our launch exited and the pid was reused; see %s)" "$1" "$(printf '%s' "$CAP_OUT" | tr '\n' ' ')" "$2"
@@ -96,7 +95,7 @@ _colima_jobs_indeterminate() {
 _ack_colima_start() { # -> rc0 (acknowledged, no output) ; rc1 (reason on stdout)
   local _log="$HB_DIR/.colima-autostart.log" _pid _running="" _jobs_rc _jobsf _jobline
   _colima_log_appendable "$_log" || return 1
-  # Capture the launched pid DIRECTLY from $! (round-14 MEDIUM 1). The old
+  # Capture the launched pid DIRECTLY from $!. The old
   # `( nohup colima start & echo $! > "$_pidf" )` routed the pid through a file
   # and IGNORED a failed write: a stale read-only pidf left by an earlier boot —
   # pointing at ANY live process whose argv merely contains "colima" — then made
@@ -114,12 +113,12 @@ _ack_colima_start() { # -> rc0 (acknowledged, no output) ; rc1 (reason on stdout
   #
   # Every pid-attribute test tried before this one had a race. Matching the
   # `colima`+`start` command text accepted an unrelated process that also runs
-  # colima (round-14). Adding the launch-time parent pid for comparison did not
+  # colima. Adding the launch-time parent pid for comparison did not
   # close it either: reading that parent needs a `ps` AFTER the fork — and
   # `capture_cmd` forks for its own mktemp first — so an instantly-failing launch
   # could already be reaped and its pid recycled before the reference was even
   # taken, leaving both probes agreeing about a process that was never ours
-  # (#1509 review HIGH). The job table needs no reference value and no second
+  # (#1509). The job table needs no reference value and no second
   # probe, so there is no window to lose.
   #
   # Verified on macOS bash 3.2.57 INSIDE a command substitution, which is where
@@ -136,12 +135,12 @@ _ack_colima_start() { # -> rc0 (acknowledged, no output) ; rc1 (reason on stdout
     # that exits immediately: `$(jobs -pr | tr ...)` reported the pid running
     # while `jobs -pr > file` in the launcher reported it gone. Taking the stale
     # answer is a false acknowledgement of a boot that died, plus a 10-minute
-    # cooldown that suppresses the retry (#1509 review HIGH).
+    # cooldown that suppresses the retry (#1509).
     #
     # The status is CHECKED. `pipefail` is on but `errexit` is not, so a failing
     # `jobs` would otherwise yield an empty job set that reads as "the boot is
     # gone" — rejecting a LIVE launch, blaming pid reuse, and losing the real
-    # cause entirely (#1509 review MEDIUM). An unusable job table is
+    # cause entirely (#1509). An unusable job table is
     # INDETERMINATE, not a verdict.
     # rc is read on the line straight after the redirect, NOT from `$?` inside an
     # `if !` branch, where it is the negated status and always 0.
@@ -157,10 +156,10 @@ _ack_colima_start() { # -> rc0 (acknowledged, no output) ; rc1 (reason on stdout
     # failure worth diagnosing here is "cannot create the snapshot", and a
     # directory that refuses to create files refuses to create the capture file
     # too: the sink would fail before `jobs` ran and the cause would reach nobody,
-    # leaving the reported problem to say the stderr was empty (#1509 review
-    # MEDIUM). This log's appendability is CONFIRMED at the top of this function,
-    # before anything is launched, so it is the one sink already known to work —
-    # and it is the file the message below already tells the reader to open.
+    # leaving the reported problem to say the stderr was empty (#1509). This log's
+    # appendability is CONFIRMED at the top of this function, before anything is
+    # launched, so it is the one sink already known to work — and it is the file
+    # the message below already tells the reader to open.
     { jobs -pr > "$_jobsf"; } 2>>"$_log"
     _jobs_rc=$?
     [[ "$_jobs_rc" -eq 0 ]] || {
@@ -180,7 +179,7 @@ _ack_colima_start() { # -> rc0 (acknowledged, no output) ; rc1 (reason on stdout
   printf "background 'colima start' did not stay alive (pid='%s' is not a valid pid — \$! was not captured; see %s)" "${_pid:-<none>}" "$_log"
   return 1
 }
-# Shared pre-stop guard (round-12 finding 1). `colima stop` / `colima stop
+# Shared pre-stop guard. `colima stop` / `colima stop
 # --force` tears down whichever Colima/Lima instance is live at the instant it
 # runs, not just the proven-stale pids the cleanup set out to reap. Each cleanup
 # branch entered off an EARLIER lima_live_instances=0 inventory computed hundreds
@@ -354,7 +353,7 @@ if [[ "$lima_proc_probe_ok" -eq 1 && "$lima_vm_probe_ok" -eq 1 && "$lima_age_pro
   # Age gate: >COLIMA_BOOT_GRACE_SECS rules out a boot in progress. The checked Lima inventory
   # proves no backend/instance is live before any broad limactl mutation.
   lima_cleanup_ok=1
-  # Class C TOCTOU re-age (round-10 finding 5 sweep): youngest_lima_age was
+  # Class C TOCTOU re-age: youngest_lima_age was
   # computed from the EARLIER lima_pids snapshot. This branch kills the snapshot
   # pids BY PID (never a pattern, so a fresh unrelated wrapper is not a target),
   # but a snapshot pid that died and had its number REUSED by a fresh process
@@ -376,7 +375,7 @@ if [[ "$lima_proc_probe_ok" -eq 1 && "$lima_vm_probe_ok" -eq 1 && "$lima_age_pro
   # RIGHT NOW, so it must NOT run once a fresh boot has begun. The re-age above
   # only proves the OLD lima_pids snapshot is still stale; it never repeats the
   # lima_live_instances inventory, so a legitimate `colima start` launched since
-  # would be torn down (round-12 finding 1, the missed sibling of the round-11
+  # would be torn down (the missed sibling of the
   # --force guard). Re-run the SAME live inventory immediately before the stop via
   # the shared guard and ABORT if any fresh/booting instance now exists.
   if [[ "$lima_cleanup_ok" -eq 1 ]]; then

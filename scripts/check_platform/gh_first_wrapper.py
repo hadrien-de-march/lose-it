@@ -32,6 +32,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION: Final = "host"
+PLACE: Final = 50
 ROW: Final = "host_first_gh_wrapper"
 HOOKS: Final = Path(".safety-hooks/bin")
 GRACE_HOURS: Final = 12

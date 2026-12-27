@@ -50,7 +50,7 @@ def _fleet_apply_backoff(
     logs once per reason change so a permanently broken fleet
     config does not spam the daemon log. hstack#909.
 
-    Cadence-counter rewind (review MEDIUM): the fleet step only
+    Cadence-counter rewind: the fleet step only
     fires when ``_fleet_cycle_count % every_n == 1``. The failure
     ran on a fire-tick, but the counter has ALREADY been bumped to
     a fire-tick value by ``_maybe_run_fleet_step`` before reaching

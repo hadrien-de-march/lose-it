@@ -79,7 +79,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIN_AGE_MINUTES=15
 GH_TIMEOUT_SECONDS=20
 # Wall for ONE docker call: a daemon that accepts the connection and never
-# answers would otherwise wedge the tick (review round 2 on hstack#2326).
+# answers would otherwise wedge the tick (hstack#2326).
 DOCKER_TIMEOUT_SECONDS=60
 # Seconds a probe may take to honour SIGTERM before it is SIGKILLed.
 TIMEOUT_KILL_GRACE=5

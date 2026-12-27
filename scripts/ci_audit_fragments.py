@@ -273,14 +273,14 @@ def main(argv: list[str] | None = None) -> int:
     # default audit that is a link into another checkout made --collect
     # replace that external file and drop its lock and journal beside it,
     # while the local fragments were consumed as though the fold had landed
-    # here (agent-review HIGH on #1604). abspath normalises without
+    # here (#1604). abspath normalises without
     # following, so _require_audit_document sees the path as given.
     audit_path = Path(os.path.abspath(args.audit or repo_root / AUDIT_RELPATH))
     # NOT resolve(): it dereferences the symlink this program has to refuse,
     # so a live one made --collect scan and unlink inside its target directory
-    # and a dangling one made --check report the missing target as clean
-    # (round-15 review). abspath normalises without following, and
-    # _reject_non_directory below sees the path as given.
+    # and a dangling one made --check report the missing target as clean.
+    # abspath normalises without following, and _reject_non_directory below
+    # sees the path as given.
     fragments_dir = Path(
         os.path.abspath(args.fragments_dir or repo_root / FRAGMENTS_RELPATH)
     )

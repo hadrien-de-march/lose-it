@@ -122,10 +122,9 @@ on_exit() {
 # would have its signal swallowed by the trap, leaving the child
 # compose-run process running while the wrapper itself exits — the
 # exact orphan-leak failure mode this script is supposed to prevent.
-# (hstack#318 round-1 review HIGH.) The wrapper now spawns the
-# compose process in the background, captures its PID, and
-# explicitly forwards INT/TERM/HUP so the child always sees the
-# same signal the wrapper received.
+# (hstack#318) The wrapper now spawns the compose process in the
+# background, captures its PID, and explicitly forwards INT/TERM/HUP
+# so the child always sees the same signal the wrapper received.
 on_signal() {
   local signal_name="$1"
   local signal_rc="$2"
@@ -160,9 +159,9 @@ trap 'on_signal HUP 129' HUP
 # it into the base, PRESERVING the volume's own definition (driver /
 # driver_opts). A plain ``docker volume create`` would instead make an
 # unlabelled default volume that shadows the declared one — the container would
-# mount the wrong storage (hstack#1124 review HIGH cycle 1). EXTERNAL volumes
+# mount the wrong storage (hstack#1124). EXTERNAL volumes
 # are SKIPPED: compose rejects an external volume once extra attributes like
-# ``labels`` are merged in (hstack#1124 review HIGH cycle 2), and they are
+# ``labels`` are merged in (hstack#1124), and they are
 # operator-managed (not ephemeral leaks) anyway. We read the resolved config as
 # JSON and emit the override only for non-external volumes — python3 is always
 # present (the daemon is python). Anonymous volumes are never labelled by
@@ -184,21 +183,20 @@ _gc_override=""
 # SEPARATE files: the former is only meaningful when ``config`` itself fails,
 # the latter when ``config`` succeeded but emitted JSON we could not parse.
 # Conflating them in one file once let a parse error be dropped silently
-# (the success branch never printed it before ``rm``) (hstack#1124 review MEDIUM).
+# (the success branch never printed it before ``rm``) (hstack#1124).
 _gc_cfg_err="${TMPDIR:-/tmp}/compose-gc-cfg-${project}-$$.err"
 _gc_py_err="${TMPDIR:-/tmp}/compose-gc-py-${project}-$$.err"
 # ``docker compose run <svc>`` AUTO-ENABLES <svc>'s profiles and starts its
 # (profiled) dependencies, but ``config`` WITHOUT profiles DROPS profiled
-# services — so a profiled dependency would go unlabelled (hstack#1137 review
-# MEDIUM). Read the config with ALL declared profiles enabled so every service
-# — hence every dependency any run could start — is in the override; labelling
-# a service this run does not start is inert. The probe is best-effort but
-# NEVER silent (hstack#1142): a failed ``config --profiles`` is surfaced
-# (non-fatal — the run falls back to a profile-less config + the reaper
-# name/anonymous fallback) instead of being swallowed by ``2>/dev/null``, which
-# matches the ``config --format json`` read's non-silent posture.
-# ``${arr[@]+"${arr[@]}"}`` is the bash-3.2-safe empty-array expansion (no
-# unbound error under ``set -u``).
+# services — so a profiled dependency would go unlabelled (hstack#1137). Read
+# the config with ALL declared profiles enabled so every service — hence every
+# dependency any run could start — is in the override; labelling a service this
+# run does not start is inert. The probe is best-effort but NEVER silent
+# (hstack#1142): a failed ``config --profiles`` is surfaced (non-fatal — the
+# run falls back to a profile-less config + the reaper name/anonymous fallback)
+# instead of being swallowed by ``2>/dev/null``, which matches the ``config
+# --format json`` read's non-silent posture. ``${arr[@]+"${arr[@]}"}`` is the
+# bash-3.2-safe empty-array expansion (no unbound error under ``set -u``).
 _gc_prof_err="${TMPDIR:-/tmp}/compose-gc-prof-${project}-$$.err"
 _gc_profile_args=()
 if _gc_profiles="$(docker compose -f "$compose_file" -p "$project" config --profiles 2>"$_gc_prof_err")"; then
@@ -217,7 +215,7 @@ if _gc_config_json="$(docker compose -f "$compose_file" -p "$project" ${_gc_prof
   # non-zero python) nor be silent (the cause is written to ``$_gc_py_err`` and
   # surfaced below). The ``except`` is narrowed to JSON-decode errors so an
   # unexpected bug surfaces as a traceback in ``$_gc_py_err`` rather than being
-  # swallowed by a bare ``except Exception`` (hstack#1124 review MEDIUM).
+  # swallowed by a bare ``except Exception`` (hstack#1124).
   _gc_override_body="$(printf '%s' "$_gc_config_json" | python3 -c '
 import json, sys
 try:
@@ -271,7 +269,7 @@ sys.stdout.write("\n".join(sections))
     printf '%s\n' "$_gc_override_body" > "$_gc_override"
   fi
   # Non-fatal, but NEVER silent: surface why GC labelling was skipped so a
-  # malformed ``config`` payload is diagnosable (hstack#1124 review MEDIUM).
+  # malformed ``config`` payload is diagnosable (hstack#1124).
   if [[ -s "$_gc_py_err" ]]; then
     echo "compose-run-traced: GC-label override skipped (non-fatal; reaper name/anonymous fallbacks apply):" >&2
     sed 's/^/  /' "$_gc_py_err" >&2 || true

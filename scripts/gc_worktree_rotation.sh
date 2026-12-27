@@ -19,12 +19,15 @@
 # The cursor is written under --apply only (a dry run reads it, so it shows what the next real sweep examines),
 # to a temp file beside FILE renamed over it. FILE holds one header line, then the path NUL-terminated (a path may
 # hold a newline). An unreadable or malformed FILE is a problem: the sweep is INCOMPLETE, naming FILE, and starts
-# from the first path; its end writes a valid cursor. A cursor that cannot be written is a problem too.
+# from the first path; its end writes a valid cursor. A FILE whose read was CUT (gc_worktree_read_bound.sh) is the
+# same problem, but it is left as it is: it may well be valid, and the first paths would take its place on every
+# overloaded run. A cursor that cannot be written is a problem too.
 
 GC_ROTATION_STATE=""
 GC_ROTATION_HEADER="gc-merged-pr-worktrees rotation-state v1"
 GC_ROTATION_FROM=""
 GC_ROTATION_LAST=""
+GC_ROTATION_CUT=0
 
 gc_set_rotation_state() {
   [ -n "$1" ] || die "--rotation-state needs a file path" 2
@@ -33,15 +36,21 @@ gc_set_rotation_state() {
 
 # Set GC_ROTATION_FROM to the cursor FILE holds; empty when FILE is absent. A malformed FILE is a problem.
 gc_rotation_read() {
-  local reading
+  local reading rc=0 next="a sweep under --apply rewrites it"
   GC_ROTATION_FROM=""
-  if reading="$(gc_read_path_cursor 2>&1)"; then
-    # The sentinel preserves trailing newlines in the path across command substitution.
+  reading="$(gc_read_path_cursor 2>&1)" || rc=$?
+  # The sentinel preserves trailing newlines in the path across command substitution. The reader prints it even when
+  # FILE is absent, so an answer without it is no answer.
+  if [ "$rc" -eq 0 ] && [ "${reading%.}" != "$reading" ]; then
     GC_ROTATION_FROM="${reading%.}"
     return 0
   fi
+  if [ "$rc" -eq "${GC_READ_CUT_STATUS:-142}" ]; then
+    GC_ROTATION_CUT=1
+    next="the cursor is left as it is"
+  fi
   warn rotation-state-unreadable "$GC_ROTATION_STATE" \
-    "$reading; this sweep starts from the first worktree path; a sweep under --apply rewrites it"
+    "${reading:-the cursor reader answered nothing (status $rc)}; this sweep starts from the first worktree path; $next"
 }
 
 gc_read_path_cursor() {
@@ -91,13 +100,14 @@ gc_rotation_order() {
   return 0
 }
 
-# Write the last examined path to FILE atomically (under --apply, and only when a worktree was examined). os.replace,
+# Write the last examined path to FILE atomically (under --apply, only when a worktree was examined, and never over a
+# cursor whose read was cut). os.replace,
 # not ``mv``: ``mv`` onto a DIRECTORY at FILE moves the temp file inside it and succeeds, so the cursor would never be
 # installed and no problem named; a rename onto a directory is refused, and that refusal is the named problem below.
 gc_path_cursor_save() {
   local problem
   [ -n "$GC_ROTATION_STATE" ] && [ "$APPLY" -eq 1 ] && [ -n "$GC_ROTATION_LAST" ] || return 0
-
+  [ "$GC_ROTATION_CUT" -eq 0 ] || return 0
   if problem="$(gc_replace_path_cursor 2>&1)"; then return 0; fi
   warn rotation-state-unwritable "$GC_ROTATION_STATE" \
     "$problem; the next sweep may examine the same worktrees again"
@@ -169,7 +179,8 @@ gc_rotation_log() {
   log "rotation: this sweep started after '${GC_ROTATION_FROM:-<the first path>}'; it last examined '${GC_ROTATION_LAST:-<none>}'"
 }
 
-# The JSON fields of the rotation: where this sweep started (after) and the cursor it leaves (last); "" when off.
+# The JSON fields of the rotation: where this sweep started (after) and the last worktree it examined (last), which is
+# the cursor an --apply sweep leaves unless the read of the old one was cut; "" when off.
 gc_rotation_json() {
   printf '"rotation_after":"%s","rotation_last":"%s",' "$(json_escape "$GC_ROTATION_FROM")" \
     "$(json_escape "$GC_ROTATION_LAST")"

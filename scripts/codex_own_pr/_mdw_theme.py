@@ -7,8 +7,9 @@ as a section comment on ``Deferred MEDIUM findings, theme <theme>``, never as a 
 * **Recovery keys on the section.** The watchdog looks for a COUNTED section of this (parent, Source
   SHA) on the parent's theme trackers, OPEN or CLOSED, and never for the per-parent title: a per-parent
   tracker filed beside a theme section would be a duplicate deferral. A section on a CLOSED tracker
-  counts only when it was discharged (ticked done, or the tracker was closed by a pull request); else
-  the section is filed again through the append path (``deferral_theme_tracker``).
+  counts only when it was discharged (ticked done, or the tracker was closed by a pull request) or a merged
+  follow-up repaired it (``_mdw_theme_repaired``); else the section is filed again through the append path
+  (``deferral_theme_tracker``).
 * **Ticks.** When a follow-up merges whose body names ``Sections: #<parent>, ...`` and references a
   theme tracker (``Refs #N`` or ``Partially addresses #N (tracker stays open: ...)`` in the body's prose, read by
   ``_theme_inventory_scope.partial_tracker_numbers``, or an issue GitHub lists among the PR's closing references,
@@ -60,6 +61,7 @@ from codex_own_pr import deferral_theme_tracker as dtt
 from codex_own_pr._daemon_orchestrate_defer import OrchestrateDeferError, build_defer_comment_body
 from codex_own_pr._mdw_config import _WATCHDOG_DEFERRER_PHRASE, GhRunner, WatchdogResult, _gh_json
 from codex_own_pr._mdw_records import _premerge_base_sha
+from codex_own_pr._mdw_theme_repaired import merged_repair, same_findings
 from codex_own_pr._theme_supersede import append_and_supersede
 from codex_own_pr._theme_tracker_pick import holder_rows
 
@@ -129,32 +131,29 @@ def _discharged(
         raise OrchestrateDeferError(f"theme tracker #{number}: {exc}") from exc
 
 
-def _same_findings(section_body: str, expected_lines: list[str]) -> bool:
-    """Whether a section comment records exactly ``expected_lines``: the text after its ``owner:`` /
-    ``**Source SHA:**`` block, as ``render_section`` writes it (line endings normalised)."""
-    parts = section_body.replace("\r\n", "\n").strip("\n").split("\n\n", 2)
-    return len(parts) == 3 and parts[2].strip("\n") == "\n".join(expected_lines).strip("\n")
-
-
 def existing_section_tracker(
     run_gh: GhRunner, *, repo: str, theme: str, parent: int, head: str, expected_lines: list[str],
     permission_for: PermissionFor,
 ) -> int | None:
-    """The theme tracker already holding this (parent, Source SHA) as a counted, live or discharged section.
+    """The theme tracker already holding this (parent, Source SHA) as a counted section: live, discharged or repaired.
 
     The section must carry ``expected_lines``, the current verdict's MEDIUM records: a second review of the
-    same head can change them, and the append path dedups on the SHA alone, so a mismatch is refused here."""
+    same head can change them, and the append path dedups on the SHA alone, so a live or discharged mismatch is
+    refused here. A repair of other findings is none of these."""
     for number in _theme_numbers(run_gh, repo=repo, title=theme_title(theme), parent=parent):
         row = dtt._view(run_gh, repo=repo, number=number)
         state = _state(row, number, permission_for, run_gh, repo)
         matching = [s for s in state.counted if s.parent == parent and _same_commit(s.source_sha, head)]
         if matching and _discharged(run_gh, repo=repo, row=row, number=number, parent=parent, done=state.done,
                                     permission_for=permission_for, source_sha=matching[-1].source_sha):
-            if not _same_findings(matching[-1].body, expected_lines):
+            if not same_findings(matching[-1].body, expected_lines):
                 raise OrchestrateDeferError(
                     f"theme tracker #{number}: the section of #{parent} at {head[:12]} records other findings than "
                     "the current verdict's MEDIUMs (a re-review of the same head?); update that section by hand, "
                     "nothing filed")
+            return number
+        if matching and same_findings(matching[-1].body, expected_lines) and merged_repair(
+                run_gh, repo=repo, tracker=number, row=row, section=matching[-1]) is not None:
             return number
     return None
 
@@ -224,7 +223,7 @@ def _named_trackers(pr: Mapping[str, object], *, repo: str, declared: frozenset[
 
 def _with_closing_refs(run_gh: GhRunner, *, repo: str, pr_number: int, pr: dict[str, object]) -> dict[str, object]:
     """``pr`` plus GitHub's closing references, asked only once a merged theme follow-up has declared sections: a
-    per_parent, unmerged or section-less PR never depends on reading linked issues (hstack#5521 round 2)."""
+    per_parent, unmerged or section-less PR never depends on reading linked issues (hstack#5521)."""
     answer = _gh_json(run_gh, ["pr", "view", str(pr_number), "--repo", repo, "--json", "body,closingIssuesReferences"])
     if not isinstance(answer, dict):
         raise OrchestrateDeferError(f"gh pr view {repo}#{pr_number}: unreadable closing references: {answer!r:.160}")
@@ -320,7 +319,7 @@ def _verdict_grades(pr: Mapping[str, object], *, repo: str, pr_number: int, run_
     """The grades of the last verdict on the merged head (the merge gate's), once the trackers still hash to the
     inventory it graded (hstack#5712) and each DISMISSED grade is re-checked (``bound.checked_dismissals``); an
     unreadable comment list, no verdict, an unmappable one, a changed inventory or a failed dismissal read fails the
-    step naming the PR (QTP #23391 MEDIUM: never a silent no-op)."""
+    step naming the PR (QTP #23391: never a silent no-op)."""
     comments = pr.get("comments")
     if not isinstance(comments, list) or not all(isinstance(c, dict) for c in comments):
         raise OrchestrateDeferError(f"PR #{pr_number}: `gh pr view` returned no comment list ({comments!r:.120})")

@@ -22,8 +22,12 @@ from pathlib import Path
 
 from check_platform.consumer_config import Consumer as Consumer
 from check_platform.consumer_config import LookedAfter, read_consumers, read_responsible_for
+from check_platform.daemon_config import Daemon as Daemon
+from check_platform.daemon_config import read_daemons
 from check_platform.declared_sections import DeclaredSection, read_sections
 from check_platform.gate_starvation_config import GateStarvation, read_gate_starvation
+from check_platform.open_rows_config import read_open_row_owners
+from check_platform.review_audits_config import AuditSettings, read_review_audits
 from check_platform.room_listener_config import RoomListener, read_owner_members, read_room_listeners
 from disk_runway_format import MAX_HOURS
 
@@ -43,26 +47,6 @@ class BoardConfigError(RuntimeError):
 #: What a render older than hstack#4383 means by "no innovation_globs key".
 DEFAULT_INNOVATION_GLOBS: tuple[str, ...] = ("scripts/*.py", "scripts/*.sh", ".github/workflows/*",
                                              ".claude/commands/*")
-
-
-#: What a ``daemons`` entry grades (hstack#4408): the merge janitor's ticks, or another unit's exit and result.
-DAEMON_KINDS = ("merge-janitor", "unit")
-
-
-@dataclass(frozen=True)
-class Daemon:
-    """One launchd unit the ``daemons`` section grades (``check_platform.daemons``)."""
-
-    label: str
-    kind: str
-    #: The log the unit writes: an absolute or ``~/`` path.
-    log: str
-    #: ``merge-janitor``: its ``StartInterval``; a finished tick older than 3 of them FAILs. ``None`` for a unit.
-    interval_seconds: int | None = None
-    #: ``unit``: the regular expression its result lines match. ``None`` for the merge janitor.
-    result_pattern: str | None = None
-    #: ``unit``, optional: the line that names what a FAIL is about (``daemons.detail_since_success``).
-    detail_pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +96,8 @@ class BoardConfig:
     pool_idle_beside_queue_warn_hours: int = 2  #: runner-hours a day idle beside a queue past which the row WARNs
     pool_app_coverage: object = None  #: the scaler's App coverage declaration, read by its row; None: no pool
     medium_inflow: object = None  #: the MEDIUM rows' policy, read by them; None: an older render
+    review_rates: object = None  #: how the per-rung HIGH and MEDIUM rates are graded; None: every default
+    expected_runners: object = None  #: the permanent runners declared, read by their rows; None: none declared
     #: The pool mirror stage stamp (hstack#4711), rendered only while ``linux_runners.pool_mirror`` is on; ``None``:
     #: the ``ci_pool_mirror_tag`` row is NA.
     pool_mirror_stamp: str | None = None
@@ -135,10 +121,8 @@ class BoardConfig:
     #: Consumer-only files whose functions the innovation census counts, and the globs it leaves out.
     innovation_globs: tuple[str, ...] = DEFAULT_INNOVATION_GLOBS
     innovation_exclude: tuple[str, ...] = ()
-    #: The repository's own board: exact once-canonical paths it took over and still uses (hstack#4452).
-    kept_retired: tuple[str, ...] = ()
-    #: The launchd units the ``daemons`` section grades (hstack#4408); empty (or an older render): one NA row.
-    daemons: tuple[Daemon, ...] = ()
+    kept_retired: tuple[str, ...] = ()  #: once-canonical paths this repository took over and uses (hstack#4452)
+    daemons: tuple[Daemon, ...] = ()  #: the launchd units the ``daemons`` section grades (hstack#4408); empty: NA
     #: A ready PR head with no PR CI run this many minutes after it appeared FAILs (hstack#4631).
     pr_no_run_bound_minutes: int = 30
     #: The workflow file whose PR-event runs count as a head's CI run (hstack#4631).
@@ -148,9 +132,12 @@ class BoardConfig:
     disk_runway_warn_hours: int = 24  #: a runway to the floor under this many hours WARNs (``_fail_hours``: FAILs)
     disk_runway_fail_hours: int = 6
     review_high_under_min_pr_lines: int = 400  #: a rung's low HIGH rate is graded on PRs this large (hstack#4783)
+    review_audits: AuditSettings = AuditSettings()  #: the folder of the reviewer audits, and how long one holds
     section_deadline_seconds: int = 900  #: past it a section reads one UNKNOWN row (hstack#6443); 900 s: hstack#6447
+    review_logins_max_age_hours: int = 2  #: an older stored result of a review machine's logins proves nothing
     room_listeners: tuple[RoomListener, ...] = ()  #: the agent-room listeners the host section grades; empty: NA
     programme_ping_owners: tuple[tuple[str, str], ...] = ()  #: the stall ping's (plan owner, room member) pairs
+    open_row_owners: tuple[tuple[str, str], ...] = ()  #: (row id or its start, owner) pairs of ``--open``
     gate_starvation: GateStarvation | None = None  #: the scaler log and gate kinds of the starvation rows; None: NA
     sections: tuple[DeclaredSection, ...] = ()  #: the repository's own sections; empty: the built-in ones only
 
@@ -256,58 +243,6 @@ def _pr_ci_workflow(payload: dict[str, object], path: Path) -> str:
     return value
 
 
-def _daemon(item: dict[object, object], path: Path) -> Daemon:
-    """One entry of the RENDERED ``daemons`` list, never the ``.hstack.yaml`` knob itself.
-
-    ``hstack sync`` resolved the knob's defaults (``kind: unit``, the default ``result_pattern``) and checked
-    the pattern when it wrote this file (``hstack.check_platform_daemons``), so every field is explicit here
-    and a missing one is a defect of the file. The pattern is compiled again (#4437): a hand-edited render then
-    fails at load, naming its entry, instead of turning into an UNKNOWN row at grading time.
-    """
-    label, kind, log = item.get("label"), item.get("kind"), item.get("log")
-    interval, pattern = item.get("interval_seconds"), item.get("result_pattern")
-    valid = (isinstance(label, str) and bool(label) and kind in DAEMON_KINDS and isinstance(log, str) and bool(log)
-             and (interval is None or (isinstance(interval, int) and not isinstance(interval, bool) and interval > 0))
-             and (pattern is None or isinstance(pattern, str)))
-    janitor = kind == "merge-janitor"
-    if not valid or janitor != (interval is not None) or janitor == (pattern is not None):
-        raise BoardConfigError(f"{path}: a 'daemons' entry needs a text 'label' and 'log', a 'kind' of "
-                               f"{list(DAEMON_KINDS)}, an 'interval_seconds' for a merge-janitor only and a "
-                               f"'result_pattern' for a unit only; got {item!r}")
-    if isinstance(pattern, str):
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise BoardConfigError(f"{path}: the 'daemons' entry {label!r} has a 'result_pattern' {pattern!r} "
-                                   f"that is not a regular expression ({exc})") from exc
-    return Daemon(str(label), str(kind), str(log), interval if isinstance(interval, int) else None,
-                  pattern if isinstance(pattern, str) else None, _detail_pattern(item, path))
-
-
-def _detail_pattern(item: dict[object, object], path: Path) -> str | None:
-    """A unit's optional ``detail_pattern``; absent (a render older than it, or none declared) is none."""
-    detail = item.get("detail_pattern")
-    if detail is None:
-        return None
-    if not isinstance(detail, str) or not detail or item.get("kind") != "unit":
-        raise BoardConfigError(f"{path}: the 'daemons' entry {item.get('label')!r} has a 'detail_pattern' "
-                               f"{detail!r}: it must be a non-empty regular expression of a 'unit' entry")
-    try:
-        re.compile(detail)
-    except re.error as exc:
-        raise BoardConfigError(f"{path}: the 'daemons' entry {item.get('label')!r} has a 'detail_pattern' "
-                               f"{detail!r} that is not a regular expression ({exc})") from exc
-    return detail
-
-
-def _daemons(payload: dict[str, object], path: Path) -> tuple[Daemon, ...]:
-    """``daemons``: a list of unit objects; absent (a render older than hstack#4408) is none."""
-    raw = payload.get("daemons", [])
-    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
-        raise BoardConfigError(f"{path}: 'daemons' must be a list of objects, got {raw!r}")
-    return tuple(_daemon(item, path) for item in raw)
-
-
 def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str, object]:
     """The pool, ``consumers``, ``daemons``, runless-head, disk-runway and room knobs; an older render has none."""
     return {
@@ -315,8 +250,9 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         **{key: _positive_int(payload, key, path) for key in (
             "pool_tier_wait_quality_seconds", "pool_tier_wait_warn_seconds", "trusted_source_max_age_hours",
             "pr_no_run_bound_minutes", "review_high_under_min_pr_lines", "section_deadline_seconds",
-            "pool_idle_beside_queue_warn_hours")},
-        **{key: payload.get(key) for key in ("pool_app_coverage", "medium_inflow")},
+            "pool_idle_beside_queue_warn_hours", "review_logins_max_age_hours")},
+        **{key: payload.get(key) for key in ("pool_app_coverage", "medium_inflow", "review_rates",
+                                                   "expected_runners")},
         **{key: _optional_text(payload, key, path) if key in payload else None
            for key in ("pool_mirror_stamp", "pool_mirror_image_record", "pool_member_ledger")},
         "consumers": read_consumers(payload, path, BoardConfigError),
@@ -325,10 +261,13 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         if "innovation_globs" in payload else DEFAULT_INNOVATION_GLOBS,
         **{key: _names(payload, key, path) if key in payload else () for key in (
             "innovation_exclude", "kept_retired", "review_listener_labels", "review_listener_name_patterns")},
-        "daemons": _daemons(payload, path), "room_listeners": read_room_listeners(payload, path, BoardConfigError),
+        "daemons": read_daemons(payload, path, BoardConfigError),
+        "room_listeners": read_room_listeners(payload, path, BoardConfigError),
         "programme_ping_owners": read_owner_members(payload, path, BoardConfigError),
         "gate_starvation": read_gate_starvation(payload, path, BoardConfigError),
+        "review_audits": read_review_audits(payload, path, BoardConfigError),
         "sections": read_sections(payload, path, BoardConfigError),
+        "open_row_owners": read_open_row_owners(payload, path, BoardConfigError),
         "pr_ci_workflow": _pr_ci_workflow(payload, path), **_disk_runway_knobs(payload, path),
     }
 

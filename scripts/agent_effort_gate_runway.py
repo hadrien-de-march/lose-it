@@ -7,14 +7,20 @@ shorter than the time to the weekly reset: the runway is what the gauge's ``acco
 ``claude_usage_burn_account.account_runway``, never a second derivation. It rests on the server's own percent and steps
 in the status line file when that file is fresh and nothing gives it to another login (``claude_usage_burn_direct``),
 which needs no scan of the transcripts; else on the last weekly reading ``calibrate`` recorded and the account %/h of
-the last ``WINDOW_HOURS``. That file has no slot for the Fable limit, so this guard reads the general weekly limit only.
+the last ``WINDOW_HOURS``.
 
-* The refusal names the runway hours, the hours to the reset and the alternative: the same task on Opus.
+Fable's OWN weekly limit is checked the same way (QuantTradingPoule#21927). The server's file has no slot for it, so
+``claude_usage_burn_fable_week`` counts this login's Fable calls of the week, within ``FABLE_SECONDS``. Both checks
+run at each launch, and either one refuses.
+
+* The refusal names the limit that ends first, its runway hours, the hours to the reset and the alternative: the same
+  task on Opus.
 * A ``Budget override: <reason>`` line passes, logged to ``budget-overrides.jsonl`` like the gate's other budget
   overrides; an empty reason does not pass.
 * An UNKNOWN runway only warns and allows: no usable weekly reading (older than its own reset or than ``FRESH``, of
   another account than the login in use, under other weights, with no reset instant), transcript records that cannot be
-  counted, or a gauge that cannot run (Python older than the gauge's).
+  counted, a gauge that cannot run (Python older than the gauge's), or, for Fable's limit, a week not read in time.
+  An unknown limit never hides the other one's answer.
 * The refusal, the warning and the logged override name the reading used and its age, and why the status line file was
   not used when there is one.
 * A non-Fable launch is never refused or warned here: the guard is about the Fable pool's burn, and a warning on every
@@ -24,6 +30,7 @@ the last ``WINDOW_HOURS``. That file has no slot for the Fable limit, so this gu
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -33,8 +40,10 @@ from agent_effort_gate import BUDGET_KEY, BUDGET_LOG_NAME, append_override
 
 PREFIX = "hstack/agent-effort-gate"
 RESUME_TOOL = "SendMessage"
-FABLE = "fable"
+FABLE, GENERAL = "fable", "general"
 WINDOW_HOURS = 3.0  # the gauge's default window, over which the account rate is measured
+#: Fable's week is counted within this: the gate's other checks may take 40 of the hook's 60 s (two of 20 s).
+FABLE_SECONDS = 12.0
 OVERRIDE_FIELDS = ("prompt", "description", "message")  # a launch's two, and a resume's
 ALTERNATIVE = ("Run the same task on opus (medium; hard rows high); for a Fable subagent's remaining work, launch an "
                "opus agent handed off from its PROGRESS.md and commits instead of resuming it. A task that must run "
@@ -42,13 +51,17 @@ ALTERNATIVE = ("Run the same task on opus (medium; hard rows high); for a Fable 
 
 
 class Measured(NamedTuple):
-    """The account's runway: ``hours_left`` and ``to_reset`` in hours (both None when unknown, with ``why``)."""
+    """One limit's runway: ``hours_left`` and ``to_reset`` in hours (both None when unknown, with ``why``)."""
 
     hours_left: float | None
     to_reset: float | None
     per_hour: float
     why: str
     source: str = ""
+
+    def short(self) -> bool:
+        """True when the limit ends before its reset; an unknown runway never does."""
+        return self.hours_left is not None and self.to_reset is not None and self.hours_left < self.to_reset
 
 
 def measure(now: float) -> Measured:
@@ -67,6 +80,21 @@ def measure(now: float) -> Measured:
     return Measured(runway.hours_left, runway.to_reset, runway.per_hour or 0.0, runway.why, runway.source)
 
 
+def measure_fable(now: float) -> Measured:
+    """The runway of Fable's own weekly limit at ``now``, counted from the transcripts within ``FABLE_SECONDS``."""
+    from agent_effort_gate_window import decision_deadline, general_fit
+
+    deadline = decision_deadline(FABLE_SECONDS)
+    from claude_usage_burn_calib import load_readings
+    from claude_usage_burn_fable_week import fable_runway
+    from claude_usage_burn_model import DEFAULT_ROOT, DEFAULT_STATE_FILE
+
+    state, root = Path(DEFAULT_STATE_FILE).expanduser(), Path(DEFAULT_ROOT).expanduser()
+    runway = fable_runway(root, state, load_readings(state), general_fit(state, now).rate, WINDOW_HOURS,
+                          datetime.fromtimestamp(now, timezone.utc), deadline)
+    return Measured(runway.hours_left, runway.to_reset, runway.per_hour or 0.0, runway.why, runway.source)
+
+
 def override_reason(tool_input: object) -> str | None:
     """The text after ``Budget override:`` on the first line carrying it, else None (an empty reason is ``""``)."""
     if not isinstance(tool_input, dict):
@@ -79,47 +107,73 @@ def override_reason(tool_input: object) -> str | None:
     return None
 
 
-def _refusal(what: str, runway: Measured, left: float, to_reset: float, empty: bool) -> str:
-    stated = " The `Budget override:` line has an empty reason; give the reason on that line." if empty else ""
-    return (f"{PREFIX}: {what} refused: the account's weekly-limit runway is {left:.1f} h at the measured account "
-            f"rate of {runway.per_hour:.2f} %/h (the gauge's `account` line, last {WINDOW_HOURS:g} h), SHORTER than "
-            f"the {to_reset:.1f} h to the weekly reset: it would run out {to_reset - left:.1f} h before the reset, "
-            f"and a Fable run burns that limit down faster. Read from: {runway.source or 'not stated'}.{stated} "
-            f"{ALTERNATIVE}")
+def _measured(read: Callable[[float], Measured], now: float) -> Measured:
+    """``read``'s runway; whatever stops it leaves the runway unknown, with the error."""
+    try:
+        return read(now)
+    except Exception as error:  # noqa: BLE001 -- an unmeasurable runway only warns (never refuses)
+        return Measured(None, None, 0.0, f"{type(error).__name__}: {error}")
 
 
-def _override_logged(what: str, runway: Measured, reason: str, audit: Path, session: object) -> str:
-    """The note of an override that passed; an ``OSError`` writing its log refuses, as the tier override does."""
-    log = audit / BUDGET_LOG_NAME
+def _sentence(limit: str, runway: Measured, left: float, to_reset: float) -> str:
+    """What is short: the limit, its hours, the hours to the reset, and where the figure comes from."""
+    whose, rate, tail = ("the account's", f"account rate of {runway.per_hour:.2f} %/h (the gauge's `account` line,",
+                         ", and a Fable run burns that limit down faster")
+    if limit == FABLE:
+        whose, rate, tail = "Fable's own", f"rate of {runway.per_hour:.2f} %/h of that limit (Fable calls only,", ""
+    return (f"{whose} weekly-limit runway is {left:.1f} h at the measured {rate} last {WINDOW_HOURS:g} h), SHORTER "
+            f"than the {to_reset:.1f} h to the weekly reset: it would run out {to_reset - left:.1f} h before the "
+            f"reset{tail}. Read from: {runway.source or 'not stated'}.")
+
+
+def _unknown(limit: str, runway: Measured) -> str:
+    whose = "Fable's own" if limit == FABLE else "the account's"
+    return f"{whose} weekly-limit runway is unknown ({runway.why})"
+
+
+def _override_logged(what: str, short: list[tuple[str, Measured]], reason: str, audit: Path, session: object) -> str:
+    """The note of an override that passed; an ``OSError`` writing its log refuses, as the tier override does. The
+    figures logged are those of the limit that ends first; ``limits`` names every short one, that one first."""
+    log, (limit, runway) = audit / BUDGET_LOG_NAME, short[0]
     entry: dict[str, object] = {
         "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session": session, "check": "runway",
-        "what": what, "reason": reason, "hours_left": runway.hours_left, "hours_to_reset": runway.to_reset,
-        "account_percent_per_hour": runway.per_hour, "source": runway.source}
+        "limits": [name for name, _ in short], "what": what, "reason": reason, "hours_left": runway.hours_left,
+        "hours_to_reset": runway.to_reset, "account_percent_per_hour": runway.per_hour, "source": runway.source}
     append_override(log, entry)
-    return (f"{PREFIX}: budget override (the account runway of {runway.hours_left:.1f} h is shorter than the "
+    whose = "Fable's own weekly-limit" if limit == FABLE else "the account"
+    return (f"{PREFIX}: budget override ({whose} runway of {runway.hours_left:.1f} h is shorter than the "
             f"{runway.to_reset:.1f} h to the weekly reset); reason: {reason}; logged to {log}.")
 
 
 def decide(what: str, reason: str | None, audit: Path, session: object, now: float | None = None,
            ) -> tuple[str | None, str]:
-    """``(refusal or None, note)`` of one Fable launch or resume ``what``. Never raises: whatever stops the
-    measurement leaves the runway unknown, which warns and allows."""
-    try:
-        runway = measure(time.time() if now is None else now)
-    except Exception as error:  # noqa: BLE001 -- an unmeasurable runway only warns (never refuses)
-        runway = Measured(None, None, 0.0, f"{type(error).__name__}: {error}")
-    if runway.hours_left is None or runway.to_reset is None:
-        return None, (f"{PREFIX}: WARNING, {what} allowed: the account's weekly-limit runway is unknown "
-                      f"({runway.why}), so the runway guard checked nothing.")
-    if runway.hours_left >= runway.to_reset:
-        return None, ""
+    """``(refusal or None, note)`` of one Fable launch or resume ``what``. Never raises: whatever stops one
+    measurement leaves that runway unknown, which warns and allows, and the other limit is judged all the same."""
+    at = time.time() if now is None else now
+    limits = [(FABLE, _measured(measure_fable, at)), (GENERAL, _measured(measure, at))]
+    unknown = [_unknown(name, runway) for name, runway in limits if None in (runway.hours_left, runway.to_reset)]
+    short = sorted((one for one in limits if one[1].short()), key=lambda one: one[1].hours_left or 0.0)
+    warning = (f"{PREFIX}: WARNING, {what} allowed: {'; '.join(unknown)}, so the runway guard did not check "
+               f"{'them' if len(unknown) > 1 else 'it'}." if unknown else "")
+    if not short:
+        return None, warning
     if reason:
         try:
-            return None, _override_logged(what, runway, reason, audit, session)
+            return None, f"{_override_logged(what, short, reason, audit, session)} {warning}".strip()
         except OSError as error:
             return (f"{PREFIX}: {what} refused, its runway override could not be logged to "
                     f"{audit / BUDGET_LOG_NAME}: {error}"), ""
-    return _refusal(what, runway, runway.hours_left, runway.to_reset, reason == ""), ""
+    return _refusal(what, short, unknown, reason == ""), ""
+
+
+def _refusal(what: str, short: list[tuple[str, Measured]], unknown: list[str], empty: bool) -> str:
+    """The limit that ends first, then the other one when it is short or unknown too."""
+    ends = " Also, ".join(_sentence(name, runway, runway.hours_left or 0.0, runway.to_reset or 0.0)
+                          for name, runway in short)
+    said = [ends, *(f"Not checked: {text}." for text in unknown)]
+    if empty:
+        said.append("The `Budget override:` line has an empty reason; give the reason on that line.")
+    return f"{PREFIX}: {what} refused: {' '.join(said)} {ALTERNATIVE}"
 
 
 def launch_verdict(fields: dict[str, object], session: object, audit: Path) -> tuple[str | None, str]:

@@ -8,7 +8,7 @@
 # and reading EPERM as "gone" is the unsignalable-process false success this
 # file exists to avoid. And a ``ps`` that cannot RUN is not evidence of absence
 # either -- treating it as such deleted live records and reported a clean stop
-# (review of hstack#1633), so it gets its own answer.
+# (hstack#1633), so it gets its own answer.
 _own_pr_pid_is_alive() {
   local pid="$1" out rc=0
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
@@ -28,7 +28,7 @@ _own_pr_pid_is_alive() {
 }
 
 # ACCOUNT for the claude session behind one record -- $1 is the RECORD PATH.
-# Nothing is signalled here, by design (hstack#1633 round 29).
+# Nothing is signalled here, by design (hstack#1633).
 #
 # The session is ended by the LIFELINE: its wrapper holds the read end and ends
 # the process group of its own un-reaped child the instant the loop's write end
@@ -77,8 +77,7 @@ _terminate_orphaned_claude_children() {
   if [[ ! -d "$CHILD_CLAUDE_PID_DIR" ]]; then
     # A record directory that is not there is nothing to sweep ONLY if that can
     # be established: an unsearchable one answers the same way, and the sweep would
-    # then report a clean stop having looked at nothing (found by the round-34
-    # discovery rule).
+    # then report a clean stop having looked at nothing.
     _own_pr_dir_is_inspectable "${CHILD_CLAUDE_PID_DIR%/*}" "the child-record directory" || {
       ORPHANED_CLAUDE_STRANDED=1
       return 0
@@ -142,8 +141,7 @@ cmd_stop() {
   # called in an OR-list. A failing ``cat`` or ``kill`` therefore does NOT abort
   # it: without these checks the function fell through to removing the pidfile
   # and returned success, and ``cmd_restart`` started a second daemon beside a
-  # live one -- the race this whole block exists to prevent (review of
-  # hstack#1592).
+  # live one -- the race this whole block exists to prevent (hstack#1592).
   local pid=""
   _stop_daemon_process
   [[ -z "$__r__stop_daemon_process" ]] || return "$__r__stop_daemon_process"
@@ -160,7 +158,7 @@ cmd_stop() {
   # ``cmd_restart`` then started a second daemon beside it, which is the race
   # this whole block exists to prevent. The recheck could not catch it either,
   # because the first pass removed every marker before the wait, so the second
-  # pass had nothing left to look at (round-1 review of hstack#1592).
+  # pass had nothing left to look at (hstack#1592).
   #
   # The PIDs are therefore held in a variable across the wait, and liveness is
   # observed directly with ``kill -0`` after SIGKILL.
@@ -182,7 +180,7 @@ cmd_stop() {
   # first meant the FIRST restart refused on the stranded status while a SECOND
   # restart found no pidfile at all, reported "not running", and started a
   # daemon beside the live child -- the very race this block exists to prevent
-  # (review of hstack#1592). While a child survives, the pidfile is the record
+  # (hstack#1592). While a child survives, the pidfile is the record
   # that something is still out there, so it is kept deliberately.
   if (( stranded > 0 )); then
     printf 'ERROR: %d child claude session(s) survived or could not be read — investigate ps -ef | grep claude\n' "$stranded" >&2
@@ -205,7 +203,7 @@ _stop_daemon_process() {
   # daemon may be running and this stop cannot prove otherwise, which is the
   # definition of stranded -- but it returned 3 without leaving anything
   # behind, so the NEXT start saw an unusable PID, treated it as dead, and
-  # launched a second daemon (review of hstack#1592).
+  # launched a second daemon (hstack#1592).
   if ! pid="$(_read_daemon_pid)"; then
     _record_stranded_stop "an unreadable or malformed pidfile"
     __r__stop_daemon_process="$CMD_STOP_STRANDED"
@@ -226,7 +224,7 @@ _stop_clear_records() {
   # A clean stop clears any earlier stranded record: nothing survived this
   # time, so leaving it would wedge every later start on a resolved problem.
   # CHECKED, because a silent failure here reports a clean stop while every
-  # later start is refused with nothing explaining why (review of hstack#1592).
+  # later start is refused with nothing explaining why (hstack#1592).
   if ! rm -f "$STRANDED_FILE" || [[ -e "$STRANDED_FILE" ]]; then
     printf 'ERROR: could not clear the stranded record %s; later starts will keep refusing until it is removed by hand\n' \
       "$STRANDED_FILE" >&2
@@ -250,13 +248,13 @@ _stop_without_pidfile() {
     # running: the loop removes its own pidfile on the way out, and a
     # background drive_pr/claude it spawned can outlive it. Returning here
     # reported "not running" over live spend and worktree mutation, without
-    # ever consulting the persistent child records (review of hstack#1633).
+    # ever consulting the persistent child records (hstack#1633).
     # The FULL sweep, not the orphan one. ``_terminate_orphaned_claude_children``
     # deliberately skips a record whose supervisor marker still exists -- a
     # supervisor that is alive owns its own child -- so a surviving background
     # ``drive_pr`` left BOTH itself and its claude untouched while this branch
     # printed "not running" and returned 0 over live spend and worktree
-    # mutation (review round 6 of hstack#1633).
+    # mutation (hstack#1633).
     _terminate_active_children
     if (( TERMINATED_STRANDED_CHILDREN > 0 )); then
       printf 'ERROR: no daemon pidfile, but %d recorded child process(es) could not be accounted for — investigate ps -ef | grep claude\n' \
@@ -364,7 +362,7 @@ _status_list_active_prs() {
         printf '  #%s (PID %s)%s\n' "$(basename "$marker")" "$_MARKER_PID" "${_MARKER_NOTE:+ $_MARKER_NOTE}"
       else
         # An unreadable marker is an INCOMPLETE answer, not a placeholder:
-        # the status exits non-zero and names it (round-16 review MEDIUM).
+        # the status exits non-zero and names it.
         printf '  #%s (marker %s could not be read -- status INCOMPLETE)\n' "$(basename "$marker")" "$marker" >&2
         stranded_status=1
       fi

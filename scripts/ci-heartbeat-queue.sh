@@ -196,8 +196,8 @@ lima_pids=""
 # requires the command line to BEGIN with an optional path then the limactl
 # basename, then whitespace before the subcommand — matching colima's real
 # `<lima-prefix>/bin/limactl usernet|hostagent|start …` launch while excluding the
-# substring decoy. Same executable-anchor shape as the §5 colima-start pattern
-# (round-11 finding 2); applied to all three '/limactl ' re-enumerations.
+# substring decoy. Same executable-anchor shape as the §5 colima-start pattern;
+# applied to all three '/limactl ' re-enumerations.
 capture_cmd pgrep -f '^([^[:space:]]*/)?limactl[[:space:]]'
 if [[ "$CAP_RC" -eq 0 ]]; then
   lima_pids="$(printf '%s\n' "$CAP_OUT" | tr '\n' ' ' | sed 's/ *$//')"
@@ -242,13 +242,13 @@ fi
 # Worse, lima_pids includes wrappers for every Lima instance, so a cleanup
 # based only on Colima can kill an unrelated healthy VM.  Enumerate Lima's own
 # state, validate every row, and fail closed on command/schema errors.  Factored
-# (round-12 finding 1) so BOTH the tick inventory below AND the pre-stop freshness
-# guard apply the EXACT same liveness definition — a broad `colima stop` must
-# abort on the same signal the inventory would have blocked on. Echoes the
-# non-Stopped count on stdout (rc 0), or a human reason on stdout (rc 1) on a
-# command/schema error. Bash-3.2 safe.
-# capture_cmd the count of non-stopped instances in `limactl list --json`
-# output $1 (CAP_OUT/CAP_RC/CAP_ERR). Split out of _count_live_lima_instances.
+# so BOTH the tick inventory below AND the pre-stop freshness guard apply the
+# EXACT same liveness definition — a broad `colima stop` must abort on the same
+# signal the inventory would have blocked on. Echoes the non-Stopped count on
+# stdout (rc 0), or a human reason on stdout (rc 1) on a command/schema error.
+# Bash-3.2 safe. capture_cmd the count of non-stopped instances in `limactl list
+# --json` output $1 (CAP_OUT/CAP_RC/CAP_ERR). Split out of
+# _count_live_lima_instances.
 _lima_live_count() {
   local _out="$1"
   capture_cmd python3 -c '
@@ -340,7 +340,7 @@ proc_age_secs() {  # pid -> elapsed seconds (parses macOS etime [[dd-]hh:]mm:ss)
   _etime_to_seconds "$1" "$et"
 }
 # Re-age a pid set IMMEDIATELY before a kill and prove EVERY pid is older than
-# <gate>s (round-10 finding 5 / Class C enumerate-then-mutate TOCTOU). Any age
+# <gate>s (Class C, enumerate-then-mutate TOCTOU). Any age
 # gate computed from an EARLIER snapshot can be invalidated before the kill — by
 # a fresh `colima start` (wedged branch, pattern-selected) or by a snapshot pid
 # that died and had its number reused (orphaned branch). rc 0 (no output) when

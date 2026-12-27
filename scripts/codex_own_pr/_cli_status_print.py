@@ -93,7 +93,7 @@ def _print_daemon_pid(cli: ModuleType, state_dir: str) -> int:
 def _status_tracked_refs(daemon: PRDaemon, config: DaemonConfig, state_dir: str, refs: list[int]) -> list[int]:
     # Use the read-only collector so ``daemon status`` never retires
     # exhausted PRs as a side effect of the status query. Retirement
-    # belongs to the run-loop path only (hstack#187 review round 3).
+    # belongs to the run-loop path only (hstack#187).
     try:
         tracked_refs = daemon._collect_watch_refs()
     except RuntimeError as exc:
@@ -141,8 +141,8 @@ def _bucket_tracked_refs(cli: ModuleType, state_dir: str, tracked_refs: list[int
             buckets.unreachable_entries.append(
                 (pr_number_bucket, bucket_state, bucket_error)
             )
-                # hstack#343 round-1 MEDIUM: route the unreachable PR
-                # into the DAEMON-LOCAL blocker class so the per-class
+                # hstack#343: route the unreachable PR into the
+                # DAEMON-LOCAL blocker class so the per-class
                 # footer enumerates it.
             buckets.blockers_by_class[BLOCKER_DAEMON].append(
                 (
@@ -268,7 +268,7 @@ def _status_daemon_agent(cli: ModuleType, config: DaemonConfig) -> str:
     except Exception as exc:  # noqa: BLE001 — status stays best-effort
         # Surface the diagnostic so a permission/parse error
         # while reading repo identity does not silently suppress
-        # every STRANDED marker (#448 review MEDIUM).
+        # every STRANDED marker (#448).
         print(
             f"NOTE: status could not resolve daemon agent for "
             f"repo_root={config.repo_root!r}: {type(exc).__name__}: "

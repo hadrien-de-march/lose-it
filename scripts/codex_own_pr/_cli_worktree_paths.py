@@ -92,7 +92,7 @@ def _resolve_claim_script_for_release(repo_root: str) -> str:
     if persisted:
         if runtime.os.path.isfile(persisted):
             return persisted
-        # hstack#912 (review MEDIUM): ``OWN_PR_DAEMON_AUTOCLAIM_SCRIPT``
+        # hstack#912: ``OWN_PR_DAEMON_AUTOCLAIM_SCRIPT``
         # being set means this EXACT helper existed at claim time and
         # the slot lives in whatever pool that helper resolves to.
         # Silently falling back to an env-derived helper would risk

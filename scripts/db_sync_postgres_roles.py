@@ -12,7 +12,7 @@ The demote path carries the finding that mattered most. `pg_rewind` is NOT the
 normal way back after an ordinary handoff: the WAL it needs is routinely already
 recycled past the divergence point, so re-seeding is the expected outcome and not
 the exception. A branch that only NAMED re-seeding while doing nothing left the
-cluster unrejoined (round 1 of hstack#1774).
+cluster unrejoined (hstack#1774).
 """
 
 from __future__ import annotations
@@ -84,8 +84,8 @@ class PostgresRoleChanges:
             )
             return "rewound"
         # ...and then ACTUALLY re-seeds. This returned a sentence promising one
-        # and did nothing, leaving the cluster unrejoined (round 1 of
-        # hstack#1774). A message is not a remedy.
+        # and did nothing, leaving the cluster unrejoined (hstack#1774). A
+        # message is not a remedy.
         self.seed(dataset, allow_full=True)
         return (
             f"{dataset!r} could not be rewound: this cluster no longer holds the WAL covering "
@@ -99,8 +99,8 @@ class PostgresRoleChanges:
 
         It compared the two timeline ids for EQUALITY, which is never true right
         after a promote -- the promote is what bumps the peer's timeline -- so the
-        rewind branch was unreachable exactly when it could help (round 2 of
-        hstack#1774). The dry run asks the one program that knows.
+        rewind branch was unreachable exactly when it could help (hstack#1774).
+        The dry run asks the one program that knows.
         """
         self.calls.append("can_rewind")
         try:
@@ -114,7 +114,7 @@ class PostgresRoleChanges:
                 return False
             # A question that FAILED is not an answer: reading it as "no" made
             # `demote` blame WAL recycling for a connectivity or auth failure
-            # (round 1 of hstack#1774).
+            # (hstack#1774).
             raise AdapterError(
                 f"could not establish whether {self.dataset!r} can be rewound: {error.message}. "
                 f"Refusing to choose between a rewind and a re-seed from an unanswered question.",
@@ -129,7 +129,7 @@ class PostgresRoleChanges:
         (a fresh host) -- both answers, not failures. Anything else is raised:
         a server this host cannot even ask about is not one to act around.
         Every seed path used to ASSUME a running local server, and every one of
-        them runs exactly when none is up (round 3 of hstack#1774).
+        them runs exactly when none is up (hstack#1774).
         """
         try:
             self._run(["pg_ctl", "-D", str(self.data_dir), "status"], what="asking whether the local server runs",
@@ -153,7 +153,7 @@ class PostgresRoleChanges:
 
         `pg_basebackup` refuses a non-empty target, so a re-seed (`--reseed`, or
         a demote that cannot rewind) into the running cluster's own data
-        directory could never succeed (round 2 of hstack#1774). The server is
+        directory could never succeed (hstack#1774). The server is
         stopped and the directory RENAMED aside -- never deleted: the export ran
         first, but the copy itself stays until a human removes it. Returns where
         it went, or None when there was no cluster to move.

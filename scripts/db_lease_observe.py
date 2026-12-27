@@ -3,7 +3,7 @@
 
 Split out of ``db-lease.py`` when that file reached 402 lines against a cap that
 is UNDER 400, and because ``cmd_observe`` alone was over the 30-line function cap
-(agent-review MEDIUM on hstack#1773). It is the one command that takes evidence
+(hstack#1773). It is the one command that takes evidence
 from OUTSIDE this host, which is why it is also the one with a refusal path of
 its own: an observation that cannot be told apart from its opposite is not a
 weaker observation, it is an ambiguous one.
@@ -92,7 +92,7 @@ def _refuse_unusable_observe_args(args: argparse.Namespace) -> None:
 def _refuse_an_actor_on_epoch_zero(args: argparse.Namespace) -> None:
     """ANY NAMED ACTOR, not only a holder, at epoch 0: releasing it is as impossible
     as holding it, and a `--peer-released-by` there was recorded, read as a fork,
-    and stopped a valid heartbeat (round 41). Split out at the 30-line cap (round 52)."""
+    and stopped a valid heartbeat. Split out at the 30-line cap."""
     named = args.peer_holder if args.peer_holder is not None else args.peer_released_by
     if named is not None and args.peer_epoch < 1:
         die(
@@ -148,7 +148,7 @@ def _releaser_contradicts_record(data: Lease, args: argparse.Namespace) -> str |
 
     Within one epoch only its holder releases it. After "beta holds 1",
     "released by gamma at 1" replaced beta and `force-take` wrote
-    `taken_from=gamma` -- the export marker on the wrong host (round 51).
+    `taken_from=gamma` -- the export marker on the wrong host.
     """
     if not args.peer_unheld or args.peer_released_by is None or "peer_epoch" not in data:
         return None
@@ -186,14 +186,14 @@ def _unheld_needs_releaser(
     The refusal opens with `local_sighting`, the SHARED sentence `acquire` and
     `status` use, rather than a fourth hand-written "this host HOLDS": the
     condition is `local_actor`, so a host that RELEASED reaches here too and was
-    being told it still held the dataset (agent-review MEDIUM, round 29).
+    being told it still held the dataset.
     """
     if not args.peer_unheld or args.peer_released_by is not None:
         return None
     # ``local_actor``, not ``holder == host``: a RELEASED chain is still this
     # host's, and missing it let a nameless equal-epoch release erase a detected
-    # fork (agent-review HIGH on hstack#1773). A HANDED-AWAY epoch is this host's
-    # mint too (round 54): nameless, it recorded exit 0 and `acquire` minted over
+    # fork (hstack#1773). A HANDED-AWAY epoch is this host's
+    # mint too: nameless, it recorded exit 0 and `acquire` minted over
     # the recipient.
     ours = local_actor(data, host) or handed_away_to(data, host) is not None
     if not ours or args.peer_epoch != epoch_of(data):
@@ -229,7 +229,7 @@ def cmd_observe(args: argparse.Namespace) -> int:
         # an out-of-order observation move it BACKWARD: a host at epoch 1 observes
         # 5 and correctly becomes DIVERGED, then a late-delivered observation of
         # epoch 1 arrives and it becomes PRIMARY again, re-enabling writes into a
-        # database the peer has moved past (round 1 of hstack#1773). An epoch is a
+        # database the peer has moved past (hstack#1773). An epoch is a
         # monotonic counter, so a lower reading is stale by definition — it is
         # older news, never a correction.
         refusal_why = observation_refusal(data, args.peer_epoch, args.peer_holder) or _releaser_contradicts_record(
@@ -248,8 +248,8 @@ def cmd_observe(args: argparse.Namespace) -> int:
     # THE EXIT CODE IS THE STATE THE RECORD IS NOW IN, as `status` would report
     # it. A recorded observation that leaves the dataset DIVERGED exited 0 with
     # only "recorded peer beta", so a sync agent gating on the code carried on
-    # over a fork it had just been told about (agent-review MEDIUM on
-    # hstack#1773, round 39). Same message and code as `status`.
+    # over a fork it had just been told about (hstack#1773). Same message and
+    # code as `status`.
     if _diverged(data, host):
         return report_divergence(args.dataset, data, host)
     return 0
@@ -260,23 +260,22 @@ def _record_refused_observation(
 ) -> int:
     """An observation `observation_refusal` refused: recorded only if it is a fork.
 
-    Split from ``cmd_observe`` at the fleet's 30-executable-line cap when round
-    39 gave that function a divergence exit of its own; everything here is the
-    refused half, which never reaches the success path.
+    Split from ``cmd_observe`` at the fleet's 30-executable-line cap;
+    everything here is the refused half, which never reaches the success path.
     """
     # A FORK IS EVIDENCE: it was dropped like "older news", and the next heartbeat
     # succeeded over a detected split-brain. The run still stops; the record now
     # carries what was seen, so `is_forked` reports DIVERGED afterwards.
     released_by_other = _releaser_contradicts_record(data, args) is not None
     if released_by_other or observation_is_a_fork(data, args.peer_epoch, args.peer_holder, host):
-        # THE FORK ITSELF, not only the takeover warning (round 49): the next
+        # THE FORK ITSELF, not only the takeover warning: the next
         # observation overwrites the peer fields, and with them the only trace
         # of the second actor. `recorded_fork` is carried by no mint and every
         # mint but force-take refuses a forked record, so only force-take clears it.
         claimed = args.peer_released_by if released_by_other else args.peer_holder
         data["recorded_fork"] = {"epoch": args.peer_epoch, "holders": sorted({str(peer_actor(data)), str(claimed)})}
-        # Never replace the known peer holder -- with THIS host (rounds 2/50) or
-        # with a contradictory releaser (round 51): force-take must name it.
+        # Never replace the known peer holder -- with THIS host or
+        # with a contradictory releaser: force-take must name it.
         if not released_by_other and args.peer_holder != host:
             _apply_observation(data, args, host)
         data["divergence_possible"] = True
@@ -298,7 +297,7 @@ def record_verified_continuation(data: Lease, host: str) -> None:
     record, so the peer's next mint replaces it -- a handoff back included -- and
     the proof that the chains met was lost: alpha released 1, beta took 2 over
     it, beta handed 3 back, and alpha read DIVERGED on an uncontested history
-    (agent-review HIGH on hstack#1773, round 47). While the snapshot is still
+    (hstack#1773). While the snapshot is still
     current AND the peer's lineage names the mint it describes, that mint is
     recorded here; ``continuation_verified`` then asks the peer's LATER lineage
     whether it still descends from it. No lineage, nothing recorded: fail closed.
@@ -319,7 +318,7 @@ def _would_clear_a_fork(data: Lease, args: argparse.Namespace, host: str) -> str
     """Why this observation may not be recorded because it would UN-DETECT a fork.
 
     A FORK, ONCE DETECTED, CLEARS ONLY THROUGH ``force-take``. Each round found
-    another observation SHAPE that walked a DIVERGED record back (round 36), so
+    another observation SHAPE that walked a DIVERGED record back, so
     the rule is asked of the OUTCOME: apply the observation to a copy and refuse
     if a DIVERGED record would stop being DIVERGED -- or a FORKED one stop being
     forked. A record never forked is untouched; an uncontested release records.
@@ -328,16 +327,16 @@ def _would_clear_a_fork(data: Lease, args: argparse.Namespace, host: str) -> str
         return None
     after = copy.deepcopy(data)
     _apply_observation(after, args, host)
-    # FORKED STAYS FORKED, not merely DIVERGED (round 55): a fork re-read as a
+    # FORKED STAYS FORKED, not merely DIVERGED: a fork re-read as a
     # stale primary is still DIVERGED, so it passed -- and the operator was told
     # "you are a REPLICA, re-sync" over two unreconciled branches.
     unforked = is_forked(data, host) and not is_forked(after, host)
     if _diverged(after, host) and not unforked:
         return None
     return (
-        f"the record already reads DIVERGED, and recording this observation would make it "
-        f"read as undiverged without anything having been reconciled. A detected fork is "
-        f"cleared only by `force-take --i-accept-divergence`, which records who was displaced."
+        "the record already reads DIVERGED, and recording this observation would make it "
+        "read as undiverged without anything having been reconciled. A detected fork is "
+        "cleared only by `force-take --i-accept-divergence`, which records who was displaced."
     )
 
 
@@ -348,7 +347,7 @@ def _apply_observation(data: Lease, args: argparse.Namespace, host: str) -> None
     all three unconditionally meant that repeating an equal-epoch
     ``--peer-unheld`` without ``--peer-released-by`` ERASED a releaser already
     recorded: ``foreign_peer`` then returned None and a known fork silently
-    restored PRIMARY write access (agent-review HIGH, round 10).
+    restored PRIMARY write access.
 
     ``peer_holder`` is different and is always written: one of ``--peer-holder``
     / ``--peer-unheld`` is required, so a None there is the POSITIVE fact "the
@@ -362,7 +361,7 @@ def _apply_observation(data: Lease, args: argparse.Namespace, host: str) -> None
     epoch N" after "beta holds epoch N" names beta as the releaser even when
     the observation omits it. Dropping the name erased a detected fork's other
     party: ``foreign_peer`` returned None and heartbeat was re-authorised
-    (agent-review HIGH on hstack#1773, round 36).
+    (hstack#1773).
     """
     known = peer_epoch_of(data) if "peer_epoch" in data else None
     releaser = args.peer_released_by

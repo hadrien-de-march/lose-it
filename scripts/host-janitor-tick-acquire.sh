@@ -127,18 +127,17 @@ if ! mkdir "${LOCK_DIR}" 2>"${lock_mkdir_err}"; then
   # out of ${LOCK_DIR}. The loser's mv fails and it SKIPS the tick (exit 0) —
   # losing a steal race is normal disposal, never a fail.
   #
-  # The steal target MUST be a GUARANTEED-ABSENT path first (hstack#1432 round-15
-  # MEDIUM, mirroring the remove_owned_lock release claim above): ``mv DIR
-  # EXISTING_DIR`` NESTS DIR inside EXISTING_DIR (rc 0) instead of renaming it, so a
-  # stale ``${LOCK_DIR}.steal.$$.<n>`` dir left by an earlier failed steal — after
-  # PID + ${RANDOM} reuse — would swallow the very lock we are stealing (the mv
-  # would bury ${LOCK_DIR} inside the stale dir and report success, and the
-  # post-steal restore/identity logic below would then operate on the stale outer
-  # inode). Draw a fresh ${RANDOM}-suffixed candidate until one is provably absent so
-  # the rename can only ever rename, never nest. $$ namespaces the path to THIS
-  # process, so no concurrent tick can create it between the absence check and the
-  # mv; a collision means only a stale dir from an earlier run, and a different draw
-  # avoids it.
+  # The steal target MUST be a GUARANTEED-ABSENT path first (hstack#1432, mirroring
+  # the remove_owned_lock release claim above): ``mv DIR EXISTING_DIR`` NESTS DIR
+  # inside EXISTING_DIR (rc 0) instead of renaming it, so a stale
+  # ``${LOCK_DIR}.steal.$$.<n>`` dir left by an earlier failed steal — after PID +
+  # ${RANDOM} reuse — would swallow the very lock we are stealing (the mv would bury
+  # ${LOCK_DIR} inside the stale dir and report success, and the post-steal
+  # restore/identity logic below would then operate on the stale outer inode). Draw a
+  # fresh ${RANDOM}-suffixed candidate until one is provably absent so the rename can
+  # only ever rename, never nest. $$ namespaces the path to THIS process, so no
+  # concurrent tick can create it between the absence check and the mv; a collision
+  # means only a stale dir from an earlier run, and a different draw avoids it.
   steal_tmp=""
   for _steal_attempt in 1 2 3 4 5; do
     steal_candidate="${LOCK_DIR}.steal.$$.${RANDOM}"

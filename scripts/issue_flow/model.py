@@ -131,6 +131,8 @@ class Source:
     ruling: str = ""
     #: The fact the closer reads; ``None``: it never evaluates this source.
     clears: Clears | None = None
+    #: Hours the producer may leave an open issue's text alone; ``None``: it does not rewrite it on each run.
+    max_silence_hours: int | None = None
 
     @property
     def by_ledger(self) -> bool:

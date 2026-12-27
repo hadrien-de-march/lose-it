@@ -15,7 +15,7 @@ A name kept on purpose says who reads it on its own line: ``# used by: <who>``.
 
 ``quality.unused_names`` (``unused_names_config.py``), read from the BASE revision, decides what a finding does:
 ``warn`` (the default) prints it and passes, ``fail`` refuses. In ``warn`` a check that cannot answer (a git error,
-``--seconds`` used up) passes with a warning; in ``fail`` it refuses, naming the cause.
+``--seconds`` of processor time used up) passes with a warning; in ``fail`` it refuses, naming the cause.
 
 Exit 0 pass, 1 refused, 2 no answer or an unreadable setting.
 """
@@ -25,10 +25,12 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import os
 import re
 import signal
 import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
@@ -45,8 +47,10 @@ from regrowth_changes import NO_TEXT, written_here  # noqa: E402
 from unused_names_config import FAIL, OFF, UnusedNamesPolicy, policy_from_config_text  # noqa: E402
 
 NAME = "unused_names"
-#: The longest a push waits for this check.
+#: The most processor time the check may use, git's included: a busy host makes it wait, not give up.
 SECONDS = 120.0
+#: The longest a push waits for it on the clock. ``pr_push_static_preflight.py`` stops a check after 600 s.
+CLOCK_SECONDS = 540.0
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 KEPT = re.compile(r"#.*\bused by: \S")
 #: The start of a line that may define a module-level name, for ``git grep -E``: a function or a class, a name with its
@@ -55,6 +59,9 @@ KEPT = re.compile(r"#.*\bused by: \S")
 DEFINED = ("^((async +def|def|class) +[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]* *:|[^[:space:]#].*=|"
            r"[[(].*|[A-Za-z_][A-Za-z0-9_.]*[[(][^])=]*$|[^[:space:]#].*\\$)")
 DOCUMENTS = (".md", ".rst", ".txt")
+#: Files in which a line that starts with ``#`` is a comment; a template of one ends in a further suffix.
+HASH_COMMENTS = frozenset({".sh", ".toml", ".yaml", ".yml"})
+COMMENT_LINE = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
 #: A document whose path holds one of these is followed by hand or by an assistant, so a name in it has a reader.
 FOLLOWED = re.compile(r"runbook|(?:^|/)(?:commands|skills)/", re.IGNORECASE)
 RECORDS = ("changelog.d/",)
@@ -155,6 +162,10 @@ def _one_of_several_lines(match: str) -> bool:
     return left_open and (match.startswith(("(", "[")) or "=" not in match)  # else the last ``=`` cut the value
 
 
+def without_comment_lines(path: str, text: str) -> str:
+    return text if HASH_COMMENTS.isdisjoint(PurePosixPath(path).suffixes) else COMMENT_LINE.sub("", text)
+
+
 def is_reader(path: str, policy: UnusedNamesPolicy) -> bool:
     """Whether a name in this file has a reader there."""
     if path.startswith(RECORDS) or is_exempt_path(path, policy.not_readers):
@@ -183,14 +194,18 @@ class Repo:
         # ``:<mode before> <mode after> ...``; a side that is absent, a symbolic link or a submodule has no text.
         modes = {path: meta.removeprefix(":").split(" ") for meta, path in zip(fields[::2], fields[1::2], strict=True)
                  if is_reader(path, policy) or self.judged(path)}
-        self.before = self.read(base, [path for path, mode in modes.items() if mode[0] not in NO_TEXT])
+        # A word that stood in a comment only is no use that this change can lose.
+        self.before = self.read(base, [path for path, mode in modes.items() if mode[0] not in NO_TEXT], comments=False)
         self.after = self.read(head, [path for path, mode in modes.items() if mode[1] not in NO_TEXT])
 
-    def read(self, ref: str, paths: list[str]) -> dict[str, Source]:
-        """Each text file at ``ref``; one of another language defines nothing, and each of its words is a read."""
+    def read(self, ref: str, paths: list[str], *, comments: bool = True) -> dict[str, Source]:
+        """Each text file at ``ref``; one of another language defines nothing, and each of its words is a read, those of
+        its comment lines only with ``comments``."""
         names = {f"{ref}:{path}": path for path in paths}
         blobs = read_batch(self.root, list(names)) if names else {}
         texts = {names[name]: blob.decode(errors="replace") for name, blob in blobs.items() if b"\0" not in blob}
+        if not comments:
+            texts = {path: without_comment_lines(path, text) for path, text in texts.items()}
         found = {path: source(text) if path.endswith(".py") else Source({}, Counter(WORD.findall(text)))
                  for path, text in texts.items()}
         self.unparsed |= {(ref, path): f"{path} does not parse, its names are not judged and each word in it counts as "
@@ -273,14 +288,34 @@ def unused(root: Path, base: str, head: str, policy: UnusedNamesPolicy, notes: l
     return sorted(told.values())
 
 
-@contextlib.contextmanager
-def _deadline(seconds: float) -> Iterator[None]:
-    """One limit for everything inside, git included."""
-    def stop(_signal: int, _frame: FrameType | None) -> None:
-        raise NoAnswer(f"no answer within {seconds:g} s")
+def _processor_seconds() -> float:
+    """What this process used, and each command it started that has ended."""
+    used = os.times()
+    return used.user + used.system + used.children_user + used.children_system
 
-    before = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+
+@contextlib.contextmanager
+def _deadline(seconds: float, clock_seconds: float) -> Iterator[None]:
+    """Stops what runs inside, git included, after ``seconds`` of processor time or ``clock_seconds`` on the clock.
+
+    It ends a wait and refuses no answer. Work that has ended keeps its result, even when its last command, whose time
+    counts only once it has ended, takes the sum past ``seconds``.
+    """
+    started, until = _processor_seconds(), time.monotonic() + clock_seconds
+
+    def look(_signal: int, _frame: FrameType | None) -> None:
+        used, left = _processor_seconds() - started, until - time.monotonic()
+        if used >= seconds:
+            raise NoAnswer(f"no answer within {seconds:g} s of processor time")
+        if left <= 0:
+            raise NoAnswer(f"no answer within {clock_seconds:g} s on the clock ({used:.0f} s of processor time)")
+        wait(seconds - used, left)
+
+    def wait(processor: float, clock: float) -> None:
+        signal.setitimer(signal.ITIMER_REAL, max(0.1, min(processor, clock)))  # 0 would switch the timer off
+
+    before = signal.signal(signal.SIGALRM, look)
+    wait(seconds, clock_seconds)
     try:
         yield
     finally:
@@ -301,7 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--base", required=True, help="judge what --head did since it left this revision")
     parser.add_argument("--head", default="HEAD")
-    parser.add_argument("--seconds", type=float, default=SECONDS, help=f"the longest wait ({SECONDS:.0f})")
+    parser.add_argument("--seconds", type=float, default=SECONDS, help=f"the most processor time ({SECONDS:.0f})")
+    parser.add_argument("--clock-seconds", type=float, default=CLOCK_SECONDS,
+                        help=f"the longest wait on the clock ({CLOCK_SECONDS:.0f})")
     args = parser.parse_args(argv)
     root, policy = args.repo_root.resolve(), UnusedNamesPolicy(mode=FAIL)  # strict until the setting is read
     notes: list[str] = []
@@ -311,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
         if policy.mode == OFF:
             print(f"{NAME}: off (quality.unused_names.mode at {base[:12]}).")
             return 0
-        with _deadline(args.seconds):
+        with _deadline(args.seconds, args.clock_seconds):
             found = unused(root, base, args.head, policy, notes)
     except (GitError, KnobError, NoAnswer, OSError, ValueError) as error:
         if policy.mode == FAIL:

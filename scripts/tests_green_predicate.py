@@ -117,7 +117,7 @@ def is_review_exempt(name: str, typename: str) -> bool:
     A consumer can post the dispatched review as the composite
     ``Agent PR Review / review`` (QTP#1155, hstack#1323). A manual-dispatch name
     is exempt only as a CheckRun: a StatusContext carrying it is not a review
-    authority and stays subject to the tests-green gate (hstack#1392 HIGH 2).
+    authority and stays subject to the tests-green gate (hstack#1392).
     """
     normalized = name.strip().lower()
     if normalized in MANUAL_AGENT_REVIEW_CHECK_NAMES:

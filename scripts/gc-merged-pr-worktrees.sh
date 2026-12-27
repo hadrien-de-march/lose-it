@@ -98,8 +98,8 @@
 # and the removal, never across the survey and its per-worktree ``gh`` network calls (``gc_worktree_locked.sh``).
 # ``--deadline-epoch E`` stops the sweep BETWEEN worktrees once the clock passes E, never inside one
 # (``gc_worktree_report.sh``): the worktrees not examined are counted, and the run is not INCOMPLETE for them.
-# READS: one read inside a worktree runs at most ``worktrees.gc_read_limit_seconds`` (default 120), then is killed;
-# the worktree is kept and counted as not judged, and the run is INCOMPLETE (``gc_worktree_read_bound.sh``).
+# READS: one read runs at most ``worktrees.gc_read_limit_seconds`` (default 120), then is killed; a worktree with a
+# cut read is kept and counted as not judged, and the run is INCOMPLETE (``gc_worktree_read_bound.sh``).
 #
 # With --rotation-state FILE, read the supplied versioned path cursor and visit paths in byte order after it.
 # An apply sweep saves the last examined candidate atomically. The default continues to use the offset cursor.
@@ -190,12 +190,12 @@ fi
 # different question and leaves the real main checkout in the candidate list.
 # Read from MAIN_CHECKOUT, NOT a command substitution: a primary checkout whose
 # path ends in a NEWLINE loses that byte to ``$( )``, stops matching the intact
-# candidate, and is then reported reclaimable (review round 3 of #1597).
+# candidate, and is then reported reclaimable (#1597).
 resolve_main_checkout \
   || die "could not resolve the main checkout of $REPO_ROOT; see the WARN above" 3
 PRIMARY="$MAIN_CHECKOUT"
+gc_read_bound_start "$PRIMARY"  # first: the read of the grace below runs under its limit too
 recent_activity_start "$PRIMARY"
-gc_read_bound_start "$PRIMARY"
 
 DEFAULT_REF="$(resolve_default_ref)"
 
@@ -252,7 +252,7 @@ dispose() {
     log "WOULD REMOVE $state  $path ($branch, $(size_label "$size_kb"))"
     return 0
   fi
-  gc_locked_remove "$path" "$branch" "$state" "$size_kb"
+  GC_READ_JUDGING=0 gc_locked_remove "$path" "$branch" "$state" "$size_kb"
 }
 
 consider_worktree() {  # called by ``consider`` (gc_worktree_read_bound.sh), which limits its reads

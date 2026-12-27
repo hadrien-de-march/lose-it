@@ -51,7 +51,7 @@ if str(_HERE) not in sys.path:
 # IMPORTED FOR THEIR SIDE EFFECT, and imported WITHOUT a net. Each engine
 # registers itself on import, and the agent never imported either — so a dataset
 # naming `sqlite` or `postgres` was reported as an unknown engine while the
-# adapter sat in the same directory (round 1 of hstack#1774).
+# adapter sat in the same directory (hstack#1774).
 #
 # The first fix wrapped these in `except ImportError` on the theory that a host
 # without `psql` should still replicate its SQLite datasets. That theory is wrong
@@ -159,8 +159,8 @@ def _estimate(adapter: Adapter, dataset: str, is_holder: bool, seeded: bool) -> 
 
     A measurement that FAILED is raised as `MeasurementFailed`, carrying the
     adapter's reason. It used to become None and vanish: the transfer was
-    admitted and nothing recorded that the bound was skipped (round 3 of
-    hstack#1774). The planner now records it, and a metered host refuses on it.
+    admitted and nothing recorded that the bound was skipped (hstack#1774). The
+    planner now records it, and a metered host refuses on it.
     """
     try:
         wanted = adapter.estimate_bytes(
@@ -249,7 +249,7 @@ def _initial_entry(
     Split from `tick_dataset` at the 30-line cap. CARRIED FROM THE START, so
     every early return keeps the budget and backoff. Entries that dropped them
     were read back as zero: one expired or failed tick handed a metered dataset
-    a fresh allowance (round 7 of hstack#1774).
+    a fresh allowance (hstack#1774).
     """
     return {
         "role": role, "epoch": epoch_of(lease), "engine": config.engine, **_carry(budget, backoff),
@@ -271,7 +271,7 @@ def _admit(entry: dict[str, object], config: DatasetConfig, role: str) -> Adapte
 
     held_back = unsanctioned_plan(role, config.name)
     if held_back is not None:
-        # BEFORE any planning: nothing is sized, measured or moved (rounds 4, 7).
+        # BEFORE any planning: nothing is sized, measured or moved.
         entry.update(state="degraded", action=held_back.action, reason=held_back.reason, error=held_back.reason)
         return None
     return adapter
@@ -283,7 +283,7 @@ def _record_plan(
 ) -> bool:
     """Write the plan into ``entry``; True when it is a skip and the tick is done.
 
-    Split from `tick_dataset` at the 30-line cap (round 6 of hstack#1774): this
+    Split from `tick_dataset` at the 30-line cap (hstack#1774): this
     RECORDS what the planner decided, `_perform` acts on it.
     """
     entry.update(action=plan.action, reason=plan.reason)
@@ -324,7 +324,7 @@ def run_tick(
         budget, backoff = _restore(prior, dataset)
         # ONE UNTRUSTED LEASE DEGRADES ITS OWN DATASET, not the tick. The CLI
         # reader exits on a record it cannot trust, so one edited lease aborted
-        # every dataset before any status was written (round 2 of hstack#1774).
+        # every dataset before any status was written (hstack#1774).
         lease, untrusted = read_lease_without_exiting(dataset.name, source)
         if untrusted is not None:
             entries[dataset.name] = _untrusted_entry(dataset, untrusted, budget, backoff)

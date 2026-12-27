@@ -1,33 +1,43 @@
 #!/usr/bin/env bash
-# Sourced by gc-merged-pr-worktrees.sh: a time limit on every read made inside ONE worktree (hstack#7502).
+# Sourced by gc-merged-pr-worktrees.sh: a time limit on every external read of the sweep (hstack#7502).
 #
 # The sweep reads its deadline only BETWEEN worktrees, so a read that hung inside one held the whole sweep, and any
 # lock its caller held. Measured on a shared Mac at load 590 (2026-12-24): one ``git status --untracked-files=all``
 # ran 45 minutes and got no CPU at all in a 20 s sample; the same read takes 14 s on that host otherwise.
 #
-# While a worktree is being considered (GC_READ_PATH names it), the functions below stand in for ``git``, ``gh``,
-# ``lsof`` and the three python readers in every module of the sweep. Each call runs for at most
-# GC_READ_LIMIT_SECONDS under ``with_timeout`` (ci-heartbeat-bound.sh: its own process group, SIGTERM then SIGKILL),
-# so its children stop with it. A cut read is written to GC_READS_CUT_FILE, and from then on that worktree is KEPT:
+# The functions below stand in for ``git``, ``gh``, ``lsof``, the three python readers and the read of the path
+# cursor in every module of the sweep. Each call runs for at most GC_READ_LIMIT_SECONDS under ``with_timeout``
+# (ci-heartbeat-bound.sh: its own process group, SIGTERM then SIGKILL), so its children stop with it, and a cut one
+# says so on stderr and answers 142, which every caller takes as a failed read, never as an empty answer.
+#
+# OUTSIDE a worktree that is all: a cut list of the registrations to examine ends the sweep before anything on it is
+# examined (exit 3); a cut read of a cursor or an offset is a named problem, and that cursor or offset stays as it is.
+#
+# INSIDE one (GC_READ_PATH names it) a cut read is also written to GC_READS_CUT_FILE, and that worktree is KEPT:
 # ``note_kept`` files it as not-judged, ``dispose`` and the locked step never remove it, and gc_read_scope_end names
 # it with each read and its seconds. A FILE, not a variable: most reads run inside a command substitution, and the
-# locked step is another process, which inherits the exported path.
+# locked step is another process, which inherits the exported path. While the worktree is still being judged
+# (GC_READ_JUDGING), its other reads are then not started, so it costs one cut read and not one per question. Once
+# its removal has started, each read runs again with the whole limit.
 #
 # NEVER cut: ``git worktree move`` and ``git worktree remove`` (a move or a delete stopped part way is the damage
 # gc_worktree_tombstone.sh exists to prevent), any other ``git worktree`` action but ``list``, and any python program
-# that is not one of the readers (the mutation mutex, the event log). ``git hash-object`` is not limited either: it
-# names a tombstone's record from text on stdin, reads no worktree, and a command under with_timeout gets NO stdin,
-# so every record would get the name of the empty text.
+# that is not one of the readers (the mutation mutex, the event log, the write of the path cursor).
+# STDIN: inside a command substitution a command under with_timeout gets an EMPTY stdin, which ``git hash-object``
+# and ``python3 -`` would take for their whole input. Both are therefore given it as an argument.
 # NOT covered: what the shell itself reads (a directory test, the claim-pid file), since there is no child to stop,
-# and the small tools that never walk a worktree (``ps`` on one pid, ``ls`` and ``awk`` on a lock or a list).
+# and the small tools that never walk a worktree (``ps`` on one pid, ``ls``, ``awk`` and ``tr`` on a lock, a list or
+# the offset of the default rotation).
 #
 # The limit: HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS when set, else ``worktrees.gc_read_limit_seconds`` of the main
-# checkout's ``.hstack.yaml``, else 120. No other script sources this file, so none of them changes.
+# checkout's ``.hstack.yaml``, else 120. The reads that find the main checkout come before that file can be read, so
+# without the variable they run under 120. No other script sources this file, so none of them changes.
 
 # The locked step inherits the two exported values; every sweep sets its own in gc_read_bound_start.
 GC_READ_LIMIT_SECONDS="${GC_READ_LIMIT_SECONDS:-120}"
 GC_READS_CUT_FILE="${GC_READS_CUT_FILE:-}"
 GC_READ_PATH=""
+GC_READ_JUDGING=0
 # Five digits at most (gc_recent_activity.py MAX_READ_LIMIT_SECONDS): over a day is no limit any more.
 GC_READ_LIMIT_PATTERN='^[1-9][0-9]{0,4}$'
 # with_timeout's status for a command it stopped.
@@ -36,31 +46,38 @@ skipped_not_judged=0
 # The tombstones this sweep counted as not judged (gc_tombstone_not_judged).
 GC_CUT_TOMBSTONES=()
 
+# 0 having taken the limit from the variable, 1 when it is not set; a malformed value stops the sweep (exit 2).
+gc_read_limit_from_variable() {
+  [ -n "${HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS+set}" ] || return 1  # set but empty is malformed, not absent
+  [[ "$HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS" =~ $GC_READ_LIMIT_PATTERN ]] \
+    || die "HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS must be a whole number of seconds from 1 to 99999, got '$HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS'" 2
+  GC_READ_LIMIT_SECONDS="$HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS"
+}
+gc_read_limit_from_variable || :  # not set: 120 until gc_read_bound_start knows the main checkout
+
 # gc_read_bound_start <main checkout>: resolve the limit once per sweep; a malformed value stops the sweep (exit 2).
 gc_read_bound_start() {
-  local config="$1/.hstack.yaml" value="${HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS:-}" rc=0
-  if [ -n "${HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS+set}" ]; then  # set but empty is malformed, not absent
-    [[ "$value" =~ $GC_READ_LIMIT_PATTERN ]] \
-      || die "HSTACK_WORKTREE_GC_READ_LIMIT_SECONDS must be a whole number of seconds from 1 to 99999, got '$value'" 2
-  elif [ -e "$config" ]; then
-    value="$(command python3 "$_self_dir/gc_recent_activity.py" read-limit --config "$config" 2>&1)" || rc=$?
-    [ "$rc" -eq 0 ] && [[ "$value" =~ $GC_READ_LIMIT_PATTERN ]] \
-      || die "cannot resolve worktrees.gc_read_limit_seconds (rc=$rc): $value; no worktree was examined" 2
-  else
-    value=120
+  local config="$1/.hstack.yaml" value=120 rc=0
+  if ! gc_read_limit_from_variable; then
+    if [ -e "$config" ]; then
+      value="$(python3 "$_self_dir/gc_recent_activity.py" read-limit --config "$config" 2>&1)" || rc=$?
+      [ "$rc" -eq 0 ] && [[ "$value" =~ $GC_READ_LIMIT_PATTERN ]] \
+        || die "cannot resolve worktrees.gc_read_limit_seconds (rc=$rc): $value; no worktree was examined" 2
+    fi
+    GC_READ_LIMIT_SECONDS="$value"
   fi
-  GC_READ_LIMIT_SECONDS="$value"
   GC_READS_CUT_FILE="$(scratch_file)"
   export GC_READ_LIMIT_SECONDS GC_READS_CUT_FILE
 }
 
-# gc_bounded_read <what> <command...>: run one read, under the limit while a worktree is being considered.
+# gc_bounded_read <what> <command...>: run one read under the limit. 142 = cut, or not started because an earlier
+# read of the worktree being judged was cut.
 gc_bounded_read() {
   local what="$1" rc=0
   shift
-  if [ -z "$GC_READ_PATH" ]; then
-    command "$@"
-    return
+  if [ "$GC_READ_JUDGING" -eq 1 ] && [ -s "$GC_READS_CUT_FILE" ]; then
+    printf '%s was not started: an earlier read of this worktree was cut\n' "$what" >&2
+    return "$GC_READ_CUT_STATUS"
   fi
   # ``env`` finds the program on PATH, never the function of the same name below.
   with_timeout "$GC_READ_LIMIT_SECONDS" env "$@" || rc=$?
@@ -68,12 +85,14 @@ gc_bounded_read() {
   return "$rc"
 }
 
-# The line on stderr reaches the caller's own diagnostic. A cut that cannot be RECORDED (a full disk) ends the sweep:
-# nothing after it could know that this worktree was not judged. ``$$`` is the sweep's own shell in any subshell; in
-# the locked step it is that step's shell, which then gives no verdict, so its worktree stays (locked-step-failed).
+# The line on stderr reaches the caller's own diagnostic; outside a worktree it is the whole record. Inside one, a cut
+# that cannot be RECORDED (a full disk) ends the sweep: nothing after it could know that this worktree was not judged.
+# ``$$`` is the sweep's own shell in any subshell; in the locked step it is that step's shell, which then gives no
+# verdict, so its worktree stays (locked-step-failed).
 gc_record_cut_read() {
   local said="$1 passed $GC_READ_LIMIT_SECONDS s and was killed with its children"
   printf '%s\n' "$said" >&2
+  [ -n "$GC_READ_PATH" ] || return 0
   printf '%s\n' "$said" >>"$GC_READS_CUT_FILE" && return 0
   printf '%s: could not record in %s that a read of %s was cut; stopping before anything else is removed\n' \
     "$GC_SWEEP_NAME" "$GC_READS_CUT_FILE" "$GC_READ_PATH" >&2
@@ -99,11 +118,22 @@ gc_git_action() {
   done
 }
 
+# ``git hash-object --stdin`` names a tombstone's record: its text goes in as an argument (STDIN above), with a mark
+# after it so that a path ending in a newline keeps it.
+gc_bounded_digest() {
+  local text
+  text="$(cat && printf .)" || return 1
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  gc_bounded_read "git hash-object" bash -c 'set -o pipefail; printf "%s" "$1" | git "${@:2}"' bash "${text%.}" "$@"
+}
+
 git() {
   gc_git_action "$@"
   case "$GC_GIT_ACTION" in
     worktree:list) gc_bounded_read "git worktree list" git "$@" ;;
-    worktree:* | hash-object:*) command git "$@" ;;
+    worktree:*) command git "$@" ;;
+    hash-object:*) gc_bounded_digest "$@" ;;
+    "") gc_bounded_read "git $*" git "$@" ;;
     *) gc_bounded_read "git ${GC_GIT_ACTION%%:*}" git "$@" ;;
   esac
 }
@@ -113,7 +143,13 @@ gh() { gc_bounded_read "gh ${1:-}" gh "$@"; }
 lsof() { gc_bounded_read lsof lsof "$@"; }
 
 python3() {
-  local program="${1:-}"
+  local program="${1:-}" text
+  # gc_read_path_cursor's call; gc_replace_path_cursor, the write, has the cursor as a fourth argument.
+  if [ "$#" -eq 3 ] && [ "$program" = - ] && [ "$3" = "${GC_ROTATION_HEADER:-}" ]; then
+    text="$(cat)" || return 1
+    gc_bounded_read "rotation cursor" python3 -c "$text" "$2" "$3"
+    return
+  fi
   program="${program##*/}"
   case "$program" in
     gc_keep_markers.py | gc_recent_activity.py | worktree_private_size.py)
@@ -170,7 +206,9 @@ gc_scoped_tombstone_lookup() {
 # What gc_consider_unless_capped calls: the driver's consider_worktree with its reads under the limit.
 consider() {
   gc_read_scope_begin "$1"
+  GC_READ_JUDGING=1
   consider_worktree "$@"
+  GC_READ_JUDGING=0
   gc_read_scope_end "$1"
 }
 

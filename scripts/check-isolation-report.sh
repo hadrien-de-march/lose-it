@@ -27,7 +27,7 @@ unset _isolation_report_dep
 #
 # A path and a line NUMBER, never the matched record: this scan reads binary
 # blobs as text on purpose, so forwarding the record leaked a segment of a
-# tracked binary into stderr and CI logs (round-5). Both scans use the SAME
+# tracked binary into stderr and CI logs. Both scans use the SAME
 # boundary as the extractor -- a `[^A-Z0-9_]` class admits a lower-case
 # neighbour and located a token the extractor no longer reports.
 token_files() {  # <token> -> the paths carrying it, one per line
@@ -46,7 +46,7 @@ token_lines_in_file() {  # <token> <path> -> line numbers, one per line
 # How many files carry the token, or a refusal. The pipeline's status is READ:
 # `pipefail` without `errexit` let a failing stage yield an empty string that
 # `-gt` compared as zero, dropping the cap notice so a bounded report read as
-# the complete one -- what that notice exists to prevent (round-1 MEDIUM).
+# the complete one -- what that notice exists to prevent.
 report_token_file_count() {  # <content> -> count, or rc=1 when unknown
   local n rc=0
   n="$(printf '%s\n' "$1" | awk 'NF' | wc -l | tr -d ' ')" || rc=$?
@@ -57,7 +57,7 @@ report_token_file_count() {  # <content> -> count, or rc=1 when unknown
 
 # One token's file/line locations. Split from `report_token_sites` at 36
 # executable lines against the 30-line cap, along a seam it already had:
-# choosing WHAT to report is one job, walking the files another (round-1).
+# choosing WHAT to report is one job, walking the files another.
 report_token_file_lines() {  # <token> <files>
   local tok="$1" file path lines site_rc
   printf '%s\n' "$2" | while IFS= read -r file; do
@@ -68,7 +68,7 @@ report_token_file_lines() {  # <token> <files>
     path="${file#${REV:+${REV}:}}"
     # The SECOND pass's status is read, not discarded: a failing per-file grep,
     # sed or paste otherwise rendered as a location with no line and no cause,
-    # indistinguishable from a token sitting nowhere nameable (round-6).
+    # indistinguishable from a token sitting nowhere nameable.
     # `pipefail` is in force, so this is the first failing stage.
     site_rc=0
     # Same rule for line numbers: a trailing marker rather than a silent

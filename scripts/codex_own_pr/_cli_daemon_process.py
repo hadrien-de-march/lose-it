@@ -49,7 +49,7 @@ def _refresh_autoclaim_holder_pid(repo_root: str, daemon_pid: int) -> None:
         # Swallowing the error here would leave the holder marker on the
         # dead starter PID while the daemon keeps running — exactly the
         # live-slot ``DEAD_CLAIM`` reclamation this refresh prevents
-        # (hstack#1040 MEDIUM follow-up).
+        # (hstack#1040).
         with contextlib.suppress(OSError):
             tmp_path.unlink()
         raise
@@ -145,7 +145,7 @@ def _refresh_holder_or_abort(
         # The auto-claimed worktree's holder marker still points at the
         # short-lived starter PID; leaving the freshly-forked daemon
         # running would let ``hstack worktree gc --commit`` reclaim the
-        # live slot as DEAD_CLAIM (hstack#1040 MEDIUM follow-up). Abort
+        # live slot as DEAD_CLAIM (hstack#1040). Abort
         # the startup and clean up rather than run unprotected.
         if proc.poll() is None:
             with contextlib.suppress(ProcessLookupError):

@@ -7,9 +7,9 @@
 #
 # Keeping the lease while the answer is merely unreadable is the protective
 # side: dropping it on a transient read lets a peer writer into a checkout a
-# stranded session still holds (round-31 review HIGH). Bounding that is the
+# stranded session still holds. Bounding that is the
 # OTHER protective side: renewing for ever on a pid nobody can identify is one
-# stranded child blocking every later writer (round-27 review HIGH). Both are
+# stranded child blocking every later writer. Both are
 # real; the bound is what tells them apart.
 _own_pr_stranded_unknown_pass_ok() {
   local pr="$1" pid="$2"
@@ -18,7 +18,7 @@ _own_pr_stranded_unknown_pass_ok() {
   # passes to everyone except bash arithmetic, and one the digit-only
   # validation accepts -- made the comparison fail outright, take its false
   # branch, and renew the writer lease FOR EVER: the exact never-stops failure
-  # this bound exists to end (agent-review HIGH on hstack#1633 round 43). The
+  # this bound exists to end (hstack#1633). The
   # rule was already written down beside the same fix to
   # ``_child_stop_grace_seconds`` -- "it lives wherever a validated digit
   # string meets $(( ))" -- and the next knob repeated it anyway, so it is now
@@ -40,9 +40,9 @@ _own_pr_stranded_unknown_pass_ok() {
 # Two review findings pull on this one lever in OPPOSITE directions, and the
 # third value is what settles them rather than another flip:
 #
-#   * round 27: renewing on a pid we cannot identify is how one stranded child
+#   * Renewing on a pid we cannot identify is how one stranded child
 #     holds a PR's writer lease for ever and blocks every later writer;
-#   * round 31: ending the keep-alive on a TRANSIENT or partial read lets the
+#   * Ending the keep-alive on a TRANSIENT or partial read lets the
 #     lease expire while the stranded session still holds the checkout, and a
 #     peer writer then acquires the PR.
 #
@@ -125,7 +125,7 @@ _own_pr_cleanup_stranded_child() {
   # The note is the guard ORDINARY POLLING reads: without it the marker is a
   # plain pid line, the next poll finds that pid dead, removes the marker as
   # stale, and once the writer lease expires a second writer launches beside a
-  # session that is still running (agent-review MEDIUM on hstack#1633 round 30).
+  # session that is still running (hstack#1633).
   # ``|| true`` used to discard exactly that failure.
   if ! _own_pr_mark_stranded "$marker" "$claude_pid" "$record" "$token" "$argv"; then
     rc=1
@@ -181,7 +181,7 @@ _own_pr_note_identity() {
 # the way out, and it carries that session's identity (start instant + launch
 # argv) after the human-readable head, because the record it points at may not
 # exist -- when record creation failed, the note is the only handle a later stop
-# has (round-17 review HIGH on hstack#1633).
+# has (hstack#1633).
 #
 # rc=0 the session is over (the marker may be retired); rc=1 it is still there,
 # or the question could not be answered -- KEEP the marker, stop INCOMPLETE.
@@ -219,7 +219,7 @@ _own_pr_group_has_members() {
 # question exactly as open as it was. This file already applies that rule where
 # an UNACCOUNTED record is read directly -- absence is not proof, keep the
 # record, report the stop INCOMPLETE -- and this path now applies it too
-# (agent-review HIGH on hstack#1633 round 37).
+# (hstack#1633).
 #
 # 0 = the session is genuinely over; 1 = it may not be, so the caller keeps the
 # marker and reports the stop incomplete.
@@ -230,7 +230,7 @@ _own_pr_stranded_wrapper_is_finished() {
   # ``ps -g <wrapper pid>`` select a group that as a rule does not exist --
   # answering "empty" for every session and retiring markers over live
   # descendants, the exact false clean stop this PR exists to remove
-  # (agent-review HIGH on hstack#1633).
+  # (hstack#1633).
   if [[ ! "$group" =~ ^[0-9]+$ ]]; then
     if [[ "$group" == "unknown" ]]; then
       why="no usable process group (the wrapper had not joined its claude group, or was already gone, when the note was written)"
@@ -307,7 +307,7 @@ _child_pid_from_marker() {
     # UNREADABLE is not ABSENT. Turning a permission or I/O failure into
     # "no child" reported a clean stop while an in-flight ``claude -p
     # /own-pr`` kept running, and deleting the marker destroyed the only
-    # record that it had ever existed (review of hstack#1592). The marker
+    # record that it had ever existed (hstack#1592). The marker
     # is KEPT so the next stop can try again.
     printf 'ERROR: PR #%s marker %s exists but could not be read (rc=%s); its child is UNKNOWN and is being treated as alive\n' \
       "$(basename "$marker")" "$marker" "$read_rc" >&2
@@ -320,13 +320,12 @@ _child_pid_from_marker() {
     # An EMPTY or malformed marker is reachable: the writer truncates the
     # file before writing the PID, so a stop landing in that window read a
     # blank marker, deleted it, and left an UNTRACKED child alive while the
-    # pidfile was removed and a restart started a second daemon (review
-    # round 2 of hstack#1592). Unknown is treated as alive, and the marker
-    # is KEPT.
+    # pidfile was removed and a restart started a second daemon
+    # (hstack#1592). Unknown is treated as alive, and the marker is KEPT.
     # The RAW value, for the same reason the pidfile refusal quotes its
     # raw value: the validator returns an empty string on rejection, so
     # printing it told the operator the marker was empty when it actually
-    # held something malformed (review of hstack#1592).
+    # held something malformed (hstack#1592).
     printf 'ERROR: PR #%s marker %s holds %s, which is not a PID; its child is UNKNOWN and is being treated as alive\n' \
       "$(basename "$marker")" "$marker" "${raw_cpid:-<empty>}" >&2
     stranded=$((stranded + 1))
@@ -352,19 +351,19 @@ _signal_one_child_marker() {
     # forget an already-present STRANDED note entirely: only the supervisor was
     # queued, and the marker was removed once IT died -- discarding the only
     # handle on a claude group when record creation had failed, and reporting a
-    # clean stop over it (round-27 review HIGH on hstack#1633). The marker now
+    # clean stop over it (hstack#1633). The marker now
     # goes only once the group the note names is confirmed gone.
     child_notes+=("$note")
     # NOT removed here. The liveness check for this child happens after the
     # SIGKILL pass below, and deleting its marker first meant the NEXT stop
     # saw a dead daemon and no marker, removed the pidfile, and let restart
     # start a daemon beside a survivor. The marker is the record; it goes
-    # only once the child is proven dead (review of hstack#1592).
+    # only once the child is proven dead (hstack#1592).
     return
   fi
   # The supervisor is dead. If it left a STRANDED note, the child it names is
   # what the stop is actually for -- and the marker goes only once that group
-  # is confirmed gone (round-17 review HIGH on hstack#1633).
+  # is confirmed gone (hstack#1633).
   if [[ -n "$note" ]] && ! _own_pr_account_for_stranded_note_child "$marker" "$note"; then
     stranded=$((stranded + 1))
     return
@@ -374,7 +373,7 @@ _signal_one_child_marker() {
   # through: the stop removed the pidfile and reported success, restart
   # launched, and the NEW daemon then aborted on the stale marker it found.
   # A marker that will not go is an unfinished stop, not a finished one
-  # (review of hstack#1592).
+  # (hstack#1592).
   if ! rm -f "$marker" || [[ -e "$marker" ]]; then
     printf 'ERROR: PR #%s marker %s could not be removed; a later start would trip over it\n' \
       "$(basename "$marker")" "$marker" >&2

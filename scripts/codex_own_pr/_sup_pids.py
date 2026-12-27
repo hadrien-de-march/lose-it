@@ -235,8 +235,7 @@ def _plan_supervisor_children(
     # mysterious per-child crashes. Pass ``repo_root`` so the gate
     # filters resolved owners through the configured agent roster
     # (``fix/foo`` → owner ``"fix"`` lands in ``unowned`` instead of
-    # spawning a stray ``OWN_PR_DAEMON_AGENT=fix`` child) (#425
-    # review HIGH).
+    # spawning a stray ``OWN_PR_DAEMON_AGENT=fix`` child) (#425).
     include_refs = None if all_open else set(explicit_refs)
     by_owner, unowned = _seam().enumerate_open_pr_owners(
         repo_root=repo_root,

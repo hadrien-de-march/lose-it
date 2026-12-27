@@ -732,7 +732,7 @@ def seed_gh_wrapper_stub(
     ``alias_list_fails`` makes the fake exit NON-ZERO on ``gh alias list`` so a
     test can exercise the wrapper's fail-closed branch: a failed enumeration
     means the wrapper cannot prove the invocation is not a merge alias, so it
-    must BLOCK rather than fall through (hstack#1062 review MEDIUM — the prior
+    must BLOCK rather than fall through (hstack#1062 — the prior
     cases all used safe-listed ``pr``, never reaching alias enumeration).
 
     The generic guarded/escape env vars are cleared so the base case is a real
@@ -749,7 +749,7 @@ def seed_gh_wrapper_stub(
             "  exit 7\n"
         )
     else:
-        # #1061 review MEDIUM: fail loud on an unreadable alias fixture instead
+        # #1061: fail loud on an unreadable alias fixture instead
         # of swallowing the error into an empty alias list (which would mask a
         # broken stub as "no aliases configured").
         alias_branch = (
@@ -887,7 +887,7 @@ def gh_wrapper_cases(env_var_prefix: str) -> tuple[_WrapperCase, ...]:
                      "the merge-only marker never exempts PR-state mutation"),
         _WrapperCase("allows_operator_escape", ("pr", "merge", "13"), False, {dangerous: "1"},
                      "operator escape hatch passes through"),
-        # hstack#1062 review MEDIUM: the cases above all use safe-listed ``pr``,
+        # hstack#1062: the cases above all use safe-listed ``pr``,
         # so the wrapper never reaches alias enumeration. These three exercise
         # it — an UNKNOWN first token (``co``/``m``/``st``) is the only path
         # that triggers ``gh alias list``.
@@ -995,7 +995,7 @@ class GhWrapperContractScenarios:
                     f"{case.name!r}: wrapper must PASS THROUGH to the real gh "
                     f"({case.description}); rc={result.returncode}; stderr={result.stderr!r}"
                 )
-                # #1061 review MEDIUM: a pass-through must also propagate the
+                # #1061: a pass-through must also propagate the
                 # real gh's exit status. Asserting only "reached" would let a
                 # wrapper that reaches gh but then returns failure satisfy the
                 # allows_* contract even though the user's command failed.

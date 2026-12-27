@@ -64,6 +64,7 @@ from check_platform.rows import MeasureError, Row, Status
 
 ROW_ID = "host_disk_runway"
 SECTION = "host"
+PLACE = 20
 WINDOW = timedelta(hours=6)
 #: Distinct instants: two lines stamped alike are one measurement.
 MIN_SAMPLES = 3

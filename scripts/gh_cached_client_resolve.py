@@ -31,7 +31,7 @@ def claim_is_within_the_window(stamp):
     is to make the window testable -- names one bucket forever, so a single
     announcement suppressed the condition for as long as that value stayed
     set: not a window, permanent silence, which is the one outcome this file
-    exists to prevent (round-15 review).
+    exists to prevent.
 
     REAL elapsed time is therefore the second half of the test, read from the
     marker the announcement itself wrote. A claim older than the window stops
@@ -69,7 +69,7 @@ def announcement_marker_exists(stamp):
     named ``announced`` inside a pre-created stamp (stamp names under a shared
     TMPDIR are predictable), so a link to any recently-touched file was
     accepted as a live claim and the cache-outage warning stayed silent for
-    the window (round-19 review). record_announcement refuses to WRITE
+    the window. record_announcement refuses to WRITE
     through such a link; this is the read side of the same rule.
     """
     try:
@@ -100,7 +100,7 @@ def record_announcement(stamp):
         # truncated whatever it pointed at: stamp names under a shared TMPDIR
         # are predictable and a pre-created directory is accepted as a claim,
         # so another local user could plant the link and have this program
-        # empty a file of their choosing (round-18 review).
+        # empty a file of their choosing.
         #
         # O_NOFOLLOW on the directory refuses a stamp that is itself a link;
         # O_NOFOLLOW on the marker refuses the planted one. O_CREAT without
@@ -120,9 +120,9 @@ def record_announcement(stamp):
                 # truncates it, so its mtime stayed at the aged value and
                 # every later call in the bucket saw an expired claim and
                 # announced again -- the no-suppression failure
-                # test_a_re_announced_window_starts_a_FRESH_one guards
-                # (round-19 review). Touch it through the descriptor that
-                # O_NOFOLLOW already vetted.
+                # test_a_re_announced_window_starts_a_FRESH_one guards.
+                # Touch it through the descriptor that O_NOFOLLOW already
+                # vetted.
                 os.utime(marker_fd)
             finally:
                 os.close(marker_fd)

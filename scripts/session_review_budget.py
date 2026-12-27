@@ -50,13 +50,18 @@ class MeterError(RuntimeError):
     """Claude's weekly meter gave no usable reading; the message says why."""
 
 
-def _from_statusline(now: float) -> float | None:
-    """The percent used by the statusline snapshot, None when there is none or it is stale."""
-    from ai_usage_claude import statusline_rows
-    from ai_usage_common import Options
+def _from_server(now: float) -> float | None:
+    """The percent the server itself gave, read as the budget gauge reads it: from the status line file, also with no
+    variable set. None when there is none, it is not fresh, or it is another login's; the reason is said."""
+    from claude_usage_burn_calib import load_readings
+    from claude_usage_burn_direct import direct_reading
+    from claude_usage_burn_model import DEFAULT_STATE_FILE
 
-    used = [row.get("used_percent") for row in statusline_rows(Options(), now) if row.get("window") == "weekly"]
-    return float(used[0]) if used and isinstance(used[0], (int, float)) else None
+    end = datetime.fromtimestamp(now, timezone.utc)  # noqa: UP017 -- Python 3.9 and later
+    direct, why = direct_reading(load_readings(Path(DEFAULT_STATE_FILE).expanduser()), end, 1.0)
+    if why:
+        say(f"the server's figure of Claude's week is not used: {why}")
+    return direct.now.used if direct else None
 
 
 def _from_calibration(now: float) -> float:
@@ -124,11 +129,12 @@ def _counted(now: float) -> Figure:
 def week_left(now: float, figure: Callable[[float], Figure] = _counted) -> float:
     """The percent of Claude's week left on this machine's login; an unreadable meter raises ``MeterError``."""
     try:
-        used = _from_statusline(now)
+        used = _from_server(now)
         if used is None:
             found = figure(now)
             used = found.used
-            say(f"Claude's week: {used:.0f} % used, a figure {(now - found.at) / 60:.0f} minutes old")
+            least = "at least " if now - found.at >= KEEP_SECONDS else ""
+            say(f"Claude's week: {least}{used:.0f} % used, a figure {(now - found.at) / 60:.0f} minutes old")
         return 100.0 - used
     except MeterError:
         raise
@@ -137,7 +143,9 @@ def week_left(now: float, figure: Callable[[float], Figure] = _counted) -> float
 
 
 def week_left_at_most(now: float) -> float:
-    """The same from the newest figure alone, whatever its age: enough to stop a week under the floor."""
+    """The same without counting: the server's fresh figure, else the newest one, from a reading at most 24 hours
+    old (``usable_reading``). An old one is a lower bound: it can stop a week under the floor, it
+    cannot show that a week is over it."""
     return week_left(now, _newest)
 
 

@@ -307,7 +307,7 @@ _refuse_nested_git_entry() {
   # collateral-delete that nested data and corrupt its git
   # metadata. Refuse loudly; operator can run
   # ``git -C <nested> worktree move ...`` to relocate before
-  # retrying. (QTP #1598 agent-review HIGH.)
+  # retrying. (QTP #1598)
   if [[ -d "$slot_root" ]]; then
     local nested_probe_status
     if _probe_nested_git_entry "$slot_root"; then

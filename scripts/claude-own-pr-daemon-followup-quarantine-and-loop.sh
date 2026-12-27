@@ -204,11 +204,10 @@ _run_heal_drafts_step_safe() {
   #   * ``if ! cmd; then _heal_rc=$?; fi`` enters the then-branch with
   #     ``$?`` equal to the rc of the ``!`` operator (0 — the negation
   #     succeeded BECAUSE cmd failed), so _heal_rc was 0 even on a real
-  #     failure. This was the hstack#919 round-2 MEDIUM that #933's
-  #     marker-only deferral never actually fixed.
-  # ``cmd || rc=$?`` is the only shape where ``$?`` after ``||`` reads
-  # the rc of the LEFT side. Default of 0 keeps the ``-ne 0`` branch
-  # correct when the command succeeds.
+  #     failure. #933's marker-only deferral never actually fixed this
+  # (hstack#919). ``cmd || rc=$?`` is the only shape where ``$?`` after
+  # ``||`` reads the rc of the LEFT side. Default of 0 keeps the ``-ne
+  # 0`` branch correct when the command succeeds.
   _heal_rc=0
   _heal_out=$(bash "$_heal_script" --repo "$REPO" 2>&1 >/dev/null) || _heal_rc=$?
   if (( _heal_rc != 0 )); then
@@ -224,7 +223,7 @@ cmd_loop() {
   # that orphaned loops on unload/load, and with KeepAlive a stranded stop
   # would otherwise be followed straight away by a new loop running beside
   # the child it could not account for -- the managed fleet keeping exactly
-  # the race the guard exists to close (review of hstack#1592).
+  # the race the guard exists to close (hstack#1592).
   _refuse_if_state_dir_unwritable || return $?
   _refuse_if_stranded || return $?
   # Ensure the state-dir scaffolding exists. ``cmd_start`` mkdir's

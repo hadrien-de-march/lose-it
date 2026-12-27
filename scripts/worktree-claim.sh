@@ -58,7 +58,7 @@ default_repo_root="$(cd "${script_dir}/.." && pwd -P)"
 
 # Source the helpers from the canonical-template directory: resolve the symlink chain at ``${BASH_SOURCE[0]}``, so
 # they are found through ``scripts/worktree-claim.sh``, the symlink the in-tree dogfooding requires
-# (``tests/test_sync.py``). ``dirname "${BASH_SOURCE[0]}"`` named the symlink's ``scripts/`` instead (round-1 HIGH).
+# (``tests/test_sync.py``). ``dirname "${BASH_SOURCE[0]}"`` named the symlink's ``scripts/`` instead.
 # The path this script was invoked by, for the ``bash <script> ...`` recovery hints cmd_claim's helpers
 # print. Those helpers live in sourced libraries, where ``${BASH_SOURCE[0]}`` would name the library
 # instead (#1489).

@@ -56,7 +56,7 @@ MAX_KNOB_DIGITS = 18
 # years from now: the first occurrence announces and nothing ever announces
 # again. "Bounded" has to mean bounded within the life of the incident, not
 # within int64, or the contract is satisfied by a number that delivers exactly
-# the permanent silence it forbids (round-5 review MEDIUM). One DAY is the
+# the permanent silence it forbids. One DAY is the
 # ceiling because the re-announce rule is stated in days -- a degradation that
 # persists for a day announces itself through that day -- so a window that
 # outlives a day cannot honour it.
@@ -131,7 +131,7 @@ def write_as_utf8_bytes(stream, text):
     carrying U+2028 survives, and the write at the other end would then have
     raised on an ASCII interpreter -- turning a healthy CACHED response into a
     Python status 1 with no output, which is a failure gh never produces
-    (agent-review round 11 on hstack#1559).
+    (hstack#1559).
 
     The text path stays as the fallback for a stream that has no buffer, which
     is what a test double or a wrapped stream may be.
@@ -301,7 +301,7 @@ def dedup_clock():
         # testable. The claim now also has to be RECENT in real time
         # (claim_is_within_the_window), so the bound holds here too and this
         # notice is about which half of the test is doing the work rather than
-        # about a silence to watch out for (round-12 and round-15 review).
+        # about a silence to watch out for.
         warn(
             f"gh-cached: {CLOCK_KNOB} is set to [{clock}], which PINS the "
             f"dedup clock: the bucket index never advances, so repeats are "

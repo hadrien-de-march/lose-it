@@ -124,7 +124,7 @@ def _release_deferral_pickup_claim(
     when this token no longer owns the claim, which means the claim was taken
     over while this session held it -- the mutual exclusion the claim exists to
     provide was not in force for part of the critical section. Discarding that
-    boolean hid exactly that (agent-review MEDIUM on hstack#1690), and it is
+    boolean hid exactly that (hstack#1690), and it is
     the one outcome an operator reading the log needs to be able to correlate
     with a duplicate tracker.
     """
@@ -142,7 +142,7 @@ def _release_deferral_pickup_claim(
         # ``repo`` too: PR numbers are repository-local, so without it this
         # caught failure cannot be tied to the consumer it happened in -- the
         # neighbouring token-mismatch warning above already names it
-        # (agent-review MEDIUM on #1693).
+        # (#1693).
         logger.warning(
             "orchestrate-defer: PR #%d in %s — failed to release the deferral pickup "
             "claim at %s cleanly (%s); it expires on its own TTL",
@@ -179,7 +179,7 @@ def ensure_single_tracking_issue(
     an earlier, different-SHA attempt, so reusing it without refreshing
     would cross-link the current head to stale findings, and re-adding the
     already-present label fires no ``labeled`` event so no real-fix run is
-    scheduled (hstack#1104 round-3 HIGH; see ``_refresh_tracking_issue``). A
+    scheduled (hstack#1104; see ``_refresh_tracking_issue``). A
     CLOSED-only title match is NOT reused (it is a resolved tracker); the
     caller files a fresh issue for the current findings — see
     ``_existing_open_issue_by_title``. Idempotency for the SAME live
@@ -194,18 +194,18 @@ def ensure_single_tracking_issue(
         if acquired is not None:
             release_token = acquired.token
         # CLAIM FIRST, THEN LOOK UP — the ordering ``check_deferral_duplicate``
-        # documents and was reviewed for (agent-review HIGH on
-        # QuantTradingPoule#6059 round 5). Querying GitHub before acquiring puts
-        # the read OUTSIDE the critical section: the other producer can start
-        # its lookup, receive an empty result AFTER we file and release, then
-        # acquire the now-free claim and file too. Holding the claim across the
-        # title search means the loser's lookup is FRESH and sees our tracker.
+        # documents and was reviewed for (QuantTradingPoule#6059). Querying
+        # GitHub before acquiring puts the read OUTSIDE the critical section:
+        # the other producer can start its lookup, receive an empty result AFTER
+        # we file and release, then acquire the now-free claim and file too.
+        # Holding the claim across the title search means the loser's lookup is
+        # FRESH and sees our tracker.
         #
         # The LOOKUP inside that section is main's, not this branch's: since
         # hstack#1566 the title search live-checks EVERY open exact-title match
         # oldest-first, because the oldest can close between the list and the
         # re-read while a younger duplicate stays open, and re-checking only the
-        # oldest then filed a third tracker (round-36 review of hstack#1566).
+        # oldest then filed a third tracker (hstack#1566).
         # The claim decides WHO looks; that pass decides WHAT counts as a match.
         pickup_token = _acquire_deferral_pickup_claim(repo=repo, parent_pr=parent_pr, current_head=current_head)
         if resolve is not None:
@@ -277,7 +277,7 @@ def _reuse_source_sha_tracker(*, parent_pr: int, repo: str, current_head: str, i
     # no record of either fact. The duplicate is the intended, safe
     # outcome; being unable to see WHY it happened is not, and it is the
     # only signal that the stale-snapshot race is occurring at all
-    # (review of hstack#1566).
+    # (hstack#1566).
     logger.warning(
         "orchestrate-defer: issue #%d in %s matched the source-SHA search for "
         "parent #%d at head %s, but the live re-read no longer recognises it as "

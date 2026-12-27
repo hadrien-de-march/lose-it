@@ -62,8 +62,7 @@ _drive_pr_await_session() {
     # Without it a later stop reads the wrapper's absence as proof that the
     # group ended and retires the only record of it. ONE helper, shared with
     # the cleanup path, so the two observers of this status cannot disagree
-    # about what recording it means (agent-review HIGH on hstack#1633
-    # round 39).
+    # about what recording it means (hstack#1633).
     _own_pr_persist_unaccounted_verdict "$pr" "$claude_pid" "$claude_pid_file" "$rc"
     _claude_stranded=1
   fi
@@ -71,7 +70,7 @@ _drive_pr_await_session() {
     # A drop that fails leaves corrupt persistent state behind: the record
     # is KEPT (the helper keeps it) and this drive's status goes non-zero
     # rather than the session's own status being reported as a clean run
-    # (round-14 review MEDIUM on hstack#1633).
+    # (hstack#1633).
     if ! _own_pr_drop_own_child_record "$claude_pid_file" "$claude_pid"; then
       log_err "drive_pr: PR #${pr} child record ${claude_pid_file} could not be dropped cleanly after the session; KEPT for inspection and this drive exits non-zero"
       if (( rc == 0 )); then rc=1; fi
@@ -107,7 +106,7 @@ _drive_pr_use_active_token() {
 # Split out of _drive_pr_child for the size cap (#1489) and called in place, so it runs in _drive_pr_child's
 # scope.
 _drive_pr_claim_child_cwd() {
-  # hstack#1330 HIGH-3: call the claim helper DIRECTLY (NOT in a ``$(...)``
+  # hstack#1330: call the claim helper DIRECTLY (NOT in a ``$(...)``
   # capture) so worktree-claim.sh records THIS long-lived spawn subshell's
   # pid into ``.hstack-claim-pid``; a ``$(...)`` subshell's pid would be
   # dead before ``claude`` starts and the committed-worktree GC would
@@ -121,7 +120,7 @@ _drive_pr_claim_child_cwd() {
   if ! _assert_child_cwd_not_shared "$_child_cwd"; then
     printf '%s drive_pr: PR #%s NOT spawned — refused to run /own-pr in the shared checkout (hstack#1330); see errors above\n' \
       "$(date -u +%FT%TZ)" "$pr" >>"$LOGFILE"
-    # hstack#1330 MEDIUM: a CI_FAILED spawn bumps the per-PR retry counter
+    # hstack#1330: a CI_FAILED spawn bumps the per-PR retry counter
     # BEFORE this subshell (so a hung session can't bypass the cap). When
     # the child never launches because no external worktree could be
     # claimed, this attempt did NOT consume a real /own-pr-ci-failed retry
@@ -175,7 +174,7 @@ _drive_pr_lease_keepalive_loop() {
       # The SUPERVISOR is signalled, and nothing else. This subshell used
       # to read the record and send the claude session a process-group
       # SIGTERM of its own: a pid it did not own, read from a file, at a
-      # moment nothing had checked -- and since round 29 that pid names
+      # moment nothing had checked -- and that pid names
       # the resident WRAPPER, whose group is the supervisor's, so the
       # negative form would have signalled this daemon's own subshells.
       # The supervisor's EXIT trap already ends the session properly (it
@@ -196,7 +195,7 @@ _drive_pr_child_cleanup() {
     kill "$lease_heartbeat_pid" >/dev/null 2>&1 || true
     wait "$lease_heartbeat_pid" >/dev/null 2>&1 || true
   fi
-  # hstack#1330 HIGH-2: TERMINATE the live ``claude`` child and WAIT for
+  # hstack#1330: TERMINATE the live ``claude`` child and WAIT for
   # it to exit BEFORE releasing its worktree, on EVERY exit path
   # (heartbeat failure, cmd_stop SIGTERM, normal completion). Releasing
   # first — the pre-fix order — returned a still-occupied slot to the
@@ -205,7 +204,7 @@ _drive_pr_child_cleanup() {
   # ``/own-pr`` child the worktree the old session was still running in.
   # A child already known STRANDED is not waited for again; a terminate
   # that reports the group still alive after its SIGKILL backstop makes
-  # the child stranded too (round-12 review HIGH on hstack#1633).
+  # the child stranded too (hstack#1633).
   if (( _claude_stranded == 0 )) && ! _terminate_child_claude_for_cleanup "$claude_pid_file" "$claude_pid"; then
     _claude_stranded=1
   fi
@@ -215,7 +214,7 @@ _drive_pr_child_cleanup() {
   # is corrupt persistent state: the record is KEPT for inspection (the
   # helper already keeps it) and the drive's exit status is made non-zero
   # rather than the session's own status being returned as if the run
-  # were clean (round-14 review MEDIUM on hstack#1633).
+  # were clean (hstack#1633).
   if ! _own_pr_drop_own_child_record "$claude_pid_file" "$claude_pid"; then
     log_err "drive_pr: PR #${pr} child record ${claude_pid_file} could not be dropped cleanly; KEPT for inspection and this drive exits non-zero"
     if (( cleanup_rc == 0 )); then cleanup_rc=1; fi
@@ -257,7 +256,7 @@ _drive_pr_cleanup_stranded() {
     # written stays: the worktree slot, the writer lease (kept beating
     # while the group lives), the marker (with a STRANDED note so the next
     # poll refuses a second writer), and a child record -- written now if
-    # none exists (round-14 review HIGH on hstack#1633). Exit non-zero.
+    # none exists (hstack#1633). Exit non-zero.
     _own_pr_cleanup_stranded_child "$pr" "$marker" "$claude_pid" "$claude_pid_file" \
       "${claude_start_token:-}" "${claude_launch_marker:-}" "${HSTACK_PR_WRITER_LEASE_TOKEN:-}" "$_child_worktree_slot" \
       "$_claude_unaccounted"

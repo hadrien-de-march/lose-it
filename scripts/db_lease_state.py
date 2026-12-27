@@ -66,7 +66,7 @@ Lease = dict[str, object]
 # THE EPOCH DOMAIN, ONE DEFINITION: 0..EPOCH_MAX, 0 meaning "never minted", asked
 # via `is_epoch` by `observe`, the mint funnel, the validators and the lineage
 # encoding. Mint accepted what the lineage refused, so an epoch past nine digits
-# was written and then unreadable (agent-review HIGH on hstack#1773, round 46).
+# was written and then unreadable (hstack#1773).
 EPOCH_MAX = 999_999_999
 EPOCH_DIGITS = len(str(EPOCH_MAX))
 
@@ -128,7 +128,7 @@ def lease_root(env: dict[str, str] | None = None) -> Path:
     # collapsed them: a process handed an empty value fell back to the default
     # directory while a sibling handed the intended one locked a DIFFERENT file,
     # so both could hold the same dataset — the identical failure the relative-path
-    # refusal below already exists to prevent (round 5 of hstack#1773). An empty
+    # refusal below already exists to prevent (hstack#1773). An empty
     # value is a misconfiguration, not a request for the default.
     if configured is not None and not configured.strip():
         die(
@@ -142,7 +142,7 @@ def lease_root(env: dict[str, str] | None = None) -> Path:
     if not root.is_absolute():
         # A relative dir resolves against each caller's cwd, so a backend and a
         # sync agent launched from different directories would lock DIFFERENT
-        # files and both "hold" one dataset (round 4 of hstack#1773).
+        # files and both "hold" one dataset (hstack#1773).
         die(
             f"{LEASE_DIR_ENV}={environ.get(LEASE_DIR_ENV)!r} is a relative path, which every "
             f"process would resolve against its own working directory — two processes could then "
@@ -155,15 +155,15 @@ def lease_root(env: dict[str, str] | None = None) -> Path:
     # been leased -- and the WRONG one for a root pointing at a regular file:
     # `list` exited successfully with no output and no diagnostic while every
     # write path was about to fail, so the surface an operator checks FIRST
-    # reported healthy (agent-review MEDIUM on hstack#1773). Refused here rather
+    # reported healthy (hstack#1773). Refused here rather
     # than in `list`, because every caller resolves the root through this
     # function and a check in one command leaves the others reading a file as a
     # directory. Non-existence is deliberately still fine: `acquire` creates it.
     # `exists()` FOLLOWS the link, so a DANGLING symlink answers False and the
     # store read as "absent, and acquire will create it" -- `list` exited 0 on
     # an empty store while `acquire` went on to crash in `Lock` at
-    # `self.path.parent.mkdir` with an uncaught traceback (agent-review MEDIUM
-    # on hstack#1773). `is_symlink()` answers about the LINK, which is the thing
+    # `self.path.parent.mkdir` with an uncaught traceback (hstack#1773).
+    # `is_symlink()` answers about the LINK, which is the thing
     # that is actually there.
     if (root.exists() or root.is_symlink()) and not root.is_dir():
         die(
@@ -182,7 +182,7 @@ def lease_path(dataset: str, env: dict[str, str] | None = None) -> Path:
     `dataset.replace('/', '__')` was NOT reversible: `a/b` and `a__b` are both
     valid names under `DATASET_RE` and both encoded to `a__b.json`, so either
     dataset could inspect, release or replace the other's lease — a single-writer
-    guarantee silently applied to the wrong dataset (round 1 of hstack#1773).
+    guarantee silently applied to the wrong dataset (hstack#1773).
 
     Percent-encoding is reversible by construction, so the collision cannot be
     reintroduced by choosing a different separator that some future name also
@@ -197,14 +197,14 @@ def lease_path(dataset: str, env: dict[str, str] | None = None) -> Path:
     # three bytes, so `a` followed by 63 `/b` pairs is a VALID dataset whose
     # encoded file name is 253 bytes. Without this check `acquire` reached the
     # filesystem and died with a bare ENAMETOOLONG naming a path the caller never
-    # typed (round 5 of hstack#1773). The limit belongs where the encoding is.
+    # typed (hstack#1773). The limit belongs where the encoding is.
     #
     # THE LONGEST NAME THIS DATASET PUTS ON DISK, not the lease file alone.
     # `Lock` and `write_lease` each add a sidecar to that name, so a dataset
     # whose `.json` fit with a byte to spare still crashed `acquire` with a
-    # bare ENAMETOOLONG on its `.json.lock` (agent-review HIGH on hstack#1773,
-    # round 39). The sidecars are named in ONE tuple and measured here, so a
-    # new sidecar cannot reopen the gap.
+    # bare ENAMETOOLONG on its `.json.lock` (hstack#1773). The sidecars are
+    # named in ONE tuple and measured here, so a new sidecar cannot reopen the
+    # gap.
     longest = len(name.encode("utf-8")) + max(len(s.encode("utf-8")) for s in SIDECAR_SUFFIXES)
     if longest > NAME_MAX_BYTES:
         die(
@@ -259,13 +259,12 @@ def new_lease(dataset: str, host: str, epoch: int, ttl: int, now: float) -> Leas
     # `acquire --ttl-seconds -1` returned success and wrote `ttl_seconds=-1`,
     # which the next read rejected as malformed -- a command that reported
     # success left the dataset unusable until the file was removed by hand
-    # (agent-review HIGH on hstack#1773). Five call sites mint leases and only
+    # (hstack#1773). Five call sites mint leases and only
     # two come from the CLI, so the check sits where they all pass. Zero is
     # refused too: a lease expiring the instant it is written is unusable.
     # And through the SAME predicate the reader uses, so the two cannot disagree
     # again: an integer past the float range passed `ttl >= 1`, was written,
-    # and then crashed every read with OverflowError (agent-review HIGH on
-    # hstack#1773, round 40).
+    # and then crashed every read with OverflowError (hstack#1773).
     if not isinstance(ttl, int) or not is_usable_seconds(ttl) or ttl < 1:
         die(
             f"a lease needs a TTL of at least one second; got {ttl!r}. Writing it would "
@@ -273,7 +272,7 @@ def new_lease(dataset: str, host: str, epoch: int, ttl: int, now: float) -> Leas
             f"unusable until the file was removed by hand.",
             EXIT_CONFLICT,
         )
-    # Every mint passes here BEFORE anything is written (round 46).
+    # Every mint passes here BEFORE anything is written.
     if not is_epoch(epoch, 1):
         die(
             f"minting {dataset!r} would need epoch {epoch!r}, outside 1..{EPOCH_MAX}. Nothing was "
@@ -296,21 +295,20 @@ def new_lease(dataset: str, host: str, epoch: int, ttl: int, now: float) -> Leas
 
 
 # THE PEER OBSERVATION IS ONE FACT IN SEVERAL FIELDS, and this tuple is the one
-# place that says which. Every round of this PR that added a field to it added a
-# way to lose it: round 4 dropped `taken_from` on a mint, and round 8 added
-# `peer_released_by` without adding it HERE, so every mint since has silently
-# erased the identity that separates a released epoch from one this store never
-# minted (agent-review HIGH, round 10 -- confirmed by driving `acquire`,
-# `handoff`, `observe`, `revert` and reading the file back: the field was set and
-# then gone). Adding a field to the observation without adding it here is the
-# recurring defect, so the group is named and the readers below take it from
-# here rather than each spelling their own list.
+# place that says which. Every field added to it added a way to lose it: one
+# change dropped `taken_from` on a mint, and another added `peer_released_by`
+# without adding it HERE, so every mint since has silently erased the identity
+# that separates a released epoch from one this store never minted (confirmed by
+# driving `acquire`, `handoff`, `observe`, `revert` and reading the file back:
+# the field was set and then gone). Adding a field to the observation without
+# adding it here is the recurring defect, so the group is named and the readers
+# below take it from here rather than each spelling their own list.
 PEER_OBSERVATION_FIELDS = ("peer_holder", "peer_epoch", "peer_released_by")
 
 # WHAT THE PEER'S CURRENT EPOCH WAS MINTED OVER: the release of THIS host's chain
 # its own `peer_at_mint` recorded. A qualifier of the observation, not a member
 # (so `_minted_knowing` does not compare it): it tells a peer that took over this
-# host's release from one that never saw it (agent-review HIGH, round 37).
+# host's release from one that never saw it.
 PEER_MINT_FIELDS = ("peer_minted_over_epoch", "peer_minted_over_released_by")
 
 
@@ -359,7 +357,7 @@ def carry_forward(old: Lease | None, new: Lease) -> Lease:
     clocks (`last_sync_at > acquired_at`), and a clock that moves BACKWARD
     between a pre-handoff observation and the handoff makes the stale timestamp
     look newer -- so `revert` could mint a second writer with no post-handoff
-    evidence at all (agent-review HIGH on hstack#1773).
+    evidence at all (hstack#1773).
 
     Here rather than in `new_lease` because only this function sees the record
     being replaced, and the count belongs to the STORE rather than to any one
@@ -377,12 +375,11 @@ def carry_forward(old: Lease | None, new: Lease) -> Lease:
     # later observe that repeats what this record already knew still increments
     # it -- so after "observe a peer release, then acquire", the next ordinary
     # observe of that same release made the record look contested and every
-    # write path refused a lease nobody was contesting (agent-review HIGH on
-    # hstack#1773). Identity is what that question is really about, so identity
-    # is what is stamped.
+    # write path refused a lease nobody was contesting (hstack#1773). Identity
+    # is what that question is really about, so identity is what is stamped.
     new["peer_at_mint"] = {field: old.get(field) if old else None
                            for field in PEER_OBSERVATION_FIELDS}
-    # WHICH MINT OF EVERY EPOCH THIS CHAIN DESCENDS FROM (round 43): the peer's
+    # WHICH MINT OF EVERY EPOCH THIS CHAIN DESCENDS FROM: the peer's
     # transported lineage, this store's own on top of it, then this mint. Two
     # stores that disagree about any common epoch wrote independent branches,
     # whatever their epochs or actors now look like.

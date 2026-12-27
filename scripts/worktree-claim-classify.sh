@@ -110,7 +110,7 @@ _live_cwd_proc_probe() {
     # so a /proc miss does NOT prove the absence of a process whose
     # cwd lsof would have caught. Fail closed: surface the lsof error
     # and refuse to declare the worktree safe to reclaim.
-    # (hstack#284 — surfaced by QTP #1646 v0.10.2 review HIGH.)
+    # (hstack#284, QTP #1646.)
     if [[ -n "$lsof_probe_error" ]]; then
       echo "worktree-claim: REFUSAL_REASON=PROBE_FAILURE_LSOF_AND_PROC refusing to auto-reclaim '$wt_path': lsof live-CWD probe failed and $proc_root fallback found no match — the absence cannot be trusted because lsof and $proc_root enumerate different process surfaces. lsof transcript:" >&2
       printf '%s\n' "$lsof_probe_error" >&2
@@ -325,7 +325,7 @@ _remove_git_worktree_registration() {
   # any registered worktree whose disk directory still exists stays
   # in ``.git/worktrees/<slot>`` — the next claim of that branch
   # fails with ``already used by worktree`` while the lock breadcrumb
-  # is gone (hstack#196 review round 5 MEDIUM). Fail closed: emit a
+  # is gone (hstack#196). Fail closed: emit a
   # loud diagnostic and return 1 so the caller keeps the lock and
   # the operator sees that worktree_path metadata was lost. The
   # ``--expire now`` prune is best-effort to clear any registration
@@ -352,7 +352,7 @@ _remove_git_worktree_registration() {
   # supposed to clear (lock removed, path missing) is freshly
   # prunable, so the next claim still sees ``already used by
   # worktree`` until the age threshold rolls past. Forcing immediate
-  # expiry closes the gap (hstack#196 review round 3).
+  # expiry closes the gap (hstack#196).
   local prune_output
   prune_output="$(git -C "$REPO" worktree prune --expire now 2>&1)" || {
     echo "ERROR: $context failed to prune git worktree metadata for '$wt_path': $(printf '%s' "$prune_output" | _compact_diag)" >&2

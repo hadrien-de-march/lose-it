@@ -11,7 +11,7 @@ invalidated and the WAL the replica needs is already recycled, no amount of
 incremental syncing can catch up and a new base backup is the only route back.
 That message advertised `--reseed` while argparse had never heard of it, so
 following the stated remedy produced a usage error and left the replica stale
-(round 1 of hstack#1774). A message promising a command is a promise about the
+(hstack#1774). A message promising a command is a promise about the
 parser.
 """
 
@@ -75,7 +75,7 @@ def _reseed_allowed(
     held_back = unsanctioned_plan(role, dataset)
     if held_back is not None:
         # An expired or unheld lease sanctions no direction, and a re-seed is a
-        # pull that discards this copy -- the loss rounds 4 and 7 closed.
+        # pull that discards this copy -- the loss this refuses.
         print(f"db-sync-agent: refusing to re-seed {dataset!r}: {held_back.reason}", file=sys.stderr)
         return None, EXIT_NOT_PERMITTED
     if role == ROLE_PRIMARY:
@@ -97,7 +97,7 @@ def reseed(config: AgentConfig, dataset: str, *, host: str, now: float) -> int:
     point no amount of incremental syncing can catch up and the only route back
     is a new base backup. The message advertised `--reseed` while argparse had
     never heard of it, so following the stated remedy produced a usage error and
-    left the replica stale (round 1 of hstack#1774).
+    left the replica stale (hstack#1774).
 
     THIS IS DESTRUCTIVE, so it is bounded three ways. It is never part of a tick:
     an operator types it. It REFUSES on the lease holder, because re-seeding the

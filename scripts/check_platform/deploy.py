@@ -26,6 +26,7 @@ from check_platform.run_links import link_note, links
 from check_platform.windows import rule_active
 
 SECTION = "deploy"
+PLACE = 10
 LEDGER_NAME = "attestations.jsonl"
 SATISFIED = "SATISFIED"
 GATE_COMMAND = "python3 scripts/deploy_evidence_gate.py --sha <sha>"

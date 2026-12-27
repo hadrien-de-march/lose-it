@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# install-reviewer-token.sh -- install ONE reviewer OAuth token into every .env that serves a
-# review runner, from one paste, without any agent ever seeing it (hstack#4534).
+# install-reviewer-token.sh -- install ONE reviewer OAuth token for every review runner, from one
+# paste, without any agent ever seeing it (hstack#4534): into the secret store of a target's host
+# where it has one, else into the target .env (install-reviewer-token-store.sh says when).
 #
 # OPERATOR-RUN, in a terminal (open-reviewer-token-install.sh opens one for an agent). It:
 #   1. prompts with `read -rs` (nothing echoes) and refuses anything that is not a
 #      `claude setup-token` token (`sk-ant-oat01-...`, at least MIN_TOKEN_LENGTH characters);
-#   2. replaces or appends the `<KEY>=` line of each LOCAL target, keeping its inode, owner and
-#      mode, and never losing its other lines (see "Local write" below);
+#   2. without a store, replaces or appends the `<KEY>=` line of each LOCAL target, keeping its inode,
+#      owner and mode, and never losing its other lines (see "Local write" below);
 #   3. pipes the line over ssh to each REMOTE target (`host:path`, StrictHostKeyChecking=yes: an
 #      unknown host FAILS), where a temp file takes the target's mode and owner and is renamed over it;
 #   4. prints "updated N of M targets" and each failed target with its cause; with --check, PASS or
@@ -25,7 +26,7 @@
 # A target is remote when it starts with `<host>:` (letters, digits, `.`, `_`, `@`, `-`); a path
 # starting with `/`, `~` or `.` is always local. Linux runners read .env only when they start:
 # restart them with scripts/restart-linux-review-runner.sh. Mac runners need nothing more, since
-# scripts/load-runner-tokens.sh reads .env at every job.
+# scripts/load-runner-tokens.sh reads the store and .env at every job.
 #
 # Local write (hstack#4547): never `>` straight onto the .env (it truncates first). Under a `mkdir` lock:
 # snapshot to a sibling backup, build + sync + verify a sibling temp from it, refuse if another writer
@@ -58,6 +59,8 @@ MADE=""
 LOCK_WAIT_S="${HSTACK_TOKEN_INSTALL_LOCK_WAIT_S:-10}"
 trap on_exit EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM # so a signal mid-copy restores the target
+# shellcheck source=install-reviewer-token-store.sh
+. "$SCRIPT_DIR/install-reviewer-token-store.sh"
 
 # Reads review.token_install; prints key=, known_hosts= and one target= line per target.
 CONFIG_READER=""
@@ -295,12 +298,16 @@ local_cleanup() {
   SCRATCH=()
 }
 
+ssh_options() {
+  SSH_OPTIONS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20)
+  [ -z "$KNOWN_HOSTS" ] || SSH_OPTIONS+=(-o "UserKnownHostsFile=$(expand_home "$KNOWN_HOSTS")")
+}
+
 install_remote() {
-  local host="${1%%:*}" path="${1#*:}" opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20)
-  local answer command
-  [ -z "$KNOWN_HOSTS" ] || opts+=(-o "UserKnownHostsFile=$(expand_home "$KNOWN_HOSTS")")
+  local host="${1%%:*}" path="${1#*:}" answer command
+  ssh_options
   command="bash -c $(printf '%q' "$REMOTE_SCRIPT") hstack-token-install $(printf '%q' "$path") ${KEY}"
-  answer="$(printf '%s=%s\n' "$KEY" "$TOKEN" | ssh "${opts[@]}" "$host" "$command")" || {
+  answer="$(printf '%s=%s\n' "$KEY" "$TOKEN" | ssh "${SSH_OPTIONS[@]}" "$host" "$command")" || {
     CAUSE="ssh or the remote write failed (exit $?)"; return 1; }
   case "$answer" in 1) return 0 ;; *[!0-9]*|'') answer="no" ;; esac
   CAUSE="verify mismatch: ${answer} ${KEY} line(s) after the write, expected 1"
@@ -369,12 +376,7 @@ finish_local_writes() {
 install_all() {
   local target updated=0 failed=()
   for target in "${TARGETS[@]}"; do
-    CAUSE="unknown"
-    if is_remote "$target"; then
-      install_remote "$target" && updated=$((updated + 1)) || failed+=("${target} (${CAUSE})")
-    else
-      install_local "$target" && updated=$((updated + 1)) || failed+=("${target} (${CAUSE})")
-    fi
+    install_target "$target" && updated=$((updated + 1)) || failed+=("${target} (${CAUSE})")
   done
   echo "updated ${updated} of ${#TARGETS[@]} targets with ${KEY}"
   for target in "${failed[@]+"${failed[@]}"}"; do echo "FAILED: ${target}"; done

@@ -85,7 +85,7 @@ def _refuse_held_by_another(
     that says what the operator should do next.
 
     Its own function because `cmd_acquire` reached the fleet's 30-executable-line
-    cap (agent-review MEDIUM on hstack#1773), and the seam is real: everything
+    cap (hstack#1773), and the seam is real: everything
     left in the caller decides WHETHER the dataset is free, and this only
     explains a `no`.
 
@@ -94,7 +94,7 @@ def _refuse_held_by_another(
     field reads as 0, so every peer observed through `known_holder` looked
     expired the instant it was recorded and `acquire` answered EXIT_NEEDS_FORCE
     -- steering the operator at a forced takeover of a lease that may have been
-    taken seconds ago (agent-review MEDIUM on hstack#1773).
+    taken seconds ago (hstack#1773).
 
     A holder this host has no heartbeat for is simply not something this host can
     time out, so it reports the conflict rather than inventing an expiry.
@@ -111,7 +111,7 @@ def _refuse_held_by_another(
     # "expired but NOT free", advertising `force-take --i-accept-divergence`
     # against a receiver that may be writing right now -- the split-brain this
     # command exists to prevent, recommended by the command itself
-    # (agent-review HIGH on hstack#1773).
+    # (hstack#1773).
     #
     # The receiver keeps its own heartbeat in its OWN store. Nothing in this
     # one speaks for it, so this host cannot time it out.
@@ -144,7 +144,7 @@ def cmd_acquire(args: argparse.Namespace) -> int:
         # `observe --peer-epoch 5 --peer-holder alpha`, acquire happily granted
         # this host epoch 1 while alpha remained primary at 5, defeating exactly
         # the cross-laptop single-writer guarantee this command exists for
-        # (round 1 of hstack#1773).
+        # (hstack#1773).
         holder, holder_epoch = known_holder(data, host)
         if holder is not None and holder != host:
             _refuse_held_by_another(data, args.dataset, holder, holder_epoch, now, host)
@@ -175,7 +175,7 @@ def _report_force_take(dataset: str, previous: str | None, previous_epoch: int,
     the seam the function already had: everything above the lock does the
     taking, everything here narrates it.
     """
-    # THE SENTENCE FOLLOWS THE SAME DECISION AS THE MARKER (round 53). "FROM
+    # THE SENTENCE FOLLOWS THE SAME DECISION AS THE MARKER. "FROM
     # <someone>" was printed on every take, so an empty store read "from a
     # chain with no actor recorded (epoch 0 -> 1)" and a re-take of this host's
     # own lease read as a takeover from itself, while `taken_from` -- correctly
@@ -190,7 +190,7 @@ def _report_force_take(dataset: str, previous: str | None, previous_epoch: int,
         print(f"db-lease: FORCE-TOOK {dataset} from {from_whom} (epoch {previous_epoch} -> {taken['epoch']})")
     # The token, because the CLI contract says holder commands require it: a
     # caller that force-took could not heartbeat, release or hand off what it
-    # now holds without reading the internal JSON (round 4 of hstack#1773).
+    # now holds without reading the internal JSON (hstack#1773).
     print(f"DB_LEASE_TOKEN={taken['token']}")
     if taken.get("divergence_possible"):
         print("db-lease: the previous holder may hold writes this host has never seen.")
@@ -220,16 +220,16 @@ def cmd_force_take(args: argparse.Namespace) -> int:
         # `(data or {}).get("holder")` ignored the peer, so force-taking from an
         # OBSERVED remote holder recorded `taken_from=None`, epoch 0 and
         # `divergence_possible=False` — erasing the one record that tells the
-        # displaced host it must export before rejoining (round 1 of hstack#1773).
+        # displaced host it must export before rejoining (hstack#1773).
         previous, previous_epoch = known_holder(data, host)
         # A FORKED lease has TWO holders, and `known_holder` names only the one
         # this host's own epoch ranks highest -- itself, whenever the peer is
         # BEHIND. Force-taking then recorded no takeover at all (`previous ==
         # host`), so the marker fields below were skipped, the peer observation
         # was carried forward unexplained, and the brand-new lease was DIVERGED
-        # from birth: its printed token could neither heartbeat nor release
-        # (round-9 HIGH). On a fork the displaced party IS the peer, whatever
-        # the epoch ordering, so it is named here.
+        # from birth: its printed token could neither heartbeat nor release. On
+        # a fork the displaced party IS the peer, whatever the epoch ordering,
+        # so it is named here.
         #
         # Recording it also ends the DIVERGED-from-birth half: `taken_from` at
         # the observed epoch is exactly the recorded transfer that explains the
@@ -241,13 +241,13 @@ def cmd_force_take(args: argparse.Namespace) -> int:
         taken = carry_forward(data, new_lease(args.dataset, host, next_epoch(data), args.ttl_seconds, time.time()))
         # Fresh marker fields ONLY when a peer is actually displaced: overwriting
         # them unconditionally let a re-take of this host's own lease erase a
-        # still-unreconciled marker from an earlier take — the same erasure the
-        # round-3 handoff was flagged for (round 4 of hstack#1773).
-        # DISPLACEMENT, NOT A NAME, decides whether the marker is written.
-        # This asked only whether `previous` was somebody else, so a displaced
-        # chain with no actor recorded fell into the else-branch and stamped
-        # `divergence_possible=False` -- the exact erasure the marker exists to
-        # prevent, on a record the operator had just been told was DIVERGED.
+        # still-unreconciled marker from an earlier take — the same erasure as in
+        # the handoff (hstack#1773). DISPLACEMENT, NOT A NAME, decides whether
+        # the marker is written. This asked only whether `previous` was somebody
+        # else, so a displaced chain with no actor recorded fell into the
+        # else-branch and stamped `divergence_possible=False` -- the exact
+        # erasure the marker exists to prevent, on a record the operator had just
+        # been told was DIVERGED.
         took_over = displaced is not None or previous not in (None, host)
         if took_over:
             taken["taken_from"] = previous

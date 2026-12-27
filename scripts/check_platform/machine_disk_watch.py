@@ -42,18 +42,17 @@ from check_platform.machine_watch import (
     SCHEMA,
     Poster,
     Recipient,
-    forget,
     load_told,
     poster,
     recipient_of,
     tick,
-    under_lock,
 )
 from check_platform.machine_watch import STATE_NAME as USE_STATE_NAME
 from check_platform.memory_free import SECTION, free_gib
 from check_platform.programme_ping import PingError, write_state
 from check_platform.room_listener_config import RoomListener
 from check_platform.rows import Row, Status
+from check_platform.watch_state import forget, under_lock
 
 STATE_NAME: Final = "machine-disk-watch.json"
 LOCK_NAME: Final = "machine-disk-watch.lock"

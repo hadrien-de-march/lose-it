@@ -166,20 +166,20 @@ def _deferral_instruction(facts: ReviewFacts, restamp: str) -> tuple[str, str]:
     escalate-and-stop branch. That is precisely backwards: the findings
     did not oscillate, the pointer went stale, and the fix is to re-stamp
     and merge — see ``own-pr.md`` "Stale deferral, not a repeat one"
-    (review round 5 HIGH on #1585).
+    (#1585).
 
-    Round 26 made the instruction a boolean, which could say "defer and merge"
+    The instruction was once a boolean, which could say "defer and merge"
     or "merge as is" but had no way to say "do neither" -- so the two branches
     that STOP and escalate kept the defer-and-merge lead and each emitted a
     paragraph instructing the operator to defer, to merge, AND to stop
-    (review round 27 on #1585). The clause and the lead are now derived
+    (#1585). The clause and the lead are now derived
     from one value, so a branch cannot set one and forget the other.
 
     ``stop_and_escalate`` is GONE (operator ruling 2026-09-08): every
     branch that used to hand a medium-only parent to the operator now
-    says ``restamp_and_merge`` instead. The three-value shape is what
-    round 27 established and it still holds; only the third value changed
-    from "do neither" to "re-stamp the tracker you already have".
+    says ``restamp_and_merge`` instead. The three-value shape still
+    holds; only the third value changed from "do neither" to "re-stamp
+    the tracker you already have".
     """
     comparison = facts.comparison
     prior_deferral_count = facts.scan.prior_round
@@ -212,7 +212,7 @@ def _deferral_instruction(facts: ReviewFacts, restamp: str) -> tuple[str, str]:
         # measured to be unchanged. Nothing is being deferred again, so
         # there is no repeat to escalate; the branch below fired on
         # ``prior_deferral_count`` alone and told the operator to STOP over
-        # a comment that requires no action (review round 21 on #1585).
+        # a comment that requires no action (#1585).
         #
         # Deliberately NOT guarded on ``medium_blocks_merge`` alone: a
         # genuine SECOND defer is the whack-a-mole shape whether or not
@@ -222,7 +222,7 @@ def _deferral_instruction(facts: ReviewFacts, restamp: str) -> tuple[str, str]:
         # opens by telling the operator to file a deferral and cross-link,
         # so appending "No action" here produced a rationale that said both
         # at once, and a bare-CLI consumer got contradictory instructions
-        # (review round 26 on #1585).
+        # (#1585).
         return "merge_as_is", _nonblocking_stale_clause(prior_deferral_count)
     if prior_deferral_count > 0:
         # OPERATOR RULING 2026-09-08: this branch used to STOP and escalate

@@ -164,7 +164,7 @@ def refusals(
         allowed = max(policy.free_lines, size.code // policy.code_per_prose)
         if size.prose > allowed:
             refused.append(f"{name}: {size.prose:+d} comment and docstring lines for {size.code:+d} code lines, "
-                           f"{allowed} allowed")
+                           f"{allowed} allowed; {size.prose - allowed} too many")
     return refused
 
 

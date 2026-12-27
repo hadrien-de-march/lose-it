@@ -35,6 +35,7 @@ from check_platform.reviews_listing import as_object
 from check_platform.rows import VALUE_CHARS, GitHubNotFound, MeasureError, Row, Status
 
 SECTION: Final = "looked_after"
+PLACE: Final = 10
 MAIN_ROW, PRS_ROW, ISSUES_ROW, VERSION_ROW = (
     "looked_after_main", "looked_after_prs", "looked_after_issues", "looked_after_version")
 GREEN_HOURS: Final = 4
@@ -42,6 +43,8 @@ ISSUE_GOAL: Final = 10
 RED: Final = frozenset({"failure", "timed_out", "startup_failure"})
 #: A finished run that decided nothing: the workflow's previous run is read instead.
 UNDECIDED: Final = frozenset({"cancelled", "skipped", "neutral", "stale", "action_required"})
+#: Dispatched on the default branch, but it tests the commit its caller names: it says nothing about the branch.
+NAMED_COMMIT: Final = frozenset({"agent-pytest.yml"})
 MAIN_TARGET: Final = "the newest decided run of every workflow on its default branch is green"
 PRS_TARGET: Final = f"no conflicting open pull request, none green for more than {GREEN_HOURS} h without a merge"
 ISSUES_TARGET: Final = f"< {ISSUE_GOAL} open issues"
@@ -57,7 +60,8 @@ def where(entry: LookedAfter) -> str:
 
 
 def newest_decided(runs: list[dict[str, object]], repo: str) -> tuple[dict[str, Run], list[str]]:
-    """The newest decided run of each workflow file, and the workflows whose listed runs decided nothing."""
+    """The newest decided run of each workflow file, and the workflows whose listed runs decided nothing. The files
+    in :data:`NAMED_COMMIT` are left out."""
     newest: dict[str, Run] = {}
     seen: dict[str, None] = {}
     for run in runs:
@@ -65,6 +69,8 @@ def newest_decided(runs: list[dict[str, object]], repo: str) -> tuple[dict[str, 
         if not isinstance(path, str) or conclusion not in RED | UNDECIDED | {"success"}:
             raise MeasureError(f"gh api repos/{repo}/actions/runs", f"unexpected run {dict(run)!r}"[:300])
         workflow = path.rsplit("/", 1)[-1]
+        if workflow in NAMED_COMMIT:
+            continue
         seen[workflow] = None
         if conclusion not in UNDECIDED:
             newest.setdefault(workflow, run)

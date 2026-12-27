@@ -76,7 +76,8 @@ class TreeViolation:
         if self.symbol.startswith(UNMEASURABLE):
             return f"  {self.path}: {self.symbol} — counted as a violation, never as clean"
         unit = "executable" if self.kind == "function" else "physical"
-        return f"  {self.path}:{self.symbol} has {self.lines} {unit} lines (must be < {self.cap})"
+        return (f"  {self.path}:{self.symbol} has {self.lines} {unit} lines (must be < {self.cap}); "
+                f"{self.lines - self.cap + 1} too many")
 
 
 #: Jinja tags of a ``.py.j2`` template, in both delimiter sets hstack renders

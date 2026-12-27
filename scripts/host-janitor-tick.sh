@@ -88,14 +88,14 @@ TICK_CHILD_ENUMERATION_MAX_SECONDS=5
 # bounded wrapper can redirect into it, and the ordinary path removes it two
 # lines later -- but a TERM arriving while ``gh auth token`` hangs runs the trap
 # as soon as the wrapper returns, exits before that ``rm``, and leaves a
-# reusable credential sitting in $TMPDIR (agent-review HIGH on #1688). Anything
+# reusable credential sitting in $TMPDIR (#1688). Anything
 # registered here is removed on EVERY exit path.
 # The identity probe answers THREE questions, so it needs three answers: the
 # identity (status 0), "ps ran and there is no such process" (this status), and
 # "the probe failed" (anything else, with a diagnostic). Encoding the middle one
 # as "non-zero with an empty stderr" is what made a silent probe failure
 # indistinguishable from a dead holder -- and a dead holder is exactly the proof
-# the tick needs before it steals a lock (agent-review HIGH on #1688). 97 is
+# the tick needs before it steals a lock (#1688). 97 is
 # outside the range ps, bash or the timeout wrapper produce (0/1, 128+signal,
 # 255), so it cannot be minted by accident.
 IDENTITY_ABSENT_STATUS=97
@@ -105,14 +105,14 @@ PREFLIGHT_MAX_SECONDS="${!_ov_preflight_max_seconds:-60}"
 # verified against the actual bounded call sites below so a later probe cannot
 # silently make the worst-case lock lifetime exceed its stale threshold. Only
 # probes made WHILE the lock is held count: the stale-lock identity probes run
-# before this tick owns anything, so bounding them (agent-review HIGH on #1688)
+# before this tick owns anything, so bounding them (#1688)
 # protects the launchd slot without entering this budget.
 PREFLIGHT_MAX_CALLS=5
 # How long the bounded-probe wrapper keeps trying to reap a child it has
 # already killed before it gives the child up and exits anyway. A child stuck
 # in uninterruptible kernel I/O takes the KILL but cannot die until that I/O
 # returns; waiting on it without bound kept the wrapper, the tick and the lock
-# wedged past the bound (agent-review HIGH on #1688). The wrapper reads it as
+# wedged past the bound (#1688). The wrapper reads it as
 # WITH_TIMEOUT_REAP_CAP_SECONDS, and it is part of the lock-lifetime budget
 # below: each bounded call can take PREFLIGHT_MAX_SECONDS plus this.
 TICK_REAP_CAP_SECONDS=3
@@ -218,8 +218,8 @@ DRY_RUN="${JANITOR_DRY_RUN:-}"
 # through the fixed launchd PATH above. Prepending that directory to the tick's
 # own PATH meant an operator-supplied (or test-managed) directory could shadow
 # cat, date, mktemp, tr -- any tool the tick runs by name -- and a wedged one
-# there hung the tick before the first bound existed (agent-review HIGH on
-# #1688, after perl and pgrep had been pinned for the same reason).
+# there hung the tick before the first bound existed (#1688, after perl and
+# pgrep had been pinned for the same reason).
 SWEEPS_PATH="$(dirname "${GH_BIN}"):${PATH}"
 # Sweeps exit code that means "PR-coverage advisory, host tick still healthy".
 SWEEPS_COVERAGE_ADVISORY_EXIT=3

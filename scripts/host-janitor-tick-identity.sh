@@ -73,8 +73,8 @@ drop_lifeline_write_end() {
 # ``pgrep`` through PATH ran AFTER this tick prepended the directory that holds
 # the overrideable GH_BIN, so a ``pgrep`` placed there could answer with an
 # unrelated PID -- and terminate_tick_children would have trusted it and sent
-# TERM/KILL to a process that was never this tick's child (agent-review HIGH on
-# #1688). An explicit knob, validated before use; PATH cannot shadow it.
+# TERM/KILL to a process that was never this tick's child (#1688). An explicit
+# knob, validated before use; PATH cannot shadow it.
 _ov_pgrep="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_PGREP_BIN"
 PGREP_BIN="${!_ov_pgrep:-/usr/bin/pgrep}"
 [[ -x "${PGREP_BIN}" ]] || fail \
@@ -146,7 +146,7 @@ run_bounded() { # run_bounded <seconds> <cmd...>; preserves rc, timeout state, a
 # caller draws from a silent status 1 of the whole bounded chain. A perl
 # override pointing at /usr/bin/false passes the executable check and produces
 # exactly that silent 1, and an inferred "absent" then stole a LIVE lock and
-# ran two janitor sweeps at once (agent-review HIGH on #1688). The caller
+# ran two janitor sweeps at once (#1688). The caller
 # classifies on stdout alone: an identity line, the sentinel, or (anything
 # else) "could not determine", which fails closed and keeps the lock.
 # Apostrophe-free on purpose: process_start_identity is called inside $( ).
@@ -203,22 +203,21 @@ process_start_identity() {
   # SPACE that the reader (a command substitution, which strips the newline)
   # never reproduces. Every comparison of a live 900s-old lock against its own
   # stamp then read as PID reuse, and the tick stole a LIVE lock, running two
-  # janitor sweeps at once (agent-review HIGH on #1688). One producer, one
+  # janitor sweeps at once (#1688). One producer, one
   # normalization, no second spelling to drift.
   #
   # Bounded for the same reason every other pre-sweeps probe is: a ps that
   # never returns -- an unresponsive process table, a permission-denied holder
   # -- wedges launchd's one-instance slot indefinitely. That includes the
-  # stale-lock call sites, which ran ps unbounded before (agent-review HIGH on
-  # #1688). They run BEFORE this tick holds the lock, so they do not enter the
+  # stale-lock call sites, which ran ps unbounded before (#1688). They run
+  # BEFORE this tick holds the lock, so they do not enter the
   # PREFLIGHT_MAX_CALLS lock-lifetime budget; that bound is about the launchd
-  # slot, not the mutex.
-  # ONE exit, and it cannot report failure silently. The stale-lock caller reads
-  # an empty ${err_file} beside a failed probe as "ps found no process", i.e. as
-  # PROOF THE RECORDED HOLDER IS DEAD, and steals the lock -- so a probe that
-  # fails without saying why is not a failed probe, it is a false death
-  # certificate for a live tick, and the tick then sweeps concurrently with the
-  # holder (agent-review HIGH on #1688, twice).
+  # slot, not the mutex. ONE exit, and it cannot report failure silently. The
+  # stale-lock caller reads an empty ${err_file} beside a failed probe as "ps
+  # found no process", i.e. as PROOF THE RECORDED HOLDER IS DEAD, and steals the
+  # lock -- so a probe that fails without saying why is not a failed probe, it
+  # is a false death certificate for a live tick, and the tick then sweeps
+  # concurrently with the holder (#1688).
   #
   # Naming the known causes one by one did not close it: the bounded pipeline
   # can also end on a SIGNAL (SIGTERM -> 143) with nothing on stderr at all, and
@@ -231,7 +230,7 @@ process_start_identity() {
   # not determine). The wrapper's raw status lives in raw_rc, is logged, and
   # never becomes this function's return: a perl override that exits 97 would
   # otherwise have reached the stale-lock callers AS the absent status and
-  # stolen a live lock (agent-review HIGH on #1688).
+  # stolen a live lock (#1688).
   local pid="$1" err_file="$2" out_file="" marker="" rc=0 raw_rc=0 probe_out=""
   out_file="$(mktemp)" || { echo "could not create the output temp file for the identity probe of pid ${pid}" >>"${err_file}"; rc=1; }
   if [[ "${rc}" -eq 0 ]]; then
@@ -262,12 +261,12 @@ _identity_probe_run() {
       rc=1
     fi
     # A failed read is NOT a successful probe: partial identity bytes decide
-    # lock ownership (agent-review MEDIUM on #1688).
-    # "No such process" is never inferred here from a silent status: the probe
-    # program states it on stdout (IDENTITY_PROBE_PROGRAM), and the verdict is
+    # lock ownership (#1688). "No such process" is never inferred here from a
+    # silent status: the probe program states it on stdout
+    # (IDENTITY_PROBE_PROGRAM), and the verdict is
     # drawn from that stdout alone. A silent status 1 of the whole chain -- a
     # perl override that is /usr/bin/false, a probe killed before it could speak
-    # -- is "could not determine" and fails closed (agent-review HIGH on #1688).
+    # -- is "could not determine" and fails closed (#1688).
     if [[ "${rc}" -eq 0 ]] && ! probe_out="$(cat "${out_file}")"; then
       echo "could not read the identity probe output for pid ${pid} from ${out_file}" >>"${err_file}"
       rc=1

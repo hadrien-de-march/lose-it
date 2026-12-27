@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Final
 
 from check_platform import merge_hold_row, review_delivery
@@ -32,6 +33,16 @@ Lease = Callable[[int], str | None]
 
 
 @dataclass(frozen=True)
+class Kind:
+    """What one row names: its id, what its pull requests are, its target and what to do about one not held."""
+
+    row: str
+    noun: str
+    target: Callable[[int], str]
+    action: str
+
+
+@dataclass(frozen=True)
 class Waiting:
     number: int
     minutes: float
@@ -48,6 +59,9 @@ class Waiting:
 def target(bound: int) -> str:
     return (f"no pull request with a clean review stays open over {bound} min with nothing holding it "
             "(merge_flow.green_to_merge_minutes)")
+
+
+CLEAN: Final = Kind(ROW, "open with a clean review", target, ACTION)
 
 
 def writer_leases(ctx: Context) -> Lease | None:
@@ -84,6 +98,21 @@ def _conflict(mergeable: object) -> tuple[list[str], list[str]]:
     return (["conflict"], []) if mergeable == "CONFLICTING" else ([], ["its conflicts (GitHub had not computed them)"])
 
 
+def measured(ctx: Context, pr: Mapping[str, object], since: datetime, lease: Lease | None) -> Waiting:
+    """One open pull request, its wait since *since* and what holds it."""
+    number = int(str(pr.get("pr")))
+    (dirty, unsettled), (leased, unread) = _conflict(pr.get("mergeable")), _lease(number, lease)
+    minutes = max(0.0, (ctx.now - since).total_seconds() / 60)  # a verdict may come while the board runs
+    return Waiting(number, minutes, (*_marks(pr, number), *dirty, *leased), (*unsettled, *unread))
+
+
+def under_hold(ctx: Context, found: Sequence[Waiting]) -> list[Waiting]:
+    """*found*, each one held by the repository's merge hold while there is one."""
+    if found and merge_hold_row.build(ctx):
+        return [replace(one, held=(*one.held, "merge hold, row merge_hold")) for one in found]
+    return list(found)
+
+
 def waiting(ctx: Context, prs: Sequence[Mapping[str, object]], lease: Lease | None) -> list[Waiting]:
     """The open pull requests whose current head's newest review is a PASS, longest wait first."""
     found: list[Waiting] = []
@@ -91,14 +120,11 @@ def waiting(ctx: Context, prs: Sequence[Mapping[str, object]], lease: Lease | No
         current = review_delivery.on_head(pr)
         if not current or current[-1]["label"] != "PASS":
             continue
-        number, since = int(str(pr.get("pr"))), parse_instant(str(current[-1]["at"]))
-        (dirty, unsettled), (leased, unread) = _conflict(pr.get("mergeable")), _lease(number, lease)
-        minutes = max(0.0, (ctx.now - since).total_seconds() / 60)  # a verdict may come while the board runs
-        found.append(Waiting(number, minutes, (*_marks(pr, number), *dirty, *leased), (*unsettled, *unread)))
+        found.append(measured(ctx, pr, parse_instant(str(current[-1]["at"])), lease))
     return sorted(found, key=lambda one: -one.minutes)
 
 
-def grade(found: Sequence[Waiting], unseen: Sequence[str], bound: int, note: str = "") -> Row:
+def grade(found: Sequence[Waiting], unseen: Sequence[str], bound: int, note: str = "", kind: Kind = CLEAN) -> Row:
     late = [one for one in found if not one.held and not one.unread and one.minutes > bound]
     groups = (("not held", late), ("held", [one for one in found if one.held]),
               ("not measured", [one for one in found if one.unread and not one.held]),
@@ -106,22 +132,24 @@ def grade(found: Sequence[Waiting], unseen: Sequence[str], bound: int, note: str
     lines = [f"{name}: {one.line()}" for name, ones in groups for one in ones]
     lines += [f"no review in its newest comments, older ones not read: {pr}" for pr in unseen]
     counts = ", ".join(f"{len(ones)} {name}" for name, ones in groups if ones)
-    value = f"{len(found)} open with a clean review" + (f": {counts}" if counts else "") + (f"; {note}" if note else "")
+    value = f"{len(found)} {kind.noun}" + (f": {counts}" if counts else "") + (f"; {note}" if note else "")
     value += f"; {len(unseen)} whose review may be in older comments not measured" if unseen else ""
     if found:
         value += f"; {listed([one.line() for _, ones in groups for one in ones], VALUE_CHARS - len(value) - 2)}"
     if unseen or any(one.unread and not one.held and one.minutes > bound for one in found):
-        return Row(ROW, SECTION, Status.UNMEASURED, value, target(bound), tuple(lines), UNMEASURED_ACTION)
+        return Row(kind.row, SECTION, Status.UNMEASURED, value, kind.target(bound), tuple(lines), UNMEASURED_ACTION)
     if late:
-        return Row(ROW, SECTION, Status.WARN, value, target(bound), tuple(lines), ACTION)
-    return Row(ROW, SECTION, Status.PASS if found else Status.NA, value, target(bound), tuple(lines))
+        return Row(kind.row, SECTION, Status.WARN, value, kind.target(bound), tuple(lines), kind.action)
+    return Row(kind.row, SECTION, Status.PASS if found else Status.NA, value, kind.target(bound), tuple(lines))
+
+
+def unseen_reviews(prs: Sequence[Mapping[str, object]]) -> list[str]:
+    """The pull requests whose review may stand in the older comments, which the listing did not take."""
+    return [f"#{pr.get('pr')}" for pr in prs if pr.get("cut") and not review_delivery.on_head(pr)]
 
 
 def build(ctx: Context, bound: int) -> Row:
     prs = review_delivery.open_prs(ctx)
-    unseen = [f"#{pr.get('pr')}" for pr in prs if pr.get("cut") and not review_delivery.on_head(pr)]
     lease = writer_leases(ctx)
-    found = waiting(ctx, prs, lease)
-    if found and merge_hold_row.build(ctx):
-        found = [replace(one, held=(*one.held, "merge hold, row merge_hold")) for one in found]
-    return grade(found, unseen, bound, "" if lease or not found else NO_LEASES)
+    found = under_hold(ctx, waiting(ctx, prs, lease))
+    return grade(found, unseen_reviews(prs), bound, "" if lease or not found else NO_LEASES)

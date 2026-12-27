@@ -10,7 +10,7 @@
       # One observation epoch for every runner this tick — the sidecar the shared
       # time-anchor reads/writes below. A non-numeric `date +%s` is surfaced once
       # here; the shared helper then RESETS any streak whose freshness cannot be
-      # proven on a bad "now" (round-9 finding 1 — the staleness check is no
+      # proven on a bad "now" (the staleness check is no
       # longer pre-guarded on `$_pnow` numeric, so a bad now fails toward reset,
       # never advances a count), and the per-runner timestamp refresh self-skips
       # (still guarded on `$_pnow` numeric) so the next tick also sees no fresh
@@ -19,7 +19,7 @@
       if ! [[ "$_pnow" =~ ^[0-9]+$ ]]; then
         problems+=("phantom-busy reconciler: 'date +%s' returned non-numeric '${_pnow}' — cannot time-anchor phantom streaks this tick; skipping the staleness reset and the per-runner timestamp refresh (fail-safe toward NOT kicking)")
       fi
-      # ── Phase 1: verifiability PRE-PASS (round-9 finding 2) ──
+      # ── Phase 1: verifiability PRE-PASS ──
       # The kick gate requires >=PHANTOM_THRESHOLD CONSECUTIVE VERIFIED
       # observations across the WHOLE roster. A runner whose tick is UNVERIFIABLE
       # *and* UNKEYABLE — an unreadable plist (cannot derive the root), an
@@ -27,20 +27,20 @@
       # 4) — cannot have just its own counter reset (we do not know the key) and
       # can also HIDE a runner from enumeration, so it poisons the ENTIRE tick,
       # exactly like the fleet-wide JSON-parse / API-list / no-token branches.
-      # That verdict MUST precede any mutation: deciding it INLINE (the round-8
-      # shape) let an EARLIER runner already at threshold be kicked before a LATER
-      # unreadable runner forced the fleet-wide reset, and let runners AFTER the
-      # reset re-accrue in the SAME unverifiable tick. So scan every candidate
-      # first, collecting the VERIFIED ones into parallel arrays (bash 3.2 has no
-      # associative arrays; each plist is read exactly once), and let a single
-      # unkeyable runner flip the whole-tick verdict. Word-split on the glob is
-      # deliberate (bash 3.2 has no mapfile); it yields whole plist paths.
+      # That verdict MUST precede any mutation: deciding it INLINE let an EARLIER
+      # runner already at threshold be kicked before a LATER unreadable runner
+      # forced the fleet-wide reset, and let runners AFTER the reset re-accrue in
+      # the SAME unverifiable tick. So scan every candidate first, collecting the
+      # VERIFIED ones into parallel arrays (bash 3.2 has no associative arrays;
+      # each plist is read exactly once), and let a single unkeyable runner flip
+      # the whole-tick verdict. Word-split on the glob is deliberate (bash 3.2 has
+      # no mapfile); it yields whole plist paths.
       _phantom_tick_verifiable=1
       _phantom_cand_proot=(); _phantom_cand_pdir=(); _phantom_cand_agent=()
       for _pp in "$LAUNCH_AGENTS"/actions.runner.${HOST_CI_REPO//\//-}.*.plist; do
         [[ -e "$_pp" ]] || continue
         # Exclude burst plists by matching the burst-plist LABEL shape against the
-        # plist BASENAME — NOT the full absolute path (round-14 MEDIUM 2). Matching
+        # plist BASENAME — NOT the full absolute path. Matching
         # `*"${BURST_PREFIX}"*` against the whole path let a directory component
         # containing the slug (e.g. a `/Users/<slug>-temp-admin` home) silently skip
         # EVERY base plist, blinding the phantom reconciler. `${_pp##*/}` is the
@@ -73,25 +73,24 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
           problems+=("phantom-busy reconciler: cannot read agentName from ${_proot}/.runner ($(head -1 "$HB_DIR/.runner-parse.err" 2>/dev/null | tr -d '\r')) — ${_pdir} tick is UNVERIFIABLE; resetting ALL phantom streaks this tick")
           continue
         fi
-        # agentName safety guard (round-8 finding 1 + round-9 findings 3 & 4):
-        # agentName is read from `.runner` and used VERBATIM as the streak-counter
-        # (and timestamp-sidecar) FILENAME under PHANTOM_DIR, so an unsafe value is
-        # BOTH a path-traversal risk AND an unkeyable streak. `*/*` rejects every
-        # path separator — which already covers every `..` traversal component,
-        # since a `..` component is always slash-bounded (`../x`, `x/..`, `x/../y`).
-        # `.*` rejects every leading-dot / hidden name (`.`, `..`, `.mac-2`): a
-        # hidden counter file would SURVIVE `_phantom_reset_all`'s `$PHANTOM_DIR/*`
-        # glob (which skips dotfiles) and hoard a streak the fleet-wide reset can
-        # never clear (round-9 finding 3). A legitimate GitHub runner name is
-        # never hidden and never contains a separator. An unsafe name is
-        # UNKEYABLE, so — like a `../../victim` corrupting one runner's .runner for
-        # a single tick (round-9 finding 4) — it poisons the whole tick, which
+        # agentName safety guard: agentName is read from `.runner` and used VERBATIM
+        # as the streak-counter (and timestamp-sidecar) FILENAME under PHANTOM_DIR,
+        # so an unsafe value is BOTH a path-traversal risk AND an unkeyable streak.
+        # `*/*` rejects every path separator — which already covers every `..`
+        # traversal component, since a `..` component is always slash-bounded
+        # (`../x`, `x/..`, `x/../y`). `.*` rejects every leading-dot / hidden name
+        # (`.`, `..`, `.mac-2`): a hidden counter file would SURVIVE
+        # `_phantom_reset_all`'s `$PHANTOM_DIR/*` glob (which skips dotfiles) and
+        # hoard a streak the fleet-wide reset can never clear. A legitimate GitHub
+        # runner name is never hidden and never contains a separator. An unsafe name
+        # is UNKEYABLE, so — like a `../../victim` corrupting one runner's .runner
+        # for a single tick — it poisons the whole tick, which
         # resets ALL streaks (INCLUDING this runner's PRIOR, correctly-keyed
         # counter) so a later restored candidate cannot jump straight to the
         # threshold. `-*` rejects a leading dash: agentName is also passed to the
         # busy-name `grep` below, and macOS grep parses a leading-dash argument as
         # OPTIONS (`--version` returns success regardless of input), manufacturing a
-        # false phantom streak and a kickstart (round-10 finding 3; the grep also
+        # false phantom streak and a kickstart (the grep also
         # gets a `--` end-of-options as defense in depth). `*[[:cntrl:]]*` rejects
         # any control character (newline/CR/tab) — never in a real runner name and
         # a corruption risk in every downstream use. A NUL cannot reach here — bash
@@ -104,7 +103,7 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
             continue
             ;;
         esac
-        # Duplicate agentName across two plists (round-15 HIGH 2): Phase 2 keys the
+        # Duplicate agentName across two plists: Phase 2 keys the
         # streak counter SOLELY by agentName ($PHANTOM_DIR/$_pagent), so two plists
         # sharing a name increment ONE counter twice in a single tick and reach the
         # >=PHANTOM_THRESHOLD kick gate in fewer than PHANTOM_THRESHOLD *consecutive*
@@ -125,7 +124,7 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
         _phantom_cand_pdir+=("$_pdir")
         _phantom_cand_agent+=("$_pagent")
       done
-      # Vanished-runner guard (round-10 finding 2): the pre-pass above only sees
+      # Vanished-runner guard: the pre-pass above only sees
       # plists that EXIST this tick. A runner mid-streak — with a counter under
       # PHANTOM_DIR — whose plist DISAPPEARS for one tick, then reappears within
       # PHANTOM_STALE_SECS, would otherwise skip a verification tick yet keep its
@@ -199,19 +198,18 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
         # rc>1 together, so a fatal grep read a busy runner as idle and REMOVED its
         # counter silently. A FATAL grep (rc>1) cannot VERIFY the phantom state, so
         # — exactly like the indeterminate Worker probe below — it breaks the
-        # consecutive-observation invariant and must RESET the streak (round-10
-        # finding 1): the old "NOT clearing the streak" let
-        # candidate,grep-failure,candidate,candidate reach the >=3 kick gate on a
-        # NON-consecutive streak. `--` ends grep option parsing so a leading-dash
-        # agentName can never be read as OPTIONS (round-10 finding 3; the Phase-1
-        # guard already rejects such names — this is defense in depth).
+        # consecutive-observation invariant and must RESET the streak: the old "NOT
+        # clearing the streak" let candidate,grep-failure,candidate,candidate reach
+        # the >=3 kick gate on a NON-consecutive streak. `--` ends grep option
+        # parsing so a leading-dash agentName can never be read as OPTIONS (the
+        # Phase-1 guard already rejects such names — this is defense in depth).
         printf '%s\n' "$phantom_busy_names" | grep -qxF -- "$_pagent"
         _pbusy_rc=$?
         if [[ "$_pbusy_rc" -gt 1 ]]; then
           # Unverifiable busy state → RESET the streak (same loud-clear contract as
           # the idle / indeterminate-Worker branches) so a stale streak cannot
           # chain across a transient grep glitch into a premature kick.
-          # NOTE (round-13 sweep): every streak-counter clear in this pass drops the
+          # NOTE: every streak-counter clear in this pass drops the
           # former `[[ -e "$_counter" ]] && ! rm` guard. `[[ -e ]]` on an unsearchable
           # PHANTOM_DIR reads FALSE (EACCES → "absent"), which would SKIP the rm and
           # leave a surviving streak unreported; `rm -f` is a no-op (rc 0) on a truly
@@ -271,14 +269,14 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
           # Validate the RAW content — no whitespace collapsing. tr -d
           # '[:space:]' turned corrupt '1 2' / '1\n2' into '12', which passed
           # the numeric check and could jump the >=3-tick gate to an
-          # insta-kick (#4992 review HIGH). capture_cmd's command substitution
+          # insta-kick (#4992). capture_cmd's command substitution
           # already strips trailing newlines, so a healthy write reads back as
           # bare digits; anything else IS corruption.
           _ticks_base="$CAP_OUT"
           # Bounded digits only, then an EXPLICIT base-10 normalization before
           # any arithmetic: bash reads a leading-zero '08' as octal and the
           # -ge / $(( )) evaluations abort on it instead of restarting the
-          # streak (#4992 round-2 HIGH). 10# forces decimal; the 1-9 digit
+          # streak (#4992). 10# forces decimal; the 1-9 digit
           # bound keeps the value far inside intmax so nothing can overflow.
           if ! [[ "$_ticks_base" =~ ^[0-9]{1,9}$ ]]; then
             problems+=("phantom-busy reconciler: streak counter ${_counter} for ${_pagent} holds non-numeric/malformed '$(printf '%s' "$_ticks_base" | tr '\n' ' ')' — resetting the streak to 0 (surfaced, not silent)")
@@ -297,15 +295,15 @@ print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("agentName", ""))
           fi
         fi
         # Time-anchor the phantom streak with the SAME shared helper as the §10
-        # thrash governor (round-8 findings 2 + 3 + round-9 finding 1). A
-        # persisted count of e.g. 2 must NOT survive a reboot/daemon-outage gap:
-        # without a FRESH sidecar timestamp the first later candidate tick would
-        # chain straight to PHANTOM_THRESHOLD and kickstart on a non-consecutive
-        # streak — and neither a corrupt FUTURE-dated timestamp NOR a bad `date
-        # +%s` "now" may masquerade as fresh (the helper rejects all three). Reset
-        # the count to 0 when the current epoch is non-numeric, or the per-counter
-        # timestamp is missing/unreadable/non-numeric/future/stale. The helper now
-        # validates the "now" itself (round-9 finding 1), so this call is NO
+        # thrash governor. A persisted count of e.g. 2 must NOT survive a
+        # reboot/daemon-outage gap: without a FRESH sidecar timestamp the first
+        # later candidate tick would chain straight to PHANTOM_THRESHOLD and
+        # kickstart on a non-consecutive streak — and neither a corrupt FUTURE-dated
+        # timestamp NOR a bad `date +%s` "now" may masquerade as fresh (the helper
+        # rejects all three). Reset the count to 0 when the current epoch is
+        # non-numeric, or the per-counter timestamp is
+        # missing/unreadable/non-numeric/future/stale. The helper now
+        # validates the "now" itself, so this call is NO
         # LONGER pre-guarded on `$_pnow` numeric — a bad now flows through to RESET,
         # never past it to advance. Only reset a REAL streak (count>0) — a fresh
         # count==0 needs no note (and a corruption reset above already zeroed it).

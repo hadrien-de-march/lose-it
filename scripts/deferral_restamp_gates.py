@@ -297,12 +297,12 @@ def rewrite_tracker_body(*, body: str, issue_number: int, head: str, block: str)
 def recorded_round(body: str, *, issue_number: int, head: str, block: str) -> int | None:
     """The round *body* ALREADY records for *head* with exactly *block*, ``None`` when it records none.
 
-    Round 7 of #4704: a re-stamp whose issue edit landed and whose cross-link
+    #4704: a re-stamp whose issue edit landed and whose cross-link
     post failed is retried; counting headings again would add the SAME head and
     findings as one more round. A body stamped at *head* whose last round is not
     this block refuses: the head alone never proves the findings match.
 
-    Round 8: a FIRST filing at *head* (no round heading) is round 1, so a retry
+    A FIRST filing at *head* (no round heading) is round 1, so a retry
     after its cross-link post failed can post the cross-link; the caller proves
     its findings are this verdict's (:func:`restamped_body`).
     """
@@ -323,7 +323,7 @@ def with_manifest_round(body: str, *, round_no: int, verdict: str, issue_number:
 
     A tracker filed without the manifest stays without one (a later round
     alone would hide the earlier originals); a malformed one refuses (exit 1).
-    Round 8 of #4704: nothing is written unless the base declares
+    #4704: nothing is written unless the base declares
     ``review.grades_originals: true``; a manifest tracker re-stamped while it
     is off refuses rather than leave a round its reviewer cannot grade.
     """
@@ -337,7 +337,7 @@ def with_manifest_round(body: str, *, round_no: int, verdict: str, issue_number:
 def checked_manifest(body: str, *, grades_originals: bool) -> list[Original] | None:
     """The tracker's manifest, refused while the base sets ``review.grades_originals`` off.
 
-    Round 9 of #4704: EVERY path that posts a cross-link for a tracker calls
+    #4704: EVERY path that posts a cross-link for a tracker calls
     this, the first re-stamp and the retry at an already recorded head alike,
     so a manifest tracker never gains a cross-link its reviewer cannot grade.
     """
@@ -351,7 +351,7 @@ def checked_manifest(body: str, *, grades_originals: bool) -> list[Original] | N
 
 
 def _first_filing_matches(body: str, *, issue_number: int, verdict: str) -> None:
-    """Round 8 of #4704: a first filing WITHOUT a manifest is this verdict only if it carries every MEDIUM line."""
+    """#4704: a first filing WITHOUT a manifest is this verdict only if it carries every MEDIUM line."""
     from codex_own_pr.deferral_tracker_key import missing_verbatim_lines, verdict_medium_record_lines
 
     if missing_verbatim_lines(verdict_medium_record_lines(verdict), body):
@@ -364,7 +364,7 @@ def _first_filing_matches(body: str, *, issue_number: int, verdict: str) -> None
 def restamped_body(
     body: str, *, issue_number: int, head: str, block: str, verdict: str, grades_originals: bool
 ) -> str | None:
-    """The tracker body to write, or ``None`` when this exact round is ALREADY recorded (round 7 of #4704).
+    """The tracker body to write, or ``None`` when this exact round is ALREADY recorded (#4704).
 
     A retry after a failed cross-link post reuses the round the first attempt
     wrote, once its manifest entries are this verdict's MEDIUM rows; the

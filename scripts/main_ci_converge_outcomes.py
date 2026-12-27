@@ -2,7 +2,7 @@
 """The converger's TERMINAL OUTCOME LEDGER — the raw append-only half.
 
 Split out of ``scripts/main_ci_converge_state.py`` on the 400-line file cap
-(agent-review MEDIUM, #7650), along the seam the two halves already had: that
+(#7650), along the seam the two halves already had: that
 module remembers what a converger is doing RIGHT NOW (its lock, its live
 state, its round bookkeeping) and this one remembers what a converger
 CONCLUDED, which has to outlive the process by design.
@@ -21,7 +21,7 @@ path an agent already walks rather than waiting to be looked for.
 
 THE REVIEW/ACK CONTRACT MOVED. What used to live here too — the single locked
 read that answers both "what do I show?" and "is any of it a PROVEN red?"
-(agent-review HIGH, #7650), and the token an ``ack`` must quote back to prove
+(#7650), and the token an ``ack`` must quote back to prove
 it is answering the same review it displayed — is now
 ``scripts/main_ci_converge_review.py``, split out on the SAME 400-line file
 cap once this module's own line count made room for it. That module imports
@@ -80,7 +80,7 @@ def outcome_lock(path: Path) -> Iterator[None]:
     Its OWN lock, never the single-converger one: that is held for a daemon's
     whole life, so an ``ack`` behind it would block for hours. Public — not
     ``_``-prefixed — because ``scripts/main_ci_converge_review.py`` (the
-    review/ack half, split out on the 400-line file cap, #7650 MEDIUM) reads
+    review/ack half, split out on the 400-line file cap, #7650) reads
     and mutates the SAME ledger under it.
     """
     fd = open_lock_fd(path.with_suffix(path.suffix + ".lock"))
@@ -135,7 +135,7 @@ def stamp_outcome(entry: dict[str, object]) -> dict[str, object]:
     clean = isinstance(raw_rc, int) and raw_rc == 0
     payload.setdefault("acknowledged", clean)
     # A stable identity independent of position or timestamp — the ack-race
-    # fix (agent-review HIGH, #7650) keys acknowledgement to exactly the
+    # fix (#7650) keys acknowledgement to exactly the
     # entries a prior `report` showed, and it needs something to key BY that
     # survives the read-modify-write in `acknowledge`.
     payload.setdefault("id", uuid.uuid4().hex)
@@ -163,7 +163,7 @@ def record_outcome(path: Path, entry: dict[str, object]) -> None:
         # opens unless already suspicious. Swallowing the write failure here
         # left `report`/`outstanding` with nothing to surface, so a verified
         # RED merge read as "no outcome recorded yet" — indistinguishable from
-        # a converger still working (agent-review HIGH, #7650).
+        # a converger still working (#7650).
         #
         # Raising cannot make the outcome durable, but it stops the process
         # CLAIMING it did: the child dies non-zero with a traceback naming the
@@ -198,7 +198,7 @@ def describe_outcome(entry: dict[str, object]) -> str:
     RED and another is still pending, the truthy ``pending`` list won and the
     line named ONLY the pending SHA. The broken merge — the single thing this
     alert exists to surface, and the one an agent must act on NOW — went
-    unnamed (agent-review HIGH, #7650).
+    unnamed (#7650).
 
     So both keys are reported, each labelled, and ``verified_red`` is printed
     FIRST because it is the actionable half. A key with no SHAs is omitted
@@ -220,7 +220,7 @@ def describe_outcome(entry: dict[str, object]) -> str:
 
 #: ``Review``, ``review_outstanding``, ``announce``, ``report_outstanding``,
 #: ``acknowledge`` and the token/snapshot machinery live in
-#: ``scripts/main_ci_converge_review.py`` (400-line file cap, #7650 MEDIUM).
+#: ``scripts/main_ci_converge_review.py`` (400-line file cap, #7650).
 #: This module keeps only the raw append-only ledger every one of them reads
 #: through: ``record_outcome``, ``outstanding``, ``outcome_lock``,
 #: ``read_outcome_lines``, and the two SHA-naming helpers above.

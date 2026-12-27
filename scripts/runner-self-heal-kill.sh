@@ -42,7 +42,7 @@ _terminate_proc() {
     # NOT eligible for the benign race below. That race excuses a refusal
     # because the process is gone anyway; it says nothing about a host that
     # could not be read, and letting it cover both reported a healed runner for
-    # a tick that had detected an I/O failure (agent-review MEDIUM on #1858).
+    # a tick that had detected an I/O failure (#1858).
     _kill_failed "SIGTERM to pid ${pid} was refused and its cause could not be read: ${_SIGNAL_ERR}"
     return 1
   fi
@@ -87,7 +87,7 @@ _proc_alive() {
     # trusted, whatever pgrep returned. Reporting the ERROR status routes into
     # the fail-safe branch the callers already have -- skip the runner, log the
     # cause, and count it into the tick integrity status -- instead of a
-    # successful-looking 0 that hides a detected I/O failure (MEDIUM on #1858).
+    # successful-looking 0 that hides a detected I/O failure (#1858).
     return 2
   fi
   case $rc in
@@ -271,7 +271,7 @@ _newest_diag_log() {
 # without its status made both counts in this file answer "0 matches" for a
 # grep that never counted anything, and 0 is the value that means recovered
 # here — so a probe fault was reported as a healthy runner, the evidence was
-# then forgotten, and the tick exited clean (round-5 review MEDIUM). This is
+# then forgotten, and the tick exited clean. This is
 # the same three-answer discipline every other probe in this file already
 # follows.
 _COUNT_MATCHES=0
@@ -287,7 +287,7 @@ _count_matches() {
   rm -f "$sink"
   # A successful ``grep`` whose stderr could not be read is still a count this
   # script cannot vouch for, and 0 is the value that means RECOVERED here
-  # (agent-review MEDIUM on #1858).
+  # (#1858).
   if _clip_read_failed "$_COUNT_MATCHES_ERR"; then
     return 2
   fi
@@ -308,7 +308,7 @@ _loop_guid_in_tail() {
   # be extracted". Reading only the value made both arrive as the empty string,
   # which this function reports as "not looping" — so a sed or tail fault was
   # answered as a healthy runner, the recorded observation was forgotten, and
-  # the tick exited clean (round-6 review MEDIUM, the same shape as the two
+  # the tick exited clean (the same shape as the two
   # counts below). ``set -o pipefail`` is in force, so this status is the
   # PIPELINE's.
   guid="$(printf '%s\n' "$tail_text" \

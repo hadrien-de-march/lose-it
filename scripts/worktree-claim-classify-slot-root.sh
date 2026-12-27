@@ -378,7 +378,7 @@ _slot_ref_proc_env_rows() {
 _slot_ref_holder_pids() {
   local wt_path="$1" rows env_rows argv_re env_re pids argv_pids env_pids
   argv_re="$(_slot_ref_regex "$wt_path" '(^|[^A-Za-z0-9_./-])')" || { _slot_ref_refuse "$wt_path" "argv pattern"; return 2; }
-  # A CLOSED rule (#3427 review rounds 3-4 found a space, then an `=`, inside an earlier entry): rows are
+  # A CLOSED rule (#3427 found a space, then an `=`, inside an earlier entry): rows are
   # space-joined, so no character class bounds a value. Once PYTHONPATH= or VIRTUAL_ENV= appears, the slot path
   # anywhere after it, at the start of an entry (after `=` or `:`), is a holder. Over-matching only KEEPS a slot.
   env_re="$(_slot_ref_regex "$wt_path" '(^|[[:space:]])(PYTHONPATH|VIRTUAL_ENV)=(.*[:=])?')" \

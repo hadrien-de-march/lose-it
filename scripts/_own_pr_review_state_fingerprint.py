@@ -22,7 +22,7 @@ from _own_pr_review_state_citations import (
 #: markers ``_record_lead`` accepts, so a cross-link written ``1. [a.py:1]``
 #: was fingerprinted as a finding while counting as ZERO openers -- and an
 #: unchanged/incomparable verdict recommended RE-STAMP where a repeat-deferral
-#: escalation was due (review round 29 on #1585).
+#: escalation was due (#1585).
 _LIST_MARKER = r"(?:[-*+]|\d+[.)])"
 _LIST_MARKER_RE = re.compile(r"^\s*" + _LIST_MARKER + r"?\s*")
 _LEADING_SEVERITY_RE = re.compile(
@@ -34,11 +34,11 @@ def _record_lead(text: str) -> str:
     """What a record says before its citation, minus the rendering furniture.
 
     The bullet marker and a leading ``[MEDIUM]`` tag are how a renderer spells
-    the record, not what the record SAYS -- and round 12 established that the
-    two renderings of one finding must not compare as two. They are stripped so
-    that only prose survives, which is why folding the lead into the identity
-    does not reopen that case: for ``[medium] [a.py:10] defect`` this returns
-    the empty string and nothing is added at all.
+    the record, not what the record SAYS -- and the two renderings of one
+    finding must not compare as two. They are stripped so that only prose
+    survives, which is why folding the lead into the identity does not reopen
+    that case: for ``[medium] [a.py:10] defect`` this returns the empty string
+    and nothing is added at all.
     """
 
     lead = _LIST_MARKER_RE.sub("", text, count=1)
@@ -58,7 +58,7 @@ def _finding_blocks(section: str) -> list[tuple[str, str]]:
     continuation, and bold text is an attribution footer at column 0 and part of
     the description when indented. Three review rounds each moved one character
     from one list to the other and broke the previous round; markdown already
-    answers the question structurally (rounds 15, 16 and 17 on #1585).
+    answers the question structurally (#1585).
 
     A finding opens on a line carrying a citation. Every following line INDENTED
     past that line continues it, whatever it contains. A line at or below that
@@ -84,7 +84,7 @@ def _finding_blocks(section: str) -> list[tuple[str, str]]:
             # tail was kept, so ``- OLD [a.py:10] same tail`` and
             # ``- NEW [a.py:10] same tail`` fingerprinted identically: the
             # classifier reported unchanged findings and recommended RE-STAMP
-            # over a finding that had in fact moved (review round 28 on #1585).
+            # over a finding that had in fact moved (#1585).
             lead = _record_lead(line[: match.start()])
             tail = line[match.end():]
             blocks.append((match.group(1), (lead + " " + tail) if lead else tail))
@@ -99,9 +99,9 @@ def _moved_findings(deferred: Counter[str], current: Counter[str]) -> str:
 
     Citations alone were printed before, so two DIFFERENT findings at one
     ``file:line`` produced two identical lists and the reader could not tell
-    which one moved -- on exactly the case the identity fix exists for (review
-    round 10 on #1585). The fingerprint carries the description, so it is what
-    gets shown.
+    which one moved -- on exactly the case the identity fix exists for
+    (#1585). The fingerprint carries the description, so it is what gets
+    shown.
     """
 
     gone = sorted((deferred - current).elements())
@@ -124,7 +124,7 @@ def _unwrap_description(text: str) -> str:
     quantifier — vanished, and ``reject foo*`` fingerprinted equal to
     ``reject foo``. Two different findings comparing equal sets
     ``deferred_findings_changed=false`` and routes a changed repeat deferral to
-    RE-STAMP instead of escalation (review round 23 on #1585).
+    RE-STAMP instead of escalation (#1585).
     """
 
     stripped = text.strip()
@@ -148,7 +148,7 @@ def _unwrap_description(text: str) -> str:
 #: -- ``[MEDIUM] [a.py:1] ...`` and ``[a.py:1] ...`` are both spellings a
 #: cross-link may use. Deliberately NOT ``_CITATION_RE``: see
 #: :func:`_finding_opener_count` for why this yardstick must stay independent
-#: of the rule that parses findings (review round 24 on #1585). It is NOT
+#: of the rule that parses findings (#1585). It is NOT
 #: independent of what counts as a list marker, though -- that is ``_LIST_MARKER``
 #: above, and restating it here is what dropped ordered markers.
 _RECORD_BULLET_RE = re.compile(_LIST_MARKER + r"\s")
@@ -159,7 +159,7 @@ def _is_record_shaped(line: str) -> bool:
 
     Shape only. Whether it is an opener or a continuation is decided by
     indentation in :func:`_finding_opener_count`, never by these characters --
-    that is the lesson ``_finding_blocks`` records from rounds 15, 16 and 17.
+    that is the lesson ``_finding_blocks`` records.
     """
 
     stripped = line.lstrip()
@@ -185,7 +185,7 @@ def _finding_opener_count(text: str, severity: str, *, unsectioned_is_all: bool 
         if open_indent is not None and indent > open_indent:
             # A continuation, whatever it contains: a nested bullet, a wrapped
             # ``[src/other.py]``, prose. Counting these made one finding with a
-            # sub-list read as several (review round 25 on #1585).
+            # sub-list read as several (#1585).
             continue
         if _is_record_shaped(line):
             count += 1
@@ -204,19 +204,19 @@ def _finding_fingerprints(
     same ``file:line``, and the merge gate keys on citation+description. Keying
     on the location alone let a stale cross-link citing an OLD defect at
     ``a.py:10`` compare equal to a current review carrying a NEW defect at
-    ``a.py:10`` (review round 8 on #1585).
+    ``a.py:10`` (#1585).
 
     A COUNTER, not a set. Two co-located findings that normalise identically are
     two findings; collapsing them made one deferred record compare equal to two
     current ones, so a review that GREW reported as unchanged and was routed to
-    re-stamping instead of the repeat-deferral brake (round 9 HIGH).
+    re-stamping instead of the repeat-deferral brake.
 
     The description is whitespace-collapsed and case-folded, which is what
     absorbs the difference between the two renderings: the cross-link body
     reflows the text and the verdict does not. It is NOT truncated -- a bound
     made two findings sharing a citation and a long common prefix compare equal
     on exactly the surface where descriptions are long, which is the opposite of
-    an identity (round 9 HIGH).
+    an identity.
     """
 
     section = _severity_findings_text(text, severity, unsectioned_is_all=unsectioned_is_all)
@@ -225,7 +225,7 @@ def _finding_fingerprints(
         # Whitespace-collapsed but NOT case-folded. Reflow changes whitespace and
         # never case, so folding absorbed nothing the collapse did not already
         # absorb -- while making ``Use PATH`` and ``Use Path`` one finding, which
-        # is two distinct findings at one citation compared equal (round 10).
+        # is two distinct findings at one citation compared equal.
         description = _unwrap_description(" ".join(rest.split()))
         fingerprints[citation + "|" + description] += 1
     return fingerprints

@@ -1,6 +1,6 @@
 """Which ATTEMPT published a status, and does a signature repeat across them?
 
-Split out of ``ci_janitor_lane_evidence.py`` (agent-review MEDIUM: that module
+Split out of ``ci_janitor_lane_evidence.py`` (that module
 exceeded the 400-line cap) — this half answers "how many PROVABLY DISTINCT
 attempts saw this failure?", a self-contained question ``ci_janitor_lane_evidence``
 then reads a verdict out of. See that module's docstring for the shape of the
@@ -37,7 +37,7 @@ UNKNOWN_RUN = "run:unknown"
 #: The key of the SYNTHETIC entry ``_finalize_groups`` appends to keep a
 #: stood-down row's unparseable evidence visible. It names no attempt, so it is
 #: its own key rather than ``UNKNOWN_RUN``: a caller counting attempts must be
-#: able to tell it from a real one by structure (agent-review LOW, #1873).
+#: able to tell it from a real one by structure (#1873).
 DROPPED_UNPARSEABLE = "run:dropped-unparseable"
 
 
@@ -47,7 +47,7 @@ class Readability(Enum):
     Three states, not a boolean, because "could not be parsed" and "named no
     test" were one ``True`` and were both reported as unreadable: ``FAILED:
     quality`` -- the normal shape of a lane that died before pytest's short
-    summary -- raised a false incompleteness alarm (agent-review MEDIUM, #1873).
+    summary -- raised a false incompleteness alarm (#1873).
     """
 
     #: A clean, fully resolved, non-empty node-id set.
@@ -63,7 +63,7 @@ class Readability(Enum):
 def run_identity(entry: dict[str, Any]) -> str:
     """Which ATTEMPT published this status.
 
-    AGENT-REVIEW HIGH on #8408 round 3. Counting STATUS ROWS re-opened, by
+    #8408. Counting STATUS ROWS re-opened, by
     another route, the very defect the repetition rule closed: several lanes of
     ONE workflow run each publish a ``ci-lane-failure`` before the fleet-wide
     fail-fast cancels the run, so two lanes naming the same test in a SINGLE
@@ -134,33 +134,32 @@ def group_by_attempt(
     failure. Signatures are UNIONED within an attempt, which is what makes two
     lanes of one run a single observation. ``had_unreadable_row`` is True when
     at least one of that attempt's OWN lanes had an UNPARSEABLE description
-    (``description_is_diagnostic``; agent-review MEDIUM: unioning an empty set into
+    (``description_is_diagnostic``; unioning an empty set into
     an otherwise-readable attempt is a silent no-op, so a truncated lane
     sitting beside a readable one in the SAME attempt left no trace at all —
     ``_single_verdict`` could not tell "this attempt's history is complete"
     from "part of it was unreadable and might have hidden a repeat").
 
-    AGENT-REVIEW HIGH on this PR, three times. An unidentified row — no
-    ``target_url`` at all, or a known run with no attempt segment — cannot be
-    told apart from a KNOWN attempt of the SAME run, so it must never
-    independently corroborate one. The first attempted fix folded it into
-    "the run's known bucket", singular, wrong the moment a run has TWO known
-    attempts (assigns it to whichever bucket was scanned first). The second
-    fix collapsed EVERY unidentified row into ONE GLOBAL bucket regardless of
-    run id — which threw away real information: a run id IS proof of
-    distinctness even without an attempt segment (``gh run rerun`` cannot
-    change a status's run id), so two legacy statuses naming DIFFERENT known
-    runs (``/actions/runs/9`` vs. ``/actions/runs/8``) are two genuinely
-    separate observations, not one. Rows are now bucketed by their FULL key
-    (so different runs never share a bucket); a bucket is dropped from
-    corroboration only when it cannot be PROVED distinct from some other
-    bucket in the same failure set.
+    An unidentified row — no ``target_url`` at all, or a known run with no
+    attempt segment — cannot be told apart from a KNOWN attempt of the SAME
+    run, so it must never independently corroborate one. The first attempted
+    fix folded it into "the run's known bucket", singular, wrong the moment a
+    run has TWO known attempts (assigns it to whichever bucket was scanned
+    first). The second fix collapsed EVERY unidentified row into ONE GLOBAL
+    bucket regardless of run id — which threw away real information: a run id
+    IS proof of distinctness even without an attempt segment (``gh run
+    rerun`` cannot change a status's run id), so two legacy statuses naming
+    DIFFERENT known runs (``/actions/runs/9`` vs. ``/actions/runs/8``) are
+    two genuinely separate observations, not one. Rows are now bucketed by
+    their FULL key (so different runs never share a bucket); a bucket is
+    dropped from corroboration only when it cannot be PROVED distinct from
+    some other bucket in the same failure set.
 
-    THE FOURTH FIX (agent-review HIGH, round 14) corrected what "proved
-    distinct" means for the RUN-LESS bucket. A run id is the only thing that
-    ever proves two buckets apart, so a row carrying none is no more distinct
-    from a LEGACY run-bearing row than from an identified one -- yet the rule
-    stood it down only when an IDENTIFIED attempt existed. Two rows naming the
+    THE FOURTH FIX corrected what "proved distinct" means for the RUN-LESS
+    bucket. A run id is the only thing that ever proves two buckets apart, so
+    a row carrying none is no more distinct from a LEGACY run-bearing row than
+    from an identified one -- yet the rule stood it down only when an
+    IDENTIFIED attempt existed. Two rows naming the
     same test, one on ``/actions/runs/9`` and one with no ``target_url`` at
     all, therefore read as two attempts and marked the head deterministic,
     suppressing a rerun that should have run. ``UNKNOWN_RUN`` now stands aside
@@ -250,12 +249,12 @@ def _finalize_groups(
             continue
         result.append((key, frozenset(legacy[key]), legacy_unreadable[key]))
     if dropped_diagnostic:
-        # agent-review MEDIUM: correctly excluded from corroboration, but its
-        # UNREADABILITY must still be visible -- a role the round-14 widening
-        # above leaves untouched, so standing MORE buckets down never makes
-        # their unreadable evidence invisible. An empty-signature entry
-        # cannot ever win `repeated_signature` or shift a `deterministic`
-        # verdict, so it is safe to add even though it names no real attempt.
+        # Correctly excluded from corroboration, but its
+        # UNREADABILITY must still be visible -- a role the widening above
+        # leaves untouched, so standing MORE buckets down never makes their
+        # unreadable evidence invisible. An empty-signature entry cannot ever
+        # win `repeated_signature` or shift a `deterministic` verdict, so it
+        # is safe to add even though it names no real attempt.
         result.append((DROPPED_UNPARSEABLE, frozenset(), True))
     return result
 
@@ -263,10 +262,10 @@ def _finalize_groups(
 def signatures(description: str) -> frozenset[str]:
     """What this observation claims failed.
 
-    AGENT-REVIEW HIGHs on #8408 rounds 5 and 6. A regex that read characters
-    INSIDE a parameter as structural merged ``t[value=1]`` with ``t[value=2]``;
-    a whitespace split then merged ``t[foo] bar]`` with ``t[foo] baz]`` on their
-    common balanced prefix. Both manufactured the repetition that marks a head
+    #8408. A regex that read characters INSIDE a parameter as structural merged
+    ``t[value=1]`` with ``t[value=2]``; a whitespace split then merged ``t[foo]
+    bar]`` with ``t[foo] baz]`` on their common balanced prefix. Both
+    manufactured the repetition that marks a head
     deterministic and refuses its reruns forever.
 
     AN UNRESOLVED PARSE FALLS BACK TO THE WHOLE DESCRIPTION, never to partial
@@ -278,13 +277,13 @@ def signatures(description: str) -> frozenset[str]:
     back to its whole text for the same reason: ``t[foo] b.py::u[x]`` and
     ``t[foo] b.py::u[y]`` must not repeat on a shared ``t[foo]`` that may be a
     cut-off id. The exact text holds —
-    UNLESS the identical bytes are themselves an ELISION (agent-review HIGH on
-    this PR). ``ci-lane-fail-fast.sh`` caps every description at 140 characters
-    with a trailing ``...``, so two DIFFERENT full ids that happen to share
-    their first ~137 characters are truncated to the SAME text — the differing
-    suffix is exactly what was cut off, so matching that truncated text proves
-    nothing. An elided description therefore contributes NO signature at all:
-    it can never self-corroborate, with itself or with anything else.
+    UNLESS the identical bytes are themselves an ELISION.
+    ``ci-lane-fail-fast.sh`` caps every description at 140 characters with a
+    trailing ``...``, so two DIFFERENT full ids that happen to share their first
+    ~137 characters are truncated to the SAME text — the differing suffix is
+    exactly what was cut off, so matching that truncated text proves nothing. An
+    elided description therefore contributes NO signature at all: it can never
+    self-corroborate, with itself or with anything else.
     ``ci_janitor_lane_evidence._classify_failures`` separately reports
     ``indeterminate`` — not a false ``single`` — when EVERY attempt's
     contribution is empty this way.
@@ -309,7 +308,7 @@ def description_readability(description: str) -> Readability:
     AND a bracket-imbalance ``Unresolved`` or a line that could be one id or
     several (``signatures`` still returns the non-empty raw-text fallback, which
     legitimately corroborates -- "exact text is the coarsest honest signal" --
-    but its single ids are not certain; agent-review MEDIUM). A blank description
+    but its single ids are not certain). A blank description
     is unparseable too: it says nothing at all. A readable description that names
     no test is ``NO_NODE_ID``, a different state with a different meaning.
     """

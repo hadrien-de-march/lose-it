@@ -94,7 +94,7 @@ class PostgresAdapter(PostgresRoleChanges):
 
     def _database_bytes(self, conninfo: str) -> int:
         # Sizing ONE database named after the dataset undercounted the rest, and failed
-        # every tick when no database had that name (review of hstack#1774, round 10).
+        # every tick when no database had that name (hstack#1774).
         raw = self._query(conninfo, CLUSTER_BYTES_SQL, what=f"cluster_size({conninfo})")
         try:
             return int(raw)
@@ -112,7 +112,7 @@ class PostgresAdapter(PostgresRoleChanges):
 
         A seed runs on a fresh host (no cluster) or right after the local server
         was stopped (demote, `--reseed`), so asking the local SERVER failed on
-        every real seed path (round 3 of hstack#1774). The binaries are what the
+        every real seed path (hstack#1774). The binaries are what the
         base backup will be started with, so they are the right thing to compare.
         """
         if running:
@@ -152,7 +152,7 @@ class PostgresAdapter(PostgresRoleChanges):
         """Free disk against 3x the measured cluster, both numbers named."""
         size = self._database_bytes(self.peer_conninfo)
         # The nearest directory that EXISTS: on a fresh host the data dir's parent
-        # may not yet, and a bare FileNotFoundError crashed the tick (round 6).
+        # may not yet, and a bare FileNotFoundError crashed the tick.
         where = next((p for p in (self.data_dir, *self.data_dir.parents) if p.exists()), Path("/"))
         try:
             free = shutil.disk_usage(where).free
@@ -185,7 +185,7 @@ class PostgresAdapter(PostgresRoleChanges):
 
         `pg_current_wal_lsn()` fails on a server in recovery, so asking it of the
         PEER from the primary -- where the peer is the standby -- degraded every
-        healthy holder tick (review of hstack#1774, round 2). The primary knows
+        healthy holder tick (hstack#1774). The primary knows
         its standby's replay position itself, in `pg_stat_replication`.
         """
         in_recovery = self._query(self.local_conninfo, "SELECT pg_is_in_recovery()", what="is_in_recovery")
@@ -230,7 +230,7 @@ class PostgresAdapter(PostgresRoleChanges):
         except ValueError as error:
             # A replica before its first replay has a NULL replay LSN, rendered
             # as an empty field. Letting ValueError escape crashed the tick
-            # instead of degrading it (round 1 of hstack#1774).
+            # instead of degrading it (hstack#1774).
             raise AdapterError(
                 f"the servers reported a lag this run cannot read ({raw!r}); a replica that has "
                 f"not replayed anything yet reports a null LSN, which is a state to report, not "
@@ -244,7 +244,7 @@ class PostgresAdapter(PostgresRoleChanges):
 
         A push seed is a holder with no cluster; Postgres seeds only by the
         replica pulling, so running it would pull FROM THE REPLICA over the lease
-        (round 3 of hstack#1774). The allowance is the caller's to give (round 2).
+        (hstack#1774). The allowance is the caller's to give.
         """
         if direction != "pull":
             raise AdapterError(
@@ -306,7 +306,7 @@ class PostgresAdapter(PostgresRoleChanges):
         )
         # RELOADED before the slot exists: `ALTER SYSTEM` changes nothing until
         # the server re-reads it, so a slot created in between is born unbounded
-        # on a default server (round 1 of hstack#1774).
+        # on a default server (hstack#1774).
         self._run(["psql", self.peer_conninfo, "-tAc", "SELECT pg_reload_conf()"],
              what="reloading so the slot bound is in effect", timeout=120)
         self._run(
@@ -320,7 +320,7 @@ class PostgresAdapter(PostgresRoleChanges):
         """A base backup costs the peer's cluster size; a sync costs the lag.
 
         A measurement that FAILS is raised, not turned into ``None`` (which means
-        "unknowable"): the agent records it and a metered host refuses (round 3).
+        "unknowable"): the agent records it and a metered host refuses.
         """
         if seeding:
             return self._database_bytes(self.peer_conninfo)
@@ -338,7 +338,7 @@ class PostgresAdapter(PostgresRoleChanges):
             # The HOLDER's tick: a report, not a refusal. A Postgres holder is
             # the primary, which does not push because the standby pulls, so
             # there is nothing to drive and something to observe. Refusing
-            # degraded every normal primary tick (round 1 of hstack#1774).
+            # degraded every normal primary tick (hstack#1774).
             behind, seconds = self.lag()
             return Transfer(0, self.position(dataset), f"primary; peer {behind}B / {seconds:.0f}s behind")
         state = self._slot_state()
@@ -352,7 +352,7 @@ class PostgresAdapter(PostgresRoleChanges):
         behind, seconds = self.lag()
         # ZERO bytes moved: streaming happens in the background and this tick
         # moved nothing itself. Charging "bytes behind" would bill a transfer that
-        # did not happen here (round 1 of hstack#1774).
+        # did not happen here (hstack#1774).
         return Transfer(0, self.position(dataset), f"replica; {behind}B / {seconds:.0f}s behind")
 
     def _slot_state(self) -> str:
@@ -384,7 +384,7 @@ class PostgresAdapter(PostgresRoleChanges):
 
 
 def _build(dataset: str, options: Mapping[str, object]) -> PostgresAdapter:
-    """Registered so a dataset naming `postgres` resolves to this adapter (round 1 of hstack#1774)."""
+    """Registered so a dataset naming `postgres` resolves to this adapter (hstack#1774)."""
     return PostgresAdapter(
         dataset=dataset,
         data_dir=Path(require_option(options, "data_dir", "postgres")).expanduser(),

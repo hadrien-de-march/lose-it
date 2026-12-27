@@ -162,10 +162,9 @@ def _citation_count(block: str) -> int:
 
     Narrowing the inference to a SHAPE test — count an off-leading bracket when
     it carries a path separator or a trailing ``:<line>`` — was the first fix
-    here, and review round 1 produced its counterexample immediately:
-    ``Literal["read/write"]`` carries a slash. So does ``Annotated[str,
-    "a/b"]``. Sharpening further just moves the counterexample; the inference is
-    deleted instead.
+    here, and it has a counterexample: ``Literal["read/write"]`` carries a
+    slash. So does ``Annotated[str, "a/b"]``. Sharpening further just moves the
+    counterexample; the inference is deleted instead.
 
     That makes this count provably equal to ``len(_finding_records(block))``:
     there a bullet is the first ``-`` line and each one opening with a bracket,

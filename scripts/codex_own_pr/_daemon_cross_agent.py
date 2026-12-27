@@ -50,8 +50,7 @@ def _daemon_agent_identity_is_explicit(repo_root: str, normalized_agent: str) ->
     ``resolve_daemon_agent`` would produce. Without this canonicalization,
     ``the deferral flow`` resolves ``morpheus`` and creates
     ``morpheus/...`` while this guard still treats ``imu-nerona`` as
-    the env identity and refuses to own the resulting PR (#423 review
-    MEDIUM).
+    the env identity and refuses to own the resulting PR (#423).
     """
     env_raw = os.environ.get("OWN_PR_DAEMON_AGENT", "")
     env_agent = normalize_agent_identity(canonical_agent_slug(repo_root, env_raw))
@@ -146,7 +145,7 @@ def _owner_from_prefix(trimmed: str, repo_root: str) -> tuple[str | None, str]:
     # here, the launch-time boundary still rejected mapped prefixes
     # as foreign even though ``resolve_head_ref_owner_identity``
     # accepts them — re-introducing the very gap #462 blocker 3
-    # was meant to close (PR #469 round-1 review HIGH).
+    # was meant to close (PR #469).
     mapped = _repo_domain_prefix_owner(repo_root, owner_slug)
     if mapped:
         owner = normalize_agent_identity(mapped)
@@ -299,11 +298,11 @@ def _refuse_foreign_pr(
     # agent roster, pass-through otherwise) let any non-roster
     # prefix bypass the boundary, which is exactly the
     # cross-owner stomp the check is meant to prevent
-    # (hstack#353; surfaced on QTP#1719 round-3 review HIGH).
-    # Refuse the foreign PR. Posting the ``AGENT HANDOFF`` comment is gated
-    # (default OFF, operator directive 2026-07-19) — see
-    # ``_cross_agent_handoff_comment_enabled``; the boundary itself always
-    # holds (we still skip + exclude, and the caller returns False).
+    # (hstack#353; surfaced on QTP#1719). Refuse the foreign PR. Posting
+    # the ``AGENT HANDOFF`` comment is gated (default OFF, operator
+    # directive 2026-07-19) — see ``_cross_agent_handoff_comment_enabled``;
+    # the boundary itself always holds (we still skip + exclude, and the
+    # caller returns False).
     logger.warning(
         "cross_agent_pr_skip pr=%d branch_owner=%s daemon_agent=%s head_ref=%s",
         pr_number, branch_owner, my_agent, head_ref,

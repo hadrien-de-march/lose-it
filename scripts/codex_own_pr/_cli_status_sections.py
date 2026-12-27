@@ -100,7 +100,7 @@ def _render_blockers_footer(
     they scroll to the bottom of a long status dump.
     """
     any_blocker_printed = _print_blocker_sections(pending_user_decisions, blockers_by_class)
-    # hstack#351 round-10 (option C): probe-degraded PRs render in
+    # hstack#351 (option C): probe-degraded PRs render in
     # a dedicated section so the blocker taxonomy stays accurate
     # (``BLOCKER_DAEMON`` would imply merge-blocked) while operators
     # still see degradation with the underlying gh cause.

@@ -6,7 +6,7 @@
 # itself. It was split out of the guard when that file passed the fleet's
 # 400-line limit for new production files (546 lines) — extracting only the
 # reporting half, as the review suggested, would have left 419 and still failed
-# the cap, so the checks moved too (agent-review MEDIUM on hstack#1818).
+# the cap, so the checks moved too (hstack#1818).
 #
 # The guard keeps the shared state (``offences``, ``offending_config_keys``,
 # ``partial_clone_offences``) and ``main``. Sourcing runs these definitions in
@@ -73,7 +73,7 @@ _check_partial_clone_extension() {
 # SHADOWED ``false`` next to the real ``true``, and the same key twice in
 # ``offending_config_keys``, so the advertised repair printed its ``--unset``
 # twice and the second exits 5 under ``set -euo pipefail``, aborting the rest of
-# the repair (agent-review MEDIUM on hstack#1818, round 2).
+# the repair (hstack#1818).
 _check_promisor_remotes() {
   local output rc=0 line key seen=" "
   output="$(_git config --get-regexp '^remote\..*\.(promisor|partialclonefilter)$')" || rc=$?

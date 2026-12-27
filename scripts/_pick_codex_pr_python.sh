@@ -39,7 +39,7 @@ _codex_pr_pick_python() {
   # the version probe a stale ``CODEX_PR_PYTHON=/usr/bin/python3`` on
   # macOS (3.9.6) bypasses the loud guard below and lets each launcher
   # hit the ``datetime.UTC`` import failure this helper exists to
-  # prevent (#635 review MEDIUM).
+  # prevent (#635).
   if [[ -n "${CODEX_PR_PYTHON:-}" ]] && _codex_pr_python_is_supported "$CODEX_PR_PYTHON"; then
     return 0
   fi

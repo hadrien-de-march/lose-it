@@ -29,7 +29,7 @@ fi
 
 payload="$(cat)"
 # The GitHub fence context comes from this payload only: an inherited value would let the environment the
-# agent runs in open the fence (review of #3587, round 4).
+# agent runs in open the fence (#3587).
 unset _HSTACK_FENCE_CONTEXT
 unset _HSTACK_FENCE_GH_REPOS
 
@@ -143,7 +143,7 @@ UNDECIDABLE_WRAPPER_OPTION = 4
 # it is what turns a name into permission to SKIP tokens: with a local env that
 # reads -u as valueless, ./env -u git reset --hard origin/main really runs the
 # forbidden reset, while a walker trusting the name consumed git as the value of
-# -u and graded the remainder safe (agent-review HIGH on #1558). What such a
+# -u and graded the remainder safe (#1558). What such a
 # program does cannot be known from a command line, so the form is refused.
 # The BARE word is NOT refused by this verdict: it is the ordinary spelling of
 # every one of these wrappers, and refusing it would be a blanket refusal of
@@ -209,7 +209,7 @@ PIPELINE_TOKENS = frozenset({"|", "|&"})
 # Operators that already STATE how a segment relates to what follows, so a
 # pipeline-member group must not stamp over them: the recorded operator would
 # then not be the one that ended the segment, which is the single thing this
-# field promises (agent-review DESIGN_CONFLICT on hstack#1732).
+# field promises (hstack#1732).
 #
 # A DENYLIST, not an allowlist of the replaceable ones. The two directions
 # fail differently: a replaceable separator missing from an allowlist would
@@ -457,7 +457,7 @@ LIVE_GIT_ALIAS_LOOKUP_CONTEXT_SAFE_COMMANDS = frozenset(
 # Every whitelist regex in this program is applied with ``fullmatch`` and
 # carries no ``$``: in Python ``$`` also matches BEFORE a final newline, so
 # ``.match`` against a ``$``-anchored pattern accepted text ending in one,
-# and a newline is a command separator (round-19 review of hstack#1639).
+# and a newline is a command separator (hstack#1639).
 # ``re.DOTALL`` lets an assignment value span lines, as a quoted one may.
 ASSIGNMENT_PREFIX_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 SHELL_ALIAS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -479,10 +479,10 @@ SHELL_BINARIES = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
 # A word outside these tables may end option parsing or swallow the next word --
 # zsh's ``-b`` ends options, so in ``zsh -f -s -b -n`` the ``-n`` is a
 # POSITIONAL argument and zsh runs its standard input, while a walk that knew
-# only ``-``/``--`` as terminators read noexec and allowed it (agent-review HIGH
-# on #1609, round 45). Adding ``b`` would have been the next round's finding,
-# so the rule is closed instead: a word this table does not name leaves the
-# script descriptor UNKNOWN and the body is inspected.
+# only ``-``/``--`` as terminators read noexec and allowed it (#1609). Adding
+# ``b`` would have been the next round's finding, so the rule is closed instead:
+# a word this table does not name leaves the script descriptor UNKNOWN and the
+# body is inspected.
 #
 # Each letter is either one the walk MODELS (``c``, ``n``, ``s``, ``o``/``O``,
 # and ``D`` where it dumps) or a PLAIN flag measured on this host -- /bin/bash
@@ -493,10 +493,10 @@ SHELL_BINARIES = frozenset({"ash", "bash", "dash", "ksh", "sh", "zsh"})
 # letters plain in EVERY measured shell, including Linux dash, because the name alone does not say
 # which shell it is on a consumer's machine. The tests re-measure every row.
 #
-# Round 48 closed the rule one level further: a MODELLED letter was still given
+# The rule goes one level further: a MODELLED letter was still given
 # one meaning in every shell. ``O`` took the next word everywhere because bash's
 # does, and in zsh it is a plain flag, so ``zsh -n -O +n`` hid the ``+n`` that
-# re-enables execution (agent-review HIGH on #1609, round 47). So the letters
+# re-enables execution (#1609). So the letters
 # that take a VALUE are per shell as well (``_SHELL_VALUE_LETTERS``), and ``O``
 # is modelled only where it was measured to take one.
 _POSIX_PLAIN_SHELL_LETTERS = "aefilmuvxCE"
@@ -535,7 +535,7 @@ MEASURED_SHELL_LONG_OPTIONS = {
 # ``_long_option_name`` normalises to. The same closure for NAMED options: the
 # walk read ``exec`` as the inverse of noexec in zsh only, and ksh's ``exec``
 # is that same switch, so ``ksh -n -o exec`` ran a body the walk read as
-# noexec (agent-review HIGH on #1609, round 47). A name not listed for the
+# noexec (#1609). A name not listed for the
 # shell leaves the descriptor unknown. The PLAIN names were measured like the
 # plain letters -- accepted under both signs, execution unchanged, the next word
 # not swallowed, options not ended -- on every shell; the modelled ones were
@@ -617,10 +617,10 @@ _PROCESS_SUBSTITUTION_PLACEHOLDER = "/dev/fd/63"
 # ``!`` / ``|``) are redirections too: zsh -- the shell that runs this hook's input
 # on the fleet machines -- executes ``>! /dev/null <merge>`` as the merge, and
 # a table without them read ``!`` as a word and the merge as its argument
-# (agent-review HIGH on #1680, round 43). Measured: every form below runs in zsh.
+# (#1680). Measured: every form below runs in zsh.
 # ...and its combined forms (``>>&`` appends both streams; ``>&|``, ``>>&!``,
 # ``>>&|`` add the clobber flags), each measured to run in zsh as well
-# (agent-review HIGH on #1680, round 44).
+# (#1680).
 ZSH_CLOBBER_REDIRECTIONS = frozenset({
     ">!", ">>!", ">&!", ">>|", "&>!", "&>>!", "&>|", "&>>|", ">>&", ">>&!", ">>&|", ">&|",
 })
@@ -653,14 +653,14 @@ class Token:
     # as an argument. Without this the classifier split there, put the rest of
     # the line in command position, and refused a safe command -- the very
     # false refusal this PR exists to remove, surviving in its narrowest form
-    # (agent-review HIGH on #1680).
+    # (#1680).
     quoted: bool = False
     # Whether this token began IMMEDIATELY after the previous one, with no blank
     # between. bash needs this for exactly one thing and it matters here for the
     # same one: a file descriptor binds to a redirection only when ATTACHED, so
     # ``2>/dev/null`` redirects fd 2 while ``2 > /dev/null`` passes ``2`` as an
     # argument and redirects fd 1. Without it the classifier ate the ``2`` in
-    # both, which refused an ordinary command (agent-review HIGH on #1680).
+    # both, which refused an ordinary command (#1680).
     attached: bool = False
     # Whether NO blank separated this token from the text before it, whatever
     # that text was. ``attached`` above cannot answer this: it records whether a
@@ -680,7 +680,7 @@ class Token:
     # comment, and consuming the parentheses THEN swallowed the command lines
     # between them -- ``!(( X=1 # )); ( (`` newline ``gh pr merge 123``
     # newline ``))`` reached the classifier as one arithmetic segment and was
-    # allowed (agent-review HIGH on hstack#1732 round 23).
+    # allowed (hstack#1732).
     arithmetic: str = ""
     # The command text of every substitution inside this word. A substitution
     # RUNS what it contains, so those bytes are a command line and not the text
@@ -688,11 +688,11 @@ class Token:
     # file that knows where those bodies begin and end, so it keeps them rather
     # than discarding them and leaving a second scanner to re-derive them from
     # the raw text. Throwing the contents away is what stopped the guard from
-    # seeing `echo $(gh pr merge 123)` (agent-review round 8 on hstack#1558;
-    # hstack#1598 review). The bodies are found by ``executable_regions``, the
-    # ONE scanner that knows which constructs run: a parameter-expansion
-    # default, an arithmetic expansion and a double-quoted span are descended
-    # into, and a quoted or escaped opener is text.
+    # seeing `echo $(gh pr merge 123)` (hstack#1558, hstack#1598). The bodies
+    # are found by ``executable_regions``, the ONE scanner that knows which
+    # constructs run: a parameter-expansion default, an arithmetic expansion
+    # and a double-quoted span are descended into, and a quoted or escaped
+    # opener is text.
     nested: tuple = ()
     # The command text of every substitution written inside an array SUBSCRIPT
     # in this word. Kept APART from ``nested`` because it is a different claim:
@@ -705,7 +705,7 @@ class Token:
     # $X may become several words or none. The two are different facts and the
     # word model keeps both: inferring splitting from ``dynamic`` invented
     # readings bash cannot produce and refused a benign quoted expansion
-    # (agent-review round 6 on hstack#1558).
+    # (hstack#1558).
     splits: bool = False
     # The first LITERAL character of the word, when the word demonstrably
     # begins with one; empty when the word opens with an expansion, so its
@@ -713,7 +713,7 @@ class Token:
     # answers the one question asked of it -- whether the word can expand to
     # an OPTION, a word that begins with a dash -- and it is RECORDED by the
     # tokenizer because the joined literal text cannot say WHERE its
-    # characters sat (round-19 review on hstack#1558).
+    # characters sat (hstack#1558).
     lead: str = ""
     # The name this word ASSIGNS, when it opens with an UNQUOTED literal
     # ``NAME=``; empty otherwise. That is the one spelling bash reads as an
@@ -737,7 +737,7 @@ class Token:
     # quotes: ``${U:-${V:=word}}`` assigns V when U is unset. Kept apart from
     # ``expansions`` because the two answer different questions -- that one
     # is what the VALUE of the word may be, read from the outer operator, and this
-    # one is every place the word may ASSIGN a variable (hstack#1640 round 7).
+    # one is every place the word may ASSIGN a variable (hstack#1640).
     effects: tuple = ()
     # The source text of the word exactly as written, quotes and all, minus
     # line continuations. The value reader evaluates it (``_evaluate``):
@@ -765,7 +765,7 @@ class Token:
     # True only for the PLAIN ``NAME=value`` form: the only one whose value
     # is the text after the ``=``. An append or an element assignment changes
     # NAME by a value this program would have to compute, so it proves nothing
-    # and only unproves NAME (round-27 review of hstack#1639).
+    # and only unproves NAME (hstack#1639).
     assignment_plain: bool = False
     # True when an expansion in the word can ASSIGN a variable in the current
     # shell: arithmetic (``$((X=1))``, ``$[X=1]``) or a ``${X=...}`` /
@@ -773,7 +773,7 @@ class Token:
     may_assign: bool = False
     # True when every expansion in the word is a plain ``$NAME`` / ``${NAME}``
     # read -- no operator, no substitution of any kind. The proof ALLOWLIST
-    # keeps a value only across words like this (hstack#1639 round 29).
+    # keeps a value only across words like this (hstack#1639).
     reads_only: bool = True
 
 @dataclass(frozen=True)
@@ -795,9 +795,9 @@ def _segment_scan_memo_key(segment: list[Token], keywords: dict) -> tuple:
     Deliberately has no unhashable-value fallback. Every value here is a frozen
     dataclass, bool, tuple, Path or str-to-str mapping, so a TypeError cannot
     fire; and if one somehow did, silently degrading to an uncached scan would
-    restore the exponential hang with no diagnostic (review MEDIUM on
-    hstack#1601). An exception out of the classifier is caught by the bash
-    wrapper and BLOCKS, so the loud path is also the closed one.
+    restore the exponential hang with no diagnostic (hstack#1601). An exception
+    out of the classifier is caught by the bash wrapper and BLOCKS, so the loud
+    path is also the closed one.
     """
     items = []
     for name in sorted(keywords):
@@ -821,7 +821,7 @@ def memoized_segment_scan(function):
     definition, so caching it unconditionally skipped a registration the
     uncached call would have performed: an alias DEFINED, unaliased, then
     redefined stopped being recognised, and a destructive command behind it
-    flipped from blocked to allowed (review HIGH on hstack#1601).
+    flipped from blocked to allowed (hstack#1601).
 
     So the cache stores a result only when rebuilding the key AFTER the call
     yields the same key -- i.e. when the call was observably side-effect free.
@@ -874,7 +874,7 @@ class PersistentCommandEnvironmentState:
 
 # Backslash escapes, ONE table per context, measured on bash 5.3.9 and
 # /bin/bash 3.2.57 (and zsh 5.9 for echo) with every probe below written as
-# ``<backslash><probe>Z`` (hstack#1885, review of #2095). Each context has a
+# ``<backslash><probe>Z`` (hstack#1885, #2095). Each context has a
 # grammar of its own, and reading one with another's rules hides a command:
 # a printf FORMAT stops ``<bs>0NN`` at three digits counting the 0, so
 # ``<bs>0122`` is a newline then ``2``, while ``%b`` and ``echo -e`` read the
@@ -1016,7 +1016,7 @@ def decode_ansi_c_quoted_text(text: str) -> str:
     # on 3.2.57 and 5.x, both report length 2. Keeping the NUL and everything
     # after it read the word as a long opaque one, no guarded command was seen,
     # and ``eval $'g\0junk'h pr merge 123`` classified OK while bash ran the
-    # merge (agent-review HIGH on hstack#1639).
+    # merge (hstack#1639).
     return decoded[0].split("\x00", 1)[0]
 
 
@@ -1067,8 +1067,7 @@ def read_backtick_substitution_text(command: str, index: int) -> tuple[str, int]
 
 def _after_continuations(command: str, index: int) -> int:
     # bash removes backslash-newline before it recognises an operator, so the
-    # second paren of ``((`` may stand after any number of them (agent-review
-    # HIGH on #1680, round 37).
+    # second paren of ``((`` may stand after any number of them (#1680).
     while command.startswith("\\\n", index):
         index += 2
     return index
@@ -1077,9 +1076,9 @@ def _after_continuations(command: str, index: int) -> int:
 def _opens_process_substitution(command: str, index: int) -> bool:
     # ``<`` or ``>`` whose paren may stand after backslash-newlines: bash
     # strips those before it recognises the opener, so ``<\``, newline,
-    # ``(true)`` is the substitution ``<(true)`` (agent-review HIGH on
-    # #1680, round 45). zsh reads the same text as a redirection and a
-    # glob, which runs nothing; the bash reading is the one that can.
+    # ``(true)`` is the substitution ``<(true)`` (#1680). zsh reads the
+    # same text as a redirection and a glob, which runs nothing; the bash
+    # reading is the one that can.
     return command[index] in "<>" and command.startswith("(", _after_continuations(command, index + 1))
 
 
@@ -1110,7 +1109,7 @@ def dollar_expansion_end(command: str, index: int) -> int:
     # ``$`` is text). A line CONTINUATION between the dollar and its opener is
     # removed by bash before it recognises the expansion, so ``$\<newline>(``
     # IS ``$(`` -- and reading the raw next character saw a lone dollar and
-    # walked past a real command substitution (agent-review HIGH on #1680).
+    # walked past a real command substitution (#1680).
     start_of_expansion = index
     index = _after_continuations(command, index)
     end_index = skip_parameter_expansion(command, index)
@@ -1186,7 +1185,7 @@ def _prefix_operator(body: str) -> str:
     Both characters are ALSO special parameters, and bash reads them as the
     parameter whenever an operator follows: ``${!:-word}`` is ``$!`` with a
     default and ``${#:+word}`` is ``$#`` with an alternate, both of which run
-    their word (hstack#1640 round 13). The one exception is a length of a
+    their word (hstack#1640). The one exception is a length of a
     one-character special: ``${#-}`` and ``${#?}`` are the lengths of ``$-``
     and ``$?``, measured in bash.
     """
@@ -1201,7 +1200,7 @@ def _prefix_operator(body: str) -> str:
 # run of digits (``${10}``), or one special character. A positional or special
 # parameter takes the SAME operators as a named one -- ``${1:-word}`` runs its
 # word exactly as ``${V:-word}`` does -- so it is parsed by the same rule and
-# never collapsed to an opaque record (hstack#1640 round 12).
+# never collapsed to an opaque record (hstack#1640).
 _BRACED_PARAMETER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!0-])(.*)", re.S)
 
 
@@ -1215,7 +1214,7 @@ def _braced_parameter_record(body: str) -> tuple:
         return (name, "other", "")
     if prefix:
         # An indirect expansion keeps its operator: ``${!N:=word}`` ASSIGNS the
-        # variable N names (hstack#1640 round 28).
+        # variable N names (hstack#1640).
         for operator in _PARAMETER_OPERATORS:
             if tail.startswith(operator):
                 return (name, "!" + operator, tail[len(operator):])
@@ -1241,7 +1240,7 @@ def parameter_expansions_in(region: str, inside_double_quotes: bool, nested: boo
     With ``nested`` the scan also descends into the braces of every
     parameter expansion, under the same quoting flag, because bash expands
     the word inside ``${U:-...}`` and an assigning default written there
-    assigns exactly as one written at the top does (hstack#1640 round 7).
+    assigns exactly as one written at the top does (hstack#1640).
     Without it the scan stops at the outer expansion: what the COMMAND WORD
     may become is read from the outer operator alone. A nested scan also
     records, as a fourth field, whether the expansion sat inside double
@@ -1365,7 +1364,7 @@ def read_double_quoted_word(command: str, index: int) -> tuple[str, bool, int, s
 # metacharacters: they delimit a group only when they stand alone in command
 # position, and inside a word they are ordinary characters. Listing them meant
 # ``printf foo{#`` read as a comment, so the closing parenthesis was skipped and
-# a benign command was refused (agent-review HIGH on #1680).
+# a benign command was refused (#1680).
 _COMMENT_PRECEDERS = frozenset(" \t\n;&|()<>")
 
 
@@ -1374,19 +1373,18 @@ def _heredoc_delimiter_quoted_run(command: str, cursor: int) -> tuple:
     # Returns (text, cursor past the closing quote). Quote removal is what bash
     # applies to the delimiter word, so the rules are the word-level ones:
     # single quotes keep every byte; ANSI-C quotes are decoded with the reader
-    # every other ANSI-C word gets (``$'E\x4fF'`` is ``EOF``, round 25); and
+    # every other ANSI-C word gets (``$'E\x4fF'`` is ``EOF``); and
     # inside double quotes a backslash escapes only ``$``, the backquote, the
     # double quote and itself, collapsing ``\\`` to one backslash -- keeping
     # both searched for a terminator spelled ``E\\OF`` where bash looked for
     # ``E\OF``, and the body paren was taken for the substitution close
-    # (agent-review HIGH on #1680, round 26).
+    # (#1680).
     opener = command[cursor]
     if opener == "$":
         # ``$'…'`` is ANSI-C quoting; ``$"…"`` is locale translation, which bash
         # reads as a double-quoted run for the delimiter -- a ``$"EOF"`` delimiter ends at
         # ``EOF`` (bash 5.3 and 3.2). Reading the dollar as a literal looked for
-        # ``$EOF`` and let the body paren close the substitution (agent-review
-        # HIGH on #1680, round 38).
+        # ``$EOF`` and let the body paren close the substitution (#1680).
         if command.startswith(SINGLE_QUOTE, cursor + 1):
             return read_ansi_c_quoted_text(command, cursor + 2)
         cursor += 1
@@ -1397,7 +1395,7 @@ def _heredoc_delimiter_quoted_run(command: str, cursor: int) -> tuple:
         char = command[cursor]
         # A backslash-newline is a LINE CONTINUATION and is removed outright,
         # inside double quotes as in the bare word; it is not an escaped
-        # newline (agent-review HIGH on #1680, round 27).
+        # newline (#1680).
         if opener == DOUBLE_QUOTE and char == "\\" and command.startswith("\n", cursor + 1):
             cursor += 2
             continue
@@ -1417,16 +1415,14 @@ def read_heredoc_delimiter(command: str, index: int, strip_tabs: bool) -> tuple:
     # backslash escape, never a line continuation, which bash removes before
     # the word exists. It answers two questions: a QUOTED EMPTY delimiter (two
     # quotes with nothing between) is a heredoc ending at the first empty line
-    # while a bare operator with nothing after it is not one (agent-review
-    # HIGH on #1680, round 33); and a quoted delimiter turns expansion of the
-    # body OFF (hstack#1640 rounds 18-19).
+    # while a bare operator with nothing after it is not one (#1680); and a quoted
+    # delimiter turns expansion of the body OFF (hstack#1640).
     # The delimiter is the WORD that follows, with its quoting removed, which is
     # how bash matches the terminator line -- ``<<'EOF'``, ``<<"EOF"``,
     # ``<<$'EOF'`` and ``<<EOF`` all end at a line reading exactly ``EOF``.
     # Reading the dollar of an ANSI-C quote as a literal once made ``<<$'EOF'``
-    # look for ``$EOF`` and refuse an ordinary heredoc (agent-review HIGH on
-    # #1680); each quoted run now goes through one reader that applies the
-    # word-level quote-removal rules.
+    # look for ``$EOF`` and refuse an ordinary heredoc (#1680); each quoted run now
+    # goes through one reader that applies the word-level quote-removal rules.
     cursor = index
     while cursor < len(command) and command[cursor] in " \t":
         cursor += 1
@@ -1459,23 +1455,22 @@ def _heredoc_delimiter_piece(command: str, cursor: int):
         # ``<< EO\<newline>F`` is the delimiter ``EOF`` -- appending the
         # newline made the reader miss the terminator, take the body paren
         # for the substitution close, and grade the merge behind it OK
-        # (agent-review HIGH on #1680, round 27).
+        # (#1680).
         return "", cursor + 2, False
     if char == "\\" and cursor + 1 < len(command):
         # QUOTING, exactly like a quote pair: a backslash anywhere in the
         # delimiter word turns the body's expansion off, so a substitution
         # written there only prints. Reporting it as unquoted refused a body
-        # bash merely prints (agent-review HIGH on #1609). The
-        # backslash-NEWLINE case above is a line continuation, which bash
-        # removes while forming the word and which quotes nothing -- that is
-        # why the two are separate branches.
+        # bash merely prints (#1609). The backslash-NEWLINE case above is a
+        # line continuation, which bash removes while forming the word and
+        # which quotes nothing -- that is why the two are separate branches.
         return command[cursor + 1], cursor + 2, True
     # An EXPANSION in the delimiter is part of the WORD and is never
     # performed: bash ends the body at a line reading ``$(x)`` exactly.
     # Stopping at its paren read the delimiter as ``$``, so the terminator
     # never matched, the rest of the input became body, and a push after it
     # was hidden -- while the same stop left ``$(...)`` looking executable
-    # and refused a line that only prints (agent-review HIGH on #1609).
+    # and refused a line that only prints (#1609).
     # The balanced end comes from the scanners the tokenizer already uses.
     if char == "$" and command.startswith(("(", "{"), cursor + 1):
         end = dollar_expansion_end(command, cursor + 1)
@@ -1494,7 +1489,7 @@ def heredoc_terminator_exists(command: str, index: int, delimiter: str, strip_ta
     # operator is believed at all, because ``<<`` is also the arithmetic SHIFT:
     # ``$((1 << 2))`` has no terminator line and treating it as a heredoc ran
     # the reader to end of input and raised, which dropped the whole command to
-    # the weaker raw-text fallback (agent-review HIGH on #1680).
+    # the weaker raw-text fallback (#1680).
     newline = command.find(NEWLINE, index)
     if newline == -1:
         return False
@@ -1601,13 +1596,13 @@ _TIME_OPTIONS = frozenset(("-p", "--"))
 # case. After ``coproc`` the next word may itself be the command; after
 # ``function`` it is always the name. zsh's ``repeat COUNT command`` has the
 # same shape: the count is a word, the command after it may be a reserved
-# word (``repeat 1 case x in x) ...`` runs in zsh; agent-review HIGH on
-# #1680, round 46, where the pattern paren closed the substitution).
+# word (``repeat 1 case x in x) ...`` runs in zsh; #1680, where the pattern paren
+# closed the substitution).
 _NAME_TAKERS = frozenset(("coproc", "function", "repeat"))
 # The one name-taker a COMMAND may follow directly. Read by the tokenizer's
 # command-position reader and by the segmenter alike, so the two halves cannot
 # disagree about the word after ``function``: it is always a NAME, even when it
-# is spelled ``case`` or ``fi`` (agent-review HIGH on hstack#1732 round 23).
+# is spelled ``case`` or ``fi`` (hstack#1732).
 _NAME_TAKERS_A_COMMAND_MAY_FOLLOW = frozenset(("coproc",))
 _BLANKS = frozenset(" \t")
 
@@ -1621,7 +1616,7 @@ def _adjacent_after_continuations(command: str, index: int) -> bool:
     the raw previous byte answered about the newline instead and reported the
     two parens as separated, which segmented an arithmetic evaluation as a
     pipeline -- the assignment inside was modelled as running in a subshell and
-    being discarded, while bash keeps it (agent-review HIGH on hstack#1732).
+    being discarded, while bash keeps it (hstack#1732).
 
     Backslashes are counted for parity rather than assumed: in ``\\\\`` +
     newline the first backslash escapes the SECOND, so the newline is a real
@@ -1660,8 +1655,7 @@ def quoted_region_is_multi_field(region: str) -> bool:
     argv word. The at-expansions are the documented exception: "$@" and
     "${arr[@]}" produce ONE FIELD PER ELEMENT even inside quotes, so
     `set -- pr merge; gh "$@" 123` really runs a merge while a model that reads
-    every quoted word as one word cannot express it (agent-review round 10 on
-    hstack#1558).
+    every quoted word as one word cannot express it (hstack#1558).
 
     "$*" is NOT here: it joins the elements into a single field, which is why
     the measured matrix shows it running no merge.
@@ -1669,7 +1663,7 @@ def quoted_region_is_multi_field(region: str) -> bool:
     # Read from the PARSED expansion, not from characters present somewhere
     # inside it. A nested substitution can EMIT an at-sign as ordinary text --
     # `"$(printf 'AT')"` produces one literal field -- so a raw search refused
-    # a command that splits into nothing (agent-review round 13 on #1558).
+    # a command that splits into nothing (#1558).
     index = 0
     while index < len(region):
         if region[index] == BACKSLASH:
@@ -1784,7 +1778,7 @@ def _regions_from_expansion(region, index, inside_double_quotes, word_context, f
 
     The opener is looked for PAST any backslash-newline after the dollar,
     because bash removes a line continuation before it recognises the
-    expansion: ``$\\<newline>(`` IS ``$(`` (agent-review HIGH on #1680).
+    expansion: ``$\\<newline>(`` IS ``$(`` (#1680).
     Where the construct ENDS is decided by ``read_balanced_construct``, the one
     reader that knows quotes, heredocs, comments and case patterns.
     """
@@ -1811,8 +1805,8 @@ def _regions_from_expansion(region, index, inside_double_quotes, word_context, f
             # bash 5.3 ``${ cmd; }`` and ``${| cmd; }``: a command list run IN
             # this shell, so it is a command line like ``$(...)`` -- recorded
             # whole for the caller to classify. Read as a parameter body it was
-            # never inspected: ``echo ${ gh pr merge 1; }`` merged (round-29
-            # review of hstack#1639; measured on bash 5.3.9).
+            # never inspected: ``echo ${ gh pr merge 1; }`` merged
+            # (hstack#1639; measured on bash 5.3.9).
             found.append(body[1:])
             return end
         found.extend(executable_regions(body, inside_double_quotes, word_context))
@@ -1837,7 +1831,7 @@ def executable_regions(
     arithmetic expansion, inside a double-quoted span within either. Recording
     only the openers at the top level of a word therefore missed the whole
     family of parameter-expansion defaults, every one of which runs the command
-    written into it (agent-review round 9 on hstack#1558).
+    written into it (hstack#1558).
 
     A found substitution is returned WHOLE and is NOT descended into here. The
     caller classifies it as a command line, and tokenising it finds whatever
@@ -1860,7 +1854,7 @@ def executable_regions(
     * PROCESS SUBSTITUTION is performed where a word is expected, which
       includes an UNQUOTED parameter-expansion default -- `${V:-<(cmd)}` really
       runs cmd -- and is not performed inside a double-quoted span, where
-      `"<(cmd)"` is six characters of text. Round 11 narrowed this away for the
+      `"<(cmd)"` is six characters of text. A fix narrowed this away for the
       quoted case and the exclusion was wrongly applied to both.
 
     The two facts are SEPARATE parameters because they have separate causes.
@@ -1906,7 +1900,7 @@ class _CommandPosition:
     # ``case case in`` has a subject spelled case; reading every word start as
     # a keyword opened a bogus frame (or popped a real one) and the next ``)``
     # closed the substitution early, hiding the merge after ``esac``
-    # (agent-review HIGH on #1680, round 30). Command position is true at the
+    # (#1680). Command position is true at the
     # start, after an operator (``;`` ``|`` ``&`` ``(`` ``)`` newline, and the
     # case separators) and after a list-introducing reserved word; false after
     # any other word and after a redirection, whose target is a plain word.
@@ -1945,9 +1939,9 @@ class _CommandPosition:
         self.after_for = self.plain and word == "for"
         if self.plain and word in _NAME_TAKERS:
             # A reserved word right after ``coproc`` is the command; right
-            # after ``function`` it is the name (agent-review HIGH on #1680,
-            # round 32: ``coproc foo case x in x) ...`` lost command position
-            # at ``foo`` and the pattern paren closed the substitution).
+            # after ``function`` it is the name (#1680: ``coproc foo case x
+            # in x) ...`` lost command position at ``foo`` and the pattern
+            # paren closed the substitution).
             self.ready, self.grace = word in _NAME_TAKERS_A_COMMAND_MAY_FOLLOW, True
         elif self.grace:
             self.ready, self.grace = True, False
@@ -1967,7 +1961,7 @@ class _CommandPosition:
         # it leaves command position AS IT WAS: zsh runs ``>/dev/null case x in
         # x) ...`` and ``2>&1 case ...`` as case statements (bash rejects the
         # program), and clearing command position here let the pattern paren
-        # close the substitution (agent-review HIGH on #1680, round 39).
+        # close the substitution (#1680).
         if self.word_begin >= 0 and not command[self.word_begin:index].isdigit():
             self.end_word(command, index)
         self.word_begin, self.plain, self.grace, self.after_for = -1, True, False, False
@@ -1984,7 +1978,7 @@ def _reserved_word_at(command: str, index: int) -> tuple:
     # because bash removes backslash-newline before it recognises a word:
     # ``ca\<newline>se x in x) ...`` IS a case statement (bash 5.3, 3.2, zsh),
     # and matching the raw bytes missed it and let the pattern paren close the
-    # substitution (agent-review HIGH on #1680, round 35).
+    # substitution (#1680).
     letters: list = []
     cursor = index
     while cursor < len(command) and len(letters) <= 4:
@@ -2006,7 +2000,7 @@ class _CaseFrames:
     # which ENDS A PATTERN is not taken for the one closing the substitution.
     # ``$(case x in x) :;; esac; gh pr merge 9)`` really runs the merge after
     # ``esac``; a bare parenthesis counter closed the body at the pattern and the
-    # merge went unread (agent-review HIGH on #1680, round 28). One frame per
+    # merge went unread (#1680). One frame per
     # open ``case``: mode head (until ``in``), pattern (until its terminating
     # ``)``), arm (until ``;;`` / ``;&`` / ``;;&`` or ``esac``); the nesting depth
     # it opened at, so a nested substitution inside an arm is not mistaken for
@@ -2022,7 +2016,7 @@ class _CaseFrames:
 
     def at_word(self, command: str, index: int, depth: int, ready: bool) -> int:
         # A reserved word at a word start; returns the index past it, or index.
-        # Recognised only where bash recognises it (round-30 HIGH on #1680):
+        # Recognised only where bash recognises it (#1680):
         # the subject of a case is a WORD whatever its spelling and the ``in``
         # after it opens the patterns; in a pattern position only ``esac``
         # standing first is reserved (``case x in esac``, ``;; esac``) while
@@ -2059,11 +2053,10 @@ class _CaseFrames:
         # patterns, and ``}`` closes the statement when it stands first in a
         # pattern position or at a word start in an arm, ``;;`` or not
         # (measured in zsh: ``case x {x) ...;;}``, ``x) echo RAN }`` and
-        # ``x) { echo IN; };; }`` all run; agent-review HIGH on #1680, round
-        # 46 -- a bare pattern paren closed the substitution and hid the
-        # merge after the ``}``). A brace group inside an arm is counted so
-        # its own ``}`` does not close the case. Returns True when ``char``
-        # was consumed.
+        # ``x) { echo IN; };; }`` all run; #1680 -- a bare pattern paren
+        # closed the substitution and hid the merge after the ``}``). A
+        # brace group inside an arm is counted so its own ``}`` does not
+        # close the case. Returns True when ``char`` was consumed.
         top = self.frames[-1] if self.frames and self.frames[-1]["depth"] == depth else None
         if top is None or char not in "{}" or not at_word_start:
             return False
@@ -2098,11 +2091,10 @@ class _CaseFrames:
         # A BRACKET EXPRESSION is NOT a parser construct: bash 5.3, bash 3.2
         # and zsh all end the pattern at the first unquoted ``)`` whatever ``[``
         # stands before it -- ``case x in [)]) ...`` and ``[[:alpha:])]`` are
-        # syntax errors in every one of them (agent-review HIGHs on #1680,
-        # rounds 29 and 33, re-measured in round 34). A bracket model that
-        # treated ``[`` as opaque refused the valid ``case x in [a) ...`` and is
-        # gone. Extglob groups stay: ``bash -O extglob`` and zsh parse
-        # ``@(a|b))`` as a group then the terminator.
+        # syntax errors in every one of them (#1680, measured twice). A bracket
+        # model that treated ``[`` as opaque refused the valid ``case x in [a)
+        # ...`` and is gone. Extglob groups stay: ``bash -O extglob`` and zsh
+        # parse ``@(a|b))`` as a group then the terminator.
         top = self._top(depth, "pattern")
         if top is None:
             return False
@@ -2149,9 +2141,9 @@ class _ConstructWalk:
         # ``#`` a base separator, and no case statement or heredoc can stand
         # in it. Reading it as a command list took ``$((1 << 2`` + newline +
         # ``))`` for a heredoc whenever a later line read ``2`` and refused a
-        # benign command as unterminated (agent-review HIGH on #1680, round
-        # 35). The body is still handed to the classifier whole, so a command
-        # substitution a shell falls back to inside it is still inspected.
+        # benign command as unterminated (#1680). The body is still handed to
+        # the classifier whole, so a command substitution a shell falls back
+        # to inside it is still inspected.
         self.arithmetic = arithmetic
         self.index = index
         self.open_char = open_char
@@ -2164,7 +2156,7 @@ class _ConstructWalk:
         # ``;`` is a literal and ``\;#`` is ONE word, so the ``#`` is not a
         # comment -- but a raw predecessor test saw a bare ``;`` and treated it
         # as one, skipped the closing parenthesis, and raised ParseError, which
-        # made the other guard refuse a benign command (agent-review HIGH on #1680).
+        # made the other guard refuse a benign command (#1680).
         self.at_word_start = True
         # Heredoc DATA is not command text, and a ``)`` in it is not a delimiter.
         # ``echo "$(cat <<'EOF'`` + newline + ``)`` + newline + ``EOF`` ended the
@@ -2172,7 +2164,7 @@ class _ConstructWalk:
         # it -- including a real command on the next line -- was absorbed into the
         # enclosing quoted word and never classified. The raw-text segmentation
         # this PR replaces caught that by splitting on the newline, so this branch
-        # was a NEW bypass, not a preserved one (agent-review HIGH on #1680).
+        # was a NEW bypass, not a preserved one (#1680).
         #
         # This is delimiter-finding, not expansion modelling: where the body ends
         # is a lexical fact, the same whether or not bash would expand anything in
@@ -2201,7 +2193,7 @@ class _ConstructWalk:
             return False
         # Matched through line continuations, because bash removes those
         # before it recognises the operator: ``<\<newline><`` IS ``<<``,
-        # and matching the raw text missed it (agent-review HIGH on #1680).
+        # and matching the raw text missed it (#1680).
         # ``<<<`` is a HERE-STRING, not a heredoc, so it is excluded first.
         here_string, _ = _match_operator(self.command, self.index, ("<<<",))
         operator, after_operator = ("", self.index) if here_string else _match_operator(
@@ -2219,7 +2211,7 @@ class _ConstructWalk:
         # warning, so the text after the empty line is command text in the one
         # reading and inert data in the other; classifying it is the reading
         # that refuses). Refusing the empty delimiter let the body's ``)`` close
-        # the substitution (agent-review HIGH on #1680, round 33).
+        # the substitution (#1680).
         if not (delimiter or quoted) or not heredoc_terminator_exists(self.command, next_index, delimiter, strip_tabs):
             return False
         # The third member is what makes the body's terminator a LOGICAL
@@ -2254,7 +2246,7 @@ class _ConstructWalk:
         # ``gh pr merge 9`` + newline + ``)"`` ended the construct at the
         # commented parenthesis, so the body captured was ``echo safe # `` and
         # the REAL command on the next line was absorbed into the enclosing
-        # quoted word and never classified (agent-review HIGH on #1680).
+        # quoted word and never classified (#1680).
         if not self.in_command_list() or char != "#" or not self.at_word_start:
             return False
         newline = self.command.find(NEWLINE, self.index)
@@ -2268,9 +2260,8 @@ class _ConstructWalk:
         # it is the shift. Read as a command list it became a heredoc as soon
         # as a later line read like its delimiter, and ``$(`` + ``((1 << true))``
         # + ``echo ok`` + ``)`` with a later ``true`` line was refused as
-        # unterminated (agent-review HIGH on #1680, round 36). A ``((`` that
-        # does not close as ``))`` is two parentheses and is left to the
-        # delimiter count.
+        # unterminated (#1680). A ``((`` that does not close as ``))`` is
+        # two parentheses and is left to the delimiter count.
         if not self.in_command_list() or char != "(":
             return False
         if not (self.position.ready or self.position.after_for):
@@ -2304,7 +2295,7 @@ class _ConstructWalk:
         # A backslash-NEWLINE is a line continuation: bash removes it entirely,
         # so it does not end the word it sits in. Setting ``at_word_start``
         # after one made ``printf foo\<newline>#`` read as a comment and refused
-        # a command bash accepts (agent-review HIGH on #1680). It only begins a
+        # a command bash accepts (#1680). It only begins a
         # word if nothing was being accumulated.
         if char != "\\":
             return False
@@ -2332,8 +2323,7 @@ class _ConstructWalk:
             # A process substitution is a nested WORD, as in the tokenizer: its
             # closing paren does not end the word, so ``<(true)#foo`` keeps the
             # ``#`` literal. Counting it as a bare paren let the close start a
-            # comment and refused a benign command (agent-review HIGH on #1680,
-            # round 37).
+            # comment and refused a benign command (#1680).
             opener = _after_continuations(command, index + 1)
             self.index = read_balanced_construct(command, opener + 1, "(", ")")
         elif char == DOLLAR and index + 1 < len(command):
@@ -2414,7 +2404,7 @@ class _ConstructWalk:
         elif char in "&!|" and self.position.target_pending and self.command[self.index - 1] in "<>&|":
             # ``>&`` / ``<&``, and zsh's ``>!`` / ``>>|`` / ``>&!`` clobber forms: the
             # character is part of the operator, and the word after it is the
-            # target (agent-review HIGH on #1680, round 43).
+            # target (#1680).
             pass
         elif self.at_word_start:
             self.position.operator()
@@ -2459,7 +2449,7 @@ def reduce_heredoc_bodies(command: str) -> tuple:
     reader sees them: bash ends a body at the first line reading exactly its
     delimiter, whatever quotes the body holds, so a lone quote in a body must
     not open a string that swallows the delimiter and every command after it
-    (hstack#1640 round 15). The bounds come from the construct walk that
+    (hstack#1640). The bounds come from the construct walk that
     already finds where constructs end, run over the whole command as one
     command list. Each body is cut out together with its delimiter line; the
     offset keyed to it is where its operator sits in the RETURNED text, which
@@ -2495,7 +2485,7 @@ def reduce_heredoc_bodies(command: str) -> tuple:
         # in the reduced text is its place in the command minus every cut that
         # ENDS before it -- a rule of the cuts alone, whatever order the bodies
         # were read in. Several operators share a line, and their bodies all
-        # follow it (hstack#1640 round 16).
+        # follow it (hstack#1640).
         offset = operator - sum(end - begin for begin, end in cuts if end <= operator)
         if reduced[offset:offset + 1] != command[operator]:
             raise ParseError("heredoc reduction lost the operator at offset %d" % operator)
@@ -2522,7 +2512,7 @@ class HeredocBody:
     ``expands`` is whether bash EXPANDS it: with an unquoted delimiter the body
     is read like the inside of a double-quoted word, so its substitutions RUN,
     whatever command reads the result and whatever quotes the text holds -- a
-    quote is an ordinary character there (hstack#1640 round 18). An assigning
+    quote is an ordinary character there (hstack#1640). An assigning
     default in it does NOT persist: measured under bash 5.3 and /bin/bash 3.2,
     ``cat`` of a body holding ``${V:=x}`` leaves V unset afterwards, so a body
     expansion feeds no variable table.
@@ -2779,7 +2769,7 @@ def _match_operator(command: str, index: int, operators: tuple) -> tuple:
     # ``&\<newline>>`` is the single operator ``&>`` -- not ``&`` followed by a
     # redirection. Matching the raw text saw the ``&`` alone, split the command
     # there, and the tail stopped looking like the gh command it is
-    # (agent-review HIGH on #1680). Continuations are skipped BETWEEN the
+    # (#1680). Continuations are skipped BETWEEN the
     # operator's characters, which is exactly where bash has already removed
     # them.
     #
@@ -2897,7 +2887,7 @@ class _Word:
     the list for a string accumulator would turn every hash-led word behind an
     empty quote into a comment and discard the rest of the line, which allows a
     forbidden command to reach the shell unread. A guard must not rest on an
-    accident, so the fact is stored (agent-review round 3 on hstack#1558).
+    accident, so the fact is stored (hstack#1558).
 
     ``quoted`` and ``attached`` are the two facts hstack#1680 added to the
     word: whether any piece came from quoted or escaped text, so a word that
@@ -2994,7 +2984,7 @@ class _Word:
         (measured under bash 3.2 and 5). Reading that hash as a comment
         discarded those closers and the subshell openers with them, the
         segmenter then absorbed the merge into the arithmetic, and the hook
-        returned OK (agent-review HIGH on hstack#1732).
+        returned OK (hstack#1732).
 
         Every NESTED context already read the arithmetic command this way,
         through ``_ConstructWalk.arithmetic_command``; the top level was the
@@ -3005,10 +2995,10 @@ class _Word:
         A word written AGAINST the ``((`` does not stop it being read: bash
         ends that word at the metacharacter, and ``!((`` or ``if((`` is then a
         reserved word followed by an arithmetic command, whose ``#`` the old
-        "no word open" gate read as a comment (agent-review HIGH on
-        hstack#1732 round 23). Any other word there is a syntax error that runs
-        nothing. Either way this reading is the fail-closed one: it only ever
-        KEEPS bytes a comment would have dropped.
+        "no word open" gate read as a comment (hstack#1732). Any other word
+        there is a syntax error that runs nothing. Either way this reading is
+        the fail-closed one: it only ever KEEPS bytes a comment would have
+        dropped.
 
         Returns the role of this parenthesis for ``Token.arithmetic``.
         """
@@ -3025,7 +3015,7 @@ class _Word:
             # is the value and a subscript can be split across the pieces that
             # build it: x="a["<single-quoted substitution>"]" puts the bracket
             # in one piece and the substitution in another, so a per-piece scan
-            # saw a subscript in neither and the merge ran (round-19 review).
+            # saw a subscript in neither and the merge ran.
             text = "".join(self.chars)
             head_parameter, assignment_name, assignment_plain, may_assign, reads_only = _word_shape(self.pieces)
             # Keyword arguments deliberately: `subscripts` was added between
@@ -3073,7 +3063,7 @@ class _Word:
     def assignment_name(self) -> str:
         # The name this word assigns, read off its unquoted literal opening:
         # ``NAME=``, the append ``NAME+=`` and the element ``NAME[index]=``
-        # are all assignment words to bash (hstack#1640 round 24).
+        # are all assignment words to bash (hstack#1640).
         match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=", "".join(self.assignment_lead))
         return match.group(1) if match else ""
 
@@ -3096,7 +3086,7 @@ class _Word:
 # them the leading ``&`` matched as a control operator, so ``gh &>/tmp/out pr
 # merge 9`` was split in half and the tail -- ``pr merge 9`` after the
 # redirection was removed -- no longer looked like a gh command at all
-# (agent-review HIGH on #1680). Longest match first, so ``&>>`` is tried
+# (#1680). Longest match first, so ``&>>`` is tried
 # before ``&>`` and ``&>`` before ``&&``. The zsh clobber forms are here for the
 # reason ZSH_CLOBBER_REDIRECTIONS records.
 _PUNCTUATION_4 = ("&>>!", "&>>|", ">>&!", ">>&|")
@@ -3152,13 +3142,13 @@ def _read_span_that_is_not_word_text(command: str, index: int, word, tokens: lis
         # command receives as one argument, so it is read here, on the word
         # path, rather than treated as a separator -- treating the opener as a
         # separator split ``source <(printf ...)`` in two and lost the
-        # uninspectable-dynamic-source detection (round 8 on hstack#1558).
+        # uninspectable-dynamic-source detection (hstack#1558).
         # Where the body ends is decided by the one reader that knows quotes,
         # heredocs, comments and case patterns, and the body is kept as a
         # nested command. A parenthesis count over the tokens closed
         # ``<(case x in x) ...)`` at the pattern terminator and left the merge
         # in the matching arm standing as arguments of the enclosing command
-        # (agent-review HIGH on #1680, round 31).
+        # (#1680).
         end = read_balanced_construct(command, end_of_operator, "(", ")")
         word.add(
             _PROCESS_SUBSTITUTION_PLACEHOLDER, True, False, (command[end_of_operator:end - 1],), raw=command[index:end]
@@ -3376,8 +3366,7 @@ def _tokenize_lines(command: str, heredocs) -> tuple:
         # a process substitution is read by the span reader and opens one too,
         # and a start recorded only on the word-piece path left it pointing at
         # the PREVIOUS word, so the span swallowed the text between them and
-        # the reduction copied it into the next statement (agent-review HIGH on
-        # #1609).
+        # the reduction copied it into the next statement (#1609).
         if not word.opened:
             word_start = start
         boundary = _read_span_that_is_not_word_text(command, start, word, tokens)
@@ -3416,7 +3405,7 @@ def _with_script_bodies(command: str, tokens: list, spans: list, bodies: list) -
     """
     inserts: dict = {}
     # LINE-wide: a substitution in ANY body may launch what runs a sibling body
-    # (review HIGH on 05ceae339), so then no body of the line is inert.
+    # (05ceae339), so then no body of the line is inert.
     substitutes = any(body_runs_a_substitution(command[body.start:body.content_end], body.expands) for body in bodies)
     for body in bodies:
         if not substitutes and heredoc_body_is_inert(tokens, body.opener, _is_the_hook_command(command)):
@@ -3442,9 +3431,9 @@ def body_runs_a_substitution(text: str, expands: bool) -> bool:
     """Whether an expanding heredoc body holds a command substitution, which RUNS as bash reads it.
 
     Such a body is never inert, whatever reads it: the substitution may launch
-    a program that later runs the very file the body is written to (review
-    HIGH on ab5b5ded2), so the body keeps the reading every guard had before.
-    An unquoted body with only ``$VAR`` text is still data.
+    a program that later runs the very file the body is written to
+    (ab5b5ded2), so the body keeps the reading every guard had before. An
+    unquoted body with only ``$VAR`` text is still data.
     """
     return expands and bool(executable_regions(text, inside_double_quotes=True, word_context=False))
 
@@ -4101,7 +4090,7 @@ ENV_SHORT_OPTIONS_WITHOUT_VALUES = "0iv"
 # This list carried --list-signals, which GNU env does not have, while the real
 # spelling --list-signal-handling was missing. A valid valueless option was
 # therefore refused as unmodelled and a benign command behind it was blocked
-# (agent-review HIGH on #1558). Both spellings differ by more than a suffix, so
+# (#1558). Both spellings differ by more than a suffix, so
 # no abbreviation rule could have covered for the wrong one.
 ENV_LONG_OPTIONS_WITH_VALUES = frozenset({"--argv0", "--chdir", "--split-string", "--unset"})
 ENV_LONG_OPTIONS_WITHOUT_VALUES = frozenset(
@@ -4194,7 +4183,7 @@ def long_option_abbreviates(option_text: str, word: str) -> bool:
     Matching the full spelling alone left every abbreviation unclassified, which
     is the same bypass wearing a different spelling. It was applied to ONE
     option -- the split-string one -- which left the value-taking options behind
-    and the next round found them (agent-review HIGH on #1558): the rule now has
+    and the next round found them (#1558): the rule now has
     a single application point for every long option of every walker.
     """
     name = option_text.partition("=")[0]
@@ -4214,7 +4203,7 @@ def env_long_option_resolution(option_text: str) -> tuple[str, str]:
     ``env --ch /tmp git <alias>`` as a command named ``/tmp``, so the chdir was
     dropped, the alias was resolved in the wrong directory and the real command
     was never inspected -- while env itself accepts the abbreviation and runs it
-    (agent-review HIGH on #1558). The same is true of any option this table
+    (#1558). The same is true of any option this table
     lacks, which is how ``-P`` and ``-a`` each cost a round, so an unmodelled
     option is refused here rather than read as valueless.
     """
@@ -4831,7 +4820,7 @@ def command_text_is_trusted_system_command(text: str, name: str) -> bool:
     PATH exported by an earlier tool call is not, and neither is a shell function
     or an alias shadowing the name. A repo-local bin/env reached through
     PATH=./bin:/usr/bin executes the forbidden command while a walker that
-    trusted the bare word stepped over it (agent-review HIGH on #1558). Grammar
+    trusted the bare word stepped over it (#1558). Grammar
     is a privilege earned by a provable path, never by a name.
 
     The path is normalised first, so /usr/bin/./env still qualifies, and
@@ -4858,7 +4847,7 @@ def attached_option_command_heads(text: str):
     bin/env on PATH that execs whatever follows a colon, both
     ``env -x:git reset --hard origin/main`` and ``env -x:gh pr merge 123``
     really run while no head past the colon was ever offered and the line was
-    graded safe (agent-review HIGH on #1558, the same defect the eight-letter
+    graded safe (#1558, the same defect the eight-letter
     window and the candidate-word window were). Enumerating a SET of separator
     bytes instead would be one more guess of that shape -- any byte a wrapper
     chooses to treat as a separator belongs in it -- so no set is enumerated.
@@ -4878,7 +4867,7 @@ def attached_option_command_heads(text: str):
     # candidate budget downstream could refuse anything, and a killed
     # classifier used to read as permission. Generating lazily is what lets
     # that budget bound MEMORY as well as candidate count: the consumer stops
-    # pulling the moment it runs out (agent-review round 4 on hstack#1558).
+    # pulling the moment it runs out (hstack#1558).
     for position in range(len(text)):
         head = text[position:]
         if head and not head.startswith("-"):
@@ -4908,14 +4897,14 @@ def env_split_string_scan_start(segment: list[Token]):
 
     ``-S``/``--split-string`` is an option OF ENV. The unproven-wrapper scan
     expanded that spelling wherever it stood, so ``nohup python3 -S "$script"``
-    was refused for a value python3 owns and env never sees (agent-review
-    MEDIUM on #1558, round 50 -- the same class the second program had on its
-    bare form). The reading starts AT env, or at the first word this program
-    cannot read (an expansion in command position may be env), after stepping
-    over the declared options of a static wrapper in front -- using the value
-    table above so ``sudo -u root env -S`` does not hand ``root`` over as the
-    command. A readable argv0 that is neither env nor a wrapper ends the
-    question: env is not running, and its grammar does not apply.
+    was refused for a value python3 owns and env never sees (#1558 -- the same
+    class the second program had on its bare form). The reading starts AT env,
+    or at the first word this program cannot read (an expansion in command
+    position may be env), after stepping over the declared options of a static
+    wrapper in front -- using the value table above so ``sudo -u root env -S``
+    does not hand ``root`` over as the command. A readable argv0 that is
+    neither env nor a wrapper ends the question: env is not running, and its
+    grammar does not apply.
     """
     index = 0
     while index < len(segment):
@@ -4979,7 +4968,7 @@ def wrapper_scan_candidate_segments(segment: list[Token]) -> tuple[list[list[Tok
         # The COMPLETE remainder from this head onward, never a window of it. A
         # fixed window truncated the scan, so a forbidden invocation preceded by
         # enough repeated options fell outside it and the line was graded safe
-        # (agent-review HIGH on #1558). Anchoring one candidate per head is what
+        # (#1558). Anchoring one candidate per head is what
         # makes reading all of it affordable: a candidate whose head is neither
         # a wrapper word nor git is dismissed without its tail being read, so
         # the length of a benign command costs nothing here.
@@ -5002,15 +4991,15 @@ def wrapper_scan_split_string_expansions(
     """Append the split-string readings of ``segment``, or name a refusal.
 
     Split out of ``wrapper_scan_candidate_segments`` because that function was
-    32 executable lines against the fleet cap of 30 (agent-review MEDIUM on
-    #1558), and because the walk is a question of its own: which words of this
-    segment env would read as ITS options, and what a split-string option among
-    them expands to. ``candidates`` is extended in place and the return value is
-    the refusal reason, "" when there is none.
+    32 executable lines against the fleet cap of 30 (#1558), and because the
+    walk is a question of its own: which words of this segment env would read as
+    ITS options, and what a split-string option among them expands to.
+    ``candidates`` is extended in place and the return value is the refusal
+    reason, "" when there is none.
     """
     split_start = env_split_string_scan_start(segment)
     # Past env own utility operand the words are the UTILITY argv, so a -S
-    # there is that program option and not env (agent-review MEDIUM on #1558).
+    # there is that program option and not env (#1558).
     # Only where env is LOCATED; see env_grammar_is_located.
     split_end = len(segment)
     if split_start is not None and env_grammar_is_located(segment, split_start):
@@ -5028,7 +5017,7 @@ def wrapper_scan_split_string_expansions(
             # option is not conservative -- it is wrong. It refused the benign
             # ``env -- echo -Sfoo#bar``, whose echo ARGUMENT was mistaken for an
             # env option and reported as an untokenisable split string
-            # (agent-review HIGH on #1558). Nothing is lost by stopping: the
+            # (#1558). Nothing is lost by stopping: the
             # head-anchored candidates above already read every word after it.
             break
         if token.dynamic or not env_option_declares_split_string(token.text):
@@ -5066,7 +5055,7 @@ def env_own_option_end(segment: list[Token], start: int) -> int:
     that operand on is the UTILITY argv, so in ``nohup env python3 -S <value>``
     the ``-S`` is python3 own and env splits nothing. Scanning to the end of the
     segment instead read it as env own, and an ordinary command was refused as
-    an untokenisable split string (agent-review MEDIUM on #1558, this program
+    an untokenisable split string (#1558, this program
     after the same fix landed in the other one).
 
     Options are stepped over WITH their values, by env own option model: a
@@ -5148,7 +5137,7 @@ def wrapper_scan_working_directories(
             # an enormous option token costs bounded memory here too. Stopping
             # leaves the budget at zero, and the caller refuses the line on it:
             # a directory list this walk did not finish cannot be spoken for by
-            # the part that was built (agent-review round 4 on hstack#1558).
+            # the part that was built (hstack#1558).
             for head in attached_option_command_heads(word.text):
                 if wrapper_scan_candidates_remaining <= 0:
                     break
@@ -5274,7 +5263,7 @@ def token_wears_a_wrapper_name_without_proving_it(token: Token) -> bool:
     file called env, exec, nohup, sudo, command or builtin hide the wrapped
     command behind an option value that program does not actually consume, and
     granting it on the strength of a bare word let a repo-local wrapper reached
-    through PATH do the same (agent-review HIGHs on #1558).
+    through PATH do the same (#1558).
     """
     if token.dynamic:
         return False
@@ -5353,7 +5342,7 @@ def shell_option_letters(text: str, shell_name: str = "") -> str:
     In a shell that attaches a value to ``-o`` the letters stop at the first
     ``o`` and the rest of the word is the value. Reading ``exec`` in ``zsh
     -oexec`` as four more letters took its ``c`` for the inline-command flag, so
-    a script zsh RUNS was read as never fed at all (agent-review HIGH on #1609).
+    a script zsh RUNS was read as never fed at all (#1609).
     ONE reader for every site that asks which letters a word carries, so the
     grammar cannot differ between them.
     """
@@ -5712,8 +5701,7 @@ def live_git_alias_invocation_contains_forbidden_git_reset_hard(
             # with no such token: ``git wipe`` where ``wipe`` is a configured
             # ``reset --hard`` is the reason this live lookup exists, so
             # answering OPAQUE when the lookup could not be spawned hands back
-            # the one verdict that lets it through, silently (agent-review HIGH
-            # on #1558).
+            # the one verdict that lets it through, silently (#1558).
             #
             # Retried once first, because the realistic cause here is transient:
             # EAGAIN under fork pressure on a loaded runner, not a missing git.
@@ -7892,7 +7880,7 @@ def segment_contains_stdin_shell(segment: list[Token]) -> bool:
     A shell word that reads its program from stdin, anywhere in the segment,
     or a command word this program cannot read: ``| $SHELL``, ``| $B`` and
     ``| $(command -v bash)`` run a shell no literal word names (hstack#1885,
-    review of #2095 round 7). Every "does a shell read this stdin" question
+    #2095). Every "does a shell read this stdin" question
     -- the pipe transport of a heredoc, the writers of a pipeline, the reset
     guard pipe rule and a here-string -- asks this, so no reader can drift
     from another by deciding on the literal word alone.
@@ -8469,7 +8457,7 @@ def env_invocation_contains_forbidden_git_reset_hard(
         # A LONG option, resolved through the abbreviation rule rather than
         # compared for equality: env accepts every unambiguous abbreviation, so
         # an exact-match walker read ``env --ch /tmp git <alias>`` as a command
-        # named /tmp and inspected nothing (agent-review HIGH on #1558).
+        # named /tmp and inspected nothing (#1558).
         if token.text.startswith("--"):
             option_kind, option_name = env_long_option_resolution(token.text)
             if option_kind == ENV_LONG_OPTION_UNDECIDABLE:
@@ -9138,7 +9126,7 @@ def contains_forbidden_git_reset_hard(
 # Leading shell reserved words that PRECEDE a command in a split segment:
 # ``if gh pr merge …; then …`` splits to a segment starting with ``if``, and
 # ``… ; then gh pr merge`` to one starting with ``then``. Strip them to reach
-# the real argv[0] (agent-review HIGH #1033 — ``if gh pr merge`` was allowed).
+# the real argv[0] (#1033 — ``if gh pr merge`` was allowed).
 # A reserved word is not the statement's executable, and it does not consume
 # command position. Both readings matter to the compound walk: a TERMINATOR read
 # as an executable is never handed to it (the statement looks like an ordinary
@@ -9146,7 +9134,7 @@ def contains_forbidden_git_reset_hard(
 # zsh's ``end``/``foreach``/``repeat`` were missing, so ``coproc bash`` fed a
 # here-document ran the body while the guard read ``coproc`` as the command, and
 # ``foreach i (1)`` ... ``end`` found its opener and was then dismissed because
-# ``end`` looked like a command (agent-review HIGHs on #1609).
+# ``end`` looked like a command (#1609).
 # ``tests/test_claude_block_dangerous.py`` pins every word of the compound table
 # to be present here AND in ``CONTROL_KEYWORDS``, so the three cannot drift.
 _CONTROL_WORDS = {
@@ -9178,7 +9166,7 @@ def _grammar(
 # One global table therefore let ``env time -a gh pr merge 123`` through -- the
 # time flag was read with the env grammar, the following ``gh`` was skipped as
 # its value, and the merge that macOS then really ran was never classified
-# (agent-review HIGH on #1558).
+# (#1558).
 #
 #   value_letters:  short options whose value is attached, or is the NEXT token
 #   flag_letters:   valueless short options, so a cluster of them stays a cluster
@@ -9297,16 +9285,16 @@ def _undecidable_split(reason):
 
 # An option of the stripped wrapper that this grammar does not model: unknown
 # long option, an abbreviation matching several, or an undeclared cluster letter.
-# Its consumption is unknown, so which token is argv0 is unknown (agent-review
-# HIGH on #1558: ``env --ch /tmp gh pr merge 123`` really merges, while an
-# exact-match walker took /tmp for the command and graded the line OK).
+# Its consumption is unknown, so which token is argv0 is unknown (#1558: ``env
+# --ch /tmp gh pr merge 123`` really merges, while an exact-match walker took
+# /tmp for the command and graded the line OK).
 _UNDECIDABLE_OPTION = "UNDECIDABLE_WRAPPER_OPTION"
 # A token spelled as a PATH whose final component is a wrapper word while the
 # path lies outside the system directories. Same defect as the option refusals,
 # one level up: a NAME was taken for an identity. A repo-local ./env that reads
 # -u as valueless really execs gh, so ./env -u gh pr merge 123 merges, while a
 # walker trusting the name consumed gh as the value of -u and graded the line OK
-# (agent-review HIGH on #1558). The behaviour of that file is not knowable from a
+# (#1558). The behaviour of that file is not knowable from a
 # command line, so the form is refused instead of read with a borrowed grammar.
 # A BARE word is not refused: it is the ordinary spelling of these wrappers. It
 # loses the grammar and has every following token scanned instead; see
@@ -9346,9 +9334,8 @@ def _is_trusted_system_command(text, name):
     through the PATH in force at exec time, which this classifier cannot see: an
     inline PATH= assignment is in the text, but one exported by an earlier tool
     call is not, and neither is a function or alias of the same name, so
-    PATH=./bin:/usr/bin env -u gh pr merge 123 really merges (agent-review HIGH
-    on #1558). Normalised lexically, so /usr/bin/./env qualifies and
-    /usr/bin/../tmp/env does not.
+    PATH=./bin:/usr/bin env -u gh pr merge 123 really merges (#1558). Normalised
+    lexically, so /usr/bin/./env qualifies and /usr/bin/../tmp/env does not.
     """
     directory, _, base = os.path.normpath(text).rpartition("/")
     return base == name and directory in _TRUSTED_SYSTEM_DIRS
@@ -9377,7 +9364,7 @@ def _undecidable_budget():
     Reported as its own verdict rather than borrowed from the identity refusal:
     the operator who reads it has to shorten the line, and being told instead
     that a wrapper path was untrusted sends them to look for a path that is not
-    in the command at all (agent-review MEDIUM on #1558).
+    in the command at all (#1558).
     """
     return "%s %s" % (_UNDECIDABLE_BUDGET, _SCAN_BUDGET_DETAIL)
 
@@ -9417,7 +9404,7 @@ def _long_option_resolution(t, grammar):
     picking a reading. The abbreviation rule is applied to EVERY long option of
     the wrapper, not only to the split-string one: applying it to that one alone
     is exactly what left ``env --ch /tmp gh pr merge 123`` allowed for another
-    round (agent-review HIGH on #1558).
+    round (#1558).
     """
     name = t.partition("=")[0]
     known = grammar["value_words"] | grammar["flag_words"] | grammar["split_words"]
@@ -9465,7 +9452,7 @@ def _wrapper_declares_split_string(t, grammar):
     ``env -S <gh then a hash comment> pr merge 123`` really runs a direct
     ``gh pr merge 123``, while the shell reading kept the comment word as a
     positional and this classifier concluded the command was not a merge
-    (agent-review HIGH on #1558, the third finding on this one parser).
+    (#1558, the third finding on this one parser).
 
     So the value is never read with shell rules. It is tokenised by the
     intersection grammar of the two env implementations (``_split_string_words``)
@@ -9574,7 +9561,7 @@ def _append_head_anchored_candidates(words, candidates, limit) -> bool:
     window of it. A fixed window truncated the scan, so a repo-local env
     reading -x as valueless could run gh with enough repeated --repo options in
     front of pr merge to push merge outside the window, and the line was graded
-    OK (agent-review HIGH on #1558). Anchoring one candidate per head is what
+    OK (#1558). Anchoring one candidate per head is what
     makes reading all of it affordable: a candidate whose head is neither a
     wrapper word nor gh is dismissed without its tail being read.
 
@@ -9703,7 +9690,7 @@ def _scan_candidates(tokens):
     # grammar to every word refused ``env python3 -S -c 'print(1)'`` -- and the
     # same shape under ``nohup``/``command`` -- because ``-S`` belongs to
     # python3 there and its next word was taken as an env split string
-    # (agent-review MEDIUM on #1558; origin/main allows all three).
+    # (#1558; origin/main allows all three).
     positions = _scan_split_string_positions(tokens)
     for index, token in enumerate(tokens):
         if len(candidates) >= limit:
@@ -9716,7 +9703,7 @@ def _scan_candidates(tokens):
             # option is not conservative -- it is wrong. It refused the benign
             # ``env -- echo -Sfoo#bar``, whose echo ARGUMENT was mistaken for an
             # env option and reported as an untokenisable split string
-            # (agent-review HIGH on #1558). Nothing is lost by stopping: the
+            # (#1558). Nothing is lost by stopping: the
             # head-anchored candidates above already read every word after it.
             break
         if not _wrapper_declares_split_string(token, grammar):
@@ -9808,7 +9795,7 @@ def _wrapper_option_step(tokens, idx, wrapper, depth):
         # The option TERMINATOR. After it nothing is an option under any getopt
         # grammar, so the walk must stop reading options rather than step over
         # it and carry on -- carrying on is what let a word after it be read as
-        # an option of the wrapper (agent-review round 13 on #1558).
+        # an option of the wrapper (#1558).
         return _OPTION_TERMINATOR, idx + 1
     if t in {"-"}:
         # ``--`` ends the options. A bare ``-`` is a valueless env flag and is
@@ -9848,7 +9835,7 @@ def _wrapper_argument_step(texts, idx, state, depth):
     recognition for the next word. Breaking out at
     ``--`` instead read the next word as argv0 even when it was itself a
     wrapper, so ``/usr/bin/timeout -- 5 nice gh pr merge 1`` was allowed
-    (agent-review HIGH on #2073).
+    (#2073).
     """
     t = texts[idx]
     if state["operands"] and (state["ended"] or not t.startswith("-")):
@@ -9899,7 +9886,7 @@ _RANK = {
     "UNDECIDABLE_SHELL_NESTING": 1,
     "UNINSPECTABLE_SOURCE_STREAM": 1,
     # Text the tokenizer could not read and the raw scan found nothing in: an
-    # UNINSPECTED command, refused by name (agent-review MEDIUM on #1680).
+    # UNINSPECTED command, refused by name (#1680).
     "UNDECIDABLE_PARSE": 1,
     # The GitHub fence of mode github-fence; that mode reports nothing else it could outrank.
     "GITHUB_OUT_OF_SCOPE": 1,
@@ -9937,13 +9924,13 @@ def _is_disable_auto(token: str) -> bool:
     # reads it as ``AutoMergeDisable=false`` and proceeds to MERGE, so every
     # ``--disable-auto=<value>`` form must fall through to BARE and block
     # (fail closed). ``_is_auto`` may over-match (``--auto=...``) because it
-    # blocks; this allow-path matcher must not (agent-review HIGH on #1033).
+    # blocks; this allow-path matcher must not (#1033).
     return token == "--disable-auto"
 
 
 # HOW A SHELL READS ITS OWN ARGV, up to the word it executes (hstack#1639).
 #
-# Rounds 22-26 of hstack#1639 each found the command string one position
+# Five fixes in hstack#1639 each found the command string one position
 # away from where the previous rule looked: inside the -c string, then a flag
 # formed by stdin, then a flag behind an option VALUE, then a -- in value
 # position and a +c, then a -- or - AFTER -c (``bash -c -- "<cmd>"``). Every
@@ -9971,7 +9958,7 @@ _SHELLS_RUNNING_THEIR_OPERAND = frozenset({"ksh", "sh", "ash"})
 # The words that END the option list, the NEXT word being the first operand.
 # A lone ``+`` is one of them: measured on bash 5.3, /bin/bash 3.2, sh, dash,
 # zsh and ksh, ``-c + X`` runs X in every one, exactly like ``-c - X`` and
-# ``-c -- X``, and only ONE terminator is consumed (hstack#1640 round 30).
+# ``-c -- X``, and only ONE terminator is consumed (hstack#1640).
 _SHELL_END_OF_OPTIONS = frozenset({"--", "-", "+"})
 _SHELLS_REJECTING_LATE_LONG_OPTIONS = frozenset({"bash", "dash", "sh"})
 _SHELLS_WITH_AMBIGUOUS_DASH_VALUES = frozenset({"ksh"})
@@ -10256,16 +10243,16 @@ def _classify_api(rest: list) -> str:
 # by letter rather than looked up whole. Looking the whole word up treated
 # ``-tn`` as a valueless flag, so ``1`` looked like the utility and
 # ``echo 123 | xargs -tn 1 gh pr merge`` -- a command BSD xargs really does run
-# -- classified OK (review of hstack#1639).
+# -- classified OK (hstack#1639).
 _XARGS_SHORT_VALUE_LETTERS = "adEIJLnPRSs"
 # GNU letters whose value is OPTIONAL and therefore GLUED-ONLY: the rest of the
 # token is the value, and the following word is NEVER consumed. They end the
 # cluster scan, because everything after them belongs to them. Reading past one
 # to a required-value letter is how ``-eI`` skipped the utility: GNU reads that
 # as EOF-marker ``I`` and runs the next word, while the scan saw a trailing
-# ``I`` with nothing glued to it and skipped a word (review round 5 of
-# hstack#1639). BSD has no such letters and errors on the same word, so
-# consuming nothing is correct against both.
+# ``I`` with nothing glued to it and skipped a word (hstack#1639). BSD has no
+# such letters and errors on the same word, so consuming nothing is correct
+# against both.
 _XARGS_SHORT_OPTIONAL_VALUE_LETTERS = "eil"
 # Long options that require a SEPARATE value word.
 _XARGS_LONG_VALUE_FLAGS = {
@@ -10291,9 +10278,9 @@ _XARGS_LONG_OPTIONAL_VALUE_FLAGS = {
 def _xargs_long_takes_a_separate_value(tok: str) -> bool:
     # ONLY when the option CERTAINLY consumes the next word. Every uncertain
     # reading resolves to "consumes nothing", because that is the reading that
-    # keeps LOOKING at the following words. The two round-5 HIGHs were both the
-    # opposite choice: a word wrongly believed to be an option value is a word
-    # never inspected, which is precisely how a forbidden verb hides.
+    # keeps LOOKING at the following words. Two bypasses were both the opposite
+    # choice: a word wrongly believed to be an option value is a word never
+    # inspected, which is precisely how a forbidden verb hides.
     #
     # GNU getopt_long accepts any UNAMBIGUOUS ABBREVIATION, so an exact-name
     # lookup is not what xargs does: ``xargs --max-a 1 <verb>`` really runs the
@@ -10391,10 +10378,10 @@ _SOURCE_WORDS = {"source", "."}
 _COMMAND_LINE_RUNNERS = frozenset({"eval", "trap", "xargs"}) | frozenset(_SOURCE_WORDS)
 # WHICH FILE a ``source`` executes, decided without guessing (hstack#1639).
 #
-# Rounds 2 to 9 of this PR each closed one more spelling of a stream -- an
+# Eight fixes each closed one more spelling of a stream -- an
 # option value, the -p search path, a PATH search, a descriptor number, a
 # per-process directory, a pattern in the basename, then a pattern in the
-# directory -- and round 9 found a descriptor pattern (``[3]``) that the
+# directory -- and the last one found a descriptor pattern (``[3]``) that the
 # SAMPLED descriptor numbers did not cover. The finding was never that a rule
 # was wrong, only that it was one position short, so the enumeration itself
 # was the defect. What replaced it asks two questions with no positions to
@@ -10468,7 +10455,7 @@ def _source_filename_index(rest: list) -> int:
     # The -p SEARCH PATH is never judged in the filename's place: its text
     # says nothing about the filename, and a glued ``-p$P/lib`` or a
     # ``-p "$P/lib"`` whose value an expansion finishes is refused whole
-    # (round-10 review of hstack#1639).
+    # (hstack#1639).
     k = 0
     while k < len(rest):
         tok = rest[k]
@@ -10521,7 +10508,7 @@ def _sources_an_unreadable_stream(rest: list) -> bool:
     if isinstance(word, _UnreadableText):
         # An UNQUOTED expansion is field-split, so its literal tail need not
         # belong to the filename at all: with D="/dev/stdin ", ``source $D/x``
-        # sources /dev/stdin (round-20 review). Only a value this line assigned
+        # sources /dev/stdin. Only a value this line assigned
         # as a literal is known, and ``_with_proven_parameters`` has already
         # substituted it; any other splitting word is refused, ``$HOME``
         # included (option B, DECIDED on hstack#1639).
@@ -10558,7 +10545,7 @@ _PROOF_ENDING_WORDS = frozenset({
 # The variables BASH ITSELF writes, which no same-line literal can prove: bash
 # resets ``_`` after every simple command, ``cd`` rewrites PWD and OLDPWD,
 # ``[[ =~ ]]`` fills BASH_REMATCH, and RANDOM, SECONDS, LINENO and the rest
-# change on every read (round-28 review of hstack#1639). Not a guess at which
+# change on every read (hstack#1639). Not a guess at which
 # of them an inert command touches: the whole set is taken from bash -- every
 # name the /bin/bash 3.2 and bash 5.3 manuals document under "Shell
 # Variables", plus every name a clean bash reports after running the inert
@@ -10581,15 +10568,15 @@ _SHELL_MAINTAINED_PARAMETERS = frozenset({
     "READLINE_POINT", "REPLY", "SECONDS", "SHELL", "SHELLOPTS", "SHLVL", "SRANDOM", "TERM", "TIMEFORMAT",
     "TMOUT", "TMPDIR", "UID", "_",
 })
-# What a proof may survive (round-29 review of hstack#1639, closing rounds
-# 20-29; OPERATOR DECISION option B, 2026-09-25). Each round found one more
-# writer the proof trusted -- a here-string feeding read, a ``{NAME}>``
-# redirection, an append or element assignment, a variable bash maintains,
-# then a bash 5.3 ``${ cmd; }`` substitution inside an ``echo`` -- because the
-# question asked was "can THIS command assign?", a denylist that is always one
-# writer short. The question is now the closed one: can ANYTHING in the segment
-# run code in this shell or write a variable? A segment keeps the proofs only
-# when every part of it is on an allowlist:
+# What a proof may survive (hstack#1639; OPERATOR DECISION option B,
+# 2026-09-25). Each review found one more writer the proof trusted -- a
+# here-string feeding read, a ``{NAME}>`` redirection, an append or element
+# assignment, a variable bash maintains, then a bash 5.3 ``${ cmd; }``
+# substitution inside an ``echo`` -- because the question asked was "can THIS
+# command assign?", a denylist that is always one writer short. The question is
+# now the closed one: can ANYTHING in the segment run code in this shell or
+# write a variable? A segment keeps the proofs only when every part of it is on
+# an allowlist:
 #
 #   * every word is a literal or a plain ``$NAME`` / ``${NAME}`` read -- no
 #     ``${`` operator, no ``$(...)``, ``$((...))`` or funsub, no substitution
@@ -10651,7 +10638,7 @@ def _export_assigned_names(words: list, command):
     so the name is read from the de-quoted text and never from the unquoted
     opening the word model records: a single-quoted name, a double-quoted
     operand, an escaped equals sign and an ANSI-C quoted name all assign S
-    (round-30 review of hstack#1639; /bin/bash 3.2 and bash 5.3 measured,
+    (hstack#1639; /bin/bash 3.2 and bash 5.3 measured,
     spellings pinned in the tests). An operand built by an
     expansion, or one whose text before ``=`` is not a name, makes the set
     unreadable, which ends every proof.
@@ -10708,7 +10695,7 @@ def _values_after(values: dict, segment: tuple, previous: str) -> dict | None:
         if token.assignment_name:
             # Every assignment form unproves NAME; only the plain one, certainly
             # run, may prove it again. ``S+=v`` and ``S[0]=v`` change S by a
-            # value this program would have to compute (round-27 review).
+            # value this program would have to compute.
             value = token.text.partition("=")[2]
             literal = (
                 token.assignment_plain and only_assignments and certain and not token.dynamic
@@ -10784,7 +10771,7 @@ def _trap_command_arg(rest: list) -> str:
     #
     # ``--`` ENDS option parsing: the word after it is the handler even when it
     # opens with a dash, so ``trap -- "-; CMD" EXIT`` installs ``-; CMD`` and
-    # runs CMD on exit (round-10 review of hstack#1639). Only an exact ``-``
+    # runs CMD on exit (hstack#1639). Only an exact ``-``
     # there still resets.
     index = _trap_handler_index(rest)
     return "" if index is None else rest[index]
@@ -10815,7 +10802,7 @@ def _is_redirection_operator(token) -> bool:
     # Punctuation the TOKENIZER produced, never a word that merely spells it.
     # ``env -u ">" <command>`` passes ``>`` as an ARGUMENT, and reading it as an
     # operator consumed the next word -- the actual command -- as its redirection
-    # target (agent-review HIGH on #1680).
+    # target (#1680).
     return not token.dynamic and not token.quoted and token.text in _REDIRECTION_OPERATORS
 
 
@@ -10848,7 +10835,7 @@ def _without_redirections(tokens: list) -> list:
             # ``>`` across a backslash-newline into ``>>`` while the tokenizer
             # emits them separately, and swallowing the second as a target let
             # the command after it out of the word list entirely
-            # (agent-review HIGH on #1680).
+            # (#1680).
             if idx < len(tokens) and not _is_redirection_operator(tokens[idx]) \
                     and not is_separator(tokens[idx]):
                 idx += 1
@@ -10889,7 +10876,7 @@ GITHUB_OUT_OF_SCOPE = "GITHUB_OUT_OF_SCOPE"
 _FENCE_WEB_HOSTS = frozenset({"github.com", "www.github.com", "raw.githubusercontent.com", "codeload.github.com"})
 _FENCE_API_HOST = "api.github.com"
 _FENCE_HTTP_TOOLS = frozenset({"curl", "wget", "http", "https", "xh", "xhs"})
-# The most URLs one argument may expand to through {a,b} groups; a longer expansion is refused (round 11).
+# The most URLs one argument may expand to through {a,b} groups; a longer expansion is refused.
 _FENCE_GLOB_LIMIT = 64
 _FENCE_DECLARATIONS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 # Endpoints that list repositories of every owner the account can see.
@@ -10900,7 +10887,7 @@ _FENCE_ENUMERATIONS = (
 )
 # REST endpoints open without an owner check, because they reach no repository: GitHub's global read-only data
 # and the logged-in account itself. Any other endpoint outside repos/, orgs/, users/, search and graphql is
-# refused: enumerating the cross-owner ones was always one short (user/repository_invitations, round 18).
+# refused: enumerating the cross-owner ones was always one short (user/repository_invitations).
 # Searched: agent-facing fleet text uses repos, rate_limit, markdown, graphql and user only.
 _FENCE_OPEN_HEADS = frozenset({
     "rate_limit", "markdown", "meta", "zen", "octocat", "emojis", "versions", "licenses", "gitignore",
@@ -10931,17 +10918,17 @@ _FENCE_QUERY_FIELDS = ("-f", "--raw-field", "-F", "--field")
 _FENCE_GH_VALUE_FLAGS = _FENCE_API_VALUE_FLAGS | frozenset({
     "--repo", "-R", "-L", "--limit", "--json", "-l", "--language", "--topic", "--visibility", "--owner",
     "--branch", "-b", "--org", "--description", "-d", "--homepage",
-    # gh repo edit, fork, clone and sync, so their value is not read as the repository operand (round 10).
+    # gh repo edit, fork, clone and sync, so their value is not read as the repository operand.
     "--add-topic", "--remove-topic", "--default-branch", "--remote-name", "--fork-name", "-u",
     "--upstream-remote-name", "--source", "-s",
 })
 # gh repo subcommands whose operand is a repository: gh reads a name without an owner there as a repository of the
-# account it is logged in as (review of #3587, round 10).
-# The one-letter gh options that take a value, for reading a short-option cluster (round 15).
+# account it is logged in as (#3587). The one-letter gh options that take a value, for reading a short-option
+# cluster.
 _FENCE_SHORT_VALUE_FLAGS = frozenset(flag for flag in _FENCE_GH_VALUE_FLAGS if len(flag) == 2)
 # The one-letter options of gh secret, variable and ruleset that take a value (-o is --org there, -u a switch).
 _FENCE_ORG_GROUP_SHORT_FLAGS = frozenset({"-o", "-a", "-e", "-r", "-v", "-b", "-f", "-L", "-R", "-q", "-t"})
-# Generated from `gh <command> --help` of gh 2.87.3 (round 23); a command not listed falls back to
+# Generated from `gh <command> --help` of gh 2.87.3; a command not listed falls back to
 # _FENCE_GH_VALUE_FLAGS. Regenerate when a new gh adds options to one of these commands.
 _FENCE_GH_COMMAND_FLAGS = {
     ("api",): frozenset({
@@ -11008,20 +10995,20 @@ _FENCE_GH_COMMAND_FLAGS = {
 _FENCE_SHORT_ORG_GROUPS = frozenset({"secret", "variable", "ruleset", "codespace", "status"})
 # gh commands that list across every repository the account can see unless one of their options scopes them,
 # with those options (each as its spellings), whose values are judged as every --repo and --owner is; none:
-# always such a listing (gh codespace list, review of #3587, round 33).
+# always such a listing (gh codespace list, #3587).
 _FENCE_ACCOUNT_LISTINGS = {
     ("codespace", "list"): (("--repo", "-R"), ("--org", "-o")),
     ("status",): (("--org", "-o"),),
     ("extension", "search"): (("--owner",),),
     ("agent-task", "list"): (),
     # Every gh project command: without --owner it acts on the projects of the account gh is logged in as
-    # (gh project list), whose items come from any repository (round 41).
+    # (gh project list), whose items come from any repository.
     ("project",): (("--owner",),),
 }
 # gh commands outside ``gh repo`` whose first operand is a repository they read: the labels ``gh label clone``
-# copies, the extension ``gh extension install`` clones (round 14).
+# copies, the extension ``gh extension install`` clones.
 # gh's built-in aliases (the ALIASES of `gh <command> --help`, gh 2.87.3), resolved before any check reads the
-# command: gh ext install is gh extension install, gh repo ls is gh repo list (round 24).
+# command: gh ext install is gh extension install, gh repo ls is gh repo list.
 _FENCE_GH_GROUP_ALIASES = {"ext": "extension", "extensions": "extension", "rs": "ruleset", "cs": "codespace",
                            "at": "attestation", "agent-tasks": "agent-task", "agent": "agent-task",
                            "agents": "agent-task"}
@@ -11029,18 +11016,18 @@ _FENCE_GH_SUB_ALIASES = {("repo", "ls"): "list", ("repo", "new"): "create", ("se
                          ("variable", "ls"): "list", ("ruleset", "ls"): "list", ("codespace", "ls"): "list"}
 _FENCE_REPO_ARGUMENT_COMMANDS = {
     ("label", "clone"): 2, ("extension", "install"): 2,
-    # The destination of gh issue transfer <issue> <repo>, its second operand (round 22).
+    # The destination of gh issue transfer <issue> <repo>, its second operand.
     ("issue", "transfer"): 3,
 }
 # gh subcommands with an option naming a repository other than the one they act on: the source gh repo sync
-# pulls from, the template gh repo create copies (round 22): long name and short letter, read with the
-# command's own value letters from _FENCE_GH_COMMAND_FLAGS (gh repo create spells --template -p, round 23).
+# pulls from, the template gh repo create copies: long name and short letter, read with the
+# command's own value letters from _FENCE_GH_COMMAND_FLAGS (gh repo create spells --template -p).
 _FENCE_SOURCE_FLAGS = {("repo", "sync"): ("--source", "-s"), ("repo", "create"): ("--template", "-p")}
 _FENCE_REPO_OPERAND_SUBCOMMANDS = frozenset({
     "view", "clone", "fork", "edit", "delete", "archive", "unarchive", "sync", "set-default",
 })
 # The options through which curl and wget read their URLs or options from a file this guard never reads: (long
-# name, shortest prefix an older curl or GNU getopt accepts for it, short letter or empty) (round 39).
+# name, shortest prefix an older curl or GNU getopt accepts for it, short letter or empty).
 _FENCE_URL_FILE_OPTIONS = {
     "curl": (("--config", "--conf", "K"),),
     "wget": (("--input-file", "--inp", "i"), ("--config", "--conf", "")),
@@ -11057,16 +11044,16 @@ _FENCE_UNREAD_WORDS: frozenset = frozenset()
 _FENCE_UNENUMERATED_WORDS: frozenset = frozenset()
 _FENCE_QUALIFIER = re.compile(r"(?<![\w-])(repo|org|user|owner):(\S+)")
 # A search widened past its scope qualifiers: NOT, OR, or a negated qualifier reaches what the qualifiers
-# exclude, so such a query counts as a listing across owners (review of #3587, round 4).
+# exclude, so such a query counts as a listing across owners (#3587).
 _FENCE_WIDENING = re.compile(r"(?<![\w-])(?:NOT|OR)(?![\w-])|(?<![\w-])-(?:repo|org|user|owner):")
 # The GraphQL fields whose ``login`` names the owner of the repositories selected under them: a nested
-# ``repository(name:)`` takes its owner from the closest one (round 27).
-# The most tokens a GraphQL document may grow to while its named fragments are expanded (round 28).
+# ``repository(name:)`` takes its owner from the closest one.
+# The most tokens a GraphQL document may grow to while its named fragments are expanded.
 _FENCE_GRAPHQL_EXPANSION_LIMIT = 20000
 _FENCE_GRAPHQL_OWNER_FIELDS = frozenset({"organization", "user", "repositoryOwner"})
 # GraphQL's lexical tokens: a block string, a string, a comment, ignored text (white space, line terminators,
 # commas, the byte-order mark), a name, a number, a spread or a punctuator. GraphQL lets ignored tokens sit
-# between any two tokens, so the checks read tokens, never the raw text (review of #3587, rounds 5 and 6).
+# between any two tokens, so the checks read tokens, never the raw text (#3587).
 _FENCE_GRAPHQL_TOKEN = re.compile(
     r'"""(?:\\"""|[^"]|"(?!""))*"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*|[\s,\ufeff]+'
     r"|[_A-Za-z][_0-9A-Za-z]*|-?[0-9][_0-9A-Za-z.+-]*|\.\.\.|[!$&():=@\[\]{}|]"
@@ -11076,7 +11063,7 @@ _FENCE_GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 # Connections that list repositories, or items across repositories. Under an account (viewer, a user, an owner,
 # a member, an author) they cross owners; only a repository, an organization whose login the fence checks, or a
 # repository label or milestone keeps them in scope. Read from the field each one hangs off, never from a
-# substring of the query (review of #3587, round 7).
+# substring of the query (#3587).
 _FENCE_GRAPHQL_CROSS_OWNER = frozenset({
     "repositories", "repositoriesContributedTo", "starredRepositories", "watching", "topRepositories",
     "organizations", "pinnedItems", "pinnableItems", "itemShowcase", "contributionsCollection", "sponsoring",
@@ -11085,7 +11072,7 @@ _FENCE_GRAPHQL_CROSS_OWNER = frozenset({
     "packages", "lists",
 })
 # GraphQL fields that address an object by global node ID or by URL: what they reach depends on an opaque value
-# this guard cannot map to a repository (round 17).
+# this guard cannot map to a repository.
 _FENCE_GRAPHQL_BY_ID = frozenset({"node", "nodes", "resource"})
 _FENCE_GRAPHQL_SCOPED_PARENTS = frozenset({"repository", "organization", "label", "milestone"})
 _FENCE_GRAPHQL_ESCAPE = re.compile(r"\\(u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|[\"\\/bfnrt])")
@@ -11278,9 +11265,8 @@ def _fence_unread_repo(owner: str) -> str:
 def _fence_target(owner: str, repo: str = "") -> str:
     """OK when the session may reach ``owner`` (``repo`` empty: the whole owner) or ``owner/repo``. gh's @me, the
     account it is logged in as, is one this hook cannot know, so it is refused like a repository named without
-    its owner (review of #3587, round 41). A gh
-    placeholder is judged under every repository gh may fill it from (``_fence_gh_repo_bases``): gh api
-    repos/{owner}/hstack under GH_REPO=o/r is o/hstack (review of #3587, round 35)."""
+    its owner (#3587). A gh placeholder is judged under every repository gh may fill it from
+    (``_fence_gh_repo_bases``): gh api repos/{owner}/hstack under GH_REPO=o/r is o/hstack (#3587)."""
     if _fence_has_placeholder(owner + repo):
         return _fence_first(_fence_target(_fence_fill(owner, base), _fence_fill(repo, base)) if base
                             else _fence_unread_gh_repo() for base in _fence_gh_repo_bases())
@@ -11313,7 +11299,7 @@ def _fence_api_path(endpoint: str):
     """The REST path of a gh api endpoint or an API URL, or None for a host this fence does not guard."""
     endpoint = endpoint.split("#", 1)[0]
     if "://" in endpoint:
-        # The same host reading as every other URL here (user, port, case, trailing dot: round 12).
+        # The same host reading as every other URL here (user, port, case, trailing dot).
         host, endpoint = _fence_url_parts(endpoint)
         if host != _FENCE_API_HOST:
             return None
@@ -11323,7 +11309,7 @@ def _fence_api_path(endpoint: str):
 def _fence_resolve_dots(path: str) -> str:
     """The path with its ``.`` and ``..`` segments resolved, as curl, git and a browser send it (RFC 3986 5.2.4).
 
-    ``repos/<own>/hstack/../../../orgs/<other>/repos`` reaches ``orgs/<other>/repos`` (review of #3587, round 9).
+    ``repos/<own>/hstack/../../../orgs/<other>/repos`` reaches ``orgs/<other>/repos`` (#3587).
     A ``..`` above the root stays at the root. It runs after percent-decoding, so ``%2e%2e`` counts as ``..`` too:
     a server that decodes before resolving reads it that way.
     """
@@ -11346,7 +11332,7 @@ def _fence_api_query(endpoint: str, args: list) -> str:
 
 def _fence_search_terms(text: str) -> list:
     """A search query's terms as GitHub reads them: whitespace splits them outside double quotes, so a quoted
-    phrase is one term (review of #3587, round 21)."""
+    phrase is one term (#3587)."""
     terms, current, quoted = [], [], False
     for char in text:
         if char == DOUBLE_QUOTE:
@@ -11366,7 +11352,7 @@ def _fence_qualifiers(words: list) -> list:
     """Every owner and repository a search names, as ``_fence_target`` arguments.
 
     A term holding a double quote is literal text to find: ``q="repo:a/b"`` searches every repository for that text,
-    so it grants no scope (round 21); a search left with no scope is then refused as unscoped.
+    so it grants no scope; a search left with no scope is then refused as unscoped.
     """
     targets = []
     for term in _fence_search_terms(" ".join(words)):
@@ -11374,7 +11360,7 @@ def _fence_qualifiers(words: list) -> list:
             continue
         match = _FENCE_QUALIFIER.fullmatch(term)
         if match is None:
-            # A qualifier is a whole term: path:repo:o/r is a path filter, which scopes nothing (round 38).
+            # A qualifier is a whole term: path:repo:o/r is a path filter, which scopes nothing.
             continue
         kind, value = match.groups()
         owner, _sep, repo = value.partition("/")
@@ -11397,7 +11383,7 @@ def _fence_short_option(word: str, flags: frozenset = _FENCE_SHORT_VALUE_FLAGS) 
 
     gh's parser (pflag) reads a cluster letter by letter until one that takes a value; the rest of the cluster,
     after an optional ``=``, is that value, or the next word when the letter is the last: ``-iH v`` is ``-i -H v``
-    (review of #3587, round 15). ``flags`` are the letters that take a value; ``("", None)`` for a long option
+    (#3587). ``flags`` are the letters that take a value; ``("", None)`` for a long option
     or a cluster with none of them.
     """
     if not word.startswith("-") or word.startswith("--"):
@@ -11414,7 +11400,7 @@ def _fence_gh_option_values(args: list, grammar: frozenset, names: frozenset) ->
     """The values of the options called one of ``names``, in order, read with ``grammar`` (the command's value-taking
     options): ``--x v``, ``--x=v``, ``-x v``, ``-xv``, ``-x=v`` and a cluster ending in ``x``. The value another option
     consumes is skipped (``--template '--repo=a/b'`` names no repository) and after ``--`` nothing is an option
-    (review of #3587, rounds 25 and 26).
+    (#3587).
     """
     letters = frozenset(flag for flag in grammar | names if len(flag) == 2)
     values, index = [], 0
@@ -11471,7 +11457,7 @@ def _fence_field_values(args: list, names: tuple) -> list:
 def _fence_graphql_inline_fragments(tokens: list):
     """``tokens`` with every named fragment spread (``...Name``) replaced by that fragment as an inline fragment
     (``... on Type { ... }``) and the definitions dropped, so every check reads a fragment's fields where they are
-    spread: under the repository or organization that scopes them, or not (review of #3587, round 28). None when a
+    spread: under the repository or organization that scopes them, or not (#3587). None when a
     spread names no fragment, fragments cycle, or the expansion passes _FENCE_GRAPHQL_EXPANSION_LIMIT tokens.
     """
     fragments, operations = {}, []
@@ -11532,10 +11518,10 @@ def _fence_graphql_by_id(tokens: list) -> str:
     """Why a GraphQL query reads an object this guard cannot scope, or "" when it does not.
 
     ``node(id:)``, ``nodes(ids:)`` and ``resource(url:)`` read whatever the ID or URL names, so
-    ``node(id: "MDEw...")`` reads git/git as surely as ``repository(owner: "git", name: "git")`` (review of
-    #3587, round 17). Names only: a string is re-emitted quoted by the lexer, so a value spelling ``node`` matches
-    nothing. Mutations stay allowed (``resolveReviewThread`` is how an agent resolves a review thread): their IDs
-    come from an earlier read, which this guard judged.
+    ``node(id: "MDEw...")`` reads git/git as surely as ``repository(owner: "git", name: "git")`` (#3587). Names
+    only: a string is re-emitted quoted by the lexer, so a value spelling ``node`` matches nothing. Mutations stay
+    allowed (``resolveReviewThread`` is how an agent resolves a review thread): their IDs come from an earlier
+    read, which this guard judged.
     """
     for field, following in zip(tokens, tokens[1:]):
         if field in _FENCE_GRAPHQL_BY_ID and following == "(":
@@ -11579,7 +11565,7 @@ def _fence_graphql_operation_verdicts(tokens: list, fields: dict) -> list:
     """The verdict of every target of every operation, each operation judged with its OWN variable defaults.
 
     Defaults are local to their operation, so merging them let one operation's in-scope default stand for another's
-    out-of-scope one (review of #3587, round 20). Every operation is judged, not only the one ``operationName``
+    out-of-scope one (#3587). Every operation is judged, not only the one ``operationName``
     selects: an operation this guard would refuse is refused wherever it sits. Fragments run with the variables of
     the operation that spreads them, so each operation is judged together with every fragment of the document.
     """
@@ -11598,7 +11584,7 @@ def _fence_graphql_defaults(tokens: list) -> dict:
     """The default of every operation variable that has one (``query($n: String = "x")``), by name.
 
     GitHub runs the query with the default when no field binds the variable, so a default is a binding like a
-    field's, which overrides it (review of #3587, round 19). A ``$name`` followed by ``:`` is a definition; a use
+    field's, which overrides it (#3587). A ``$name`` followed by ``:`` is a definition; a use
     is followed by ``,``, ``)`` or ``}``. A string default is decoded; any other is kept as its token.
     """
     defaults = {}
@@ -11718,7 +11704,7 @@ def _fence_graphql_targets(tokens: list, bindings: dict) -> list:
 
     A token walk keeps the owner of every open selection set: ``organization``, ``user`` and ``repositoryOwner``
     open theirs with their ``login``, any other field inherits. A ``repository`` with no ``owner`` argument takes
-    that owner (``organization(login:"o") { repository(name:"r") }`` reads o/r: review of #3587, round 27);
+    that owner (``organization(login:"o") { repository(name:"r") }`` reads o/r: #3587);
     at the query root it has none and is refused as unbound.
     """
     targets, owners, pending, index = [], [None], None, 0
@@ -11748,12 +11734,12 @@ def _fence_graphql_target(owner, repo) -> str:
         return GITHUB_OUT_OF_SCOPE + " a GraphQL owner or login bound to no field this command passes"
     if repo is None:
         # Bound to no field and no default: GitHub refuses the query, so refusing it here costs nothing, and reading
-        # it as an unread name would open every repository of an owner that holds one in scope (round 19).
+        # it as an unread name would open every repository of an owner that holds one in scope.
         return GITHUB_OUT_OF_SCOPE + " a GraphQL repository name bound to no field this command passes and no default"
     read = [part for part in (owner, repo) if part.startswith("@")]
     if read:
         # gh api -F name=@file (or @- for stdin) sends the file's text, which this guard never reads; under -f the
-        # value is sent as written, and no login or repository name starts with @ (review of #3587, round 32).
+        # value is sent as written, and no login or repository name starts with @ (#3587).
         return (GITHUB_OUT_OF_SCOPE + " a GraphQL owner or repository read from " + read[0]
                 + " (gh api -F name=@file); write it inline")
     return _fence_target(owner, repo)
@@ -11763,7 +11749,7 @@ def _fence_api(endpoint: str, args: list) -> str:
     path = _fence_api_path(endpoint)
     if path is None:
         # A full URL on another host, which gh sends unchanged (gh api https://github.com/o/r), is judged as any
-        # URL: github.com and raw content are fenced like the API (review of #3587, round 40).
+        # URL: github.com and raw content are fenced like the API (#3587).
         return _fence_url_word(endpoint, False)
     if not path:
         return "OK"
@@ -11801,7 +11787,7 @@ def _fence_url_parts(word: str) -> tuple:
 
     curl and wget give a scheme-less operand a default scheme (``--proto-default``), and git reads ``host:path``
     as SSH, so ``api.github.com/orgs/x/repos`` and ``github.com:x/y`` reach GitHub as surely as a full URL
-    (review of #3587, round 8). The host is the authority's, after its last ``@``, never a later path segment's.
+    (#3587). The host is the authority's, after its last ``@``, never a later path segment's.
     """
     scheme, sep, rest = word.partition("://")
     if not sep:
@@ -11810,7 +11796,7 @@ def _fence_url_parts(word: str) -> tuple:
     host, colon, after = authority.rpartition("@")[2].partition(":")
     if colon and not sep and not after.isdigit():
         path = after + slash + path
-    # A fully qualified name's trailing dot reaches the same host: curl sends ``api.github.com.`` there (round 12).
+    # A fully qualified name's trailing dot reaches the same host: curl sends ``api.github.com.`` there.
     return host.lower().rstrip("."), path
 
 
@@ -11821,8 +11807,8 @@ def _fence_url(word: str) -> str:
         return _fence_api(path, [])
     if host not in _FENCE_WEB_HOSTS:
         return "OK"
-    # Decoded before it is split, as the server reads it: %51antev is Qantev and %2F a separator (review of #3587,
-    # round 7), then its dot segments resolved (round 9); ``_fence_api_path`` reads a gh api path the same way.
+    # Decoded before it is split, as the server reads it: %51antev is Qantev and %2F a separator (#3587), then its
+    # dot segments resolved; ``_fence_api_path`` reads a gh api path the same way.
     decoded = urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0])
     parts = [part for part in _fence_resolve_dots(decoded).split("/") if part]
     if not parts:
@@ -11835,13 +11821,13 @@ def _fence_url_word(word: str, globbing: bool) -> str:
 
     bash expands an unquoted ``{a,b}`` and curl globs its URLs (``{a,b}``, ``{a}``, ``[a-c]``, ``[1-9]``) into one
     request per alternative, so ``curl "https://api.github.com/orgs/{Qantev,Other}/repos"`` lists two
-    organisations (review of #3587, round 11). Comma groups are expanded for every tool; with curl's globbing on
+    organisations (#3587). Comma groups are expanded for every tool; with curl's globbing on
     (``globbing``), a one-element set is read as its text and a range in a GitHub path, which this hook does not
     enumerate, is refused unless ``-g`` / ``--globoff`` sends it literally. A range in the query string only
     pages through the same endpoint.
     """
     if word.startswith("-") and "=" in word:
-        # An option's attached value (``curl --url=api.github.com/...``) is sent to as surely as an operand (round 13).
+        # An option's attached value (``curl --url=api.github.com/...``) is sent to as surely as an operand.
         word = word.split("=", 1)[1]
     if "{" not in word and "[" not in word:
         return _fence_url(word) if _fence_is_github_url(word) else "OK"
@@ -11999,7 +11985,7 @@ def _fence_brace_words(pieces: list):
 
 def _fence_argv(segment: list) -> tuple:
     """``(argv, unenumerated)``: the words bash passes for ``segment``, each word's unquoted brace groups expanded
-    (``gh repo list {Qantev,}`` lists Qantev, review of #3587, round 31), and the texts of the words left as
+    (``gh repo list {Qantev,}`` lists Qantev, #3587), and the texts of the words left as
     written because their expansion is not enumerated: a sequence, more than ``_FENCE_GLOB_LIMIT`` words, a brace
     expression in a word holding an unread expansion, or a source that does not read back to the word."""
     argv, unenumerated = [], []
@@ -12036,7 +12022,7 @@ def _fence_repo_value(value: str) -> str:
     """A ``--repo`` / ``GH_REPO`` value or a repository operand: ``owner/repo``, ``host/owner/repo`` or a URL.
 
     A ``{a,b}`` group, which bash expands in an unquoted word, is expanded first and every slug judged:
-    ``gh repo clone o/{x,y}`` clones o/x (review of #3587, round 30). A group without a comma (gh's ``{owner}``)
+    ``gh repo clone o/{x,y}`` clones o/x (#3587). A group without a comma (gh's ``{owner}``)
     is left to ``_fence_target``.
     """
     variants = _fence_expand_braces(value)
@@ -12056,7 +12042,7 @@ def _fence_repo_value(value: str) -> str:
 
 def _fence_split_list(values: list) -> list:
     """Option values as single names: each value's {a,b} groups expanded first (bash expands them before gh splits
-    a comma list, so splitting first cut o/{x,y} into two halves no check could read; round 30), then split."""
+    a comma list, so splitting first cut o/{x,y} into two halves no check could read), then split."""
     items = []
     for value in values:
         for variant in _fence_expand_braces(value) or [value]:
@@ -12106,7 +12092,7 @@ def _fence_gh_command(positionals: list, args: list) -> str:
     sub = positionals[1] if len(positionals) > 1 else ""
     if group == "api" and sub:
         # Judged here with the command's fields, and for every endpoint an unquoted brace group expands to; the
-        # argument-free URL scan in _fence_gh skips it, which refused a full graphql URL as unreadable (round 16).
+        # argument-free URL scan in _fence_gh skips it, which refused a full graphql URL as unreadable.
         variants = _fence_expand_braces(sub)
         if variants is None:
             return _fence_refusal("a brace expansion of more than " + str(_FENCE_GLOB_LIMIT) + " endpoints in " + sub)
@@ -12133,7 +12119,7 @@ def _fence_repo_operand(sub: str, operand: str) -> str:
     """The operand of ``gh repo <sub>``, which for some subcommands is a repository.
 
     There gh reads a literal name without an owner as a repository of the account it is logged in as, which this
-    hook cannot know, so it is refused (``gh repo view QantEv-technology``, review of #3587, round 10). A word built
+    hook cannot know, so it is refused (``gh repo view QantEv-technology``, #3587). A word built
     from an expansion stays unjudged, as everywhere in the fence. ``--repo`` and ``GH_REPO`` need no such rule:
     gh itself refuses a bare value there (``expected the "[HOST/]OWNER/REPO" format``).
     """
@@ -12157,7 +12143,7 @@ def _fence_gh_search(positionals: list, args: list, grammar: frozenset = _FENCE_
 def _fence_owner_flags(args: list, group: str, grammar: frozenset = _FENCE_GH_VALUE_FLAGS) -> list:
     """Every owner a gh command names by ``--owner`` or ``--org`` (``-o`` where it means ``--org``), in any spelling,
     comma lists split. ``gh repo fork --org`` is where the fork is created, and ``gh secret|variable|ruleset --org``
-    the organisation read or written (review of #3587, round 14)."""
+    the organisation read or written (#3587)."""
     names = frozenset({"--owner", "--org"} | ({"-o"} if group in _FENCE_SHORT_ORG_GROUPS else set()))
     values = _fence_gh_option_values(args, grammar, names)
     return _fence_split_list(values)
@@ -12165,7 +12151,7 @@ def _fence_owner_flags(args: list, group: str, grammar: frozenset = _FENCE_GH_VA
 
 def _fence_gh_positionals(args: list) -> list:
     """The positionals of a gh command, read with its own option grammar when the fence knows it: the command is
-    found with the shared grammar, then its operands are read again with its own (review of #3587, round 23)."""
+    found with the shared grammar, then its operands are read again with its own (#3587)."""
     positionals = _fence_gh_canonical(_fence_positionals(args))
     command = _fence_gh_key(positionals)
     flags = _FENCE_GH_COMMAND_FLAGS.get(command)
@@ -12209,7 +12195,7 @@ def _fence_gh(args: list, leading: list) -> str:
 def _fence_segment(segment: list, depth: int) -> str:
     """The fence verdict for one segment, read as the argv bash builds from it (``_fence_argv``), with the texts
     of its words that hold an unread expansion recorded meanwhile, so that a repository operand built from one
-    is told apart from a literal name (round 10), and those of its words whose brace expansion is not read."""
+    is told apart from a literal name, and those of its words whose brace expansion is not read."""
     global _FENCE_UNREAD_WORDS, _FENCE_UNENUMERATED_WORDS
     saved = _FENCE_UNREAD_WORDS, _FENCE_UNENUMERATED_WORDS
     _FENCE_UNREAD_WORDS = frozenset(token.text for token in segment if token.dynamic)
@@ -12243,9 +12229,9 @@ def _fence_command(argv0: str, args: list, leading: list) -> str:
 
 def _fence_account_listing(positionals: list, args: list, grammar: frozenset) -> str:
     """A gh listing across every repository of the account (``_FENCE_ACCOUNT_LISTINGS``) that none of its options
-    scopes; a scoping value is judged with every --repo and --owner of the command (review of #3587, round 33).
+    scopes; a scoping value is judged with every --repo and --owner of the command (#3587).
     An option scopes by the value gh keeps, its last, and only when that is not empty: gh reads --org "" as no
-    organisation at all (round 34)."""
+    organisation at all."""
     command = _fence_gh_key(positionals)
     scopes = _FENCE_ACCOUNT_LISTINGS.get(command, _FENCE_ACCOUNT_LISTINGS.get(command[:1]))
     if scopes is None:
@@ -12258,14 +12244,14 @@ def _fence_account_listing(positionals: list, args: list, grammar: frozenset) ->
 
 def _fence_kept_value(args: list, grammar: frozenset, spellings: tuple) -> str:
     """The value gh keeps for the option spelled one of ``spellings``: the last one given, stripped; empty when the
-    option is absent or its last value is empty (``--repo o/r --repo ""`` names no repository; round 37)."""
+    option is absent or its last value is empty (``--repo o/r --repo ""`` names no repository)."""
     values = _fence_gh_option_values(args, grammar, frozenset(spellings))
     return values[-1].strip() if values else ""
 
 
 def _fence_inherited_gh_repo(args: list, leading: list, grammar: frozenset) -> str:
     """The GH_REPO this hook inherits, which every gh command of the session reads unless it names its repository
-    with a -R/--repo whose kept value is not empty, or assigns GH_REPO itself (review of #3587, rounds 36 and 37)."""
+    with a -R/--repo whose kept value is not empty, or assigns GH_REPO itself (#3587)."""
     inherited = os.environ.get("GH_REPO", "").strip()
     named = any(word.startswith("GH_REPO=") for word in leading) or _fence_kept_value(args, grammar, ("--repo", "-R"))
     if not inherited or named:
@@ -12276,7 +12262,7 @@ def _fence_inherited_gh_repo(args: list, leading: list, grammar: frozenset) -> s
 
 def _fence_curl(args: list) -> str:
     """curl's GitHub reach: every URL word, and the path a --request-target sends to the host of each GitHub URL in
-    place of the URL's own path (review of #3587, round 39)."""
+    place of the URL's own path (#3587)."""
     globbing = "-g" not in args and "--globoff" not in args
     verdicts = [_fence_url_word(word, globbing) for word in args]
     for target in _fence_request_targets(args):
@@ -12321,7 +12307,7 @@ def _fence_github_hosts(args: list) -> list:
 def _fence_url_file(argv0: str, args: list) -> str:
     """The file a curl or wget command reads its URLs or options from (``_FENCE_URL_FILE_OPTIONS``), in any spelling:
     a long name or a prefix of it, its value attached or not, or its letter alone or in a short cluster; empty for
-    none (review of #3587, round 39)."""
+    none (#3587)."""
     options = _FENCE_URL_FILE_OPTIONS.get(argv0, ())
     for index, word in enumerate(args):
         following = args[index + 1] if index + 1 < len(args) else ""
@@ -12357,7 +12343,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     # (if/then/while/…), wrapper words (env/command/nohup/…) and their option
     # flags to reach the real argv[0] — so ``env -u FOO gh …``, ``command -p
     # gh …`` and ``if gh …; then`` are not mistaken for a non-gh command
-    # (agent-review HIGH on #1033). ``env -S <cmdline>`` / ``--split-string``
+    # (#1033). ``env -S <cmdline>`` / ``--split-string``
     # SPLIT + EXECUTE their value with rules that are NOT the shell rules, so
     # the value is tokenised with the env grammar and classified as argv, and
     # only a value using that mini-language is refused.
@@ -12370,12 +12356,12 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     # then measured against _NO_WRAPPER_OPTIONS and REFUSED, which turned the
     # valid ``env -S "-i echo" hello`` into a block naming ``wrapper=<none>``.
     # A guard that refuses valid commands is disabled, and then it guards
-    # nothing, so the state is PASSED rather than re-derived (agent-review HIGH
-    # on #1558). The sibling program keeps the same identity by re-prepending
-    # the wrapper token to its recursive call.
+    # nothing, so the state is PASSED rather than re-derived (#1558). The
+    # sibling program keeps the same identity by re-prepending the wrapper token
+    # to its recursive call.
     if _FENCE_ACTIVE:
         # A GH_REPO among the leading assignments reaches every gh the command runs, through a wrapper (nohup,
-        # command, ...) or a shell's -c string, which the walk below reads without it (review of #3587, round 29).
+        # command, ...) or a shell's -c string, which the walk below reads without it (#3587).
         leading = list(itertools.takewhile(ASSIGNMENT_PREFIX_RE.fullmatch, tokens))
         if _fence_gh_repo_assignments(leading) != "OK":
             return _fence_gh_repo_assignments(leading)
@@ -12403,11 +12389,11 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
             # its arguments any way it likes: a caller-placed ./env may read -u
             # as valueless and exec the rest, and a BARE env is resolved through
             # a PATH this classifier cannot see, so an inline PATH=./bin:/usr/bin
-            # reaches a repo-local wrapper just the same (agent-review HIGHs on
-            # #1558). The caller-chosen FILE is refused. The bare word is the
-            # ordinary spelling and is not refused; it loses the grammar and has
-            # every following token scanned as a possible command, which is what
-            # makes the unseen PATH stop mattering.
+            # reaches a repo-local wrapper just the same (#1558). The
+            # caller-chosen FILE is refused. The bare word is the ordinary
+            # spelling and is not refused; it loses the grammar and has every
+            # following token scanned as a possible command, which is what makes
+            # the unseen PATH stop mattering.
             if not _is_trusted_system_command(t, command_basename(t)):
                 if "/" in t:
                     return _undecidable_identity(t)
@@ -12429,7 +12415,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     rest = tokens[idx + 1:]
     if _FENCE_ACTIVE and _fence_gh_repo_assignments(tokens[:idx]) != "OK":
         # A GH_REPO assigned before the command reaches every gh it runs, through a wrapper or a shell's -c string
-        # too, which is read below on its own, without it (review of #3587, round 29).
+        # too, which is read below on its own, without it (#3587).
         return _fence_gh_repo_assignments(tokens[:idx])
     # ``<shell> -c <string>`` (incl. combined ``-lc``/``-ic``) — the string is
     # itself a command line; inspect it too (a ``bash -lc`` whose string is a
@@ -12462,7 +12448,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
         # was corrected to follow in hstack#1603.
         #
         # The rule is about what this program can READ, not a list of known
-        # streams (hstack#1639 rounds 8-10): ``_sources_an_unreadable_stream``
+        # streams (hstack#1639): ``_sources_an_unreadable_stream``
         # refuses any pattern operand (``source /etc/profile.d/*.sh``), any
         # expansion that reaches the final component (``source $f``), an
         # unreadable word where bash may still be reading options, every
@@ -12480,9 +12466,9 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
         # command it will run is written on the line (``… | xargs gh pr
         # merge``), so it is decidable by the same reading as every wrapper
         # here. What arrives on stdin is NOT only a PR number, and grading it
-        # as absent was the round-22 HIGH: ``printf merge | xargs -I {} gh pr
-        # {} 123`` runs a direct merge. The stdin words are therefore read as
-        # words this program cannot read, exactly like an expansion -- see
+        # as absent was a bypass: ``printf merge | xargs -I {} gh pr {} 123``
+        # runs a direct merge. The stdin words are therefore read as words
+        # this program cannot read, exactly like an expansion -- see
         # ``_classify_xargs_command``.
         start, replacement = _xargs_invocation(rest)
         return _classify_xargs_command(rest[start:], replacement, depth + 1)
@@ -12494,7 +12480,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     # ANYWHERE are tolerated. gh accepts the value-taking --repo/-R on either
     # side of ``pr`` (``gh --repo X pr merge`` AND ``gh pr --repo X merge``);
     # route flags + that value aside and require the first two positionals to
-    # be exactly ``pr`` then ``merge`` (agent-review HIGH on #1033).
+    # be exactly ``pr`` then ``merge`` (#1033).
     positionals = []
     flags = []
     k = 0
@@ -12521,7 +12507,7 @@ def _classify_tokens(tokens: list, depth: int, wrapper: str | None = None) -> st
     # ``--disable-auto=<value>`` (incl. ``=false``) is NOT the un-arm — gh
     # proceeds to MERGE. Un-arm only when the LAST disable-auto flag is the
     # exact bare form, so ``--disable-auto --disable-auto=false`` still blocks
-    # (agent-review HIGH on #1035; the same sticky-first class in this hook).
+    # (#1035; the same sticky-first class in this hook).
     _da = [t for t in flags if _is_disable_auto(t) or t.startswith("--disable-auto=")]
     if _da and _is_disable_auto(_da[-1]):
         return "OK"
@@ -12550,7 +12536,7 @@ def _raw_text_verdict(text: str) -> str:
 # one word of the command line can become several words of argv, so
 # ``gh ${A}${B} 123`` really runs a direct merge when A and B carry the verb
 # between them. A model that let an unreadable word stand for at most one argv
-# word could not express that, which is how this mask survived round 4.
+# word could not express that, which is how this mask went unseen.
 #
 # The vocabulary is the decision vocabulary of _classify_tokens and nothing
 # else: leaving an entry out is a bypass, and adding one only widens what is
@@ -12568,7 +12554,7 @@ def _raw_text_verdict(text: str) -> str:
 # after a value-taking one. Both are readings of a word that may be an option,
 # so both are classified and the worst wins -- reading only the valueless one
 # left `gh "$X" owner/repo pr merge 123` with owner/repo as the first
-# positional and graded it OK (agent-review round 10 on hstack#1558).
+# positional and graded it OK (hstack#1558).
 #
 # ``-i`` stands for the valueless class: env documents it as
 # ignore-environment and gh takes no value for it, so both walks skip it.
@@ -12607,7 +12593,7 @@ def _word_may_become(token, words: tuple) -> bool:
     that way; the dynamic case did not, so a directory prefix in front of an
     expansion hid it -- with X holding gh, ``/opt/homebrew/bin/$X pr merge``
     runs the real gh and this classifier answered OK, which is a direct merge
-    past the guarded-merge script (round-16 review).
+    past the guarded-merge script.
 
     Only the literal characters AFTER the final separator can land in the
     basename, so those are what has to survive. That is what keeps the
@@ -12622,7 +12608,7 @@ def _word_may_become(token, words: tuple) -> bool:
     it showed: with X holding a dash,
     ``/usr/bin/env "$X" /tmp /usr/bin/gh pr merge 123`` really merges, while
     the value-taking wrapper hypothesis was never offered because the only gh
-    on the line was spelled as a path (round-22 review).
+    on the line was spelled as a path.
     """
     if not token.dynamic:
         if words == ("gh",) and token.text:
@@ -12642,10 +12628,10 @@ def _option_reading_can_matter(segment: list, position: int) -> bool:
     Both halves are measured rather than assumed, and each replaces a rule that
     failed in one direction. Asking only the POSITION refused
     `$CMD "$ARG" file.txt`, naming an option `-i` that the command does not
-    contain (round 14). Asking whether gh appears ANYWHERE in the reading let
+    contain. Asking whether gh appears ANYWHERE in the reading let
     one invented word vouch for another -- `then "$RUFF" check "$F"` was
     refused because the LAST word read as gh -- which cost 38 real command
-    lines of the differential corpus (round 15).
+    lines of the differential corpus.
 
     A third clause was tried and REMOVED: that a forbidden verb must still be
     able to follow the word, since every non-OK verdict needs one. It is true,
@@ -12659,7 +12645,7 @@ def _option_reading_can_matter(segment: list, position: int) -> bool:
     the wrapper option hypotheses below -- because a wrapper consumes its
     options in FRONT of the command it wraps, so the gh that makes such a
     reading matter arrives in a LATER word, and the option itself belongs to
-    the wrapper grammar rather than to gh (rounds 19 and 20 review).
+    the wrapper grammar rather than to gh.
     """
     if _segment_names_a_literal_gh(segment):
         return True
@@ -12700,11 +12686,11 @@ def _word_may_be_a_wrapper(token) -> bool:
 # ``/usr/bin/env "$X" "gh pr merge 123"`` really merges -- or ATTACHED, in the
 # SAME token as the option letter. With X holding Sgh bash runs
 # ``env -Sgh pr merge 123``, whose split value is gh, so argv is
-# ``gh pr merge 123``: a real merge that round 20 graded OK, because the
+# ``gh pr merge 123``: a real merge once graded OK, because the
 # split-string hypothesis was rendered only in its separate-value spelling
-# while the same grammar documents both (round-21 review).
+# while the same grammar documents both.
 #
-# Rounds 19, 20 and 21 each added one of these, and with the attached spelling
+# Each of these was added alone, and with the attached spelling
 # the family is CLOSED: consuming nothing, consuming the next token, and
 # turning text into command words are the only shapes this grammar has, so
 # there is no fourth consumption shape for a later round to name.
@@ -12732,7 +12718,7 @@ _WRAPPER_OPTION_HYPOTHESES = (
 # carries the reading, so both shapes below are the SAME hypothesis.
 #
 # The value BEGINS with gh and the tokens behind it complete the invocation:
-# X holding Sgh in front of ``pr merge 123``. This is the round-21 repro.
+# X holding Sgh in front of ``pr merge 123``.
 _ATTACHED_SPLIT_HEAD_READING = ("gh",)
 # The value carries the WHOLE invocation: a quoted X holding
 # ``Sgh pr merge 123`` behind ``/usr/bin/env -"$X"`` leaves no command word
@@ -12834,13 +12820,12 @@ def _segment_argv0_is_readable_and_harmless(segment: list) -> bool:
         # made ``>out $W "$X" owner/repo pr merge 123`` grade OK: the walk
         # stopped on the ``>``, read it as a harmless argv0 and never looked
         # at the dynamic words behind it, while bash deleted the redirection
-        # and ran ``gh --repo owner/repo pr merge 123`` (agent-review round
-        # 16 on hstack#1558).
+        # and ran ``gh --repo owner/repo pr merge 123`` (hstack#1558).
         index += 1
         # A word this program cannot read settles nothing, and that includes a
         # word with no static text: an EMPTY word may be absent at runtime, so
         # argv0 may turn out to be the word after it. Treating an empty word as
-        # a readable argv0 reintroduced the round-4 bypass in a new place --
+        # a readable argv0 reintroduced a bypass in a new place --
         # ``'' gh pr merge`` graded OK, because the empty word was accepted as
         # the command and the walk never looked further.
         if token.dynamic or not token.text:
@@ -12933,11 +12918,11 @@ def _eval_decisive_operands(rest: list) -> int:
     # drop readings the full walk could not use, and the full walk puts the
     # LITERAL text of every operand into that line -- a DYNAMIC operand
     # included, so ``eval echo "$X;" "$A" "$B" "$C"`` ends the echo at the
-    # quoted semicolon and runs gh from the readings behind it (round-18
-    # review of hstack#1639). So the literal text of EVERY operand, dynamic
-    # or not, must be free of shell syntax; then the line has the operands
-    # as its words, and a readable, harmless argv0 settles it as it settles
-    # any other segment. The one thing neither walk models is an expansion
+    # quoted semicolon and runs gh from the readings behind it
+    # (hstack#1639). So the literal text of EVERY operand, dynamic or not,
+    # must be free of shell syntax; then the line has the operands as its
+    # words, and a readable, harmless argv0 settles it as it settles any
+    # other segment. The one thing neither walk models is an expansion
     # whose VALUE holds shell syntax, the documented eval residual.
     if not all(_PLAIN_EVAL_TEXT.fullmatch(token.text) for token in rest):
         return len(rest)
@@ -13105,7 +13090,7 @@ def _runner_decisive_words(segment: list) -> int:
     point is given ONE reading instead of every one, so ``source ./env.sh "$A"
     "$B" "$C" "$D"`` costs one reading rather than 7^4 and is not refused by
     the cost bound -- the false positive that function exists to prevent
-    (round-12 review of hstack#1639). ``len(segment)`` when nothing is proven.
+    (hstack#1639). ``len(segment)`` when nothing is proven.
     """
     position = _readable_argv0_position(segment)
     if position < 0:
@@ -13135,7 +13120,7 @@ def _static_text_survives(text: str, words: tuple) -> bool:
     literal blank match a boundary instead: with X holding merge,
     ``gh pr\\ $X 123`` passes ONE argument ``pr merge`` to gh, yet the
     impossible two-word reading was admitted and the harmless line was blocked
-    (agent-review round 15 on hstack#1558).
+    (hstack#1558).
 
     It also decides absence exactly: the empty reading joins to the empty
     string, and only a word with no literal characters at all is a subsequence
@@ -13162,8 +13147,7 @@ def _word_text_allows(text: str, words: tuple) -> bool:
     only the DIRECTORY was compared whole, the leading slash failed the
     subsequence test against ``gh``, and the reading was dropped. With X
     holding gh, ``/opt/homebrew/bin/$X pr merge 123`` runs the real gh and this
-    classifier answered OK -- a direct merge past the guarded-merge script
-    (round-16 review).
+    classifier answered OK -- a direct merge past the guarded-merge script.
 
     Only the literal characters AFTER the final separator can land in the
     basename, so those are what has to survive, and that is what keeps the
@@ -13188,7 +13172,7 @@ def _word_text_allows(text: str, words: tuple) -> bool:
 # shell "set -- owner/repo pr merge" and then "gh --repo $@ 123" quoted, and
 # bash builds the argv "gh --repo owner/repo pr merge 123" -- a real direct
 # merge -- while the two-word reading "pr merge" put "pr" where --repo ate it
-# and left "merge 123", which grades OK (agent-review round 17 on hstack#1558).
+# and left "merge 123", which grades OK (hstack#1558).
 #
 # Spelled with a NUL, which no word of a real command line can contain, so it
 # can never collide with text a reading is about. Wherever it lands it settles
@@ -13216,7 +13200,7 @@ def _reading_survives_static_text(token, words: tuple) -> bool:
     INSIDE it. Bash builds
     ``gh --repo x"$@" 123`` as ``gh --repo xowner/repo pr merge 123`` -- a real
     direct merge -- while testing the literal x against just pr+merge found no
-    x, dropped the reading, and returned OK (round-18 review on hstack#1558).
+    x, dropped the reading, and returned OK (hstack#1558).
     Since the consumed field is arbitrary text of arbitrary length, SOME split
     of the literal characters always satisfies it, and the honest expression of
     that is no constraint at all.
@@ -13236,15 +13220,14 @@ def _reading_survives_static_text(token, words: tuple) -> bool:
     STAND-IN dropped the hypothesis exactly when the word carried any --
     ``"$X"v`` may expand to ``-v``, carrying its ``v``, while ``v`` is not a
     subsequence of ``-i``. That is the hole
-    ``/usr/bin/env "$X"v "$W" pr merge 123`` walked through (round-19
-    review). What the literal characters CAN settle is how the word OPENS: an
-    option is a word that begins with a dash, so a word whose recorded
-    ``lead`` is a literal non-dash character can never be one -- ``view$X``
-    opens with its ``v`` wherever the expansion lands -- and keeps no option
-    reading, while a word that opens with an expansion, or with a literal
-    dash, may be one. Behind the dash any literal text can land inside SOME
-    option spelling, and the combination walk still grades whatever the
-    reading assembles.
+    ``/usr/bin/env "$X"v "$W" pr merge 123`` walked through. What the literal
+    characters CAN settle is how the word OPENS: an option is a word that
+    begins with a dash, so a word whose recorded ``lead`` is a literal
+    non-dash character can never be one -- ``view$X`` opens with its ``v``
+    wherever the expansion lands -- and keeps no option reading, while a word
+    that opens with an expansion, or with a literal dash, may be one. Behind
+    the dash any literal text can land inside SOME option spelling, and the
+    combination walk still grades whatever the reading assembles.
     """
     if words and words[0] == _CONSUMED_FIELD:
         return True
@@ -13314,8 +13297,7 @@ def _word_readings(segment: list, position: int, token) -> list:
     A literal word is always exactly itself. An empty quote is a REAL argv word
     and NOT an absent one: a leading empty quote in front of gh pr merge runs
     the empty command and fails, it does not merge, so giving it an absent
-    reading invented a merge that bash will never run (agent-review round 8 on
-    hstack#1558).
+    reading invented a merge that bash will never run (hstack#1558).
 
     A quoted expansion is one argv word, so only the single-word readings apply
     to it; an unquoted one is field-split and may also become several words, or
@@ -13348,10 +13330,10 @@ def _gh_option_choices(names_a_literal_gh: bool) -> list:
     happens to be visible -- gating it on the text left
     `W=gh; X=--repo; $W "$X" owner/repo pr merge 123` graded OK, since a
     command name held in a variable withheld the reading from the word after
-    it (agent-review round 14 on hstack#1558).
+    it (hstack#1558).
 
     The two arities ask for DIFFERENT owners, and that asymmetry is the same
-    one this file has carried since round 10.
+    one this file carries elsewhere.
 
     The VALUELESS reading stands on its own once a literal gh is visible,
     because the walk can then see the command it belongs to -- and it has to,
@@ -13432,7 +13414,7 @@ def _segment_readings(segment: list) -> list:
     whatever it holds -- it can neither vanish nor split -- so it gets only the
     single-word readings. Giving both the same set invented readings bash cannot
     produce and refused a benign ``gh "$X" 123`` on the strength of a field
-    split that quoting had already ruled out (agent-review round 6).
+    split that quoting had already ruled out.
 
     The gh-owned and wrapper-zone hypotheses live in ``_gh_option_choices`` and
     ``_wrapper_zone_choices``; this function decides WHERE each applies.
@@ -13488,7 +13470,7 @@ def _assemble_reading(options: list, index: int):
     the readings where the command it speaks for is really the one running.
     Every earlier attempt at this fixed one direction by breaking the other,
     because per-word sets were enumerated INDEPENDENTLY while the property is a
-    combination (agent-review rounds 10, 14 and 15 on hstack#1558).
+    combination (hstack#1558).
 
     A WRAPPER OPTION HYPOTHESIS is honoured differently: a wrapper consumes
     its options in FRONT of the command it wraps, so the danger such a
@@ -13500,13 +13482,13 @@ def _assemble_reading(options: list, index: int):
     in combinations that really read some word as gh, since without gh there
     is nothing guarded for the shifted argv0 to reach; BOTH split-string
     hypotheses carry their command line IN THE VALUE, so they wait for no gh
-    word and the walk judges what the value splits into (round-20 review:
-    ``/usr/bin/env "$X" /tmp gh pr merge 123`` with X holding -C, and
-    ``/usr/bin/env "$X" "gh pr merge 123"`` with X holding -S; round-21
-    review: ``/usr/bin/env -"$X" pr merge 123`` with X holding Sgh, where the
-    option letter and its value share ONE token and the word itself becomes
-    the command -- all of them really merge). The gh-owned readings keep
-    waiting for gh IN FRONT: they model GH consuming its own words.
+    word and the walk judges what the value splits into (``/usr/bin/env "$X"
+    /tmp gh pr merge 123`` with X holding -C, and ``/usr/bin/env "$X" "gh pr
+    merge 123"`` with X holding -S; and ``/usr/bin/env -"$X" pr merge 123``
+    with X holding Sgh, where the option letter and its value share ONE token
+    and the word itself becomes the command -- all of them really merge). The
+    gh-owned readings keep waiting for gh IN FRONT: they model GH consuming
+    its own words.
     """
     reading = []
     guarded_command_seen = False
@@ -13545,7 +13527,7 @@ def _hypothesis_option_words(words: list, wrapper_before):
     GH consuming its own words and so say nothing until some word reads as gh;
     both split-string hypotheses carry their command line IN THE VALUE and wait
     for no gh word. Split out of ``_assemble_reading`` so neither exceeds the
-    size cap (agent-review MEDIUM on #1558); the behaviour is unchanged.
+    size cap (#1558); the behaviour is unchanged.
     """
     if wrapper_before is None:
         return None
@@ -13564,8 +13546,8 @@ def _roles_after_words(words: list, guarded_command_seen: bool, wrapper_before):
     Both are read by LATER words of the same reading: a gh in front is what
     makes a gh-owned option reading mean anything, and the nearest wrapper in
     front is whose grammar a wrapper-option hypothesis must be expressed in.
-    Split out of ``_assemble_reading`` for the size cap (agent-review MEDIUM on
-    #1558); the behaviour is unchanged.
+    Split out of ``_assemble_reading`` for the size cap (#1558); the behaviour
+    is unchanged.
     """
     for word in words:
         if not word:
@@ -13583,7 +13565,7 @@ def _split_string_scan_start(segment: list):
 
     ``-S``/``--split-string`` is an option OF ENV. Applying its grammar to every
     command refused ``python3 -S "$script"`` and ``ssh -S "$sock" host`` with an
-    env message (agent-review MEDIUM on #1558, round 50): those words are the
+    env message (#1558): those words are the
     options of python3 and ssh, which declare no split string. So the scan
     starts AT env, or at the first word this program cannot read -- an
     expansion in command position may be env -- after stepping over the
@@ -13630,7 +13612,7 @@ def _split_string_scan_start(segment: list):
         # a shell function shadows it. With
         # ``command(){ shift; "$@"; }; X='<forbidden>'; command -v env -S "$X"``
         # bash executes the payload while the exemption reads the line as a
-        # lookup (agent-review HIGH on #1558, the round after).
+        # lookup (#1558).
         #
         # The two findings cannot both be satisfied. Honouring the exemption
         # needs proof that ``command`` is the builtin, and for a bare word there
@@ -13686,7 +13668,7 @@ def _env_own_option_end(segment: list, texts: list, start: int) -> int:
     that operand on is the UTILITY's argv, so in ``/usr/bin/env python3 -S
     "$script"`` the ``-S`` is python3's ``-S`` and env splits nothing. Scanning
     to the end of the segment instead read it as env's, and an ordinary command
-    was refused as an unreadable split string (agent-review MEDIUM on #1558).
+    was refused as an unreadable split string (#1558).
     This is the bound ``_classify_tokens`` already walks to find argv0.
 
     Options are stepped over WITH their values, by env's own grammar: a literal
@@ -13754,7 +13736,7 @@ def _unreadable_split_string_value(segment: list) -> str:
     next-token case asks whether that token is an expansion. The attached case
     is the option word ITSELF being an expansion: ``--split-string="$X"`` has
     the static text ``--split-string=``, which reads as an empty attached value
-    while GNU env execs the words of X (agent-review HIGH on #1558, round 50).
+    while GNU env execs the words of X (#1558).
     An expansion anywhere in the word that carries the option is a value this
     program cannot read, whichever side of the ``=`` it lands on.
     """
@@ -13785,7 +13767,7 @@ def _unreadable_split_string_in_range(segment: list, texts: list, start: int, en
         # ``_split_string_value`` already decides, for every spelling: a
         # cluster ending in the letter (``-vS``) and an abbreviated long option
         # (``--spl``) both do, and a literal two-element test here once skipped
-        # them (agent-review HIGH on #1558, round 49).
+        # them (#1558).
         value, next_index = _split_string_value(texts, index, grammar)
         if value is None or next_index != index + 2:
             continue
@@ -13851,12 +13833,12 @@ def _classify_segment(segment: list, depth: int) -> str:
 
     A word built by an expansion is not observable from the command line, and
     the classifier used to substitute a guess for it -- three separate bypasses
-    came from three different guesses. Round 3 lost the fact that an empty
-    quote opens a word. Round 4 dropped a word whose static text was empty, so
-    ``gh --repo "$REPO" pr merge`` read as ``gh --repo pr merge``. Round 5 kept
-    a word whose static text was NONempty but dropped its dynamism, so
-    ``gh pr mer$X 123`` read as the literal ``mer`` and graded OK while bash ran
-    a direct merge. One defect, three masks: the conversion from tokens to argv
+    came from three different guesses. The first lost the fact that an empty
+    quote opens a word. The second dropped a word whose static text was empty,
+    so ``gh --repo "$REPO" pr merge`` read as ``gh --repo pr merge``. The third
+    kept a word whose static text was NONempty but dropped its dynamism, so ``gh
+    pr mer$X 123`` read as the literal ``mer`` and graded OK while bash ran a
+    direct merge. One defect, three masks: the conversion from tokens to argv
     was lossy, and each round restored one lost fact.
 
     So no fact is inferred here at all. Every word keeps its dynamic flag, and
@@ -13920,7 +13902,7 @@ def _classify_segment(segment: list, depth: int) -> str:
 # skipped if-body erased the real value, a default operator hid the recorded
 # value, an assigning default recorded its raw quoted source -- and each was
 # the same defect: an ORDER-dependent model of execution that has to know
-# which branch ran (review round 6 on hstack#1640).
+# which branch ran (hstack#1640).
 #
 # What replaced it needs no order and no branches. It asks, once per line:
 # which values can each variable POSSIBLY hold here, as far as the text of
@@ -14018,14 +14000,14 @@ _NAME_TOUCH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(=|\+=|\[)")
 _VARIABLE_TABLES: list = []
 # Beside it, the names each line being classified defines as a function or an
 # alias (``_line_defined_commands``), inherited the same way: a stdin reader
-# named by one may run a shell (hstack#1885, review of #2095 round 14).
+# named by one may run a shell (hstack#1885, #2095).
 _DEFINED_COMMANDS: list = []
 # The names the WHOLE command text defines, at any depth -- inside an eval
 # string, a ``-c`` script or a substitution too -- set once per hook run from
 # the command it was handed (``_text_defined_commands``). A nested line is
 # classified BEFORE the pipes of the line around it, so a set gathered while
 # walking would not yet hold ``f`` when ``f(){ bash; }; eval "... | f"``
-# reaches the eval (review of #2095, round 15).
+# reaches the eval (#2095).
 _TOP_LEVEL_DEFINED: set = set()
 # Stands in the defined names for a name written with an expansion, which may
 # be ANY command word (``_names_a_defined_command``).
@@ -14096,7 +14078,7 @@ def _record_expansion_assignments(token, table: dict) -> None:
 
 
 # Every construct that can write a variable the line does not write
-# LITERALLY, and how this model answers it (hstack#1640 round 26). A
+# LITERALLY, and how this model answers it (hstack#1640). A
 # construct is either MODELLED exactly, or it makes the line table OPAQUE:
 # every name unproven, the environment included, so every command-word
 # expansion of the line is refused as undecidable.
@@ -14214,7 +14196,7 @@ def _record_segment_variables(tokens: list, table: dict) -> None:
     head = words[end] if end < len(words) else None
     # Every word is EXPANDED before the command runs, whatever the command
     # is, so an assigning default in any of them assigns -- including in the
-    # operands of ``set -- ${V:=word}`` (hstack#1640 round 7).
+    # operands of ``set -- ${V:=word}`` (hstack#1640).
     for token in tokens:
         _record_expansion_assignments(token, table)
     if _writes_indirectly(tokens, words, start):
@@ -14225,7 +14207,7 @@ def _record_segment_variables(tokens: list, table: dict) -> None:
         # ``unset`` leaves nothing behind, which no command word can run;
         # ``set`` and ``shift`` rewrite the positional parameters. A PREFIX
         # assignment on any of them is still recorded: they are special
-        # builtins, so in posix mode it persists (hstack#1640 round 23).
+        # builtins, so in posix mode it persists (hstack#1640).
         for token in zone:
             if token.assigns:
                 _record_assignment(token, table)
@@ -14280,12 +14262,12 @@ def _heredoc_reads_data(tokens: list, opener: int) -> bool:
     It is not when the reader passes it through and its output reaches a
     shell reading its script from stdin -- a heredoc read by ``cat`` and piped
     into ``bash`` runs the body, assignments and command words included, so
-    it is classified as the script it is (hstack#1640 round 12). Where the
+    it is classified as the script it is (hstack#1640). Where the
     pipe sits is read from the whole LOGICAL command -- the tokens carry no
     body, ``reduce_heredoc_bodies`` cut them out -- because bash continues a
     pipeline past a body: ``cat`` with a heredoc, a trailing pipe, the body,
-    then ``bash`` on the line after the delimiter is one pipeline (hstack#1640
-    round 14).
+    then ``bash`` on the line after the delimiter is one pipeline
+    (hstack#1640).
     """
     start = opener
     while start > 0 and not is_separator(tokens[start - 1]):
@@ -14356,7 +14338,7 @@ def heredoc_body_is_inert(tokens: list, opener: int, top_level: bool) -> bool:
         return False
     words = _without_redirections(statement)
     # The reader is the statement's FIRST word: an assignment or ``env`` prefix
-    # may re-point PATH at a shadow reader (review HIGH on 25b818cf3).
+    # may re-point PATH at a shadow reader (25b818cf3).
     return bool(words) and _is_inert_heredoc_reader(words, 0, tokens) and _statement_is_alone(tokens, start, end)
 
 
@@ -14488,8 +14470,8 @@ def _carrying_pipe(stream: list, reader=segment_contains_stdin_shell, alternativ
     writer is inside and no list separator (``;``, ``&``, ``&&``, ``||``, a
     newline) has ended the list at that level first. The stage a carrying pipe
     feeds is read whole -- ``( bash )`` and ``{ bash; }`` hand their stdin to
-    every command inside (round 13) -- and starts after any newlines, which is
-    how a pipe at the end of a line continues past a heredoc body (round 14).
+    every command inside -- and starts after any newlines, which is
+    how a pipe at the end of a line continues past a heredoc body.
     """
     level = floor = 0
     blocked: set = set()
@@ -14612,7 +14594,7 @@ def _defines_a_function(tokens: list) -> bool:
     return False
 
 
-# The TWO phases of a value (hstack#1640 round 11). Every earlier round of
+# The TWO phases of a value (hstack#1640). Every earlier round of
 # this reader tuned one more quoting case -- a default body with quotes, an
 # escaped word, a default nested in a default, a quoted body stored into a
 # variable and expanded later -- and each was the same defect: quoting was
@@ -14879,7 +14861,7 @@ def _classify_command_word_values(segment: list, depth: int, table: dict, here_s
     worst = "OK"
     for words in choices:
         # The spliced segment is read by EVERY reader a segment gets: the
-        # words, a shell -c operand as the script it expands to (round 24),
+        # words, a shell -c operand as the script it expands to,
         # and a here-string a shell reads as its script (hstack#1943).
         rewritten = segment[:position] + words + segment[position + 1:]
         verdict = max(
@@ -14904,12 +14886,12 @@ def _classify_shell_c_values(segment: list, depth: int, table: dict) -> str:
     expands the operand first and parses the RESULT, so the operand is
     evaluated against the line table -- the same reader as a received heredoc
     script (``_expanded_word_scripts``) -- and each result classified as the
-    line it is (hstack#1640 round 23). An operand the line cannot prove is
+    line it is (hstack#1640). An operand the line cannot prove is
     refused.
 
     The search for ``-c`` runs on the SUBSTITUTED argv (``_shell_argv_readings``):
     an option word can come from a value too, as in ``C=-c; bash $C "$X"``,
-    and then no word is spelled ``-c`` at all (round 25).
+    and then no word is spelled ``-c`` at all.
     """
     position = _command_position(segment, depth)
     if position is None or segment[position].dynamic:
@@ -14949,8 +14931,8 @@ def _command_word_may_name(word, names) -> bool:
 
     An expansion (``$SHELL``, ``$(command -v bash)``) may name anything. An
     unquoted brace or filename pattern is expanded by bash before it runs
-    anything: ``| /bin/ba[s]h`` runs bash (review of #2095, round 11) and
-    ``/usr/bin/print[f] ... | bash`` runs printf (round 12), so such a word may
+    anything: ``| /bin/ba[s]h`` runs bash (#2095) and
+    ``/usr/bin/print[f] ... | bash`` runs printf, so such a word may
     name a program exactly when its last path component matches the program's
     name (``_pattern_may_name``) -- ``*error*`` in a case pattern names neither.
     A literal word is not this function's question: False. The one test every
@@ -14960,7 +14942,7 @@ def _command_word_may_name(word, names) -> bool:
     raw = word.raw or word.text
     # A leading unquoted tilde with no slash after it is a whole directory
     # name bash substitutes (``~``, ``~user``, ``~+``): ``HOME=/bin/bash; ... |
-    # ~`` runs bash (round 14). After a slash the last component is literal.
+    # ~`` runs bash. After a slash the last component is literal.
     if word.dynamic or (raw.startswith("~") and "/" not in word.text):
         return True
     if not _word_expands_unquoted(raw):
@@ -15123,10 +15105,10 @@ def _substitution_end(raw: str, index: int) -> int:
 def _word_expands_unquoted(raw: str) -> bool:
     """Whether the word written as ``raw`` holds an UNQUOTED brace or filename-pattern character.
 
-    ``printf 'gh pr %s%s 1' {mer,ge}`` hands printf two arguments (review of
-    #2095, round 10). Quotes and a backslash make the character text; a
-    substitution's body is skipped. A substitution that does not close is
-    answered True: the scan cannot say where the word's own text resumes.
+    ``printf 'gh pr %s%s 1' {mer,ge}`` hands printf two arguments (#2095).
+    Quotes and a backslash make the character text; a substitution's body is
+    skipped. A substitution that does not close is answered True: the scan
+    cannot say where the word's own text resumes.
     """
     quote, index = "", 0
     while index < len(raw):
@@ -15154,14 +15136,14 @@ def _producer_word_argvs(word, table: dict):
     Field splitting runs as bash runs it (``_split_fragments``): an unquoted
     expansion may be several arguments or none, and a printf format consumes
     each as its own -- ``X="mer ge"; printf "gh pr %s%s 1" $X`` writes the
-    merge (review of #2095, round 9). A line touching IFS, or a split value
+    merge (#2095). A line touching IFS, or a split value
     with a pattern character, has no provable argument list: None. An unread
     value is ``_UNREAD_TEXT``, one argument (the hstack#1639 residual: it is
     taken to hold no shell syntax), as ``_eval_operand_texts`` reads it. A
     word with an unquoted brace or pattern character (``_word_expands_unquoted``)
-    has no provable argument list either (round 10), nor has one that opens
+    has no provable argument list either, nor has one that opens
     with an unquoted tilde: ``HOME=merge; printf 'gh pr %s 1' ~`` writes the
-    merge (round 13). With those, every word expansion bash performs is either
+    merge. With those, every word expansion bash performs is either
     read or refused.
     """
     raw = word.raw or word.text
@@ -15329,7 +15311,7 @@ def _line_defined_commands(tokens: list) -> frozenset:
     A call to one runs a body this reader does not follow: ``f(){ bash; }; ...
     | f`` hands the pipe to bash, and ``p(){ printf "$@"; }; p ... | bash``
     writes what printf writes -- even a function NAMED printf is not printf
-    (review of #2095, round 14). So such a name may be any reader, and as a
+    (#2095). So such a name may be any reader, and as a
     writer its text is unprovable. Collected from ``name()``, ``function
     name`` and ``alias name=...``; a word merely spelled that way elsewhere
     adds a name too, which can only refuse more.
@@ -15396,7 +15378,7 @@ def _use_alias_diagnostic_fd(fd: int) -> None:
 def _text_defined_commands(text: str) -> frozenset:
     """Every name ``text`` may define as a function, an alias or a hashed command, at any depth.
 
-    CLOSED over spelling (review of #2095, rounds 16-18): the text is read
+    CLOSED over spelling (#2095): the text is read
     twice, as written and with EVERY quote and backslash removed, so a quoted
     or escaped keyword (``a""lias``, ``\\alias``) or name (``f"o"o``) reads as
     bash reads it. A backslash-newline is removed first, as bash removes it.
@@ -15420,9 +15402,9 @@ _QUOTING_CHARACTERS = "\"'" + BACKSLASH
 
 def _unquoted_reading(text: str) -> str:
     """``text`` with ALL five bash quoting forms undone: ``$'...'`` decoded, then
-    ``$"..."``, ``"..."``, ``'...'`` and ``\\`` removed (review of #2095, round
-    20: ``$'ha\\x73h'`` is ``hash``). An ANSI-C string this guard cannot decode
-    is kept as written, which leaves the name unread; the keyword scan in
+    ``$"..."``, ``"..."``, ``'...'`` and ``\\`` removed (#2095: ``$'ha\\x73h'``
+    is ``hash``). An ANSI-C string this guard cannot decode is kept as written,
+    which leaves the name unread; the keyword scan in
     ``_binds_a_name_at_run_time`` then still sees whatever spelled it plainly.
     """
     pieces: list = []
@@ -15470,12 +15452,12 @@ class _AliasReading:
 class _AliasScan:
     """The work one ``_alias_names`` scan has left, and what it spent, by kind.
 
-    EVERY step of the scan is charged here BEFORE it is done (review of #5150, rounds 1-3, each of which found a
-    step of the scan whose cost grew faster than the text): cutting the text into lists, searching a list for
-    ``alias``, starting a reading, each character a reading tokenises, each word it builds, each name lookup,
-    each name character, and the linear pass that reads a refused slice. A charge the work left cannot pay is
-    refused, the step is not done, and every later charge is refused too: the scan stops, and the text may
-    define any name (``_ANY_DEFINED_NAME``), the fail-closed reading.
+    EVERY step of the scan is charged here BEFORE it is done (#5150: several steps of the scan had a cost that
+    grew faster than the text): cutting the text into lists, searching a list for ``alias``, starting a reading,
+    each character a reading tokenises, each word it builds, each name lookup, each name character, and the
+    linear pass that reads a refused slice. A charge the work left cannot pay is refused, the step is not done,
+    and every later charge is refused too: the scan stops, and the text may define any name
+    (``_ANY_DEFINED_NAME``), the fail-closed reading.
     """
 
     left: int
@@ -15739,7 +15721,7 @@ def _binds_a_name_at_run_time(
 
     Read with SHELL WORD BOUNDARIES (``_lexed_commands``), never by splitting a
     quote-stripped string: ``X='a b' builtin $H -p ...`` is one assignment
-    word, not ``b`` as a command (review of #2095, round 25). Each command's
+    word, not ``b`` as a command (#2095). Each command's
     words are decoded (``_unquoted_reading``) and asked the two binder rules.
     Then, as code of its own and down to ``_NESTED_TEXT_LIMIT`` levels (past
     which the answer is yes): every substitution body, and every quoted string
@@ -15747,9 +15729,9 @@ def _binds_a_name_at_run_time(
     A substitution whose OUTPUT is run -- one inside the operands of a command
     that runs its strings, ``eval "$(echo '...')"`` -- is read with
     ``output_runs``: there every quoted string is code, since any command in
-    it may write it (review of #2095, round 26). The same holds for the
+    it may write it (#2095). The same holds for the
     substitution in an ASSIGNMENT to a variable the line RUNS
-    (``_run_variables``): ``X=$(echo '...'); eval "$X"`` (round 27), while
+    (``_run_variables``): ``X=$(echo '...'); eval "$X"``, while
     ``c=$(... echo "...")`` whose ``$c`` is only printed stays data.
     """
     if depth > _NESTED_TEXT_LIMIT:
@@ -15774,13 +15756,12 @@ def _run_variables(commands: list) -> frozenset:
     Run directly: named in the operands of a command that runs its operands
     (``eval "$X"``, ``bash -c "$X"``), or standing as a command word (``$X``).
     Then transitively: a variable a command may WRITE from a run variable
-    feeds that code too (``Y=$X; eval "$Y"`` runs ``X``, review of #2095,
-    round 28). CLOSED over the ways bash writes a variable (round 29): every
-    ``NAME=`` word in ANY position (``export``/``declare``/``local``) and
-    every bare identifier operand (``printf -v Y``, ``read Y``, ``mapfile Y``)
-    is a target fed by every variable the same command expands
-    (``_command_feeds``). The closure is over the finite set of names the line
-    mentions, so it always completes.
+    feeds that code too (``Y=$X; eval "$Y"`` runs ``X``, #2095). CLOSED over
+    the ways bash writes a variable: every ``NAME=`` word in ANY position
+    (``export``/``declare``/``local``) and every bare identifier operand
+    (``printf -v Y``, ``read Y``, ``mapfile Y``) is a target fed by every
+    variable the same command expands (``_command_feeds``). The closure is
+    over the finite set of names the line mentions, so it always completes.
     """
     names: set = set()
     feeds: dict = {}
@@ -15795,7 +15776,7 @@ def _run_variables(commands: list) -> frozenset:
             feeds.setdefault(target, set()).update(sources)
         if _declares_a_nameref(words):
             # A nameref aliases a variable chosen at run time: whatever runs,
-            # it may be writing through one (round 34).
+            # it may be writing through one.
             feeds.setdefault(_ANY_VARIABLE, set()).update(_command_destinations(raw_words))
     pending = list(names)
     if names and _ANY_VARIABLE in feeds:
@@ -15814,7 +15795,7 @@ def _command_feeds(raw_words: list) -> dict:
     Every variable it may write -- a ``NAME=`` word anywhere, or a bare
     identifier operand -- is fed by every variable the command expands.
     Targets are DECODED as bash decodes the word (``printf -v "Y"``,
-    ``export "Y=$X"``, review of #2095, round 30); a target named at run time
+    ``export "Y=$X"``, #2095); a target named at run time
     (``printf -v "$N"``) is ``_ANY_VARIABLE``, which feeds every run variable.
     """
     sources = {name for word in raw_words for name in _expanded_names(word)}
@@ -15829,7 +15810,7 @@ def _command_destinations(raw_words: list) -> set:
     Shared by the feed closure (``_command_feeds``) and the run test
     (``_assigns_one_of``) so the two cannot read a destination differently --
     they did, and ``printf -v "$N" ... "$(...)"`` escaped the run test
-    (review of #2095, round 32). A position where bash reads a variable NAME
+    (#2095). A position where bash reads a variable NAME
     (a ``-v`` operand, an operand of ``_VARIABLE_WRITERS``) may be named at
     run time (``_written_names``).
     """
@@ -15842,7 +15823,7 @@ def _command_destinations(raw_words: list) -> set:
         targets.update(_written_names(word, named))
         if words[index].startswith("-v") and len(words[index]) > 2:
             # ``printf -vY`` / ``-v$N``: the destination attached to its
-            # option, read as a named position (review of #2095, round 33).
+            # option, read as a named position (#2095).
             targets.update(_written_names(words[index][2:], True))
     return targets
 
@@ -15868,7 +15849,7 @@ def _written_names(raw_word: str, named: bool = False) -> list:
     # one identifier, or ``_ANY_VARIABLE`` for a name built by an expansion --
     # only where bash reads a variable NAME (``named``: a ``-v`` operand or an
     # operand of ``_VARIABLE_WRITERS``), not in any ``"$LOG"`` operand. An
-    # expansion ANYWHERE in such a name (``"Y$N"``, round 31) builds it.
+    # expansion ANYWHERE in such a name (``"Y$N"``) builds it.
     decoded = _unquoted_reading(_substitutions_collapsed(raw_word))
     name = decoded.split("=", 1)[0].split("[", 1)[0].rstrip("+")
     if name.isidentifier() and ("=" in decoded or name == decoded):
@@ -15881,7 +15862,7 @@ def _written_names(raw_word: str, named: bool = False) -> list:
 def _expanded_names(word: str) -> list:
     # The variable names ``$NAME`` / ``${NAME...}`` expand in ``word``; an
     # indirect ``${!NAME}`` expands a variable named at run time, which may
-    # be any (``_ANY_VARIABLE``, review of #2095, round 31).
+    # be any (``_ANY_VARIABLE``, #2095).
     names: list = [_ANY_VARIABLE] if DOLLAR + "{!" in word else []
     index = word.find(DOLLAR)
     while index != -1:
@@ -15987,7 +15968,7 @@ def _lexed_span(text: str, index: int) -> tuple:
     if char in "<>" and text[index + 1:index + 2] == OPEN_PAREN:
         # A process substitution ``<(...)`` / ``>(...)`` is a substitution
         # like ``$(...)``: its body runs, and its output may feed a variable
-        # the line runs (review of #2095, round 34).
+        # the line runs (#2095).
         end = _paren_end(text, index + 1)
         return DOLLAR + "_", end, [text[index + 2:end - 1]], None
     if char in "<>" or text.startswith("&>", index):
@@ -16068,7 +16049,7 @@ def _substitutions_collapsed(bare: str) -> str:
 
 # Every word through which bash binds a command name to a program other than
 # the one the name spells, beyond ``name()`` and ``function`` (measured on
-# bash 5, review of #2095 rounds 18-20): the ``alias``, ``hash`` and
+# bash 5, #2095): the ``alias``, ``hash`` and
 # ``enable`` builtins, the alias and command-hash arrays, and the handler
 # that runs for ANY unknown name. CLOSED: the word anywhere in the unquoted
 # reading -- not only in command position -- or inside a brace expansion
@@ -16129,7 +16110,7 @@ _PLAIN_COMMAND_PUNCTUATION = "_./+:@%,-"
 def _scan_command_word(words: list) -> int:
     """Index of the command word of one command's words, or ``len(words)``.
 
-    CLOSED by inversion (review of #2095, rounds 21-23): the command word is
+    CLOSED by inversion (#2095): the command word is
     the first word that is a binder, a bare expansion, or a plain command
     name (``_is_plain_command_word``). EVERY other word before it is stepped
     over -- an assignment, a redirection in any spelling (``>/dev/null``,
@@ -16170,14 +16151,14 @@ def _word_may_expand(word: str) -> bool:
     """Whether ``word`` holds an expansion ANYWHERE and is otherwise made of name characters.
 
     ``$H``, ``h$H``, ``h${H}h`` and a backquote substitution may each spell a
-    binder at run time (review of #2095, round 24: ``H=ash; h$H -p ...`` is
+    binder at run time (#2095: ``H=ash; h$H -p ...`` is
     ``hash``). An assignment word is not a command word, and a word with other
     punctuation -- ``$1==ci{printf`` in an awk program -- is not one either.
-    CLOSED over the operator set (round 35: ``${H,,}`` lowercases ``HASH``):
+    CLOSED over the operator set (``${H,,}`` lowercases ``HASH``):
     each expansion is read as ONE span (``_expansions_collapsed``), so only
     the text around the spans is checked, never what is inside a ``${...}``.
-    The characters allowed around them are round 24's, so every word that
-    rule read as a run-time command word is still read as one.
+    The characters allowed around them did not change, so every word the
+    earlier rule read as a run-time command word is still read as one.
     """
     if not (DOLLAR in word or BACKTICK in word) or _is_alias_operand(word):
         return False
@@ -16259,7 +16240,7 @@ def _case_pattern_pipes(tokens: list) -> frozenset:
 
     In ``case $r in *failed*|*error*) ...`` the ``|`` feeds nothing, and
     ``*error*`` is a pattern, not a reader whose unquoted ``*`` might name a
-    shell (review of #2095, round 11). The segmenter tells the two apart by the
+    shell (#2095). The segmenter tells the two apart by the
     case grammar (``_with_pipeline_scope``): a real pipe always marks the
     segment before it as run in a pipeline, a pattern ``|`` never does. Asked
     of the segmenter, so the pipe reader cannot drift from that grammar.
@@ -16309,7 +16290,7 @@ _UNREADABLE_WRITER = "command named by a word this guard cannot read (it may be 
 def _text_writer_name(segment: list) -> str:
     # ``echo`` or ``printf`` when that is the command of ``segment``, or
     # ``_UNREADABLE_WRITER`` when its command word cannot be read and may be
-    # either (``/usr/bin/print[f]``, ``$P``: review of #2095, round 12); else "".
+    # either (``/usr/bin/print[f]``, ``$P``: #2095); else "".
     words = _without_redirections(segment)
     position = _command_position(words, 0)
     if position is None:
@@ -16326,10 +16307,10 @@ def piped_writer_unreadable_detail(writer: str) -> str:
     An escape, conversion or option ``piped_producer_texts`` does not model,
     or a word the line cannot prove, leaves the WRITTEN text unknown while the
     words that spell it are split: ``printf 'gh pr mer%s 1;\\777' ge | bash``
-    runs the merge, and no keyword of the stage names it (review of #2095,
-    round 8). The plausibility rule is for commands whose output is not on
-    the line at all (``curl``, ``cat``); a writer that spells its output is
-    refused when that output cannot be read, all three guards alike.
+    runs the merge, and no keyword of the stage names it (#2095). The
+    plausibility rule is for commands whose output is not on the line at all
+    (``curl``, ``cat``); a writer that spells its output is refused when that
+    output cannot be read, all three guards alike.
     """
     return (
         f"a writer ({writer}) whose output a shell runs as its script writes text this guard cannot reconstruct "
@@ -16351,8 +16332,8 @@ def piped_script_units(tokens: list, table: dict) -> list:
 
     A shell reading stdin receives the output of every writer that feeds the
     SAME pipe, concatenated in order: ``{ printf A; printf B; } | bash``
-    runs ``AB``, so a verb split across two writers is read whole (review of
-    #2095, round 5). Each writer is still read on its own too.
+    runs ``AB``, so a verb split across two writers is read whole (#2095).
+    Each writer is still read on its own too.
     """
     units: list = []
     runs: dict = {}
@@ -16373,8 +16354,8 @@ def piped_script_units(tokens: list, table: dict) -> list:
 
 
 # The ONE rule for a group of writers feeding one stdin shell (hstack#1885,
-# review of #2095 rounds 5 and 6). Every member runs AT MOST ONCE and IN ORDER
-# unless the group holds a construct that repeats or reorders it, so:
+# #2095). Every member runs AT MOST ONCE and IN ORDER unless the group holds a
+# construct that repeats or reorders it, so:
 #   * any member may write nothing -- a ``&&``/``||`` operand, an ``if`` or
 #     ``case`` branch, anything after an ``exit`` or a failing command; each
 #     member therefore also contributes the empty text;
@@ -16560,7 +16541,7 @@ def _shell_argv_readings(rest: list, table: dict, shell: str) -> tuple:
     arguments of the script and are left as written. A literal word is an
     operand only when the option parser of hstack#1639 does not take it as an
     option VALUE (``_shell_option_value_count``): ``-o posix``, ``-O extglob``
-    and ``--rcfile /dev/null`` are followed by more options (round 33). An
+    and ``--rcfile /dev/null`` are followed by more options. An
     environment value stays one unread word, so ``bash $FLAGS script.sh`` is
     read as before; a line variable the line cannot prove, or more readings
     than the budget, is refused.
@@ -16619,7 +16600,7 @@ def _shell_c_operands(rest: list, shell: str):
     # the Token twin of ``_shell_c_arg``, located by the SAME argv model,
     # ``_shell_command_strings`` (hstack#1639). Read from the QUOTE-REMOVED
     # text, which is what the shell receives: a double-quoted, a single-quoted
-    # and an escaped -c are all the option (round 28). ``rest`` is a
+    # and an escaped -c are all the option. ``rest`` is a
     # SUBSTITUTED argv (``_shell_argv_readings``), so an option word that came
     # from a value is read like one written out.
     try:
@@ -16658,12 +16639,11 @@ _GROUP_CLOSE_TOKENS = frozenset({")", "}"})
 # ``if`` as the pipeline's left-hand element -- verified against bash: X and Y do
 # not survive it, while the same body after ``;`` does. Reporting their
 # separators as ``;`` told an assignment-tracking caller those subshell
-# assignments were persistent (round-5 review of this PR).
+# assignments were persistent.
 #
-# Enumerated ONCE, from the shell's grammar, rather than one construct per round
-# of review: rounds 3, 4 and 5 each closed a narrower window in this function by
-# naming one more case, and the answer to that pattern is to name the whole
-# closed set the grammar already fixes.
+# Enumerated ONCE, from the shell's grammar, rather than one construct at a
+# time: naming one more case only closes a narrower window, and the answer is to
+# name the whole closed set the grammar already fixes.
 _WORD_GROUP_CLOSERS = {
     "fi": frozenset({"if"}),
     "done": frozenset({"for", "while", "until", "select"}),
@@ -16679,10 +16659,9 @@ _WORD_GROUP_CLOSERS = {
 # newline, the ``|`` between alternatives, or the optional ``(`` bash allows in
 # front of the list, and an enumeration missing any one of them reads that
 # pattern as grammar -- which is how ``case if in a|if) X=1;; esac | cat`` left
-# the case span unclosed and reported the arm sequential (agent-review HIGH on
-# hstack#1732). Naming one more token per review round is the shape this
-# function already refused once, so what is recorded is the boundary the
-# grammar itself fixes.
+# the case span unclosed and reported the arm sequential (hstack#1732). Naming
+# one more token per review round is the shape this function already refused
+# once, so what is recorded is the boundary the grammar itself fixes.
 _CASE_ARM_TERMINATORS = frozenset({";;", ";;&", ";&"})
 _WORD_GROUP_OPENERS = frozenset(
     opener for openers in _WORD_GROUP_CLOSERS.values() for opener in openers
@@ -16693,7 +16672,7 @@ _WORD_GROUP_OPENERS = frozenset(
 # command could nest: in ``if true; then for x in 1; do X=1; Y=2; done | Z=3;
 # fi`` the ``for`` follows ``then`` in the SAME segment, was never recorded, and
 # ``done`` therefore closed nothing -- so the loop's assignments kept their ``;``
-# although the loop is a pipeline element (round-6 review of this PR).
+# although the loop is a pipeline element.
 _GRAMMAR_MARKERS = frozenset({"then", "do", "else", "elif"})
 # ...and the full set of words a COMMAND may follow, which is the question
 # ``_at_command_position`` actually asks. The markers above are only part of it:
@@ -16715,7 +16694,7 @@ _GRAMMAR_MARKERS = frozenset({"then", "do", "else", "elif"})
 # ``_NAME_TAKERS``. ``function f { X=1; Y=2; } | cat`` therefore lost command
 # position at the brace: the group never opened, its closing brace and the pipe
 # were discarded, and even the right-hand ``cat`` reported pipeline=False
-# (agent-review HIGH on hstack#1732 round 17). ``repeat`` failed identically and
+# (hstack#1732). ``repeat`` failed identically and
 # was NOT in that finding -- which is the reason this reads the set rather than
 # adding the one member the reviewer happened to name.
 _COMMAND_POSITION_WORDS = _GRAMMAR_MARKERS | _NAME_TAKERS | frozenset(
@@ -16727,18 +16706,18 @@ _COMMAND_POSITION_WORDS = _GRAMMAR_MARKERS | _NAME_TAKERS | frozenset(
 # brace arrives, so a set that knew only ``time`` lost command position and
 # reported the assignments as sequential -- measured against bash, they do NOT
 # survive the piped form while the sequential form keeps them, so the report was
-# the exact inversion this contract exists to prevent (round-7 review of this
-# PR). ``echo -p {`` is untouched, because nothing makes ``-p`` transparent
-# without a preceding ``time``. Those options are ``_TIME_OPTIONS``, bound once
-# beside ``_LIST_INTRODUCERS`` and shared with the tokenizer (hstack#1981).
-# ``coproc`` introduces a command too, and bash lets it carry an optional NAME
-# first: both ``coproc { X=1; }`` and ``coproc worker { X=1; }`` are compound
-# commands run in a subshell. Measured under bash 5.3, ``coproc { X=1; Y=2; } |
-# Z=3`` keeps neither assignment, while the sequential group keeps both -- so
-# reporting ``;`` there told an assignment-tracking caller the opposite of what
-# the shell did (round-8 review of this PR). On bash 3.2, which is what
-# ``/bin/bash`` is on macOS, that line is a syntax error and no segmenter answer
-# can be right; naming the word costs nothing there.
+# the exact inversion this contract exists to prevent. ``echo -p {`` is
+# untouched, because nothing makes ``-p`` transparent without a preceding
+# ``time``. Those options are ``_TIME_OPTIONS``, bound once beside
+# ``_LIST_INTRODUCERS`` and shared with the tokenizer (hstack#1981). ``coproc``
+# introduces a command too, and bash lets it carry an optional NAME first: both
+# ``coproc { X=1; }`` and ``coproc worker { X=1; }`` are compound commands run
+# in a subshell. Measured under bash 5.3, ``coproc { X=1; Y=2; } | Z=3`` keeps
+# neither assignment, while the sequential group keeps both -- so reporting
+# ``;`` there told an assignment-tracking caller the opposite of what the shell
+# did. On bash 3.2, which is what ``/bin/bash`` is on macOS, that line is a
+# syntax error and no segmenter answer can be right; naming the word costs
+# nothing there.
 
 
 def _shell_segments(command: str, line_tokens: list | None = None) -> list:
@@ -16755,7 +16734,7 @@ def _shell_segments(command: str, line_tokens: list | None = None) -> list:
     extent, arrays = _heredoc_and_array_data(command, tokens, spans)
     # A here-document DELIMITER keeps its argv slot -- it is the redirection's
     # target -- but it is matched, never expanded, so the substitution spelled in
-    # it runs nothing and is not classified (agent-review HIGH on #1609).
+    # it runs nothing and is not classified (#1609).
     delimiters = _heredoc_delimiter_indices(command, tokens, spans)
     tokens = [replace(token, nested=()) if index in delimiters else token for index, token in enumerate(tokens)]
     if line_tokens is not None:
@@ -16774,11 +16753,11 @@ def _shell_segments(command: str, line_tokens: list | None = None) -> list:
 #   * ``BODY`` -- past the ``)``. Ordinary commands, so a word spelled ``esac``
 #     here is an ARGUMENT: ``case x in x) echo in esac; ...`` prints it.
 #
-# Rounds 21 and 22 spelled two of these as separate booleans inferred from the
+# An earlier form spelled two of these as separate booleans inferred from the
 # accumulator and from the previously emitted separator, and both inferences
 # failed on inputs the other had not considered -- an argument named ``in``
 # read as the header's ``in``, and an explicit pattern-opening ``(`` lost
-# whenever it emitted no segment (agent-review HIGHs on hstack#1732). The state
+# whenever it emitted no segment (hstack#1732). The state
 # is recorded where the grammar moves it instead.
 _CASE_HEADER, _CASE_PATTERN, _CASE_BODY = "header", "pattern", "body"
 
@@ -16802,16 +16781,15 @@ class _CaseRegions:
         # list has started, a word spelled ``esac`` is a PATTERN. Recorded
         # where each piece is SEEN, because the previously emitted segment
         # cannot answer it: an explicit ``(`` at the start of a line emits no
-        # segment at all (agent-review HIGH on hstack#1732).
+        # segment at all (hstack#1732).
         #
         # "Anything", not a list of the punctuation that can introduce a
         # pattern. That list named the optional ``(`` and the ``|`` and missed
         # the extglob opener, so in ``case esac in @(esac)) X=1; Y=2;; esac |
         # cat`` the pattern word ``esac`` closed the case early and both
-        # assignments read as sequential (agent-review HIGH on hstack#1732
-        # round 23). An empty list has exactly one shape; a started one has
-        # as many as the pattern language, so it is the empty one that is
-        # recognised.
+        # assignments read as sequential (hstack#1732). An empty list has
+        # exactly one shape; a started one has as many as the pattern
+        # language, so it is the empty one that is recognised.
         self.started: dict = {}
 
     def open(self, key: int) -> None:
@@ -16834,7 +16812,7 @@ class _CaseRegions:
 # Its own step because ``_segment_tokens`` stayed over the fleet's
 # thirty-line cap after the span-attribution pass moved out, and this is the
 # next seam the loop already had: recognising grammar is a different job from
-# cutting the list on separators (round-8 review of this PR).
+# cutting the list on separators.
 def _record_word_group(token, index: int, current: list, segments: list,
                        open_groups: list, group_spans: list, cases) -> bool:
     if token.text in _WORD_GROUP_OPENERS:
@@ -16858,7 +16836,7 @@ def _record_word_group(token, index: int, current: list, segments: list,
 # The last piece extracted from ``_segment_tokens`` for the thirty-line cap.
 # ``(`` and ``{`` are METACHARACTER groups here, reached through the separator
 # path rather than through the reserved-word one, which is why they are recorded
-# separately from ``_record_word_group`` (round-8 review of this PR).
+# separately from ``_record_word_group``.
 def _cut_on_separator(token, index: int, current: list, segments: list,
                       open_groups: list, group_spans: list, loops_with_do: set,
                       group_delimiters: bool = True) -> list:
@@ -16908,7 +16886,7 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # ``{`` and ``}`` are RESERVED WORDS, not metacharacters: they delimit a
     # group only where a command could start. As a later word they are ordinary
     # arguments, and splitting there refused ``echo { <command>`` -- which runs
-    # only echo (agent-review HIGH on #1680). "Where a command could start" is
+    # only echo (#1680). "Where a command could start" is
     # exactly "nothing accumulated for this segment yet".
     #
     # A process substitution is a NESTED command, not a boundary: the tokenizer
@@ -16925,8 +16903,7 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # both. In ``{ X=1 && Y=2; } | Z=3`` the ``&&`` ended ``X=1`` and the pipe
     # made a subshell of the whole group: reporting ``|`` as the separator
     # denies the operator this field promises, and reporting ``&&`` alone
-    # denies the caller the subshell it is tracking (agent-review
-    # DESIGN_CONFLICT on hstack#1732).
+    # denies the caller the subshell it is tracking (hstack#1732).
     #
     # What ``pipeline`` does NOT say, stated so a caller does not assume it: a
     # ``( )`` group and a command ended by ``&`` run in a subshell whether or
@@ -16955,17 +16932,16 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # neither outlives it. Recording the pipe only against ``Y=2`` -- the
     # segment physically adjacent to it -- would have told a caller that ``X=1``
     # was NOT pipeline-scoped, which is the exact mistake this field exists to
-    # prevent (agent-review DESIGN_CONFLICT on this PR). That is why the group
-    # spans are tracked rather than the last segment being patched: the
-    # adjacency is an artefact of the flat list, and the pipeline element is the
-    # whole group.
+    # prevent. That is why the group spans are tracked rather than the last
+    # segment being patched: the adjacency is an artefact of the flat list, and
+    # the pipeline element is the whole group.
     #
     # A pipe ENTERING a group is the same fact from the other side and is
     # handled the same way. In ``A=1 | { X=1; Y=2; }`` the brace group is the
     # pipeline's RIGHT-hand element, so both assignments are in that subshell --
     # but the either-side rule only reaches ``X=1``, which inherits the pipe
     # from ``A=1``; ``Y=2`` saw the group's own ``;`` on its left and read as
-    # persistent (round-2 review of this PR). So the separators INSIDE such a
+    # persistent. So the separators INSIDE such a
     # group are set to the pipe as well, up to its last member, which needs
     # none: its left neighbour now carries one.
     #
@@ -16980,8 +16956,8 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # between them -- and each patch was correct and incomplete, because
     # adjacency in a FLAT list is not what "this group is a pipeline element"
     # means. A redirection or a newline sits between the group and its pipe
-    # without changing whose pipeline element it is (round-4 review of this PR:
-    # ``A=1 |\n{ X=1; Y=2; }`` and ``{ X=1; Y=2; } 2>/dev/null | Z=3``).
+    # without changing whose pipeline element it is (``A=1 |\n{ X=1; Y=2; }``
+    # and ``{ X=1; Y=2; } 2>/dev/null | Z=3``).
     #
     # So the spans are recorded while cutting, and afterwards each group asks
     # its own question: is the nearest MEANINGFUL token on either side a pipe?
@@ -17011,7 +16987,7 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # The same question the reduction's own walk asks, from the same function:
     # inside a conditional bash runs nothing, so a logical operator or a
     # parenthesis there begins no command. Splitting on them put ``-x`` in argv0
-    # and the guard refused an ordinary file test (agent-review HIGH on #1609).
+    # and the guard refused an ordinary file test (#1609).
     # The words stay IN the segment rather than being dropped, so a substitution
     # written inside a conditional is still carried on its word and classified.
     inert = _conditional_regions(tokens, skip) | data
@@ -17047,7 +17023,7 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
     # ``A=0 | { { X=1; Y=2; } |& Z=3; }`` the inner assignments were reported
     # with the outer ``|`` instead of their own ``|&`` -- both say
     # pipeline-scoped, so nothing became unsafe, but the promise is the
-    # operator VERBATIM and that was not it (round-5 review of this PR).
+    # operator VERBATIM and that was not it.
     return _attribute_group_spans(
         segments, tokens, group_spans, pattern_positions
     )
@@ -17057,7 +17033,7 @@ def _segment_tokens(tokens: list, skip: frozenset = frozenset(), data: frozenset
 #
 # Its own step because ``_segment_tokens`` stood at forty-six executable lines
 # against the fleet cap of thirty, and recognising grammar is a different job
-# from walking the token list (round-7 review of hstack#1732).
+# from walking the token list (hstack#1732).
 def _consume_grammar(
     token, index: int, current: list, segments: list, open_groups: list,
     group_spans: list, cases,
@@ -17069,7 +17045,7 @@ def _consume_grammar(
     # same question: after ``then`` the accumulator is non-empty and a ``{``
     # there DOES open a group, so ``if true; then { X=1; Y=2; } | Z=3; fi``
     # reported those assignments as sequential although bash runs the group as
-    # the pipeline left element (round-6 review of this PR). The test is the
+    # the pipeline left element. The test is the
     # same one every other reserved word gets.
     if token.text in _BRACE_TOKENS and not (
         _at_command_position(current) or _closed_c_style_for_header(current)
@@ -17121,8 +17097,7 @@ def _cut_and_track(
 # Its own function because ``_segment_tokens`` reached roughly sixty executable
 # lines against the fleet's thirty-line cap, along the seam that was already
 # there: everything above cuts the token list into segments and records where
-# the groups closed, and everything here decides what those recordings MEAN
-# (round-8 review of this PR).
+# the groups closed, and everything here decides what those recordings MEAN.
 def _attribute_group_spans(
     segments: list, tokens: list, group_spans: list, pattern_positions: set
 ) -> list:
@@ -17138,7 +17113,7 @@ def _attribute_group_spans(
     # statement the moment ``pipeline`` became a field of its own:
     # ``{ X=1; Y=2; } | Z=3`` reported ``|`` as the operator that ended
     # ``X=1`` when ``;`` did, contradicting the one thing the field promises
-    # (agent-review HIGH on hstack#1732 round 7). The scope is recorded, the
+    # (hstack#1732). The scope is recorded, the
     # separator is left VERBATIM, and the two questions stop competing for one
     # slot. Every case the stamping existed to serve is now answered by
     # ``scoped``, which covers the whole group rather than the members an
@@ -17170,8 +17145,8 @@ def _attribute_group_spans(
 # operator ended this segment" and must stay verbatim; scope is a property of
 # BOTH neighbours plus any enclosing group, and the two answers disagree
 # whenever a group's internal operator already states a relation -- which is
-# exactly the case the reviewer named (agent-review DESIGN_CONFLICT on
-# hstack#1732). One value cannot be both, so there are two.
+# exactly the case the reviewer named (hstack#1732). One value cannot be
+# both, so there are two.
 def _with_pipeline_scope(
     segments: list, scoped: set, pattern_positions: set
 ) -> list:
@@ -17180,9 +17155,9 @@ def _with_pipeline_scope(
         # A ``|`` between case PATTERN alternatives is not a pipeline. In
         # ``case w in a|b) X=1;; esac`` it separates two patterns of one arm,
         # and reading it as an operator reported the pattern words as running
-        # in a subshell that does not exist (agent-review HIGH on hstack#1732
-        # round 7). The token is the same byte in both places; only the region
-        # tells them apart, so the region is what is recorded while cutting.
+        # in a subshell that does not exist (hstack#1732). The token is the
+        # same byte in both places; only the region tells them apart, so the
+        # region is what is recorded while cutting.
         own = separator in PIPELINE_TOKENS and position not in pattern_positions
         before = position - 1
         previous = (
@@ -17209,7 +17184,7 @@ def _terminates_an_open_case(open_groups: list, cases, current: list, token) -> 
     after it stayed inside the case's pattern region, and
     ``case w in esac; { X=1; Y=2; } | cat`` reported both assignments and the
     ``cat`` as sequential -- while bash runs the group in the pipeline and
-    discards both (agent-review HIGH on hstack#1732).
+    discards both (hstack#1732).
 
     Gated on there BEING an open case, so a bare ``esac`` in ordinary text
     still closes nothing. Whether this ``esac`` is a PATTERN rather than the
@@ -17224,9 +17199,9 @@ def _terminates_an_open_case(open_groups: list, cases, current: list, token) -> 
     ``case x in x) echo in esac; X=1; Y=2;; esac | cat`` the ``echo`` prints
     ``in esac`` -- bash was asked -- and reading its argument ``in`` as the
     header's closed the case inside the arm body, reporting both assignments
-    as sequential although bash discards them (agent-review HIGH on
-    hstack#1732). The stage says where the case IS, so an argument that merely
-    spells a reserved word cannot answer for it.
+    as sequential although bash discards them (hstack#1732). The stage says
+    where the case IS, so an argument that merely spells a reserved word cannot
+    answer for it.
 
     The subject is covered by the same gate from the other side:
     ``case esac in ...`` is a case ON the word esac, and at that first ``esac``
@@ -17249,7 +17224,7 @@ def _in_case_pattern_position(
     in ``case if in a) A=1;; if) X=1; Y=2;; esac | cat`` the second ``if``
     opened a bogus nested group, so ``esac`` never closed the case span and
     ``X=1``/``Y=2`` were reported sequential although the whole ``case`` is the
-    pipeline's left element (agent-review HIGH on hstack#1732).
+    pipeline's left element (hstack#1732).
 
     The question is the REGION, not the token in front of this one: the pattern
     slots run from the ``in`` -- or from the previous arm's terminator -- up to
@@ -17274,8 +17249,7 @@ def _in_case_pattern_position(
         leaves BOTH assignments unset, so the whole ``case`` is the pipeline's
         left element. Treating that ``esac`` as the terminator closed the case
         span early and reported ``X=1`` and ``Y=2`` as sequential -- the exact
-        shape this region tracking exists to get right (agent-review HIGH on
-        hstack#1732).
+        shape this region tracking exists to get right (hstack#1732).
 
     Which of the two it is comes from whether the list has STARTED -- any
     pattern word or pattern punctuation, recorded while walking (see
@@ -17285,7 +17259,7 @@ def _in_case_pattern_position(
     emitted and the punctuation leaves no trace there at all. That is exactly
     ``case esac in`` + newline + ``(esac) X=1; Y=2;; esac | cat``, where the
     pattern ``esac`` closed the case early and both assignments were reported
-    sequential although bash discards them (agent-review HIGH on hstack#1732).
+    sequential although bash discards them (hstack#1732).
     """
 
     if not _in_case_pattern_region(open_groups, cases):
@@ -17331,7 +17305,7 @@ def _track_case_region(open_groups: list, cases, current: list, token) -> None:
     # then parsed as an arm body, the ``if`` in it opened a group nothing
     # closed, ``esac`` never closed the case, and ``X=1`` was reported as NOT
     # pipeline-scoped although the whole ``case`` is the pipeline's left
-    # element (agent-review HIGH on hstack#1732 round 7).
+    # element (hstack#1732).
     if not open_groups or open_groups[-1][2] != "case":
         return
     key = open_groups[-1][1]
@@ -17373,7 +17347,7 @@ def _track_case_region(open_groups: list, cases, current: list, token) -> None:
 # ``do`` is part of the CONDITION list, which runs inside the loop, so its
 # ``}`` must leave the loop open for the ``done`` that really closes it. Popping
 # the loop there reported ``while { X=1; false; }; do :; done | cat`` as
-# persistent although bash discards ``X`` (agent-review HIGH on hstack#1732).
+# persistent although bash discards ``X`` (hstack#1732).
 _BRACE_GROUP_ROLE_BEFORE_DO = {
     "for": "body",
     "select": "body",
@@ -17435,7 +17409,7 @@ def _close_brace_loop_body(open_groups: list, group_spans: list, segments: list,
     ``if true; then for ((i=0; i<1; i++)) { X=1; }; Y=2; fi | cat`` the ``fi``
     could not close the ``if``, and both assignments were reported as
     persistent although bash runs the whole conditional in the pipeline and
-    discards them (agent-review HIGH on hstack#1732).
+    discards them (hstack#1732).
 
     Gated on the loop NOT having seen its ``do``: in
     ``for x in 1; do { X=1; }; done`` the braces are an ordinary group inside
@@ -17510,8 +17484,8 @@ def _closed_c_style_for_header(current: list) -> bool:
     )`` when ``do`` arrived, ``_at_command_position`` said no, and the body's
     first command was absorbed into the header's own segment. The classifier
     then read a segment beginning with ``for`` and returned OK -- ``for ((X=1;
-    X<2; X++)) do gh pr merge 123; done`` reached no guard at all (agent-review
-    HIGH on hstack#1732).
+    X<2; X++)) do gh pr merge 123; done`` reached no guard at all
+    (hstack#1732).
 
     Balance is what says COMPLETE: an unfinished header is still inside its
     parentheses, and a command may not follow that.
@@ -17543,7 +17517,7 @@ def _opens_a_c_style_for_header(current: list) -> bool:
     NOT in ``_COMMAND_POSITION_WORDS`` -- a command may not follow it, only a
     NAME or this header -- so ``_at_command_position`` says no here and the
     header was cut at its ``|`` and ``;`` into five segments, two of them
-    marked as running in a pipeline (agent-review HIGH on hstack#1732).
+    marked as running in a pipeline (hstack#1732).
 
     One word only, unquoted: past ``for NAME`` the construct is the list form,
     where a parenthesis is not arithmetic.
@@ -17557,7 +17531,7 @@ def _opens_a_c_style_for_header(current: list) -> bool:
     # ``if true; then for ((X=1 | 2; X<3; X++))`` is still a header. Requiring
     # ``for`` to be the ONLY accumulated word rejected it whenever a grammar
     # marker preceded it, and the header was cut at its own operators again
-    # (agent-review HIGH on hstack#1732). ``echo for`` is still not a header:
+    # (hstack#1732). ``echo for`` is still not a header:
     # ``echo`` is not a word a command may follow.
     return _at_command_position(current[:-1])
 
@@ -17573,7 +17547,7 @@ def _consume_arithmetic_construct(
     and ``for`` opens no group, so without this cut the body's first command
     stayed in the header's own segment and the classifier read a segment
     beginning with ``for``: ``for ((X=1; X<2; X++)) do gh pr merge 123; done``
-    reached no guard at all (agent-review HIGH on hstack#1732). The ``;``
+    reached no guard at all (hstack#1732). The ``;``
     spelling was unaffected precisely because its separator already cut here.
 
     A bare ``(( X=1 ))`` is a complete command and is NOT cut: whatever follows
@@ -17582,9 +17556,9 @@ def _consume_arithmetic_construct(
     Nor is the header cut here when an explicit control operator follows it.
     ``for ((X=1; X<2; X++)); do :; done`` is ended by that ``;``, and emitting
     the header first reported its separator as EMPTY -- the one thing the
-    separator field promises is the operator VERBATIM (agent-review HIGH on
-    hstack#1732). The ordinary cut is left to record it; only the ``do`` and
-    braced spellings, which have no operator at all, are cut here.
+    separator field promises is the operator VERBATIM (hstack#1732). The
+    ordinary cut is left to record it; only the ``do`` and braced spellings,
+    which have no operator at all, are cut here.
     """
     header = _opens_a_c_style_for_header(current)
     after = _consume_arithmetic(tokens, index, current)
@@ -17604,8 +17578,8 @@ def _consume_arithmetic(tokens: list, index: int, current: list):
     operators, and none of them ends a command. Cutting on them reported
     ``(( X=1 | 2 )); Y=2`` as a pipeline whose left element was ``X=1`` and
     therefore ran in a subshell -- while bash evaluates the parenthesis
-    sequentially and ``X`` is 3 on the next line (agent-review HIGH on
-    hstack#1732 round 17). The whole construct is one segment's WORDS.
+    sequentially and ``X`` is 3 on the next line (hstack#1732). The whole
+    construct is one segment's WORDS.
 
     ``((`` is told from a nested subshell ``( (`` by ``attached``: the field that
     already tells ``2>/dev/null`` from ``2 > /dev/null``. Adjacency is what bash
@@ -17635,7 +17609,7 @@ def _consume_arithmetic(tokens: list, index: int, current: list):
                 # both closers adjacent -- so adjacency alone accepted it, the
                 # merge was absorbed as arithmetic, and the guard never saw a
                 # command at all. Verified against the hook: it was ALLOWED
-                # (agent-review HIGH on hstack#1732).
+                # (hstack#1732).
                 if depth == 1 and not _adjacent_close_follows(tokens, position):
                     return None
                 if depth == 0:
@@ -17646,7 +17620,7 @@ def _consume_arithmetic(tokens: list, index: int, current: list):
                     # Measured against bash: after it, ``X`` is still unset,
                     # while the arithmetic reading kept the assignment and
                     # would have modelled a command that never ran
-                    # (agent-review HIGH on hstack#1732).
+                    # (hstack#1732).
                     #
                     # Balance alone cannot tell them apart -- both spellings
                     # hold the same tokens in the same order -- so the answer
@@ -17678,7 +17652,7 @@ def _at_command_position(current: list) -> bool:
     # ``case`` nothing closed, so in ``if true; then function case { :; };
     # X=1; Y=2; fi | cat`` the ``fi`` could not close the ``if`` and both
     # assignments were reported sequential although bash runs the whole
-    # conditional in the pipeline (agent-review HIGH on hstack#1732 round 23).
+    # conditional in the pipeline (hstack#1732).
     # The tokenizer's reader already knew this; the set is now shared.
     slot_pending = False
     for token in current:
@@ -17740,7 +17714,7 @@ def _is_fd_brace_source(tokens: list, index: int) -> bool:
     # and ``}`` -- the first version of this fix took the three-token shape and
     # therefore matched nothing at all. So it is an ordinary word to the scan
     # looking for a group's pipe, which stopped dead on it and reported
-    # ``{ X=1; Y=2; } {fd}>/dev/null | Z=3`` as sequential (round-5 review).
+    # ``{ X=1; Y=2; } {fd}>/dev/null | Z=3`` as sequential.
     #
     # /bin/bash 3.2 rejects this spelling outright, so it is only reachable on
     # the newer shell -- which is the one the hook runs under.
@@ -17765,26 +17739,25 @@ def _pipeline_token_before(tokens: list, index: int) -> str | None:
     #
     # Newlines are skipped because bash lets a pipeline continue across one: in
     # ``A=1 |<newline>{ X=1; }`` the group is still the right-hand element, and
-    # reading the newline as the preceding operator lost that (round-4 review).
+    # reading the newline as the preceding operator lost that.
     # ONLY newlines, and this is the whole asymmetry. Skipping redirections
     # backward walks over a COMPLETED command: in ``A=1 |<newline>2>/dev/null
     # <newline>{ X=1; Y=2; }`` the redirection-only command on the middle line
     # ends the pipeline, and the brace group is a sequential command whose
     # assignments persist -- the scan crossed all of it and reported them as
-    # pipeline-scoped (round-6 review of this PR). Forward, a redirection after a
+    # pipeline-scoped. Forward, a redirection after a
     # closing delimiter belongs to the compound command itself and must be
     # skipped; backward there is nothing between a pipe and the group it feeds
-    # except line continuations.
-    # A comment between a pipe and the command it feeds -- ``A=1 | # note``
-    # then a newline then ``{ X=1; }`` -- needs nothing here: the TOKENIZER
-    # drops a comment's bytes before any token exists, so only its newline
-    # remains. This scan used to re-infer comments from a ``#`` at the start of
-    # any word on the line, and a ``#`` that survives tokenizing is by
-    # construction NOT a comment: in ``(( X=1 # )); true | { Y=2; Z=3; }`` it
-    # is arithmetic text, and the scan skipped the real pipe behind it and
-    # reported ``Z=3`` as sequential (agent-review HIGH on hstack#1732 round
-    # 23). The tokenizer is the one half that can see quoting; the fact is
-    # read from it, not guessed again from word text.
+    # except line continuations. A comment between a pipe and the command it
+    # feeds -- ``A=1 | # note`` then a newline then ``{ X=1; }`` -- needs nothing
+    # here: the TOKENIZER drops a comment's bytes before any token exists, so
+    # only its newline remains. This scan used to re-infer comments from a ``#``
+    # at the start of any word on the line, and a ``#`` that survives tokenizing
+    # is by construction NOT a comment: in ``(( X=1 # )); true | { Y=2; Z=3; }``
+    # it is arithmetic text, and the scan skipped the real pipe behind it and
+    # reported ``Z=3`` as sequential (hstack#1732). The tokenizer is the one half
+    # that can see quoting; the fact is read from it, not guessed again from word
+    # text.
     position = index - 1
     while position >= 0 and _is_newline(tokens[position]):
         position -= 1
@@ -17803,7 +17776,7 @@ def _pipeline_token_after(tokens: list, index: int) -> str | None:
     # a closing delimiter belongs to the COMPOUND COMMAND -- in
     # ``{ X=1; Y=2; } 2>/dev/null | Z=3`` the pipe is still the group's, and
     # treating the redirection as an intervening command attached the pipe to it
-    # instead (round-4 review). The redirection TARGET is skipped with the
+    # instead. The redirection TARGET is skipped with the
     # operator: it is a word, and stopping on it would be the same mistake one
     # token later.
     position = index + 1
@@ -17830,7 +17803,7 @@ def _is_ignorable_after(tokens: list, position: int) -> bool:
     # and the next line starts a new one, so in ``{ X=1; Y=2; }<newline>
     # 2>/dev/null | Z=3`` the pipe belongs to the redirection-only command on
     # the second line and the group is sequential -- verified against bash, X
-    # and Y survive that command and Z does not (round-5 review of this PR).
+    # and Y survive that command and Z does not.
     token = tokens[position]
     if _is_newline(token):
         return False
@@ -17848,7 +17821,7 @@ def _is_ignorable_after(tokens: list, position: int) -> bool:
     # token adjacent to the closing delimiter is an ordinary word and the scan
     # stopped on it -- which is how ``{ X=1; Y=2; } 2>/dev/null | Z=3`` still
     # attached the pipe to the redirection instead of the group, while
-    # ``{ ... } >out | Z=3`` worked (round-4 review of this PR).
+    # ``{ ... } >out | Z=3`` worked.
     if (
         position + 1 < len(tokens)
         and not token.dynamic
@@ -17869,7 +17842,7 @@ def _classify_nested(commands: tuple, depth: int, worst: str) -> str:
     # SUBSTRING of the word it came out of, minus the delimiters, so this
     # recursion terminates by construction, on every input, without a counter.
     # Spending the shell budget here made ordinary text refusable
-    # (agent-review HIGH on #1680).
+    # (#1680).
     for nested_command in commands:
         nested_verdict = _classify(nested_command, depth)
         if _rank(nested_verdict) > _rank(worst):
@@ -17936,7 +17909,7 @@ def _classify_line(command: str, depth: int, inherited: dict, data: bool = False
     # A body the line RUNS is part of the line for the variable table too:
     # ``source /dev/stdin`` with a heredoc assigns in this very shell, and the
     # table is order- and scope-free, so pooling every executed body is the
-    # same over-report a subshell already gets (hstack#1640 round 17).
+    # same over-report a subshell already gets (hstack#1640).
     # The received scripts are computed ONCE, and both the table and the
     # classification read them (``_expansion_table``).
     expansion_table = _expansion_table(_line_variables(segments, tokens, inherited), tokens, bodies, data)
@@ -18047,10 +18020,10 @@ def _expansion_table(line_table: dict, tokens: list, bodies: dict, data: bool) -
     LINE table -- with every name an executed body assigns marked unproven.
     Such a name holds, in some order, a value a body gave it, and the table is
     order-free: an expansion of it cannot be proven, so it is refused rather
-    than read as an environment value (hstack#1640 round 21). The names are
+    than read as an environment value (hstack#1640). The names are
     read from what each reader RECEIVES, not from the body as written: an
     expansion can produce an assignment word, as ``$A`` holding ``X=...`` does
-    in a sourced body (round 22). A value this program cannot read stays the
+    in a sourced body. A value this program cannot read stays the
     environment value ``main`` already trusts.
     """
     table = _copy_table(line_table)
@@ -18094,7 +18067,7 @@ def _received_scripts(text: str, table: dict):
     it may hold, and a value this program cannot read (the environment, a
     substitution output) becomes ``_UNREAD_TEXT``. A value the line cannot
     prove -- or more readings than the budget -- is None, and the caller
-    refuses (hstack#1640 round 20).
+    refuses (hstack#1640).
     """
     strings = _evaluate_word(text, True, _Scope(table=table, use=True, heredoc=True))
     if strings is None:
@@ -18155,7 +18128,7 @@ def _unparsable_verdict(command: str, exc: ParseError, data: bool) -> str:
     # ONLY the tokenizer saying "this text is not a shell command" takes
     # the raw-text fallback, and the fallback never answers OK in silence:
     # a keyword hit still blocks, and text nothing could read is refused by
-    # name with the parse cause on stderr (agent-review MEDIUMs on #1680).
+    # name with the parse cause on stderr (#1680).
     # A heredoc body read only as DATA is the exception: bash never parses
     # it, so an unbalanced quote in prose is not a reason to refuse -- the
     # keyword scan alone decides.
@@ -18280,14 +18253,14 @@ def _classify_or_refuse(command: str) -> str:
         # UNDECIDABLE_SHELL_NESTING refused correctly but diagnosed falsely: a
         # RecursionError from 2,000 xargs prefixes told the operator to
         # "flatten the shell -c nesting" of a command that nests nothing, and
-        # the underlying error was discarded entirely (review round 4).
+        # the underlying error was discarded entirely.
         #
         # The MESSAGE goes with the type, because the type alone is not a
         # diagnosis: a NameError without its symbol and an OSError without its
         # path and errno leave a classifier crash unresolvable from the log,
-        # which is the one thing this verdict exists to make possible (review
-        # round 5). Flattened to one printable line and bounded, because the
-        # verdict crosses into shell as a single word of a case pattern.
+        # which is the one thing this verdict exists to make possible.
+        # Flattened to one printable line and bounded, because the verdict
+        # crosses into shell as a single word of a case pattern.
         return "CLASSIFIER_FAILED:" + _one_line_detail(exc)
 
 
@@ -18295,7 +18268,7 @@ def _classify_or_refuse(command: str) -> str:
 # the word behind it: ``env /usr/bin/git push origin main`` really runs git.
 # Reading the wrapper as "the command" and stopping there is what let a
 # path-spelled command behind one escape every destructive-shape arm
-# (agent-review HIGH on #1609). The set is deliberately small -- a name listed
+# (#1609). The set is deliberately small -- a name listed
 # here that is NOT a wrapper would make this pass rewrite an ARGUMENT, and
 # rewriting arguments was measured harmful: replayed over 156940 recorded
 # commands it newly refused 8 ordinary ones.
@@ -18305,11 +18278,11 @@ def _classify_or_refuse(command: str) -> str:
 # at an absolute path behind it, in every option spelling its two tables list,
 # and each executed that git. ``nice /usr/bin/git push origin main`` and
 # ``stdbuf -o0 /usr/bin/git push origin main`` really push, and were allowed
-# while neither was listed (agent-review DESIGN_CONFLICT on #1609, round 52).
-# ``xargs`` runs its command once per input batch, so it was measured with
-# input on stdin. Prefixes absent from the measuring hosts (``timeout``,
-# ``setsid``, ``ionice``, ``taskset``, ``chrt``, ``flock``) are NOT listed --
-# nothing here is guessed -- and ``timeout``/``flock``/``script`` would need a
+# while neither was listed (#1609). ``xargs`` runs its command once per input
+# batch, so it was measured with input on stdin. Prefixes absent from the
+# measuring hosts (``timeout``, ``setsid``, ``ionice``, ``taskset``, ``chrt``,
+# ``flock``) are NOT listed -- nothing here is guessed -- and
+# ``timeout``/``flock``/``script`` would need a
 # leading operand the walk does not model anyway. ``find -exec`` is not a
 # prefix: its command follows an expression, not the word after ``find``.
 _EXEC_PREFIX_WRAPPERS = frozenset({"nice", "stdbuf", "caffeinate", "arch", "xargs", "sandbox-exec"})
@@ -18327,9 +18300,8 @@ _REDUCTION_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # ``>/tmp/out /usr/bin/git push origin main`` really runs git. Reading ``>`` as
 # the command name ended command position there and left the path-spelled git
 # unreduced, so both destructive-shape passes allowed a direct push
-# (agent-review HIGH on #1609).
-# How deep a command nested inside another is still inspected. Three is the
-# depth the sibling classifier already uses for its own recursion.
+# (#1609). How deep a command nested inside another is still inspected. Three is
+# the depth the sibling classifier already uses for its own recursion.
 _REDUCTION_MAX_DEPTH = 3
 
 
@@ -18347,8 +18319,8 @@ _REDUCTION_MAX_DEPTH = 3
 # Ending on every unlisted option was the previous rule, and it was too blunt:
 # ``env -i /usr/bin/git push origin main`` really runs git, and ``-i`` takes no
 # value under any reading, so stopping there left a path-spelled command
-# unreduced behind three ordinary flags (agent-review DESIGN_CONFLICT on
-# hstack#1609, resolved by operator decision on 2026-08-23 -- option A).
+# unreduced behind three ordinary flags (hstack#1609, resolved by operator
+# decision on 2026-08-23 -- option A).
 _REDUCTION_VALUELESS_FLAGS = {
     "env": {"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"},
     # ``-p`` only changes the PATH the lookup uses; the word behind it is still
@@ -18358,7 +18330,7 @@ _REDUCTION_VALUELESS_FLAGS = {
     # ``command`` a LOOKUP that prints where a name resolves and executes
     # nothing. Listing them handed command position to the word behind them, so
     # ``command -v /usr/bin/<escalation>`` -- which prints a path -- was reduced
-    # and REFUSED (agent-review HIGH on #1609). Being absent from both tables is
+    # and REFUSED (#1609). Being absent from both tables is
     # exactly right for them: the walk ends, the word behind is left spelled as
     # the author wrote it, and nothing downstream reads it as a command.
     "command": {"-p"},
@@ -18418,7 +18390,7 @@ _RESERVED_WORD_SEPARATORS = frozenset({"{", "}"})
 # loop and a ``case``. Which keyword spells the pair is the ONLY difference
 # between them, so the pairs are a TABLE that one walk reads: closing them one
 # construct at a time is what made this the same hole for five rounds running,
-# each round naming one more keyword (agent-review HIGHs on #1609).
+# each round naming one more keyword (#1609).
 #
 # The table spans BOTH shells the hook models, because the guard reads one
 # command line without knowing which shell will run it: zsh's ``repeat COUNT;
@@ -18455,13 +18427,13 @@ def _is_statement_boundary(tokens: list, index: int, start: int, at_command_posi
     # ``{`` as a boundary wherever it stood split ``echo { /usr/bin/git push
     # origin main`` -- one echo with three arguments, which runs no git -- into
     # a second statement whose command name was then reduced, and the arms
-    # refused it (agent-review HIGH on #1609). ``index == start`` is exactly
+    # refused it (#1609). ``index == start`` is exactly
     # "the first word of this statement", which is where bash accepts them.
     #
     # WHERE a command can start is the shared walk's answer, not "first word of
     # this statement": after ``then`` or ``do`` a brace still opens a group, and
     # reading it as an argument hid a group's here-document from inspection
-    # (agent-review HIGH on #1609). ``start`` is kept for the mutation check.
+    # (#1609). ``start`` is kept for the mutation check.
     token = tokens[index]
     if not is_separator(token):
         return False
@@ -18499,7 +18471,7 @@ def _heredoc_delimiter_tokens(command: str, tokens: list, spans: list, index: in
     """Token indices of the delimiter WORD of the here-document opened at ``index``.
 
     The delimiter is matched, never expanded, so a substitution written in it
-    runs nothing and is no command to inspect (agent-review HIGH on #1609).
+    runs nothing and is no command to inspect (#1609).
     """
     start = spans[index][1]
     _, end, _ = read_heredoc_delimiter(command, start, tokens[index].text == HEREDOC_STRIP)
@@ -18514,7 +18486,7 @@ def _heredoc_body_extent(command: str, start: int, delimiter: str, strip_tabs: b
     empty quoted delimiter, and a line joined across a continuation when the
     delimiter is unquoted. Matching token TEXT could see neither, and took a
     quoted or indented body line whose value spelled the delimiter for the
-    terminator (agent-review HIGHs on #1609).
+    terminator (#1609).
     """
     return heredoc_body_span(command, start, delimiter, strip_tabs, joins)
 
@@ -18525,14 +18497,14 @@ def _shell_option_state(state: dict, text: str, values: list) -> None:
     A shell option SETS or CLEARS: ``-n`` and ``-o noexec`` stop execution,
     ``+n`` and ``+o noexec`` start it again, and the shell reads them in order,
     so the last one wins. Deciding at the first ``-n`` called a body data that
-    ``bash -n +n`` really runs (agent-review HIGH on #1609); the state is folded
+    ``bash -n +n`` really runs (#1609); the state is folded
     here and read once the whole option sequence has been walked.
 
     The letters of one word share its sign but NOT its effect -- in ksh ``-n``
     sets noexec while ``-o exec`` clears it -- so each letter is applied at its
     own position, and each ``-o`` letter takes the next of ``values`` there.
     Folding every named option first and the letters after it reversed
-    ``ksh -Doexec`` (agent-review HIGH on #1609, round 49).
+    ``ksh -Doexec`` (#1609).
     """
     setting = text[0] == "-"
     pending = iter(values)
@@ -18549,7 +18521,7 @@ def _fold_option_letter(state: dict, letter: str, pending, setting: bool) -> Non
     elif letter == "o":
         # A NAMED option folds as zsh compares names (case, dash and underscore
         # ignored), and ksh's and zsh's ``exec`` is the INVERSE of noexec
-        # (agent-review HIGH on #1609). A letter whose word was never supplied
+        # (#1609). A letter whose word was never supplied
         # names nothing.
         value = next(pending, _NO_OPTION_VALUE)
         if value is None:
@@ -18559,13 +18531,13 @@ def _fold_option_letter(state: dict, letter: str, pending, setting: bool) -> Non
     elif letter == "D" and state["shell"] in _DUMP_STRINGS_SHELLS:
         # ``-D`` means what ``_SHELL_DUMP_EFFECT`` measured for THIS shell; in
         # zsh the same letter is an unrelated plain option and the script RUNS
-        # (agent-review HIGH on #1609).
+        # (#1609).
         _apply_option_effect(state, _SHELL_DUMP_EFFECT[state["shell"]], setting)
     elif letter == "s":
         # ``-s`` makes stdin the script. zsh reads it as its SHIN_STDIN option
         # and folds it with its sign, so ``zsh -s +s FILE`` runs FILE. Bash was
         # measured to run the body after ``-s +s`` anyway, so there only the
-        # setting direction exists (agent-review HIGH on #1609).
+        # setting direction exists (#1609).
         if state["shell"] == "zsh":
             _fold_named_option(state, "shinstdin", setting)
         elif setting:
@@ -18588,9 +18560,9 @@ _NO_OPTION_VALUE = object()
 # ``-o exec -D`` and ``-Doexec`` all run the body, ``-D -n`` and
 # ``+o exec -D`` run nothing. Reading ksh's as a plain noexec applied in order
 # let ``ksh +n -D`` through, and a bash-shaped sticky bit let ``ksh -D +n``
-# through (agent-review HIGHs on #1609, rounds 48 and 49). zsh's ``-D`` is an
-# unrelated plain flag, and ``sh``/``dash`` get no entry because the shell
-# behind the name decides; a shell without one does not model these options.
+# through (#1609). zsh's ``-D`` is an unrelated plain flag, and ``sh``/``dash``
+# get no entry because the shell behind the name decides; a shell without one
+# does not model these options.
 _SHELL_DUMP_EFFECT = {"bash": "dump", "ksh": "defaultnoexec"}
 _DUMP_STRINGS_SHELLS = frozenset({"bash", "ksh"})  # the keys of _SHELL_DUMP_EFFECT; the tests assert it
 _LONG_DUMP_NAMES = {
@@ -18609,7 +18581,7 @@ def _fold_unknown_named_option(state: dict) -> None:
     switch: a later static ``-n``, ``+n``, ``-s`` or ``+s`` still decides, as it
     does in the shell. Kept as its literal text, the value left noexec set for
     ``bash -n +o "$X"`` with X=noexec, and the body bash runs went
-    uninspected (agent-review HIGH on #1609). It folds through the one
+    uninspected (#1609). It folds through the one
     named-option rule, so noexec and stdin mode keep their single writers:
     ``noexec`` clears in every shell, and ``shinstdin`` sets stdin where the
     shell has that option.
@@ -18650,8 +18622,7 @@ def _apply_option_effect(state: dict, effect, setting: bool) -> None:
     ksh's, which only the setting sign reaches; ``plain`` changes nothing the
     walk reads. Anything else -- no entry at all, or a sign the effect was never
     measured with -- marks the state UNMEASURED, so the walk answers the
-    unknown descriptor rather than guessing (agent-review HIGHs on #1609,
-    rounds 45-49).
+    unknown descriptor rather than guessing (#1609).
     """
     if effect in ("noexec", "exec"):
         state["noexec"] = setting if effect == "noexec" else not setting
@@ -18679,12 +18650,12 @@ def _short_option_values(tokens: list, position: int, end: int, text: str, shell
     ``bash -on noexec`` sets noexec from its ``o`` rather than leaving ``noexec``
     standing as the script operand. Reading only the LAST letter missed exactly
     that, so ``bash -on noexec +n`` -- whose ``+n`` clears noexec, and which does
-    execute its body -- was allowed (agent-review HIGH on #1609).
+    execute its body -- was allowed (#1609).
 
     Which letters take a word at all is the shell's own entry in
     ``_SHELL_VALUE_LETTERS``: bash's ``-O`` does (a shopt setting, which never
     names noexec, so its word is consumed and yields no value), zsh's ``-O`` is
-    a plain flag and takes nothing (agent-review HIGH on #1609, round 47).
+    a plain flag and takes nothing (#1609).
     """
     letters = shell_option_letters(text, shell)
     if len(letters) < len(text) - 1:
@@ -18704,7 +18675,7 @@ def _short_option_values(tokens: list, position: int, end: int, text: str, shell
         consumed = True
         if letter == "o" and cursor < end:
             # ``None`` is a value built from an expansion: it names SOME option,
-            # and which one is unreadable here (agent-review HIGH on #1609).
+            # and which one is unreadable here (#1609).
             values.append(None if tokens[cursor].dynamic else tokens[cursor].text)
     return values, (cursor + 1) if consumed else (position + 1)
 
@@ -18717,7 +18688,7 @@ def _shell_option_step(tokens: list, position: int, end: int, state: dict) -> in
         # A long option was skipped WITHOUT folding it, although this walk also
         # serves zsh -- where noexec is spelled long. So ``zsh -f --noexec``,
         # which executes nothing, was refused as though it ran its body: a
-        # command the pre-PR hook allowed (agent-review HIGH on #1609).
+        # command the pre-PR hook allowed (#1609).
         _fold_named_option(state, _long_option_name(text), True, long_form=True)
         if not shell_option_consumes_next_token(token):
             return position + 1
@@ -18725,7 +18696,7 @@ def _shell_option_step(tokens: list, position: int, end: int, state: dict) -> in
         # redirection written between a long option and its value does not
         # displace the value, so reading the next TOKEN consumed the operator
         # and mistook its target for the script operand -- which left the body
-        # bash executes uninspected (agent-review HIGH on #1609).
+        # bash executes uninspected (#1609).
         return _next_argument_index(tokens, position, end) + 1
     values, following = _short_option_values(tokens, position, end, text, state["shell"])
     _shell_option_state(state, text, values)
@@ -18737,7 +18708,7 @@ def _script_operand_descriptor(text: str):
 
     ``-`` and ``/dev/stdin`` are the shell's own spellings for standard input, so
     a here-document on fd 0 IS the script bash runs -- reading every operand as a
-    separate file left that push uninspected (agent-review HIGH on #1609).
+    separate file left that push uninspected (#1609).
     ``/dev/fd/N`` and ``/proc/self/fd/N`` name a descriptor directly, which is
     the same question one level along.
     """
@@ -18761,17 +18732,16 @@ def _shell_script_descriptor(tokens: list, index: int, end: int):
     OPERAND runs that file, and the body is only data the script may read --
     unless ``-s`` says the script is stdin after all. Reading the executable's
     basename alone refused the push text in a body that ``bash -n`` or ``bash
-    -c`` never runs (agent-review HIGH on #1609); every row was run under bash
+    -c`` never runs (#1609); every row was run under bash
     before it was encoded.
 
     An expansion among the words leaves the descriptor UNKNOWN rather than ``0``:
     the expanded word is what bash reads, and it may spell an option, standard
     input, or a ``/dev/fd/N`` path naming any other descriptor. Answering ``0``
     named ONE of those and so dismissed a body on fd 3 that bash was measured to
-    run (agent-review HIGH on #1609). Once end of options has been seen the same
+    run (#1609). Once end of options has been seen the same
     word can only be an OPERAND and the option state is final, so it no longer
-    revives a shell that noexec already proved runs nothing (agent-review HIGH
-    on #1609).
+    revives a shell that noexec already proved runs nothing (#1609).
     """
     # The shell's own NAME travels with its options, because what an option
     # letter means is a fact about the shell: ``-D`` dumps strings in bash and
@@ -18802,7 +18772,7 @@ def _shell_option_walk(tokens: list, index: int, end: int, state: dict) -> tuple
     walk ALREADY reached, boxed in a one-tuple so that ``None`` -- a shell that
     runs no script at all -- stays distinguishable from "keep reading the
     state". Split out of ``_shell_script_descriptor`` for the size cap
-    (agent-review MEDIUM on #1609); the rows it decides are unchanged.
+    (#1609); the rows it decides are unchanged.
 
     An expansion among the OPTIONS may itself be one: bash reads the expanded
     word, so it can spell ``-c`` (inline command) or ``-s`` (stdin is the
@@ -18860,7 +18830,7 @@ def _inline_command_descriptor(tokens: list, start: int, end: int):
     command inside it can execute the body: ``bash -c 'bash -s'`` fed a
     here-document runs that body, while ``bash -c 'echo hi'`` does not.
     Answering "runs nothing it is fed" for every ``-c`` allowed the first
-    (agent-review HIGH on #1609, round 50). Nothing is enumerated beyond the
+    (#1609). Nothing is enumerated beyond the
     shell's own grammar: every word after ``-c`` -- the inline command, and any
     ``$0``/positional word it may execute -- is tokenized as a command line and
     asked the forwarder rule's question, whether it names a shell or carries an
@@ -18870,9 +18840,9 @@ def _inline_command_descriptor(tokens: list, start: int, end: int):
     ``bash /dev/fd/3``, ``source /dev/fd/3``, ``bash -s <&3`` and
     ``bash $(echo /dev/fd/3)`` all read a body bound to fd 3 -- so the answer
     is the UNKNOWN descriptor, which excludes no body the statement binds.
-    Answering ``0`` left a here-document bound to fd 3 uninspected (agent-review HIGH on
-    #1609, round 51). A word built from an expansion, or one that does not
-    tokenize, is unreadable and gets the same answer.
+    Answering ``0`` left a here-document bound to fd 3 uninspected (#1609). A word built
+    from an expansion, or one that does not tokenize, is unreadable and gets the same
+    answer.
     """
     position = start
     while position < end:
@@ -18899,7 +18869,7 @@ def _descriptor_a_spawned_shell_reads():
     /dev/fd/3`` and ``bash -c 'source /dev/fd/3'`` both run a body bound to
     fd 3. So the answer is the UNKNOWN descriptor, which excludes no bound
     body. ONE helper for every such site. Answering ``0`` was a HIGH at the
-    inline site (round 51) and again at the forwarder site (round 52).
+    inline site and again at the forwarder site.
     Only a shell the statement IS gets a concrete descriptor, read from its own
     options by ``_shell_script_descriptor``.
     """
@@ -18930,7 +18900,7 @@ def _shell_state_descriptor(state: dict, operand, unreadable: bool):
     """The descriptor the FINALIZED option state names, given the script operand.
 
     The selection ``_shell_script_descriptor`` reaches once every option word has
-    been folded, split out for the size cap (agent-review MEDIUM on #1609).
+    been folded, split out for the size cap (#1609).
     ``noexec`` and ``dump`` mean the shell executes nothing it is fed, and so
     does ksh's ``default_noexec`` unless noexec was set explicitly; ``stdin``
     means the script is standard input whatever the operand says; an unreadable
@@ -18959,7 +18929,7 @@ def _statement_executable(command: str, tokens: list, spans: list, start: int, e
     assignment prefixes, redirections and reduction wrappers with their options,
     which is exactly what the first token is not: ``env bash`` and ``X=1 bash``
     both run bash, and reading ``env`` or ``X=1`` as the executable made their
-    here-document bodies look like data (agent-review HIGH on #1609).
+    here-document bodies look like data (#1609).
 
     The word may be an expansion; the caller reads ``.dynamic`` and decides what
     that means. ``None`` when the statement is nothing but prefixes.
@@ -18984,7 +18954,7 @@ def _statement_executable(command: str, tokens: list, spans: list, start: int, e
             # the wrapper, read by the forwarder rule -- not the command behind
             # it, whose own stdin reading no longer applies. Reading ``bash``
             # as the executable of ``xargs -I@ bash -c @`` asked about the
-            # inline command ``@`` and allowed a body xargs runs (round 54).
+            # inline command ``@`` and allowed a body xargs runs.
             return before
     return None
 
@@ -18999,14 +18969,14 @@ _INPUT_REDIRECTION_OPERATORS = frozenset({
 # The forms that name their source by DESCRIPTOR rather than opening one, so
 # they carry whatever that descriptor already held. BOTH directions: ``0>&3``
 # makes fd 0 a copy of fd 3 exactly as ``0<&3`` does, and a shell reading its
-# script from fd 0 then reads what fd 3 holds (agent-review HIGH on #1609).
+# script from fd 0 then reads what fd 3 holds (#1609).
 _DUPLICATION_OPERATORS = frozenset({LESS_THAN + "&", ">&"})
 
 # The input operators whose target is a FILENAME the shell opens. A
 # here-document's "target" is its DELIMITER -- an arbitrary word chosen by
 # whoever wrote it -- so reading one as a path let a body delimited by
 # ``/dev/stdin`` resolve to descriptor 0 and lose its own source, and the script
-# it holds was discarded as data (agent-review HIGH on #1609). A delimiter is
+# it holds was discarded as data (#1609). A delimiter is
 # never a file.
 _FILE_OPENING_INPUT_OPERATORS = frozenset({LESS_THAN, LESS_THAN + ">"})
 
@@ -19021,7 +18991,7 @@ _TARGETED_INPUT_OPERATORS = _DUPLICATION_OPERATORS | _FILE_OPENING_INPUT_OPERATO
 # from ``None``, which is the descriptor holding NOTHING -- what ``0<&-`` leaves
 # behind, and which bash refuses to read a script from (measured: exit 126,
 # "Bad file descriptor"). Reading the two as one answer let a statement whose
-# body bash really runs pass uninspected (agent-review HIGH on #1609).
+# body bash really runs pass uninspected (#1609).
 UNKNOWN_REDIRECTION_SOURCE = "unknown-redirection-source"
 
 
@@ -19060,7 +19030,7 @@ def _source_can_be(source: object, index: int) -> bool:
 # no operand at all reads: an expansion can spell ANY path, so it can equally
 # name ``/dev/fd/3``. Reading the two as one answer dismissed the fd 3 body of a
 # shell whose operand was built from an expansion as data, while bash really ran
-# the push it held (agent-review HIGH on #1609).
+# the push it held (#1609).
 UNKNOWN_SCRIPT_DESCRIPTOR = "unknown-script-descriptor"
 
 
@@ -19086,7 +19056,7 @@ def _redirection_operands(tokens: list, first: int, last: int) -> set:
     twice -- as an input duplication's target and again as the following
     here-document's descriptor prefix -- and the second body, which bash binds
     to STANDARD INPUT and runs, was filed under descriptor 3 and never
-    inspected (agent-review HIGH on #1609).
+    inspected (#1609).
 
     The walk steps OVER each redirection it recognises, so it never asks about
     a word it has already spent, and the set it has built so far is therefore
@@ -19112,9 +19082,9 @@ def _descriptor_prefix(tokens: list, position: int, owned: set = None):
     exactly bash's rule: when ``bash -s "3"`` is followed by a here-document
     operator the quoted 3 is an ARGUMENT and the body still binds fd 0, so
     reading it as a descriptor prefix made a body bash really executes look like
-    data on fd 3 (agent-review HIGH on
-    #1609). One predicate, so ``_redirection_token_count`` and the descriptor
-    walk below cannot disagree about which words a redirection occupies.
+    data on fd 3 (#1609). One predicate, so ``_redirection_token_count`` and the
+    descriptor walk below cannot disagree about which words a redirection
+    occupies.
     """
     if position == 0 or not getattr(tokens[position], "attached", False):
         return None
@@ -19154,7 +19124,7 @@ def _duplication_target(tokens: list, position: int):
     ``0<&"3"`` duplicates fd 3 exactly as ``0<&3`` does. That is the opposite of
     the descriptor PREFIX, where quoting makes the digit an argument instead --
     and reading the target by the prefix's rule left a body bash executes
-    uninspected (agent-review HIGH on #1609). A trailing ``-`` is the MOVE form:
+    uninspected (#1609). A trailing ``-`` is the MOVE form:
     the same duplication, with the source closed afterwards.
 
     ``n<&-`` CLOSES the descriptor, which leaves it holding nothing -- bash then
@@ -19185,7 +19155,7 @@ def _redirection_source(tokens: list, position: int, sources: dict):
     rather than opening an unrelated file, so it carries whatever the descriptor
     already held. A shell handed a body on descriptor 3 and then
     ``< /dev/fd/3`` runs that body, and reading the target as a file dropped the
-    here-document from script inspection entirely (agent-review HIGH on #1609). ``/dev/stdin`` was
+    here-document from script inspection entirely (#1609). ``/dev/stdin`` was
     measured to execute the same way; ``/proc/self/fd/N`` is the Linux spelling
     of the same thing, unmeasurable on a host without ``/proc`` and resolved
     identically for consumers that have one.
@@ -19221,21 +19191,21 @@ def _descriptor_sources(tokens: list, first: int, last: int, inherited: dict | N
     group's redirections are applied first and the inner command's on top of
     that state. Evaluating the two maps separately lost the inherited source, so
     ``{ bash <&3; }`` given a body on fd 3 -- which bash moves onto its stdin
-    and runs -- was allowed (agent-review HIGH on #1609).
+    and runs -- was allowed (#1609).
 
     Redirections are applied IN ORDER, and within one redirection list a later
     binding of the same descriptor does NOT displace an earlier one under zsh:
     its default MULTIOS catenates them, so a here-document followed by
     ``< /dev/null``, and two here-documents on one statement, both run the FIRST
     body there, while bash
-    keeps only the last (agent-review HIGH on #1609, round 44; measured). The
+    keeps only the last (#1609; measured). The
     map therefore holds every source one list bound to a descriptor -- see
     ``_level_descriptor_sources``, which this is -- and a body on fd 3 is never
     the script UNLESS a duplication hands fd 3 to the one the shell reads,
     which is why the map carries the SOURCE of each descriptor and not merely
     the fact that it was bound. A shell handed a body on fd 3 and then ``0<&3``
     RUNS that body, and tracking only the last operator left its push
-    uninspected (agent-review HIGH on #1609).
+    uninspected (#1609).
 
     The whole MAP is what the callers get, because a caller may not know which
     descriptor to ask about: a shell can be told to read its script from any of
@@ -19296,7 +19266,7 @@ def _heredoc_feeds_a_script(
     Asking only whether the IMMEDIATE consumer is a shell dismissed the second
     transport entirely: ``cat`` given a here-document and piped into ``bash``
     was allowed, while a marker in the body was measured to run under bash 3.2,
-    bash 5 and zsh alike (agent-review HIGH on #1609).
+    bash 5 and zsh alike (#1609).
 
     Nothing here enumerates the commands that pass their input through. A
     pipeline through ``tee``, ``head``, ``grep`` or further ``cat`` stages
@@ -19337,7 +19307,7 @@ def _separators_the_output_reaches(
     allowed a here-document inside a group piped into ``bash`` -- the inner
     ``cat`` ends at a newline or a ``;``, never at the pipe -- while bash and zsh
     ran the body for a brace group, a subshell, an ``if`` and a nested group
-    alike (agent-review HIGH on #1609, round 41).
+    alike (#1609).
 
     No construct is named: the enclosing compounds are the ones the shared
     compound grammar pairs around the statement, found the way
@@ -19350,8 +19320,8 @@ def _separators_the_output_reaches(
     the consumer's statement starts AT the ``if``, and the condition's output is
     the compound's output all the same. Excluding an opener equal to ``first``
     allowed that line and its ``while`` and ``until`` forms while bash and zsh
-    ran the body (agent-review HIGH on #1609, round 42). An opener AFTER
-    ``first`` is a compound nested inside the statement, not around it.
+    ran the body (#1609). An opener AFTER ``first`` is a compound nested inside
+    the statement, not around it.
     """
     following = {start: end for start, end in ranges}
     separators = [last]
@@ -19404,11 +19374,11 @@ def _statement_script_descriptor(tokens: list, first: int, name: int, last: int)
     statement inside a compound. A shell the statement IS reads the descriptor
     its own options name. A FORWARDER is the same transport as one fed through a
     pipe, so it is asked the same predicate; dismissing every non-shell allowed
-    ``xargs -I@ bash -c @`` fed a here-document, which runs it (agent-review HIGH
-    on #1609, round 49). The shell it spawns inherits EVERY descriptor, so the
-    answer is the spawned-shell one: ``nice bash /dev/fd/3`` runs a body on fd 3
-    (round 52). The in-compound reader kept its own shell-only branch and so
-    allowed ``{ nice bash; }`` fed a body, which bash runs (round 53).
+    ``xargs -I@ bash -c @`` fed a here-document, which runs it (#1609). The shell
+    it spawns inherits EVERY descriptor, so the answer is the spawned-shell one:
+    ``nice bash /dev/fd/3`` runs a body on fd 3. The in-compound reader kept its
+    own shell-only branch and so allowed ``{ nice bash; }`` fed a body, which
+    bash runs.
     """
     if token_is_shell_binary(tokens[name]):
         return _shell_script_descriptor(tokens, name, last)
@@ -19442,7 +19412,7 @@ def _a_later_statement_feeds_a_shell(
     word of its own here-document -- is still a command: excluding any statement
     that touched the data allowed ``| bash /dev/fd/3 3<&0`` followed by a
     here-document of its own, while bash ran the piped body through fd 3
-    (agent-review HIGH on #1609, round 43).
+    (#1609).
 
     Each statement's descriptors are read to the END of the token list. A
     compound's terminator and redirections may follow a body -- ``| { bash
@@ -19499,7 +19469,7 @@ def _statement_delivers_standard_input_to_a_shell(
     descriptor the pipe has REACHED is then a question of its own -- fd 0 is
     where a pipe lands, but not where it stays, and an earlier round read
     ``/dev/fd/3`` as proof that a shell was not reading the pipe when ``3<&0``
-    had just handed it that very pipe (agent-review HIGH on #1609, round 36).
+    had just handed it that very pipe (#1609).
     ``_shell_executes_what_the_pipe_delivers`` answers it. This is also why a shell asked to PARSE ONLY stays
     allowed while a non-shell naming that same shell does not: the options of a
     shell this statement merely spawns are that shell's, not this statement's,
@@ -19550,7 +19520,7 @@ def _statement_forwards_to_a_shell(tokens: list, first: int, name: int, last: in
     over-refused as the stated cost (see
     ``_statement_delivers_standard_input_to_a_shell``). Two readers applying
     their own copy of this rule is how the direct form was left dismissed while
-    the piped form was refused (agent-review HIGH on #1609, round 49).
+    the piped form was refused (#1609).
 
     A word a REDIRECTION already spent is not an argument the command sees: the
     target of ``> "$F"`` is a file the shell opens, and the delimiter of the
@@ -19574,7 +19544,7 @@ def _statement_forwards_to_a_shell(tokens: list, first: int, name: int, last: in
 # or move control, and nothing they are given is executed. A LOOP condition
 # ``[ $n -lt 1 ]`` carries an expansion, and reading it as a forwarder refused
 # every compound whose body merely contained one -- ``while [ $n -lt 1 ]; do
-# cat; done`` fed a here-document, which bash only prints (round 54, when the
+# cat; done`` fed a here-document, which bash only prints (when the
 # in-compound reader began asking the forwarder rule). Like
 # ``_TEXT_EXECUTING_BUILTINS`` this is the shell's grammar, not a tool list; the
 # builtins that CAN execute text (``eval``, ``source``, ``.``, ``trap``,
@@ -19605,7 +19575,7 @@ def _shell_executes_what_the_pipe_delivers(
     runs what fd 3 holds, and ``3<&0`` is what makes fd 3 hold the pipe. Asking
     only whether the script descriptor IS 0 therefore allowed
     ``cat heredoc | bash /dev/fd/3 3<&0`` while bash was measured to run its body
-    (agent-review HIGH on #1609, round 36).
+    (#1609).
 
     So the question is whether the script descriptor is in the ALIAS CLOSURE of
     the descriptor the pipe landed on, and nothing here walks that closure or
@@ -19614,7 +19584,7 @@ def _shell_executes_what_the_pipe_delivers(
     way the SHELL applies them -- enclosing compounds outermost first, the
     statement's own last -- because textual order is not execution order and
     reading the line left to right let ``{ bash /dev/fd/4 4<&3; } 3<&0`` through
-    (agent-review HIGH on #1609, round 37). A duplication copies its target's
+    (#1609). A duplication copies its target's
     SOURCE rather than its number, so the closure needs no hop limit and no
     number to special-case. The same predicate that decides whether a
     here-document body can be a shell's script then decides it here, asked about
@@ -19659,7 +19629,7 @@ def _descriptors_the_pipe_reaches(
     what let ``{ bash /dev/fd/4 4<&3; } 3<&0`` through: a group's redirections
     are established when the group is ENTERED, so bash binds the group's fd 3
     from fd 0 first and only then copies fd 3 to fd 4 inside it, and the body
-    runs (agent-review HIGH on #1609, round 37; measured under bash and zsh).
+    runs (#1609; measured under bash and zsh).
     Written left to right, the inner ``4<&3`` comes FIRST, so a walk that
     followed the text copied a descriptor that was still empty.
 
@@ -19683,7 +19653,7 @@ def _descriptors_the_pipe_reaches(
     level made it an inherited source even on the stage that binds it, so a
     redirection of fd 0 on that stage replaced it -- and under zsh's default
     MULTIOS it catenates instead: ``| bash /dev/fd/3 < /dev/null 3<&0`` was
-    allowed while zsh ran the body (agent-review HIGH on #1609, round 39). The
+    allowed while zsh ran the body (#1609). The
     same seed let a compound ENCLOSING the whole pipeline displace a pipe that
     does not exist yet: bash ran the body of ``{ cat ... | bash /dev/fd/3 3<&0;
     } < /dev/null`` while the map showed fd 0 holding the file. So fd 0 is bound
@@ -19751,10 +19721,10 @@ def _level_descriptor_sources(
     fd 3 holding the pipe AND the file there, and the body was measured to run,
     while bash keeps only the file. So a descriptor THIS level bound holds the
     UNION of everything the level bound to it, as a frozenset the source
-    predicate reads member by member. Round 39 kept only the pipe that way, and
-    a here-document is a source like any other: ``bash`` given one and then
-    ``< /dev/null`` ran its body under zsh while the map showed fd 0 holding the
-    file (agent-review HIGH on #1609, round 44). A CLOSE is the one rebinding
+    predicate reads member by member. An earlier form kept only the pipe that
+    way, and a here-document is a source like any other: ``bash`` given one and
+    then ``< /dev/null`` ran its body under zsh while the map showed fd 0
+    holding the file (#1609). A CLOSE is the one rebinding
     that empties the union: a here-document then ``<&-`` runs nothing under
     either shell.
 
@@ -19769,7 +19739,7 @@ def _level_descriptor_sources(
     map as it stands WHEN IT RUNS. Restoring afterwards left every later
     duplication copying the replaced source, so ``bash /dev/fd/4 3<&0
     3< /dev/null 4<&3`` handed fd 4 the file and the piped body ran uninspected
-    (agent-review HIGH on #1609, round 39; measured under zsh). One redirection
+    (#1609; measured under zsh). One redirection
     is applied per step onto the state the step before it produced, rather than
     the level being rebuilt from its first token at every boundary, which is
     what made the intermediate state unreachable.
@@ -19780,7 +19750,7 @@ def _level_descriptor_sources(
     Every other level inherits what it is handed and may replace it:
     ``| { bash /dev/fd/3 < /dev/null 3<&0; }`` runs nothing under either shell,
     while the same redirections on the stage itself ran the body under zsh
-    (agent-review HIGH on #1609, round 39).
+    (#1609).
     """
     current = dict(inherited)
     bound_here: dict = {0: frozenset({PIPE_SOURCE})} if receives_pipe else {}
@@ -19828,11 +19798,10 @@ def _compound_feeds_a_script(
     push -- measured under bash 3.2, bash 5 and zsh. The statement holding the
     redirection has no command of its own (a terminator is a reserved word the
     executable walk steps over), and reading that as "it only opens the
-    redirection" left every one of those bodies uninspected. Rounds 17 and 21
-    closed the brace and the paren one at a time and the next keyword was open
-    again each round, so what is asked here is not WHICH construct it is: it is
-    the one question every construct answers the same way -- where does this
-    region begin (agent-review HIGHs on #1609).
+    redirection" left every one of those bodies uninspected. Closing the brace,
+    then the paren, one at a time left the next keyword open, so what is asked
+    here is not WHICH construct it is: it is the one question every construct
+    answers the same way -- where does this region begin (#1609).
 
     Each statement between the opener and the terminator is then asked what a
     plain statement is asked, against the descriptors the compound's own
@@ -19962,18 +19931,17 @@ def _nested_compound_redirections(
     of the fd 3 the OUTER group supplied. Applying only the outermost group's
     redirections skipped the inner one: given a body on fd 3, that line -- whose
     bash runs the push -- was allowed, while ``{ { bash; } < /dev/null; }`` fed
-    a body on fd 0, which runs nothing, was refused (agent-review HIGH on
-    #1609). A compound's redirections are the
-    statement its terminator begins -- right after an operator terminator, and
-    AT a word one -- which is the same convention ``_compound_feeds_a_script``
-    reads for the outermost one.
+    a body on fd 0, which runs nothing, was refused (#1609). A compound's
+    redirections are the statement its terminator begins -- right after an
+    operator terminator, and AT a word one -- which is the same convention
+    ``_compound_feeds_a_script`` reads for the outermost one.
 
     A compound whose opener BEGINS ``inner`` encloses it too: a reserved word is
     not a separator, so ``if bash /dev/fd/3; then :; fi 3<&0`` puts the ``if``
     inside the shell's own statement, and excluding an opener equal to its
     start dropped the ``3<&0`` the shell reads -- bash and zsh ran a piped body
-    the hook allowed (the receiving-side twin of agent-review HIGH on #1609,
-    round 42).
+    the hook allowed (#1609; the receiving-side twin of the ``until`` and ``if``
+    forms whose piped body ran uninspected).
     """
     following = {first: last for first, last in ranges}
     nested = []
@@ -19992,13 +19960,13 @@ def _arithmetic_pair(tokens: list, spans: list, index: int):
     yet the tokenizer hands the here-document walk its shift operator as a
     redirection token: it queued a body delimited by the next number, found no
     such line, and swallowed every later command as data -- a push bash really
-    runs was allowed (agent-review HIGH on #1609).
+    runs was allowed (#1609).
 
     A PAIR, answered one index at a time so the walk that asks can decide WHERE
-    to ask. Round 12 precomputed the regions over every token, here-document
-    bodies included, so a body that merely printed an opening pair left the
-    rest of the input inside an unterminated expression and hid the next
-    here-document from the walk (agent-review HIGH on #1609). Only the OPENING
+    to ask. An earlier form precomputed the regions over every token,
+    here-document bodies included, so a body that merely printed an opening
+    pair left the rest of the input inside an unterminated expression and hid
+    the next here-document from the walk (#1609). Only the OPENING
     pair is grammar to the caller: what CLOSES the command is the paren count
     returning to zero, which ``_arithmetic_paren_step`` keeps, because an inner
     pair of closers belongs to a nested expression and is not a terminator.
@@ -20026,7 +19994,7 @@ def _arithmetic_paren_step(token) -> int:
     adjacent closers in the middle of an expression like ``(( (1 + (2)) ... ))``
     as the command's terminator, so the shift operator after them became a
     here-document operator and every later line -- a push bash really runs,
-    measured -- was swallowed as body data (agent-review HIGH on #1609).
+    measured -- was swallowed as body data (#1609).
 
     A quoted or expanded word is not grammar, so it moves nothing; the walk that
     calls this stops trusting the count once it has seen one.
@@ -20050,7 +20018,7 @@ def _heredoc_bodies(
     ends the command line: queueing only the bodies of non-shell consumers
     handed a later body to an earlier consumer, so with a shell and a ``cat``
     each fed one on the same line, the script the shell runs was read as the
-    data ``cat`` prints (agent-review HIGH on #1609). Tokens inside a body are
+    data ``cat`` prints (#1609). Tokens inside a body are
     not read for operators, because a body is not command text at this level.
     """
     bodies: list = []
@@ -20097,9 +20065,9 @@ def _heredoc_bodies(
 def _read_pending_bodies(command: str, pending: list, resume: int, bodies: list) -> int:
     """Append the ``pending`` bodies, read in order from raw offset ``resume``; return where they end.
 
-    Split out of ``_heredoc_bodies`` for the size cap (agent-review MEDIUM on
-    #1609). ``expands`` and JOINS are the same fact -- an unquoted delimiter --
-    read once and used for both.
+    Split out of ``_heredoc_bodies`` for the size cap (#1609). ``expands`` and
+    JOINS are the same fact -- an unquoted delimiter -- read once and used for
+    both.
     """
     for delimiter, strip_tabs, expands, runs in pending:
         content_end, end = _heredoc_body_extent(command, resume, delimiter, strip_tabs, expands)
@@ -20121,7 +20089,7 @@ def _heredoc_body_indices(command: str, tokens: list, spans: list) -> set:
     Without the split the boundary walk read bodies as grammar, and a body
     holding a bare ``[[`` opened a conditional that suppressed every boundary
     after the terminator -- so a push bash really runs was hidden and allowed,
-    where the pre-PR hook blocked it (agent-review HIGH on #1609).
+    where the pre-PR hook blocked it (#1609).
     """
     inside: set = set()
     delimiters: set = set()
@@ -20152,9 +20120,9 @@ def _heredoc_stripped_text(command: str, start: int, content_end: int, strip_tab
     tab-stripping form, holding an inner here-document whose terminator is
     tab-indented, ends where bash ends it and not one line later: reading the
     raw text missed that terminator, so the command after it was swallowed as
-    data and the push it held ran unrefused (agent-review HIGH on #1609). The
+    data and the push it held ran unrefused (#1609). The
     substitution scan needs the same copy for the same reason, which is why this
-    is one function and not two (agent-review HIGH on #1609, round 9).
+    is one function and not two (#1609).
     """
     text = command[start:content_end]
     if not strip_tabs:
@@ -20166,8 +20134,7 @@ def _heredoc_stripped_text(command: str, start: int, content_end: int, strip_tab
 # body. Bash removes those backslashes as it reads the body, so the shell handed
 # the body never sees them -- a backtick written escaped arrives bare and opens
 # a substitution there. Passing the raw text to recursive inspection read those
-# backticks as literal and let the push inside them through (agent-review HIGH
-# on #1609, round 9).
+# backticks as literal and let the push inside them through (#1609).
 _HEREDOC_ESCAPABLE = "$`\\\n"
 
 
@@ -20192,7 +20159,7 @@ def _heredoc_received_text(
             # characters: the two halves become one word. Keeping the newline
             # emitted two lines where the receiving shell sees one, so a command
             # spelled across a continuation reached the arms as two harmless
-            # fragments (agent-review HIGH on #1609). Every other escapable
+            # fragments (#1609). Every other escapable
             # character survives with its backslash gone.
             if text[index + 1] != NEWLINE:
                 out.append(text[index + 1])
@@ -20265,9 +20232,9 @@ def _case_spent_parens(entry: list) -> set:
     A ``)`` that closes a pattern list -- or an extglob group inside one -- is
     not the closer of a subshell, and counting it as one ended the compound walk
     a level early: ``{ case x in x) bash ;; esac; }`` fed a here-document was
-    allowed, because the pattern's paren was read as the group's (agent-review
-    HIGH on #1609). Held per open case and committed with its words, so an
-    unclosed case spends nothing.
+    allowed, because the pattern's paren was read as the group's (#1609). Held
+    per open case and committed with its words, so an unclosed case spends
+    nothing.
     """
     _case_pattern_fields(entry)
     return entry[3]
@@ -20279,7 +20246,7 @@ def _case_separator_step(stack: list, token, index: int) -> None:
     ``@(x)`` in a pattern is an extended glob, and its ``)`` closes the GROUP,
     not the pattern list. Reading it as the terminator made the rest of the
     pattern an arm, so ``@(x)[[)`` opened a phantom conditional that hid the
-    command after ``esac`` (agent-review HIGH on #1609). A ``(`` counts as a
+    command after ``esac`` (#1609). A ``(`` counts as a
     group only once the pattern has started: the one before the first word is
     the optional POSIX opener, whose ``)`` IS the terminator.
     """
@@ -20314,13 +20281,13 @@ def _conditional_and_case_words(tokens: list, skip: set) -> tuple:
 
     A case SELECTOR or PATTERN is an operand however it is spelled, so ``case [[
     in *) : ;; esac`` opens no conditional; and a conditional's operands are not
-    commands, so the ``case`` in ``[[ x && case == in ]]`` opens no case. Round
-    12 answered the first by handing the conditional walk the case walk's
-    result, and the case walk -- blind to conditionals -- opened a phantom case
-    on that operand, marked the real ``]]`` as a pattern, and the conditional
-    then closed on a literal ``]]`` further down the line, hiding the merge
-    between them (agent-review HIGH on #1609). Two walks that each need the
-    other's answer cannot be put in order; one walk carrying both states can.
+    commands, so the ``case`` in ``[[ x && case == in ]]`` opens no case. An
+    earlier form answered the first by handing the conditional walk the case
+    walk's result, and the case walk -- blind to conditionals -- opened a
+    phantom case on that operand, marked the real ``]]`` as a pattern, and the
+    conditional then closed on a literal ``]]`` further down the line, hiding
+    the merge between them (#1609). Two walks that each need the other's answer
+    cannot be put in order; one walk carrying both states can.
 
     Both refusals fail CLOSED. An open conditional suspends the case machine,
     and a case collecting its selector or patterns opens no conditional -- and
@@ -20362,15 +20329,14 @@ def _conditional_regions(tokens: list, skip: set) -> set:
     operator there is not a statement boundary and the words beside it are not
     command names -- reading them as commands turned the harmless file test
     ``[[ -x P && P -ef P ]]`` into a second statement beginning with ``P`` and
-    refused it (agent-review HIGH on #1609).
+    refused it (#1609).
 
     ``[[`` is a reserved WORD, so it opens a conditional only where a command
     could start, and WHERE that is comes from the shared walk rather than from a
     rule of its own. The rule of its own was wrong both ways: it read the ``[[``
     in ``echo { [[`` as an opener, because a brace precedes it, and hid the push
     after it; and it missed the ``[[`` in ``if [[ ... ]]``, because a reserved
-    WORD precedes it, and refused an ordinary file test (agent-review HIGHs on
-    #1609).
+    WORD precedes it, and refused an ordinary file test (#1609).
 
     ``skip`` holds the here-document bodies. A ``[[`` written in one is data
     bash prints, and reading it as an opener hid every command after the
@@ -20469,7 +20435,7 @@ def _reduced_statement(
             # ``then case /usr/bin/sudo in *`` holds two reserved words and the
             # selector, so it is not dropped whole, and stepping over the
             # reserved words rewrote the selector into a command line that was
-            # then refused (agent-review HIGH on #1609).
+            # then refused (#1609).
             at_command_position = False
             index += 1
             continue
@@ -20499,7 +20465,7 @@ def _word_construct(word: str, index: int, quote: str):
     Reading them as the enclosing word's delimiters flipped every quote after
     the substitution, so a continuation in the single-quoted run that followed
     -- literal to bash -- was removed, manufacturing a push the shell only
-    prints (agent-review HIGH on #1609). Each construct is found by the SHARED
+    prints (#1609). Each construct is found by the SHARED
     readers and joined on its own, in the state bash parses it in, as measured
     under bash 3.2, bash 5, zsh and sh:
 
@@ -20545,7 +20511,7 @@ def _join_word_continuations(word: str, quote: str = "") -> str:
     pair can sit INSIDE a word: ``/usr/bin/git pu\`` + newline + ``sh origin
     main`` is one word bash joins into ``push``, and the reduction handed the
     arms ``pu`` and ``sh`` with something between them, so a real direct push
-    was allowed (agent-review HIGH on #1609). Normalising the GAPS between words
+    was allowed (#1609). Normalising the GAPS between words
     could never reach it, because this is not a gap.
     """
     pieces = []
@@ -20553,9 +20519,9 @@ def _join_word_continuations(word: str, quote: str = "") -> str:
     # The quote that is OPEN: none, a single quote or a double quote. ONE state
     # rather than two flags, because an apostrophe inside double quotes is a
     # literal character -- reading it as a delimiter inverted every quote after
-    # it and manufactured a command the shell only prints (agent-review HIGH on
-    # #1609). It starts where the caller says, because a construct's interior is
-    # joined in the state bash parses it in.
+    # it and manufactured a command the shell only prints (#1609). It starts
+    # where the caller says, because a construct's interior is joined in the
+    # state bash parses it in.
     while index < len(word):
         char = word[index]
         construct = None if quote == SINGLE_QUOTE else _word_construct(word, index, quote)
@@ -20619,7 +20585,7 @@ def _statement_text(command: str, spans: list, start: int, end: int, rewrites: d
         # Leaving the newline alone is no better: the arms inspect a physical
         # line, so the second one is read as a standalone push. Both settings of
         # that one lever produce a wrong answer, which is what says the lever was
-        # not the thing to set (agent-review HIGHs on #1609).
+        # not the thing to set (#1609).
         pieces.append(
             _join_word_continuations(word).replace(NEWLINE, WORD_NEWLINE_SENTINEL)
         )
@@ -20647,8 +20613,8 @@ def _redirection_token_count(tokens: list, index: int) -> int:
     # ``_REDIRECTION_OPERATORS``, which shadowed the classifier's at module
     # level and silently changed how IT read a redirection: an ordinary
     # ``>&| /dev/null gh pr merge 9`` stopped being refused. One name, one
-    # answer, and the predicate also carries the ``not quoted`` rule an earlier
-    # HIGH on #1680 put there.
+    # answer, and the predicate also carries the ``not quoted`` rule #1680 put
+    # there.
     if _is_redirection_operator(token):
         return 2
     if not token.text.isdigit() or index + 1 >= len(tokens):
@@ -20745,7 +20711,7 @@ def _nested_reductions(tokens: list, heredoc_body: set, heredoc_expanded: list, 
     """Every region nested one level in, reduced -- or a refusal at the limit.
 
     Split out of ``reduce_command_names`` so neither exceeds the size cap
-    (agent-review MEDIUM on #1609).
+    (#1609).
     """
     if depth >= _REDUCTION_MAX_DEPTH:
         nested = any(
@@ -20755,7 +20721,7 @@ def _nested_reductions(tokens: list, heredoc_body: set, heredoc_expanded: list, 
             # REFUSE rather than stop looking. Skipping silently left the
             # innermost region uninspected, so a push nested one level past the
             # limit reached the arms still path-spelled and matched none of them
-            # (agent-review HIGH on #1609). A command nested this deep is not a
+            # (#1609). A command nested this deep is not a
             # shape anyone types by accident.
             raise ParseError(
                 "command nesting is deeper than this guard inspects "
@@ -20773,8 +20739,7 @@ def _nested_reductions(tokens: list, heredoc_body: set, heredoc_expanded: list, 
         # The tokenizer already holds every substitution body that runs,
         # bare ones included (``read_dollar_expansion``). A second scan of
         # the raw word re-derived them without their quote context and
-        # exposed a single-quoted literal as a command (agent-review HIGH
-        # on #1609).
+        # exposed a single-quoted literal as a command (#1609).
         for inner in token.nested:
             lines.append(reduce_command_names(inner, depth + 1))
     for inner in _heredoc_expanded_commands(heredoc_expanded):
@@ -20825,8 +20790,7 @@ def _case_step(stack: list, token, at_start: bool, index: int, data: set, parens
     elif stack and closes and at_start:
         # In an ARM, ``esac`` closes only where a command could start: ``echo
         # esac`` is an ARGUMENT, and treating it as the terminator ended the case
-        # early and refused the real pattern after it (agent-review HIGH on
-        # #1609).
+        # early and refused the real pattern after it (#1609).
         pending.add(index)
         parens |= _case_spent_parens(stack.pop())
         data |= pending
@@ -20846,12 +20810,12 @@ def _command_position_flags(tokens: list, skip: set) -> list:
     A reserved word is reserved only in command position: ``[[``, ``case``,
     ``esac``, ``{``. Every consumer that asks "is this word grammar, or an
     argument that merely spells it?" has to ask the SAME walk, and the bug this
-    closes is that the file had two. Round 10 gave the conditional opener its own
-    cruder rule -- "the previous token is a separator" -- which is wrong in BOTH
-    directions and was found to be wrong in both: ``echo { [[`` opened a
+    closes is that the file had two. An earlier form gave the conditional opener
+    its own cruder rule -- "the previous token is a separator" -- which is wrong
+    in BOTH directions and was found to be wrong in both: ``echo { [[`` opened a
     conditional bash does not open, hiding the push after it, while ``if [[ ...
     ]]`` opened none, so an ordinary file test was split on its ``&&`` and its
-    operand refused as a command (agent-review HIGHs on #1609).
+    operand refused as a command (#1609).
 
     ``skip`` holds the here-document body tokens. They are data, not grammar, so
     they neither open anything nor end command position -- the state passes over
@@ -20876,7 +20840,7 @@ def _command_position_flags(tokens: list, skip: set) -> list:
         # ``time`` is a reserved word that TIMES the command after it, so that
         # command -- a conditional, say -- is still in command position, and so
         # is one after ``time -p``. Losing it split ``time [[ A && B ]]`` on
-        # its operator and refused a file test (agent-review HIGH on #1609).
+        # its operator and refused a file test (#1609).
         if at_start and not token.quoted and (
             token.text == "time" or (after_time and token.text in _TIME_OPTIONS)
         ):
@@ -20889,7 +20853,7 @@ def _command_position_flags(tokens: list, skip: set) -> list:
         # command could start. Reading the name as the command left that brace an
         # ARGUMENT, so the body was no compound and a here-document written after
         # it was dismissed as data -- while both shells run it, measured under
-        # bash 3.2, bash 5 and zsh (agent-review HIGHs on #1609). The word is
+        # bash 3.2, bash 5 and zsh (#1609). The word is
         # OPTIONAL in two of the three -- ``coproc { ...; }`` and ``repeat 1; do``
         # name nothing -- and the word skipped here needs no test for that:
         # stepping over it LEAVES command position exactly as it was, so a
@@ -20927,7 +20891,7 @@ def _compound_array_indices(tokens: list, spans: list, skip: set) -> set:
     where the nested reduction still reads them. Reading the paren as a statement
     boundary put ``[[`` in command position, opened a conditional that ran to a
     later ``]]``, and hid the merge on the lines between; the same boundary made
-    ``arr=(/usr/bin/sudo)`` a sudo command (agent-review HIGH on #1609). The
+    ``arr=(/usr/bin/sudo)`` a sudo command (#1609). The
     paren must TOUCH the assignment word, which is what bash reads as a compound
     assignment, and the source spans say so rather than a flag.
     """
@@ -20967,7 +20931,7 @@ def _heredoc_and_array_data(command: str, tokens: list, spans: list, extent: set
     The ONE place array data is computed. Each consumer used to call the detector
     on its own, and none handed it the bodies, so a body PRINTING ``arr=(``
     opened a value list that ran to a later paren and hid the merge after the
-    terminator (agent-review HIGH on #1609). A body is data, never grammar.
+    terminator (#1609). A body is data, never grammar.
     """
     # ``extent`` is passed by a caller that already CUT the bodies out
     # (``_read_line``, hstack#1640): there is no body left to find, and a body
@@ -20983,7 +20947,7 @@ def _case_data_words(tokens: list, skip: set) -> set:
     ``case /usr/bin/sudo in *) echo ok ;; esac`` runs only ``echo``, and reducing
     its selector to a basename fabricated a ``sudo`` command line that was then
     refused; a pattern after ``;;`` reaches the reduction as a statement of its
-    own and did the same (agent-review HIGH on #1609). The reserved words are
+    own and did the same (#1609). The reserved words are
     marked too, so a statement made ENTIRELY of them contributes no line at all.
     Substitutions inside those words are unaffected: they are emitted from the
     tokenizer's nested commands, which this does not touch -- ``case $(git push
@@ -21027,8 +20991,7 @@ def _heredoc_expanded_commands(expanded: list) -> list:
     expansions happen, quotes are ordinary characters that suppress nothing, and
     no word is expected there, so process-substitution syntax is text that bash
     prints. Reading the body as WORDS got the single quotes wrong, and leaving
-    ``word_context`` on turned that printed text into a command (agent-review
-    HIGHs on #1609).
+    ``word_context`` on turned that printed text into a command (#1609).
     """
     found = []
     for text in expanded:
@@ -21060,8 +21023,8 @@ def _next_argument_index(tokens: list, index: int, end: int) -> int:
     ``FOO``. Reading the next TOKEN as the value consumed the ``>`` operator
     instead, rewrote ``/dev/null`` as if it were the command name, and let that
     push through; the same assumption in the shell-option walk allowed
-    ``bash -o >/dev/null noexec +o noexec`` with an executed body (agent-review
-    HIGH on #1609). Both now ask this one question.
+    ``bash -o >/dev/null noexec +o noexec`` with an executed body (#1609). Both
+    now ask this one question.
 
     ``end`` when the statement runs out: an option whose value is missing takes
     no word with it.
@@ -21079,7 +21042,7 @@ def _reduce_one_command_word(tokens, spans, index, wrapper, rewrites, command, e
     """One step of the command-position walk ``_reduced_statement`` and ``_statement_executable`` share.
 
     Returns ``(next_index, still_in_command_position, wrapper)``. Split out so
-    neither function exceeds the size cap (agent-review MEDIUM on #1609).
+    neither function exceeds the size cap (#1609).
     """
     token = tokens[index]
     if token.text and _REDUCTION_ASSIGNMENT.match(token.text):
@@ -21089,7 +21052,7 @@ def _reduce_one_command_word(tokens, spans, index, wrapper, rewrites, command, e
         # on the assignment, so the real command behind it was never reduced --
         # and the same ordering made the executable-word walk read the
         # assignment ITSELF as the command, which newly refused a ``cat`` body
-        # that merely contained push text (agent-review HIGH on #1609).
+        # that merely contained push text (#1609).
         return index + 1, True, wrapper
     if token.dynamic:
         # A word built by an expansion has no spelling to rewrite, and what it
@@ -21113,7 +21076,7 @@ def _reduce_one_command_word(tokens, spans, index, wrapper, rewrites, command, e
         # leaving them out let ``command -- /usr/bin/git push origin main`` and
         # ``env -uFOO /usr/bin/git push origin main`` -- both of which really
         # run that push -- reach the arms with the path-spelled git unreduced,
-        # so a direct push to main was allowed (agent-review HIGH on #1609).
+        # so a direct push to main was allowed (#1609).
         if token.text == "--":
             # END OF OPTIONS for every wrapper here: the next word is the
             # command name. Verified against bash for env, command, exec, nohup
@@ -21133,14 +21096,14 @@ def _reduce_one_command_word(tokens, spans, index, wrapper, rewrites, command, e
     # Decided BEFORE the blank below is prepended: comparing the padded spelling
     # against the wrapper set made a glued ``true|/usr/bin/env`` reduce to
     # `` env``, which is not in the set, so command position ended there and the
-    # path-spelled git behind it stayed unreduced (agent-review HIGH on #1609).
+    # path-spelled git behind it stayed unreduced (#1609).
     is_wrapper = name in _REDUCTION_WRAPPERS
     if start > 0 and command[start - 1] not in " \t\r\n":
         # ``echo hi;/usr/bin/git push origin main`` puts the command name hard
         # against the operator that starts its statement. Every arm matches a
         # SPACE-PADDED substring, so a name with no blank in front of it
         # matches none of them however it is spelled -- rewriting it to
-        # ``;git`` would still miss (agent-review HIGH on #1609). The blank the
+        # ``;git`` would still miss (#1609). The blank the
         # shell does not require is supplied here, in the copy this pass
         # inspects; the command the user typed is untouched.
         name = " " + name
@@ -21530,7 +21493,7 @@ def _line_transport_items(
     """
     # Text order is execution order only on a line nothing re-runs: a loop's
     # back edge or a function called later runs an EARLIER text after the
-    # poison (review HIGH on 587768204), so there every text reads opaque.
+    # poison (587768204), so there every text reads opaque.
     rerun = poison is not None and _line_may_rerun(tokens)
 
     def table_at(position: int) -> dict:
@@ -21565,7 +21528,7 @@ def _line_may_rerun(tokens: list) -> bool:
 def _read_late(item: _Transported, table: dict, unproven: frozenset) -> _Transported:
     # Opaque once ANY same-shell text of the line may write unproven state --
     # the handler ITSELF included: a DEBUG or signal handler runs repeatedly, so
-    # one run reads what an earlier run of it wrote (review HIGH on 932e45286).
+    # one run reads what an earlier run of it wrote (932e45286).
     return replace(item, table=_OpaqueTable() if unproven else table)
 
 
@@ -21575,11 +21538,11 @@ def _reading_registers_a_trap(words: list) -> bool:
 
 
 def _runs_later(item: _Transported) -> bool:
-    """Whether a same-shell text may run AFTER the line's later commands (review HIGH on 65ebdf2c8).
+    """Whether a same-shell text may run AFTER the line's later commands (65ebdf2c8).
 
     A trap handler runs at exit or on its signal, after every later write of
     the line: ``trap 'eval "$X"' EXIT; eval 'printf -v X ...'``. What it
-    WRITES counts from its registration on (review HIGH on d371593d7:
+    WRITES counts from its registration on (d371593d7:
     ``trap 'printf -v X ...' DEBUG; eval "$X"``). A same-shell
     text that may itself REGISTER a handler (any ``trap`` in its text, read
     conservatively as a substring) is deferred too, since its handler is read
@@ -21609,7 +21572,7 @@ def _printf_is_inert(args: list) -> bool:
     """Whether a printf provably writes no variable: no ``-v``, and no expansion in its OPTION position.
 
     An expansion there may itself BE ``-v`` (``opt=-v; printf "$opt" X ...``),
-    so it is unproven, not literal text (review HIGH on 282047a78).
+    so it is unproven, not literal text (282047a78).
     """
     if args and args[0].dynamic:
         return False
@@ -21656,7 +21619,7 @@ def _segment_assigns_plainly(segment: list) -> bool:
 def _assignments_of(text: str, table: dict, depth: int = 0):
     """``{name: values}`` a same-shell ``text`` assigns, or None when it may write what is not proven.
 
-    CLOSED over writers (review round 2): the text may hold only plain
+    CLOSED over writers: the text may hold only plain
     ``NAME=value`` runs whose every value the reader proves, inert commands
     (``_segment_is_inert``), and string runners whose own texts pass this test
     in turn. ANYTHING else -- a positional write, a read, an array, a function,
@@ -22060,10 +22023,10 @@ contains_forbidden_git_reset_hard() {
   fi
   # ``_hook_python_classify`` runs its python with ``2>&1``, so anything the
   # classifier writes to STDERR is prepended to the verdict it writes to
-  # stdout. Round 53 added exactly such a write -- a spawn failure on the
+  # stdout. One change added exactly such a write -- a spawn failure on the
   # git-alias lookup -- and it turned that FORBIDDEN verdict into the
   # ``unexpected parser result`` arm below, which is the one arm that must
-  # never absorb a real refusal (agent-review MEDIUM on #1558, round 54).
+  # never absorb a real refusal (#1558).
   #
   # The verdict is the LAST line, because python prints it last. Taking it
   # with the same trailing-line expansion the gh-merge path already uses is
@@ -22091,7 +22054,7 @@ contains_forbidden_git_reset_hard() {
     __HSTACK_UNDECIDABLE_WRAPPER_OPTION__*)
       # The sentinel carries ``option=<token>``. With several env options on one
       # line, a refusal that does not name the offending one is not diagnosable
-      # from the log (agent-review MEDIUM on #1558), and the merge classifier
+      # from the log (#1558), and the merge classifier
       # already reports its own.
       _undecidable_detail="${python_output#__HSTACK_UNDECIDABLE_WRAPPER_OPTION__ }"
       if [ -z "$_undecidable_detail" ]; then
@@ -22165,9 +22128,9 @@ contains_forbidden_git_reset_hard() {
 # After a successful parse, an EMPTY tool_input.command is only
 # safe when tool_name POSITIVELY identifies a non-Bash tool: any
 # Bash-shaped payload whose command field disappeared (schema drift)
-# would otherwise parse cleanly and bypass the guard. (A consumer PR
-# review MEDIUM established the parse-failure failClosed; a follow-up
-# (hstack#800) extended it to cover the missing-command-on-Bash case.)
+# would otherwise parse cleanly and bypass the guard. (hstack#800
+# extended the parse-failure failClosed to the missing-command-on-Bash
+# case.)
 if command -v jq >/dev/null 2>&1; then
   if ! tool_name="$(printf '%s' "$payload" | jq -r '.tool_name // ""' 2>&1)"; then
     block "PreToolUse payload parse failed (jq tool_name): $tool_name"
@@ -22252,7 +22215,7 @@ check_forbidden_gh_pr_merge() {
     # straight through the case below into permitted -- every other bypass in
     # this review needed a crafted payload, this one needed only a large
     # command. The reset guard has tested this status all along; the merge
-    # classifier now holds the same rule (agent-review round 4 on hstack#1558).
+    # classifier now holds the same rule (hstack#1558).
     block "gh merge/state-mutation classifier failed (python3): the gh merge classifier did not complete, so this command was never inspected and is REFUSED [python3 exited non-zero; output: $_verdict]. A classifier that was killed is not evidence that a command is safe. Shorten the command, or run it without the wrapper words in front of it, and merge only via 'bash scripts/guarded-gh-pr-merge.sh <PR>'."
   fi
   # The verdict is the LAST line of the output: the classifier names a
@@ -22377,10 +22340,10 @@ check_forbidden_handrolled_heartbeat_loop() {
   # Join backslash-newline continuations exactly as the shell does before
   # exec: a continuation between ``pr-writer-lease.py`` and its subcommand
   # token otherwise splits the invocation across physical lines, and the
-  # line-oriented greps below never see the two halves together (#1180
-  # review HIGH, round 2). Over-joining (e.g. a continuation inside single
-  # quotes, which the shell would keep literal) only widens what the
-  # block-list can match — fail-closed is the right direction for a guard.
+  # line-oriented greps below never see the two halves together (#1180).
+  # Over-joining (e.g. a continuation inside single quotes, which the
+  # shell would keep literal) only widens what the block-list can match —
+  # fail-closed is the right direction for a guard.
   c="${c//\\$'\n'/}"
   case "$c" in
     *pr-writer-lease*|*pr_writer_lease*) ;;
@@ -22394,7 +22357,7 @@ check_forbidden_handrolled_heartbeat_loop() {
   # for the same anti-drift reason. The optional quote before ``heartbeat``
   # matters: the shell strips quotes before exec, so an ordinary quoted token
   # ('heartbeat-loop' / "heartbeat") invokes the very same subcommand —
-  # without it the quoted form slips past both checks (#1180 review HIGH).
+  # without it the quoted form slips past both checks (#1180).
   # The trailing ([^-[:alnum:]]|$) boundary already matches a closing quote.
   local lease_heartbeat_re="pr[-_]writer[-_]lease(\\.py)?[^|;&]*[[:space:]][\"']?heartbeat"
   if printf '%s\n' "$c" | grep -Eq "$unbounded_loop_re" \
@@ -22437,7 +22400,7 @@ check_forbidden_handrolled_heartbeat_loop() {
 # python program -- the tokenizer both classifiers in this file already run.
 # The first version of this function answered that question by splitting on
 # WHITESPACE, and three separate bypasses came out of it, each a different
-# spelling of the same defect (agent-review HIGHs on hstack#1609):
+# spelling of the same defect (hstack#1609):
 #
 #   env /usr/bin/git push origin main       the wrapper was read as THE command
 #   echo hi;/usr/bin/git push origin main   ``hi;/usr/bin/git`` was ONE word
@@ -22519,7 +22482,7 @@ inspect_command_for_forbidden_shapes() {
     # block any ``--draft=`` / ``-d=`` token regardless of value because
     # ``--draft=false`` is functionally identical to omitting the flag
     # entirely — if someone genuinely wants ready-for-review they should
-    # just drop the flag. hstack#919 MEDIUM.
+    # just drop the flag. hstack#919.
     case " $cmd " in
       *" --draft "*|*" --draft;"*|*" --draft|"*|*" --draft&"*|*" -d "*|*" -d;"*|*" -d|"*|*" -d&"*|*" --draft="*|*" -d="*)
         block "gh pr create --draft is forbidden (loseit no-drafts rule); ship ready-for-review; if the PR must be held, ask the operator to apply do-not-merge (operator-applied only)" ;;
@@ -22541,7 +22504,7 @@ inspect_reduced_statements() {
   # real: a nested ``$( … )`` command emitted on its own line matched nothing, and
   # ``git fetch origin main -q; /usr/bin/git push --force-with-lease origin
   # HEAD:fix/x`` had the force-push arm's refspec test satisfied by the FETCH's
-  # ``main`` (agent-review HIGHs on hstack#1609). The reduction emits one
+  # ``main`` (hstack#1609). The reduction emits one
   # statement per line for exactly this loop.
   #
   # Split on NEWLINES in this shell, not through a pipeline and not through a
@@ -22635,7 +22598,7 @@ fence_context_once() {
 # own project, plus what the operator names in a message for this session (mode github-fence above).
 # The text after every GH_REPO= of the line and of each script it transports, noted before they are classified:
 # gh fills its {owner} and {repo} placeholders from GH_REPO, and a transported script is classified on its own,
-# without the line that assigned it (review of #3587, round 35).
+# without the line that assigned it (#3587).
 fence_note_gh_repos() {
   local _rest="$1"
   while [[ "$_rest" == *GH_REPO=* ]]; do

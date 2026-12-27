@@ -4,9 +4,10 @@ MEASURED 2026-12-05 on one Mac (load 46-65, 34 transcripts written in the hour, 
 member never got a turn, because its budget gate (``gauge --hours 1``) took 153-247 s and the driver stopped it at
 60 s. 85 % of that time decoded lines that cannot feed the gauge: tool results, attachments, snapshots, and old calls.
 
-Kept per transcript path in ``$HSTACK_USAGE_BURN_CACHE_DIR`` (default ``~/.hstack/claude-usage-burn-cache``, ``off``
-turns it off; written atomically, dropped once unseen for ``KEEP_S``): the file's identity, size and mtime, the end
-of its last COMPLETE line, and one verdict per complete line, window-free, taken from the record step 1 decoded:
+Kept per transcript path AND scan code (``entry_file``) in ``$HSTACK_USAGE_BURN_CACHE_DIR`` (default
+``~/.hstack/claude-usage-burn-cache``, ``off`` turns it off; written atomically, dropped once unseen for
+``KEEP_S``): the file's identity, size and mtime, the end of its last COMPLETE line, and one verdict per complete
+line, window-free, taken from the record step 1 decoded:
 
 * INERT: its type is a text other than ``assistant`` and no output's fields repeat a key: ``read_line`` returns
   nothing and records no failure for it, whatever the windows, the meter or the mode.
@@ -58,7 +59,7 @@ ENV = "HSTACK_USAGE_BURN_CACHE_DIR"
 KEEP_S = 8 * 86400.0
 #: The modules whose code can decide a line's verdict or what the scan reads of it: EVERY ``claude_usage_*.py`` beside
 #: this one (a list of named modules missed ``claude_usage_burn_kinds.py``, review of 36273b5c3), so a change to any of
-#: them rebuilds every entry once.
+#: them builds entries of its own once.
 PIPELINE_GLOB = "claude_usage_*.py"
 #: Every file the cache writes starts with this: ``prune`` deletes nothing else (review of 36273b5c3).
 FILE_PREFIX = "claude-transcript-verdicts-"
@@ -165,13 +166,18 @@ class Builder[T]:
 
 
 class EntryStore:
-    """The cache directory: one entry file per transcript path, named by the path's digest."""
+    """The cache directory: one entry file per transcript path and scan code, named by the digest of both.
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = directory
+    Repositories on two releases scan the same transcripts. With one file per path each release overwrote the
+    other's entry and refused it at its next run, so no run was ever warm: on 2026-12-26 five budget reports ran for
+    14 to 41 minutes while 0.15.100 and 0.15.101 were both in use."""
+
+    def __init__(self, directory: Path, pipeline: str) -> None:
+        self.directory, self.pipeline = directory, pipeline
 
     def entry_file(self, path: Path) -> Path:
-        return self.directory / f"{FILE_PREFIX}{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
+        name = blake2b(self.pipeline.encode() + b"\0" + os.fsencode(str(path)), digest_size=16).hexdigest()
+        return self.directory / f"{FILE_PREFIX}{name}.json"
 
     def load(self, path: Path) -> Entry | None:
         """``path``'s kept entry, else None: an absent one silently, an unreadable or corrupt one with a note."""
@@ -213,7 +219,7 @@ class EntryStore:
         try:
             with open_regular(item) as handle:
                 entry = entry_in(handle.read())
-            return self.entry_file(Path(entry.path)).name == FILE_PREFIX + item.name
+            return blake2b(os.fsencode(entry.path), digest_size=16).hexdigest() == item.stem
         except FileNotFoundError:
             return False  # a concurrent prune took it
         except (OSError, OverflowError, UnicodeEncodeError) as error:
@@ -259,8 +265,8 @@ class TranscriptCache(EntryStore):
     """The scan's reads through the kept entries: what may be used of each, and what a read keeps."""
 
     def __init__(self, directory: Path, pipeline: str) -> None:
-        super().__init__(directory)
-        self.pipeline, self.proofs = pipeline, Proofs()
+        super().__init__(directory, pipeline)
+        self.proofs = Proofs()
         #: The listing of each root, kept only by a run that turns this on (the CLI: one run is one snapshot).
         self.listings: dict[Path, list[Path]] | None = None
 

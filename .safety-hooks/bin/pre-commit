@@ -50,8 +50,8 @@ set -eu
 # Every path that ALLOWS the git operation hands off to a hook the operator chained in
 # ``pre-hstack.d`` -- not just the final one: an early ``exit 0`` (feature
 # branch, detached HEAD, dangerous-mode bypass) would otherwise skip the
-# consumer check on exactly the most ordinary operations (hstack#1650 review
-# HIGH). Installing hstack must ADD a guard, never replace one.
+# consumer check on exactly the most ordinary operations (hstack#1650). Installing
+# hstack must ADD a guard, never replace one.
 _exit_allowing() {
   # A hook in ``pre-hstack.d/<same name>`` -- placed there BY HAND by an
   # operator who decided it does not depend on its location; activation never
@@ -59,7 +59,7 @@ _exit_allowing() {
   # dispatcher that selects which checks to run from ``basename "$0"`` — the
   # ordinary shape for one hook shared across pre-commit/pre-push — matched
   # nothing when it was renamed to ``<name>.pre-hstack`` and silently ran none
-  # of them (review of hstack#1650).
+  # of them (hstack#1650).
   #
   # ``exec -a`` does NOT fix that: for a ``#!`` script the kernel discards the
   # caller's argv[0] and execs the interpreter with the script PATH, so ``$0``
@@ -122,7 +122,7 @@ _branch_is_protected() {
 # waiver on its own: one ``core.hooksPath`` serves every baked root, so
 # honouring the installer's flag here waived the guard for EVERY protected
 # checkout at once — enabling dangerous mode in one repo unlocked commits onto
-# shared main in all the others (hstack#1650 review HIGH). It survives only as
+# shared main in all the others (hstack#1650). It survives only as
 # the ONE prefix consulted when the checkout cannot be attributed.
 # hstack-safety-hook-owner: this file is generated and REPLACED by hstack; do not edit
 INSTALLER_PREFIX="LOSEIT"
@@ -154,7 +154,7 @@ _dangerous_for_prefix() {
 # here. A per-prefix opt-in must not escape its prefix (CLAUDE.md "Per-prefix
 # escape hatch"); an earlier revision accepted ANY known prefix's flag on these
 # paths, so a peer prefix's flag waived a commit onto a protected branch the
-# hook could not even place (hstack#1650 review HIGH, same rule as pre-push).
+# hook could not even place (hstack#1650, same rule as pre-push).
 _dangerous_for_unattributed() {
   _dangerous_for_prefix "$INSTALLER_PREFIX"
 }
@@ -162,7 +162,7 @@ _dangerous_for_unattributed() {
 # The bypass line for the refusals ``_dangerous_for_unattributed`` guards. It
 # names the one REAL variable that waiver accepts -- a literal ``<PREFIX>``
 # placeholder told the operator to set a variable that does not exist
-# (hstack#1650 review MEDIUM), and advertising a peer's variable would name a
+# (hstack#1650), and advertising a peer's variable would name a
 # flag nothing here honours. Pure bash: the unresolvable-branch refusal is
 # reached precisely on a PATH with no usable tools.
 _echo_unattributed_bypass() {
@@ -217,7 +217,7 @@ PEER_PREFIXES=(
 
 # The shared-checkout paths, BAKED IN at install time by
 # activate-safety-hooks.sh. Reading ``<PREFIX>_REPO`` from the environment was
-# the hstack#1650 review HIGH: this hook is reached by processes that never
+# the defect of hstack#1650: this hook is reached by processes that never
 # sourced the activation script — a GUI IDE, a launchd job, an env-cleaned
 # absolute git invocation — and every one of those has an EMPTY environment
 # here. The prefix loop then matched nothing, the hook exited 0, and the commit
@@ -231,7 +231,7 @@ PEER_PREFIXES=(
 # to get one) is shared by every repo that inherits it. Baking a single value
 # meant activating the second protected repo OVERWROTE the first one's path, and
 # an env-clean commit in the first repo then saw only the second and landed on
-# main (hstack#1650 review HIGH). The installer MERGES rather than replaces, so
+# main (hstack#1650). The installer MERGES rather than replaces, so
 # one installed hook protects every checkout it has been activated for.
 #
 # The installer knows each path (it resolves it to find .git), so they are
@@ -244,13 +244,13 @@ BAKED_SHARED_ROOTS='@@HSTACK_SHARED_ROOTS@@'
 # unresolvable path look like a valid canonical root: after the checkout MOVED,
 # the baked path stayed in shared_roots, could no longer equal the new worktree
 # root, and the commit onto protected main was allowed — the guard defeated by
-# the very event it most needs to survive (hstack#1650 review HIGH).
+# the very event it most needs to survive (hstack#1650).
 #
 # On failure it prints the REASON instead of the path, and returns 1: ``cd``'s
 # own diagnostic, which ``2>/dev/null`` used to discard, so a record that
 # failed to resolve could only ever be reported as "does not resolve" and --
-# when another record matched -- not reported at all (hstack#1650 review
-# MEDIUM). Callers keep the raw path themselves.
+# when another record matched -- not reported at all (hstack#1650). Callers
+# keep the raw path themselves.
 _canonical() {
   local resolved
   if ! resolved="$(cd "$1" 2>&1 && pwd -P)"; then
@@ -270,8 +270,8 @@ _canonical() {
 branch_rc=0
 # The FULL ref, never ``--short``: shortening DISAMBIGUATES, so with a tag
 # named ``main`` present the main branch reads back as ``heads/main``, matches
-# no protected name, and the commit onto shared main was allowed (hstack#1650
-# review HIGH). Only the exact ``refs/heads/`` prefix is removed.
+# no protected name, and the commit onto shared main was allowed
+# (hstack#1650). Only the exact ``refs/heads/`` prefix is removed.
 branch="$(_real_git symbolic-ref --quiet HEAD)" || branch_rc=$?
 branch="${branch#refs/heads/}"
 if [ "$branch_rc" -eq 1 ] && [ -z "$branch" ]; then
@@ -283,7 +283,7 @@ elif [ "$branch_rc" -ne 0 ]; then
   # Any OTHER failure told us nothing about the branch. ``2>/dev/null || true``
   # collapsed all of them into the detached-HEAD allow above, so
   # ``/usr/bin/git commit`` on a PATH without git (_real_git returns 127) let a
-  # commit onto shared main through in silence (hstack#1650 review HIGH). We
+  # commit onto shared main through in silence (hstack#1650). We
   # cannot show this branch is unprotected, so we refuse.
   _dangerous_for_unattributed && _exit_allowing "$@"
   echo "hstack/pre-commit: BLOCKED - could not resolve the current branch (git symbolic-ref exited ${branch_rc}), so it cannot be shown that this is not a protected branch in a shared checkout." >&2
@@ -300,7 +300,7 @@ _branch_is_protected "$branch" || _exit_allowing "$@"
 #
 # An UNREADABLE toplevel is not permission. `2>/dev/null || true` followed by an
 # allow meant any lookup failure silently permitted a commit on shared main
-# (hstack#1650 review HIGH) — the same swallow-into-empty-state defect this hook
+# (hstack#1650) — the same swallow-into-empty-state defect this hook
 # exists to stop. We are already known to be on a protected branch here, so a
 # toplevel we cannot resolve leaves us unable to prove this is NOT the shared
 # checkout: refuse.
@@ -327,7 +327,7 @@ worktree_root="$worktree_canon"
 # installer's flag, ALLOWED -- the moment one record failed to resolve, before
 # the remaining records were even read. A stale installer-prefix record then let
 # the installer's flag wave a commit onto a PEER checkout's main even though a
-# valid peer record matched this very checkout (hstack#1650 review HIGH). So every
+# valid peer record matched this very checkout (hstack#1650). So every
 # record is read first; a MATCH is judged by its own prefix alone, and only a
 # checkout no resolved record matches falls to the unresolved-record refusal.
 declare -a shared_roots=() shared_labels=() unresolved_raws=() unresolved_labels=() unresolved_whys=()
@@ -373,7 +373,7 @@ done
 # including when another record matches and the commit is allowed or blocked on
 # that one. Only the unresolved-record REFUSAL below depends on no match; the
 # report does not, or a stale record stays invisible for as long as a valid one
-# keeps matching (hstack#1650 review MEDIUM).
+# keeps matching (hstack#1650).
 idx=0
 for raw in ${unresolved_raws[@]+"${unresolved_raws[@]}"}; do
   echo "hstack/pre-commit: WARNING - the shared checkout recorded for ${unresolved_labels[$idx]} does not resolve: '${raw}' (${unresolved_whys[$idx]}). Re-run scripts/activate-safety-hooks.sh from that checkout's current location." >&2
@@ -388,7 +388,7 @@ for shared_root in ${shared_roots[@]+"${shared_roots[@]}"}; do
   [ "$shared_root" = "$worktree_root" ] || continue
 
   # Scoped waiver: ONLY the flag of the repo this checkout actually is. The
-  # installer's prefix has no authority here (hstack#1650 review HIGH).
+  # installer's prefix has no authority here (hstack#1650).
   _dangerous_for_prefix "$prefix" && _exit_allowing "$@"
 
   echo "hstack/pre-commit: BLOCKED - commit onto protected branch '${branch}' inside the shared checkout (${label}) is forbidden." >&2
@@ -401,7 +401,7 @@ done
 # No resolved record matched. An UNRESOLVED one may still BE this checkout
 # under a spelling that no longer exists, so attribution is unknown: refuse,
 # waivable only by the installer's flag -- the move-recovery route this very
-# message advertises, which must therefore work (review of hstack#1650).
+# message advertises, which must therefore work (hstack#1650).
 if [ "${#unresolved_raws[@]}" -gt 0 ]; then
   _dangerous_for_unattributed && _exit_allowing "$@"
   echo "hstack/pre-commit: BLOCKED - on protected branch '${branch}' and the shared-checkout record(s) named above do not resolve." >&2

@@ -112,7 +112,7 @@ def probe(clone: Clone, source: str, dest_dir: str, entries: list[Entry]) -> Non
     origin = os.path.join(source, sample.path)
     code = clone(origin, target)
     if code != 0:
-        # Review round 3 of #5002: only a capability errno means "no clone here"; an I/O error is a failure.
+        # #5002: only a capability errno means "no clone here"; an I/O error is a failure.
         message = f"a probe clone from {origin} into {target} failed: errno {code} ({os.strerror(code)})"
         if code in CAPABILITY_ERRNOS:
             raise CloneUnavailable(message)
@@ -265,7 +265,7 @@ def _converts(found: dict[str, str]) -> bool:
 def checkout_kib(repo: str, ref: str, block: int) -> int:
     """KiB a full checkout of REF writes, each file after checkout conversion rounded to whole BLOCK bytes.
 
-    Review round 3 of #5002: blob sizes undercount a file git converts (eol=crlf), so such files are sized by
+    #5002: blob sizes undercount a file git converts (eol=crlf), so such files are sized by
     ``git cat-file --filters``. An external filter is refused rather than run during admission. A block size
     that is not positive is refused (hstack#5038), never replaced by a default.
     """

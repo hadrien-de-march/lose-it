@@ -43,6 +43,7 @@ from check_platform.owner_reader import owner_runner
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 
 SECTION = "fleet_claude_gate"
+PLACE = 10
 ROW = "fleet_claude_gate"
 TARGET = ("a Claude rung in a rotation only where the gate is proven ready: the fleet ledger, and the gate release "
           "synced or a current claude-review-gate-adoption status")

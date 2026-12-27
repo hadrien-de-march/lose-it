@@ -91,10 +91,9 @@ while IFS= read -r -d '' runner_file; do
         # MUST BE OBSERVED. Leaving the record here let a later observation pair
         # up with one taken BEFORE an interval nobody could see, so a runner
         # could reach the termination without the two consecutive observations
-        # this script promises (round-6 review DESIGN_CONFLICT). The cost is
-        # stated rather than hidden: while the probe keeps failing this runner
-        # heals more SLOWLY, needing two fresh observations once the state
-        # becomes readable again.
+        # this script promises. The cost is stated rather than hidden: while the
+        # probe keeps failing this runner heals more SLOWLY, needing two fresh
+        # observations once the state becomes readable again.
         # The pre-termination re-confirmation further down is NOT the same case
         # and does NOT clear: that tick DID observe the loop — twice — and only
         # the final re-read went unreadable, so its record is evidence of
@@ -202,7 +201,7 @@ while IFS= read -r -d '' runner_file; do
     # deliberately unloaded (operator stopped it — leave alone). A DOMAIN-scope /
     # permission / bootstrap error names only the domain, so the loaded state is
     # UNKNOWN — surface it (log) and skip fail-safe, never silently treat it as
-    # absent (hstack#1471, MEDIUM).
+    # absent (hstack#1471).
     if _launchctl_stderr_says_absent "$print_err"; then
       rm -f "$print_err"
       continue                            # unloaded — operator stopped it — leave alone
@@ -210,7 +209,7 @@ while IFS= read -r -d '' runner_file; do
     # An UNKNOWN loaded state is an ambiguity like every other, so it counts
     # like every other. Logging alone left the tick exiting 0 while a permission
     # or bootstrap fault skipped a possibly-unhealed runner, which is exactly
-    # the claim the header makes and this branch broke (round-5 review MEDIUM).
+    # the claim the header makes and this branch broke.
     log "${name}: launchctl print ${label} failed (rc=${prc}): $(_clip_file_for_log "$print_err" 200) — skipping (fail-safe, the loaded state is unknown)"
     integrity_failed=$((integrity_failed + 1))
     integrity_runners="${integrity_runners}${integrity_runners:+ }${name}"

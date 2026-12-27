@@ -62,7 +62,7 @@ cmd_release() {
   # Track slots whose ``worktree_path`` was present but unreadable
   # — if the target is a path we can't match otherwise, we must
   # surface the loud read failure for those slots instead of
-  # degrading to "not found" (review round 3 MEDIUM on #208).
+  # degrading to "not found" (#208).
   local -a unreadable_slots=()
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
     [[ -d "$slot_dir" ]] || continue
@@ -170,8 +170,7 @@ _release_report_unreadable_slots() {
   # Target didn't match any slot. If one or more slots had an
   # UNREADABLE ``worktree_path`` file, any of them could have been
   # the target — surface the loud cause so ``release <path>``
-  # doesn't degrade to a generic "not found" (review round 3
-  # MEDIUM on #208).
+  # doesn't degrade to a generic "not found" (#208).
   if [[ "${#unreadable_slots[@]}" -gt 0 ]]; then
     local u_slot u_sname
     for u_slot in "${unreadable_slots[@]}"; do

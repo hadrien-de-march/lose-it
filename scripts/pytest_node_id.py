@@ -9,18 +9,18 @@ why the failure is never loud:
 
 * ``scripts/main_red_attribution.py`` (issue #8529) truncated the suffix and
   probed the wrong test, attributing a ``main`` red to the wrong commit.
-* ``scripts/ci_janitor_lane_evidence.py`` (#8408 round 5) truncated
+* ``scripts/ci_janitor_lane_evidence.py`` (#8408) truncated
   ``t[value=1]`` and ``t[value=2]`` to one signature, MANUFACTURING the
   repetition that marks a head deterministic and refusing its reruns forever.
-* This module's first version (#8408 round 6) split on whitespace, so
+* This module's first version (#8408) split on whitespace, so
   ``t[foo] bar]`` and ``t[foo] baz]`` both yielded the balanced prefix
   ``t[foo]`` — the same manufactured repetition, one layer down.
 
-WHY THIS VERSION IS SHAPED DIFFERENTLY, and not simply patched again. Rounds 2,
-3, 5 and 6 were all the same class arriving by different routes, because
-"did we account for the whole text?" was tracked by CONVENTION — a boolean
-beside a set of ids, which every present and future caller has to remember to
-consult. Two things are structural here instead:
+WHY THIS VERSION IS SHAPED DIFFERENTLY, and not simply patched again. Four
+defects were all the same class arriving by different routes, because "did we
+account for the whole text?" was tracked by CONVENTION — a boolean beside a set
+of ids, which every present and future caller has to remember to consult. Two
+things are structural here instead:
 
 1. **THE RESULT IS A SUM, NOT A FLAG.** ``parse`` returns ``Resolved`` OR
    ``Unresolved``. There is no third state holding *some* ids and a quietly
@@ -163,12 +163,12 @@ def fields(text: str) -> list[str] | None:
 def elision_reason(text: str) -> str | None:
     """Why this text CANNOT hold a complete id list — or ``None``.
 
-    The invariant #8408 round 7 established is that no input fragment is ever
-    silently dropped. That round closed the parser side; this is the PRODUCER
+    The invariant #8408 established is that no input fragment is ever
+    silently dropped. #8408 closed the parser side; this is the PRODUCER
     side of the same defect, and it is the more common one. An elided list is a
     dropped fragment whether the parser did the dropping or the producer did.
 
-    Measured on the merged round-7 code, both of these returned ``Resolved``:
+    Measured on an earlier version, both of these returned ``Resolved``:
 
         'FAILED: lane: tests/a.py::t tests/b.py::u tests/c.py::v (+4 more)'
             -> Resolved with 3 ids, silently missing 4

@@ -1,0 +1,5 @@
+| Row | Grades |
+|---|---|
+| `programmes_in_flight` | NA when the check is not shipped. PASS on exit 0, WARN when it then still warns (an open programme with nothing left to build), FAIL on exit 1 (a stalled programme, a bad header field, a PR declared open that is not), UNKNOWN on exit 2, on 100 open PRs or more, or when the shared open-PR listing is refused (`merge_flow_open_prs`). Detail: `programmes.py`. |
+| `programme/<id>` | One per programme plan header, from `scripts/standing_programmes_kpi.py`: owner, rows done, next row. WARN while it is open and moving. FAIL when it is stalled or fails another check. NA when its status is `done` or `paused-by-operator`. UNKNOWN for a header that cannot be read, `<id>` then being the plan path. No row when that script is not shipped. Detail: `programmes.py`. |
+| `programmes_goal` | The goal count line of the KPI block: `open programmes N of M; stalled k: <id> (<owner>, <hours> h)`. FAIL when any programme is stalled or failing, WARN while any is open, PASS when none is open. Detail: `programmes.py`. |

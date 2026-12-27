@@ -1,0 +1,5 @@
+| Row | Grades |
+|---|---|
+| `claude_reviews_rung_daily/<rung>` | The counted claims of that rung created in the last 24 h over the whole ledger, with the three repositories that used most. WARN above 20 (founders' decision, 2026-12-16); PASS otherwise. One NA row, `claude_reviews_rung_daily`, when no Claude review ran. Detail: `claude_reviews.py`. |
+| `claude_review_grants` | Open grants, slots left and the last approval. FAIL when a grant spent more than its size, its approval is not valid, or an open copy names an approval that a lower-numbered grant names. WARN for an open grant unused for 7 days. NA without a grant. PASS otherwise. Detail: `claude_reviews.py`. |
+| `claude_review_unclaimed` | FAIL naming up to 5 merged PRs with a fresh verdict of a Claude rung (`claude-api` left out), newer than the first grant, whose run has no claim in the ledger: a review outside the gate. A verdict with no `**Run:**` link counts as unclaimed. UNKNOWN when an unread closed grant may hold it. NA before the first grant. PASS otherwise. Detail: `claude_reviews.py`. |

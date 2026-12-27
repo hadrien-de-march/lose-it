@@ -190,7 +190,7 @@ def repo_identity(url: str) -> str:
     local bare ``/tmp/<owner>/<name>.git``, or to the same
     owner/name on another host, produced an entry that matched an untouched
     GitHub branch at the same SHA and claimed a peer's push as OWN
-    (agent-review HIGH on #8768). Every component that distinguishes two
+    (#8768). Every component that distinguishes two
     destinations is therefore kept, and a URL that identifies nothing is a
     refusal rather than a guess.
 
@@ -247,7 +247,7 @@ def snapshot_sha(source: str, snapshot: dict[str, str]) -> str | None:
     Resolved against the SNAPSHOT, never against the live repository: pushing
     ``refs/remotes/origin/main:refs/heads/other`` alongside ``main:main`` moves
     the tracking ref, so reading the source afterwards yields the object the
-    push did NOT send (agent-review HIGH on #8768).
+    push did NOT send (#8768).
     """
     if _is_object_name(source):
         return source.lower()

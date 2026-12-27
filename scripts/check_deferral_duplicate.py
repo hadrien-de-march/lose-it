@@ -277,9 +277,9 @@ def _check(
     ORDER IS THE POINT: claim FIRST, then look up. Querying GitHub before
     acquiring puts the read outside the critical section: session B can start
     the lookup before A files, receive the empty result AFTER A has filed and
-    released, then acquire the now-free claim and report OK. Both file (#6059
-    round 5). Holding the claim across the lookup means B cannot acquire while A
-    is filing, and once A releases, B's lookup is FRESH and sees A's tracker.
+    released, then acquire the now-free claim and report OK. Both file (#6059).
+    Holding the claim across the lookup means B cannot acquire while A is
+    filing, and once A releases, B's lookup is FRESH and sees A's tracker.
     """
     owner = dict(owner or {}, **({"owner_pid": owner_pid} if owner_pid is not None else {}))
     claimed, detail = owner_cli.acquire_filing_claim(deferral_claim, repo, parent_pr, head, owner)

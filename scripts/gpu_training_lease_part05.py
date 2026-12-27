@@ -152,8 +152,8 @@ def _resume_host(
     # this function mutated anything, and whose result the write above persisted.
     # Nothing here re-runs the fallible resolver, because calling it between two
     # starts is how rollback failed on exactly the condition that made the drain
-    # fail (hstack#1508 review round 13 HIGH), and calling it on a retry is how a
-    # once-resolved legacy lease still ended up unreleasable (round 17 HIGH).
+    # fail (hstack#1508), and calling it on a retry is how a
+    # once-resolved legacy lease still ended up unreleasable.
     for runner_dir, runner_maintain, pool_prefix in runner_resumes:
         maintain_env = _seam()._runner_pool_env_for_prefix(
             os.environ.copy(), str(runner_dir.parent), pool_prefix
@@ -279,7 +279,7 @@ def _dry_run_claim(path: Path, lease: dict[str, object], args: argparse.Namespac
         # is missing/not executable. Mirror the real-claim host-yield
         # handler so a dry-run with a bad ``--runner-maintain-bin`` exits
         # with the controlled ``EXIT_COMMAND_FAILED`` instead of an
-        # uncaught traceback (hstack#1381 review MEDIUM).
+        # uncaught traceback (hstack#1381).
         try:
             _seam()._yield_host(args, dry_run=True)
         except (OSError, subprocess.CalledProcessError, _seam().LeaseResumeError, _seam().PoolPrefixUnresolvedError) as exc:

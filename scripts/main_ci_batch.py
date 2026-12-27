@@ -178,7 +178,7 @@ def _confirm_no_eviction(slot: Slot, ours: Run | None, rc: int) -> int:
         log(f"WARNING — could not re-read the slot after the dispatch: {exc}")
         log("  An eviction of a run this survey never saw would go UNREPORTED here.")
         # A successful incoming rc must not stand: it would claim eviction was
-        # checked and clean when it was never checked at all (review MEDIUM).
+        # checked and clean when it was never checked at all.
         return rc if rc != RC_OK else RC_UNACCOUNTED
     for run in contenders:
         log(f"WARNING — {run.describe()} is ALSO unfinished in the one-slot -full group.")
@@ -240,9 +240,9 @@ def decide(sha: str, args: argparse.Namespace) -> int:
     repo_root: Path = args.repo_root
     # Recorded BEFORE the survey, not just before dispatch: a survey failure
     # used to return unaccounted with NOTHING written, so a resolved, valid
-    # merge SHA was silently dropped from the ledger on a transient API error
-    # (review HIGH). Idempotent — _dispatch's own _record call below is then a
-    # no-op re-check, not a second write.
+    # merge SHA was silently dropped from the ledger on a transient API error.
+    # Idempotent — _dispatch's own _record call below is then a no-op
+    # re-check, not a second write.
     if not _record(sha, ledger):
         return RC_UNACCOUNTED
     try:
@@ -313,7 +313,7 @@ def _dispatch_or_defer_own(args: argparse.Namespace) -> int:
         # --sha naming a real but off-mainline commit would otherwise reach
         # decide() and dispatch on main claiming to cover it — a run on main
         # never verifies a commit main does not contain, and a later flush
-        # would refuse it as an orphan anyway (review HIGH). A caller that
+        # would refuse it as an orphan anyway. A caller that
         # never gave --sha already resolved main's own live tip, which
         # trivially covers itself, so this check only runs for an explicit one.
         rc = _refuse_off_mainline(sha, args)
@@ -330,8 +330,8 @@ def _refuse_off_mainline(sha: str, args: argparse.Namespace) -> int | None:
     not contain.
 
     Recorded FIRST, before resolving the tip: a SHA already proven to exist
-    must never be lost because the ancestry check's OWN API call failed
-    (review HIGH) — the merge is real and still owes a verdict either way.
+    must never be lost because the ancestry check's OWN API call failed —
+    the merge is real and still owes a verdict either way.
     """
     if not _record(sha, args.ledger):
         return RC_UNACCOUNTED

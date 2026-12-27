@@ -14,7 +14,7 @@
 # only — peer prefixes' bypass vars do NOT disable this wrapper's
 # checks.
 #
-# **Design (hstack#478 round-4 HIGH redesign — Option A).** Each rendered
+# **Design (hstack#478 — Option A).** Each rendered
 # wrapper carries the FULL list of peer prefixes the renderer knew about
 # (``all_repo_exports``: current repo + HSTACK + peers). The wrapper checks
 # every protected root in a single pass and honors any peer's bypass env
@@ -114,7 +114,7 @@ PEER_PREFIXES=(
 # in a peer wrapper bypassing ``rm -rf "$<PEER>_REPO"`` even when
 # ``<PEER>_ALLOW_DANGEROUS`` is unset. The bypass contract is per-prefix:
 # each repo's bypass var disables ONLY that repo's wrapper's checks
-# (round-5 HIGH #3 on hstack#478).
+# (hstack#478).
 ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
 
 _own_allow_dangerous_enabled() {
@@ -158,7 +158,7 @@ _real_rm() {
   exit 127
 }
 
-# Bypass scope is TARGET-AWARE (round-6 HIGH on hstack#478): we do
+# Bypass scope is TARGET-AWARE (hstack#478): we do
 # NOT take an early-exit on the wrapper's OWN ``<PREFIX>_ALLOW_DANGEROUS``,
 # because that early-exit disabled deletion protection for OTHER
 # repos' roots. Without this fix, ``<PEER>_ALLOW_DANGEROUS=1 rm -rf
@@ -276,7 +276,7 @@ if [ "$has_recursive" = "1" ]; then
   # installed-location guard still fires. ``protected_allow_vars``
   # is a parallel array carrying the bypass env var name for each
   # protected root, so the per-operand check can consult the SPECIFIC
-  # repo's ALLOW (round-6 HIGH on hstack#478).
+  # repo's ALLOW (hstack#478).
   protected_roots=()
   protected_labels=()
   protected_allow_vars=()
@@ -336,7 +336,7 @@ if [ "$has_recursive" = "1" ]; then
     # path that ALSO happens to be a peer's protected root (e.g.
     # ``rm -rf /repo`` when a peer has ``<PREFIX>_REPO=/repo``)
     # falls through to the per-prefix ALLOW guard instead of
-    # bypassing via OWN_ALLOW (round-2 HIGH on hstack#489 review).
+    # bypassing via OWN_ALLOW (hstack#489).
     universal_target_seen=0
     top_level_target_seen=0
     case "$a" in
@@ -348,14 +348,14 @@ if [ "$has_recursive" = "1" ]; then
         # ``rm -rf /tmp/`` had ``${a#/}`` = ``tmp/`` which matches
         # ``*/*)`` (the "nested" branch) and skipped the BLOCKED
         # exit, leaving ``/tmp/`` deletable without an
-        # ``<PREFIX>_ALLOW_DANGEROUS`` opt-in (round-1 HIGH on
-        # hstack#489 review). Also covers ``/tmp///`` and similar.
+        # ``<PREFIX>_ALLOW_DANGEROUS`` opt-in (hstack#489). Also
+        # covers ``/tmp///`` and similar.
         a_top_check="${a%"${a##*[!/]}"}"
         if [ -z "$a_top_check" ]; then
           a_top_check="/"  # ``rm -rf /////`` collapses to ``/``
         fi
-        # Collapse repeated leading slashes (round-3 HIGH on
-        # hstack#489 review). Two reasons this matters:
+        # Collapse repeated leading slashes (hstack#489).
+        # Two reasons this matters:
         #   1. Without collapse, ``///tmp/`` left ``//tmp`` after the
         #      single ``${a_top_check#/}`` strip below; the inner
         #      ``/`` matched ``*/*`` (nested branch) and skipped the
@@ -384,8 +384,8 @@ if [ "$has_recursive" = "1" ]; then
 
     # Re-classify by CANONICAL shape so corner cases that escape the
     # raw-shape classifier still hit the universal/top-level guards
-    # (round-3 HIGHs on hstack#489 review): ``rm -rf /tmp/..``
-    # canonicalizes to ``/`` (universal); ``rm -rf ///tmp`` (multiple
+    # (hstack#489): ``rm -rf /tmp/..`` canonicalizes to ``/``
+    # (universal); ``rm -rf ///tmp`` (multiple
     # leading slashes — realpath collapses) canonicalizes to ``/tmp``
     # (top-level). The raw-shape classifier above sees the exotic
     # spelling and misses both. Re-running classification on the
@@ -405,16 +405,16 @@ if [ "$has_recursive" = "1" ]; then
 
     # Universal targets (``/`` / ``~`` / ``$HOME`` and any operand
     # that canonicalizes to ``/``) MUST be checked BEFORE the
-    # protected-root loop (round-4 HIGH on hstack#489 review). A
-    # misconfigured peer with ``<PEER>_REPO=/`` plus
-    # ``<PEER>_ALLOW_DANGEROUS=1`` would otherwise turn ``rm -rf /``
-    # into a peer-scoped protected-root match and bypass via the
-    # peer's allow flag — letting any peer escape the universal
-    # guard. The universal escape-hatch contract is per-wrapper:
-    # only THIS wrapper's OWN ``<PREFIX>_ALLOW_DANGEROUS=1`` may
-    # override a universal-target delete. Top-level paths (round-2
-    # HIGH) still defer to the protected-root loop afterwards so
-    # peer-scoped bypass for ``rm -rf /repo`` continues to work.
+    # protected-root loop (hstack#489). A misconfigured peer with
+    # ``<PEER>_REPO=/`` plus ``<PEER>_ALLOW_DANGEROUS=1`` would
+    # otherwise turn ``rm -rf /`` into a peer-scoped protected-root
+    # match and bypass via the peer's allow flag — letting any peer
+    # escape the universal guard. The universal escape-hatch
+    # contract is per-wrapper: only THIS wrapper's OWN
+    # ``<PREFIX>_ALLOW_DANGEROUS=1`` may override a universal-target
+    # delete. Top-level paths still defer to the protected-root loop
+    # afterwards so peer-scoped bypass for ``rm -rf /repo``
+    # continues to work.
     if [ "$universal_target_seen" = "1" ]; then
       if _own_allow_dangerous_enabled; then
         continue
@@ -428,12 +428,12 @@ if [ "$has_recursive" = "1" ]; then
     # ``"$HOME"`` literal already triggered universal_target_seen
     # above; this catches operands that resolve to HOME via realpath
     # (symlinks, ``"$HOME/"`` with trailing slash, etc.). MUST run
-    # BEFORE the protected-root loop (round-5 HIGH on hstack#489
-    # review): a misconfigured peer with ``<PEER>_REPO=$HOME`` plus
+    # BEFORE the protected-root loop (hstack#489): a misconfigured
+    # peer with ``<PEER>_REPO=$HOME`` plus
     # ``<PEER>_ALLOW_DANGEROUS=1`` would otherwise turn the HOME
     # delete into a peer-scoped protected-root match and bypass the
-    # universal HOME guard. Symmetric to the round-4 fix that moved
-    # the ``/`` universal-target check before the loop.
+    # universal HOME guard. Symmetric to the fix that moved the
+    # ``/`` universal-target check before the loop.
     if [ "$a_canonical" = "$home_canonical" ]; then
       if _own_allow_dangerous_enabled; then
         continue
@@ -469,9 +469,9 @@ if [ "$has_recursive" = "1" ]; then
     fi
 
     # Top-level fallback — only fires when no protected-root match
-    # consumed the operand. This preserves the round-2 contract
-    # where ``rm -rf /repo`` (a peer's protected root that also has
-    # a top-level shape) goes through the per-prefix ALLOW guard
+    # consumed the operand. This preserves the contract where ``rm
+    # -rf /repo`` (a peer's protected root that also has a
+    # top-level shape) goes through the per-prefix ALLOW guard
     # instead of being bypassable via OWN_ALLOW.
     if [ "$top_level_target_seen" = "1" ]; then
       if _own_allow_dangerous_enabled; then

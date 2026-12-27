@@ -99,16 +99,15 @@ def _resolve_sentinel_path(env_var: str, *default_parts: str) -> str:
     (``_own_pr_killswitch.sh``, ``_own_pr_ks_absolute``) canonicalise a relative
     override against the CALLER's ``$PWD`` and export the absolute result, so in
     the normal flow this function only ever sees an absolute value. Resolving the
-    SAME relative override against HOME here — the pre-round-10 shape — meant an
+    SAME relative override against HOME here — as it once did — meant an
     operator with ``OWN_PR_DISABLE_FILE=.control/own-pr.disabled`` in the launch
     directory stopped Claude and the direct wrappers while this daemon checked
-    ``$HOME/.control/own-pr.disabled`` and kept running (round-10 review HIGH on
-    hstack#1633). The cwd-drift hazard that motivated HOME anchoring
-    (hstack#1471) is closed by the PINNING, not by the anchor: once exported,
-    the value is absolute and no later cwd can move it. The coercion is logged
-    so the ambiguity is visible.
+    ``$HOME/.control/own-pr.disabled`` and kept running (hstack#1633). The
+    cwd-drift hazard that motivated HOME anchoring (hstack#1471) is closed by the
+    PINNING, not by the anchor: once exported, the value is absolute and no later
+    cwd can move it. The coercion is logged so the ambiguity is visible.
 
-    Parameterised over the env var (round-9 review) because there are now TWO
+    Parameterised over the env var because there are now TWO
     sentinels to resolve — the SHARED one and the codex-own one — and a second
     copy of this resolution rule is exactly how the two would come to disagree
     about where an operator's sentinel lives."""
@@ -144,9 +143,8 @@ def _absolute_against_cwd(relative: str) -> str:
     keep: the shell helper used to spell its fallback with an unchecked
     ``pwd -P`` command substitution, which read a FAILED ``pwd -P`` as the
     empty string and produced a ROOT-relative path -- an indeterminate
-    sentinel rendered as absent, failing the switch OPEN (agent-review HIGH on
-    hstack#1633 round 46). The shell now returns non-zero there, matching this
-    side."""
+    sentinel rendered as absent, failing the switch OPEN (hstack#1633). The
+    shell now returns non-zero there, matching this side."""
     parent = os.path.dirname(relative) or "."
     base = os.path.basename(relative)
     if os.path.isdir(parent) and os.access(parent, os.X_OK):
@@ -187,9 +185,9 @@ def _unresolvable_component(path: str) -> str | None:
     ``dangling/../own-pr.disabled`` normalises to ``own-pr.disabled``, so
     ``dangling`` was never inspected and the path read as cleanly absent -- while
     the OS returns ENOENT and the Bash classifier fails closed. The two
-    executors then disagreed about the SHARED kill switch (agent-review HIGH on
-    hstack#1633 round 36). A ``..`` is simply a component the OS resolves during
-    traversal; leaving it in place is what keeps this walk equal to that."""
+    executors then disagreed about the SHARED kill switch (hstack#1633). A ``..``
+    is simply a component the OS resolves during traversal; leaving it in place
+    is what keeps this walk equal to that."""
     parts = path.split(os.sep)
     prefix = os.sep if path.startswith(os.sep) else ""
     for part in parts:
@@ -223,7 +221,7 @@ def _sentinel_engaged(scope: str, path: str) -> bool:
         or unsearchable target): ``os.stat`` follows links, so this is ENOENT
         too — but something WAS created there, and what it points at cannot be
         seen -> FAIL CLOSED, naming the link, exactly as the bash classifier
-        answers ``blocked:`` for the same shape (round-10 review HIGH).
+        answers ``blocked:`` for the same shape.
       * ANY other ``OSError`` (``EACCES`` / ``ELOOP`` / ``ENOTDIR`` on the sentinel
         OR on an inaccessible / malformed ANCESTOR): the presence CANNOT be
         determined -> FAIL CLOSED (engaged).
@@ -269,8 +267,8 @@ def _dangling_sentinel_engaged(scope: str, path: str) -> bool:
     second is not "the operator planted nothing". The bash classifier
     (``_own_pr_ks_classify`` + ``_own_pr_ks_blocked_ancestor``) already answers
     ``blocked`` for exactly that shape; reading it as clean absence here stopped
-    Claude while this daemon polled on (round-10 review HIGH on hstack#1633).
-    Extracted from ``_sentinel_engaged`` (round-16 review MEDIUM: size cap)."""
+    Claude while this daemon polled on (hstack#1633).
+    Extracted from ``_sentinel_engaged`` (size cap)."""
     dangling = _unresolvable_component(path)
     if dangling is None:
         return False
@@ -289,9 +287,9 @@ def _dangling_sentinel_engaged(scope: str, path: str) -> bool:
 def _warn_non_regular_sentinel(scope: str, path: str, mode: int) -> None:
     """Engaged, and SAID so: the bash classifier fails closed on a directory /
     FIFO / socket at the sentinel path naming its kind, and the two gates must
-    read one shared path the same way (round-12 review MEDIUM on hstack#1633).
+    read one shared path the same way (hstack#1633).
     ``os.stat`` already succeeded, so this was engaged before too -- silently.
-    Extracted from ``_sentinel_engaged`` (round-16 review MEDIUM: size cap)."""
+    Extracted from ``_sentinel_engaged`` (size cap)."""
     if stat.S_ISREG(mode):
         return
     logger.warning(

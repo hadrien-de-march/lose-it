@@ -93,15 +93,16 @@ def written_here(repo: Path, base: str, head: str) -> Callable[[str], bool]:
 
 
 def text_before_parts(repo: Path, base: str, head: str, changed: Iterable[str]) -> list[str]:
-    """The base text of each file this change cuts into parts: cutting adds no words of its own. Lines that were in
-    parts before are left out: the base text of the changed parts already holds them."""
+    """The base text of the lines this change moves into parts: moving adds no words of its own. Lines that were in
+    parts before are left out (the base text of the changed parts already holds them), and lines that are in no part
+    yet as well: a part that holds one of those has a second copy of it."""
     folders = {path.split("/")[1] for path in changed if path.startswith(f"{ASSEMBLIES}/") and path.count("/") > 1}
     if not folders:
         return []
-    rests = _unsplit_from(_setup_files(repo, base))
-    return [_from_line(read_revision_if_present(repo, base, target), rests.get(target))
-            for path, target in _targets(_setup_files(repo, head)).items()
-            if path.split("/")[1] in folders and rests.get(target) != ""]
+    files = _setup_files(repo, head)
+    old, new = _unsplit_from(_setup_files(repo, base)), _unsplit_from(files)
+    return [_moved(read_revision_if_present(repo, base, target), old.get(target), new[target])
+            for path, target in _targets(files).items() if path.split("/")[1] in folders and old.get(target) != ""]
 
 
 def _unsplit_from(files: dict[str, str]) -> dict[str, str]:
@@ -109,9 +110,15 @@ def _unsplit_from(files: dict[str, str]) -> dict[str, str]:
     return {target: str(json.loads(files[path]).get("unsplit_from", "")) for path, target in _targets(files).items()}
 
 
-def _from_line(text: str, line: str | None) -> str:
-    """The text from this line on; all of it when no line is given, no more than the line when it is not there."""
-    return text if line is None else line + "\n" + text.partition("\n" + line + "\n")[2]
+def _moved(text: str, start: str | None, end: str) -> str:
+    """The lines from ``start`` (the first line for a file that had no parts) up to ``end``, the first line that is in
+    no part yet (all of them once the split is whole); nothing when ``text`` has no such line there."""
+    lines = text.split("\n")
+    if start is not None:
+        lines = lines[lines.index(start):] if start in lines else []
+    if end:
+        lines = lines[:lines.index(end)] if end in lines else []
+    return "\n".join(lines)
 
 
 def _plain_name(path: str) -> str:

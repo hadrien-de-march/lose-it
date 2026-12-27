@@ -95,24 +95,23 @@ _claim_recover_failed_add() {
     #     the previous pipeline collapsed the cross-pool branch
     #     and the "real ``git worktree add`` failure" branches
     #     into a single hard exit, losing quarantine semantics
-    #     for non-cross-pool failures (#466 review HIGH-1).
+    #     for non-cross-pool failures (#466).
     #   * The previous ``[^'\"[:space:]]+`` extractor truncated
     #     the holder path at the first whitespace, mis-parsing a
     #     ``WORKTREE_ROOT`` that contains a space (e.g. macOS
     #     "/Users/.../Dropbox/Claude Things/...") and producing a
-    #     wrong remediation message (#466 review MEDIUM).
-    # The stderr shape from git is
-    # ``is already used by worktree at '<path>'`` (single quotes
-    # in current git; ``"<path>"`` historically; bare ``<path>``
-    # if quoting ever changes). Extract via bash parameter
-    # expansion (``${var#*at \'}`` + ``${var%\'*}``) instead of a
-    # ``[^\']+`` regex character class, which would TRUNCATE a
-    # holder path containing apostrophes (e.g. ``/tmp/Pool 'A'/x``)
-    # at the first inner apostrophe (#466 round-3 MEDIUM-1). The
-    # quoted forms anchor on ``at '`` ... ``'`` (last apostrophe
-    # on the line); git emits exactly one ``at '<path>'`` token
-    # per line, and ``${var%\'*}`` strips back from the LAST
-    # apostrophe so embedded apostrophes survive.
+    #     wrong remediation message (#466).
+    # The stderr shape from git is ``is already used by worktree at '<path>'`` (single
+    # quotes in current git; ``"<path>"`` historically; bare
+    # ``<path>`` if quoting ever changes). Extract via bash
+    # parameter expansion (``${var#*at \'}`` + ``${var%\'*}``)
+    # instead of a ``[^\']+`` regex character class, which would
+    # TRUNCATE a holder path containing apostrophes (e.g.
+    # ``/tmp/Pool 'A'/x``) at the first inner apostrophe (#466).
+    # The quoted forms anchor on ``at '`` ... ``'`` (last
+    # apostrophe on the line); git emits exactly one ``at
+    # '<path>'`` token per line, and ``${var%\'*}`` strips back
+    # from the LAST apostrophe so embedded apostrophes survive.
     local conflict_holder=""
     _claim_parse_conflict_holder
     # Determine cross-pool by canonicalizing BOTH paths and
@@ -123,19 +122,19 @@ _claim_recover_failed_add() {
     # ``quarantine_slot`` path was the correct response — when:
     #   * ``WORKTREE_ROOT`` ends with a trailing slash (the
     #     pattern then expects a DOUBLE slash and never matches
-    #     even a same-pool holder) (#466 review HIGH).
+    #     even a same-pool holder) (#466).
     #   * The operator-configured ``WORKTREE_ROOT`` and git's
     #     reported holder path use different symlink spellings
     #     of the same physical directory (e.g. ``/var/...`` vs
     #     ``/private/var/...`` on macOS, or ``/home`` vs the
-    #     ``/Users`` autofs alias) (#466 review HIGH).
-    # ``cd ... && pwd -P`` resolves symlinks and strips trailing
-    # slashes; if either path doesn't exist on disk we fall back
-    # to a manual trailing-slash strip on the literal string so
+    #     ``/Users`` autofs alias) (#466).
+    # ``cd ... && pwd -P`` resolves symlinks and strips trailing slashes; if either
+    # path doesn't exist on disk we fall back to a manual
+    # trailing-slash strip on the literal string so
     # the comparison still works without symlink resolution.
     local canonical_root="" canonical_holder=""
     _claim_canonical_pool_root
-    # Stale-metadata recovery (#466 round-3 MEDIUM-2): when git
+    # Stale-metadata recovery (#466): when git
     # reports a holder path that no longer exists on disk, the
     # branch lock is from a deleted worktree whose admin metadata
     # was never pruned. Treating that as a cross-pool collision
@@ -234,8 +233,8 @@ _claim_skip_cross_pool_collision() {
     # happens earlier in the same iteration), so ``rmdir`` —
     # which only removes empty directories — would always fail
     # and silently leak the lock under the prior ``2>/dev/null
-    # || true`` (#466 review HIGH-2). Match the canonical
-    # release pattern used at lines 312/362: ``rm -rf "$ld"``.
+    # || true`` (#466). Match the canonical release pattern
+    # used at lines 312/362: ``rm -rf "$ld"``.
     rm -rf "$ld"
     [[ -e "$wt_path" ]] && rm -rf "$wt_path"
     slot_skip_reasons+=("  - $sname: cross-pool branch collision (branch ``worktree-home/${sname}`` held by ``${conflict_holder}`` outside this pool's root ``${WORKTREE_ROOT}``); the claim continues with the next slot index")

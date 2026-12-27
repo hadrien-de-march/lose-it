@@ -23,29 +23,29 @@ _drive_pr_child() {
   # every drive of that PR and removed unconditionally, so a drive that
   # followed a SIGKILLed supervisor deleted the surviving orphan's only
   # record -- after which the kill-switch could see only the newest child and
-  # still called the stop complete (review of hstack#1633). ``<pr>.<pid>``
-  # (round-7) and then ``<pr>.<pid>.<start second>`` (round-8) were each
-  # still DERIVABLE by a later drive -- the OS reuses pids and ``lstart`` is
-  # one-second precise, so a supervisor pid recycled inside that second for
-  # the same PR minted the identical path, and the ``rm -f`` that used to sit
-  # below deleted the orphan's record (round-10 review HIGH). The path is now
-  # minted by ``_own_pr_new_child_record_path`` from 64 random bits that no
-  # other drive can reproduce, the record is CREATED with noclobber so even a
-  # theoretical repeat fails loudly instead of stomping, and no ``rm`` of
-  # this path happens until a record naming OUR child has been written -- see
+  # still called the stop complete (hstack#1633). ``<pr>.<pid>`` and then
+  # ``<pr>.<pid>.<start second>`` were each still DERIVABLE by a later drive
+  # -- the OS reuses pids and ``lstart`` is one-second precise, so a
+  # supervisor pid recycled inside that second for the same PR minted the
+  # identical path, and the ``rm -f`` that used to sit below deleted the
+  # orphan's record. The path is now minted by
+  # ``_own_pr_new_child_record_path`` from 64 random bits that no other drive
+  # can reproduce, the record is CREATED with noclobber so even a theoretical
+  # repeat fails loudly instead of stomping, and no ``rm`` of this path
+  # happens until a record naming OUR child has been written -- see
   # ``_own_pr_drop_own_child_record``. The variable is set HERE, before the
-  # lease-heartbeat subshell below is forked, because that subshell reads
-  # the record by this path when the lease is lost.
+  # lease-heartbeat subshell below is forked, because that subshell reads the
+  # record by this path when the lease is lost.
   local claude_pid_file
   claude_pid_file="$(_own_pr_new_child_record_path "$pr" "$BASHPID")"
   # _claude_stranded: 1 once claude survived SIGTERM and SIGKILL: nothing below may ``wait``
   # on it, drop its record, or release its worktree (see _own_pr_await_child_or_strand and the cleanup branch).
   # _claude_unaccounted: set beside _claude_stranded when the wrapper exited UNACCOUNTED. Held in
-  # MEMORY because it must survive the mark write failing -- that is the whole point (round 40).
+  # MEMORY because it must survive the mark write failing -- that is the whole point.
   # _child_worktree_slot (hstack#1330): slot of the per-child EXTERNAL worktree this session runs in. Set below
   # once the claim succeeds; released in ``cleanup`` so it is freed even when the child is killed
   # (lease-heartbeat failure, cmd_stop SIGTERM, etc.).
-  # _child_worktree_token (hstack#1330 round-3): the session token the scrubbed claim minted for this slot,
+  # _child_worktree_token (hstack#1330): the session token the scrubbed claim minted for this slot,
   # presented to the matching release so it is not refused as "owned by a different session".
   local _claude_stranded=0
   local claude_pid="" _claude_unaccounted=0 _child_worktree_slot="" _child_worktree_token=""
@@ -64,7 +64,7 @@ _drive_pr_child() {
   # $ACTIVE_TOKEN_FILE` reset and burning the CI retry budget.
   local _session_log_start_offset
   _session_log_start_offset="$(_session_log_resume_offset "$pr_log")"
-  # hstack#1330 HIGH: launch ``claude`` as a PROCESS-GROUP LEADER so cleanup
+  # hstack#1330: launch ``claude`` as a PROCESS-GROUP LEADER so cleanup
   # can signal the WHOLE descendant tree, not just claude's immediate
   # children. ``pkill -TERM -P "$pid`` reaches only direct children; when one
   # of those (a shell claude spawned) exits, its own children (a long-lived
@@ -80,7 +80,7 @@ _drive_pr_child() {
   # never drift: a marker that named arguments the child was not given would
   # make every later sweep read the live child as a reused PID.
   local claude_args=( --dangerously-skip-permissions -p "$prompt" )
-  # RESIDENT, not exec'd (hstack#1633 round 29). The wrapper forks claude
+  # RESIDENT, not exec'd (hstack#1633). The wrapper forks claude
   # into a new process group and STAYS: it holds this loop's lifeline on
   # descriptor 8 and its own un-reaped child, and when the lifeline is cut it
   # ends that child's group. A pid that is your un-reaped child cannot be
@@ -101,10 +101,9 @@ _drive_pr_child() {
   # bare PID is not an identity: the OS reuses numbers, so a stale record can
   # name a process this daemon never spawned, and signalling it would kill an
   # unrelated process (or, via the negative-PID form, an unrelated process
-  # GROUP) while reporting a clean stop (review of hstack#1633). The start
+  # GROUP) while reporting a clean stop (hstack#1633). The start
   # instant alone was not enough either -- it has one-second precision, so a
-  # PID recycled inside that second presented the same token (round-8 review
-  # HIGH).
+  # PID recycled inside that second presented the same token.
   #
   # The third field is the argv above rather than a command line read back
   # off the child, because at THIS instant the child is still mid-exec: it is
@@ -115,12 +114,12 @@ _drive_pr_child() {
   # execs, which is why the matcher looks for them INSIDE the live command
   # line (see ``_own_pr_identity_matches_record``).
   # CHECKED for the same reason the start token below is, and against the
-  # same pipeline hazard round 37 fixed in ``_own_pr_pid_ps_token``: a
-  # missing or failing tr/sed yields an EMPTY marker, and a record written
-  # with no argv marker is judged LEGACY by the matcher -- which keeps the
-  # marker and declines to signal, so a normalization failure here silently
-  # becomes a child nothing will ever end. Not flagged by review; it is the
-  # round-37 rule at the one other site that shares this shape.
+  # same pipeline hazard as in ``_own_pr_pid_ps_token``: a missing or failing
+  # tr/sed yields an EMPTY marker, and a record written with no argv marker
+  # is judged LEGACY by the matcher -- which keeps the marker and declines to
+  # signal, so a normalization failure here silently becomes a child nothing
+  # will ever end. It is the same rule at the one other site that shares this
+  # shape.
   local claude_launch_marker="" marker_rc=0
   claude_launch_marker="$(printf '%s ' "${claude_args[@]}" \
     | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')" || marker_rc=$?
@@ -129,7 +128,7 @@ _drive_pr_child() {
   # so a ``ps`` that could not inspect a live child wrote a TOKENLESS record
   # -- and every later termination sweep refuses to signal a record it cannot
   # match, so the identity guard turned into a reason not to kill the child
-  # (review round 6 of hstack#1633). Nothing else can be done about it here,
+  # (hstack#1633). Nothing else can be done about it here,
   # but the operator must not learn about it from a silent survivor.
   local claude_start_token=""
   _drive_pr_finish_session
@@ -195,7 +194,7 @@ _drive_pr_record_session() {
     log_err "drive_pr: could not read a start token for claude PID ${claude_pid}; a tokenless record cannot be identified by a later stop, so ending this session now rather than leaving it unaccountable"
     # Signals the WRAPPER, this shell's own un-reaped child, which ends the
     # process group of ITS own child. No pid is named that is not ours
-    # (round-7 review HIGH kept: both outcomes are reported).
+    # (both outcomes are reported).
     _own_pr_cleanup_before_record "$claude_pid" \
       "drive_pr: claude session wrapper ${claude_pid} did not exit; NOT waiting on it, because the record written below carries no token and no later stop can identify it"
   fi

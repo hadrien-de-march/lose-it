@@ -112,9 +112,9 @@ _nonshim_python_caller_can_write() {
 # The two were ONE function, and the skip decision inherited the exemption --
 # which inverts the safety it is asking about. Under EUID 0 every path reported
 # "not user controlled", so a caller-writable candidate could emit the marker,
-# name /bin/echo, and have the confirming spawn skipped (hstack#1611 review
-# round 8 HIGH). For a non-root caller the two predicates agree exactly, so the
-# split changes nothing off that path.
+# name /bin/echo, and have the confirming spawn skipped (hstack#1611). For a
+# non-root caller the two predicates agree exactly, so the split changes
+# nothing off that path.
 _nonshim_python_user_controlled() {
   [[ $EUID -ne 0 ]] && _nonshim_python_caller_can_write "$1"
 }
@@ -172,7 +172,7 @@ _nonshim_python_confirm_can_be_skipped() {
   # symlink pointing at root's file reported "not user controlled" while its
   # owner remained free to retarget it. That let a stub exec, name /bin/echo,
   # retarget itself at /usr/bin/python3 on the way out, and have confirmation
-  # skipped -- returning /bin/echo as the interpreter (review of hstack#1611).
+  # skipped -- returning /bin/echo as the interpreter (hstack#1611).
   #
   # The directory test closes the same hole one level up: write access to the
   # containing directory replaces the entry wholesale, no symlink needed.
@@ -192,7 +192,7 @@ _nonshim_python_confirm_can_be_skipped() {
 # is what this check exists to produce. Exit 2 is a DEGRADATION: the check
 # could not run. They were one status, so a detected failure reached the caller
 # looking exactly like a routine "confirmation required" and only ever appeared
-# on stderr (review round 7 of hstack#1611).
+# on stderr (hstack#1611).
 _NONSHIM_PYTHON_PARENT=""
 _nonshim_python_stable_parent() {
   _NONSHIM_PYTHON_PARENT=""
@@ -202,7 +202,7 @@ _nonshim_python_stable_parent() {
   # a dirname that failed contributed the EMPTY string -- and an empty path is
   # neither owned nor writable, so it read as "not user controlled" and the
   # skip was granted. That fails OPEN on exactly the input this clause exists
-  # to refuse (review round 2 of hstack#1611).
+  # to refuse (hstack#1611).
   if ! parent_dir="$(dirname -- "$candidate")" || [[ -z "$parent_dir" ]]; then
     echo "WARN($_nonshim_python_tag): could not take the directory of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
     return 2
@@ -211,7 +211,7 @@ _nonshim_python_stable_parent() {
   # The WHOLE chain, because -O/-w follow symlinked PARENT components: with
   # /tmp/owned-link/python3 and owned-link -> /usr/bin, the final component is
   # no symlink and both ownership tests resolved to root's file, while the
-  # caller stayed free to retarget the link before the probe (review round 3).
+  # caller stayed free to retarget the link before the probe.
   #
   # ``cd``'s stderr is captured on stdout so the diagnostic and the exit status
   # arrive together from ONE probe; on success ``cd`` is silent and the capture
@@ -245,7 +245,7 @@ _nonshim_python_ancestors_uncontrolled() {
     [[ "$ancestor" != "/" ]] || break
     # The SAME rule as the dirname above, which was fixed alone and left its
     # sibling silent: a dirname that succeeds for the immediate parent can
-    # still fail partway up (review of hstack#1611).
+    # still fail partway up (hstack#1611).
     if ! next="$(dirname -- "$ancestor")" || [[ -z "$next" ]]; then
       echo "WARN($_nonshim_python_tag): could not walk above $ancestor while checking the ancestors of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
       return 2
@@ -291,15 +291,14 @@ resolve_nonshim_python() {
   # Decided ONCE, here, before a single probe has executed. Asking after the
   # candidate has run reads whatever the candidate left behind: the previous
   # form ran this check after the exec, so a candidate could change what the
-  # check would see about itself (review of hstack#1611).
+  # check would see about itself (hstack#1611).
   # Status 2 is a DEGRADATION -- the skip question could not be answered -- and
   # is recorded rather than folded into the ordinary "confirmation required".
   # The resolution itself is NOT failed by it: confirming by re-execution is
   # the STRONGER check, so falling back to it is always a safe answer, and
   # failing here would refuse to resolve an interpreter on a host with an odd
   # `dirname`. What was wrong is that the fact reached no further than stderr,
-  # so a caller could not tell a degraded run from a fast one (review round 7
-  # of hstack#1611).
+  # so a caller could not tell a degraded run from a fast one (hstack#1611).
   local skip_confirm=1 skip_rc=0 degraded=""
   _nonshim_python_confirm_can_be_skipped "$start" "$ownership" || skip_rc=$?
   if [[ "$skip_rc" -eq 0 ]]; then
@@ -721,11 +720,11 @@ resolve_repo_arg_from_merge_args() {
         ;;
       *)
         # Delegated rather than listed again. Two hand-maintained lists of
-        # value-taking flags drift, and this one already had: the round-4 scan
-        # in ``main`` omitted ``-A``, which THIS list carried, so
-        # ``... -A --check-only`` read the author-email VALUE as the wrapper
-        # flag and returned a check-only verdict instead of merging
-        # (hstack#1594 review). One definition, both readers.
+        # value-taking flags drift, and this one already had: the scan in
+        # ``main`` once omitted ``-A``, which THIS list carried, so ``... -A
+        # --check-only`` read the author-email VALUE as the wrapper flag and
+        # returned a check-only verdict instead of merging (hstack#1594
+        # review). One definition, both readers.
         #
         # ``--repo``/``-R`` never reach here; their own arms above consume
         # their values, so the delegation cannot double-skip them.
@@ -912,7 +911,7 @@ fetch_private_base() {
   printf '%s' "$ref"
 }
 
-# Probe origin for the EXACT branch refs/heads/<base> (#5938 review round 2):
+# Probe origin for the EXACT branch refs/heads/<base> (#5938):
 # ``ls-remote --exit-code origin <base>`` also matched a TAG or any ref whose
 # name ENDS in <base>, reading an absent branch as present. Prints the verdict
 # on line 1: 0 the branch exists, 2 the probe succeeded and it does not, else
@@ -1051,7 +1050,7 @@ resolve_medium_blocks_merge() {
       # FAILED ls-tree (a tree-filtered partial clone whose lazy fetch failed, or
       # a network/auth error) into the same empty result as a genuinely-absent
       # path, then fell through to the strict default — silently guessing the
-      # base policy (hstack#1381 review MEDIUM). Capture stdout + rc separately;
+      # base policy (hstack#1381). Capture stdout + rc separately;
       # ls-tree's own stderr flows to the CI log for diagnosis.
       if tree_names="$(git -C "$repo_root" ls-tree --name-only "$read_ref" .hstack.yaml)"; then
         tree_rc=0
@@ -1140,7 +1139,7 @@ except ImportError:
     # PyYAML is a declared hstack dependency, so this only fires on a
     # misconfigured runner. Fail CLOSED to the strict default (block MEDIUM)
     # rather than a hand-rolled lexer that cannot match load_config across YAML's
-    # shape space (hstack#1381 rounds 2-5); the own-pr classifier does the same.
+    # shape space (hstack#1381); the own-pr classifier does the same.
     sys.stderr.write(
         "guarded-merge: PyYAML unavailable to resolve the base-owned "
         "review.medium_blocks_merge policy; failing CLOSED to the strict default "
@@ -1999,7 +1998,7 @@ verify_no_commit_lost_after_merge() {
 # and the ``-b`` is still value-taking, and because it ENDS the cluster it takes
 # the NEXT word. Enumerating whole spellings missed that -- ``-db --check-only``
 # gives gh a body of ``--check-only`` while the scanner read it as the wrapper
-# flag and skipped the merge (hstack#1594 review round 5).
+# flag and skipped the merge (hstack#1594).
 _MERGE_SHORT_VALUE_LETTERS="bFtRA"
 
 merge_arg_takes_a_separate_value() {
@@ -2399,16 +2398,16 @@ fetch_pr_review_comments_json() {
 # that blocks CI on every open PR in the fleet. Two byte-identical, test-locked
 # blocks are the smaller risk.
 disposition_digest_tool_path() {
-  local helper_dir=""
+  local helper_dir="" tool=""
   helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if [[ -f "${helper_dir}/agent-review.sh" ]]; then
-    printf '%s\n' "${helper_dir}/agent-review.sh"
-    return 0
-  fi
-  # A consumer that adopted only the ci template group carries the reviewer at
-  # .github/agent-review.sh instead. Neither path present is a refusal in the
-  # helper below, never a silent pass.
-  printf '%s\n' "${helper_dir}/../.github/agent-review.sh"
+  # The first copy whose parser has the mode (a consumer's own may lack it). One that grep fails on: a name no file has.
+  for tool in "${helper_dir}/agent-review.sh" "${helper_dir}/../.github/agent-review.sh"; do
+    [[ -f "$tool" ]] || continue
+    grep -e '^[[:space:]]*--disposition-issue-digest)' "$tool" >/dev/null && break
+    [[ $? == 1 ]] || { tool+="/(grep cannot read it)"; break; }  # the helper below then refuses and names it
+    tool+="/(it has no digest mode)"  # the last copy: refused and named too
+  done
+  printf '%s\n' "$tool"
 }
 
 verify_disposition_issue_digests() {
@@ -2452,7 +2451,7 @@ RUN_LINE = re.compile(r"^\*\*Run:\*\*[ \t]+(.+)", re.MULTILINE)
 # no run-id pattern here: a re-run reuses its run id across attempts, so run-id
 # equality proves nothing about WHICH attempt posted a comment, and accepting it
 # as a fallback let a superseded attempt digest stand in for the authoritative
-# one (hstack#1533 round 10). An unmatchable job id is an UNBOUND clearance.
+# one (hstack#1533). An unmatchable job id is an UNBOUND clearance.
 JOB_ID_IN_LINK = re.compile(r"/actions/runs/[0-9]+/job/([0-9]+)")
 # The Agent Review rollup rows the merge gate accepts as review authority. Kept
 # EQUAL to _AGENT_REVIEW_CHECK_NAMES / _MANUAL_AGENT_REVIEW_CHECK_NAMES in that
@@ -2472,7 +2471,7 @@ DISPOSITION_DIR = "docs/dispositions/"
 # issue-disposition class is decided by this pattern in both places: any OTHER
 # file under DISPOSITION_DIR -- a README, an index, a template -- gets no digest
 # from the reviewer, so requiring a binding for it would refuse a legitimate doc
-# PR forever with no way to satisfy the gate (hstack#1533 round 10).
+# PR forever with no way to satisfy the gate (hstack#1533).
 RECORD_RE = re.compile(r"^docs/dispositions/(\d+)(?:-[^/]*)?\.md$")
 # The verdict-body shapes and head-SHA lines the finding-aware merge gate accepts
 # as review authority, copied VERBATIM from that gate (a test compares each
@@ -2758,7 +2757,7 @@ def _review_row_recency(row):
     # GitHub ``startedAt`` timestamps are ISO-8601 UTC strings, so lexical
     # ordering is chronological.  Completion time and rollup array order do
     # not prove which attempt STARTED later and must never resolve conflicting
-    # verdicts (hstack#1392 review round 2).
+    # verdicts (hstack#1392).
     return row["started_at"]
 
 
@@ -2806,7 +2805,7 @@ def _select_fail_closed_review_row(rows):
             # same-timestamp manual blocker (e.g. an infrastructure FAILURE with
             # no deferral comment) that must fail closed. A manual review is not
             # part of the MEDIUM-deferral mechanism, so preferring it can only
-            # tighten the gate, never wave a block through (hstack#1392 HIGH 2).
+            # tighten the gate, never wave a block through (hstack#1392).
             (row["name"].strip().lower() in _MANUAL_AGENT_REVIEW_CHECK_NAMES)
             if has_blocker
             else (row["name"].strip().lower() not in _MANUAL_AGENT_REVIEW_CHECK_NAMES),
@@ -3023,7 +3022,7 @@ def gate_bound_verdict_candidates(bodies, pr_row):
     #                    publication from a stale verdict of an earlier review
     #                    of the same SHA.
     #
-    # Round 13 read that window proof as an identity and admitted every
+    # An earlier form read that window proof as an identity and admitted every
     # exact-head verdict under a SUCCESS status. It is not one. On a same-SHA
     # rerun whose own verdict is missing or deleted, the surviving older
     # digest-bearing PASS was then accepted, so restoring the disposed issue to
@@ -3384,7 +3383,7 @@ verify_disposition_digests_at_merge_boundary() {
 # at the call site, so nothing outside the script supplies it. It is read with
 # the read builtin rather than an external command: no PATH lookup stands
 # between this text and the isolated-mode interpreter that runs it
-# (hstack#1748 round 30).
+# (hstack#1748).
 _load_verdict_helpers_py() {
   VERDICT_HELPERS_PY=""
   # read -d '' stops only at a NUL, so it returns 1 at the end of the
@@ -3427,8 +3426,7 @@ def _verdict_body_is_for_head(body: str, head_sha: str) -> bool:
     A substring check for the canonical marker silently excluded every QTP
     verdict, whose header is ``Reviewed SHA:`` and whose sha may be
     ABBREVIATED. Those rows then appeared in no fingerprint set at all, so one
-    arriving after validation raised findings nothing could see (agent-review
-    HIGH on hstack#1748 round 10).
+    arriving after validation raised findings nothing could see (hstack#1748).
     """
     canonical = SHA_RE.search(body)
     if canonical is not None:
@@ -3448,15 +3446,15 @@ def _verdict_fingerprints(rows, head_sha: str) -> dict:
 
     Bodies, not just ids: an id watermark orders ARRIVALS and cannot see a row
     that was present at validation and EDITED afterwards to cite the
-    authoritative job and raise a new DESIGN_CONFLICT (hstack#1748 round 9).
+    authoritative job and raise a new DESIGN_CONFLICT (hstack#1748).
 
     A row whose id will not parse is keyed by its CONTENT instead of being
     dropped. Dropping it removed it from the recorded set and the current one
     alike, so it cancelled out and refused nothing — while the comment here
-    claimed it failed closed (hstack#1693 rule; agent-review MEDIUM on
-    hstack#1748 round 12). Keyed by content it participates: a new one is an
-    arrival, an unchanged one matches itself, an edited one is a vanish plus an
-    arrival. Every case that should refuse, refuses.
+    claimed it failed closed (hstack#1693 rule; hstack#1748). Keyed by content
+    it participates: a new one is an arrival, an unchanged one matches itself,
+    an edited one is a vanish plus an arrival. Every case that should refuse,
+    refuses.
     """
     seen = {}
     for row in rows:
@@ -3500,9 +3498,8 @@ def _verdict_effective_at(row) -> str:
     created_at therefore returned an empty instant at the boundary and a real
     one at the gate, so the digests could not agree and a discharge selected
     from a PR-review row was refused as edited every time -- the QTP-shaped
-    verdict surface became undischargeable (agent-review HIGH on hstack#1748
-    round 16). A normalised row still takes the created_at branch, so both
-    shapes now answer identically.
+    verdict surface became undischargeable (hstack#1748). A normalised row
+    still takes the created_at branch, so both shapes now answer identically.
     """
     created = str(
         row.get("created_at")
@@ -3523,8 +3520,8 @@ def _verdict_is_unedited(row) -> bool:
     the reviewer bot posted: a repo-write actor cannot POST a verdict (the
     author gate), but it CAN edit one, and an edit is exactly how a pre-signed
     body becomes the authoritative verdict at a second the actor picked
-    (agent-review DESIGN_CONFLICT on hstack#1748 round 18). So a discharge is
-    offered only on a row carrying its own proof of never having been edited.
+    (hstack#1748). So a discharge is offered only on a row carrying its own
+    proof of never having been edited.
 
     Fail-closed on every shape that cannot prove it: no created instant, and no
     updated instant at all. /pulls/N/reviews exposes NO edit signal -- a review
@@ -3553,7 +3550,7 @@ def _design_conflict_discharge_token(verdict_ref: str, review_body: str, effecti
     was false. A digest over bytes is computable by anyone who can choose the
     bytes: draft body B, get a signature over its token, then EDIT the
     authoritative verdict to exactly B, and the pre-dated sign-off clears a
-    conflict nobody read it against (agent-review HIGH on hstack#1748 r15).
+    conflict nobody read it against (hstack#1748).
 
     So the signed material carries what an actor cannot choose. effective_at is
     max(created_at, updated_at), assigned by GitHub on post and on every edit:
@@ -3564,11 +3561,11 @@ def _design_conflict_discharge_token(verdict_ref: str, review_body: str, effecti
 
     The instant alone still left two rows indistinguishable: two verdicts with
     identical bodies published within the same second digested to the SAME
-    token, so a signature for one discharged the other (agent-review HIGH on
-    hstack#1748 round 24). verdict_ref -- issue_comment:<id> or review:<id>,
-    the API identity GitHub allocates at create time and the one the final
-    boundary re-finds the row by -- is therefore the first bound field, and an
-    empty ref yields NO token: a verdict with no identity is never dischargeable.
+    token, so a signature for one discharged the other (hstack#1748). verdict_ref
+    -- issue_comment:<id> or review:<id>, the API identity GitHub allocates at
+    create time and the one the final boundary re-finds the row by -- is
+    therefore the first bound field, and an empty ref yields NO token: a verdict
+    with no identity is never dischargeable.
 
     Any statement signed against the older body-only token must be re-signed.
     That fails closed -- an old signature stops clearing a conflict, it never
@@ -3591,7 +3588,7 @@ def _parse_verdict_fingerprints(raw: str) -> dict:
     that compares against it. A lenient reading turned a malformed handoff into
     empty surfaces, so the boundary still refused, but it reported every verdict
     already on the head as newly ARRIVED and never named the broken record
-    (agent-review MEDIUM on hstack#1748 round 31). The ValueError message says
+    (hstack#1748). The ValueError message says
     exactly what is wrong, and each caller refuses with it.
     """
     try:
@@ -3839,7 +3836,7 @@ sys.stdout.write(value or "")')"; then
       --allowed-signers-sha256 "$operator_signers_sha256"
     )
   fi
-  # hstack#1748 round 5. The discharge is re-established here as the EXIT STATUS
+  # hstack#1748. The discharge is re-established here as the EXIT STATUS
   # of the signature check this boundary runs itself. Two facts have to hold, and
   # each is now proved where it is used.
   #
@@ -3850,10 +3847,10 @@ sys.stdout.write(value or "")')"; then
   #    finding-aware gate first filters same-head reviews to the authoritative CI
   #    attempt, and this block did not, so a later unbound review carrying a
   #    DUPLICATE of the original text digested to the token the signature already
-  #    carries and masked an edit of the real verdict (agent-review HIGH on
-  #    hstack#1748). Verdict SELECTION now happens in exactly one place -- the
-  #    finding-aware gate, the only code that can apply the job/run-attempt
-  #    binding. This boundary re-finds; it does not re-choose.
+  #    carries and masked an edit of the real verdict (hstack#1748). Verdict
+  #    SELECTION now happens in exactly one place -- the finding-aware gate, the
+  #    only code that can apply the job/run-attempt binding. This boundary
+  #    re-finds; it does not re-choose.
   #
   # 2. A signature over THAT verdict still verifies. The verifier is TOLD the
   #    token it must find, so the answer arrives as its own exit status, computed
@@ -3881,7 +3878,7 @@ import sys
 
 # The verdict helpers this program shares with the other merge boundary are
 # defined ONCE, in _load_verdict_helpers_py; the script sets VERDICT_HELPERS_PY
-# from that text at the call site (hstack#1748 round 30).
+# from that text at the call site (hstack#1748).
 exec(compile(os.environ["VERDICT_HELPERS_PY"], "<verdict-helpers>", "exec"))
 
 
@@ -3904,8 +3901,8 @@ def _authenticated_bytes(path: str, label: str, expected_sha256: str) -> bytes:
     and did check its digest. Two unsynchronised reads of one path is a swap
     window: a watcher could serve the OLD verdict to this check and restore the
     fresh bytes before the verifier ran, so an edited DESIGN_CONFLICT passed
-    both without a signature over its current token (agent-review HIGH on
-    hstack#1748 round 7). Both readers now demand the SAME bytes.
+    both without a signature over its current token (hstack#1748). Both readers
+    now demand the SAME bytes.
     """
     try:
         with open(path, "rb") as raw_handle:
@@ -3992,39 +3989,37 @@ if len(matches) != 1:
 # be byte-identical and its signature still verify while ANOTHER verdict for this
 # same head has appeared, or one that was already here has been edited, and
 # raised a new DESIGN_CONFLICT -- the stale token then clears a merge nobody
-# signed off on (agent-review HIGHs on hstack#1748 rounds 7, 8 and 9).
+# signed off on (hstack#1748).
 #
 # THE QUESTION IS "IS THE VERDICT PICTURE STILL THE ONE WE DECIDED ON", NOT
 # "WHICH ROW WINS". That distinction is the whole point: selection belongs to
 # the finding-aware gate, the only code that can apply the job/run-attempt
-# binding, and duplicating that rule here is what round 5's HIGH was about.
+# binding, and duplicating that rule here is the defect this avoids.
 #
 # Four rounds were spent tuning a RULE for this boundary before the question was
 # changed instead:
 #
-#   Round 5: re-selecting a verdict here let a row the gate had discarded decide
-#            the merge.
-#   Round 7: re-finding only the recorded row could not see a later verdict on
-#            the same job.
-#   Round 8: scoping the scan to that row's surface and job id missed a rerun
-#            under a new job id, and refused forever on an OLDER same-job row
-#            that had been present all along and was legitimately passed over.
-#   Round 9: a highest-id WATERMARK sees arrivals but not EDITS -- a row present
-#            at validation can be rewritten afterwards to cite the authoritative
+#   Re-selecting a verdict here let a row the gate had discarded decide
+#            the merge. Re-finding only the recorded row could not see a later
+#   verdict on the same job. Scoping the scan to that row's surface and job id
+#   missed a rerun under a new job id, and refused forever on an OLDER same-job
+#            row that had been present all along and was legitimately passed
+#            over. A highest-id WATERMARK sees arrivals but not EDITS -- a row
+#   present at validation can be rewritten afterwards to cite the authoritative
 #            job, and its id never moves.
 #
 # No rule of that shape can win. Narrow enough not to re-select is too narrow to
-# see a new verdict; wide enough to see one IS a second selector, which is
-# round 5's finding again; and any rule keyed on identity alone is blind to a
-# rewrite. So the gate publishes exactly WHAT IT SAW -- every verdict-shaped row
-# by id and by body digest -- and this boundary refuses unless that set is
-# unchanged. Arrivals, edits and disappearances are all just set differences.
-# It needs no notion of authority, so it is not a second selector, and it covers
-# both surfaces and any job id because it never looks at either.
+# see a new verdict; wide enough to see one IS a second selector, which is the
+# same defect again; and any rule keyed on identity alone is blind to a rewrite.
+# So the gate publishes exactly WHAT IT SAW -- every verdict-shaped row by id
+# and by body digest -- and this boundary refuses unless that set is unchanged.
+# Arrivals, edits and disappearances are all just set differences. It needs no
+# notion of authority, so it is not a second selector, and it covers both
+# surfaces and any job id because it never looks at either.
 #
 # Content, not author: naming the reviewer's bot logins here would rebuild the
 # second selector. Comparing against what the gate SAW is what makes a content
-# test safe -- round 5's unbound decoy is in the recorded set, so it is not a
+# test safe -- an unbound decoy is in the recorded set, so it is not a
 # change.
 
 
@@ -4033,9 +4028,9 @@ def _describe_changes(recorded: dict, current: dict) -> list:
     """Ids of every row that arrived, changed body, or vanished.
 
     Deliberately UNORDERED: it walks both mappings in the order the rows were
-    fetched. Ordering at this boundary is selection by another name -- the thing
-    round 5's HIGH was about -- so the guard test forbids it, and a diagnostic
-    is not a good enough reason to introduce the machinery.
+    fetched. Ordering at this boundary is selection by another name -- the
+    defect this avoids -- so the guard test forbids it, and a diagnostic is not
+    a good enough reason to introduce the machinery.
     """
     changes = []
     for row_id, digest in current.items():
@@ -4304,7 +4299,7 @@ urgent_lane_admit() {
   # A verdict is an issue comment or a PR review object (hstack#651): the lane reads both lists.
   printf '[%s,%s]' "$comments_json" "$reviews_json" >"$comments_file"
   # The lane's own words (the clause it refused on) are captured, replayed on
-  # stderr and carried into the --check-only blocker (review MEDIUM on #6657).
+  # stderr and carried into the --check-only blocker (#6657).
   diagnostic="$({ urgent_lane_default_branch_check "$repo_full_name" "$base_ref_name" \
     && urgent_lane_extract_tree "$(git rev-parse --show-toplevel)" "$base_sha" >/dev/null \
     && urgent_lane_run check "$pr_number" "$repo_full_name" "$base_ref_name" "$base_sha" "$pr_json" \
@@ -4386,13 +4381,13 @@ main() {
   # of an env-readable mode switch is "the merge you believed happened did not",
   # which is the worst possible way for the fleet merge gate to be wrong. Absent
   # the flag the behaviour is a normal merge, whatever the environment holds
-  # (hstack#1594 MEDIUM).
+  # (hstack#1594).
   #
   # The scan is ARITY-AWARE and stops at ``--``. A bare token scan also matched
   # the VALUE of a forwarded gh flag: ``--body --check-only`` asks gh for that
   # literal merge body, and reading it as the wrapper flag put the run into
   # check-only mode, returned 0, and never merged -- a merge the caller believed
-  # had happened, silently not happening (hstack#1594 HIGH). Only a token in
+  # had happened, silently not happening (hstack#1594). Only a token in
   # OPTION position can select the mode now.
   local check_only_mode=0 urgent_lane_mode=0 urgent_auto_requested=0
   local -a _guarded_args=()
@@ -4474,14 +4469,13 @@ main() {
     # The hold is a MERGE VERDICT, not an operational error, so a check-only
     # caller gets it as JSON rather than the legacy line. Without this the
     # documented rc=9 input emitted unparseable text and every JSON reporter
-    # broke on the one refusal it is most likely to meet (round-2 HIGH on
-    # hstack#1588).
+    # broke on the one refusal it is most likely to meet (hstack#1588).
     #
     # The stderr diagnostic is emitted BEFORE the check-only report, because
     # ``emit_check_only_report`` exits: leaving it below meant a check-only run
     # returned 9 with the reason on JSON stdout and NOTHING on the diagnostic
     # log surface an operator or a daemon log reads. Both surfaces are required
-    # (hstack#1594 MEDIUM). Only the legacy ``held=do-not-merge`` STDOUT line
+    # (hstack#1594). Only the legacy ``held=do-not-merge`` STDOUT line
     # stays below, so a check-only stdout remains pure JSON.
     printf 'REFUSED: PR #%s carries do-not-merge (operator hold). Remove the label to release.\n' "$pr_number" >&2
     if [[ "$check_only_mode" == "1" ]]; then
@@ -4879,7 +4873,7 @@ sys.stdout.write(value or "")')"; then
     # The body and signers snapshots are NOT deleted here any more. A
     # DESIGN_CONFLICT discharge is decided by re-running this same authenticated
     # verify with the demanded token once the finding-aware gate has produced it
-    # (hstack#1748 round 5), and that re-run reads the identical inputs, each
+    # (hstack#1748), and that re-run reads the identical inputs, each
     # still pinned by the sha256 already computed above. Both files are released
     # by ``cleanup_validation_files`` instead.
     if [[ "$operator_signoff_rc" -ne 0 ]]; then
@@ -4931,7 +4925,7 @@ sys.stdout.write(value or "")')"; then
       "$redirect_entry_ingest_py" >&2
     exit 1
   fi
-  # Round 6 of #4704: the ONE finding-record extraction, shared with the
+  # #4704: the ONE finding-record extraction, shared with the
   # deferral originals manifest writers. Refused by name when missing.
   local verdict_finding_records_py
   verdict_finding_records_py="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/_own_pr_review_state_records.py"
@@ -5011,7 +5005,7 @@ from pathlib import Path
 from typing import Optional
 # The verdict helpers this program shares with the other merge boundary are
 # defined ONCE, in _load_verdict_helpers_py; the script sets VERDICT_HELPERS_PY
-# from that text at the call site (hstack#1748 round 30).
+# from that text at the call site (hstack#1748).
 exec(compile(os.environ["VERDICT_HELPERS_PY"], "<verdict-helpers>", "exec"))
 # The tests-green predicate is shared with the pre-push unconsummatable-deferral
 # probe, so the two cannot disagree about which head this gate accepts
@@ -5046,7 +5040,7 @@ _gbr_spec = importlib.util.spec_from_file_location(
 )
 _gbr = importlib.util.module_from_spec(_gbr_spec)
 _gbr_spec.loader.exec_module(_gbr)
-# Round 6 of #4704: the ONE finding-record extraction, shared with the
+# #4704: the ONE finding-record extraction, shared with the
 # deferral originals manifest. Loaded by the path bash resolved beside this
 # script, never from sys.path.
 _vfr_spec = importlib.util.spec_from_file_location(
@@ -5275,7 +5269,7 @@ _ACTIONS_JOB_ID_RE = re.compile(r"/actions/runs/\d+/job/(\d+)")
 # run), which is strictly better than dropping to the time-window when attempts
 # overlap. A job-id match, when both sides carry one, always takes precedence.
 _ACTIONS_RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
-# hstack#1392 (HIGH): the job/run id of the comment MUST be read ONLY from the
+# hstack#1392: the job/run id of the comment MUST be read ONLY from the
 # dedicated ``**Run:**`` metadata line that agent-review.sh emits — never from
 # the whole verdict body. The body also contains LLM-authored FINDINGS that can
 # QUOTE an unrelated ``.../actions/runs/<r>/job/<j>`` URL (e.g. a finding citing
@@ -5359,7 +5353,7 @@ _AGENT_REVIEW_CHECK_NAMES = {"agent pr review", "agent-review", "agent review"}
 # the bare ``agent pr review`` automatic match above). QTP instead creates its
 # dispatch check-run via the API with the composite ``Agent PR Review / review``
 # name (QTP#1155). Recognize BOTH so a newer manual re-review is honored on every
-# consumer, not only the composite-named one (hstack#1392 review HIGH 3).
+# consumer, not only the composite-named one (hstack#1392).
 _MANUAL_AGENT_REVIEW_CHECK_NAMES = {
     "agent pr review / review",
     "agent pr review (manual)",
@@ -5373,7 +5367,7 @@ def _review_row_recency(row):
     # GitHub ``startedAt`` timestamps are ISO-8601 UTC strings, so lexical
     # ordering is chronological.  Completion time and rollup array order do
     # not prove which attempt STARTED later and must never resolve conflicting
-    # verdicts (hstack#1392 review round 2).
+    # verdicts (hstack#1392).
     return row["started_at"]
 
 
@@ -5421,7 +5415,7 @@ def _select_fail_closed_review_row(rows):
             # same-timestamp manual blocker (e.g. an infrastructure FAILURE with
             # no deferral comment) that must fail closed. A manual review is not
             # part of the MEDIUM-deferral mechanism, so preferring it can only
-            # tighten the gate, never wave a block through (hstack#1392 HIGH 2).
+            # tighten the gate, never wave a block through (hstack#1392).
             (row["name"].strip().lower() in _MANUAL_AGENT_REVIEW_CHECK_NAMES)
             if has_blocker
             else (row["name"].strip().lower() not in _MANUAL_AGENT_REVIEW_CHECK_NAMES),
@@ -5495,10 +5489,10 @@ agent_review_rollup_entry = _select_authoritative_review_row(
 # id paths, this fallback NEVER merges a newer attempt over an unresolved older
 # one — overlap always fails closed (hstack#1395).
 #
-# hstack#1392 (HIGH 2): the reference time is the CheckRun attempt start OR, for a
+# hstack#1392: the reference time is the CheckRun attempt start OR, for a
 # SUCCESS StatusContext authority (which carries no attempt-start and no job-id
-# detailsUrl), its publication time. Requiring a CheckRun here (as the round-1
-# code did) made a lone legacy ``agent-review`` StatusContext SUCCESS + its valid
+# detailsUrl), its publication time. Requiring a CheckRun here (as the first code
+# did) made a lone legacy ``agent-review`` StatusContext SUCCESS + its valid
 # exact-head bot PASS comment rejected as unbound, breaking the status-only
 # fallback the gate promises.
 #
@@ -5508,8 +5502,8 @@ agent_review_rollup_entry = _select_authoritative_review_row(
 # a SUCCESS that is harmless (the status already says pass, and any bound
 # HIGH/MEDIUM only tightens the gate), but for a non-SUCCESS it would let a stale
 # deferral comment authenticate the failure. A non-SUCCESS StatusContext
-# therefore stays fail-closed (ref time empty → unbound), preserving the
-# round-1 protection.
+# therefore stays fail-closed (ref time empty → unbound), preserving the first
+# protection.
 _selected_authority_ref_time = (
     agent_review_rollup_entry["started_at"]
     if agent_review_rollup_entry
@@ -5958,7 +5952,7 @@ def _closed_by_current_merged_pr(
         # comment. A PR created after this deferral was filed was necessarily
         # produced FOR the current findings. A stale fixer OPENED for an
         # EARLIER head (created before this defer) can still MERGE after it, so
-        # mergedAt alone is insufficient (hstack#1104 HIGH-2 round-2): an old
+        # mergedAt alone is insufficient (hstack#1104): an old
         # fixer cannot have been OPENED after a defer that did not yet exist.
         # ISO-8601 ``Z`` timestamps compare correctly as strings (fixed-width,
         # UTC); ``>=`` lets a PR opened in the same second as the defer pass.
@@ -6061,12 +6055,12 @@ def _verify_deferral_target(
           ``deferred-medium`` label fires ``a follow-up PR`` to produce the real-fix
           PR, so a cross-link to a non-``deferred-medium`` issue (a malformed or
           hand-written reference) means the fix workflow never runs and the
-          deferral is untracked — refuse it (hstack#1104 agent-review MEDIUM).
+          deferral is untracked — refuse it (hstack#1104).
           ``the deferred-medium follow-up`` ALSO refuses an ownerless issue, so an
           ownerless ``deferred-medium`` issue would pass the label check yet produce
-          no fix — require a resolvable owner too (hstack#1104 agent-review
-          HIGH-1). The Source SHA match prevents a stale or unrelated OPEN
-          issue from satisfying the parent merge gate.
+          no fix — require a resolvable owner too (hstack#1104). The Source SHA
+          match prevents a stale or unrelated OPEN issue from satisfying the parent
+          merge gate.
         - CLOSED: accepted ONLY when the close is CURRENT for the deferred
           findings. CLOSED nominally means the real-fix PR auto-produced by
           ``a follow-up PR`` already landed and closed the issue (terminal
@@ -6074,7 +6068,7 @@ def _verify_deferral_target(
           in-flight fixer PR (started for an EARLIER head) can close a tracking
           issue that was just refreshed for the CURRENT head — the gate would
           then read CLOSED and merge the parent before the re-triggered fix for
-          the current findings lands (hstack#1104 agent-review HIGH-2). The
+          the current findings lands (hstack#1104). The
           close is accepted only when BOTH hold:
             (a) the issue body ``**Source SHA:**`` equals the parent defer
                 comment ``**Source SHA:**`` (the refreshed body still
@@ -6222,7 +6216,7 @@ def _verify_deferral_target(
         # label is the tracking marker that a MEDIUM was deferred; without it a
         # cross-link to an arbitrary OPEN/CLOSED issue (malformed or
         # hand-written) would satisfy the gate while the deferral stays
-        # untracked (hstack#1104 agent-review MEDIUM). No owner / no auto-fixer
+        # untracked (hstack#1104). No owner / no auto-fixer
         # is required (operator directive 2026-07-21: medium-defer is codex-free
         # — a plain ``deferred-medium`` tracking issue is the whole artifact; the
         # deferred finding is resolved by a later follow-up PR at the discretion
@@ -6315,7 +6309,7 @@ def _verify_deferral_target(
         # ``[foo.py:10] alpha extended``, so repeating only the longer record
         # could falsely discharge both findings. Counter subtraction gives an
         # exact multiset comparison while preserving duplicate co-located
-        # findings (hstack#1428 round-6 HIGH).
+        # findings (hstack#1428).
         required_citations = [c for c in (required_finding_citations or []) if c]
         observed_citations = _extract_finding_citations(deferred_body)
         missing_citations = sorted(
@@ -6568,7 +6562,7 @@ def _verify_hstack_sync_redirect_issues(
     for index, entry in enumerate(redirect_entries):
         if index in matched_entries:
             continue
-        # PER-ENTRY, never body-wide (hstack#1507 round 27): an entry with an empty or withheld title had no exact bytes
+        # PER-ENTRY, never body-wide (hstack#1507): an entry with an empty or withheld title had no exact bytes
         # for the sizing to drop. redirect_entry_ingest records which entries lost theirs.
         lossy_note = (
             " NOTE: this verdict comment dropped the exact-bytes suggested-issue title channels for size, and THIS "
@@ -6620,8 +6614,8 @@ def _extract_medium_section(body: str) -> str:
 # The finding-record extraction (citation regex, severity denylist, record
 # boundaries) lives in _own_pr_review_state_records.py, loaded above from
 # beside this script: the deferral originals manifest reads a verdict with
-# the SAME records this filing check validates (round 6 of #4704,
-# hstack#1428, hstack#3375).
+# the SAME records this filing check validates (#4704, hstack#1428,
+# hstack#3375).
 _FINDING_CITATION_RE = _vfr.FINDING_CITATION_RE
 _SEVERITY_TOKEN_RE = _vfr.SEVERITY_TOKEN_RE
 _extract_finding_citations = _vfr.extract_finding_citations
@@ -6697,7 +6691,7 @@ _selected_review_attempt_job_id = (
     if _selected_authority_is_check_run and agent_review_rollup_entry
     else ""
 )
-# The COARSER run-id fallback (hstack#1392 HIGH 1): used only when the comment
+# The COARSER run-id fallback (hstack#1392): used only when the comment
 # carries no job id (e.g. the reviewer token lacked ``actions: read`` and could
 # not resolve the job id, so it emitted a run-only link). Run-id binding pins the
 # comment to the right RUN — it cannot distinguish attempts, but that is strictly
@@ -6766,7 +6760,7 @@ for source_index, comment in enumerate(_iter_sources):
     every_same_sha_review.append(
         (created_at, source_index, body, max(created_at, updated_at))
     )
-    # hstack#1392 (HIGH): read the job/run id ONLY from the dedicated
+    # hstack#1392: read the job/run id ONLY from the dedicated
     # ``**Run:**`` metadata line, never the whole body — a finding quoting a
     # different ``/actions/runs/<r>/job/<j>`` URL must not be mistaken for the
     # attempt id of this comment. When no ``**Run:**`` line exists (legacy comment
@@ -6820,8 +6814,7 @@ for source_index, comment in enumerate(_iter_sources):
         # IS job-precise, a run-only same-run comment instead degrades to the
         # publication-window proof below — ``GITHUB_RUN_ID`` is reused across
         # reruns, so a shared run id cannot authenticate one attempt over another,
-        # and the window proof fails closed on any attempt overlap (hstack#1392
-        # HIGH 1).
+        # and the window proof fails closed on any attempt overlap (hstack#1392).
         _comment_bound = _comment_run_id == _selected_review_attempt_run_id
     elif _selected_review_comment_window_required:
         _comment_bound = _selected_review_comment_window_proven and not (
@@ -6838,7 +6831,7 @@ for source_index, comment in enumerate(_iter_sources):
     else:
         _comment_bound = True
     if not _comment_bound:
-        # Record the observed id (hstack#1392 MEDIUM) so the refusal below can
+        # Record the observed id (hstack#1392) so the refusal below can
         # name the id mismatch, not just report generic "overlap".
         _observed_comment_id = _comment_job_id or (
             f"run:{_comment_run_id}" if _comment_run_id else "none"
@@ -6876,7 +6869,7 @@ for source_index, comment in enumerate(_iter_sources):
     # ``updated_at`` as the tiebreaker reopens the same failure mode
     # at second-granularity (an older comment edited later wins the
     # secondary sort against a same-second newer comment) — see
-    # hstack#432 round-2 review.
+    # hstack#432.
     same_sha_reviews.append((created_at, source_index, body, effective_at))
 
 # Pick the LATEST by creation time, with ``source_index`` (gh API
@@ -6910,8 +6903,8 @@ def _verdict_row_ref(source_index: int) -> str:
     freshly fetched snapshot in order to notice an edit under the signature, and
     it must not re-SELECT one of its own: this is the only place that can apply
     the job/run attempt binding, and a later unbound duplicate of the original
-    text would otherwise be picked and mask the edit (agent-review HIGH on
-    hstack#1748). So the row is named by its API id.
+    text would otherwise be picked and mask the edit (hstack#1748). So the row
+    is named by its API id.
 
     An empty result means no usable identity, which the final boundary treats as
     a refusal rather than as permission to re-select.
@@ -7093,7 +7086,7 @@ deferral_anchor_effective_at = matching_review_effective_at
 # When the anchor is based on an EDIT (findings could have changed AT that
 # second), the defer must be STRICTLY after it: at second precision a defer
 # sharing that same second as the edit cannot be proven to post-date the
-# revised findings, so it fails closed (hstack#1428 round-5 HIGH-1). The
+# revised findings, so it fails closed (hstack#1428). The
 # unedited case keeps the inclusive ``>=`` so a legitimate same-second defer on
 # the ORIGINAL review is accepted.
 deferral_anchor_requires_strict = False
@@ -7128,7 +7121,7 @@ if matching_review_body is not None:
         deferral_anchor_effective_at, deferral_anchor_requires_strict = _dan.medium_anchor(matching_records)
 
 ultramerge_deferral_anchor_effective_at = matching_review_effective_at
-# Same strict-on-edit rule as the MEDIUM anchor (hstack#1428 round-5 HIGH-1),
+# Same strict-on-edit rule as the MEDIUM anchor (hstack#1428),
 # and MORE important here: the ultramerge caller passes NO citation list, so
 # there is no finding-content backstop — the anchor is the only guard that a
 # same-second-as-edit HIGH defer does not waive post-edit findings.
@@ -7164,7 +7157,7 @@ current_redirect_entries_omitted = ""
 # with no matching review verdict never enters the block that computes
 # them, and an unbound name there is a crash instead of a verdict.
 design_conflict_discharge_token = ""
-# hstack#1748 round 5: this gate no longer DECIDES the discharge, because it
+# hstack#1748: this gate no longer DECIDES the discharge, because it
 # cannot decide it honestly. The token is a digest of the verdict THIS code
 # selects, so it does not exist until this code has run -- which is why the
 # earlier shape had the verifier dump its verified statements to a file and
@@ -7179,13 +7172,13 @@ design_conflict_error_index = None
 # The agent-review CHECK rows a pending DESIGN_CONFLICT discharge also answers.
 # A DESIGN_CONFLICT verdict renders the review check COMPLETED/FAILURE, so a
 # discharge that removed only the finding-level blocker left the check error
-# standing and the signed PR still unmergeable (agent-review HIGH on
-# hstack#1748 round 28). Every sibling answer to a failed review -- ultramerge,
-# hstack-sync redirect, medium-only deferral -- clears the check at both sites.
-# This one cannot clear it HERE: the discharge is decided by the caller, which
-# alone holds the verifier exit status. So the gate records WHICH check errors
-# the discharge would answer, and the caller removes them together with the
-# finding-level blocker only after the signature naming the verdict verifies.
+# standing and the signed PR still unmergeable (hstack#1748). Every sibling
+# answer to a failed review -- ultramerge, hstack-sync redirect, medium-only
+# deferral -- clears the check at both sites. This one cannot clear it HERE:
+# the discharge is decided by the caller, which alone holds the verifier exit
+# status. So the gate records WHICH check errors the discharge would answer,
+# and the caller removes them together with the finding-level blocker only
+# after the signature naming the verdict verifies.
 #
 # Why this is safe: HIGH and MEDIUM each still raise their own finding-level
 # error, which the discharge never touches, so dropping the check row can only
@@ -7205,7 +7198,7 @@ def _record_if_discharge_answers_check(name: str, status: str, conclusion: str) 
     ):
         design_conflict_check_error_indices.append(len(errors))
 # The body-wide "channels were dropped" flag used to live here and be handed to
-# every consumer of it. It is gone (hstack#1507 round 27): whether a title is a
+# every consumer of it. It is gone (hstack#1507): whether a title is a
 # lossy recovery is a PER-ENTRY fact, redirect_entry_ingest records it on each
 # entry from the producer markers, and a body-wide flag can only be true of the
 # body while false of the entry a message attaches it to.
@@ -7394,17 +7387,17 @@ if matching_review_body is not None and not INFRASTRUCTURE_TITLE_RE.match(
             and design_conflict_n == 0
         ):
             agent_review_hstack_sync_redirected = True
-            # hstack#1507 round 20 MEDIUM. The degradation was surfaced ONLY when
+            # hstack#1507. The degradation was surfaced ONLY when
             # a match failed, so the case that actually merges -- every cited
             # issue matched, on titles recovered from the lossy rendered cell --
             # disclosed nothing at all. A merge that SUCCEEDED on lossy titles is
             # exactly the case the inventory rule covers: if it can change what a
             # consumer files or matches, it has to be visible.
-            # PER-ENTRY, not body-wide (hstack#1507 round 27 MEDIUM). This said
+            # PER-ENTRY, not body-wide (hstack#1507). This said
             # EVERY matched title came from the lossy cell, which is false for an
             # entry marked redirect-title-empty or redirect-title-withheld: those
-            # never had exact bytes for the sizing to drop, and the filer stopped
-            # saying otherwise a round ago while this copy kept the old wording.
+            # never had exact bytes for the sizing to drop, and the filer had
+            # stopped saying otherwise while this copy kept the old wording.
             # The same message in two places, one corrected and its pair left
             # behind -- the half-guard shape, and a small instance of the
             # pairs-must-agree argument in hstack#1616.
@@ -7647,8 +7640,8 @@ if matching_review_body is not None and not INFRASTRUCTURE_TITLE_RE.match(
             # is unforgeable material ONLY while the row is the one the reviewer
             # bot posted. Editing is the one write a repo-write actor still has
             # over it, so an editable verdict is refused a discharge outright
-            # rather than being defended by a freshness comparison -- the lever
-            # rounds 15 to 18 proved has no satisfying value (hstack#1748).
+            # rather than being defended by a freshness comparison -- a lever
+            # that has no satisfying value (hstack#1748).
             errors.append(
                 f"Agent Review for head {head_sha[:8]} has DESIGN_CONFLICT={design_conflict_n} "
                 f"and a VERIFIED operator sign-off, but the authoritative verdict "
@@ -8199,7 +8192,7 @@ elif (
 # A genuinely red TEST lane still refuses — see
 # test_tests_green_gate_deferral_does_not_waive_red_lane.
 # The row-level predicate -- the review exemption (the manual-dispatch names
-# only as a CheckRun, hstack#1392 HIGH 2), the consumer exemption and its
+# only as a CheckRun, hstack#1392), the consumer exemption and its
 # never-waive-red invariant (hstack#1414), the focus waive-FAILED knob and its
 # protected prefixes (hstack#1919), and same-head twin supersession
 # (hstack#1879) -- lives in tests_green_predicate.py beside this script. The
@@ -8435,7 +8428,7 @@ _payload = {
     # EXACTLY what this gate saw present itself as a verdict, by id and by body
     # digest. The final boundary refuses unless that set is unchanged, which is
     # the only question it can answer without owning a selection rule of its own
-    # (hstack#1748 rounds 5/7/8/9). Digests, not a highest-id mark: an ARRIVAL
+    # (hstack#1748). Digests, not a highest-id mark: an ARRIVAL
     # and an EDIT of a row that was already there are both ways a signature can
     # be made to speak for findings it never saw.
     "design_conflict_verdict_fingerprints": {
@@ -8451,7 +8444,7 @@ print(json.dumps(_payload))
 PY
 )"
 
-  # hstack#1748 round 5 -- the DESIGN_CONFLICT discharge decision.
+  # hstack#1748 -- the DESIGN_CONFLICT discharge decision.
   #
   # The gate above cannot make this call itself: the token it must see is a
   # digest of the verdict IT selects, so the token does not exist until it has
@@ -8459,7 +8452,7 @@ PY
   # the statements it had verified into a temporary file, and searching that file
   # for the token after the verifier exited. The file is same-UID writable and
   # nothing re-authenticated it, so a watcher could write the token into it and
-  # clear a DESIGN_CONFLICT nobody signed for (agent-review HIGH on hstack#1748).
+  # clear a DESIGN_CONFLICT nobody signed for (hstack#1748).
   #
   # So the gate publishes the token instead of consuming a claim about it, and
   # the discharge is decided HERE by re-running the SAME authenticated verify
@@ -8492,7 +8485,7 @@ print(value if isinstance(value, str) else "")')"
     # discharge is pending, the one case the final boundary consumes it. A
     # malformed set is a gate defect and is refused HERE, by name, rather than
     # carried forward as empty surfaces that the boundary would later report as
-    # newly arrived verdicts (agent-review MEDIUM on hstack#1748 round 31).
+    # newly arrived verdicts (hstack#1748).
     if ! validation_verdict_fingerprints="$(printf '%s' "${validation}" | \
       VERDICT_HELPERS_PY="$VERDICT_HELPERS_PY" python3 -c 'import json, os, sys
 exec(compile(os.environ["VERDICT_HELPERS_PY"], "<verdict-helpers>", "exec"))
@@ -8626,7 +8619,7 @@ print(sha)')"; then
   # the expected and the observed value -- reaches BOTH surfaces: stderr
   # verbatim, as before, and the structured blocker a --check-only consumer
   # reads. The placeholder "(diagnostic on stderr)" told a dashboard nothing
-  # (hstack#1594 MEDIUM).
+  # (hstack#1594).
   local boundary_diag_file=""
   if [[ "$validation_ok" == "true" ]]; then
     boundary_diag_file="$(mktemp)"

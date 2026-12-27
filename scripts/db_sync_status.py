@@ -151,8 +151,8 @@ def write_status(path: Path, document: dict[str, object]) -> None:
     Staged under a UNIQUE name: the fixed `.json.new` was shared by a manual run
     overlapping a scheduled tick, so two writers interleaved into one file and
     either one rename failed after the tick's work was done or malformed JSON
-    became `status.json`, which every later tick then refused (round 9 of
-    hstack#1774, the same class as round 8's staging). Removed on any failure.
+    became `status.json`, which every later tick then refused (hstack#1774).
+    Removed on any failure.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".new")

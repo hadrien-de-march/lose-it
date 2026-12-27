@@ -137,7 +137,7 @@ def register_ultramerge_overrides(
     Best-effort: a ``gh`` transport error logs a warning and returns
     an empty list rather than crashing the poll loop. State-file write errors
     are NOT swallowed: they propagate so the daemon surfaces a
-    genuinely broken state dir loudly (hstack#819 round-1 MEDIUM).
+    genuinely broken state dir loudly (hstack#819).
     """
     daemon_owner = normalize_agent_identity(daemon_agent)
     if owner_scoped and not daemon_owner:
@@ -167,8 +167,7 @@ class GhEnumerationTransientError(RuntimeError):
     schema-shape failure so the daemon's run-loop fallback path can
     swallow only TRANSIENT errors and keep operating on the persisted
     watch set, while structural / schema-changed enumeration breakage
-    still propagates and surfaces as a HARD failure (hstack#387 round-1
-    review MEDIUM)."""
+    still propagates and surfaces as a HARD failure (hstack#387)."""
 
 
 def gh_open_pr_list() -> list[dict[str, Any]]:
@@ -304,11 +303,10 @@ def retire_stale_persisted_refs(state_dir: str, stale_sorted: list[int]) -> None
 
     Per-PR ordering: delete the on-disk state file FIRST, then remove
     from watch_refs only if the delete succeeded. Bulk
-    ``remove_watch_refs`` followed by per-PR delete (the round-2
-    review MEDIUM) leaves an orphaned ``pr_*.json`` on disk forever
-    if any single delete raises OSError, because the PR is already
-    gone from watch_refs and the next pass won't re-enter this
-    cleanup loop.
+    ``remove_watch_refs`` followed by per-PR delete leaves an
+    orphaned ``pr_*.json`` on disk forever if any single delete
+    raises OSError, because the PR is already gone from watch_refs
+    and the next pass won't re-enter this cleanup loop.
     """
     logger.info(
         "Retiring %d stale persisted PR ref(s) from watch state "

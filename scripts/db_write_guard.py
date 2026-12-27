@@ -106,12 +106,12 @@ def read_lease_without_exiting(dataset: str, source: dict[str, str]) -> tuple[Le
     carried in the verdict rather than lost with the exit.
     """
     # PUBLIC because the sync agent and `--reseed` read leases too, and each read
-    # through the exiting CLI reader aborted a whole tick on one bad lease (round 2
-    # of hstack#1774). One non-exiting reader, three callers.
+    # through the exiting CLI reader aborted a whole tick on one bad lease
+    # (hstack#1774). One non-exiting reader, three callers.
     #
     # TAKEN AS A VALUE, PER THREAD: `redirect_stderr` swapped the process-wide
     # stream, so two request threads could leave `sys.stderr` pointing at a
-    # dead buffer (round 8). The reader's refusal carries its own sentence.
+    # dead buffer. The reader's refusal carries its own sentence.
     was_quiet = getattr(QUIET, "on", False)
     QUIET.on = True
     try:
@@ -186,7 +186,7 @@ def _refuse_holderless(dataset: str, lease: Lease) -> Verdict | None:
     if not isinstance(holder, str) or not holder:
         # There is no `active` field in this lease model — an earlier version of
         # this guard required one, and so refused every legitimate holder
-        # (round 1 of hstack#1774). A lease HOLDS or it does not, and that is the
+        # (hstack#1774). A lease HOLDS or it does not, and that is the
         # `holder` field.
         return Verdict(
             False,
@@ -208,10 +208,10 @@ def _refuse_not_writer(dataset: str, host: str, lease: Lease, now: float | None)
         )
     # NOT optional. This read `now is not None`, and the CLI calls `evaluate`
     # without a clock — so a holder whose lease had expired got a WRITABLE
-    # verdict from the one entry point an operator actually runs (round 1 of
-    # hstack#1774). The parameter stays for injection; its default is the real
-    # clock, because a guard that skips a check when nobody passes an argument
-    # is a guard that is off by default.
+    # verdict from the one entry point an operator actually runs
+    # (hstack#1774). The parameter stays for injection; its default is the
+    # real clock, because a guard that skips a check when nobody passes an
+    # argument is a guard that is off by default.
     if is_expired(lease, now if now is not None else _time.time()):
         # Expired is NOT free — the same rule the lease itself enforces. A host
         # whose own lease has expired has been out of contact, and resuming
@@ -248,8 +248,8 @@ def evaluate(
 
     # READ ONCE, and the same record answers every question. A second read here
     # could fail (a lease mid-rewrite, or deleted) and was taken as "no refusal":
-    # a WRITABLE verdict that skipped the holder and expiry checks (round 4 of
-    # hstack#1774). There is no second read to race.
+    # a WRITABLE verdict that skipped the holder and expiry checks (hstack#1774).
+    # There is no second read to race.
     lease, untrusted = read_lease_without_exiting(dataset, source)
     refusal = _refuse_unknown(dataset, source, host, lease, untrusted)
     if refusal is None:

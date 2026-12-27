@@ -46,7 +46,7 @@ def _collect_owned_pgids(state_dir: str) -> set[int]:
     this is an exact ownership check independent of any
     path-substring pattern.
 
-    hstack#344 round-4 redesign.
+    hstack#344 redesign.
     """
     pgids: set[int] = set()
     children_dir = os.path.join(state_dir, "children")
@@ -90,8 +90,7 @@ def _probe_reaper_candidates() -> list[str]:
         # Log a NOTE so an operator reading the log can see why the
         # reaper isn't doing anything (the PR's stated "no-op on
         # minimal images" behaviour matches THIS log line; without
-        # the log the operator has no clue). hstack#309 round-1
-        # MEDIUM #2.
+        # the log the operator has no clue) (hstack#309).
         _log_missing_pgrep()
         return []
     except subprocess.TimeoutExpired:
@@ -145,8 +144,8 @@ def _parent_pid(pid: int) -> tuple[int | None, bool]:
         # cannot resolve the parent PID; abandon the reap for
         # this cycle (a partial best-effort would still reap
         # SOME orphans, but we can't tell ANY of them apart
-        # from healthy daemon-children). Log once per cycle.
-        # hstack#309 round-1 MEDIUM #1.
+        # from healthy daemon-children). Log once per cycle
+        # (hstack#309).
         logger.info(
             "Orphan reaper no-op: ps is not on PATH (minimal image?). "
             "Cannot resolve parent PIDs for codex_own_pr run "
@@ -244,23 +243,22 @@ def _reap_orphan_codex_children(state_dir: str) -> int:
     # Ownership scope: enumerate the pgids THIS daemon's
     # ``state_dir`` has on file as launched children. Earlier
     # versions of this reaper tried to scope by command-line
-    # path-pattern matching (``self.config.repo_root`` →
-    # round-1 missed our own children, ``worktree_root`` →
-    # round-2 broke on symlinks, round-3 silent-fallback
-    # re-introduced the host-wide bug, round-4 found pool
-    # roots aren't unique across repos in shared-pool setups).
-    # Each cmdline-pattern axis caught a real defect, but the
+    # path-pattern matching (``self.config.repo_root`` missed our
+    # own children, ``worktree_root`` broke on symlinks, a silent
+    # fallback re-introduced the host-wide bug, and pool roots
+    # aren't unique across repos in shared-pool setups). Each
+    # cmdline-pattern axis caught a real defect, but the
     # underlying ambiguity is that no PATH SUBSTRING uniquely
-    # identifies "children launched by this daemon's state_dir"
-    # — different operator configs can make the same path show
-    # up across repos. Switching to PID-GROUP IDENTITY removes
-    # that ambiguity entirely: children record their pgid in
+    # identifies "children launched by this daemon's state_dir" —
+    # different operator configs can make the same path show up
+    # across repos. Switching to PID-GROUP IDENTITY removes that
+    # ambiguity entirely: children record their pgid in
     # ``<state_dir>/children/pr-<num>/active-child.{meta,state}``
-    # at launch time, so a candidate's pgid being in this set
-    # is exact proof THIS daemon (or a previous instance with
-    # the same state_dir) launched it. Cross-repo daemons have
+    # at launch time, so a candidate's pgid being in this set is
+    # exact proof THIS daemon (or a previous instance with the
+    # same state_dir) launched it. Cross-repo daemons have
     # different state_dirs, so no false positives are possible
-    # under any operator config. hstack#344 round-4 HIGH redesign.
+    # under any operator config (hstack#344).
     owned_pgids = _collect_owned_pgids(state_dir)
     if not owned_pgids:
         logger.info(

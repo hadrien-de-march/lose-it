@@ -36,6 +36,7 @@ if TYPE_CHECKING:  # the retro group is optional: only ``collect`` finds out whe
     from retro.schema import Finding
 
 SECTION: Final = "retro"
+PLACE: Final = 10
 ROW: Final = "retro_weekly"
 #: Days a weekly run may be late before the row says so. UNVALIDATED: one day.
 GRACE_DAYS: Final = 1

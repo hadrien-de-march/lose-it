@@ -289,7 +289,7 @@ def block_values(text):
         # escapes decode to hstack_version (a Unicode-escaped spelling of the
         # key) resolves to the same key, which a literal matcher misses —
         # letting an escaped duplicate key report pin_changed=false and bypass
-        # exact-target render validation (hstack#1402 round 3). ``decode_token``
+        # exact-target render validation (hstack#1402). ``decode_token``
         # fails closed on escapes it cannot resolve.
         if line[:1] in {'"', "'"}:
             raw_key, key_end = quoted_token(line, 0)
@@ -2094,7 +2094,7 @@ for path in sorted(manifest_keys - expected_keys):
 # The loop above only validates disabled-target history entries that REMAIN in
 # the head manifest, so DELETING a merge-base disabled entry while keeping the
 # active render exact would corrupt the conflict baseline this PR promises to
-# retain (hstack#1394 round 2). Require every still-canonical, non-overlay base
+# retain (hstack#1394). Require every still-canonical, non-overlay base
 # ledger entry outside the active render to survive into the head manifest.
 preserved_base_disabled = (
     (set(base_manifest) - expected_keys) & known_target_set
@@ -2283,7 +2283,7 @@ err "check_managed_drift: resolved merge-base ${merge_base} for base=${base_sha}
 # DO NOT short-circuit on the PR-checkout manifest's existence. A PR
 # can delete `.hstack-rendered-hashes.json` AND edit a managed file
 # in the same commit; an early ``[[ ! -f "$manifest_path" ]]`` exit
-# would let that bypass through (#456 round-3 review HIGH). The
+# would let that bypass through (#456). The
 # protected path set is loaded from ``$base_sha`` further down — that
 # is the only authoritative answer to "what does main currently
 # declare as managed". The base-side load is also where the
@@ -2297,7 +2297,7 @@ err "check_managed_drift: resolved merge-base ${merge_base} for base=${base_sha}
 # when it could not inspect the PR. A truly empty diff (rare; ``git
 # diff`` returns 0 with no output) is fine and short-circuits below.
 #
-# ``--no-renames`` is REQUIRED (#456 round-4 review HIGH). With rename
+# ``--no-renames`` is REQUIRED (#456). With rename
 # detection on (the default), ``git diff --name-only`` collapses a
 # rename into a single line for the DESTINATION path; the deleted
 # source path never appears. A PR that renames ``scripts/codex_own_pr/
@@ -2349,7 +2349,7 @@ fi
 # YAML accepts double-quoted, single-quoted, and unquoted scalars — the
 # previous awk -F'"' parser only matched the double-quoted form, which
 # would silently misclassify a legitimate sync that used the other two
-# styles as a forbidden drift PR (#456 round-2 review MEDIUM). This
+# styles as a forbidden drift PR (#456). This
 # bash-only extractor strips the prefix, optional comment, and any
 # surrounding quote (single or double) via parameter expansion alone.
 extract_pin() {
@@ -2373,7 +2373,7 @@ done <<<"$changed_files"
 # MUST fail loud — silently treating an unreadable blob as an unset
 # pin would let ``base_pin=""`` vs ``head_pin=<extracted>`` look like
 # a legitimate sync bump and exit 0 BEFORE the managed-path cross-
-# check, on a partial-checkout host (round-3 review HIGH at line 213).
+# check, on a partial-checkout host.
 #
 # Same probe pattern as the manifest read below: ``git ls-tree``
 # distinguishes "path not present" (empty stdout, rc=0) from "git
@@ -2441,9 +2441,9 @@ head_pin="$(read_pin_at_ref "$head_sha")"
 # main advanced past this branch's point. The same-version adoption exemption below
 # must see that: a v1 branch adopting an excluded path while main sits at v2 would
 # otherwise pass the merge-base==head pin check and validate a v1 render, and a later
-# merge could combine main's v2 config with the v1-rendered adopted file (#1498 round-5
-# HIGH). Requiring base_sha's pin to match too keeps a pin-stale adoption out of the
-# blanket exemption and routes it to the ordinary cross-check.
+# merge could combine main's v2 config with the v1-rendered adopted file (#1498).
+# Requiring base_sha's pin to match too keeps a pin-stale adoption out of the blanket
+# exemption and routes it to the ordinary cross-check.
 basesha_pin="$(read_pin_at_ref "$base_sha")"
 if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" != "$head_pin" ]]; then
   err "check_managed_drift: detected hstack_version bump (${base_pin:-<unset>} → ${head_pin}) AND $hstack_yaml in PR diff; validating the complete PR-head render before granting the sync exemption."
@@ -2463,36 +2463,36 @@ fi
 # GENUINE adoption. Five guards, ALL required, must hold before the blanket exemption:
 #   * PIN EQUALITY across merge_base, base_sha AND head. If main advanced the pin past
 #     this branch's point (base_sha newer), a stale-pin adoption would validate its own
-#     older render while a later merge combines main's newer config with it (#1498
-#     round-5 HIGH); the mismatch routes it to the cross-check instead.
+#     older render while a later merge combines main's newer config with it (#1498);
+#     the mismatch routes it to the cross-check instead.
 #   * UNCHANGED BASE RENDER INPUTS between merge_base and base_sha. Pin equality alone
 #     does NOT make the head render equal to the render of the prospective merge: at one
 #     unchanged pin, main can still edit render-affecting config whose targets are all
 #     EXCLUDED, so no ledger entry moves and neither the DROP/ADD nor the value check can
 #     observe it. A stale PR that un-excludes such a target under the OLD value then
 #     validates head-only (self-consistent) while the merge pairs main's NEW input with
-#     the OLD-rendered file (#1498 round-6 HIGH). Rather than enumerate which settings
+#     the OLD-rendered file (#1498). Rather than enumerate which settings
 #     are render-affecting — an open-ended judgment call — this requires that main
 #     changed NO base render input since the branch point, which closes the whole class.
 #     The decline is self-healing: merging origin/main into the branch moves merge_base
 #     up to base_sha and restores the exemption.
 #   * an ADD (a managed path un-excluded) keeps a metadata-only same-pin `.hstack.yaml`
 #     edit — which changes no managed output — out of the expensive trusted render; it
-#     falls through to the cross-check, which finds nothing (#1498 HIGH).
+#     falls through to the cross-check, which finds nothing (#1498).
 #   * no DROP, measured against the merge_base ∪ base_sha union (exactly the set the
 #     ordinary cross-check enforces), stops a same-pin PR that ADDS a path to
-#     sync_exclude and edits that now-unmanaged file (#1498 DESIGN_CONFLICT) and a stale
-#     PR that edits a path `main` made managed after the branch point (#1498 round-4
-#     HIGH). validate_sync_render only re-checks HEAD-managed paths, so a dropped path
-#     would otherwise escape verification; head ⊇ the union keeps every base-managed
-#     path checked.
+#     sync_exclude and edits that now-unmanaged file (#1498) and a stale
+#     PR that edits a path `main` made managed after the branch point (#1498).
+#     validate_sync_render only re-checks HEAD-managed paths, so a dropped path would
+#     otherwise escape verification; head ⊇ the union keeps every base-managed path
+#     checked.
 #   * no VALUE CHANGE on a path present at both the branch point and head: a differing
 #     ledger hash means the same-pin diff re-rendered existing managed output (e.g. a
 #     default_agent flip), which is more than a pure adoption and must not ride this
-#     exemption (#1498 round-5 HIGH).
-# When all four hold, grant the exemption by running the IDENTICAL, version-delta-
-# agnostic validate_sync_render (which byte-verifies every managed file, ledger, mode
-# and resolved exclude); any failure still FAILs closed.
+#     exemption (#1498).
+# When all four hold, grant the exemption by running the IDENTICAL, version-delta-agnostic
+# validate_sync_render (which byte-verifies every managed file, ledger, mode and resolved
+# exclude); any failure still FAILs closed.
 # The BASE-side render inputs validate_sync_render materializes from the merge base
 # (its materialize_optional_base_blob calls) — the complete set of base state that can
 # change what a re-render produces at an unchanged pin. Declared once here so the
@@ -2504,8 +2504,8 @@ _rh_manifest_body_at() {
   # file $2. rc 4 = the manifest is legitimately ABSENT (pre-adoption / brand-new
   # consumer); rc 3 = the read FAILED (corrupt object, permission, partial fetch) and
   # the caller replays $2 and fails loud rather than misread a broken ref as an absent
-  # manifest (#1498 MEDIUM).
-  # $3 optionally names a different ledger (the managed-block ledger); default: the file ledger.
+  # manifest (#1498). $3 optionally names a different ledger (the managed-block ledger);
+  # default: the file ledger.
   local ref="$1" mp="${3:-${MANIFEST_PATH:-.hstack-rendered-hashes.json}}" errf="$2" probe probe_rc
   probe="$(git ls-tree "$ref" -- "$mp" 2>"$errf")"; probe_rc=$?
   [[ "$probe_rc" -eq 0 ]] || return 3
@@ -2522,7 +2522,7 @@ _rh_manifest_extract_at() {
   # returned an EMPTY set for a valid COMPACT one-line ledger, and an empty set reads
   # downstream as "this ref manages nothing" — silently disabling the DROP/ADD/value
   # guards, so a stale same-pin PR could edit a path a compact main ledger manages, see
-  # no drop, and ride the blanket exemption (#1498 round-6 HIGH). A ledger that is not
+  # no drop, and ride the blanket exemption (#1498). A ledger that is not
   # a JSON object of string keys now fails LOUD instead of degrading to an empty set.
   local ref="$1" errf="$2" mode="$3" ledger="${4:-}" body body_rc
   body="$(_rh_manifest_body_at "$ref" "$errf" "$ledger")"; body_rc=$?
@@ -2560,7 +2560,7 @@ _rh_manifest_keys_at() {
 _rh_manifest_pairs_at() {
   # Like _rh_manifest_keys_at but prints "<key>\t<hash>" for each `"path": "sha"` entry
   # (the ledger maps each path to one string hash), so a caller can compare the
-  # RENDERED VALUE of a shared path across refs, not just its presence (#1498 round-5).
+  # RENDERED VALUE of a shared path across refs, not just its presence (#1498).
   _rh_manifest_extract_at "$1" "$2" pairs "${3:-}"
 }
 _rh_blob_state_at() {
@@ -2607,7 +2607,7 @@ _rh_first_changed_managed_target() {
 _rh_die_read() {
   # Fail loud on a git read failure while evaluating the adoption exemption, replaying
   # git's captured stderr from $2 so the real cause is in the log — not just a guessed
-  # one, exactly as the pin/manifest probes below do (#1498 MEDIUM). $1 names what could
+  # one, exactly as the pin/manifest probes below do (#1498). $1 names what could
   # not be read, e.g. "the rendered-hashes manifest at merge base <sha>".
   err "check_managed_drift: could not read $1 — refusing to misread a broken ref (corrupt object, permission, or partial fetch) as absent state."
   if [[ -s "$2" ]]; then
@@ -2644,7 +2644,7 @@ _rh_first_only_in() {
 _rh_first_value_mismatch() {
   # Echo the first key present in BOTH pair-lists ($1 base, $2 head; "<key>\t<hash>"
   # lines) whose hash DIFFERS — an EXISTING rendered value changed, so the diff is more
-  # than a pure adoption (#1498 round-5). Keys on only one side are ignored (the DROP/ADD
+  # than a pure adoption (#1498). Keys on only one side are ignored (the DROP/ADD
   # checks own those).
   local base_pairs="$1" head_pairs="$2" key base_hash head_hash
   while IFS=$'\t' read -r key base_hash; do
@@ -2671,7 +2671,7 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
   # Pair-lists (path -> rendered hash) for the branch point and head, so we can prove
   # the diff only ADDED paths and left every existing rendered value untouched (a pure
   # adoption) rather than also re-rendering managed output via another same-pin config
-  # change (#1498 round-5 HIGH).
+  # change (#1498).
   if ! _rh_mergebase_pairs="$(_rh_manifest_pairs_at "$merge_base" "$_rh_read_err")"; then
     _rh_die_read "the rendered-hashes manifest at merge base $merge_base" "$_rh_read_err"
   fi
@@ -2690,19 +2690,19 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
     _rh_die_read "the managed-block ledger at head $head_sha" "$_rh_read_err"
   fi
   # Did main touch any base render input since this branch's point? If so the head-only
-  # validation below is NOT a validation of the prospective merge (#1498 round-6 HIGH).
+  # validation below is NOT a validation of the prospective merge (#1498).
   if ! _rh_base_input_changed="$(_rh_first_base_input_changed "$merge_base" "$base_sha" "$_rh_read_err")"; then
     _rh_die_read "a base render input between merge base $merge_base and current base $base_sha" "$_rh_read_err"
   fi
   rm -f "$_rh_read_err"
   # DROP is measured against the merge_base ∪ base_sha union — the SAME protected set
   # the ordinary managed-path cross-check below enforces — so the blanket exemption
-  # cannot skip a path that `main` made managed after this branch's point (#1498
-  # round-4 HIGH). ADD stays relative to the merge base: it only flags "this is an
-  # adoption, not a metadata-only edit" and is not a security boundary (the pin check,
-  # the union DROP check, the value-mismatch check, and validate_sync_render are), and
-  # keeping it merge-base-relative preserves the exemption for the rare race where the
-  # PR and main adopt the SAME path.
+  # cannot skip a path that `main` made managed after this branch's point (#1498). ADD
+  # stays relative to the merge base: it only flags "this is an adoption, not a
+  # metadata-only edit" and is not a security boundary (the pin check, the union DROP
+  # check, the value-mismatch check, and validate_sync_render are), and keeping it
+  # merge-base-relative preserves the exemption for the rare race where the PR and
+  # main adopt the SAME path.
   _rh_union_keys="$(printf '%s\n%s\n' "$_rh_mergebase_keys" "$_rh_basesha_keys" | sed '/^$/d' | sort -u)"
   if ! _rh_dropped="$(_rh_first_only_in "$_rh_union_keys" "$_rh_head_keys")"; then
     die "could not compare the merge-base + current-base managed paths against the PR-head ledger (see the grep failure above)" 2
@@ -2712,7 +2712,7 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
   fi
   # A path present at BOTH the branch point and head whose rendered hash CHANGED means
   # the same-pin diff re-rendered existing managed output (e.g. a default_agent flip),
-  # which is more than a pure adoption (#1498 round-5 HIGH).
+  # which is more than a pure adoption (#1498).
   _rh_value_changed="$(_rh_first_value_mismatch "$_rh_mergebase_pairs" "$_rh_head_pairs")"
   # Blocks: DROP against the same merge-base ∪ current-base union, ADD against the
   # merge base. A block VALUE change rides only on a file adoption, because the
@@ -2741,7 +2741,7 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
     # granted on ONE proof: the COMPLETE trusted render of the pinned tag from the PR-head config must equal
     # the PR head byte for byte, every managed file and both ledgers. A hand edit anywhere in the managed
     # set, an omitted re-render, a render failure or an unresolvable tag fails validate_sync_render, so the
-    # #1498 round-5 protection holds by construction: only the config change and its exact render can land.
+    # #1498 protection holds by construction: only the config change and its exact render can land.
     # Nothing may be DROPPED (handled above): un-managing a path could still hide an edit to it.
     if [[ -n "$_rh_value_changed" ]]; then
       _rh_adopted_what="re-rendered existing managed path '${_rh_value_changed}' (its ledger hash differs between the merge base and the PR head)"
@@ -2784,12 +2784,12 @@ fi
 # Build the protected path set as the UNION of paths declared at
 # the merge-base AND at the current base tip (NOT the PR checkout).
 #
-# Critical security boundary (#456 round-2 review HIGH): never read
+# Critical security boundary (#456): never read
 # the manifest from the PR's working tree — a PR could edit a managed
 # file AND remove that path's key from the manifest in the same
 # commit, slipping past the cross-check.
 #
-# UNION rationale (hstack#463 round-1 DESIGN_CONFLICT, option A):
+# UNION rationale (hstack#463, option A):
 # - merge-base-only would let a stale PR retroactively edit a file
 #   that was added to the canonical manifest AFTER the PR's branch
 #   point; at the merge-base that file is not yet managed, so the
@@ -2808,15 +2808,14 @@ fi
 # Edge case: a PR that ALSO edits the manifest (adds/removes/changes
 # a tracked path) without bumping ``hstack_version`` is itself a
 # managed-path edit; the cross-check loop below treats
-# ``$manifest_path`` as an unconditional protected path (#456 round-4
-# review HIGH).
+# ``$manifest_path`` as an unconditional protected path (#456).
 # Distinguish "no manifest at this ref" (legit — brand-new consumer
 # OR pre-adoption ref) from "git refused to read the manifest at this
 # ref" (corrupt repo, missing object, partial checkout, permission
 # error). The first is a clean ``manifest_seen=0`` continuation; the
 # second MUST fail loud — silently degrading to merge-base-only when
 # the current-base manifest is unreadable would re-open the Shape B
-# bypass on a partial-checkout host (round-2 review MEDIUM).
+# bypass on a partial-checkout host.
 #
 # Use ``git ls-tree`` as the existence probe: empty stdout means the
 # path is not present at the ref (legit), non-zero exit means git
@@ -2931,7 +2930,7 @@ if [[ "$manifest_seen" -eq 0 ]]; then
     # current base. If `main` moved a render input after this branch diverged,
     # a head validated in isolation is not a validation of that merge, and the
     # drift lands the moment it merges. The same-version adoption path guards
-    # exactly this (#1498 rounds 5 and 6); a first adoption needs both guards
+    # exactly this (#1498); a first adoption needs both guards
     # for the same reason, and has strictly less to fall back on.
     #
     # Where that path can decline the exemption and let the ordinary

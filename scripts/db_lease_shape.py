@@ -3,7 +3,7 @@
 
 Split out of ``db_lease_state`` -- which had reached exactly 400 lines, and the
 fleet standard is UNDER 400 for a new production file, so 400 already violates
-it (agent-review MEDIUM on hstack#1773). The seam is the one the module already
+it (hstack#1773). The seam is the one the module already
 had, and it is the same one ``db_lease_predicates`` was split along: that module
 owns the QUESTIONS asked of a lease, ``db_lease_state`` owns WRITING one and the
 vocabulary both share, and this owns the boundary where an untrusted file
@@ -52,7 +52,7 @@ def read_lease(path: Path) -> Lease | None:
     a missing file. If an active lease is unreadable while its directory stays
     writable, `acquire` then saw "no lease", replaced it with a fresh epoch-1
     lease, and handed this host a writer role the peer still believes it has
-    (round 1 of hstack#1773). Absence is a fact; unreadability is an unanswered
+    (hstack#1773). Absence is a fact; unreadability is an unanswered
     question, and this module's whole contract is that an unanswered question
     fails closed.
     """
@@ -82,7 +82,7 @@ def _require_epoch(data: Lease, path: Path) -> None:
     """CHECKED EVEN WHEN NOBODY HOLDS IT: a released lease still carries the
     sequence. Returning early for one accepted a missing `epoch`, read as 0, so
     the next `acquire` minted epoch 1 and reused a number the peer may already
-    have used -- the fork the epoch exists to make detectable (round 2).
+    have used -- the fork the epoch exists to make detectable.
     """
     epoch = data.get("epoch")
     if not is_epoch(epoch):
@@ -107,7 +107,7 @@ def _require_observation_is_whole(data: Lease, path: Path) -> None:
     `peer_epoch` without `peer_holder` passed -- so deleting the NAME from a
     record that had seen a live peer left an epoch nobody was attached to,
     `known_holder` reported no holder, and `acquire` minted the next epoch
-    beside a live writer (agent-review HIGH, round 10). `peer_released_by`
+    beside a live writer. `peer_released_by`
     belongs to the same fact and was checked by neither direction.
 
     Absent TOGETHER is "nothing was ever observed", and stays legal.
@@ -136,7 +136,7 @@ def _require_observation_is_whole(data: Lease, path: Path) -> None:
 def _require_generation_counts(data: Lease, path: Path) -> None:
     """THE SAME RULE FOR EVERY FIELD A DECISION PREDICATE READS: these fed
     `as_int(..., 0)`, so a corrupt value became 0 and a detected divergence or
-    force-take exemption failed OPEN (round 4).
+    force-take exemption failed OPEN.
     """
     for field in ("peer_epoch", "taken_from_epoch"):
         if field not in data:
@@ -195,7 +195,7 @@ def _require_timestamps(data: Lease, path: Path) -> None:
     `_revert_evidence_refusal` compares `last_sync_at <= acquired_at` -- so an
     absent `acquired_at` made any real `last_sync_at` look like fresh contact
     and `revert` was allowed after the peer had accepted the handoff: two
-    writers (round 5). `NaN` is refused explicitly because every comparison
+    writers. `NaN` is refused explicitly because every comparison
     against it is False, which reads as "not stale" wherever it is asked.
     """
     for field in ("acquired_at", "last_heartbeat", "last_sync_at", "ttl_seconds"):
@@ -203,7 +203,7 @@ def _require_timestamps(data: Lease, path: Path) -> None:
             continue
         stamp = data.get(field)
         # `is_usable_seconds`, shared with `new_lease`: an int past the float range
-        # crashed `math.isfinite` here after `new_lease` wrote it (round 40).
+        # crashed `math.isfinite` here after `new_lease` wrote it.
         if not is_usable_seconds(stamp):
             shown = f"{stamp!r}"[:40] + ("..." if len(f"{stamp!r}") > 40 else "")
             die(
@@ -220,7 +220,7 @@ def _require_host_fields(data: Lease, path: Path) -> None:
     # exists: `is_forked` compares `peer_released_by` against this host id, so a
     # hand-edited value decides whether writes are refused. Both are host ids and
     # both are read by a decision path, so both are validated here rather than at
-    # each reader (agent-review HIGH on hstack#1773).
+    # each reader (hstack#1773).
     #
     # AND `holder` -- the field this list is NAMED after -- was the one host id
     # it never checked. Every OTHER actor field was validated, so a hand-edited
@@ -229,7 +229,7 @@ def _require_host_fields(data: Lease, path: Path) -> None:
     # `status`/`heartbeat`/`acquire` then died on `taken_from`, which IS
     # validated, and the dataset stayed unusable until a human deleted the file.
     # Succeeding on a record the next read refuses is the same shape already
-    # blocked for `ttl_seconds < 1` (agent-review HIGH, round 30). `None` is
+    # blocked for `ttl_seconds < 1`. `None` is
     # still skipped, so a RELEASED lease is untouched.
     for field in (
         "holder",
@@ -255,7 +255,7 @@ def _require_host_fields(data: Lease, path: Path) -> None:
 # `last_heartbeat` -> 0.0 reports a live holder as expired; `ttl_seconds` ->
 # the default expires the lease on a schedule nobody chose. The last two were
 # rejected only when MALFORMED, so the fabricated answer was reachable by
-# DELETING a field (agent-review MEDIUM on hstack#1773).
+# DELETING a field (hstack#1773).
 _HOLDER_REQUIRED_NUMBERS = ("acquired_at", "last_heartbeat", "ttl_seconds")
 
 
@@ -266,9 +266,9 @@ def _require_named_holders_have_a_real_epoch(data: Lease, path: Path) -> None:
     record naming a holder at epoch 0 was hand-written or corrupted. It is
     refused rather than reasoned about: read as a live writer it refused this
     host's own `acquire` and blocked its heartbeat, and the surface that acted
-    on it could not tell "unminted" from "held" (agent-review HIGH on
-    hstack#1773). The input path refuses it too; this is the half that answers
-    for a record already on disk.
+    on it could not tell "unminted" from "held" (hstack#1773). The input path
+    refuses it too; this is the half that answers for a record already on
+    disk.
     """
     for name_field, epoch_field in (("holder", "epoch"), ("peer_holder", "peer_epoch"),
                                     ("released_by", "epoch"), ("peer_released_by", "peer_epoch")):
@@ -295,7 +295,7 @@ def _require_holder_fields(data: Lease, path: Path) -> None:
         # EDITED, not released. Returning early on `holder` alone let one
         # deleted field turn a held lease into an apparently free one -- the
         # token stopped being enforced and a second host could acquire beside a
-        # holder still running (HIGH, round 7).
+        # holder still running.
         if data.get("token") is not None:
             die(f"{path} has no holder but still carries a token, which no release writes: a released lease clears both. This record was edited rather than released, and reading it as free would let a second writer in beside a holder that may still be running. Repair or remove it deliberately.", EXIT_CONFLICT)
         return
@@ -382,7 +382,7 @@ def _require_lease_shape(data: Lease, path: Path) -> None:
 
     Every JSON object was accepted, so a lease whose `token` was missing made
     `_require_holder` skip token enforcement -- the hole the token exists to
-    close, reachable by editing one field out (round 2). Order is deliberate:
+    close, reachable by editing one field out. Order is deliberate:
     the rules EVERY lease must pass come first, so a released lease is
     validated as fully as a held one.
     """

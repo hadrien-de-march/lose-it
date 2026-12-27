@@ -31,22 +31,37 @@ _slot_owner_proven_dead() {
   return 0
 }
 
-# Prints `locked` and returns 0 when git reports an operator lock on the worktree at $1; 1 when it does not;
-# 2 when the list could not be read (the caller keeps the tree).
+# Prints the reason of the lock (it may be empty) and returns 0 when git reports an operator lock on the worktree at
+# $1; 1 when it does not; 2 when the list could not be read or searched (the caller keeps the tree).
 _ended_git_lock_state() {
-  local wt="$1" real listing rc=0
+  local wt="$1" real listing why rc=0
   real="$(cd "$wt" && pwd -P)" || return 2
   listing="$(git -C "$REPO" worktree list --porcelain)" || rc=$?
   [[ "$rc" -eq 0 ]] || return 2
-  if printf '%s\n' "$listing" | awk -v a="worktree $wt" -v b="worktree $real" '
+  why="$(awk -v a="worktree $wt" -v b="worktree $real" '
       $0 == a || $0 == b { found = 1; next }
-      found && /^locked/ { locked = 1 }
-      found && /^$/ { exit }
-      END { exit(locked ? 0 : 1) }'; then
-    echo locked
-    return 0
+      found && /^locked/ { print "locked:" substr($0, 8) }
+      found && /^$/ { exit }' <<< "$listing")" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "WARNING: worktree-claim: git's list of worktrees could not be searched for '$wt' (awk exit $rc); its lock is unknown." >&2
+    return 2
   fi
-  return 1
+  [[ "$why" == locked:* ]] || return 1
+  printf '%s\n' "${why#locked:}"
+}
+
+# Print the `keep_reason=...` token and return 0 when git holds the worktree at $1 locked, or cannot say. The lock is
+# a human decision that outranks every proof of idleness, and git refuses to unregister a locked worktree: a release
+# would save the work, move the checkout, fail and put it back on every run.
+_slot_git_lock_keep_reason() {
+  local why rc=0
+  why="$(_ended_git_lock_state "$1")" || rc=$?
+  case "$rc" in
+    0) why="$(printf '%s' "${why:-no reason given}" | tr -cs '[:alnum:]._:#/-' '_')"
+       echo "keep_reason=git-locked(${why:0:80})" ;;
+    1) return 1 ;;
+    *) echo "keep_reason=git-lock-unreadable" ;;
+  esac
 }
 
 # Prints the name of a `.<name>-keep` marker at the worktree root and returns 0; 1 when none; 2 when unreadable.

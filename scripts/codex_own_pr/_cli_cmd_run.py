@@ -182,8 +182,7 @@ def _refuse_if_engine_unsupported(
     Mirrors the post-claim probe injected by
     ``_child_salvage._build_shell_command``; this is the manual
     ``run``/``batch`` path where the user is already inside the
-    worktree they want to operate on. (#451 round-4 review MEDIUM,
-    diagnostic refined per round-7 redesign / hstack#454.)"""
+    worktree they want to operate on. (#451, hstack#454.)"""
     engine = (engine or "").strip()
     if not engine or engine == "codex":
         return
@@ -263,7 +262,7 @@ def _run_child_env(args: argparse.Namespace) -> dict[str, str]:
     # preserves the daemon's ``OWN_PR_DAEMON_ENGINE=claude`` env
     # set by ``launch_child`` from ``DaemonConfig.engine``. An
     # explicit ``run --engine codex`` still clobbers an inherited
-    # ``=claude`` from the operator's shell. (#450 rounds 2 + 3.)
+    # ``=claude`` from the operator's shell. (#450)
     engine = (getattr(args, "engine", "") or "").strip()
     if engine:
         env["OWN_PR_DAEMON_ENGINE"] = engine

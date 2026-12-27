@@ -42,8 +42,8 @@ _running() {
   [[ -n "$pid" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   # Validate that the PID is actually OUR frontend process — not a
-  # recycled PID that happens to match an unrelated process (HIGH on
-  # PR #650). Check the cmdline via ``ps`` for the sentinel
+  # recycled PID that happens to match an unrelated process (PR
+  # #650). Check the cmdline via ``ps`` for the sentinel
   # ``hstack_frontend.py`` argv token.
   _pid_is_frontend "$pid"
 }
@@ -52,7 +52,7 @@ _running() {
 # ``hstack_frontend.py``. Used to defend the stop / status paths from
 # acting on a recycled PID that the kernel handed to an unrelated
 # process after the previous frontend crashed without cleaning its
-# pidfile (HIGH on PR #650). On macOS ``ps -o command=`` returns the
+# pidfile (PR #650). On macOS ``ps -o command=`` returns the
 # full argv string; we substring-match for the sentinel rather than
 # anchor-match because the python interpreter prefix can vary.
 _pid_is_frontend() {

@@ -146,8 +146,7 @@ fi
 # state. Surface gh failures loudly: an auth/rate-limit/network error
 # MUST NOT be conflated with "target is missing" — that would print a
 # misleading "inconsistent deferral" diagnostic and hide the real
-# blocking cause from the recovery log. (hstack#760 follow-up MEDIUM
-# round 3.)
+# blocking cause from the recovery log. (hstack#760)
 followup_state_stderr_file="$(mktemp 2>/dev/null || echo "/tmp/followup_state_stderr.$$")"
 set +e
 if [[ "$defer_target_kind" == "issue" ]]; then
@@ -199,9 +198,9 @@ if [[ "$defer_target_kind" == "issue" ]]; then
   # label is the merge-gate tracking marker. A cross-link to an unlabelled
   # (malformed/hand-written) issue would otherwise let the parent merge while the
   # deferral stays untracked — refuse it, mirroring
-  # guarded-gh-pr-merge.sh::_verify_deferral_target (hstack#1104 agent-review
-  # MEDIUM). Medium-defer is codex-free (2026-07-21): the OPEN tracker is the
-  # whole artifact; the finding is resolved by a normal follow-up PR.
+  # guarded-gh-pr-merge.sh::_verify_deferral_target (hstack#1104). Medium-defer
+  # is codex-free (2026-07-21): the OPEN tracker is the whole artifact; the
+  # finding is resolved by a normal follow-up PR.
   followup_labels_stderr_file="$(mktemp 2>/dev/null || echo "/tmp/followup_labels_stderr.$$")"
   set +e
   followup_has_codex_fix="$(gh issue view "$followup_pr" --repo "$REPO" --json labels \

@@ -240,8 +240,7 @@ _sweep_orphan_skip_reason() {
   # the same as ``no live CWD / clean / no unpublished``. Bash
   # ``elif`` only fires on exit 0; without the explicit ``-eq 1``
   # check, exit 2 silently fell through and let the worktree
-  # be removed (hstack#196 review round 4 HIGH). The
-  # ``if/else`` wrapping is also load-bearing under ``set -e``:
+  # be removed (hstack#196). The ``if/else`` wrapping is also load-bearing under ``set -e``:
   # bare ``func; status=$?`` exits the script when the function
   # returns non-zero, so callers must use the conditional form.
   # The predicates run in this order and the first one that answers decides: exit 0 means the

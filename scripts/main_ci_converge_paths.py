@@ -81,9 +81,9 @@ def pin_config(config_path: Path, *, explicit: bool) -> None:
     alone, and the supersession probe reaches it through ``verdict_run_of`` ->
     ``to_run`` -> ``default_target()``: without this, a ``--config`` naming
     the consumer's test-job prefixes was ignored there, a run whose test lanes
-    were all SKIPPED read as a verdict, and it retired a genuine red (review
-    HIGH on #2305). Same rule as ``main_ci_batch_cli._pin_config_env``; an
-    EXPLICIT path that does not exist is refused rather than half-honoured.
+    were all SKIPPED read as a verdict, and it retired a genuine red (#2305).
+    Same rule as ``main_ci_batch_cli._pin_config_env``; an EXPLICIT path that
+    does not exist is refused rather than half-honoured.
     """
     if explicit and not config_path.is_file():
         raise ConvergeConfigError(f"the selected .hstack.yaml {config_path} does not exist.")
@@ -94,7 +94,7 @@ def pin_config(config_path: Path, *, explicit: bool) -> None:
 def _checked(name: str, value: float, *, minimum: float, inclusive: bool) -> float:
     """``value``, or a :class:`ConvergeConfigError` naming the knob: a NaN
     deadline never expires and a negative interval crashes the sleep before
-    any outcome is recorded (review MEDIUM on #2305)."""
+    any outcome is recorded (#2305)."""
     if not math.isfinite(value) or value < minimum or (value == minimum and not inclusive):
         bound = ">=" if inclusive else ">"
         raise ConvergeConfigError(f"{name}={value!r} must be a finite number of seconds {bound} {minimum:g}.")

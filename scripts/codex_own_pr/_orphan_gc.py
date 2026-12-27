@@ -111,7 +111,7 @@ _PS_PROBE_TIMEOUT_SECONDS = _positive_finite_seconds_env(
 _SUPERVISOR_START_TIME_TOLERANCE_S = 0.0
 # After SIGKILL, how long to poll for the PID to actually disappear before
 # concluding it is NOT confirmed terminated (D-state survivor). Kept short —
-# a killable process exits within milliseconds (hstack#1122 fu2 review HIGH).
+# a killable process exits within milliseconds (hstack#1122).
 _SIGKILL_CONFIRM_SECONDS = 2.0
 
 
@@ -129,9 +129,9 @@ def _pid_cmdline(pid: int) -> str | None:
     """Return the PID's argv as one string, or ``None`` if ``ps`` failed.
 
     ``None`` signals "could not inspect" (timeout / OSError); callers
-    MUST NOT treat this as "process absent" — that's the bug PR #719
-    MEDIUM caught in the dashboard. Empty string vs ``None`` distinguishes
-    "no row" (process exited) from "could not inspect".
+    MUST NOT treat this as "process absent" — that's the bug of PR #719 in
+    the dashboard. Empty string vs ``None`` distinguishes "no row"
+    (process exited) from "could not inspect".
 
     Callers that need the exact ``ps`` failure cause should use
     ``_probe_pid_cmdline`` instead.

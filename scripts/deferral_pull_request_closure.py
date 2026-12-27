@@ -2,7 +2,7 @@
 """A PULL REQUEST closer, and whether GitHub performed the merge it records.
 
 Split out of ``deferral_closure_probe`` when that module crossed the 400-line
-budget again (round-18 review of hstack#1576). The seam is the one the closure
+budget again (hstack#1576). The seam is the one the closure
 categories already draw and the one the commit half was split on: a tracker is
 closed either by a pull request or by a commit, and the pull-request path has
 its own question -- is the recorded merge commit one GitHub created, or one the
@@ -68,7 +68,7 @@ def _require_merged_flag(repo: str, number: int, closer: dict[str, object], pull
         # A missing or non-boolean flag is an UNREADABLE response, and reading
         # it as "not merged" turned a probe failure into a FINDING -- this
         # audit reporting that a tracker was closed by an unmerged PR when the
-        # truth is that it could not tell (review of hstack#1576).
+        # truth is that it could not tell (hstack#1576).
         raise AuditError(
             f"{repo}#{number}: the closing pull request #{pull} reports "
             f"merged={merged!r}, which is not a boolean; the audit cannot say "
@@ -92,7 +92,7 @@ def _merge_github_did_not_perform(
     It is asked of the pull request's COMMIT LIST, not of ``headRefOid``: a
     head ref MOVES, so a branch that takes one more commit after its pull
     request merged left the recorded merge commit unequal to the head and the
-    direct push read as a merge GitHub performed (round-15 review). Nothing
+    direct push read as a merge GitHub performed. Nothing
     here reads a mutable reference.
 
     ``committedViaWeb`` USED to be read here as a second signal and no longer
@@ -118,7 +118,7 @@ def _merge_github_did_not_perform(
       cannot separate from it: a merge commit built in a checkout and pushed
       by hand, and a direct push whose branch was REWRITTEN afterwards
       (force-pushed, rebased, squashed) so the pushed commit left the list --
-      the same response bytes as an ordinary squash (round 16 of hstack#1576).
+      the same response bytes as an ordinary squash (hstack#1576).
       So membership is no longer the last word: the default branch's REF
       HISTORY is read (``deferral_ref_history``, hstack#1686), and the closure
       is accounted for only when the update that put the merge commit on the
@@ -133,9 +133,9 @@ def _merge_github_did_not_perform(
     # that is not an object name -- says nothing about the tracker at all: it
     # says the response could not be read, and reporting that as an
     # `other-closer` FINDING had the audit assert something it had not
-    # established, at exit 1, where exit 2 is what "I could not tell" means
-    # (round-19 review). Same call as the commits list below. And an OMITTED
-    # mergeCommit is neither: it is the unreadable case too (hstack#1713).
+    # established, at exit 1, where exit 2 is what "I could not tell" means.
+    # Same call as the commits list below. And an OMITTED mergeCommit is
+    # neither: it is the unreadable case too (hstack#1713).
     merge_commit = _nullable_field(closer, "mergeCommit", partial(_unreadable, repo, number))
     if merge_commit is None:
         return "reports no merge commit at all, so it cannot say what landed"
@@ -177,15 +177,15 @@ def _own_commit_oids(
     tracker was closed by something unreviewed, when the truth is that it could
     not read the response at all. That is the same confusion between "no" and
     "cannot tell" the ``merged`` flag above was fixed for, and it is worse here
-    because the discarded field is what a reader would need to see (round-17
-    review). Completeness is ``totalCount`` against what came back, because a
-    commit absent from a TRUNCATED page is not a commit the pull request does
-    not have -- assuming otherwise is how a direct push would read as clean.
+    because the discarded field is what a reader would need to see.
+    Completeness is ``totalCount`` against what came back, because a commit
+    absent from a TRUNCATED page is not a commit the pull request does not have
+    -- assuming otherwise is how a direct push would read as clean.
 
     ``totalCount`` is validated as a COUNT and not merely as an ``int``: bool
     is an int subclass, so ``totalCount=true`` compared as 1 and made a
     one-node page look complete, and a negative value made ANY page look
-    complete (round-16 review). Both are shapes GitHub cannot send, so they
+    complete. Both are shapes GitHub cannot send, so they
     are unreadable-response failures rather than values to work around.
     """
 
@@ -243,14 +243,13 @@ def _commit_page_complete(repo: str, number: int, carried: int, total: int) -> b
 
     * MORE nodes than the count says exist. Read as-is, ``len(oids) >= total``
       called such a page COMPLETE on the strength of the surplus, and a merge
-      commit the pull request never had was graded accounted-for (round-19
-      review).
+      commit the pull request never had was graded accounted-for.
     * FEWER nodes than the count when the whole list FITS in one page --
       ``totalCount`` 2 with one node. Read as-is, that was legitimate
       truncation, and the malformed response became an ``other-closer``
       FINDING at exit 1 ("has more commits than this probe read") about a
       tracker the probe had in fact failed to read -- where exit 2 is what "I
-      could not look" means (round-20 review). Truncation is legitimate ONLY
+      could not look" means. Truncation is legitimate ONLY
       when the count exceeds the page size, and then the page is full.
     """
     expected = min(total, CLOSER_COMMIT_PAGE_SIZE)

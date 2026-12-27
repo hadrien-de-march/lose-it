@@ -8,14 +8,13 @@
 # macOS lacks coreutils timeout, so use perl's alarm as the portable primitive.
 # The perl program is DATA, defined once here, so ``with_timeout`` below stays
 # a two-line wrapper rather than a shell function carrying an embedded program
-# in its body (agent-review MEDIUM on #1688: the function cap counts what the
+# in its body (#1688: the function cap counts what the
 # reader has to hold in their head, and the perl is a separate language with
-# its own control flow).
-# Read with the ``read`` BUILTIN, not ``cat``: no external command runs to load
-# the program, so nothing on PATH can shadow or wedge the step that creates
-# every bound (agent-review HIGH on #1688). ``read -d ''`` returns 1 at end of
-# input by design -- that is the only status the ``|| true`` swallows -- and
-# the emptiness check right after fails loud if nothing was read.
+# its own control flow). Read with the ``read`` BUILTIN, not ``cat``: no
+# external command runs to load the program, so nothing on PATH can shadow or
+# wedge the step that creates every bound (#1688). ``read -d ''`` returns 1 at
+# end of input by design -- that is the only status the ``|| true`` swallows --
+# and the emptiness check right after fails loud if nothing was read.
 IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
     use POSIX ();
     use Time::HiRes ();
@@ -270,9 +269,9 @@ PERL
 # /usr/bin/awk are a few lines down. Resolving it through PATH meant a shadowed
 # or wedged ``perl`` earlier in PATH could prevent the alarm program from
 # starting at all -- so a one-second bound would still hang forever, which is
-# the one failure mode this whole mechanism exists to rule out (agent-review
-# HIGH on #1688). Overridable for a host that keeps perl elsewhere, and
-# validated before use either way.
+# the one failure mode this whole mechanism exists to rule out (#1688).
+# Overridable for a host that keeps perl elsewhere, and validated before use
+# either way.
 _ov_perl="${HOST_CI_ENV_PREFIX}_HOST_JANITOR_PERL_BIN"
 PERL_BIN="${!_ov_perl:-/usr/bin/perl}"
 [[ -x "${PERL_BIN}" ]] || fail \
@@ -288,11 +287,11 @@ with_timeout() { # with_timeout <seconds> <timeout-marker> <cmd...>
 # cannot be lost; the marker can (an unwritable or full temp filesystem), and a
 # caller that read the marker alone then saw a timeout as an ordinary failure:
 # a hanging launchctl print whose stderr happened to look like an absence was
-# classified "unloaded" and remediated with its state unknown (agent-review
-# HIGH on #1688). So the status is the SIGNAL and the marker the RECORD. A
-# command that exits 142 or 143 on its own cannot be told apart from a timeout
-# whose record failed, and is treated the same way -- not an answer, fail
-# closed -- with the detail naming which evidence exists.
+# classified "unloaded" and remediated with its state unknown (#1688). So the
+# status is the SIGNAL and the marker the RECORD. A command that exits 142 or
+# 143 on its own cannot be told apart from a timeout whose record failed, and
+# is treated the same way -- not an answer, fail closed -- with the detail
+# naming which evidence exists.
 probe_ended_by_bound() { # <wrapper status> <timeout marker>; true when the probe did not answer on its own
   [[ "$1" -eq 142 || "$1" -eq 143 || -s "$2" ]]
 }
@@ -314,7 +313,7 @@ bound_outcome_detail() { # <wrapper status> <timeout marker>; names the evidence
 # Three rounds narrowed that window -- a liveness filter, then a parentage
 # re-check at the moment of signalling -- and each time a window remained,
 # because on POSIX without pidfd a signal sent to a pid AFTER a check always has
-# one (agent-review HIGH on #1688, three times over).
+# one (#1688).
 #
 # So cleanup does not signal pids at all. A dedicated HOLDER process owns the
 # WRITE end of an unnamed FIFO on descriptor 9; every bounded-probe wrapper (the

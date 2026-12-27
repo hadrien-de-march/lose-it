@@ -31,7 +31,6 @@ another tick holds the lock of defers with exit 75.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import subprocess
 import sys
@@ -43,15 +42,10 @@ from typing import NamedTuple
 from check_platform.machine_config import KEY, MachinesConfig
 from check_platform.machine_readings import CONFIG_NAME, Inputs, Machines, absent, load_config, read
 from check_platform.machine_use import USE_ROW, use_rows
-from check_platform.programme_ping import (
-    EXIT_DEFERRED,
-    POST_TIMEOUT_SECONDS,
-    PingError,
-    room_poster,
-    write_state,
-)
+from check_platform.programme_ping import POST_TIMEOUT_SECONDS, PingError, room_poster, write_state
 from check_platform.room_listener_config import RoomListener
 from check_platform.rows import Row, Status
+from check_platform.watch_state import forget, under_lock
 
 STATE_NAME = "machine-use-watch.json"
 LOCK_NAME = "machine-use-watch.lock"
@@ -185,29 +179,6 @@ def _locked(path: Path, inputs: Inputs, post: Poster) -> int:
                  *(f"machine watch FAILED: {item}" for item in failures)):
         print(line, file=sys.stderr)
     return 1 if failures else 0
-
-
-def under_lock(path: Path, lock_name: str, watch: str, work: Callable[[Path], int]) -> int:
-    """``work`` on a watch's state file while this tick holds the watch's lock; 75 when another tick holds it. Shared
-    with ``machine_disk_watch.py``, like :func:`forget`."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(lock_name).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"{watch} deferred: another tick holds its lock", file=sys.stderr)
-            return EXIT_DEFERRED
-        return work(path)
-
-
-def forget(path: Path, lock_name: str, watch: str) -> int:
-    """What a watch that is off does with its state: nobody sees how its open episodes end, and an old one would
-    silence the next. Each watch removes its own file only."""
-    def remove(state: Path) -> int:
-        state.unlink(missing_ok=True)
-        print(f"{watch} off: {state} removed, so an episode left open does not silence the next one", file=sys.stderr)
-        return 0
-    return under_lock(path, lock_name, watch, remove) if path.exists() else 0
 
 
 def board_tick(state_dir: Path, inputs: Inputs, listeners: Sequence[RoomListener]) -> int:

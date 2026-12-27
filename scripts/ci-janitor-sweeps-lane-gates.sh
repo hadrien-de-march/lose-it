@@ -261,20 +261,20 @@ janitor_cancelled_ids=" "
 #     completed readback, escalating to force-cancel while the run stays live.
 #   waiting     — a run HELD at an environment-approval gate (deployment
 #     protection rule). A consumer with such a gate can strand a SUPERSEDED run
-#     in waiting indefinitely; round-10 widened the held CLASSIFIER to cover it
-#     but left the ENUMERATION at three states, so a run already waiting at
-#     snapshot time was never enumerated and stayed wedged. Enumerating it lets
-#     the head-moved / branch-gone predicates reap it, and, like pending, it
-#     passes held="held" for the readback-confirmed force-cancel path.
+#     in waiting indefinitely; widening the held CLASSIFIER alone left the
+#     ENUMERATION at three states, so a run already waiting at snapshot time was
+#     never enumerated and stayed wedged. Enumerating it lets the head-moved /
+#     branch-gone predicates reap it, and, like pending, it passes held="held"
+#     for the readback-confirmed force-cancel path.
 #   requested   — the pre-queue transient and the other gate-approval holding
 #     state; enumerated for the same reason and with the same held handling.
-# waiting/requested runs on the CURRENT head are never cancelled: cur_sha still
-# equals run_sha, so neither superseded predicate fires (same supersede-safety as
-# in_progress) — a legitimately-gated current-head run is left untouched. These
-# are canonical asset bytes deployed to ANY consumer, so the enumeration must not
-# bake in "this repo has no approval gates": the two extra status filters are
-# valid Actions run-status values, empty probes on repos without gates and
-# load-bearing on repos with them.
+# waiting/requested runs on the CURRENT head are never cancelled: cur_sha still equals run_sha, so neither
+# superseded predicate fires (same supersede-safety as in_progress) — a
+# legitimately-gated current-head run is left untouched. These are canonical
+# asset bytes deployed to ANY consumer, so the enumeration must not bake in "this
+# repo has no approval gates": the two extra status filters are valid Actions
+# run-status values, empty probes on repos without gates and load-bearing on
+# repos with them.
 #
 # Two orphan predicates, one abandonment oracle: a run whose head BRANCH is gone
 # (HTTP 404) and a run on a still-current head whose every PR is CLOSED (a PR

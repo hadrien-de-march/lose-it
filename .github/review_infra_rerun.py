@@ -10,9 +10,9 @@ invented data (tests/test_review_infra_rerun.py).
 The rules, for each open PR:
 
 * skipped: a draft, a ``do-not-merge`` hold, a head with no canonical verdict, a head whose NEWEST verdict
-  is not INFRASTRUCTURE, a verdict whose ``**Run:**`` line names no run and job, a head that already had
-  ``max_attempts`` re-runs, and a verdict the janitor already answered (a record posted after it: the
-  re-run's own verdict is what comes next, so a verdict is never re-run twice);
+  is not INFRASTRUCTURE, a head that already had ``max_attempts`` re-runs, and a verdict the janitor already
+  answered (a record posted after it: the re-run's own verdict is what comes next, so a verdict is never
+  re-run twice);
 * due at the earliest ``QUOTA-REFUSED ... resets at <ISO time>`` the verdict names that this head was not
   already re-run for, once per (head, reset); a verdict that names no reset, or only resets this head was
   already re-run for, is due ``backoff_minutes`` after it was posted, once per verdict;
@@ -31,8 +31,9 @@ The rules, for each open PR:
   transient rung failure schedules it by the rules above. The approval relay is its other way out. A tick
   acts on at most :data:`RECOVERY_RERUNS_PER_TICK` such re-runs, so one reviewer coming back never re-runs
   every waiting PR at once, and ``max_attempts`` still stops each head;
-* re-run: ``gh run rerun --job <job>``, the ids read from the verdict's ``**Run:**`` line, never a
-  close/reopen, a push or a whole-workflow dispatch (docs/reviewer-healthcheck-triage.md step 7).
+* re-run: ``gh run rerun --job <job>``, the ids read from the verdict's ``**Run:**`` line (or looked up by
+  ``review_infra_waiting``, which also holds a verdict whose reviewer was signed out), never a close/reopen,
+  a push or a whole-workflow dispatch (docs/reviewer-healthcheck-triage.md step 7).
 
 Each re-run is recorded as one PR comment carrying :data:`MARKER`, posted BEFORE the re-run; the next tick
 reads it back, so it never repeats an attempt. Only comments of the Actions bot count, as for the verdicts
@@ -88,6 +89,9 @@ _DURABLE = re.compile(
 _SAMPLE = re.compile(r" Sample (?:output|stderr): ")
 #: A Claude rung the approval gate skipped because no approval has reviews left (agent-review.sh, hstack#6573).
 _APPROVAL_NEEDED = re.compile(r"^[\w.-]+: CLAUDE-REVIEW-APPROVAL-NEEDED\b")
+#: A rung that was signed out, as agent-review.sh says it or as a project's own login check does. "likely logged
+#: out" is its guess about any error envelope, so it does not count.
+_SIGNED_OUT = re.compile(r"^([\w.-]+)(?:: .*(?<!likely )\blogged out\b|` — \*\*NOT-SIGNED-IN\*\* on )")
 _USED = re.compile(r"^\*\*Used reviewer:\*\*[ \t]*`([^`\r\n]*)`", re.MULTILINE)
 #: A used-reviewer value that names one rung; anything else (empty, a list, prose) proves nothing.
 _RUNG_NAME = re.compile(r"^[A-Za-z][\w.-]*$")
@@ -116,6 +120,7 @@ class Verdict:
     transient: bool = False
     used: str = ""
     approval_waiting: bool = False
+    signed_out: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,7 +141,7 @@ class PullRequest:
 
 @dataclass(frozen=True)
 class Proof:
-    """A verdict showing a non-Claude reviewer answering again: its PR, its label, the rung and when."""
+    """A verdict showing a reviewer answering again: its PR, its label, the rung and when."""
 
     number: int
     label: str
@@ -146,10 +151,11 @@ class Proof:
 
 @dataclass(frozen=True)
 class Policy:
-    """The two knobs of ``review.infra_rerun`` in ``.hstack.yaml``."""
+    """The knobs of ``review.infra_rerun`` in ``.hstack.yaml``."""
 
     backoff_minutes: int
     max_attempts: int
+    free_call_limit_reruns: int = 0
 
 
 @dataclass(frozen=True)
@@ -222,6 +228,7 @@ def parse_verdict(comment: Comment) -> Verdict | None:
         transient=any(map(is_transient, found)),
         used=used.group(1).strip() if used else "",
         approval_waiting=any(_APPROVAL_NEEDED.match(line) for line in found),
+        signed_out=tuple(match[1] for match in map(_SIGNED_OUT.match, map(_own_words, found)) if match),
     )
 
 
@@ -233,17 +240,18 @@ def is_claude_rung(name: str) -> bool:
     return name.lower().startswith("claude")
 
 
-def proves_recovery(verdict: Verdict) -> bool:
-    """Whether a verdict shows a non-Claude rung answering: not INFRASTRUCTURE, one rung named, not Claude."""
+def proves_recovery(verdict: Verdict, claude: bool = False) -> bool:
+    """Whether a verdict shows a rung answering: not INFRASTRUCTURE, one rung named, a Claude one only if ``claude``."""
     return (verdict.label != INFRASTRUCTURE and _RUNG_NAME.match(verdict.used) is not None
-            and not is_claude_rung(verdict.used))
+            and (claude or not is_claude_rung(verdict.used)))
 
 
-def newest_proofs(prs: Sequence[PullRequest]) -> list[Proof]:
+def newest_proofs(prs: Sequence[PullRequest], claude: bool = False) -> list[Proof]:
     """For each PR, its newest verdict (any head, comment or review) that proves a recovery."""
     proofs: list[Proof] = []
     for pr in prs:
-        verdicts = [v for v in map(parse_verdict, (*pr.comments, *pr.reviews)) if v is not None and proves_recovery(v)]
+        verdicts = [verdict for verdict in map(parse_verdict, (*pr.comments, *pr.reviews))
+                    if verdict is not None and proves_recovery(verdict, claude)]
         if verdicts:
             newest = max(verdicts, key=lambda verdict: verdict.created_at)
             proofs.append(Proof(pr.number, newest.label, newest.used, newest.created_at))
@@ -284,7 +292,7 @@ def newest_head_verdict(pr: PullRequest) -> Verdict | None:
 
 
 def hold_reason(pr: PullRequest) -> str | None:
-    """Why a person holds this PR (draft or a hold label), or ``None``; read before any comment is fetched."""
+    """Why a person holds this PR (draft or a hold label), or ``None``."""
     if pr.draft:
         return "draft"
     held = sorted(HOLD_LABELS.intersection(pr.labels))
@@ -319,9 +327,6 @@ def _head_verdict(pr: PullRequest) -> Verdict | Decision:
         return Decision(pr.number, SKIP, f"no Agent Review verdict on head {pr.head[:12]}")
     if verdict.label != INFRASTRUCTURE:
         return Decision(pr.number, SKIP, f"the newest verdict on head {pr.head[:12]} is {verdict.label}")
-    if verdict.run_id is None or verdict.job_id is None:
-        return Decision(pr.number, SKIP, "the INFRASTRUCTURE verdict's **Run:** line names no run and job id; "
-                                         "re-run its job by hand")
     return verdict
 
 

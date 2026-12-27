@@ -92,11 +92,11 @@ def _program(word: str) -> str | None:
 def script_name(words: Sequence[str]) -> str:
     """What the parent runs, NEVER an argument of it (#4186 review: any argument can carry a credential).
 
-    Two exact invocation forms, and no scan of the arguments (operator, 2026-11-11, after round 4 found a scan that
-    read past ``bash -c``): ``<interpreter> <existing file>`` names the file, and ``python -m <module>`` the module.
-    Python's first form may carry switches from the closed set that takes no value (``python3 -u <file>``), so the
-    word named is still the script Python runs. A program that is not an interpreter is named itself. Everything else
-    (inline code, stdin, a shell's options, ``env VAR=x ...``) reads ``<interpreter> (no script file)``.
+    Two exact invocation forms, and no scan of the arguments (operator, 2026-11-11, after a scan read past ``bash
+    -c``): ``<interpreter> <existing file>`` names the file, and ``python -m <module>`` the module. Python's first
+    form may carry switches from the closed set that takes no value (``python3 -u <file>``), so the word named is
+    still the script Python runs. A program that is not an interpreter is named itself. Everything else (inline code,
+    stdin, a shell's options, ``env VAR=x ...``) reads ``<interpreter> (no script file)``.
     """
     if not words:
         return "unattributed (empty command line)"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """In-tree half of ``find_existing_ruling.py``: markers, scoring, tracked-file scan.
 
-Split out of the CLI (agent-review MEDIUM on PR #8698) so no module in this tool
+Split out of the CLI (PR #8698) so no module in this tool
 sits at or over the 400-physical-line cap. The split is by RESPONSIBILITY, not
 by line count: this module knows how a ruling looks in TEXT and nothing about
 ``gh``; ``ruling_search_github.py`` knows the GitHub surface; the CLI knows how

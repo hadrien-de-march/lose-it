@@ -205,17 +205,17 @@ _drive_pr_route_infra() {
 _drive_pr_check_marker() {
   # An unsearchable $ACTIVE_DIR makes ``-f "$marker"`` false for a marker that
   # IS there, and the branch below would then launch a second writer onto a PR
-  # that is already being driven (found by the round-34 discovery rule).
+  # that is already being driven.
   if ! _own_pr_dir_is_inspectable "$ACTIVE_DIR" "PR #${pr}'s marker"; then
     log_err "PR #$pr NOT driven: ${ACTIVE_DIR} could not be inspected, so it cannot be established whether this PR already has a writer"
     __r__drive_pr_check_marker=1
     return 0
   fi
   [[ -f "$marker" ]] || return 0
-  # ONE checked read for both the pid and the note (round-16 review HIGH).
+  # ONE checked read for both the pid and the note.
   if ! _own_pr_read_marker "$marker"; then
     # UNREADABLE is not EMPTY: the marker may protect a live child. Keep it,
-    # refuse to launch, and say so (round-15 review HIGH on hstack#1633).
+    # refuse to launch, and say so (hstack#1633).
     log_err "PR #$pr marker $marker could not be read; it may protect a live child -- KEEPING it and NOT launching a second writer"
     __r__drive_pr_check_marker=1
     return 0
@@ -223,7 +223,7 @@ _drive_pr_check_marker() {
   if [[ -n "$_MARKER_NOTE" ]]; then
     # A STRANDED child still holds this PR's checkout. Launching a second
     # writer onto it is the one thing the kept marker exists to prevent;
-    # the marker goes only when a stop ends the group (round-14 review HIGH).
+    # the marker goes only when a stop ends the group.
     log_err "PR #$pr has a STRANDED child ($_MARKER_NOTE); NOT launching a second writer -- run stop to end the process group, then the marker $marker clears"
     __r__drive_pr_check_marker=1
     return 0

@@ -56,6 +56,7 @@ from check_platform.gh_logins import SAME_REFILL_SECONDS, readings
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 40
 ROW = "gh_rest_floor"
 WINDOW_SECONDS = 24 * 3600
 TOP_CALLERS = 5

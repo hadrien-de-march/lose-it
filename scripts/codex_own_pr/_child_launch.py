@@ -118,9 +118,9 @@ def launch_child(
     When _override_cmd is provided, it replaces the default shell command.
     This is intended for testing only.
     """
-    # Probe-and-refuse (#451 round-3 USER DECISION option B,
-    # relocated per round-4 review MEDIUM): the engine probe used to
-    # run here, but ``repo_root`` at ``launch_child`` time is the
+    # Probe-and-refuse (#451 USER DECISION option B,
+    # relocated): the engine probe used to run here, but
+    # ``repo_root`` at ``launch_child`` time is the
     # daemon's own checkout (typically the up-to-date shared
     # ``<PREFIX>_REPO``), NOT the per-PR worktree the spawned shell
     # will eventually claim via ``worktree-claim.sh``. With a fresh
@@ -204,7 +204,7 @@ def _child_env(
         # cannot silently override a daemon whose persisted
         # ``DaemonConfig.engine`` is ``codex`` — without
         # this the child runtime drifts from
-        # ``daemon status`` (#450 round-2 review MEDIUM).
+        # ``daemon status`` (#450).
         "OWN_PR_DAEMON_ENGINE": engine or "codex",
         "HSTACK_PR_WRITER_LEASE_TOKEN": writer_lease_token,
         "HSTACK_PR_WRITER_LEASE_PR": str(pr_number),

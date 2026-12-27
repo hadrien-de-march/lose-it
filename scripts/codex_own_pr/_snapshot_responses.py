@@ -225,16 +225,15 @@ _QUOTED_ESCALATION_RE = re.compile(
 # the start of the comment so a quoted earlier reply mid-body does
 # not satisfy the gate. ``\s`` already matches newlines, so the
 # multi-line case (``USER DECISION:\nOption 2``) is covered without
-# DOTALL. (QTP #1604 reviewer round-2 MEDIUM: v0.7.5 release
-# rejected ``USER DECISION: 1`` / ``USER DECISION: 2`` because the
-# numeric tier was missing; restored here for v0.7.6.)
-# Tolerate optional markdown bold (``**``) or italic (``*``/``_``)
-# wrappers at the start, e.g. ``**USER DECISION: A** — keep code.``.
-# Without this, the regex required a bare ``USER DECISION:`` at
-# position 0 and operator replies posted with markdown emphasis
-# silently failed to qualify (hstack#359 — bit hstack#356/#357 live).
-# The wrapper match is greedy but capped at 2 chars so
-# ``***noise***`` doesn't satisfy the prefix.
+# DOTALL. (QTP #1604: v0.7.5 release rejected ``USER DECISION: 1`` /
+# ``USER DECISION: 2`` because the numeric tier was missing; restored
+# here for v0.7.6.) Tolerate optional markdown bold (``**``) or
+# italic (``*``/``_``) wrappers at the start, e.g. ``**USER DECISION:
+# A** — keep code.``. Without this, the regex required a bare ``USER
+# DECISION:`` at position 0 and operator replies posted with markdown
+# emphasis silently failed to qualify (hstack#359 — bit
+# hstack#356/#357 live). The wrapper match is greedy but capped at 2
+# chars so ``***noise***`` doesn't satisfy the prefix.
 _EXPLICIT_DECISION_RE = re.compile(
     r"\A\s*[*_]{0,2}\s*USER DECISION:\s*"
     r"(?:"
@@ -248,8 +247,8 @@ _EXPLICIT_DECISION_RE = re.compile(
     # qualify via tier 3 (≥3 chars), which they don't (only 2
     # non-ws chars). Legitimate enumerated answers like
     # ``USER DECISION: 1) keep the path`` still work via tier 3.
-    # (#247 round-1 reviewer MEDIUM: my round-1 used ``\b`` not
-    # ``\s*\Z`` which let punctuation tail through.)
+    # (#247: ``\b`` instead of ``\s*\Z`` let punctuation tail
+    # through.)
     r"[1-9][0-9]?\s*\Z"
     r"|"
     r"(?:\s*\S){3,}"  # otherwise require 3+ non-whitespace chars total
@@ -267,8 +266,8 @@ _EXPLICIT_DECISION_RE = re.compile(
 # closing emphasis pair from the body's tail forces the trivial
 # answer ``x`` to be evaluated on its own merits — and the 3-char
 # gate correctly rejects it. Quoted-escalation detection uses a
-# different regex (multiline + blockquote) and is unaffected.
-# hstack#360 round-1 review HIGH.
+# different regex (multiline + blockquote) and is unaffected
+# (hstack#360).
 _OUTER_EMPHASIS_RE = re.compile(r"\s*[*_]{0,2}\s*\Z")
 
 
