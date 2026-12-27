@@ -851,6 +851,7 @@ linux_runners:
     enabled: true        # required: the builder consumes the stage the tick writes
     build_image: false   # the default; true lets the scaler host build, check and label the pool image
     keep_snapshots: 3    # the default; the pool mirror snapshots a successful build keeps (an integer >= 1)
+    warm_script: scripts/<name>.sh  # default: none; fills the jobs' caches in the image ("Warm caches" below)
 ```
 
 Off, the command refuses, naming the knob, and the render is the one `enabled` alone gives. On, `build` does
@@ -868,7 +869,8 @@ what the row-3 build did, in the same order, from the scaler's own rendered conf
 3. Over ssh as root: the installer and its two modules, the bundle and the manifest are copied under `/root`;
    an empty `/opt/actions-runner/.env` owned by `runner` is created when there is none; Ubuntu's security updates are
    installed and its update timers masked (below); `install` (the mirror,
-   the pinned `gh`, then the browser libraries below) and `verify --require-tag v<X>` run. Then the cleanup: any `actions.runner*` unit disabled, `.runner` and
+   the pinned `gh`, then the browser libraries below) and `verify --require-tag v<X>` run, then `warm_script` when one
+   is set ("Warm caches" below). Then the cleanup: any `actions.runner*` unit disabled, `.runner` and
    `.credentials*` removed, the work directory and the two SSH files removed, `chage -d 0 root`, and the box's
    own identity removed: its SSH host keys (`/etc/ssh/ssh_host_*`), the cloud-init cache of its user data
    (`/var/lib/cloud/instance` and everything under `/var/lib/cloud/instances/`, which hold the host private
@@ -931,6 +933,20 @@ runner takes one hook: an image whose `.env` already names another one is refuse
 `linux_runners.disk_room.next_hook` names it. That file must be on the image, readable by the job's account and
 not a link to this hook, or the check refuses the image: each job would be refused. What the hook does and its settings: "Room before a job" in
 `docs/linux-ci-runners.md`.
+
+**Warm caches.** A CI job can keep a virtualenv or a checker's cache under the runner's home for the next job of its
+box, and the first job of each new box still builds them all. In hstack's own `quality` job that was 10 of 90 jobs on
+2026-12-27, at 155 s in the median instead of 93. `warm_script` names a script of the mirrored tag that fills those
+stores. `scripts/hstack_pool_mirror_image_warm.py` runs it on the source box after `verify`: it checks the tag out
+from the mirror at the path where a job of the scaler's `repo` finds its workspace, because a store may be keyed on
+that path, and starts the script there as `runner`, in a transient systemd unit with `HOME`, `GITHUB_WORKSPACE`,
+`RUNNER_WORKSPACE` and `RUNNER_TOOL_CACHE` set as in a job. The unit ends after 10 min at most, with every process
+the script left behind, and the checkout is removed. A warm-up only saves time, so it never fails a build: its exit
+status is `warm_caches` in the build's record, and a failure is a `WARNING` line with its whole output in the build's
+log. The script comes from hstack's tag, so the setting serves a pool that runs hstack's own jobs. It should empty its
+stores first: each image is built from the previous one. Without the setting the builder runs nothing, and the rendered
+configuration does not change; the file `hstack_pool_mirror_image_warm.py` is rendered in any case, because the builder
+imports it.
 
 **Browser libraries.** A job has no root, so it can download a headless Chromium but not the shared libraries
 it links: on 2026-12-23, 13 were missing and Playwright's browser did not start. The image carries them.
@@ -1073,10 +1089,11 @@ To save GitHub calls, the loop reads one list per member, the 100 newest pull re
 once its review has started, until the run is re-run. It never sees two kinds of review, and only a full pass serves
 them: one started by hand (`workflow_dispatch`), and one in a run older than those 100.
 
-The two share a lock and a claims file in the scaler's state directory
-(`scripts/hcloud_ci_scaler_review_lane.py`), so a review never gets two runners. The loop reads GitHub inside its
-own process: those calls do not go through the `gh` quota shim, so it reads the quota from GitHub's answers, stops
-at `linux_runners.quota_blind_floor` and logs its charged calls every hour. The log is
+The two share a lock and a claims file in the scaler's state directory (`scripts/hcloud_ci_scaler_review_lane.py`), so
+a review never gets two runners. The runner a claim started keeps its slot for the 120 s of the claim: a full box
+gives it to no other member, even when the pass does not see the review. The loop reads GitHub inside its own process:
+those calls do not go through the `gh` quota shim, so it reads the quota from GitHub's answers, stops at
+`linux_runners.quota_blind_floor` and logs its charged calls every hour. The log is
 `~/Library/Logs/<slug>-hcloud-ci-review-loop-launchd.log`.
 
 The tick starts through `/usr/sbin/taskpolicy -a`, with the priority of a foreground

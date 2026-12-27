@@ -17,6 +17,7 @@ from codex_own_pr.pr_writer_lease import (
     LEASE_TOKEN_ENV,
     LeaseConflict,
     LeaseNotOwned,
+    LeaseNotShared,
     acquire_lease,
     format_holder,
     release_lease,
@@ -61,7 +62,7 @@ def _acquire_parent_followup_claim(
         return cast(_LeaseHandle, lease)
     except LeaseConflict as exc:
         raise _FollowupClaimHeld(format_holder(exc.metadata)) from exc
-    except (OSError, TimeoutError) as exc:
+    except (LeaseNotShared, OSError, TimeoutError) as exc:
         raise OrchestrateDeferError(
             f"failed to acquire parent follow-up claim for PR #{parent_pr}: {exc}"
         ) from exc

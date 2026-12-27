@@ -279,7 +279,7 @@ janitor_cancelled_ids=" "
 # Two orphan predicates, one abandonment oracle: a run whose head BRANCH is gone
 # (HTTP 404) and a run on a still-current head whose every PR is CLOSED (a PR
 # closed without a merge keeps its branch, so neither superseded predicate sees
-# it; this is the off-pool backstop for ci-cancel-on-close.yml, which queues on
+# it; this is the off-pool backstop for medium-defer-watchdog.yml, which queues on
 # the same starved pool as the runs it should cancel). Before either cancels,
 # janitor_sweep1_orphan_gate asks whether the row is an explicit rerun that is
 # still moving, and spares it (see the oracle's header above).

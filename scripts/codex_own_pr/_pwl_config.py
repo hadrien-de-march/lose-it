@@ -133,6 +133,10 @@ class LeaseNotOwned(RuntimeError):
     """Raised when a token does not match the active lease."""
 
 
+class LeaseNotShared(RuntimeError):
+    """Raised when a new lease could not be written to GitHub: it was given back, and the caller has none."""
+
+
 class PRResolutionError(RuntimeError):
     """Raised when ``guard-push`` cannot determine open-PR state."""
 

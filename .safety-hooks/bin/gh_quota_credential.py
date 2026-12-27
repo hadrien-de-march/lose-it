@@ -5,8 +5,8 @@
 (``gh_quota_argv.token_class``) and never logs any part of a token. Only a call whose every destination is
 github.com is classified: gh sends another host its own token (``GH_ENTERPRISE_TOKEN``), so a github.com token never
 speaks for it. An explicit ``Authorization`` header on ``gh api`` is the credential the call sends, so it wins over
-the environment. ``login_tag`` tells two logins of one class apart, as each has its own bucket. A separate file
-because ``gh_quota_argv.py`` sits at the fleet's 400-line cap.
+the environment. ``login_tag`` tells two logins of one class apart, as each has its own bucket. ``adopt_refused`` moves
+a read from the user's bucket to the App's. A separate file because ``gh_quota_argv.py`` sits at the 400-line cap.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -281,3 +281,25 @@ def env_class(real_gh: str, env: Mapping[str, str], root: Path | None = None) ->
         print(f"hstack/gh: call ledger auth token lookup for github.com failed ({type(exc).__name__}); "
               "recording unknown", file=sys.stderr)
         return "unknown"
+
+
+def adopt_refused(real_gh: str, env: MutableMapping[str, str], gh_args: Sequence[str], root: Path) -> bool:
+    """Whether a read the quota floor refuses now goes out as the host's App, whose token is then in ``env``.
+
+    Only where the host's App file says ``"refused_reads": true``, and only for a read the App may send
+    (``gh_app_token.eligible``) that the user's login would send: a call with an ``Authorization`` header of its own
+    keeps that one whatever ``GH_TOKEN`` says, and another App's token is no user's. The caller need not be one of the
+    App's ``callers``. The floor then judges the read again, on the App's bucket; refused there too, the login is the
+    App's, so the answer is False and the read is refused as before. Nothing is printed: the ledger's ``credential``
+    field says who sent the call.
+    """
+    if header_class(gh_args) is not None or credential_class(real_gh, env, gh_args, root) != "user":
+        return False
+    import gh_app_token as app  # beside this file; the floor calls this only where it loaded
+
+    try:
+        config = app.load_config(env)
+    except app.AppTokenError:
+        return False  # why: the floor offered this read to the App first, and that said the cause on stderr
+    return (config is not None and config.refused_reads
+            and app.adopt(env, gh_args, root, caller=min(config.callers)) == app.IDENTITY_APP)

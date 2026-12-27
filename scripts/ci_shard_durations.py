@@ -24,7 +24,7 @@ WHY EVERY PER-RUN ARTIFACT IS PER LANE. Two sharded lanes of one run are two
 independent partitions. A shared collection let lane B's collect-store replace
 lane A's between A's shards, so A's second shard balanced a different file set
 and silently dropped a file; a shared snapshot let lane A's count-mode pin
-refuse lane B's producer (review HIGH on #2246, round 3). Every subcommand takes
+refuse lane B's producer (#2246). Every subcommand takes
 ``--lane`` (default ``lane``, the donor's single-lane layout); the name is
 charset-checked, so it can never climb out of the store.
 

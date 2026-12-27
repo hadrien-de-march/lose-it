@@ -16,6 +16,11 @@ hstack#6443): a run dropped as unreadable is dropped again at once, with no call
 run (a listing reread, another section) asks for it, and the same-page retries of every run draw on one allowance of
 :data:`RETRIES_PER_RUN`, so a persistent 5xx can never multiply its cost by the runs or the sections that meet it.
 
+THE SAMPLE HAS A TIME LIMIT BESIDE ITS CALL LIMIT (:func:`open_budget`, :func:`may_read`): :data:`TIME_SHARE` of the
+section's deadline. On 2026-12-27 its 400 calls took 11 minutes on a loaded host, the section passed its 15 minutes and
+all 57 rows of ``ci`` were lost. Past either limit the sample is truncated and says which limit ended it; the pages it
+read are cached, so the next board run reads on from there.
+
 A run a board run could not read (:class:`Unread`: refused by the call budget, a 404, dropped) leaves no page in the
 cache. What happened to it is kept instead, so an offline replay names it again and grades the runs that were read.
 """
@@ -23,6 +28,7 @@ cache. What happened to it is kept instead, so an offline replay names it again 
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -43,6 +49,10 @@ TRANSIENT_RETRIES = 2
 RETRIES_PER_RUN = 6
 RETRY_BACKOFF_SECONDS = 1.0
 _SERVER_ERROR = re.compile(r"HTTP (5\d\d)")
+#: The part of a section's deadline the sample may read for. The rest is for the section's other rows: the slowest of
+#: them asked 200 calls in 125 s on the loaded host above.
+TIME_SHARE = 0.5
+monotonic = time.monotonic
 
 #: ``(page path) -> the page's jobs`` as the caller reads it (cached, counted, budget-checked).
 Fetch = Callable[[str], object]
@@ -52,7 +62,7 @@ Jobs = list[dict[str, object]]
 
 
 class CallBudgetExhausted(Exception):
-    """The board run's GitHub call budget is spent: the read it was about to make did not happen."""
+    """The sample's calls or its time are spent: the read it was about to make did not happen."""
 
 
 class RunUnreadable(Exception):
@@ -85,17 +95,21 @@ def one_listing(ctx: Context, member: str) -> Iterator[None]:
 
 @contextlib.contextmanager
 def listing_step(ctx: Context, member: str, step: str) -> Iterator[None]:
-    """One read of ``member``'s runs listing. The step the call budget refuses is recorded, and an offline replay is
-    refused at that same step, whatever older answer the cache still holds for it. A record that names no step of the
-    listing is refused where the listing ends (:func:`one_listing`)."""
+    """One read of ``member``'s runs listing. The step the budget refuses is recorded with the reason, and an offline
+    replay is refused at that same step for that same reason, whatever older answer the cache still holds for it. A
+    record that names no step of the listing is refused where the listing ends (:func:`one_listing`)."""
     if ctx.offline:
-        if ctx.gh.peek(_cut_key(member), 0.0) == step:
-            raise CallBudgetExhausted(f"the recorded board run's call budget refused {step}")
+        match ctx.gh.peek(_cut_key(member), 0.0):
+            case [at, str(why)] if at == step and why:
+                raise CallBudgetExhausted(why)
+            case str(at) if at == step:  # a record from before the reason was kept
+                raise CallBudgetExhausted(f"the recorded board run's call budget refused {step}")
     try:
         yield
-    except CallBudgetExhausted:
+    except CallBudgetExhausted as exc:
         if not ctx.offline:
-            ctx.gh.remember(_cut_key(member), -1.0, lambda: step)
+            record = [step, str(exc)]
+            ctx.gh.remember(_cut_key(member), -1.0, lambda: record)
         raise
 
 
@@ -170,11 +184,12 @@ class Unread:
 
 @dataclass
 class RunMemo:
-    """What one board run learnt about job pages: the runs it dropped (``(member, id, attempt)`` -> why) and the
-    same-page retries it may still spend."""
+    """What one board run learnt about job pages: the runs it dropped (``(member, id, attempt)`` -> why), the
+    same-page retries it may still spend and the instant its sample stops reading (:data:`monotonic`)."""
 
     unreadable: dict[tuple[str, int, int], str] = field(default_factory=dict)
     retries_left: int = RETRIES_PER_RUN
+    stop_at: float = math.inf
 
 
 _MEMOS: WeakKeyDictionary[object, RunMemo] = WeakKeyDictionary()
@@ -183,6 +198,28 @@ _MEMOS: WeakKeyDictionary[object, RunMemo] = WeakKeyDictionary()
 def run_memo(reader: object) -> RunMemo:
     """The memo of the board run ``reader`` (its ``GhReader``) serves: one per run, gone with the reader."""
     return _MEMOS.setdefault(reader, RunMemo())
+
+
+def sample_seconds(ctx: Context) -> float:
+    return ctx.board.section_deadline_seconds * TIME_SHARE
+
+
+def budget_text(ctx: Context, calls: int) -> str:
+    return f"cap of {calls} GitHub calls or {sample_seconds(ctx):g} s per board run"
+
+
+def open_budget(ctx: Context, calls: int) -> int:
+    """The sample begins: its time runs from now, and it may read until the reader's count is the one returned."""
+    run_memo(ctx.gh).stop_at = monotonic() + sample_seconds(ctx)
+    return ctx.gh.calls + calls
+
+
+def may_read(ctx: Context, limit: int, path: str) -> None:
+    """Refuse a live read of the sample once its calls or its time are spent. A cached page never asks."""
+    if ctx.gh.calls >= limit:
+        raise CallBudgetExhausted(f"live GitHub call cap reached before gh api {path}")
+    if monotonic() >= run_memo(ctx.gh).stop_at:
+        raise CallBudgetExhausted(f"the sample's {sample_seconds(ctx):g} s were over before gh api {path}")
 
 
 def jobs_path(member: str, run: Run, page: int, size: int = JOB_PAGE_SIZES[0]) -> str:

@@ -17,6 +17,7 @@ from codex_own_pr._pwl_config import (
     LEASE_TOKEN_ENV,
     LeaseConflict,
     LeaseNotOwned,
+    LeaseNotShared,
     PRResolutionError,
     _detect_repo_root,
 )
@@ -35,6 +36,7 @@ from codex_own_pr._pwl_parser import (
 from codex_own_pr._pwl_release import (
     shell_acquire_failure_line,
 )
+from codex_own_pr._pwl_share import share_if_due
 from codex_own_pr._pwl_sweep import (
     _cmd_acquire,
     _cmd_heartbeat_loop,
@@ -71,6 +73,8 @@ def guard_push(
     for pr_number, branch in guarded:
         if not _push_lease_ok(repo_root, pr_number, branch, token, stderr):
             return 1
+        # A lease taken before this checkout got the sharing scripts is on GitHub from its next push on.
+        share_if_due(repo_root, pr_number, token)
     return 0
 
 
@@ -199,7 +203,8 @@ def _dispatch(argv: list[str]) -> int:
         print(f"hstack/pr-writer-lease: {exc}. Never take a live owner's lease; to ask for it, "
               f"run 'pr-writer-lease.py request {args.pr}'", file=sys.stderr)
         return 75
-    except (handoff.HandoffError, LeaseNotOwned, PRResolutionError, TimeoutError, FileExistsError, OSError) as exc:
+    except (handoff.HandoffError, LeaseNotOwned, LeaseNotShared, PRResolutionError, TimeoutError, FileExistsError,
+            OSError) as exc:
         print(f"hstack/pr-writer-lease: {exc}", file=sys.stderr)
         return 1
     parser.print_help()

@@ -30,6 +30,7 @@ from codex_own_pr._pwl_config import (
     format_holder,
     repo_digest,
 )
+from codex_own_pr._pwl_share import shared_beat, shared_taking
 from codex_own_pr._pwl_store import (
     _acquire_mutexes,
     _atomic_write_json,
@@ -52,6 +53,7 @@ def _seam() -> ModuleType:
     return importlib.import_module("codex_own_pr.pr_writer_lease")
 
 
+@shared_taking
 def acquire_lease(
     *, repo_root: str, pr_number: int, owner: str = "", engine: str = "", holder_kind: str = "",
     ttl_seconds: int = DEFAULT_TTL_SECONDS, command: str = "", owner_pid: int | None = None,
@@ -151,6 +153,7 @@ def _require_owned_lease_path(paths: list[str], token: str) -> tuple[str, dict[s
     )
 
 
+@shared_beat
 def heartbeat_lease(*, repo_root: str, pr_number: int, token: str) -> dict[str, Any]:
     repo_root = _detect_repo_root(repo_root)
     paths = lease_paths(repo_root, pr_number)

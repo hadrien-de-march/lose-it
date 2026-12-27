@@ -8,7 +8,8 @@ Selection, from ``git diff <merge base> <head>`` (renames split into a delete an
 
 * a **test function** is a module-level ``def test*`` or a ``Test*`` class's ``def test*`` in a ``test_*.py`` file
   under one of the test roots, whose lines (decorators included) meet the lines the pull request adds or changes. A
-  test that stood word for word in a test file the pull request changes, moves or deletes was only moved: not selected;
+  test whose code stood in a test file the pull request changes, moves or deletes was only moved or reworded (comments,
+  docstrings, line breaks): not selected, because it says nothing new about the source;
 * a **source file** is every changed file outside the test side; the test side is every path under a test root or a
   ``tests/`` folder, every ``test_*.py`` and every ``conftest.py``, and it keeps its head version in both runs;
 * a test carrying the comment ``# revert-proof: exempt <reason>`` (in its body, on a decorator line or on the line just
@@ -179,23 +180,30 @@ def _test_nodes(tree: ast.Module) -> list[tuple[str, ast.FunctionDef | ast.Async
     return found
 
 
+def _code(test: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    """What ``test`` does, decorators included: its syntax tree without comments, docstrings and line breaks."""
+    for node in ast.walk(test):
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and ast.get_docstring(node, clean=False) is not None):
+            del node.body[0]
+    return ast.dump(test)
+
+
 def _located(path: str, text: str) -> Iterator[tuple[str, int, int, str]]:
-    """(id suffix, first line, last line, source) of every test of ``text``, decorators included."""
-    lines = text.split("\n")
+    """(id suffix, first line, last line, code) of every test of ``text``, decorators included."""
     for suffix, node in _test_nodes(ast.parse(text, filename=path)):
         first = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-        last = node.end_lineno or node.lineno
-        yield suffix, first, last, "\n".join(lines[first - 1:last])
+        yield suffix, first, node.end_lineno or node.lineno, _code(node)
 
 
 def base_tests(repo: Path, base: str, changed: list[Change], layout: Layout) -> set[tuple[str, str]]:
-    """(id suffix, source) of every test the changed test files held at ``base``."""
+    """(id suffix, code) of every test the changed test files held at ``base``."""
     held: set[tuple[str, str]] = set()
     for change in changed:
         if change.status == "A" or not layout.is_test_file(change.path):
             continue
         try:
-            held.update((suffix, body) for suffix, _, _, body
+            held.update((suffix, code) for suffix, _, _, code
                         in _located(change.path, git(repo, "show", f"{base}:{change.path}")))
         except SyntaxError as exc:  # why: without the old text its tests are judged as new, the stricter reading
             print(f"revert-proof: {change.path} does not parse at the merge base ({exc.msg}); its tests count as new")
@@ -213,8 +221,8 @@ def changed_tests(path: str, text: str, touched: set[int], rel: str = "",
     except (SyntaxError, tokenize.TokenError) as exc:
         raise RevertProofError(f"{path}: the head version does not parse: {exc}") from exc
     found: list[SelectedTest] = []
-    for suffix, first, last, body in located:
-        if touched.isdisjoint(range(first, last + 1)) or (suffix, body) in moved:
+    for suffix, first, last, code in located:
+        if touched.isdisjoint(range(first, last + 1)) or (suffix, code) in moved:
             continue
         reason, bare = _marker(comments, first, last)
         found.append(SelectedTest(f"{rel or path}::{suffix}", reason, bare))

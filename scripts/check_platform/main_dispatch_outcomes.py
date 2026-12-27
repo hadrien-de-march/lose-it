@@ -8,6 +8,10 @@ TOTAL against ``merge_flow.dispatch_target_per_day`` (default 3) and the split, 
 (the deploy branch always first, everything else "other refs"), says which half to work on. A retro metric, not a
 merge or deploy gate: over target is a WARN.
 
+A run of named test files (``deploy_candidate_files``) is left out of the grade and counted beside it: it is never
+deploy evidence, and a test that shows a defect before its repair is red there by design. On 27 December 2026 such
+runs were 466 of 475 dispatches a day, and 3 red whole suites of 6 on main could not be seen in the row.
+
 Reads: the REST listing of the producer's dispatches created in the last 24 h (cached :data:`TTL_LIVE_SECONDS`), one
 call per :data:`PAGE` runs. A listing past :data:`MAX_PAGES` pages, or one whose pages do not add up to GitHub's count,
 is refused (UNKNOWN), never split partially. NA only where nothing asks for a producer (:func:`no_producer`): the
@@ -29,15 +33,18 @@ WINDOW: Final = timedelta(hours=24)
 PAGE: Final = 100
 #: GitHub lists at most 1,000 results of a filtered run listing.
 MAX_PAGES: Final = 10
-RUNS_JQ: Final = "{total: .total_count, runs: [.workflow_runs[]|{id,head_branch,status,conclusion}]}"
+RUNS_JQ: Final = "{total: .total_count, runs: [.workflow_runs[]|{id,display_title,head_branch,status,conclusion}]}"
+#: How a run of named test files says so in its name: ``deploy_evidence_walk.TARGETED_RUN_MARK`` and what it ran. It is
+#: written out, because the board also runs in a repository that has no ``deploy_evidence_walk.py``.
+NAMED_FILES_MARK: Final = " — shards of named files"
 OTHER: Final = "other refs"
 CONFIG_NAME: Final = ".hstack.yaml"
 WORKFLOWS: Final = ".github/workflows"
 
 
 def target(workflow: str, per_day: int) -> str:
-    return (f"at most {per_day} {workflow} dispatches a day not ending in success, all refs "
-            "(merge_flow.dispatch_target_per_day)")
+    return (f"at most {per_day} {workflow} dispatches a day not ending in success, all refs, runs of named test "
+            "files left out (merge_flow.dispatch_target_per_day)")
 
 
 def ref_class(branch: str, classes: tuple[tuple[str, str], ...]) -> str:
@@ -85,13 +92,21 @@ def no_producer(ctx: Context) -> bool:
     return not merge_flow_config.declares_producer(ctx.repo_root / CONFIG_NAME)
 
 
+def _named_files(done: list[dict[str, object]]) -> tuple[list[dict[str, object]], str]:
+    """The runs of ``done`` that ran shards, and what the row says about those of named test files."""
+    shards = [run for run in done if NAMED_FILES_MARK not in str(run.get("display_title"))]
+    named = [run for run in done if NAMED_FILES_MARK in str(run.get("display_title"))]
+    red = sum(run.get("conclusion") != "success" for run in named)
+    return shards, f"; left out: {len(named)} run(s) of named test files, {red} not green" if named else ""
+
+
 def build(ctx: Context, per_day: int, extra: tuple[tuple[str, str], ...]) -> Row:
     workflow, branch = ctx.evidence.producer_workflow, ctx.evidence.branch
     if no_producer(ctx):
         return Row(ROW, SECTION, Status.NA, f"no shard lane and no producer workflow here ({workflow} is only the "
                    "default of deploy_evidence.producer_workflow)", "no target: nothing is dispatched")
     classes = ((branch, branch), *extra)
-    runs = [run for run in _runs(ctx, workflow) if run.get("status") == "completed"]
+    runs, left_out = _named_files([run for run in _runs(ctx, workflow) if run.get("status") == "completed"])
     counts = {label: [0, 0] for label in (*(label for label, _ref in classes), OTHER)}
     for run in runs:
         tally = counts[ref_class(str(run.get("head_branch", "")), classes)]
@@ -100,7 +115,7 @@ def build(ctx: Context, per_day: int, extra: tuple[tuple[str, str], ...]) -> Row
     failed = sum(not_ok for _total, not_ok in counts.values())
     split = "; ".join(f"{label} {not_ok} of {total}" for label, (total, not_ok) in counts.items())
     value = (f"{failed} of {len(runs)} completed dispatches in the 24 h to {ctx.when(ctx.now)} did not end in "
-             f"success (not-success of total: {split})")
+             f"success (not-success of total: {split}){left_out}")
     evidence = (f"gh run list --workflow {workflow} --event workflow_dispatch",)
     if failed <= per_day:
         return Row(ROW, SECTION, Status.PASS, value, target(workflow, per_day), evidence)

@@ -1,29 +1,26 @@
 #!/usr/bin/env python3
 """A GitHub App identity for named automation readers, so they stop spending the user's REST bucket (hstack#6943).
 
-Every token of one GitHub user shares one 5,000-call hourly REST bucket. On 2026-12-21 it ran dry three times in one
-afternoon, and every session's GitHub calls failed with it; the automation readers (the merge janitors' deferral
-checks, the review-state classifier, the theme-tracker readers) were most of the spend. A GitHub App installation has
-a bucket of its own. The CI scaler already uses one (``hcloud_ci_scaler_app_token.py``, hstack#4121); this module
-gives the same identity to any caller the host names, from the one place every gh call passes: the quota floor.
+Every token of one GitHub user shares one 5,000-call hourly REST bucket. On 2026-12-21 automation readers ran it dry
+three times, and every session's GitHub calls failed with it. A GitHub App installation has a bucket of its own; this
+module gives that identity to any caller the host names, from the one place every gh call passes: the quota floor.
 
-The floor calls :func:`adopt` for each REST read. When an App is configured, the read is a ``gh api`` GET on
-github.com under a repository of one of the App's ``owners``, its caller (named exactly as the call ledger names it)
-is one of the App's ``callers``, and the installation was granted the permission that endpoint needs, the call is
-sent with the installation token in ``GH_TOKEN``. Writes are never moved: a comment, a seal or a merge keeps the
-user's identity, so author checks and branch rules see what they saw before.
+The floor calls :func:`adopt` for each REST read. The call is sent with the installation token in ``GH_TOKEN`` when an
+App is configured, the read is a ``gh api`` GET on github.com under one of the App's ``owners``, its caller (as the call
+ledger names it) is one of the App's ``callers``, and the installation has the permission that endpoint needs. Writes
+never move: a comment, a seal or a merge keeps the user's identity, so author checks and branch rules see no change.
 
 Configuration, one per host, never in a repository (it names an App of the operator's account):
 
 * ``HSTACK_GH_APP_ID``, ``HSTACK_GH_APP_INSTALLATION_ID``, ``HSTACK_GH_APP_KEY_PATH``, ``HSTACK_GH_APP_OWNERS`` and
   ``HSTACK_GH_APP_CALLERS`` (comma-separated) in the environment, all five together; else
 * the JSON file ``HSTACK_GH_APP_CONFIG`` names, by default ``~/.hstack/github-app/automation.json``:
-  ``{"app_id": 1, "installation_id": 2, "private_key_path": "~/...pem", "owners": [...], "callers": [...]}``.
+  ``{"app_id": 1, "installation_id": 2, "private_key_path": "~/...pem", "owners": [...], "callers": [...]}``, with
+  ``"refused_reads": true`` for a read of ANY caller that the user's bucket refuses (``adopt_refused``).
 
-No configuration means nothing changes and nothing is said. ``HSTACK_GH_APP=0`` turns it off for one process tree.
-A configuration that cannot be used (malformed, a key file missing, unreadable or readable by others than its owner,
-GitHub refusing the token) is said in ONE stderr line naming the cause, and that call keeps the user's token.
-
+No configuration: nothing changes, nothing is said. ``HSTACK_GH_APP=0`` turns it off for one process tree. One that
+cannot be used (malformed, a key file missing, unreadable or open to others, GitHub refusing the token) is said in ONE
+stderr line naming the cause, and that call keeps the user's token.
 The installation token is cached in memory for the process and in a 0600 file under the quota directory, and renewed
 :data:`RENEW_MARGIN_SECONDS` before it expires. The private key never leaves its file (``openssl`` is given its
 path); no token, JWT or key byte is ever printed, logged or put in an error. Docs: docs/github-app-automation.md.
@@ -92,6 +89,7 @@ class AppConfig(NamedTuple):
     private_key_path: Path
     owners: frozenset[str]  #: lower-case account names whose repositories the installation covers
     callers: frozenset[str]  #: caller labels as the call ledger writes them
+    refused_reads: bool = False  #: for any caller's read that the user's bucket refuses
 
 
 class AppToken(NamedTuple):
@@ -132,11 +130,14 @@ def parse_config(raw: Mapping[str, object], source: str) -> AppConfig:
     key_path = raw["private_key_path"]
     if not isinstance(key_path, str) or not key_path.strip():
         raise AppTokenError(f"{source}: `private_key_path` must be a path; got {key_path!r}")
+    if not isinstance(raw.get("refused_reads", False), bool):
+        raise AppTokenError(f"{source}: `refused_reads` must be true or false; got {raw['refused_reads']!r}")
     return AppConfig(app_id=_positive(raw["app_id"], "app_id", source),
                      installation_id=_positive(raw["installation_id"], "installation_id", source),
                      private_key_path=Path(key_path).expanduser(),
                      owners=frozenset(name.lower() for name in _names(raw["owners"], "owners", source)),
-                     callers=_names(raw["callers"], "callers", source))
+                     callers=_names(raw["callers"], "callers", source),
+                     refused_reads=raw.get("refused_reads") is True)
 
 
 def load_config(env: Mapping[str, str]) -> AppConfig | None:

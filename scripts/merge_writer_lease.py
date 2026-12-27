@@ -6,6 +6,9 @@
 ``guarded-gh-pr-merge.sh`` runs this right before the merge. The preflight and the janitor read the lease before that
 script starts, and its gates can take minutes: hstack#7484 merged under a lease its owner had taken meanwhile.
 
+A merge under a merge hold on GitHub (``HSTACK_MERGE_CLAIM``, ``pr_writer_merge_claim.py``) must still own it here:
+a writer lease taken on another machine since the merge began has replaced it.
+
 Exit: 0 nobody else holds the PR (no lease, an expired one, or the caller's own, proven by
 ``HSTACK_PR_WRITER_LEASE_TOKEN``); 6 another handler holds it, or the lease store gave no usable answer.
 """
@@ -26,6 +29,8 @@ NO_LEASE_TEXT = "no active PR writer lease for PR #"
 #: Not resolved through a symlink: the scripts beside THIS path are the checkout's own.
 LEASE_CLI = Path(os.path.abspath(__file__)).with_name("pr-writer-lease.py")
 TOKEN_ENV = "HSTACK_PR_WRITER_LEASE_TOKEN"
+#: ``pr_writer_merge_claim.CLAIM_ENV``. That module ships only with the merge janitor: it is imported when this is set.
+CLAIM_ENV = "HSTACK_MERGE_CLAIM"
 
 
 class LeaseUnreadable(Exception):
@@ -93,8 +98,22 @@ def _ask(command: str, pr: int, root: str) -> subprocess.CompletedProcess[str]:
                           capture_output=True, text=True, check=False)
 
 
+def _lost_claim(pr: int, root: str) -> str | None:
+    """Why the merge hold this merge runs under is no longer its own; None when it is, or when there is none."""
+    claim = os.environ.get(CLAIM_ENV)
+    if not claim:
+        return None
+    import pr_writer_merge_claim
+
+    return pr_writer_merge_claim.lost(claim, pr, pr_writer_merge_claim.Holds(Path(root)))
+
+
 def main(argv: list[str]) -> int:
     pr, root = int(argv[0]), argv[1]
+    lost = _lost_claim(pr, root)
+    if lost is not None:
+        print(f"REFUSED: PR #{pr} waits: {lost}", file=sys.stderr)
+        return HELD
     try:
         holder = live_lease(pr, _ask("status", pr, root), time.time())
     except LeaseUnreadable as exc:

@@ -21,6 +21,7 @@ from codex_own_pr.pr_writer_lease import (
     DEFAULT_TTL_SECONDS,
     LeaseConflict,
     LeaseNotOwned,
+    LeaseNotShared,
 )
 
 
@@ -342,4 +343,7 @@ def _run_under_fresh_lease(
             _exit_with_heartbeat_run(cmd, env, repo_root, pr_number, lease.token, ttl_seconds)
     except LeaseConflict as exc:
         print(f"PR #{pr_number} already has an active writer: {exc}", file=sys.stderr)
+        sys.exit(75)
+    except LeaseNotShared as exc:
+        print(str(exc), file=sys.stderr)
         sys.exit(75)

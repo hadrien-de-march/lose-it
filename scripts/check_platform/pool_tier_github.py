@@ -9,9 +9,9 @@ name)``. A job whose name the ledger never recorded in the window has no tier an
 
 THE SAMPLE IS DESIGNED (hstack#5711; the plan is in ``pool_tier_sample``): the runs of the whole window are LISTED
 (cheap: 100 a page), the jobs of a stratified sample of them (K per member and 12-hour slice, spread evenly) and of
-every bulk candidate are READ. Listing and reading together stay within :data:`MAX_LIVE_CALLS` GitHub calls per board
-run. A sample that read everything it planned covers every slice and may grade PASS; one a read error or the call
-budget cut short is TRUNCATED (:attr:`Sample.truncated`) and never does.
+every bulk candidate are READ. Listing and reading together stay within :data:`MAX_LIVE_CALLS` GitHub calls and half
+the section's deadline (``pool_tier_jobs.open_budget``) per board run. A sample that read everything it planned covers
+every slice and may grade PASS; one a read error or that budget cut short is TRUNCATED and never does.
 
 A run's job pages GitHub answers with a 502, 503 or 504 at ``per_page=100`` are read again at a smaller page size
 (``pool_tier_jobs``); a run still unreadable is DROPPED BY NAME (:attr:`Sample.dropped`): it truncates the sample only
@@ -61,9 +61,12 @@ from check_platform.pool_tier_jobs import (
     UNREAD_ERRORS,
     CallBudgetExhausted,
     Unread,
+    budget_text,
     jobs_path,
     listing_step,
+    may_read,
     one_listing,
+    open_budget,
     read_jobs,
     run_memo,
 )
@@ -137,8 +140,7 @@ def runs_path(member: str, created: str, page: int) -> str:
 
 def _answer(ctx: Context, member: str, path: str, jq: str, ttl: float, limit: int, *, fresh: bool = False) -> object:
     def before_live() -> None:
-        if ctx.gh.calls >= limit:
-            raise CallBudgetExhausted(f"live GitHub call cap reached before gh api {path}")
+        may_read(ctx, limit, path)
 
     runner = owner_runner(ctx.repo.split("/", 1)[0], member)
     if fresh:
@@ -251,8 +253,8 @@ def list_runs(ctx: Context, member: str, since: datetime, limit: int,
             if total >= LISTING_RESULT_CAP:
                 sink.clear()
                 _list_slices(ctx, member, oldest, horizon, limit, sink, notes, unsettled)
-    except CallBudgetExhausted:
-        notes.append(f"{member}: listing unread past the cap of {MAX_LIVE_CALLS} GitHub calls per board run")
+    except CallBudgetExhausted as exc:
+        notes.append(f"{member}: listing unread past the {budget_text(ctx, MAX_LIVE_CALLS)}: {exc}")
     unique = {run.id: run for run in sink if run.created >= since and run.completed}
     return sorted(unique.values(), key=lambda run: (run.created, run.id), reverse=True), notes
 
@@ -336,17 +338,16 @@ def _read_runs(ctx: Context, sample: Sample, tier_of: TierOf, limit: int,
             key = (member, slice_index(run.created))
             sample.read_by_stratum[key] = sample.read_by_stratum.get(key, 0) + 1
         _grade_run(sample, member, run, tier_of, jobs, sampled=sampled)
-    _account(sample, unread)
+    _account(sample, unread, budget_text(ctx, MAX_LIVE_CALLS))
     return read
 
 
-def _account(sample: Sample, unread: Unread) -> None:
-    """Name what was not read. A budget refusal and a 404 truncate. A dropped run is named in ``dropped`` and truncates
+def _account(sample: Sample, unread: Unread, budget: str) -> None:
+    """Name what was not read. A refusal by the ``budget`` and a 404 truncate. A dropped run is named and truncates
     only when it leaves a hole: it is a bulk candidate (a bulk run could hide in it), or no run of its member and slice
     was read, so that slice is not covered (a slice still covered by one read run keeps its weight: :func:`weigh`)."""
     if unread.refused:
-        sample.truncated.append(f"{len(unread.refused)} run(s) unread: cap of {MAX_LIVE_CALLS} GitHub calls per board "
-                                f"run, first: {unread.refused[0]}")
+        sample.truncated.append(f"{len(unread.refused)} run(s) unread: {budget}, first: {unread.refused[0]}")
     if unread.missing:
         sample.truncated.append(f"{len(unread.missing)} run(s) unread after a read error, first: {unread.missing[0]}")
     for member, run, sampled, why in unread.dropped:
@@ -373,7 +374,7 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime) -> Sample:
     or a malformed timestamp raises a ``MeasureError`` naming it. What the sample could not read is in ``truncated``,
     a listing that kept moving included. Every read, a listing's second one too, shares :data:`MAX_LIVE_CALLS`."""
     sample, unread = Sample(), Unread.begin(ctx)  # before any listing record changes: they are replayed together
-    limit = ctx.gh.calls + MAX_LIVE_CALLS
+    limit = open_budget(ctx, MAX_LIVE_CALLS)
     strata: dict[tuple[str, int], list[Run]] = {}
     candidates: list[tuple[str, Run]] = []
     every: list[tuple[str, Run]] = []
