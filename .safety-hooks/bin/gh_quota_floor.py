@@ -3,7 +3,6 @@
 
 One account's REST core bucket (5000/h for a user token) is shared by all that runs ``gh`` as that account. On
 2026-11-06 pollers and one bulk reader emptied it three times; while it is empty no scaler or merge gate can read.
-
 The ``gh`` safety wrapper hands every candidate call to ``run``. A REST read is refused, loudly and before it is sent,
 once the bucket's remaining calls fall under its caller's class floor, a fraction of the token's own limit so a CI job
 token (1000/h) gets proportionate floors:
@@ -14,16 +13,15 @@ token (1000/h) gets proportionate floors:
 
 A caller declares its class in ``HSTACK_GH_CLASS``. Writes always pass, as do GraphQL (its own bucket) and
 ``rate_limit`` (free). The reading (the free ``rate_limit``) is shared for 20 s per credential and host through a locked
-file, each admitted read counting one call, so a bulk reader meets its floor instead of overshooting by a burst. One
-caller at a time refreshes it; far above their floor the others go on without waiting (``SharedReading``). A read is
-judged on every host it can reach; a caller the host's GitHub App names reads as the App (gh_app_token.py, #6943).
+file, each admitted read counting one call, so a bulk reader meets its floor and no burst overshoots it. One caller at
+a time refreshes it; far above their floor the others do not wait (``SharedReading``). A read is judged on every host it
+can reach. A caller the host's GitHub App names reads as the App; so does a read refused here, if the host allows it.
 
 One invocation is not one request (``--paginate`` sends one per page, ``gh run watch`` polls), so an admitted read
 runs as this helper's child and is judged again every ``POLL_SECONDS``, on a reading that old at most near its floor
 and ``FRESH_SECONDS`` old far above it; at the floor the child is stopped and the command exits 75. A read that may
-have sent several requests (``one_request`` is false) voids every affected reading when it ends, as it can spend many
-before the first poll. A single request, counted when admitted, is never judged again: stopping it saves nothing.
-
+have sent several requests (``one_request`` is false) voids every affected reading when it ends. A single request,
+counted when admitted, is never judged again: stopping it saves nothing.
 A refusal exits 75 and names the class, floor, remaining calls and reset; otherwise the exit code is ``gh``'s own. On
 its own failure (an unreadable quota, an internal error) the helper admits the call and says so on stderr.
 
@@ -54,7 +52,7 @@ ARGV_HELPER_ERROR: ImportError | None = None
 try:
     from gh_quota_argv import REST_WRITE_VERBS as REST_WRITE_VERBS  # noqa: E402 - re-exported for the tests
     from gh_quota_argv import credential_identity, destination_hosts, is_core_read, one_request, refusal  # noqa: E402
-    from gh_quota_credential import bucket_host, one_call  # noqa: E402
+    from gh_quota_credential import adopt_refused, bucket_host, one_call  # noqa: E402
     from gh_quota_seen import SharedReading, invalidate_readings, reading_digest  # noqa: E402
     from gh_quota_seen import load_reading as load_reading  # noqa: E402 - re-exported for the tests
 except ImportError as _missing:
@@ -338,6 +336,8 @@ def _admission(real_gh: str, gh_args: Sequence[str], klass: str, judged: bool,
 
 def _refuse(real_gh: str, gh_args: Sequence[str], klass: str, rest_read: bool, events: CacheEvents | None,
             message: str, env: Mapping[str, str] | None = None) -> int:
+    if APP_ERROR is None and adopt_refused(real_gh, os.environ, gh_args, quota_root(os.environ)):
+        return _run_admitted(real_gh, gh_args, klass, rest_read, True)  # judged again, on the App's own bucket
     note_call(gh_args, klass, rest_read, refused=True, cache=events.outcome if events and events.cause else "bypass",
               cache_cause=events.cause if events else "", cache_log_error=events.log_error if events else "",
               real_gh=real_gh, env=env, bypass_cause=(events.bypass if events else "") or "quota-refused")

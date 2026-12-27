@@ -741,7 +741,9 @@ registration, and its jobs ask for labels that name no OS (`[self-hosted, pool-r
 `pool-light`). Its OS is the last source, after the historical evidence (hstack#5672): the
 scaler's own guest record (`platform_cost.pool_guest_record`, by default the scaler's state path), must list
 the runner, and `linux_runners.pool.guest_boxes` must declare its box (the boxes the scaler
-reaches over ssh, all Linux). When the record cannot be read, the pool config alone vouches
+reaches over ssh, all Linux). A run with the settings of a project that declares no guest box
+takes the record alone: only the pool's own settings declare its boxes, and its scaler starts
+guests on no other box. When the record cannot be read, the pool config alone vouches
 for a declared box and the basis says the record was not read. A guest a readable record does
-not list, or a box the config does not declare, stays unclassified with that reason. The
-runner name alone never decides.
+not list, or a box missing from a config that declares others, stays unclassified with that
+reason. The runner name alone never decides.

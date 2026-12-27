@@ -57,9 +57,9 @@ BULK_ROW = ROW_PREFIX + "bulk"
 #: A sample cut short (a read error, the call budget, a listing cap, a listing that kept changing) is never graded
 #: green: the unread runs could change the verdict. A DESIGNED sample (``pool_tier_sample``) that read everything it
 #: planned is not truncated.
-_CAPPED_ACTION = ("the sample was truncated (a read error, the GitHub call budget, a listing cap or a listing that "
-                  "kept changing), so a PASS is not proven: the next board run reads on from the cache; read the "
-                  "truncation named in the value if it stays")
+_CAPPED_ACTION = ("the sample was truncated (a read error, its GitHub calls or its time spent, a listing cap or a "
+                  "listing that kept changing), so a PASS is not proven: the next board run reads on from the "
+                  "cache; read the truncation named in the value if it stays")
 _COVERAGE_ACTION = ("the jobs of some dispatched runs were not read (outside the sample, or a failed read), so a "
                     "worse bulk run could be among them: read their job counts, or add their workflow to "
                     "pool_tier_sample.BULK_WORKFLOW_FILES")

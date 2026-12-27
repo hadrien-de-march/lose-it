@@ -35,6 +35,7 @@ from codex_own_pr._pwl_config import (
     _read_lease_json,
     format_holder,
 )
+from codex_own_pr._pwl_share import shared_giving_back
 from codex_own_pr._pwl_store import (
     _acquire_mutexes,
     _lease_heartbeat_at,
@@ -94,6 +95,7 @@ def _release_target(paths: list[str], token: str) -> str:
     )
 
 
+@shared_giving_back
 def release_lease(
     *,
     repo_root: str,

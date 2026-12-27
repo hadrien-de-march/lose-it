@@ -40,7 +40,7 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
       # read-only or failing temp filesystem -- left the bounded command
       # RUNNING while the wrapper exited, so a timed-out bootstrap could run
       # concurrently with the installer fallback: the exact overlap the bound
-      # exists to prevent (agent-review HIGH on #1688).
+      # exists to prevent (#1688).
       kill_group($pid);
       my $recorded = 0;
       if (open my $fh, ">", $marker) {
@@ -93,7 +93,7 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
     # waitpid returns, the number is a name the kernel may hand to anyone, and
     # a TERM/INT/HUP or ALRM handler that still found it in $pid would
     # kill_group a stranger -- the hazard the lifeline removed from the shell,
-    # reappearing inside the wrapper (agent-review HIGH on #1688). So no
+    # reappearing inside the wrapper (#1688). So no
     # handler can run between the reap and the undef, and every handler treats
     # an undefined $pid as nothing to signal.
     my $pid;
@@ -119,7 +119,7 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
     # After a kill, the reap is BOUNDED. A child stuck in uninterruptible kernel
     # I/O takes the KILL but cannot die until that I/O returns, and a blocking
     # wait on it kept this wrapper -- and the tick, and its lock -- wedged past
-    # the bound the wrapper exists to enforce (agent-review HIGH on #1688). The
+    # the bound the wrapper exists to enforce (#1688). The
     # promise is the bound, not the reap: the wrapper polls for the cap, then
     # gives the child up, says so, and exits anyway; init reaps it when it dies.
     # The cap comes from the tick (TICK_REAP_CAP_SECONDS, folded into the lock-
@@ -148,7 +148,7 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
     # readiness, possibly the exec itself -- in which a TERM/INT/HUP killed this
     # wrapper by its DEFAULT disposition while the child survived, in its own
     # process group, with no alarm armed yet and now invisible to the
-    # shell direct-child cleanup (agent-review HIGH on #1688).
+    # shell direct-child cleanup (#1688).
     #
     # Inside the window $pid is undef and there is nothing to kill, so the
     # wrapper simply re-raises and dies -- which is correct, because the child
@@ -161,15 +161,15 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
     # between fork() returning in the parent and $pid actually being stored,
     # the handler would see an undefined $pid, kill nothing, and re-raise --
     # leaving a child that had already run setpgrp and exec, unbounded, after
-    # the wrapper and the shell cleanup were both gone (agent-review
-    # HIGH on #1688). Blocking makes fork-and-record a single uninterruptible
+    # the wrapper and the shell cleanup were both gone
+    # (#1688). Blocking makes fork-and-record a single uninterruptible
     # step; the child unblocks before it execs, so the bounded command runs
     # with the mask it would normally have.
     # The POSIX constant FUNCTIONS, not bare names. Under ``use POSIX ();`` the
     # barewords SIGTERM/SIGINT/SIGHUP are unimported strings, and SigSet->new
     # numified them to signal 0 -- so the mask below blocked NOTHING and the
     # fork-and-record window was exactly as open as before it was "closed"
-    # (agent-review HIGH on #1688). The test executes this line and asks the
+    # (#1688). The test executes this line and asks the
     # resulting set whether TERM is a member, so a regression is a red test,
     # not a quiet zero.
     my $blocked_while_forking = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
@@ -180,7 +180,7 @@ IFS= read -r -d '' WITH_TIMEOUT_PROGRAM <<'PERL' || true
       # this closure is inherited by it -- so between the fork and the child
       # resetting its handlers, a signal here would have called kill(0, ...),
       # which signals THE ENTIRE PROCESS GROUP: the tick itself, before its lock
-      # and credential cleanup could run (agent-review HIGH on #1688). A pid of
+      # and credential cleanup could run (#1688). A pid of
       # 0 is never a child to kill; it is this process saying it IS the child.
       if (defined $pid && $pid > 0) {
         kill_group($pid);
@@ -310,10 +310,9 @@ bound_outcome_detail() { # <wrapper status> <timeout marker>; names the evidence
 # A pid is a NAME, and the kernel reuses names. Between "this pid is still my
 # live child" and "kill <pid>" the child can exit and the number can be handed
 # to an unrelated process, which then receives the TERM meant for the child.
-# Three rounds narrowed that window -- a liveness filter, then a parentage
-# re-check at the moment of signalling -- and each time a window remained,
-# because on POSIX without pidfd a signal sent to a pid AFTER a check always has
-# one (#1688).
+# A liveness filter and a parentage re-check at the moment of signalling narrow
+# that window and cannot close it: on POSIX without pidfd a signal sent to a pid
+# AFTER a check always has one (#1688).
 #
 # So cleanup does not signal pids at all. A dedicated HOLDER process owns the
 # WRITE end of an unnamed FIFO on descriptor 9; every bounded-probe wrapper (the

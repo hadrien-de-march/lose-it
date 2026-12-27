@@ -44,6 +44,7 @@ from codex_own_pr._pwl_config import RESERVED_FOR_KEY as RESERVED_FOR_KEY
 from codex_own_pr._pwl_config import TTL_SECONDS_ENV as TTL_SECONDS_ENV
 from codex_own_pr._pwl_config import LeaseConflict as LeaseConflict
 from codex_own_pr._pwl_config import LeaseNotOwned as LeaseNotOwned
+from codex_own_pr._pwl_config import LeaseNotShared as LeaseNotShared
 from codex_own_pr._pwl_config import PRResolutionError as PRResolutionError
 from codex_own_pr._pwl_config import PRWriterLease as PRWriterLease
 from codex_own_pr._pwl_config import _detect_repo_root as _detect_repo_root

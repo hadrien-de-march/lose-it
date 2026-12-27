@@ -21,6 +21,7 @@ from codex_own_pr.child import ChildMap
 from codex_own_pr.pr_writer_lease import (
     DEFAULT_TTL_SECONDS,
     LeaseConflict,
+    LeaseNotShared,
     PRWriterLease,
     format_holder,
 )
@@ -116,6 +117,9 @@ def _acquire_launch_lease(config: DaemonConfig, pr_number: int) -> PRWriterLease
             pr_number,
             format_holder(exc.metadata),
         )
+        return None
+    except LeaseNotShared as exc:
+        logger.warning("Skipping PR #%d until the next poll: %s", pr_number, exc)
         return None
 
 

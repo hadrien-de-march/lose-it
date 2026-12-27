@@ -20,8 +20,8 @@ Two measured examples, both fixed and both still open at the time of writing:
 * **#7662** — both findings fixed in ``scripts/harvest_liveness.py``, whose
   docstrings cite ``#7723, finding 1`` and ``finding 2``. A different tracker
   number.
-* **#7762** — fixed and pinned by a test class titled *"agent-review MEDIUM on
-  #7751"*. The PARENT PR, not the tracker.
+* **#7762** — fixed and pinned by a test class whose title names
+  #7751, the PARENT PR, not the tracker.
 
 WHAT THIS TOOL WILL NOT DO, and why that matters more than what it does. It
 NEVER reports a tracker as resolved. It reports CANDIDATES for a human to

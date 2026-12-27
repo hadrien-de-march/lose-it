@@ -73,6 +73,10 @@ PERSONAL = r"/(?:Desktop|Documents|Downloads|Dropbox|Pictures|Movies|Music)\b"
 NUMBERED = r"(?:[\w-]*[a-z]#\d+|(?:PR|pull request) #?\d+|this (?:PR|pull request))"
 ROUND = r"\bround[- ]?\d+\b"
 REVIEW = r"(?:agent[- ])?review(?:er)?"
+#: A severity a review gave. The bare words stay legal, because the programs of the merge gate use them as a term:
+#: the place of the finding (a number, a commit, a change) or a parenthesis around it is what tells a story.
+GRADE = r"\b" + REVIEW + r" (?-i:HIGH|MEDIUM)s?"
+COMMIT = r"(?=[a-f]*\d)[0-9a-f]{7,40}\b"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
 
 CATEGORIES: dict[str, Category] = {
@@ -136,6 +140,9 @@ CATEGORIES: dict[str, Category] = {
             ROUND + r"(?: review)? (?:finding\b|(?-i:HIGH|MEDIUM)\b)",
             r"\b(?:found|flagged|caught|raised|fixed|added) (?:in|by|at|on|during) (?:the )?" + REVIEW + r" " + ROUND,
             r"(?:^|[.;(] ?)this (?:PR|pull request) (?:adds|fixes|makes|introduces|started from|ports)\b",
-            r"\b" + REVIEW + r" (?-i:HIGH|MEDIUM) on (?:this (?:PR|pull request|change|diff)\b|" + NUMBERED + ")")),),
+            GRADE + r",? (?:on|of|from|in) (?:this (?:PR|pull request|change|diff)\b|#\d{3,}|" + NUMBERED + "|"
+            + COMMIT + ")",
+            GRADE + r"[,:]? \(?(?:[\w-]*[a-z])?#\d{3,}",
+            r"\(" + GRADE + r"(?=\)|:|,? (?:on|of|from|in|round)\b)")),),
         "the story of a pull request or its review rounds", "describe what the code does now and why"),
 }

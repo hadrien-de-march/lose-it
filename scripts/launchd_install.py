@@ -21,6 +21,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +32,9 @@ from launchd_jobs import SYSTEM_PATH, JobError, LaunchdJob
 COMMAND_TIMEOUT_SECONDS = 60
 #: `launchctl print` exit status for a service that is not loaded; any other failure is a real error.
 LAUNCHCTL_NO_SUCH_SERVICE = 113
+#: `launchctl bootstrap` exit status ("5: Input/output error") while launchd still removes the service of that name.
+LAUNCHCTL_BUSY = 5
+BOOTSTRAP_TRIES, BOOTSTRAP_RETRY_SECONDS = 5, 2.0
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
@@ -62,11 +66,21 @@ def _bootout(service: str, runner: Runner) -> None:
 
 
 def load_agent(plist: Path, service: str, runner: Runner) -> None:
-    """(Re)load the agent so launchd reads the new plist; a failed step raises naming it (tracker #6750)."""
+    """(Re)load the agent so launchd reads the new plist; a failed step raises naming it (tracker #6750).
+
+    ``bootout`` returns before launchd has removed the old service, and a ``bootstrap`` in that window fails and leaves
+    nothing loaded: that one answer is tried again."""
     if is_loaded(service, runner):
         _bootout(service, runner)
     domain = service.rsplit("/", 1)[0]
-    out = runner(["launchctl", "bootstrap", domain, str(plist)])
+    for attempt in range(1, BOOTSTRAP_TRIES + 1):
+        out = runner(["launchctl", "bootstrap", domain, str(plist)])
+        if out.returncode != LAUNCHCTL_BUSY or attempt == BOOTSTRAP_TRIES:
+            break
+        print(f"launchd_install: {service}: load attempt {attempt} of {BOOTSTRAP_TRIES} exited {out.returncode}: "
+              f"{out.stderr.strip() or 'no diagnostic'}; launchd may still be ending the old service, next attempt in "
+              f"{BOOTSTRAP_RETRY_SECONDS:g} s", file=sys.stderr)
+        time.sleep(BOOTSTRAP_RETRY_SECONDS)
     if out.returncode != 0:
         raise LaunchdError(f"`launchctl bootstrap {domain} {plist}` exited {out.returncode}: {out.stderr.strip()}")
 

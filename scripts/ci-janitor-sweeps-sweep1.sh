@@ -135,7 +135,7 @@ while IFS=' ' read -r run_id run_sha run_branch run_status run_head_repo \
         if ! janitor_reconfirm_attempt; then
           continue
         fi
-        echo "cancel: run ${run_id} (${run_head_repo}:${run_branch} ${run_status}) — every PR it belongs to is CLOSED (#${closed_state#closed|}); ${orphan_reap_reason}; off-pool backstop for ci-cancel-on-close.yml"
+        echo "cancel: run ${run_id} (${run_head_repo}:${run_branch} ${run_status}) — every PR it belongs to is CLOSED (#${closed_state#closed|}); ${orphan_reap_reason}; off-pool backstop for medium-defer-watchdog.yml"
         janitor_refresh_held
         if janitor_reap superseded "${run_id}" "sweep-1 ${run_status} CI run, PR #${closed_state#closed|} closed, ${orphan_reap_reason}" "${held}" \
             && [[ -z "${DRY_RUN}" ]]; then

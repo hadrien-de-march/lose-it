@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Could THIS head have caused the test that is failing on it?
 
-THE INFERENCE THIS EXISTS TO STOP (agent-review HIGH on #8408). The stale-base
+THE INFERENCE THIS EXISTS TO STOP (#8408). The stale-base
 escalation's third leg asked "did the PR edit the failing test file?" and read
 a No as "the PR did not cause this failure". Those are different propositions.
 A stale PR that changes ``backend/app/foo.py`` deterministically breaks an
@@ -149,9 +149,9 @@ def unenumerable_reason(evidence: str) -> str | None:
 
     ONE responsibility: is the failing-test set READABLE AT ALL? The ownership
     walk below is a different question and asks it only once this returns None.
-    Split out for the 30-line cap, and the split is the honest one — three of
-    the four review rounds on #8408 confused "the set is empty" with "the set
-    could not be read", and they are answered here together, once.
+    Split out for the 30-line cap, and the split is the honest one — "the set
+    is empty" and "the set could not be read" are easily confused (#8408), and
+    they are answered here together, once.
 
     A judgement built on an incompletely enumerated failure set must be
     INDETERMINATE, whatever made it incomplete.
