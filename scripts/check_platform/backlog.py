@@ -389,7 +389,7 @@ def collect(ctx: Context) -> list[Row]:
     answer, so they add no GitHub call."""
     try:
         reading = read(ctx)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never swallowed
         targets = (*TARGETS, (backlog_tracker_tail.ROW, backlog_tracker_tail.TARGET),
                    (backlog_theme_cap.ROW, backlog_theme_cap.TARGET),
                    (backlog_runless.ROW_NONE, backlog_runless.target(ctx)))

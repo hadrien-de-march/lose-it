@@ -162,7 +162,7 @@ def read(path: Path) -> SecretsBox | None:
         raise SecretsBoxError(f"{path} does not exist") from None
     if SECTION not in text:
         return None
-    import yaml  # noqa: PLC0415 - only a repository that declares the block needs it
+    import yaml  # only a repository that declares the block needs it
 
     try:
         raw: object = yaml.safe_load(text)

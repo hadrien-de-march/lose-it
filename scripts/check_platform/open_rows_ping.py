@@ -141,6 +141,6 @@ def board_tick(state_dir: Path, now: datetime, repo: str, cfg: BoardConfig) -> i
     work = partial(_locked, archive_dir=archive.directory(state_dir), now=now, repo=repo, cfg=cfg)
     try:
         return under_lock(state_dir / STATE_NAME, LOCK_NAME, WATCH, work)
-    except Exception as exc:  # noqa: BLE001 - the archive is done: name the failure and exit non-zero, no traceback
+    except Exception as exc:  # the archive is done: name the failure and exit non-zero, no traceback
         print(f"{WATCH} FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

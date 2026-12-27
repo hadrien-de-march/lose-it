@@ -26,9 +26,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from added_line_config import SILENT_FAILURE  # noqa: E402 — sys.path bootstrap must precede the import
-from added_line_diff import SHELL_SUFFIXES, Finding  # noqa: E402 — same bootstrap
-from silent_failure_parse import binding_is_checked, own_nodes, shell_lines  # noqa: E402 — same bootstrap
+from added_line_config import SILENT_FAILURE
+from added_line_diff import SHELL_SUFFIXES, Finding
+from silent_failure_parse import binding_is_checked, own_nodes, shell_lines
 
 WHY_RE = re.compile(r"#\s*why:\s*\S")
 SHELL_RE = re.compile(r"\|\|\s*(true|:)(\s|;|$|\)|`)|[2&]>\s*/dev/null")

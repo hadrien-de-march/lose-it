@@ -93,7 +93,7 @@ class Reading:
 
 
 def _decide_module() -> ModuleType:
-    import ensure_exact_quality_decide  # noqa: PLC0415 - lazy: the group's pure decision, reused as is
+    import ensure_exact_quality_decide  # lazy: the group's pure decision, reused as is
 
     return ensure_exact_quality_decide
 

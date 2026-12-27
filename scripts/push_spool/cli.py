@@ -128,7 +128,7 @@ def _tick(service: Service, _args: argparse.Namespace) -> int:
 
 
 def _work(service: Service, args: argparse.Namespace) -> int:
-    from codex_own_pr._gh_account import pin_gh_token  # noqa: PLC0415 - scripts/, for a real push only
+    from codex_own_pr._gh_account import pin_gh_token  # scripts/, for a real push only
 
     owner = service.repo.github.partition("/")[0]
     tools = Tools(service.repo.github, service.repo.slug, service.scripts, run_command, _now)

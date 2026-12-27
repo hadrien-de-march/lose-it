@@ -29,8 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pr_ownership_nudge import DEFAULT_NUDGE_MINUTES, post_nudge  # noqa: E402
-from pr_ownership_signals import (  # noqa: E402
+from pr_ownership_nudge import DEFAULT_NUDGE_MINUTES, post_nudge
+from pr_ownership_signals import (
     Head,
     OwnershipError,
     Worktree,
@@ -41,13 +41,13 @@ from pr_ownership_signals import (  # noqa: E402
     local_worktrees_for_branch,
     pr_head_ref,
 )
-from pr_ownership_verdict import (  # noqa: E402
+from pr_ownership_verdict import (
     LIVE_MTIME_SECONDS,
     direct_takeover_verdict,
     takeover_verdict,
 )
-from pr_ownership_walk import Newest, newest_mtime_epoch, write_age  # noqa: E402
-from pr_push_record import Attribution, attribute  # noqa: E402
+from pr_ownership_walk import Newest, newest_mtime_epoch, write_age
+from pr_push_record import Attribution, attribute
 
 
 def _attribution_lines(attribution: Attribution | None) -> list[str]:

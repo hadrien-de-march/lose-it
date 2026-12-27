@@ -264,7 +264,7 @@ def review_setting(config_text: str, key: str) -> Dict[str, object]:  # noqa: UP
     it :func:`_plain_setting` reads the text settings itself. A file the reader in use cannot read raises
     ``ValueError`` with the reason: an unreadable policy is never read as unset."""
     try:
-        import yaml  # noqa: PLC0415 -- optional: see above
+        import yaml  # optional: see above
     except ImportError as exc:
         try:
             return _plain_setting(config_text, key)

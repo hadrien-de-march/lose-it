@@ -51,10 +51,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import tests_green_predicate as predicate  # noqa: E402
-import urgent_lane_audit as audit  # noqa: E402
-import urgent_lane_facts as facts  # noqa: E402
-import urgent_lane_ledger as ledger  # noqa: E402
+import tests_green_predicate as predicate
+import urgent_lane_audit as audit
+import urgent_lane_facts as facts
+import urgent_lane_ledger as ledger
 
 MANDATORY_CHECKS = ("quality", "managed-drift-guard")
 LANE_GATE_PATHS = (".hstack.yaml", ".hstack-rendered-hashes.json", "scripts/guarded-gh-pr-merge.sh",

@@ -31,10 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent_pytest_argv import VALUE_OPTIONS, option_name, positional_indexes  # noqa: E402
-from agent_pytest_github import RemoteRefusal, Result, checked, push_lock_path, say  # noqa: E402
-from agent_pytest_slots import CappedRunner, push_destination  # noqa: E402
-from agent_pytest_url import scrubbed  # noqa: E402
+from agent_pytest_argv import VALUE_OPTIONS, option_name, positional_indexes
+from agent_pytest_github import RemoteRefusal, Result, checked, push_lock_path, say
+from agent_pytest_slots import CappedRunner, push_destination
+from agent_pytest_url import scrubbed
 
 #: The records' folder; ``off`` neither writes nor reuses any. Unset, it is beside the host's scratch-push lock.
 GREEN_DIR_ENV = "HSTACK_AGENT_PYTEST_GREEN_DIR"

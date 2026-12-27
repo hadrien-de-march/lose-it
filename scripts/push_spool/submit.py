@@ -106,7 +106,7 @@ def _check_order(order: Order, run: Runner) -> None:
 
 def declare_base(order: Order, run: Runner) -> None:
     """A new pull request's base must exist on origin; the branch then declares it for a push by hand."""
-    from pr_push_base_ref import DECLARED_BASE_KEY  # noqa: PLC0415 - scripts/, only when a base is given
+    from pr_push_base_ref import DECLARED_BASE_KEY  # scripts/, only when a base is given
 
     if order.base is None:
         return

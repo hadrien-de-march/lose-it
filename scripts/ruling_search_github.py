@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ruling_search_comments import (  # noqa: E402 — same bootstrap
+from ruling_search_comments import (
     GH_COMMENT_THREAD_CAP,
     GH_COMMENTS_PER_THREAD,
     _comment_hits,
@@ -44,14 +44,14 @@ from ruling_search_comments import (  # noqa: E402 — same bootstrap
     _thread_comment_hits,
     harvest_comment_rulings,
 )
-from ruling_search_core import (  # noqa: E402 — sys.path bootstrap must precede the import
+from ruling_search_core import (
     Hit,
     RulingSearchError,
     SearchReport,
     _run,
     score_window,
 )
-from ruling_search_gh_payload import (  # noqa: E402 — same bootstrap
+from ruling_search_gh_payload import (
     _gh_location,
     _gh_rows,
     _iso_date,

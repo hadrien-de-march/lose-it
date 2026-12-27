@@ -39,8 +39,8 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from session_review_age import restart_notice, session_started  # noqa: E402
-from session_review_brief import (  # noqa: E402
+from session_review_age import restart_notice, session_started
+from session_review_brief import (
     BriefInput,
     Earlier,
     Material,
@@ -49,18 +49,18 @@ from session_review_brief import (  # noqa: E402
     read_material,
     write_up,
 )
-from session_review_budget import reason_to_wait, server_is_free  # noqa: E402
-from session_review_comments import Told, server_severe, verdict_comments  # noqa: E402
-from session_review_extract import AGENT_TYPE, LogNotComplete, SecretFound  # noqa: E402
-from session_review_git import PinnedDiff  # noqa: E402
-from session_review_kept import kept_pages  # noqa: E402
-from session_review_lend import Known, Pull, Theirs, read_theirs, refuse_open, their_pull  # noqa: E402
-from session_review_next import ME, command_line, given_up, launch_text, run_tests, tests_text  # noqa: E402
-from session_review_policy import Settings, refused_paths  # noqa: E402
-from session_review_pushes import moved_heads, pushed_before, record_push  # noqa: E402
-from session_review_quick import check_rounds, readable_change, refuse_absent_tests, say  # noqa: E402
-from session_review_ready import missing_pieces, own_route  # noqa: E402
-from session_review_records import (  # noqa: E402
+from session_review_budget import reason_to_wait, server_is_free
+from session_review_comments import Told, server_severe, verdict_comments
+from session_review_extract import AGENT_TYPE, LogNotComplete, SecretFound
+from session_review_git import PinnedDiff
+from session_review_kept import kept_pages
+from session_review_lend import Known, Pull, Theirs, read_theirs, refuse_open, their_pull
+from session_review_next import ME, command_line, given_up, launch_text, run_tests, tests_text
+from session_review_policy import Settings, refused_paths
+from session_review_pushes import moved_heads, pushed_before, record_push
+from session_review_quick import check_rounds, readable_change, refuse_absent_tests, say
+from session_review_ready import missing_pieces, own_route
+from session_review_records import (
     Api,
     Records,
     day_anchor,
@@ -70,7 +70,7 @@ from session_review_records import (  # noqa: E402
     read_records,
     start_text,
 )
-from session_review_run import (  # noqa: E402
+from session_review_run import (
     ABANDONED,
     BRIEF_SECONDS,
     OPEN,
@@ -86,9 +86,9 @@ from session_review_run import (  # noqa: E402
     sweep,
     write_brief,
 )
-from session_review_submit import TWO_REVIEWERS, pinned_api, reviewer_logs, submit  # noqa: E402
-from session_review_unposted import round_notice, same_patch_problem, unposted  # noqa: E402
-from session_review_worktree import (  # noqa: E402
+from session_review_submit import TWO_REVIEWERS, pinned_api, reviewer_logs, submit
+from session_review_unposted import round_notice, same_patch_problem, unposted
+from session_review_worktree import (
     CONFIG,
     SESSION_ENV,
     Here,

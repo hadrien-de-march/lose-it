@@ -27,16 +27,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import gh_read_retry  # noqa: E402 -- sys.path bootstrap must precede the import
-from _deferral_theme_close import SectionState  # noqa: E402
-from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
-from _theme_void_bodies import void_checked_section_state  # noqa: E402 -- a partial's seal is void (hstack#5756)
-from _tracker_comment_rows import comment_rows, read_workers  # noqa: E402 -- REST behind the ETag cache (hstack#6943)
-from deferral_tracker_match import (  # noqa: E402 — sys.path bootstrap must precede the import
+import gh_read_retry
+from _deferral_theme_close import SectionState
+from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission
+from _theme_void_bodies import void_checked_section_state  # a partial's seal is void (hstack#5756)
+from _tracker_comment_rows import comment_rows, read_workers  # REST behind the ETag cache (hstack#6943)
+from deferral_tracker_match import (
     _CANDIDATE_LABELS,
     DuplicateCheckError,
     TrackerIssue,
 )
+from gh_quota_deferral import spent_cause  # noqa: E402
 
 #: A SANITY CEILING, not a page size. ``gh issue list`` paginates internally,
 #: so ``--limit N`` returns up to N rows across as many API pages as it needs;
@@ -75,7 +76,7 @@ def run_gh(args: list[str]) -> str:
         raise DuplicateCheckError(
             f"`gh {' '.join(args)}` exited {proc.returncode}: "
             f"{(proc.stderr or proc.stdout or '').strip()}"
-        )
+        ) from spent_cause(proc)
     return proc.stdout
 
 

@@ -78,7 +78,7 @@ def _run_persistent_supervisor_loop(
     children_meta = _supervisor_children_list(supervisor_state)
     state = {"shutting_down": False}
 
-    def _shutdown(signum: int, frame: object) -> None:  # noqa: ARG001
+    def _shutdown(signum: int, frame: object) -> None:
         if state["shutting_down"]:
             return
         state["shutting_down"] = True

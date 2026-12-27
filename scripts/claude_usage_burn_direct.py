@@ -121,17 +121,33 @@ def same_reset(first: datetime, second: datetime) -> bool:
     return abs(first.astimezone(UTC) - second.astimezone(UTC)) <= SAME_RESET
 
 
+def fell(before: Step, after: Step) -> bool:
+    return after.used < before.used - TOLERANCE_PCT
+
+
+def since_restart(week: Sequence[Step]) -> list[Step]:
+    """``week`` from its last fall on. The provider can restart a login's count inside a week and leave the reset where
+    it was: on 2026-12-26 one login stood at 4 % after 54, another went from 99 to 86."""
+    falls = [number for number, (before, after) in enumerate(pairwise(week), 1) if fell(before, after)]
+    return list(week[falls[-1]:] if falls else week)
+
+
 def mixed(steps: Sequence[Step], last: Step, since: datetime) -> str:
     """Why the steps since ``since`` are not one login's, or "". Another week still open at ``last`` is another
     login's, whether the two take turns (windows still open on an earlier login write its figure again) or the login
-    changed once; an earlier week that has ended is this login's own. And inside one week a percent never falls."""
+    changed once; an earlier week that has ended is this login's own. In one week a percent that falls is a restarted
+    count (``since_restart``), and one that then climbs back to a level it fell from, all since ``since``, is two
+    logins; ``top`` is the lowest such level, the first it can reach."""
     mine = [step for step in steps if same_reset(step.resets_at, last.resets_at)]
     for step in steps:
         if step.at > since and step.resets_at > last.at and not same_reset(step.resets_at, last.resets_at):
             return f"two weekly resets stand in its recent history, the other at {paris_label(step.resets_at)}"
+    top: Step | None = None
     for before, after in pairwise([*mine, last]):
-        if after.used < before.used - TOLERANCE_PCT:
-            return f"its percent fell from {before.used:g} to {after.used:g} without a reset"
+        if after.at > since and fell(before, after):
+            top = before if top is None or before.used < top.used else top
+        elif top is not None and not fell(top, after):
+            return f"its percent fell from {top.used:g} and climbed back to {after.used:g} within hours: two logins"
     return ""
 
 
@@ -157,8 +173,9 @@ def _said(reading: Reading) -> str:
 
 
 def other_login(readings: Sequence[Reading], week: Sequence[Step]) -> tuple[str, str]:
-    """(why the figure is not the login's, or "", what is known of whose it is). ``week`` is the file's own week, its
-    last step the file itself."""
+    """(why the figure is not the login's, or "", what is known of whose it is). ``week`` is the file's own week since
+    its count last restarted, its last step the file itself. A reading from before that count can be higher than it;
+    the reset recorded with that reading, when it is the file's, then says whose the figure is."""
     last, login = week[-1], login_account()
     own = own_readings(readings, login)
     reset = segment_reset(own)
@@ -167,9 +184,13 @@ def other_login(readings: Sequence[Reading], week: Sequence[Step]) -> tuple[str,
                 "another login's figure"), ""
     this_week = [reading for reading in readings if last.resets_at - WEEK <= reading.at < last.resets_at]
     mine = own_readings(this_week, login)
-    for reading in mine:
-        if not fits(reading, week):
+    unlike = [reading for reading in mine if not fits(reading, week)]
+    for reading in unlike:
+        its_reset = reading.week_resets_at
+        if reading.at >= week[0].at or its_reset is None or not same_reset(its_reset, last.resets_at):
             return f"it does not fit {_said(reading)}: another login's figure", ""
+    if unlike and unlike[-1] is mine[-1]:
+        return "", f"it resets with account {login}'s week, whose count restarted after {_said(mine[-1])}"
     if mine:
         return "", f"it fits {_said(mine[-1])}"
     for reading in reversed(this_week if login else []):
@@ -223,11 +244,13 @@ def _checked(readings: Sequence[Reading], steps: Sequence[Step], last: Step, hou
              unread: str) -> tuple[Direct | None, str]:
     """``last`` with its rate, once neither the history nor the recorded readings give it to another login."""
     why = mixed(steps, last, last.at - timedelta(hours=hours))
-    week = [step for step in steps if same_reset(step.resets_at, last.resets_at)] + [last]
-    whose = ""
+    whole = [step for step in steps if same_reset(step.resets_at, last.resets_at)] + [last]
+    week, whose = since_restart(whole), ""
     if not why:
         why, whose = other_login(readings, week)
     if why:
-        return None, why
+        return None, "; ".join(filter(None, (why, unread)))
+    if len(week) < len(whole):
+        whose += f"; its count restarted, so its steps are read from {paris_label(week[0].at)} on"
     per_hour, rate_why = steps_rate(week, hours)
     return Direct(last, per_hour, "; ".join(filter(None, (rate_why, unread))), whose), ""

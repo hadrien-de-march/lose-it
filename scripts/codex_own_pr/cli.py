@@ -31,10 +31,10 @@ from typing import (
 from codex_own_pr import _cli_worktree as _worktree_module  # noqa: F401 -- kept on the module surface (#1489 split)
 from codex_own_pr._cli_args import (
     _MAX_CONCURRENT_ENV_VAR,
-    _PR_URL_RE,  # noqa: F401  (legacy re-export surface)
+    _PR_URL_RE,  # legacy re-export surface
     _collect_valid_pr_refs,
-    _default_max_concurrent_children,  # noqa: F401  (legacy re-export surface)
-    _finalize_daemon_start_args,  # noqa: F401  (legacy re-export surface)
+    _default_max_concurrent_children,  # legacy re-export surface
+    _finalize_daemon_start_args,  # legacy re-export surface
     _positive_int,
     _read_stdin_refs,
     _rewrite_daemon_start_argv,
@@ -70,30 +70,30 @@ from codex_own_pr._cli_daemon_lifecycle import (
 )
 from codex_own_pr._cli_daemon_lifecycle import cmd_daemon_start as cmd_daemon_start
 from codex_own_pr._cli_status import (
-    _blocker_label,  # noqa: F401  (legacy re-export surface)
-    _fetch_required_check_names,  # noqa: F401  (legacy re-export surface)
+    _blocker_label,  # legacy re-export surface
+    _fetch_required_check_names,  # legacy re-export surface
 )
 from codex_own_pr._cli_status import cmd_daemon_status as cmd_daemon_status
 from codex_own_pr._cli_worktree import (
-    _AUTOCLAIM_ENV,  # noqa: F401  (legacy re-export surface)
-    _REEXEC_GUARD_ENV,  # noqa: F401  (legacy re-export surface)
+    _AUTOCLAIM_ENV,  # legacy re-export surface
+    _REEXEC_GUARD_ENV,  # legacy re-export surface
     _detect_repo_root,
     _ensure_github_identity,
     _exit_if_already_inside_own_pr,
-    _is_dedicated_worktree_silent,  # noqa: F401  (legacy re-export surface)
+    _is_dedicated_worktree_silent,  # legacy re-export surface
     _is_python_delegate_wrapper,
     _legacy_script_path,
-    _maybe_reexec_in_dedicated_worktree,  # noqa: F401  (legacy re-export surface)
-    _own_pr_active_env_var,  # noqa: F401  (legacy re-export surface)
-    _owner_login,  # noqa: F401  (legacy re-export surface)
+    _maybe_reexec_in_dedicated_worktree,  # legacy re-export surface
+    _own_pr_active_env_var,  # legacy re-export surface
+    _owner_login,  # legacy re-export surface
     _pid_exists,
     _pid_is_running,
-    _process_command,  # noqa: F401  (legacy re-export surface)
-    _release_autoclaimed_worktree,  # noqa: F401  (legacy re-export surface)
-    _resolve_claim_script_for_release,  # noqa: F401  (legacy re-export surface)
+    _process_command,  # legacy re-export surface
+    _release_autoclaimed_worktree,  # legacy re-export surface
+    _resolve_claim_script_for_release,  # legacy re-export surface
     _running_daemon_pid_for_state_dir,
-    _startup_pending_path,  # noqa: F401  (legacy re-export surface)
-    _validate_dedicated_worktree,  # noqa: F401  (legacy re-export surface)
+    _startup_pending_path,  # legacy re-export surface
+    _validate_dedicated_worktree,  # legacy re-export surface
 )
 from codex_own_pr._cli_worktree import (
     _compat_script_path as _compat_script_path_impl,  # noqa: F401 -- kept on the module surface (#1489 split)
@@ -116,7 +116,7 @@ from codex_own_pr.child import (
 # Seams: tests monkeypatch these names on this module; moved code looks them up here (#1489).
 from codex_own_pr.child import _runner_supports_engine_env as _runner_supports_engine_env
 from codex_own_pr.daemon import (
-    _MERGE_STATE_BLOCKED,  # noqa: F401  (legacy re-export surface)
+    _MERGE_STATE_BLOCKED,  # legacy re-export surface
     BLOCKER_CHECKS,
     BLOCKER_CLASSES_ORDERED,
     BLOCKER_DAEMON,
@@ -143,7 +143,7 @@ from codex_own_pr.snapshots import (
 )
 from codex_own_pr.state import (
     DaemonConfig,
-    acquire_repo_lock,  # noqa: F401  (re-exported for tests/cli_module.* monkeypatches)
+    acquire_repo_lock,  # re-exported for tests/cli_module.* monkeypatches
     add_excluded_watch_refs,
     add_manual_watch_override_refs,
     add_watch_override_refs,
@@ -165,9 +165,9 @@ from codex_own_pr.state import (
     repo_env_var_value,
     repo_lock_sibling_glob,
     resolve_daemon_agent,
-    write_config,  # noqa: F401  (re-exported for tests)
-    write_repo_lock_metadata,  # noqa: F401  (re-exported for tests)
-    write_watch_refs,  # noqa: F401  (re-exported for tests)
+    write_config,  # re-exported for tests
+    write_repo_lock_metadata,  # re-exported for tests
+    write_watch_refs,  # re-exported for tests
 )
 
 if TYPE_CHECKING:

@@ -25,7 +25,7 @@ def _become_gh_because_client_is_unusable(reason):
                 "failure never becomes a non-zero status.\n"
             )
             stream.flush()
-    except Exception:  # noqa: BLE001 - the diagnostic must not stand between the caller and gh
+    except Exception:  # the diagnostic must not stand between the caller and gh
         pass
     finally:
         os.execvp("gh", ["gh", *sys.argv[1:]])

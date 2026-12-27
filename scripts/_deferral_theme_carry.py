@@ -43,7 +43,7 @@ _PRIOR_ROW_RE = re.compile(r"(?m)^- item (\d+) \(MEDIUM\): (resolved|withdrawn);
 #: (Source SHA of the section that first recorded it, its 1-based position there).
 Key = Tuple[str, int]  # noqa: UP006
 #: One section's originals as ``(file, line, text)``, in record order (``section_originals``, re-shaped).
-OriginalsOf = Callable[[Section], Sequence[Tuple[str, Optional[int], str]]]  # noqa: UP006, UP007, UP045
+OriginalsOf = Callable[[Section], Sequence[Tuple[str, Optional[int], str]]]  # noqa: UP006, UP045
 
 
 @dataclass(frozen=True)

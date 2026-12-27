@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib
 import os
 import sqlite3
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 import time
 from pathlib import Path
 from types import ModuleType
@@ -226,7 +226,7 @@ def _maybe_run_fleet_step(self: PRDaemon) -> None:
             base_backoff_seconds=1800,
         )
         return
-    except Exception as exc:  # noqa: BLE001 — fleet step must not crash poll
+    except Exception as exc:  # fleet step must not crash poll
         # Transient runtime failure: log + short backoff so we
         # don't burn cycles if it's wedged, but recover quickly
         # when the underlying issue clears.

@@ -85,7 +85,7 @@ def not_installed(repo_root: Path) -> str:
 
 def tracked(listing: object, repo: str) -> Tracked | None:
     """The open rolling issue of ``listing`` (the answer to :data:`ISSUES_JQ`), ``None`` when none is open."""
-    from main_red_state import StateError, unpack  # noqa: PLC0415 - may not be installed; see TYPE_CHECKING
+    from main_red_state import StateError, unpack  # may not be installed; see TYPE_CHECKING
 
     rows = as_list(listing, issues_path(repo))
     if not rows:

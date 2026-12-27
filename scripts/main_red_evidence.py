@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pytest_freshness_gh import GhRunner, WatchdogInputError, all_jobs, read_json  # noqa: E402
+from pytest_freshness_gh import GhRunner, WatchdogInputError, all_jobs, read_json
 
 RED = frozenset({"failure", "timed_out", "startup_failure"})
 DECISIVE = RED | {"success"}

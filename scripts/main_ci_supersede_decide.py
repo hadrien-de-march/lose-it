@@ -13,14 +13,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_dispatch_supersede import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_dispatch_supersede import (
     Ancestry,
     superseded_dispatch,
     superseder,
 )
 
 # Re-exported so callers and tests reach the breaker through this module.
-from main_ci_verdict_starvation import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_verdict_starvation import (
     DEFAULT_VERDICT_STARVATION_RUNS,
     starvation_message,
     verdict_starvation_chain,

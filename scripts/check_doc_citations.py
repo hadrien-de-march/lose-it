@@ -34,21 +34,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from doc_citations import Citation, added_dangling, citations, dangling, is_surface, surface_pattern  # noqa: E402
-from function_size_cap_config import (  # noqa: E402
+from doc_citations import Citation, added_dangling, citations, dangling, is_surface, surface_pattern
+from function_size_cap_config import (
     CONFIG_PATH,
     DocCitationPolicy,
     KnobError,
     doc_policy_from_config_text,
 )
-from function_size_cap_git import (  # noqa: E402
+from function_size_cap_git import (
     GitError,
     paths_in_revision,
     read_revision_if_present,
     rename_sources,
 )
-from function_size_cap_ledger import verified_managed_paths  # noqa: E402 — same bootstrap
-from function_size_cap_tree import read_blobs, tree_entries  # noqa: E402 — same bootstrap
+from function_size_cap_ledger import verified_managed_paths
+from function_size_cap_tree import read_blobs, tree_entries
 
 GUIDANCE = (
     "Write the document at the cited path, or repoint the citation at the document that carries the statement. "

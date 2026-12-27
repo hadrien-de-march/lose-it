@@ -218,7 +218,7 @@ def _run_bounded(jobs: Sequence[tuple[Callable[[str], str | None], str]], worker
             results[index] = "running"
             try:
                 results[index] = (walker(path),)
-            except BaseException as exc:  # noqa: BLE001  re-raised by the caller below
+            except BaseException as exc:  # re-raised by the caller below
                 errors.append(exc)
                 return
 

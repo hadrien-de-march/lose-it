@@ -14,8 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import claude_review_grants_rules as rules  # noqa: E402
-from claude_review_grants_ledger import (  # noqa: E402
+import claude_review_grants_rules as rules
+from claude_review_grants_ledger import (
     CREATED,
     TAKEN,
     Api,

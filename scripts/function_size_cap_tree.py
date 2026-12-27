@@ -31,8 +31,8 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_git import WORKING_TREE, GitError, _git, _untracked_files, read_batch, z_fields  # noqa: E402
+from function_size_cap import is_exempt_path, is_test_path
+from function_size_cap_git import WORKING_TREE, GitError, _git, _untracked_files, read_batch, z_fields
 
 PYTHON, SHELL, SCRIPT = "python", "shell", "script"
 _SUFFIX_KIND = {

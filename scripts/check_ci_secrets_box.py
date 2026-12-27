@@ -40,14 +40,14 @@ from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_ci_secrets_box_jobs import (  # noqa: E402
+from check_ci_secrets_box_jobs import (
     Workflow,
     declared_findings,
     reach_problem,
     read_workflow,
     secret_findings,
 )
-from check_runner_targets import (  # noqa: E402
+from check_runner_targets import (
     BLOCK,
     CONFIG_PATH,
     HSTACK_DEFAULT_LABELS,
@@ -58,8 +58,8 @@ from check_runner_targets import (  # noqa: E402
     config_mapping,
     knob_value,
 )
-from ci_secrets_box import SECTION, SecretsBox, SecretsBoxError, parse  # noqa: E402
-from function_size_cap_git import GitError, paths_in_revision, read_revision  # noqa: E402
+from ci_secrets_box import SECTION, SecretsBox, SecretsBoxError, parse
+from function_size_cap_git import GitError, paths_in_revision, read_revision
 
 POOL_BLOCK = "linux_runners"
 

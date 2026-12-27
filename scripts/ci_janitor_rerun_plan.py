@@ -46,7 +46,7 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ci_janitor_needs_graph import GraphError, Job, dependents, parse  # noqa: E402
+from ci_janitor_needs_graph import GraphError, Job, dependents, parse
 
 #: Conclusions that need no rerun. ``skipped`` is a job its own ``if:`` left out.
 SETTLED = frozenset({"success", "skipped"})

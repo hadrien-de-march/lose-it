@@ -71,7 +71,7 @@ def _guard_module(ctx: Context) -> ModuleType | None:
     """``shard_bound_guard`` when the suite-shards group is installed in this checkout, else ``None``."""
     if importlib.util.find_spec(GUARD_MODULE) is None:
         return None
-    import shard_bound_guard  # noqa: PLC0415 - the static measurer being reused
+    import shard_bound_guard  # the static measurer being reused
 
     return shard_bound_guard
 

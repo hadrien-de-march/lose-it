@@ -39,9 +39,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import MAX_FILE_PHYSICAL_LINES, Definition, measure_definitions, physical_lines  # noqa: E402
-from function_size_cap_bash import identity, resolve_bash  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_cache import (  # noqa: E402
+from function_size_cap import MAX_FILE_PHYSICAL_LINES, Definition, measure_definitions, physical_lines
+from function_size_cap_bash import identity, resolve_bash
+from function_size_cap_cache import (
     PYTHON_MEASURER,
     SHELL_MEASURER,
     CacheKey,
@@ -50,13 +50,13 @@ from function_size_cap_cache import (  # noqa: E402
     open_cache,
     python_identity,
 )
-from function_size_cap_config import (  # noqa: E402
+from function_size_cap_config import (
     CONFIG_PATH,
     SizeCapPolicy,
 )
-from function_size_cap_git import GitError  # noqa: E402
-from function_size_cap_shell import ShellFunction, ShellMeasurement, measure_shell_texts  # noqa: E402
-from function_size_cap_tree import PYTHON, SHELL, TreeFile, collect_tree_files  # noqa: E402
+from function_size_cap_git import GitError
+from function_size_cap_shell import ShellFunction, ShellMeasurement, measure_shell_texts
+from function_size_cap_tree import PYTHON, SHELL, TreeFile, collect_tree_files
 
 #: Symbol prefix of a FILE bash could not measure with confidence.
 UNMEASURABLE = "unmeasurable: "

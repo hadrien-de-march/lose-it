@@ -46,7 +46,7 @@ from typing import TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from push_lane_settings import (  # noqa: E402
+from push_lane_settings import (
     DEFAULTS,
     HOST_DIR_ENV,
     HOST_MEMBER_ENV,

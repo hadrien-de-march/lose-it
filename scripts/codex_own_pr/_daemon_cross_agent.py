@@ -319,7 +319,7 @@ def _refuse_foreign_pr(
     # Exclude from future cycles so we don't re-comment every loop.
     try:
         add_excluded_watch_refs(state_dir, [pr_number])
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Failed to add PR #%d to excluded watch refs: %s", pr_number, exc)
 
 
@@ -358,7 +358,7 @@ def _has_watch_override(
     """Whether the operator's durable override authorizes this PR."""
     try:
         override_refs = set(read_watch_override_refs(state_dir))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "Failed to read watch override refs for PR #%d: %s",
             pr_number,

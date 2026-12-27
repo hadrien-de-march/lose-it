@@ -7,8 +7,10 @@ measure document ``actor_budgets_history.compact`` accepts, so the box goes thro
 
 * ``at``: the Unix time the brain read the box; the measure's ``taken_at``. Past ``max_age_hours`` the file is refused
   (the brain stopped measuring), never recorded as a fresh reading;
-* ``free_gib`` and ``used_gib``: the research volume, the box's disk capacity is their sum. ``used_gib``, read at
-  ``folder_unique_at``, is also the actor's held disk: it counts each block once, and all of that volume is research;
+* ``free_gib`` and ``used_gib``: the research volume, the box's disk capacity is their sum. ``used_gib`` is also the
+  actor's held disk: it counts each block once, and all of that volume is research. It is the figure of the brain's
+  exact walk, read at ``folder_unique_at``, or, when no walk ended (``folder_unique_at`` null or absent, the cause in
+  ``folder_unique_error``), the file system's own count, read at ``at``;
 * ``mem_available_mib`` (null with ``mem_error`` when the brain could not read it): the RAM left;
 * ``folder_gib``, ``folder_gib_started`` and ``folder_unmeasured`` (optional): the research folders by ``du``, shown as
   text (``folder_notes``). Until 2026-12-25 their sum was the held disk: it read 830 GiB on a 500 GiB volume;
@@ -78,10 +80,13 @@ def _hours_before(facts: Mapping[str, object], epoch: float) -> float:
 
 def volume_used(facts: Mapping[str, object], path: Path, now: datetime.datetime,
                 max_age: datetime.timedelta) -> tuple[float, str]:
-    """(the research volume's used GiB, its text). The box reads it with its extent walk, so it is older than ``at``:
-    refused with no time of its own, or when it is itself past ``max_age`` at ``now``, however fresh the facts are."""
-    used, read_at = _number(facts, "used_gib", path), _number(facts, "folder_unique_at", path)
-    assert used is not None and read_at is not None
+    """(the research volume's used GiB, its text). A figure of the exact walk is older than ``at``: refused when it is
+    itself past ``max_age`` at ``now``, however fresh the facts are. Without a walk the figure is as old as the facts."""
+    used, read_at = _number(facts, "used_gib", path), _number(facts, "folder_unique_at", path, required=False)
+    assert used is not None
+    if read_at is None:
+        cause = " ".join(str(facts.get("folder_unique_error") or "no cause recorded").split())
+        return used, f"{DISK_SOURCE} {used:.1f} GiB, read with the facts; no exact walk ended: {cause}"
     hours, bound = _hours_before(facts, read_at), max_age.total_seconds() / 3600
     age = (now.timestamp() - read_at) / 3600
     if age > bound:

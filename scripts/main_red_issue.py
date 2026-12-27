@@ -37,10 +37,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ci_alert_labels  # noqa: E402
-from main_red_evidence import DECISIVE, RED, TARGETED_MARK, UNREADABLE, Found, Job, Reader, Run, Span  # noqa: E402
-from main_red_files import settle_named_files  # noqa: E402
-from main_red_state import (  # noqa: E402
+import ci_alert_labels
+from main_red_evidence import DECISIVE, RED, TARGETED_MARK, UNREADABLE, Found, Job, Reader, Run, Span
+from main_red_files import settle_named_files
+from main_red_state import (
     KEPT_FAILURES,
     LABEL,
     TITLE,
@@ -54,7 +54,7 @@ from main_red_state import (  # noqa: E402
     key_of,
     load,
 )
-from pytest_freshness_gh import GhRunner, WatchdogInputError, default_gh  # noqa: E402
+from pytest_freshness_gh import GhRunner, WatchdogInputError, default_gh
 
 
 def say(text: str) -> None:

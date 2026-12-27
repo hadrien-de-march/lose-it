@@ -146,7 +146,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def github(repo: str) -> Access:
     pin_gh_token("read the repository's deferral trackers", owner=repo.partition("/")[0])
-    return Access(repo, gh_read.GhGraphQL(), repo_permission(repo), facts._gh_text)  # noqa: SLF001 - one gh runner
+    return Access(repo, gh_read.GhGraphQL(), repo_permission(repo), facts._gh_text)  # one gh runner
 
 
 def main(argv: list[str] | None = None, *, access: Access | None = None, now: datetime | None = None,

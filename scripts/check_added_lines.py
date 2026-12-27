@@ -39,10 +39,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import added_line_partial_write  # noqa: E402 — sys.path bootstrap must precede the import
-import added_line_silent_failure  # noqa: E402 — same bootstrap
-import added_line_stale_input  # noqa: E402 — same bootstrap
-from added_line_config import (  # noqa: E402 — same bootstrap
+import added_line_partial_write
+import added_line_silent_failure
+import added_line_stale_input
+from added_line_config import (
     FAIL,
     KEY,
     PARTIAL_WRITE,
@@ -51,10 +51,10 @@ from added_line_config import (  # noqa: E402 — same bootstrap
     AddedLinePolicy,
     policy_from_config_text,
 )
-from added_line_diff import Finding, judged_paths, merge_base, read_change, read_texts  # noqa: E402 — same bootstrap
-from function_size_cap_config import CONFIG_PATH, KnobError  # noqa: E402 — same bootstrap
-from function_size_cap_git import WORKING_TREE, GitError, read_revision_if_present  # noqa: E402 — same bootstrap
-from function_size_cap_ledger import verified_managed_paths  # noqa: E402 — same bootstrap
+from added_line_diff import Finding, judged_paths, merge_base, read_change, read_texts
+from function_size_cap_config import CONFIG_PATH, KnobError
+from function_size_cap_git import WORKING_TREE, GitError, read_revision_if_present
+from function_size_cap_ledger import verified_managed_paths
 
 NAME = "check_added_lines"
 

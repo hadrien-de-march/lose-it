@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from prose_ratchet import UNREADABLE, docstring  # noqa: E402
+from prose_ratchet import UNREADABLE, docstring
 
 COMMENT, DOCSTRING, STRING, CODE, DOC = "comment", "docstring", "string", "code", "doc"
 DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt")

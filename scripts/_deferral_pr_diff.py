@@ -37,7 +37,7 @@ class _Head(NamedTuple):
 def _run(command: list[str], what: str, timeout: float) -> subprocess.CompletedProcess[str]:
     """One read, retried on a throttle; its bytes decoded as they are (text mode makes a bare CR a line end, so ONE
     added line could forge a ledger line, #5906)."""
-    from gh_backoff import bytes_call, run_with_backoff  # noqa: PLC0415 -- only a dismissal reads a diff
+    from gh_backoff import bytes_call, run_with_backoff  # only a dismissal reads a diff
     try:
         return run_with_backoff(bytes_call(command, timeout), " ".join(command[:3]), timeouts=False)
     except (OSError, subprocess.TimeoutExpired) as exc:

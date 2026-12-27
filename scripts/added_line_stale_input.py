@@ -24,8 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from added_line_config import STALE_INPUT  # noqa: E402 — sys.path bootstrap must precede the import
-from added_line_diff import Finding  # noqa: E402 — same bootstrap
+from added_line_config import STALE_INPUT
+from added_line_diff import Finding
 
 ROLE_RE = re.compile(
     # `tick(?!et)`: a ticket reader is not a tick.

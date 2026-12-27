@@ -368,7 +368,7 @@ def guarded(row_id: str, section: str, target: str, build: Callable[[], Row | li
     """Run one row builder; ANY failure becomes that row's UNKNOWN, never a crashed board."""
     try:
         built = build()
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never swallowed
         return [unknown_row(row_id, section, target, exc)]
     return built if isinstance(built, list) else [built]
 

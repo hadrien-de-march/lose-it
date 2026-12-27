@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                                                    offline=args.offline, prs=cli.DEFAULT_PR_SAMPLE), datetime.now(UTC))
         text = answer(ctx, block=args.block)
         ctx.gh.flush()
-    except Exception as exc:  # noqa: BLE001 - reported with its type and cause, and the run exits 2
+    except Exception as exc:  # reported with its type and cause, and the run exits 2
         print(f"medium_classes: {args.command} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(text)

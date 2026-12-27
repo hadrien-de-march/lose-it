@@ -13,7 +13,7 @@ from pathlib import Path
 
 # The isolated interpreter excludes the script directory. Load the shared audit and switch beside the adapter.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from subagent_stop_wait import OFF_ENV, STATE_DIR, audit_dir, log, save_reported  # noqa: E402
+from subagent_stop_wait import OFF_ENV, STATE_DIR, audit_dir, log, save_reported
 
 RUNNING = re.compile(r"Process running with session ID ([0-9]+)")
 EXITED = re.compile(r"Process exited with code -?[0-9]+")

@@ -219,7 +219,7 @@ def _guarded(name: str, build: Callable[[], FleetGateRow]) -> FleetGateRow:
     """ANY failed read is UNKNOWN, and a repository that cannot be read is never counted safe or ready."""
     try:
         return build()
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never swallowed
         row = unknown_row(f"{ROW}/{name}", SECTION, TARGET, exc)
         return FleetGateRow(row.id, SECTION, row.status, row.value, TARGET, (), row.action,
                             rotation_has_claude=None, ready=False)

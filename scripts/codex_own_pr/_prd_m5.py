@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import importlib
 import os
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 import sys
 import time
 from collections.abc import Iterator
@@ -102,7 +102,7 @@ def _spawn_self_fix_step(env: dict[str, str]) -> subprocess.Popen[str] | None:
         # (e.g. an inner ``gh`` call hung on the network) orphaned
         # and continuing to consume the daemon's lock files / I/O
         # budget. hstack#909.
-        return subprocess.Popen(  # noqa: S603 - argv constructed above
+        return subprocess.Popen(
             [sys.executable, "-m", "hstack.daemon_self_fix", "step", "--json"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -252,7 +252,7 @@ def _run_heal_drafts_step_safe(self: PRDaemon) -> None:
     """
     try:
         repo = self._cached_repo_slug()
-    except Exception as exc:  # noqa: BLE001 — heal step must never crash daemon
+    except Exception as exc:  # heal step must never crash daemon
         _seam().logger.warning("heal-open-drafts: repo-slug resolution failed: %s", exc)
         return
     if not repo:

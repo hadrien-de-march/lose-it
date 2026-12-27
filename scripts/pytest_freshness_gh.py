@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pytest_freshness_supersede import EvidenceUnreadableError  # noqa: E402
+from pytest_freshness_supersede import EvidenceUnreadableError
 
 GhRunner = Callable[[Sequence[str]], str]
 #: The jobs listing's page (hstack#3950): GitHub answers HTTP 502 to a page of 100 jobs of a run with a rerun

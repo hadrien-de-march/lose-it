@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_git import (  # noqa: E402
+from function_size_cap_git import (
     WORKING_TREE,
     GitError,
     _git,
@@ -23,8 +23,8 @@ from function_size_cap_git import (  # noqa: E402
     read_revision_if_present,
     z_fields,
 )
-from function_size_cap_ledger import CONFIG_PATH, LEDGER_PATH, parse_ledger  # noqa: E402
-from function_size_cap_tree import read_blobs  # noqa: E402
+from function_size_cap_ledger import CONFIG_PATH, LEDGER_PATH, parse_ledger
+from function_size_cap_tree import read_blobs
 
 #: Git modes of a side with no text of its own: absent, a symbolic link, a submodule.
 NO_TEXT = ("000000", "120000", "160000")

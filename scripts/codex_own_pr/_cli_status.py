@@ -94,7 +94,7 @@ def _worktree_pool_agent(cli: ModuleType, config: DaemonConfig) -> str:
         return ""
     try:
         return cli.resolve_daemon_agent(config.repo_root) or ""
-    except Exception as exc:  # noqa: BLE001 — keep status alive
+    except Exception as exc:  # keep status alive
         # Surface the diagnostic instead of letting the unhandled
         # exception abort ``daemon status`` mid-section. Same
         # hidden-failure class as the excluded-PRs renderer

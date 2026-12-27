@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_evidence import RED, TARGETED_MARK, UNREADABLE, Job, Reader, Run  # noqa: E402
-from main_red_state import Cleared, Entry  # noqa: E402
+from main_red_evidence import RED, TARGETED_MARK, UNREADABLE, Job, Reader, Run
+from main_red_state import Cleared, Entry
 
 if TYPE_CHECKING:
     from main_red_issue import Tick

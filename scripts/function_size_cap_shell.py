@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_bash import OUTER, WRAPPER, check, render, resolve_bash  # noqa: E402 — sys.path first
+from function_size_cap_bash import OUTER, WRAPPER, check, render, resolve_bash
 
 #: hstack's SHELL Jinja delimiters (``hstack.engine_groups.SHELL_DELIMITERS``):
 #: ``<< var >>``, ``<% block %>`` and ``<# comment #>``. Replaced in a ``.j2``

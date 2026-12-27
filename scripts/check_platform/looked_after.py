@@ -207,7 +207,7 @@ def repository_rows(ctx: Context, door: RestDoor, entry: LookedAfter) -> list[Ro
         if not kept:
             try:
                 kept.append(snapshot(ctx, entry.repo))
-            except Exception as exc:  # noqa: BLE001 - kept to be raised for each row that needs it, never re-sent
+            except Exception as exc:  # kept to be raised for each row that needs it, never re-sent
                 kept.append(exc)
         if isinstance(kept[0], Exception):
             raise kept[0]

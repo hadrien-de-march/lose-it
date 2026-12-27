@@ -25,11 +25,11 @@ from typing import Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import conflict_notify as notify  # noqa: E402
-import conflict_notify_config as ncfg  # noqa: E402
-import conflict_notify_git as cgit  # noqa: E402
-import conflict_notify_owner as cown  # noqa: E402
-from conflict_notify_gh import gh_caller  # noqa: E402
+import conflict_notify as notify
+import conflict_notify_config as ncfg
+import conflict_notify_git as cgit
+import conflict_notify_owner as cown
+from conflict_notify_gh import gh_caller
 
 OWNER_TIMEOUT_SECONDS: Final = 120
 NO_MEMBER: Final = "unassigned"

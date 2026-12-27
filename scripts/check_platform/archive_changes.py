@@ -112,7 +112,7 @@ def build(ctx: Context, sections: Mapping[str, Sequence[Row]]) -> Row:
         if reading is None:
             return Row(ROW, SECTION, Status.NA, f"no archived reading of {ctx.repo} in {path} to compare with", TARGET)
         return _graded(ctx, reading, sections)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never swallowed
         value = f"what changed is not known: {_named(path, exc)}"[:VALUE_CHARS]
         return Row(ROW, SECTION, Status.UNKNOWN, value, TARGET, (), "repair the file the value names, or move it away, "
                    f"then archive a new reading: `{ARCHIVE_COMMAND}`")

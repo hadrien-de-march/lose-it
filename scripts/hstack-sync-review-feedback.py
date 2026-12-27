@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # gh identity pinning and the gh runner (hstack#1977), and the verdict reader,
 # each beside this file. Re-exported so ``run_gh``/``run_gh_json`` below stay
 # this module's own patchable functions.
-from sync_review_feedback_gh import (  # noqa: E402,F401 — re-exported
+from sync_review_feedback_gh import (  # noqa: F401 — re-exported
     DEFAULT_HSTACK_REPO,
     GhIdentity,
     _run_gh_text,
@@ -34,7 +34,7 @@ from sync_review_feedback_gh import (  # noqa: E402,F401 — re-exported
 # The ONE parser and matcher of REDIRECT_TO_HSTACK entries, shared with the
 # merge gate so the two cannot disagree about what a comment says (hstack#1616).
 try:
-    from redirect_entry_ingest import (  # noqa: E402,F401 — parse_redirect_entries is re-exported
+    from redirect_entry_ingest import (  # noqa: F401 — parse_redirect_entries is re-exported
         ENTRY_OPENING_LINE,
         ISSUE_BODY_ENCODING_MARKER,
         comment_bodies_or_none,
@@ -43,7 +43,7 @@ try:
         issue_body_detail,
         parse_redirect_entries,
     )
-except ModuleNotFoundError as _exc:  # noqa: E402
+except ModuleNotFoundError as _exc:
     if _exc.name != "redirect_entry_ingest":
         raise
     raise SystemExit(
@@ -55,7 +55,7 @@ except ModuleNotFoundError as _exc:  # noqa: E402
         "  fix: re-run hstack sync, which ships it beside this file"
     ) from _exc
 
-from sync_review_feedback_findings import (  # noqa: E402,F401 — re-exported
+from sync_review_feedback_findings import (  # noqa: F401 — re-exported
     AGENT_REVIEW_BOT_LOGINS,
     REVIEW_SHA_RE,
     Finding,
@@ -70,8 +70,8 @@ from sync_review_feedback_findings import (  # noqa: E402,F401 — re-exported
 )
 
 # The section text (hstack#4841), and the ONE open tracker it is filed to, beside this file.
-from sync_redirect_tracker import TRACKER_TITLE, Gh, file_sections, run_with_body_file  # noqa: E402
-from sync_review_feedback_release import (  # noqa: E402,F401 — re-exported
+from sync_redirect_tracker import TRACKER_TITLE, Gh, file_sections, run_with_body_file
+from sync_review_feedback_release import (  # noqa: F401 — re-exported
     comment_marker,
     hstack_version_from_config,
     section_comments,

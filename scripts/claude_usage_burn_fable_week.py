@@ -76,7 +76,8 @@ def login_calls(calls: Sequence[Call], root: Path, account: str | None,
             if time.monotonic() >= deadline:
                 return None, 0
             kept, _, without = own_calls(group, root, account, name_of)
-            mine, unnamed = mine + kept, unnamed + without
+            mine.extend(kept)  # never a new list per session: a week holds thousands of them
+            unnamed += without
     return mine, unnamed
 
 
@@ -108,8 +109,10 @@ def fable_runway(root: Path, state: Path, readings: Sequence[Reading], general_r
         return Runway(None, None, "the time limit came while the login of each session was read")
     used, per_hour = _between(mine, began, now, weights) / rate, _between(mine, window, now, weights) / hours / rate
     whose = f"account {account}" if account else "every login (this machine names none)"
-    source = (f"this Mac's transcripts, read now: {used:.1f}% used by {len(mine)} Fable call(s) of {whose} since "
-              f"{paris_label(min(began, window))}, {unnamed} of them in sessions that name no login; {fit}; "
-              f"reset from {where}")
+    earlier = sum(call.ts < began for call in mine)
+    crossed = f"; the rate also counts {earlier} call(s) from before that reset" if earlier else ""
+    source = (f"this Mac's transcripts, read now: {used:.1f}% used by {len(mine) - earlier} Fable call(s) of {whose} "
+              f"since {paris_label(began)}{crossed}; {unnamed} of the calls read are in sessions that name no login; "
+              f"{fit}; reset from {where}")
     return Runway(hours_left(per_hour, used), (reset.astimezone(UTC) - now) / timedelta(hours=1), "", per_hour, used,
                   source)

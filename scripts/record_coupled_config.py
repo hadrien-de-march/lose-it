@@ -33,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_config import KnobError, _safe_load  # noqa: E402 — sys.path bootstrap must precede the import
+from function_size_cap_config import KnobError, _safe_load
 
 KEY = "quality.record_coupled_tests"
 BLOCK_KEYS = ("python", "workdir", "pytest_args", "couplings")

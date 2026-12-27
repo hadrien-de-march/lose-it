@@ -86,7 +86,7 @@ def _path(root: Path) -> str:
 
 def _command(job: Job) -> list[str]:
     """The tick, at the priority the host's services run at when `launchd_foreground.services` names the label."""
-    from launchd_foreground import DEFAULT_SERVICES, declared_services, service_command  # noqa: PLC0415 - scripts/
+    from launchd_foreground import DEFAULT_SERVICES, declared_services, service_command  # scripts/
 
     tick = [sys.executable, str(job.config.parent / "scripts" / "push_spool"), "--config", str(job.config), "tick"]
     return list(service_command(job.label, tick, (*DEFAULT_SERVICES, *declared_services(job.config))))

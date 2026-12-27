@@ -47,9 +47,9 @@ Links = Mapping[int, Link]
 
 def links_of(number: int, node: Mapping[str, object] | None) -> Link:
     """What one issue or pull request follows, by the follow-ups' own grammar."""
-    from _deferral_theme_close import declared_sections  # noqa: PLC0415 - scripts/
-    from _deferral_theme_sections import ThemeSectionError, is_theme_tracker  # noqa: PLC0415
-    from _deferral_tracker_grammar import per_parent_number  # noqa: PLC0415
+    from _deferral_theme_close import declared_sections  # scripts/
+    from _deferral_theme_sections import ThemeSectionError, is_theme_tracker
+    from _deferral_tracker_grammar import per_parent_number
 
     if node is None:
         return "", (), f"#{number} is no issue or pull request"
@@ -70,8 +70,8 @@ def links_of(number: int, node: Mapping[str, object] | None) -> Link:
 def _nodes(graphql: GraphQL, repo: str, numbers: Sequence[int]) -> dict[int, Mapping[str, object] | None]:
     """One query's numbers. GitHub fails a whole query over one number that does not exist, so such a query is asked
     again in halves until that number stands alone."""
-    from issue_flow.gh_read import as_object, repo_vars  # noqa: PLC0415 - scripts/
-    from issue_flow.model import IssueReadError  # noqa: PLC0415
+    from issue_flow.gh_read import as_object, repo_vars  # scripts/
+    from issue_flow.model import IssueReadError
 
     fields = " ".join(f"n{n}:issueOrPullRequest(number:{n}){{__typename ... on PullRequest{{title body}} "
                       "... on Issue{title body}}" for n in numbers)
@@ -90,7 +90,7 @@ def _nodes(graphql: GraphQL, repo: str, numbers: Sequence[int]) -> dict[int, Map
 
 def reader(ctx: Context) -> Callable[[Sequence[int]], Links]:
     """Numbers -> their links, through the board's counted reader; only the links are cached."""
-    from check_platform.issue_flow_rows import _uncached_reader  # noqa: PLC0415 - the section's reader
+    from check_platform.issue_flow_rows import _uncached_reader  # the section's reader
 
     def read(numbers: Sequence[int]) -> Links:
         found: dict[int, Link] = {}
@@ -142,7 +142,7 @@ def followup_depth(number: int, known: Links, done: dict[tuple[int, int], int], 
 
 def row(ctx: Context, reading: Reading, read: Callable[[Sequence[int]], Links] | None = None) -> Row:
     """The row over the open sections of *reading*; a test passes its own ``read``."""
-    from _own_pr_review_state_followup import MAX_FOLLOWUP_DEPTH as limit  # noqa: PLC0415, N811 - scripts/
+    from _own_pr_review_state_followup import MAX_FOLLOWUP_DEPTH as limit  # noqa: N811 - scripts/
 
     if not reading.sections and not reading.unread:
         return Row(ROW, SECTION, Status.NA, "no open section in any theme list", TARGET)

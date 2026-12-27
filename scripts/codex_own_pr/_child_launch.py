@@ -13,8 +13,8 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from types import ModuleType
 
-from codex_own_pr import _child_runtime as _runtime_module  # noqa: F401
-from codex_own_pr import _child_salvage as _salvage_module  # noqa: F401
+from codex_own_pr import _child_runtime as _runtime_module
+from codex_own_pr import _child_salvage as _salvage_module
 from codex_own_pr import _child_timeouts as _timeouts_module  # noqa: F401
 from codex_own_pr._child_claim import (
     _claim_agent,  # noqa: F401 - preserved monkeypatch seam

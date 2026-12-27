@@ -29,8 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _revert_proof_plan import Layout, Plan, RevertProofError, build, git  # noqa: E402
-from _revert_proof_report import (  # noqa: E402
+from _revert_proof_plan import Layout, Plan, RevertProofError, build, git
+from _revert_proof_report import (
     NOT_MEASURED,
     SKIP,
     Report,
@@ -39,7 +39,7 @@ from _revert_proof_report import (  # noqa: E402
     skip_reason,
     summary_markdown,
 )
-from _revert_proof_run import PASSED, Runner, RunResult, run_reverted, run_tests, stopped_by_signals  # noqa: E402
+from _revert_proof_run import PASSED, Runner, RunResult, run_reverted, run_tests, stopped_by_signals
 
 DEFAULT_TIME_CAP_SECONDS = 600
 DEFAULT_MAX_TESTS = 120

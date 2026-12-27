@@ -153,7 +153,7 @@ class InfrastructureGC:
     daemon_id: int | None = None
     runner: _SubprocessRunner = subprocess.run
 
-    def step(  # noqa: PLR0913
+    def step(
         self, *, pool_dirs: list[str], lock_tmpdir: str, disk_check_path: str,
         incident_ttl_days: int, incident_max_gb: float,
         disk_refuse_pct: int, disk_warn_pct: int, lock_min_age_hours: int,

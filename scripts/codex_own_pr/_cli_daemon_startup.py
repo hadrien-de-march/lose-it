@@ -231,7 +231,7 @@ def _refuse_start_that_would_idle(
         return
     try:
         mismatch = lifecycle._warn_if_all_open_daemon_identity_mismatches_open_prs(repo_root)
-    except Exception as exc:  # noqa: BLE001 — startup probe is best-effort
+    except Exception as exc:  # startup probe is best-effort
         print(
             f"hstack#391 startup probe failed (best-effort): {exc}. "
             f"Caller will fail-closed unless "

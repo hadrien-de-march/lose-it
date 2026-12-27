@@ -192,7 +192,7 @@ def collect(ctx: Context) -> list[Row]:
     """One ledger read; a failed one is UNKNOWN on every row, a failed row builder only its own."""
     try:
         ledger = read(ctx)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never swallowed
         return [unknown_row(row_id, SECTION, target, exc) for row_id, target, _ in _BUILDERS]
     return [row for row_id, target, build in _BUILDERS for row in _guard(row_id, target, build, ledger, ctx)]
 

@@ -51,9 +51,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import agent_pytest_line as waiting  # noqa: E402
-from agent_pytest_argv import ArgvRefused, refuse_namesakes, split_frontend, to_repo_relative  # noqa: E402
-from agent_pytest_github import (  # noqa: E402
+import agent_pytest_line as waiting
+from agent_pytest_argv import ArgvRefused, refuse_namesakes, split_frontend, to_repo_relative
+from agent_pytest_github import (
     TAG_PREFIX,
     CommandFailed,
     RemoteRefusal,
@@ -69,11 +69,11 @@ from agent_pytest_github import (  # noqa: E402
     seal_argv,
     state_argv,
 )
-from agent_pytest_green import settle  # noqa: E402
-from agent_pytest_queue import Wait, await_slot, give_back, until_deadline  # noqa: E402
-from agent_pytest_record import RECORDER_JOB  # noqa: E402
-from agent_pytest_shared_runs import shared_runs  # noqa: E402
-from agent_pytest_slots import (  # noqa: E402
+from agent_pytest_green import settle
+from agent_pytest_queue import Wait, await_slot, give_back, until_deadline
+from agent_pytest_record import RECORDER_JOB
+from agent_pytest_shared_runs import shared_runs
+from agent_pytest_slots import (
     DEFAULT_MAX_CONCURRENT,
     DISPATCH_CUTOFF_SECONDS,
     CappedRunner,
@@ -85,9 +85,9 @@ from agent_pytest_slots import (  # noqa: E402
     iso,
     make_owner,
 )
-from agent_pytest_start import Timing, dispatch, push_tag, start_run  # noqa: E402
-from agent_pytest_sweep import sweep_after_request  # noqa: E402
-from agent_pytest_wait import RunCancelled, Watch, wait_run  # noqa: E402
+from agent_pytest_start import Timing, dispatch, push_tag, start_run
+from agent_pytest_sweep import sweep_after_request
+from agent_pytest_wait import RunCancelled, Watch, wait_run
 
 EXIT_REFUSED = 75
 EXIT_RESULT_OK_CLEANUP_FAILED = 76

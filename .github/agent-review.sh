@@ -58,6 +58,10 @@
 #                 Set this when the consumer anonymizes the canonical
 #                 `hadrien-de-march/hstack` slug; the clone-fallback cannot
 #                 reach the upstream repo in that case.
+#   HSTACK_TRUSTED_SOURCE_STALE — set by the review workflow instead of
+#                 HSTACK_TRUSTED_SOURCE when the runner's local hstack
+#                 checkout lacks the pinned tag; a failed clone-fallback then
+#                 names that checkout first.
 #   HSTACK_TRUSTED_CONFIG_PATH — optional path to a MAIN-owned ``.hstack.yaml``
 #                 from which the trusted-render clone slug is derived (its
 #                 ``# Source of truth: https://github.com/<owner>/<repo>``
@@ -13007,6 +13011,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/function_size_cap_full_tree.py",
   "scripts/function_size_cap_git.py",
   "scripts/function_size_cap_ledger.py",
+  "scripts/function_size_cap_moves.py",
   "scripts/function_size_cap_relocations.py",
   "scripts/function_size_cap_shell.py",
   "scripts/function_size_cap_tree.py",
@@ -13069,6 +13074,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/gh_pr_view_rest.py",
   "scripts/gh_quota_deferral.py",
   "scripts/gh_read_retry.py",
+  "scripts/gh_read_route.py",
   "scripts/git-fetch-locked.sh",
   "scripts/git_fetch_locked.py",
   "scripts/github_rest.py",
@@ -14376,6 +14382,13 @@ PY
   return 0
 }
 
+# The clone is only the fallback of a runner whose local hstack checkout lacks the tag. Its error ("Repository not
+# found" with a consumer's token) names the wrong cause, so the missing tag comes first.
+stale_trusted_source_line() {
+  [[ -n "${HSTACK_TRUSTED_SOURCE_STALE:-}" ]] || return 0
+  echo "trusted hstack render unavailable: the runner's local hstack checkout '${HSTACK_TRUSTED_SOURCE_STALE}' lacks tag v$1. Run this review again once the tag is there; the clone below was only the fallback."
+}
+
 if [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
   render_config="${TRUSTED_RENDER_TREE:+$TRUSTED_RENDER_TREE/}$HSTACK_CONFIG_PATH"
   if [[ ! -f "$render_config" ]]; then
@@ -14487,6 +14500,7 @@ if [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
           :
         elif ! gh repo clone "$HSTACK_SOURCE_REPO" "$VERIFY_SRC" -- --branch "v${hstack_version}" --depth 1 > "$WORKDIR/hstack-clone.out" 2> "$WORKDIR/hstack-clone.err"; then
           {
+            stale_trusted_source_line "$hstack_version"
             echo "trusted hstack render unavailable: failed to clone ${HSTACK_SOURCE_REPO} tag v${hstack_version}."
             echo "If this consumer anonymizes the canonical hstack slug (the upstream repo is not reachable as ${HSTACK_SOURCE_REPO} from this runner), either:"
             echo "  - set HSTACK_TRUSTED_SOURCE to a local hstack checkout containing tag v${hstack_version}, OR"
@@ -17048,6 +17062,10 @@ prepare_packed_review_runtime() {
     return 0
   fi
   AGENT_REVIEW_PACKED_RUNTIME_FAILURE="hstack ${version:+v$version }could not be prepared for the split review: $(tail -n 3 "$err" | tr '\n' ' ')"
+  if [[ -n "${HSTACK_TRUSTED_SOURCE_STALE:-}" ]]; then
+    # The workflow left that checkout out for its missing tag, so the source above was GitHub: the tag is the cause.
+    AGENT_REVIEW_PACKED_RUNTIME_FAILURE="the runner's local hstack checkout '$HSTACK_TRUSTED_SOURCE_STALE' lacks the hstack tag this pull request pins; run this review again once the tag is there. The fallback failed too: $AGENT_REVIEW_PACKED_RUNTIME_FAILURE"
+  fi
   log "packed review: $AGENT_REVIEW_PACKED_RUNTIME_FAILURE"
 }
 

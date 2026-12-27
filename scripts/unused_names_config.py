@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_config import KnobError, _safe_load, canonical_prefix  # noqa: E402 — bootstrap comes first
+from function_size_cap_config import KnobError, _safe_load, canonical_prefix
 
 KEY = "quality.unused_names"
 FAIL, WARN, OFF = "fail", "warn", "off"

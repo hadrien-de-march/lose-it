@@ -159,8 +159,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_common_args(dispatch)
     _add_since_hours(dispatch, DISPATCH_RECONCILE_SINCE_ENV, DEFAULT_DISPATCH_RECONCILE_SINCE_HOURS)
     dispatch.set_defaults(handler=batch.cmd_dispatch_or_defer)
-    import main_ci_batch_flush  # noqa: PLC0415 — avoids a decide()/cmd_flush import cycle
-    import main_ci_batch_reconcile  # noqa: PLC0415 — it imports main_ci_batch itself
+    import main_ci_batch_flush  # avoids a decide()/cmd_flush import cycle
+    import main_ci_batch_reconcile  # it imports main_ci_batch itself
 
     flush = sub.add_parser("flush", help="dispatch ONE run covering every deferred SHA")
     add_common_args(flush)

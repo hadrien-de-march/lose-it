@@ -49,7 +49,7 @@ def target_phase0(ctx: Context) -> str:
 
 def _sealed_records(path: Path) -> tuple[list[Record], int]:
     """``(records whose seal verifies, how many lines do not)``; the seal is the group's own."""
-    import deploy_evidence_attest as attest  # noqa: PLC0415 - lazy: the ledger's own writer, reused for its seal
+    import deploy_evidence_attest as attest  # lazy: the ledger's own writer, reused for its seal
 
     try:
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]

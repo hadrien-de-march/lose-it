@@ -87,7 +87,7 @@ def _session_lives(lock: Path, starts: Mapping[str, str]) -> bool:
 def _kept(tree: Path, now: float) -> bool:
     """Whether a keep marker holds the tree, by the marker reader's own rule. One it refuses raises, so the slot is
     named as not read: the claim store keeps such a tree, and nobody would see why."""
-    from gc_keep_markers import decision, snapshot  # noqa: PLC0415 - scripts/, only where a claim may be stale
+    from gc_keep_markers import decision, snapshot  # scripts/, only where a claim may be stale
 
     try:
         markers = snapshot(tree)

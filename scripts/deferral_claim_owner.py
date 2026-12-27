@@ -154,7 +154,7 @@ def heartbeat_ttl_from_config(config_text: str, source: str) -> int:
     """``review.deferral_claim_heartbeat_ttl_minutes`` of ``config_text`` in seconds (default 30 min)."""
     if not config_text.strip():
         return DEFAULT_HEARTBEAT_TTL_S
-    import yaml  # noqa: PLC0415 -- only a token claim reads the config
+    import yaml  # only a token claim reads the config
 
     try:
         raw = yaml.safe_load(config_text)

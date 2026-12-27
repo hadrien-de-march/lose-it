@@ -139,7 +139,7 @@ def backstop_login(repo: str, github_login: str) -> str:
     dispatches read as a stranger's (2026-12-22 18:01 Paris: two FAIL rows over runs 9 and 57 min old)."""
     if github_login:
         return github_login
-    from codex_own_pr._gh_account import expected_account  # noqa: PLC0415 - scripts group, as the backstop imports it
+    from codex_own_pr._gh_account import expected_account  # scripts group, as the backstop imports it
 
     return expected_account(owner=repo.split("/", 1)[0]) or ""
 
@@ -392,7 +392,7 @@ def collect(ctx: Context) -> list[Row]:
         table = crons_by_workflow(ctx.repo_root)
         catchup = read_catchup(ctx.repo_root, ctx.repo, ctx.evidence.github_login)
         listing = read_listing(ctx, bool(catchup.max_age)) if table or exists else Listing({}, (), True)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never swallowed
         return [unknown_row(CADENCE_PREFIX + "table", SECTION, TARGET_CADENCE, exc),
                 unknown_row(TICK_ROW, SECTION, TARGET_TICK, exc)]
     return [*_cadence_rows(ctx, table, listing, catchup),

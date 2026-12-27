@@ -10,7 +10,8 @@ imported from ``scripts/function_size_cap.py`` so this gate and any per-path
 ratchet guard measure with one ruler.
 
 WHY DIFF-SCOPED: 23.5% of the reference consumer's functions were already over the cap (2026-08-20), so a gate on
-the whole tree would red every branch. Debt a change does not grow past the cap is never reported.
+the whole tree would red every branch. Debt a change does not grow past the cap is never reported. A long function that
+moves to another file unchanged keeps its size while its old file gets shorter by it (``function_size_cap_moves.py``).
 
 The diff mode also runs ``regrowth.py``: no file grows past 2,000 lines, a change does not pile up comments, and no
 added line carries chat words, private paths or review narration (``source_hygiene.py``). It also holds the 400 lines
@@ -54,12 +55,12 @@ from __future__ import annotations
 import argparse
 import functools
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import (  # noqa: E402 — sys.path bootstrap must precede the import
+from function_size_cap import (
     MAX_FILE_PHYSICAL_LINES,
     Definition,
     file_cap_breach,
@@ -69,16 +70,16 @@ from function_size_cap import (  # noqa: E402 — sys.path bootstrap must preced
     paired_definitions,
     violates_function_cap,
 )
-from function_size_cap_bash import BashUnavailable  # noqa: E402 — same bootstrap
-from function_size_cap_cli import build_parser  # noqa: E402 — same bootstrap
-from function_size_cap_config import (  # noqa: E402 — same bootstrap
+from function_size_cap_bash import BashUnavailable
+from function_size_cap_cli import build_parser
+from function_size_cap_config import (
     CONFIG_PATH,
     KnobError,
     SizeCapPolicy,
     policy_from_config_text,
 )
-from function_size_cap_full_tree import run_full_tree_mode  # noqa: E402 — same bootstrap
-from function_size_cap_git import (  # noqa: E402 — same bootstrap
+from function_size_cap_full_tree import run_full_tree_mode
+from function_size_cap_git import (
     WORKING_TREE,
     GitError,
     _git,
@@ -90,12 +91,13 @@ from function_size_cap_git import (  # noqa: E402 — same bootstrap
     source_paths_in_revision,
     symlinks_in_revision,
 )
-from function_size_cap_ledger import read_ledger, verified_managed_paths  # noqa: E402 — same bootstrap
-from function_size_cap_relocations import RelocationDebt, read_snapshots  # noqa: E402
-from regrowth import run as run_regrowth  # noqa: E402
-from size_deferral import HOW as HOW_TO_DEFER  # noqa: E402
-from size_deferral import deferral, on_main  # noqa: E402
-from size_refusal import advice, longest_parts, python_body  # noqa: E402
+from function_size_cap_ledger import read_ledger, verified_managed_paths
+from function_size_cap_moves import MovedFunctions, Unchanged
+from function_size_cap_relocations import read_snapshots
+from regrowth import run as run_regrowth
+from size_deferral import HOW as HOW_TO_DEFER
+from size_deferral import deferral, on_main
+from size_refusal import advice, longest_parts, python_body
 
 
 FILE_UNIT = "<file>"
@@ -211,11 +213,8 @@ def _function_violations(
 def _base_definitions(path: str, base_text: str | None) -> tuple[dict[str, list[Definition]], str | None]:
     """Definitions in the base revision, plus why they are missing if they are.
 
-    An unparseable BASE is not an error — a file may have been unparseable and
-    then fixed — and returning an empty map is the conservative direction,
-    because every head function then reads as introduced. The second element
-    carries the cause so the reason line can name it instead of falsely
-    claiming the function was "introduced by this change".
+    An unparseable BASE is not an error, a file may be fixed. An empty map is the conservative direction: every head
+    function then reads as introduced, and the second element lets the reason line name the cause.
     """
     if base_text is None:
         return {}, None
@@ -270,7 +269,8 @@ def collect_violations(
     renamed_from = rename_sources(repo_root, base, head)
     paths = [path for path in changed_python_files(repo_root, base, head, policy) if path not in managed]
     snapshots = read_snapshots(repo_root, base, head, paths, in_base, renamed_from, _head_text, policy.exempt_prefixes)
-    moved = functools.cache(lambda: RelocationDebt(snapshots, policy.function_cap))  # costly: only when asked
+    # Costly: only when a function is over the cap.
+    moved = functools.cache(lambda: MovedFunctions(snapshots, policy.function_cap, Unchanged(repo_root, base, head)))
     for path, base_path, base_text, head_text in snapshots:
         if head_text is None:
             _note_deleted_base(base, base_path, base_text, notes)
@@ -279,9 +279,9 @@ def collect_violations(
         if file_violation is not None:
             violations.append(file_violation)
         try:
-            found = _function_violations(path, base_path, base_text, head_text, policy.function_cap, notes)
-            violations.extend(v for v in found if not v.reason.startswith("introduced by this change")
-                              or not moved().excuses(path, v.unit))
+            for found in _function_violations(path, base_path, base_text, head_text, policy.function_cap, notes):
+                reason = moved().refusal(path, found.unit, found.reason)
+                violations.extend([replace(found, reason=reason)] if reason else [])
         except SyntaxError as error:
             raise GitError(f"{path} does not parse at the head revision: {error}") from error
     return violations
@@ -375,10 +375,8 @@ def _run(repo_root: Path, args: argparse.Namespace) -> int:
 def _repo_root(args: argparse.Namespace) -> Path:
     """``--repo-root``, else the work tree holding this script AS INVOKED.
 
-    Asked of git from the unresolved script directory, never derived as
-    ``Path(__file__).resolve().parents[1]``: a repository whose ``scripts/``
-    entries are symlinks into ``templates/scripts/`` would resolve to
-    ``templates/`` and read every path against the wrong root.
+    Asked of git from the unresolved script directory, never ``Path(__file__).resolve().parents[1]``: where ``scripts/``
+    holds symlinks into ``templates/scripts/``, that is ``templates/``, and every path is read against the wrong root.
     """
     if args.repo_root:
         return Path(args.repo_root).resolve()

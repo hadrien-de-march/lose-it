@@ -135,7 +135,7 @@ def _bucket_tracked_refs(cli: ModuleType, state_dir: str, tracked_refs: list[int
         bucket_error = ""
         try:
             bucket_snapshot = cli.fetch_snapshot(pr_number_bucket)
-        except Exception as exc:  # noqa: BLE001 - status must stay best-effort
+        except Exception as exc:  # status must stay best-effort
             bucket_error = str(exc)
         if bucket_snapshot is None:
             buckets.unreachable_entries.append(
@@ -265,7 +265,7 @@ def _status_daemon_agent(cli: ModuleType, config: DaemonConfig) -> str:
         return ""
     try:
         return cli.resolve_daemon_agent(config.repo_root) or ""
-    except Exception as exc:  # noqa: BLE001 — status stays best-effort
+    except Exception as exc:  # status stays best-effort
         # Surface the diagnostic so a permission/parse error
         # while reading repo identity does not silently suppress
         # every STRANDED marker (#448).

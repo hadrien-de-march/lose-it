@@ -208,7 +208,7 @@ def main(stdin: str) -> int:
     try:
         payload = json.loads(stdin or "{}")
         reason = decide(payload, root, time.time())
-    except Exception as exc:  # noqa: BLE001 - fail open: any error lets the stop through, logged
+    except Exception as exc:  # fail open: any error lets the stop through, logged
         session = payload.get("session_id") if isinstance(payload, dict) else None
         log(root, session, f"the stop is allowed: {type(exc).__name__}: {exc}")
         return 0

@@ -38,10 +38,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _own_pr_review_state_parse as parse  # noqa: E402
-import urgent_lane_audit as audit  # noqa: E402
-import urgent_lane_facts as facts  # noqa: E402
-import urgent_lane_ledger as ledger  # noqa: E402
+import _own_pr_review_state_parse as parse
+import urgent_lane_audit as audit
+import urgent_lane_facts as facts
+import urgent_lane_ledger as ledger
 
 #: The board and the tick read the lane merges of this window (founders' decision 2026-12-17: 7 days).
 WINDOW = timedelta(days=7)

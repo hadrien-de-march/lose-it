@@ -18,7 +18,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import pytest_node_id  # noqa: E402 — sys.path bootstrap must precede the import
+import pytest_node_id
 
 #: Separate failing attempts that must agree before a red is called REPEATABLE.
 #: Two is the smallest number that can distinguish "it failed" from "it fails":

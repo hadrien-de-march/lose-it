@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import importlib
 import sqlite3
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 from types import ModuleType
 from typing import TYPE_CHECKING
 

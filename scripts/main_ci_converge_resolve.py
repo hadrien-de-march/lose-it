@@ -28,12 +28,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_batch import RC_VERIFIED_RED  # noqa: E402 — sys.path bootstrap
-from main_ci_converge_outcomes import (  # noqa: E402 — same bootstrap
+from main_ci_batch import RC_VERIFIED_RED
+from main_ci_converge_outcomes import (
     now_iso,
     stamp_outcome,
 )
-from main_ci_converge_supersede import (  # noqa: E402 — same bootstrap
+from main_ci_converge_supersede import (
     SUPERSEDED_RED,
     SupersedeProbe,
     Supersession,

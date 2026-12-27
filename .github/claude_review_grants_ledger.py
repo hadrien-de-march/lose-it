@@ -28,7 +28,7 @@ from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import claude_review_grants_rules as rules  # noqa: E402
+import claude_review_grants_rules as rules
 
 TOKEN_FILE_ENV = "AGENT_REVIEW_GRANT_LEDGER_TOKEN_FILE"
 DEFAULT_TOKEN_FILE = Path(".config") / "hstack" / "agent-review-grant-ledger-token"

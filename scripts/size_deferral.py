@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_git import WORKING_TREE, _git  # noqa: E402
+from function_size_cap_git import WORKING_TREE, _git
 
 DEFERRED = re.compile(r"^Size deferred: \S.{9,}$")
 #: Set to 1 for the check of main (``size_main_check.py``): what a line let in is then judged like the rest.

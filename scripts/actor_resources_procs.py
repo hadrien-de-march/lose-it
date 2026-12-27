@@ -205,7 +205,7 @@ def _settle(result: Future[tuple[float, T | None, BaseException | None]], work: 
         return
     try:
         value = work()
-    except BaseException as exc:  # noqa: BLE001  stamped and handed to the waiting caller, which raises it
+    except BaseException as exc:  # stamped and handed to the waiting caller, which raises it
         result.set_result((now(), None, exc))
         return
     result.set_result((now(), value, None))

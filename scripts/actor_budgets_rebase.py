@@ -34,11 +34,11 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import actor_budgets_capacity as cap  # noqa: E402
-import actor_budgets_history as history  # noqa: E402
-import actor_budgets_remote as remote_cli  # noqa: E402
-import actor_budgets_report as report  # noqa: E402
-from actor_budgets_remote_config import RemoteConfig, RemoteHost  # noqa: E402
+import actor_budgets_capacity as cap
+import actor_budgets_history as history
+import actor_budgets_remote as remote_cli
+import actor_budgets_report as report
+from actor_budgets_remote_config import RemoteConfig, RemoteHost
 
 PARIS = ZoneInfo("Europe/Paris")
 FACTOR = 1.5

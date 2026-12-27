@@ -39,18 +39,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_ledger import Discharge  # noqa: E402 — same bootstrap
-from main_ci_converge_outcomes import (  # noqa: E402 — same bootstrap
+from main_ci_ledger import Discharge
+from main_ci_converge_outcomes import (
     now_iso,
     open_lock_fd,
     record_outcome,
 )
-from main_ci_converge_report import SlotReading  # noqa: E402 — same bootstrap
-from main_ci_lock import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_converge_report import SlotReading
+from main_ci_lock import (
     describe_holder,
     stamp_holder,
 )
-from main_ci_slot import log  # noqa: E402 — same bootstrap
+from main_ci_slot import log
 
 
 class ConvergerBusy(RuntimeError):

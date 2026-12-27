@@ -128,7 +128,7 @@ def rows(ctx: Context, issues: Sequence[Tracker], grade: Grade) -> list[Row]:
         try:
             states = {t.number: read(t.number) for t in trackers}
             out.append(theme_row(theme, trackers, {t.number: grade(t.number) for t in trackers}, states, ctx.now))
-        except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+        except Exception as exc:  # reported loudly as an UNKNOWN row, never swallowed
             out.append(unknown_row(f"{ROW}/{theme}", SECTION, TARGET, exc))
     return out
 
@@ -137,5 +137,5 @@ def cap_rows(ctx: Context, issues: Sequence[Tracker]) -> list[Row]:
     """The ``issues_theme_cap`` rows (16 KB cap of open sections); their own failed read is ONE UNKNOWN row."""
     try:
         return backlog_theme_cap.rows(ctx.gh, ctx.repo, issues)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never swallowed
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never swallowed
         return [unknown_row(backlog_theme_cap.ROW, SECTION, backlog_theme_cap.TARGET, exc)]

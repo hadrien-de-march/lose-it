@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_attribution import ProbeResult  # noqa: E402
+from main_red_attribution import ProbeResult
 
 PYTEST_EXIT_PASSED = 0
 PYTEST_EXIT_TESTS_FAILED = 1

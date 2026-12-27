@@ -20,9 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_git import WORKING_TREE, GitError, _git  # noqa: E402 — same bootstrap
-from function_size_cap_tree import read_blobs, tree_entries  # noqa: E402 — same bootstrap
+from function_size_cap import is_exempt_path, is_test_path
+from function_size_cap_git import WORKING_TREE, GitError, _git
+from function_size_cap_tree import read_blobs, tree_entries
 
 PYTHON_SUFFIXES = (".py",)
 SHELL_SUFFIXES = (".sh", ".bash")

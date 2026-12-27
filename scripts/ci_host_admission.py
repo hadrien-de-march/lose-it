@@ -47,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ci_host_probe import (  # noqa: E402 -- sys.path bootstrap must precede the import
+from ci_host_probe import (
     AdmissionUnavailable,
     HostMemory,
     Proc,

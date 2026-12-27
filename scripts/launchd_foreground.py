@@ -106,7 +106,7 @@ def service_command(label: str, argv: Sequence[str], services: Sequence[str] = D
 def declared_services(config: Path) -> tuple[str, ...]:
     """The labels a repository's ``.hstack.yaml`` adds; ``()`` without the block, an error naming the file for a
     wrong one."""
-    import yaml  # noqa: PLC0415 -- only a renderer that reads the config needs PyYAML
+    import yaml  # only a renderer that reads the config needs PyYAML
 
     try:
         loaded = yaml.safe_load(config.read_text(encoding="utf-8"))

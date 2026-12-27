@@ -58,7 +58,7 @@ class Read:
     now: datetime
 
     def age(self, entry: Entry) -> timedelta:
-        from push_spool.store import parse_stamp  # noqa: PLC0415 - scripts/
+        from push_spool.store import parse_stamp  # scripts/
 
         return self.now - parse_stamp(entry.request.created_at, entry.id) if entry.request else timedelta(0)
 
@@ -74,8 +74,8 @@ def _read(ctx: Context) -> Read | str:
     if not config.is_file():
         return f"{config.name} is absent: this repository has no push spool"
     try:
-        from push_spool.config import load  # noqa: PLC0415 - scripts/, only where the board runs
-        from push_spool.store import Spool, entries  # noqa: PLC0415
+        from push_spool.config import load  # scripts/, only where the board runs
+        from push_spool.store import Spool, entries
     except ModuleNotFoundError as exc:
         if exc.name != "push_spool":
             raise
@@ -100,7 +100,7 @@ def _late(read: Read) -> list[str]:
 
 def _unanswered(read: Read) -> list[str]:
     """The requests refused or failed in the last :data:`WINDOW_HOURS` whose branch has no later submission."""
-    from push_spool.store import parse_stamp  # noqa: PLC0415 - scripts/
+    from push_spool.store import parse_stamp  # scripts/
 
     last = {entry.request.branch: entry.id for entry in sorted(read.entries, key=lambda entry: entry.id)
             if entry.request}
@@ -125,7 +125,7 @@ def stale_row(read: Read) -> Row:
 
 def waits(read: Read) -> tuple[list[float], int]:
     """The minutes each request of the window waited, sorted, and how many of them no worker has started yet."""
-    from push_spool.store import parse_stamp  # noqa: PLC0415 - scripts/
+    from push_spool.store import parse_stamp  # scripts/
 
     found, queued = [], 0
     for entry in read.entries:
@@ -155,5 +155,5 @@ def collect(ctx: Context) -> list[Row]:
     try:
         read = _read(ctx)
         return _both(Status.NA, read) if isinstance(read, str) else [stale_row(read), queue_row(read)]
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never PASS
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never PASS
         return [unknown_row(STALE_ROW, SECTION, STALE_TARGET, exc), unknown_row(QUEUE_ROW, SECTION, QUEUE_TARGET, exc)]

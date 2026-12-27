@@ -21,8 +21,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_evidence import UNREADABLE  # noqa: E402
-from pytest_freshness_gh import GhRunner, WatchdogInputError, read_json  # noqa: E402
+from main_red_evidence import UNREADABLE
+from pytest_freshness_gh import GhRunner, WatchdogInputError, read_json
 
 #: main's existing red alarm label, declared in ``ci_alert_labels.py``.
 LABEL = "pytest-freshness"

@@ -109,7 +109,7 @@ def _grade_evidence(verdict: str) -> list[str]:
 def graded_rows(verdict: str, *, pr_number: int) -> dict[str, str]:
     """Each graded identifier of the verdict's ONE complete ``### Deferred originals`` section and its grade. A
     missing, repeated or incomplete section refuses naming the PR (an unmappable verdict)."""
-    from _own_pr_review_state_followup import parse_original_grades  # noqa: PLC0415 -- the classifier's reader
+    from _own_pr_review_state_followup import parse_original_grades  # the classifier's reader
 
     # Completeness is the classifier's ONE rule (one heading, every numbered original graded once, no INCOMPLETE
     # row; hstack#5679): a second rule here let a `graded 1 of 2` verdict or an INCOMPLETE row tick.
@@ -136,7 +136,7 @@ def reviewed_dismissals(verdict: str, pr_body: str, read_diff: Callable[[], str]
     """Re-check every DISMISSED grade of *verdict* live: the PR body acceptance, still hashing to the fingerprint the
     verdict recorded, and the ledger lines the diff adds (``_deferral_original_dismissal``). Returns the valid ids
     and ``{id: why refused}``. No DISMISSED grade reads nothing; a failed read raises."""
-    from _deferral_original_dismissal import dismissal_problems, reviewed_fingerprint  # noqa: PLC0415
+    from _deferral_original_dismissal import dismissal_problems, reviewed_fingerprint
 
     ids = [ident for ident, grade in graded_rows(verdict, pr_number=pr_number).items() if grade == "DISMISSED"]
     if not ids:
@@ -177,8 +177,8 @@ def graded_material(issue: Mapping[str, object], permission_for: Callable[[str],
     append-only, so one appended after the review is past ``upto``; an edit inside it changes the material. A verdict
     digested before the reviewer read past a void seal graded only sections before it, whose ordinals are unchanged:
     it still matches. ``folded`` answers the moved sections from the WHOLE body: one may sit past ``upto``."""
-    from _own_pr_review_state_manifest import ManifestError, theme_tracker_body  # noqa: PLC0415 -- the writer
-    from _theme_inventory_scope import tracker_material  # noqa: PLC0415 -- the reviewer's own material
+    from _own_pr_review_state_manifest import ManifestError, theme_tracker_body  # the writer
+    from _theme_inventory_scope import tracker_material  # the reviewer's own material
 
     title, body, comments = issue.get("title"), issue.get("body"), issue.get("comments")
     if not isinstance(title, str) or not isinstance(body, str):
@@ -206,8 +206,8 @@ def require_graded_inventory(verdict: str, grades: Mapping[str, bool], pr_body: 
     verdict graded (hstack#5712). ``read`` answers ``gh issue view`` of a tracker identity, ``permissions(repo)`` the
     reader of a login's permission on that repository, ``run_gh`` a sealer PR; ``pr_body`` carries the ``Sections:``
     and fold lines the scope reads."""
-    from _own_pr_review_state_followup import inventory_digest  # noqa: PLC0415 -- the classifier's digest
-    from _theme_inventory_scope import pr_body_sections, sealed_section_counts, verified_folded  # noqa: PLC0415
+    from _own_pr_review_state_followup import inventory_digest  # the classifier's digest
+    from _theme_inventory_scope import pr_body_sections, sealed_section_counts, verified_folded
 
     graded, trackers = graded_heading(verdict)
     parents, upto = pr_body_sections(pr_body), sealed_section_counts(grades)
@@ -254,7 +254,7 @@ def section_ids(tracker: str, counted: Sequence[Section]) -> dict[int, list[str]
     """Each readable ``counted`` section of tracker ``tracker`` (:func:`identity`) by comment index: its originals
     identifiers, read by its tracker-wide ordinal (``section_originals``). A section that cannot be read was never
     graded (the review refuses one in its scope), so it is left out and blocks no other tick."""
-    from _own_pr_review_state_manifest import ManifestError, section_originals  # noqa: PLC0415 -- the writer
+    from _own_pr_review_state_manifest import ManifestError, section_originals  # the writer
 
     found: dict[int, list[str]] = {}
     for ordinal, section in enumerate(counted, 1):
@@ -322,7 +322,7 @@ def require_ledger_digests(proven: Mapping[str, str], read: Callable[[str], Mapp
     ordinal, never its digest. ``read`` answers ``gh issue view`` of a tracker identity, ``permissions(repo)`` the
     writer check of that repository; the sections are numbered by the runner's own reader, past a partial's void
     seal (``_theme_void_bodies.void_checked_section_state``, whose sealer reads go through *run_gh*)."""
-    from _deferral_original_main_fix import section_digest  # noqa: PLC0415 -- the runner's digest, one definition
+    from _deferral_original_main_fix import section_digest  # the runner's digest, one definition
 
     for ident, digest in sorted(proven.items()):
         tracker, ordinal = ident.rsplit(".", 2)[:2]

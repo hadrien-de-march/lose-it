@@ -93,7 +93,7 @@ def enter_repo_root(repo_root: Path) -> Path:
 
 def pin_identity(command: str, repo_root: Path) -> str | None:
     """Freeze ``GH_TOKEN``; return the refusal text, or ``None`` when pinned."""
-    from codex_own_pr._gh_account import GhAccountPinError, pin_gh_token  # noqa: PLC0415
+    from codex_own_pr._gh_account import GhAccountPinError, pin_gh_token
 
     try:
         pin_gh_token(f"{command} the Main CI batch ledger", repo_root=str(repo_root))

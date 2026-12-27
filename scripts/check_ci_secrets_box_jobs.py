@@ -21,7 +21,7 @@ from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_runner_targets import (  # noqa: E402
+from check_runner_targets import (
     MATRIX_VALUE,
     CheckError,
     UnresolvedMatrix,
@@ -31,13 +31,13 @@ from check_runner_targets import (  # noqa: E402
     runs_on_labels,
     workflow_jobs,
 )
-from check_runner_targets_expr import (  # noqa: E402
+from check_runner_targets_expr import (
     UnreadableLiteral,
     prefixed,
     select_runner_labels,
     select_runner_problem,
 )
-from ci_secrets_box import SECTION, SecretsBox  # noqa: E402
+from ci_secrets_box import SECTION, SecretsBox
 
 #: Events whose run executes, or is started for, a pull request's code; ``merge_group`` runs it merged, and a
 #: ``workflow_call`` runs under its caller's event, a pull request's included.

@@ -20,8 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fast_platform_rule import enabled  # noqa: E402
-from session_review_policy import load_settings  # noqa: E402
+from fast_platform_rule import enabled
+from session_review_policy import load_settings
 
 #: As in session_review_check_tests.py, not imported from it: a repository may keep its own copy of that file.
 OWN_ROUTE, WORKFLOW, REMOTE_WORKFLOW = "scripts/remote-tests.sh", "deploy-candidate.yml", "agent-pytest.yml"
@@ -170,7 +170,7 @@ def missing_pieces(root: Path, main_setting: str | None = None) -> list[str]:
         return [*found, *_rights(root), *_tests(root, setting)]
     except ImportError:
         return [*found, "PyYAML is not installed here, so the workflows cannot be read"]
-    except Exception as error:  # noqa: BLE001 - PyYAML's own errors, or a workflow of another shape: named, never passed
+    except Exception as error:  # PyYAML's own errors, or a workflow of another shape: named, never passed
         return [*found, f"a workflow cannot be read ({type(error).__name__}: {error})"]
 
 

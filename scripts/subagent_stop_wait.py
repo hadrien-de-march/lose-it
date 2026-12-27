@@ -38,7 +38,7 @@ from pathlib import Path
 
 # The isolated interpreter (python3 -I) excludes the script directory; the task reader ships beside this hook.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from subagent_stop_tasks import JsonDict, Task, own_tasks  # noqa: E402
+from subagent_stop_tasks import JsonDict, Task, own_tasks
 
 WAIT_ENV, OFF_ENV = "HSTACK_SUBAGENT_STOP_WAIT_SECONDS", "HSTACK_SUBAGENT_STOP_WAIT"
 AUDIT_DIR_ENV, LOG_NAME, STATE_DIR = "HSTACK_AGENT_AUDIT_DIR", "subagent-stop-wait.jsonl", "subagent-stop-wait-state"
@@ -383,7 +383,7 @@ def main(stdin: str, probe: Probe | None = None) -> int:
             log({**who, "decision": "allow", **on_stop(payload)})
             return 0
         reason, record = decide(payload, probe or Probe())
-    except Exception as exc:  # noqa: BLE001 - any failure allows the stop: a hook must never trap an agent
+    except Exception as exc:  # any failure allows the stop: a hook must never trap an agent
         detail = f"{type(exc).__name__}: {exc}"
         print(f"hstack/subagent-stop-wait: error, the stop is allowed: {detail}", file=sys.stderr)
         log({**who, "decision": "allow", "why": "error", "error": detail,

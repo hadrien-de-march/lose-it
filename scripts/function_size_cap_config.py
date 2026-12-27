@@ -64,8 +64,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import MAX_FUNCTION_EXECUTABLE_LINES  # noqa: E402 — sys.path bootstrap must precede the import
-from regrowth_config import RegrowthPolicy, parse_regrowth  # noqa: E402 — same bootstrap
+from function_size_cap import MAX_FUNCTION_EXECUTABLE_LINES
+from regrowth_config import RegrowthPolicy, parse_regrowth
 
 #: Where the knobs live, at the repository root.
 CONFIG_PATH = ".hstack.yaml"

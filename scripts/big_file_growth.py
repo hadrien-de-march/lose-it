@@ -16,10 +16,10 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path, physical_lines  # noqa: E402
-from regrowth_changes import Change  # noqa: E402
-from regrowth_config import FileGrowthPolicy  # noqa: E402
-from size_refusal import advice, longest_parts  # noqa: E402
+from function_size_cap import is_exempt_path, is_test_path, physical_lines
+from regrowth_changes import Change
+from regrowth_config import FileGrowthPolicy
+from size_refusal import advice, longest_parts
 
 #: Written by a tool, one entry after the other.
 RECORDS = ("CHANGELOG.md", "pnpm-lock.yaml")

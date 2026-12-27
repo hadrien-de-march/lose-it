@@ -14,14 +14,17 @@ earlier line of a burst, written with the answer that covered it, counts as that
 no ask here (the listener row still covers it).
 
 An ASK puts a question to a member: an operator message (not a reaction, not private) whose ``to`` names it (the
-question is that message), or a hub route (sender ``room``, kind ``route``) whose ``to`` names it (the question is its
-``in_reply_to``). The clock starts at the earliest ask of that (member, question); the hub's late-answer posts (kind
-``chat``) restate an ask and start no clock. A voice-call turn, or a message inside the window of a later call
-summary, is owed no answer (:func:`check_platform.room_listener_reads.owed_answer`) and starts no clock.
+question is that message), or a route (kind ``route``, by the hub or by a member that hands the question on) whose
+``to`` names it (the question is its ``in_reply_to``). The clock starts at the earliest ask of that (member, question);
+the hub's late-answer posts (kind ``chat``) restate an ask and start no clock. A voice-call turn, or a message inside
+the window of a later call summary, is owed no answer (:func:`check_platform.room_listener_reads.owed_answer`) and
+starts no clock. As in the hub, a question's newest route owns it: a later route to others ends the member's ask at
+that time.
 
-* FAIL: an ask started in the last 24 h was answered later than ``answer_deadline`` after it, or is still unanswered
-  past it; the value names each question, its message id and its age or latency;
-* PASS: no ask of the last 24 h passed the deadline (the value counts the answered ones and those still inside it);
+* FAIL: an ask started in the last 24 h was answered or passed on later than ``answer_deadline`` after it, or is still
+  unanswered past it; the value names each question, its message id and its age or latency;
+* PASS: no ask of the last 24 h passed the deadline (the value counts the answered ones, those passed on in time and
+  those still inside it);
 * NA: no ask to that member in the last 24 h, or the room sets ``answer_deadline`` ``off``;
 * UNKNOWN: the hub does not answer, or a message lacks a field the grade reads; never PASS.
 
@@ -30,6 +33,7 @@ No ``room_listeners`` entry declared: one NA row.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -46,6 +50,8 @@ NONE_ROW = "room_answer_latency"
 ROW_PREFIX = "room_answer_latency/"
 WINDOW = timedelta(hours=24)
 ROUTE, CLOSE = "route", "close"
+#: How an ask stands, as the value says it: no answer yet, a reply, or a later route to other members.
+OPEN, ANSWERED, PASSED_ON = "unanswered", "answered after", "passed on after"
 #: A FAIL row names at most this many asks (400-char value), oldest first; the rest are counted.
 SHOWN = 4
 RERUN = "then rerun `scripts/check-platform --section host`"
@@ -65,18 +71,20 @@ class Message:
 
 @dataclass(frozen=True)
 class Ask:
-    """One question put to one member: its first ask (the clock's start) and every ask id an answer may reply to."""
+    """One question put to one member: its first ask (the clock's start), every ask id an answer may reply to, and when
+    a later route gave the question to others."""
 
     question: int
     first: int
     start: datetime
     ids: frozenset[int]
+    left: datetime | None
 
 
 @dataclass(frozen=True)
 class Late:
     ask: Ask
-    answered_at: datetime | None
+    state: str
     waited: timedelta
 
 
@@ -106,9 +114,13 @@ def question_of(msg: Message, private: bool) -> int | None:
         return None
     if msg.sender == reads.OPERATOR:
         return msg.id
-    if msg.sender == reads.SYSTEM and msg.kind == ROUTE:
-        return msg.in_reply_to
-    return None
+    return msg.in_reply_to if msg.kind == ROUTE else None
+
+
+def passed_on(member: str, question: int, last_ask: int, parsed: Sequence[Message]) -> datetime | None:
+    """When the first route after the member's *last_ask* gave *question* to others, or ``None``."""
+    return min((msg.at for msg in parsed if msg.kind == ROUTE and msg.in_reply_to == question
+                and msg.id > last_ask and msg.to and member not in msg.to), default=None)
 
 
 def not_owed(raws: Sequence[reads.Json]) -> frozenset[int]:
@@ -130,26 +142,31 @@ def asks_to(member: str, raws: Sequence[reads.Json], since: datetime) -> list[As
     for question, by in seen.items():
         first = min(by, key=lambda msg: (msg.at, msg.id))
         if first.at >= since:
-            out.append(Ask(question, first.id, first.at, frozenset({question} | {msg.id for msg in by})))
+            left = passed_on(member, question, max(msg.id for msg in by), parsed)
+            out.append(Ask(question, first.id, first.at, frozenset({question} | {msg.id for msg in by}), left))
     return sorted(out, key=lambda ask: (ask.start, ask.first))
 
 
 def answer_times(member: str, raws: Sequence[reads.Json]) -> dict[int, datetime]:
-    """The id each of the member's non-reaction replies answers -> its earliest reply. A ``close`` the room wrote naming
-    the member as its ``lead`` is the member's: its answer to a later line covered that one, at that time."""
+    """The id each of the member's replies answers -> its earliest reply. A reaction is no answer, nor is a route: the
+    member hands the question on with it. A ``close`` the room wrote naming the member as its ``lead`` is the member's:
+    its answer to a later line covered that one, at that time."""
     out: dict[int, datetime] = {}
     for raw in raws:
         msg = parse_message(raw)
         covered = msg.sender == reads.SYSTEM and msg.kind == CLOSE and raw.get("lead") == member
-        if (msg.sender == member or covered) and msg.in_reply_to is not None and msg.kind != reads.REACTION:
+        said = msg.sender == member and msg.kind not in (reads.REACTION, ROUTE)
+        if (said or covered) and msg.in_reply_to is not None:
             out[msg.in_reply_to] = min(out.get(msg.in_reply_to, msg.at), msg.at)
     return out
 
 
 def lateness(ask: Ask, answers: dict[int, datetime], now: datetime) -> Late:
-    times = [answers[number] for number in ask.ids if number in answers]
-    answered = min(times) if times else None
-    return Late(ask, answered, (answered if answered is not None else now) - ask.start)
+    ends = [(answers[number], ANSWERED) for number in ask.ids if number in answers]
+    if ask.left is not None:
+        ends.append((ask.left, PASSED_ON))
+    ended, state = min(ends, default=(now, OPEN))
+    return Late(ask, state, ended - ask.start)
 
 
 def _minutes(span: timedelta) -> str:
@@ -161,8 +178,7 @@ def _minutes(span: timedelta) -> str:
 def _late_text(late: Late, ctx: Context) -> str:
     ask = late.ask
     via = "" if ask.first == ask.question else f" (route #{ask.first})"
-    state = "unanswered" if late.answered_at is None else "answered after"
-    return f"#{ask.question}{via} {state} {_minutes(late.waited)}, asked {ctx.when(ask.start)}"
+    return f"#{ask.question}{via} {late.state} {_minutes(late.waited)}, asked {ctx.when(ask.start)}"
 
 
 def _row_id(item: RoomListener) -> str:
@@ -179,7 +195,7 @@ def _unanswered(questions: Sequence[str]) -> str:
 
 def _fail_action(item: RoomListener, late: Sequence[Late], driver: str | None) -> str:
     """What to do about the late asks, by how the member is driven: only a ``channel`` member has a listener."""
-    open_ = [f"#{entry.ask.question}" for entry in late if entry.answered_at is None]
+    open_ = [f"#{entry.ask.question}" for entry in late if entry.state == OPEN]
     if driver is None:
         return (f"{item.member} is not a member of {item.room} on {item.hub}: add it, or correct "
                 f"`check_platform.room_listeners`{_unanswered(open_)}; {RERUN}")
@@ -206,10 +222,11 @@ def grade(item: RoomListener, state: RoomState, ctx: Context) -> Row:
                    _evidence(item))
     late = [entry for entry in graded if entry.waited > state.deadline]
     if not late:
-        pending = sum(1 for entry in graded if entry.answered_at is None)
-        return Row(_row_id(item), SECTION, Status.PASS, f"{len(graded)} question(s) in 24 h: {len(graded) - pending} "
-                   f"answered within {deadline}, {pending} still inside it (read {ctx.when(ctx.now)})", TARGET,
-                   _evidence(item))
+        count = Counter(entry.state for entry in graded)
+        moved = f"{count[PASSED_ON]} passed on in time, " if count[PASSED_ON] else ""
+        return Row(_row_id(item), SECTION, Status.PASS, f"{len(graded)} question(s) in 24 h: {count[ANSWERED]} "
+                   f"answered within {deadline}, {moved}{count[OPEN]} still inside it (read {ctx.when(ctx.now)})",
+                   TARGET, _evidence(item))
     shown = "; ".join(_late_text(entry, ctx) for entry in late[:SHOWN])
     more = f" (oldest {SHOWN} shown)" if len(late) > SHOWN else ""
     value = f"{len(late)} of {len(graded)} question(s) past {deadline}{more}: {shown}"

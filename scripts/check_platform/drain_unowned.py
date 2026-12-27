@@ -48,14 +48,14 @@ def one_parent_lists(ctx: Context, reading: Reading) -> list[OpenSection]:
     """The open trackers of one parent each, from the listing the drain's reading was made of."""
     if not reading.per_parent:
         return []
-    from _deferral_theme_sections import tracker_theme  # noqa: PLC0415 - scripts/
-    from deferral_tracker_match import parse_source_shas  # noqa: PLC0415
-    from followup_drain.model import OpenSection  # noqa: PLC0415
-    from followup_drain.trackers import LABEL  # noqa: PLC0415
-    from issue_flow.gh_read import open_issues  # noqa: PLC0415
-    from reconcile_deferred_trackers import parent_of  # noqa: PLC0415
+    from _deferral_theme_sections import tracker_theme  # scripts/
+    from deferral_tracker_match import parse_source_shas
+    from followup_drain.model import OpenSection
+    from followup_drain.trackers import LABEL
+    from issue_flow.gh_read import open_issues
+    from reconcile_deferred_trackers import parent_of
 
-    from check_platform.issue_flow_rows import _listing_reader  # noqa: PLC0415
+    from check_platform.issue_flow_rows import _listing_reader
 
     return [OpenSection(tracker=issue.number, theme=ONE_PARENT,
                         parent=parent_of(issue.body, issue.title) or issue.number,
@@ -67,7 +67,7 @@ def one_parent_lists(ctx: Context, reading: Reading) -> list[OpenSection]:
 
 def holder_of(ctx: Context, settings: Settings, trackers: frozenset[int]) -> Holder:
     """Who works on a section, from what the board and this host already hold."""
-    from followup_drain import branches, decide, owners, store  # noqa: PLC0415 - scripts/
+    from followup_drain import branches, decide, owners, store  # scripts/
 
     pulls = [owners.Pull(int(str(pr["pr"])), _text(pr, "title"), _text(pr, "body"), _text(pr, "branch"))
              for pr in review_delivery.open_prs(ctx)]
@@ -97,7 +97,7 @@ def _lines(ctx: Context, free: list[OpenSection], lists: list[OpenSection]) -> l
 
 def _unowned(old: list[OpenSection], holder: Holder, unread: list[str]) -> list[OpenSection]:
     """The lists nobody holds; one whose holder cannot be read becomes a line of *unread*."""
-    from followup_drain.model import SectionReadError, section_name  # noqa: PLC0415 - scripts/
+    from followup_drain.model import SectionReadError, section_name  # scripts/
 
     free = []
     for section in old:

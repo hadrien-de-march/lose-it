@@ -75,7 +75,8 @@ def _log_written(job: Job) -> datetime | None:
 def observe(job: Job, reading: Reading, old: Record | None, now: datetime, ok: frozenset[int] = OK) -> Record:
     """The job's record after ``reading``. A success already counted keeps its date; the FIRST reading of a job dates
     its success only by a log written inside the limit, since launchd does not say when the run was. A record another
-    board wrote after ``now`` stays: this reading is the older one."""
+    board wrote after ``now`` stays: this reading is the older one. ``now`` is the board's start and the job is read
+    later, so a log can be newer than ``now``: with a count that moved, that success is dated ``now``."""
     if old is not None and parse_instant(old.observed_at) > now:
         return old
     seen = now.isoformat()
@@ -88,10 +89,13 @@ def observe(job: Job, reading: Reading, old: Record | None, now: datetime, ok: f
         return new
     written = None if reading.running else _log_written(job)  # a run in progress is writing the log now
     since = now - limit(job) if old is None else parse_instant(old.observed_at)
+    moved = old is not None and old.completed != reading.completed
+    if written is not None and written > now and moved:  # without a new run it is a clock ahead, not a success
+        written = now
     if written is not None and since < written <= now:  # also with the same count: a reload starts it again from 0
         return replace(new, succeeded_at=written.isoformat())
     # Between two readings further apart than the limit, the success can be too old: without a log it is not dated.
-    undated = old is None or old.completed == reading.completed or now - since > limit(job)
+    undated = not moved or now - since > limit(job)
     return new if undated else replace(new, succeeded_at=seen)
 
 

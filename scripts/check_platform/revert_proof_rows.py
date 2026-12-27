@@ -5,10 +5,12 @@
 head that fixed its tests leaves the count), and grades the branches with a judged one (warn or pass). The other two
 verdicts are shown beside them, never in the share.
 
-* NA: the repository has no such workflow, or pull requests do not start it (``agent_pytest.revert_proof``);
+* NA: the repository has no such workflow, or pull requests do not start it (``agent_pytest.revert_proof``); or the
+  week had nothing to judge: no pull request run started in it has ended, or each branch's latest verdict is ``skip``;
 * WARN: at least one branch's latest verdict is ``warn``, each one a test finding still owed. There is no bar yet, so
   the row never fails;
-* PASS: none is; UNMEASURED: no branch was judged in 7 days; UNKNOWN: a listing could not be read whole.
+* PASS: none is; UNMEASURED: no branch was judged, and one was not measured or runs ended without a verdict; UNKNOWN: a
+  listing could not be read whole.
 
 One listing per verdict name, 100 artifacts a page, kept an hour in the board's cache.
 """
@@ -83,14 +85,38 @@ def latest_by_branch(ctx: Context) -> dict[str, str]:
     return {branch: verdict for branch, (_, verdict) in latest.items()}
 
 
-def row_from(latest: dict[str, str]) -> Row:
+def _runs_ended(ctx: Context) -> int:
+    """How many pull request runs that started in the window have ended."""
+    since = (ctx.now - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path = (f"repos/{ctx.repo}/actions/workflows/{WORKFLOW.name}/runs?event=pull_request&status=completed"
+            f"&created=%3E%3D{since}&per_page=1")
+    payload = ctx.gh.json(path, ttl=TTL_SETTLED_SECONDS)
+    total = payload.get("total_count") if isinstance(payload, dict) else None
+    if isinstance(total, bool) or not isinstance(total, int):
+        raise MeasureError(f"gh api {path}", f"no run list with its total_count: {str(payload)[:200]}")
+    return total
+
+
+def _none_judged(ctx: Context, latest: dict[str, str]) -> Row:
+    """A week without a judged branch: NA when there was nothing to judge, UNMEASURED when a verdict is missing."""
+    unmeasured = sum(verdict == "not-measured" for verdict in latest.values())
+    if latest and not unmeasured:
+        return Row(ROW, SECTION, Status.NA, f"no test to judge in 7 days (skip {len(latest)})", TARGET)
+    ended = 0 if latest else _runs_ended(ctx)
+    if not latest and not ended:
+        return Row(ROW, SECTION, Status.NA, "no pull request run started in 7 days has ended", TARGET)
+    why = f"not measured {unmeasured}" if unmeasured else f"{ended} run(s) ended and left no verdict"
+    return Row(ROW, SECTION, Status.UNMEASURED, f"no judged revert proof in 7 days ({why})", TARGET, (),
+               "read the newest Revert proof runs: a `not measured` one names its cause in its summary")
+
+
+def row_from(ctx: Context, latest: dict[str, str]) -> Row:
     """The graded row from each branch's latest verdict."""
     named = {verdict: sorted(b for b, seen in latest.items() if seen == verdict) for verdict in VERDICTS}
     shown = ", ".join(f"{verdict.replace('-', ' ')} {len(named[verdict])}" for verdict in VERDICTS)
     warned, judged = named["warn"], len(named["warn"]) + len(named["pass"])
     if not judged:
-        return Row(ROW, SECTION, Status.UNMEASURED, f"no judged revert proof in 7 days ({shown})", TARGET, (),
-                   "read the newest Revert proof runs: a `not measured` one names its cause in its summary")
+        return _none_judged(ctx, latest)
     value = (f"{len(warned)} of {judged} branches ({len(warned) / judged:.0%}) have a test that passes with its "
              f"source reverted; latest verdicts: {shown}")[:VALUE_CHARS]
     if not warned:
@@ -108,6 +134,6 @@ def collect(ctx: Context) -> list[Row]:
     if not _started_by_pull_requests(ctx):
         return [Row(ROW, SECTION, Status.NA, f"pull requests do not start {WORKFLOW} here", TARGET)]
     try:
-        return [row_from(latest_by_branch(ctx))]
+        return [row_from(ctx, latest_by_branch(ctx))]
     except (MeasureError, ValueError) as exc:
         return [unknown_row(ROW, SECTION, TARGET, exc)]

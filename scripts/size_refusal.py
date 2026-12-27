@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import _walk_functions  # noqa: E402
+from function_size_cap import _walk_functions
 
 #: A line that ends, continues or explains the part above it instead of opening one.
 _CONTINUES = re.compile(r"[)\]}#*/]|(?:fi|done|esac|else|elif|then|do|except|finally|catch)\b")

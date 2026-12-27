@@ -19,8 +19,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import deferral_tracker_listing as listing  # noqa: E402 — the ONE gh boundary
-import deferral_tracker_match as match  # noqa: E402 — the shared tracker model
+import deferral_tracker_listing as listing  # the ONE gh boundary
+import deferral_tracker_match as match  # the shared tracker model
 
 #: A page this size means the answer may be TRUNCATED: an owning PR beyond the
 #: cap would be invisible and the check would report a green it cannot support.

@@ -43,17 +43,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import deploy_evidence_shards as shards  # noqa: E402
-from deploy_candidate_still_red import require_checkout_at, shard_numbers  # noqa: E402
-from deploy_evidence_api import (  # noqa: E402
+import deploy_evidence_shards as shards
+from deploy_candidate_still_red import require_checkout_at, shard_numbers
+from deploy_evidence_api import (
     EvidenceUnavailableError,
     configure_reads_from,
 )
-from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
-from deploy_evidence_deadline import DeadlineExpired, budget  # noqa: E402
-from deploy_evidence_gate import bank_owed, branch_tip  # noqa: E402
-from deploy_evidence_turn import background_turn  # noqa: E402
-from deploy_evidence_walk import tracking  # noqa: E402
+from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load
+from deploy_evidence_deadline import DeadlineExpired, budget
+from deploy_evidence_gate import bank_owed, branch_tip
+from deploy_evidence_turn import background_turn
+from deploy_evidence_walk import tracking
 
 RED = frozenset({"failure", "timed_out"})
 DEFAULT_REFRESH_BEFORE_HOURS = 24

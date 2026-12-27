@@ -37,18 +37,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_attribution import Attribution, LandedChange, Outcome, ProbeDiagnostic, ProbeResult  # noqa: E402
-from main_red_attribution import failing_node_ids as parse_failing_node_ids  # noqa: E402
-from main_red_attribution_report import already_posted, render_comment  # noqa: E402
-from main_red_bisect import attribute, declined  # noqa: E402
-from main_red_probe import (  # noqa: E402
+from main_red_attribution import Attribution, LandedChange, Outcome, ProbeDiagnostic, ProbeResult
+from main_red_attribution import failing_node_ids as parse_failing_node_ids
+from main_red_attribution_report import already_posted, render_comment
+from main_red_bisect import attribute, declined
+from main_red_probe import (
     JobLogUnavailableError,
     failing_job_log,
     first_parent_range,
     make_probe,
     require_commit,
 )
-from pytest_freshness_watchdog import (  # noqa: E402
+from pytest_freshness_watchdog import (
     LABEL,
     PAGE_SIZE,
     GhRunner,

@@ -43,7 +43,7 @@ def _declared(ctx: Context) -> SecretsBox | None:
     path = ctx.repo_root / CONFIG_NAME
     if not path.exists() or BLOCK not in path.read_text(encoding="utf-8"):
         return None
-    from ci_secrets_box import SecretsBoxError, read  # noqa: PLC0415 - scripts/, only where the block may stand
+    from ci_secrets_box import SecretsBoxError, read  # scripts/, only where the block may stand
 
     try:
         return read(path)

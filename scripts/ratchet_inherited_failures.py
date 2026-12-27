@@ -44,8 +44,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ratchet_base_record as base_record  # noqa: E402 — sys.path bootstrap must precede the import
-from ratchet_base_record import RecordError  # noqa: E402 — same bootstrap
+import ratchet_base_record as base_record
+from ratchet_base_record import RecordError
 
 #: One finding: its id and the message that names what is wrong.
 Failure = tuple[str, str]

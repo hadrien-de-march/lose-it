@@ -17,8 +17,8 @@ from _tracker_proven_gone_evidence import Corpus, Evidence, Removal
 
 #: A larger file is listed as unsearched, never as absent.
 MAX_BYTES = 8_000_000
-#: Data formats that hold no source code: left out of the search without a word.
-DATA_SUFFIXES = (".csv", ".gz", ".npz", ".xz", ".parquet", ".pkl", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
+#: Formats that are not text: left out of the search without a word. A ``.csv`` is text, and quoted code may move there.
+DATA_SUFFIXES = (".gz", ".npz", ".xz", ".parquet", ".pkl", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
                  ".zip", ".feather", ".woff", ".woff2", ".ttf", ".wav", ".mp3", ".ogg", ".mp4", ".sqlite", ".db")
 #: The longest one git read may take.
 GIT_TIMEOUT_SECONDS = 600
