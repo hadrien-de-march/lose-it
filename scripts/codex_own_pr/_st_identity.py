@@ -53,7 +53,7 @@ def resolve_head_ref_owner_identity(
     (e.g. ``imu-nerona/...`` from AGENTS.md) resolves to the canonical
     role slug (e.g. ``morpheus``) instead of the raw codename — otherwise
     the cross-agent guard would skip the branch as foreign even though
-    AGENTS.md documents it as the same agent (#422 review MEDIUM).
+    AGENTS.md documents it as the same agent (#422).
     Without ``repo_root`` the legacy ``normalize_agent_identity``
     fallback is used.
 
@@ -336,7 +336,7 @@ def resolve_daemon_agent(repo_root: str, *, default: str = "codex") -> str:
 
     Pass ``default=""`` (or any other sentinel) to distinguish callers
     that need to fail-loud when no explicit identity is configured
-    (#422 review MEDIUM). ``codex-fix-issue.sh`` refuses to open a
+    (#422). ``codex-fix-issue.sh`` refuses to open a
     branch under the implicit ``codex`` last-resort fallback because
     the cross-agent boundary then treats the same fallback as
     foreign and refuses to own the resulting PR. The historical

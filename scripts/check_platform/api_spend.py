@@ -32,6 +32,7 @@ from check_platform.api_ledger import OUTSIDE, SECTION, SectionSpend, counts_of,
 from check_platform.context import Context, guarded, parse_instant, state_dir
 from check_platform.rows import BOARD_COMMAND, MeasureError, Row, Status
 
+PLACE: Final = 10
 ROW: Final = "api_board_ceiling"
 TARGET: Final = "no GitHub read refused by the board's own call ceilings"
 #: How many of the biggest spenders, and of the starved rows, the value names; the evidence holds every one.

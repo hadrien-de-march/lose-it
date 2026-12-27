@@ -17,6 +17,7 @@ from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 ROW: Final = "ci_pr_runs_pending"
 SECTION: Final = "ci"
+PLACE: Final = 40
 BOUND_MINUTES: Final = 15
 PAGE: Final = 100
 TARGET: Final = f"no pull request run held pending over {BOUND_MINUTES} min behind its concurrency group"

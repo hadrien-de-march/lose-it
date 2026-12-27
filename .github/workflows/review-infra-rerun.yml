@@ -9,13 +9,15 @@
 # at <UTC>` the verdict names, or `review.infra_rerun.backoff_minutes` after the
 # verdict when it names none. One attempt per (head, reset) or per verdict, at
 # most `review.infra_rerun.max_attempts` per head, each recorded as one PR
-# comment the next tick reads. Drafts, `do-not-merge` holds, a newer verdict that
+# comment the next tick reads. A verdict whose reviewer was signed out waits until
+# a reviewer is seen answering or signed in again; one that names no job re-runs the
+# newest review job of its head. Drafts, `do-not-merge` holds, a newer verdict that
 # is not INFRASTRUCTURE and a run still queued or in progress are skipped. A
 # verdict due within 5 minutes is waited for in the same tick, then its PR is
 # read and decided again. A head with no verdict at all, whose newest Agent
 # Review job ended `failure` or `timed_out`, has that job started again once
-# (`.github/review_lost_rerun.py`). It only ever calls `gh run rerun --job
-# <job>`: never a close/reopen, a push or a whole-workflow dispatch
+# (`.github/review_lost_rerun.py`). The step summary names each open PR whose head
+# has no review yet, and why. It only ever calls `gh run rerun --job <job>`: never a close/reopen, a push or a whole-workflow dispatch
 # (docs/reviewer-healthcheck-triage.md step 7).
 #
 # `review.infra_rerun.enabled: false` renders no schedule: the janitor then runs
@@ -117,4 +119,5 @@ jobs:
           echo "control Python: ${control_python} (Python ${control_major}.${control_minor})"
           "${control_python}" .github/review_infra_rerun_tick.py --repo "${REPOSITORY}" \
             --backoff-minutes 30 \
-            --max-attempts 3 ${DRY_RUN}
+            --max-attempts 3 \
+            --free-call-limit-reruns 0 ${DRY_RUN}

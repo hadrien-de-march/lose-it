@@ -17,8 +17,10 @@ unreadable log is neither the end of an episode nor a new one.
 
 Nothing is swallowed: a failed post is not recorded (the next tick retries it) and the tick exits 1 naming the row; an
 UNKNOWN row exits 2 naming its cause; an unreadable state file stops the tick before any post (emptying it would
-re-notify every open episode). Without ``notify_member`` or a ``room_listeners`` entry the watch is off, said on
-stderr. A tick another tick holds the lock of defers with exit 75.
+re-notify every open episode). Without ``notify_member`` the watch is off, and, said on stderr, without a
+``room_listeners`` entry. A tick that finds it off removes the state file, so an episode left open does not silence the
+next one: a row still FAIL when the watch is on again is posted once more. A tick another tick holds the lock of defers
+with exit 75.
 """
 
 from __future__ import annotations
@@ -37,9 +39,11 @@ from check_platform.gate_starvation_config import GateStarvation
 from check_platform.programme_ping import EXIT_DEFERRED, PingError, room_poster, write_state
 from check_platform.room_listener_config import RoomListener
 from check_platform.rows import Row, Status
+from check_platform.watch_state import forget
 
 STATE_NAME = "gate-starvation.json"
 LOCK_NAME = "gate-starvation.lock"
+WATCH = "gate starvation watch"
 SCHEMA = 1
 LINE_CHARS = 190  #: the room's readability lint refuses a line over 200 characters
 WHAT = {
@@ -131,14 +135,14 @@ def _locked(path: Path, rows: Sequence[Row], now: datetime, post: Poster, member
 def board_tick(state_dir: Path, now: datetime, cfg: GateStarvation | None, listeners: Sequence[RoomListener],
                home: Path, when: Callable[[datetime], str],
                ledger: tuple[str | None, str | None] = (None, None)) -> int:
-    """The archive tick's watch: off (0, said on stderr) without a declaration, a member or a room, else one tick.
+    """The archive tick's watch: off, its state removed, without a declaration, a member or a room, else one tick.
     ``ledger`` is ``pool_queue_wait.ledger_of``: where the scaler's readings are, and the one repository to grade."""
     if cfg is None or cfg.notify_member is None:
-        return 0
+        return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
     if not listeners:
         print("gate starvation watch off: no check_platform.room_listeners entry names a room to post in",
               file=sys.stderr)
-        return 0
+        return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / LOCK_NAME).open("a") as lock:
         try:

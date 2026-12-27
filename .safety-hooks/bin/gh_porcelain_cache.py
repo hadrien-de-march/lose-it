@@ -11,8 +11,10 @@ code (``PLANNED_TTL_SECONDS``); nothing here enables them.
 ``HSTACK_GH_PORCELAIN_CACHE`` picks the mode:
 - ``off``, the default: nothing is read or stored;
 - ``shadow``: every call still asks GitHub; the ledger line says whether the stored answer would have been the same
-  bytes (``shadow-same``, ``shadow-differ``, ``shadow-miss`` when none was servable). An answer is stored only when
-  none was servable, as ``on`` stores it, so a stored answer keeps the age ``on`` would have served it at;
+  bytes (``shadow-same``, ``shadow-differ``), or why none was servable: ``shadow-miss`` (none was kept),
+  ``shadow-old`` (past its time), ``shadow-voided`` (a write came after it) or, before these,
+  ``shadow-unkept`` (this call's own answer is not kept either, as a write came too close to it). An answer is
+  stored only when none was servable, as ``on`` stores it, so it keeps the age ``on`` would have served it at;
 - ``on``: an answer younger than its time is served with no request (ledger ``hit-porcelain``).
 
 Never cached, whatever the mode (each refusal is a ``porcelain:<why>`` ``bypass_cause`` in the ledger):
@@ -259,13 +261,19 @@ class Slot:
 
     def servable(self, entry: StoredEntry | None, now: float) -> StoredEntry | None:
         """``entry`` when its call started under ``ttl`` ago and after every write that voids it, else ``None``."""
+        return entry if entry is not None and not self.missed(entry, now) else None
+
+    def missed(self, entry: StoredEntry | None, now: float) -> str:
+        """The ``shadow-miss`` word that says why ``entry`` is not servable at ``now``, else ``""``."""
         try:
-            started = float(entry.etag.strip('"')) if entry is not None else -1.0
+            started = float(entry.etag.strip('"')) if entry is not None else None
         except ValueError:
-            return None
-        if entry is None or not 0 <= now - started < self.ttl or started <= self.voided_before():
-            return None
-        return entry
+            started = None
+        if started is None:
+            return "shadow-miss"
+        if not 0 <= now - started < self.ttl:
+            return "shadow-old"
+        return "shadow-voided" if started <= self.voided_before() else ""
 
 
 class PorcelainRequest:
@@ -279,7 +287,9 @@ class PorcelainRequest:
         self.events, self.token = events, token
         self.started = time.time()
         self.events.outcome = "miss"
-        self.cached = slot.servable(load(slot.folder, slot.key, events), self.started)
+        entry = load(slot.folder, slot.key, events)
+        self.missed = slot.missed(entry, self.started)
+        self.cached = None if self.missed else entry
         import tempfile
 
         self.stdout = tempfile.TemporaryFile(mode="w+b")
@@ -300,26 +310,28 @@ class PorcelainRequest:
         return 0
 
     def storable(self, code: int, body: bytes, stderr: bytes) -> bool:
-        """Only a whole, successful, unthrottled answer with no credential in it, from a call no write voided."""
+        """Only a whole, successful, unthrottled answer with no credential in it."""
         stderr = self.events.stderr_seen + stderr  # the quota floor streams gh's stderr as it comes
         if code != 0 or len(body) > MAX_ENTRY_BYTES or RATE_LIMITED.search(stderr) or RATE_LIMITED_BODY.search(body):
             return False
-        if self.token.encode() in body or TOKEN_SHAPES.search(body.decode("utf-8", "replace")):
-            return False
-        return self.started > self.slot.voided_before()
+        return self.token.encode() not in body and not TOKEN_SHAPES.search(body.decode("utf-8", "replace"))
 
     def finish(self, code: int, stdout: BinaryIO, stderr: bytes, *, refused: bool = False) -> int:
-        """Relay gh's answer unchanged; store it when ``storable``; in shadow mode, compare it with the stored one."""
+        """Relay gh's answer unchanged; store it when ``storable`` and no write voided the call; in shadow mode, compare
+        it with the stored one."""
         if refused:
             self.events.write_stderr(stderr)
             return code
         stdout.seek(0)
         body = stdout.read(MAX_ENTRY_BYTES + 1)
-        if self.mode == "shadow" and not self.events.cause:
-            same = self.cached is not None and self.cached.body == body
-            self.events.outcome = "shadow-miss" if self.cached is None else ("shadow-same" if same else "shadow-differ")
         # Shadow stores only what ``on`` would have: a servable answer is never replaced, so it keeps its first time.
-        if (self.mode != "shadow" or self.cached is None) and self.storable(code, body, stderr):
+        wanted = (self.mode != "shadow" or self.cached is None) and self.storable(code, body, stderr)
+        # Read once, and last: a write that lands meanwhile stops the store and gives the ledger its word.
+        unkept = code == 0 and self.started <= self.slot.voided_before()
+        if self.mode == "shadow" and not self.events.cause:
+            same = "shadow-same" if self.cached is not None and self.cached.body == body else "shadow-differ"
+            self.events.outcome = ("shadow-unkept" if unkept else self.missed) if self.missed else same
+        if wanted and not unkept:
             save(self.slot.folder, self.slot.key, f'"{self.started:.6f}"', body, self.events)
         sys.stdout.buffer.write(body)
         copy_remaining(stdout, sys.stdout.buffer)

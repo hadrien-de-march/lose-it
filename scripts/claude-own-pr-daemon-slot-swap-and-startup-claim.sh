@@ -248,7 +248,7 @@ _utf8_safe_cap() {   # $1 = text, $2 = cap in BYTES (default 200)
   # mean the same thing everywhere: ``${s:0:N}`` counts CHARACTERS only under a
   # UTF-8 ctype, and under ``LC_ALL=C`` -- or macOS bash with the locale
   # variables unset -- it silently counts bytes and cuts inside a character
-  # (agent-review HIGH on #1858). Establishing a UTF-8 locale instead would put
+  # (#1858). Establishing a UTF-8 locale instead would put
   # the promise at the mercy of which locales the host has installed; a byte
   # bound plus the repair below needs none.
   #

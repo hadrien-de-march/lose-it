@@ -23,9 +23,9 @@ The categories are ``docs/engineering-standards.md`` "Code size limits":
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -103,9 +103,9 @@ def _named_kinds(line: str) -> set[str]:
 
 
 def _env_kind(line: str) -> str:
-    r"""The language an ``env`` shebang runs, decided WITHOUT parsing env's syntax (round 7 of #2348).
+    r"""The language an ``env`` shebang runs, decided WITHOUT parsing env's syntax (#2348).
 
-    Rounds 5-7 each found one more env spelling (``NAME=value``, quoted
+    There was always one more env spelling (``NAME=value``, quoted
     assignments, ``-S`` escapes like ``\_``) that a positional parse misread
     as a non-shell, downgrading its functions to the file cap. The question asked
     instead has no position to miss: which known interpreters does the line name
@@ -118,8 +118,8 @@ def _env_kind(line: str) -> str:
     if kinds:
         return kinds.pop()
     # Without quoting, escapes or expansion every word is literal, so "no known
-    # interpreter" is exact. With them a name can hide (``b""ash``, round 8 of
-    # #2348): refused, never downgraded to the file cap.
+    # interpreter" is exact. With them a name can hide (``b""ash``, #2348):
+    # refused, never downgraded to the file cap.
     if any(mark in line for mark in _HIDING_MARKS):
         raise ShebangError(f"#! line {line!r} names no known interpreter but quotes, escapes or expands one")
     return SCRIPT
@@ -253,7 +253,7 @@ def collect_tree_files(
     skipped: dict[str, int] = {}
     for path, content in raw.items():
         # The path exemption comes FIRST: exempt content is never classified, so a
-        # #! line the classifier refuses cannot fail the gate there (round 9).
+        # #! line the classifier refuses cannot fail the gate there.
         reason = exemption(path, extra_prefixes, rendered)
         if reason is not None:
             if candidate_kind(path) or content.startswith(b"#!"):

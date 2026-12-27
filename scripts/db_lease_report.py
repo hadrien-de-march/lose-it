@@ -2,7 +2,7 @@
 """What the operator is SHOWN: `status`, `list`, and the divergence report.
 
 Split out of `db-lease.py` when that file reached 410 lines against the fleet's
-under-400 limit (agent-review MEDIUM on hstack#1773). The seam is the one the
+under-400 limit (hstack#1773). The seam is the one the
 command set already had: everything here only READS a lease and prints, and
 everything left there can change one. No command in this module takes a lock,
 writes a file, or mints an epoch.
@@ -58,8 +58,8 @@ def _state_of(data: Lease | None, host: str, now: float) -> str:
     `data.get("holder") is None` meant UNHELD, so a fresh host that had observed
     the peer holding epoch 5 reported UNHELD with an empty holder, while `acquire`
     on the same file correctly refused because the peer holds it. Status and the
-    command that acts on it disagreed about the same fact (round 2 of
-    hstack#1773), and status is the half a human reads.
+    command that acts on it disagreed about the same fact (hstack#1773), and
+    status is the half a human reads.
     """
     if is_forked(data, host) or is_stale_primary(data, host):
         return "DIVERGED"
@@ -83,7 +83,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # THE EPOCH THAT BELONGS TO THE HOLDER BEING REPORTED. This discarded it and
     # printed the LOCAL epoch, so a fresh host that had observed the peer at
     # epoch 5 reported `REPLICA holder=alpha epoch=0` — naming a holder and an
-    # epoch that never went together (round 2 of hstack#1773).
+    # epoch that never went together (hstack#1773).
     holder, holder_epoch = known_holder(data, host)
     if args.format == "shell":
         # QUOTED, because this output exists to be `eval`-ed.
@@ -91,8 +91,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         # The LIVE guards are elsewhere and they are the ones under test:
         # `observe` refuses a `--peer-holder` that is not a host id, and
         # `read_lease` refuses a lease file whose recorded `peer_holder` is not
-        # one — so a hand-edited `x; id` never reaches this line at all (round 2
-        # of hstack#1773).
+        # one — so a hand-edited `x; id` never reaches this line at all
+        # (hstack#1773).
         #
         # This quoting is therefore UNREACHABLE with today's `HOST_ID_RE`, which
         # admits only `[a-z0-9-]`: no value that passes validation contains
@@ -111,13 +111,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         over_epoch, over_releaser = release_minted_over(data) or ("", "")
         print(f"DB_LEASE_MINTED_OVER_EPOCH={over_epoch}")
         print(f"DB_LEASE_MINTED_OVER_RELEASED_BY={shlex.quote(over_releaser)}")
-        # This chain's lineage, for the peer's `observe --peer-lineage` (round 43).
+        # This chain's lineage, for the peer's `observe --peer-lineage`.
         print(f"DB_LEASE_LINEAGE={format_lineage(lineage_of(data, 'lineage'))}")
     else:
         print(summary_line(args.dataset, data, host, now))
     # A DETECTED DIVERGENCE IS NOT A SUCCESSFUL STATUS. Both formats returned 0,
     # so a caller gating on the exit code — which is the whole reason the `shell`
-    # format exists — read a stale primary as "all fine" (round 1 of hstack#1773).
+    # format exists — read a stale primary as "all fine" (hstack#1773).
     # The state is still printed on stdout for the caller that wants to parse it;
     # the exit code and stderr are what make it impossible to miss.
     if state == "DIVERGED":
@@ -128,13 +128,13 @@ def cmd_status(args: argparse.Namespace) -> int:
 def _forked_epochs_phrase(data: Lease, host: str, epoch: int, peer_epoch: int) -> str:
     """How the two forked chains stand, in the words the record supports.
 
-    This said "BOTH hold epoch N" for every equal-epoch fork. But the fork that
-    round 18 taught this command to detect is precisely the one where NEITHER
-    side still holds -- two hosts that never met, each acquired, wrote and
-    released epoch 1 -- so the surface an operator reads first told them two
-    hosts were holding a dataset nobody was holding. `_peer_sighting` already
-    draws this distinction on the acquire and heartbeat refusals; the report
-    did not (agent-review MEDIUM on hstack#1773).
+    This said "BOTH hold epoch N" for every equal-epoch fork. But the fork this
+    command must also detect is precisely the one where NEITHER side still
+    holds -- two hosts that never met, each acquired, wrote and released epoch
+    1 -- so the surface an operator reads first told them two hosts were
+    holding a dataset nobody was holding. `_peer_sighting` already draws this
+    distinction on the acquire and heartbeat refusals; the report did not
+    (hstack#1773).
 
     Only what each side is RECORDED as doing is claimed, so an operator can
     tell "stop the other writer" from "reconcile two finished branches".
@@ -146,7 +146,7 @@ def _forked_epochs_phrase(data: Lease, host: str, epoch: int, peer_epoch: int) -
         # said "hold it at epochs N and M" whenever EITHER side still held, so a
         # live local lease beside a RELEASED peer read as both holding -- while
         # the record one field over named the peer as having released
-        # (agent-review MEDIUM on hstack#1773).
+        # (hstack#1773).
         if holds_here and peer_holds:
             return f"hold it at epochs {epoch} and {peer_epoch}"
         if not holds_here and not peer_holds:
@@ -170,7 +170,7 @@ def report_divergence(dataset: str, data: Lease | None, host: str) -> int:
 
     The message said "the peer has moved to epoch N" unconditionally, which is
     simply false for a fork where both hosts minted the SAME epoch — and it hid
-    the one fact that tells the two situations apart (round 2 of hstack#1773).
+    the one fact that tells the two situations apart (hstack#1773).
     Drill 6 added the third shape: a fork with the peer BEHIND, where the two
     epochs differ and naming only one of them would hide the fork entirely.
     """
@@ -188,15 +188,15 @@ def report_divergence(dataset: str, data: Lease | None, host: str) -> int:
         # released peer has `peer_holder` null and the identity in
         # `peer_released_by`, so reading only the first diagnosed a real fork as
         # involving `None` -- naming nobody in the one message whose whole job is
-        # to say who the other branch belongs to (agent-review MEDIUM, round 9).
+        # to say who the other branch belongs to.
         peer = foreign_peer(data, host)
         # AND A THIRD TIME, FOR A PEER WITH NO NAME AT ALL. The comment above
         # records this message once diagnosing a real fork as involving `None`.
-        # An observation carrying an epoch and neither name is now a fork too
-        # (round 19), and it arrives here with `foreign_peer` returning None --
-        # printing that literal `None` again, in the one message whose whole job
-        # is to say whose the other branch is. The record has no actor, so the
-        # message says THAT rather than a Python repr of the absence.
+        # An observation carrying an epoch and neither name is now a fork too,
+        # and it arrives here with `foreign_peer` returning None -- printing
+        # that literal `None` again, in the one message whose whole job is to
+        # say whose the other branch is. The record has no actor, so the message
+        # says THAT rather than a Python repr of the absence.
         other = repr(peer) if peer is not None else "a chain with no actor recorded"
         held = _forked_epochs_phrase(data, host, epoch, peer_epoch)
         why = (
@@ -222,7 +222,7 @@ def summary_line(dataset: str, data: Lease | None, host: str, now: float) -> str
     `data["holder"]` directly -- the LOCAL half of a per-host store -- so after
     observing peer `alpha` holding epoch 5, `status` said `REPLICA holder=alpha
     epoch=5` while `list` said `holder=None epoch=0`, hiding the live holder on
-    the surface an operator sweeps FIRST (agent-review MEDIUM on hstack#1773).
+    the surface an operator sweeps FIRST (hstack#1773).
     That is the same defect `known_holder` was introduced to end for the
     decision paths; `list` was simply never moved onto it.
     """
@@ -255,9 +255,9 @@ def cmd_list(_args: argparse.Namespace) -> int:
     # A DETECTED DIVERGENCE IS NOT A SUCCESSFUL LISTING, for the same reason
     # `status` already exits non-zero on one: automation gating on this command
     # received neither a non-zero status nor a stderr diagnostic, so a fork
-    # scrolled past in stdout as though it were an ordinary row (agent-review
-    # MEDIUM, round 9). The rows still print in full -- a caller parsing stdout
-    # is unaffected -- and the exit code is what makes it impossible to miss.
+    # scrolled past in stdout as though it were an ordinary row. The rows still
+    # print in full -- a caller parsing stdout is unaffected -- and the exit
+    # code is what makes it impossible to miss.
     if diverged:
         print(
             f"db-lease: {len(diverged)} dataset(s) DIVERGED — {', '.join(diverged)}. "

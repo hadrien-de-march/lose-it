@@ -111,7 +111,7 @@ def _candidates(jobs: dict[str, Job], grouped: dict[str, list[Row]], needed: set
                 spared_green: set[str], kept: set[str]) -> list[Candidate]:
     """Every single-job root whose closure covers ``needed``. A closure that
     would re-run a KEPT job is never a candidate: a kept verdict is an
-    exclusion, not a preference (agent-review MEDIUM)."""
+    exclusion, not a preference."""
     out: list[Candidate] = []
     for order, job in enumerate(jobs.values()):
         if job.fans_out or len(grouped.get(job.key, [])) != 1:

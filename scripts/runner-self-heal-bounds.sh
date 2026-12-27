@@ -9,7 +9,7 @@ _utf8_safe_cap() {   # $1 = text, $2 = cap in BYTES (default 200)
   # mean the same thing everywhere: ``${s:0:N}`` counts CHARACTERS only under a
   # UTF-8 ctype, and under ``LC_ALL=C`` -- or macOS bash with the locale
   # variables unset -- it silently counts bytes and cuts inside a character
-  # (agent-review HIGH on #1858). Establishing a UTF-8 locale instead would put
+  # (#1858). Establishing a UTF-8 locale instead would put
   # the promise at the mercy of which locales the host has installed; a byte
   # bound plus the repair below needs none.
   #
@@ -46,7 +46,7 @@ _utf8_safe_cap_tail() {   # $1 = text, $2 = cap in BYTES (default 200)
   # and the path can be longer than the whole cap on its own, so capping from the
   # front kept the path -- which the caller already prints beside the cause -- and
   # dropped the reason entirely, leaving an excerpt that says only THAT a read
-  # failed (agent-review MEDIUM on #1858). The reason is at the end of every such
+  # failed (#1858). The reason is at the end of every such
   # message, in every language, which is why the end is what is kept: nothing here
   # parses the text or matches a word in it.
   local LC_ALL=C
@@ -89,7 +89,7 @@ _CLIP_READ_FAILED_PREFIX='(could not read the captured output at '
 # out to have exited anyway, and the excuse covered the read failure too. So the
 # rule now names no exception, and ``tests/test_log_excerpt_clipping`` pins it
 # as an EQUALITY over the file: every bare capture is guarded, none is not
-# (agent-review MEDIUM on #1858, rounds 5, 6 and 7).
+# (#1858).
 #
 # A capture written INSIDE a ``log`` line is not in scope: it is a diagnostic
 # about a failure already being reported, and has no status of its own.
@@ -117,12 +117,12 @@ _clip_file_for_log() {   # $1 = file, $2 = cap in BYTES (default 200)
     cause="$(_utf8_safe_cap_tail "$text" "$cap")"
     # An excerpt that says only THAT a read failed cannot be acted on; the
     # reader's own message is the part that names which file, which permission,
-    # or which I/O error (agent-review MEDIUM on #1858).
+    # or which I/O error (#1858).
     [[ -n "$cause" ]] || cause='the reader reported no diagnostic'
     # LOGGED here, not merely returned. The excerpt reaches the caller's
     # variable, and on a SUCCESSFUL path -- a probe that matched, with only its
     # unread stderr broken -- that variable is never surfaced, so the failure
-    # was invisible (agent-review MEDIUM on #1858). A flag variable cannot carry
+    # was invisible (#1858). A flag variable cannot carry
     # it either: this function runs in a command substitution, so anything it
     # assigns dies with the subshell. ``log`` writes to stderr, which the
     # substitution does not capture, so the operator sees it either way.
@@ -186,7 +186,7 @@ _PROC_ALIVE_ERR=""
 # The pids matching a pattern, in _PROC_PIDS, with _proc_alive's status
 # contract. Identity, not existence: "a Worker is running" and "the Worker I
 # decided about is running" are different claims, and the destructive path
-# needs the second (review round 4 of hstack#1574).
+# needs the second (hstack#1574).
 _PROC_PIDS=""
 _proc_pids() {
   local sink rc out
@@ -236,7 +236,7 @@ _proc_start() {
   # this probe's own diagnostic is what tells "there is no such process" from
   # "``ps`` could not look", so a diagnostic that could not be READ leaves both
   # unproven -- and one of them licenses skipping the kill and reporting the
-  # runner recovered (agent-review MEDIUM on #1858).
+  # runner recovered (#1858).
   if _clip_read_failed "$_PROC_START_ERR"; then
     return 2
   fi
@@ -251,7 +251,7 @@ _proc_start() {
   # Normalised with parameter expansion, not a pipeline: a ``tr | sed`` stage
   # can fail after ``ps`` answered, and its empty output was then read as "no
   # such process" -- the answer that licenses reporting the runner recovered
-  # (agent-review MEDIUM on #1574, hstack#1697). Builtins cannot fail here.
+  # (#1574, hstack#1697). Builtins cannot fail here.
   local norm="$out"
   while [[ "$norm" == *"  "* ]]; do norm="${norm//  / }"; done
   norm="${norm# }"
@@ -332,7 +332,7 @@ _signal_pid() {
   # process turns out to have exited between the identity check and the signal
   # -- a benign race, and healing nothing is the right outcome there -- and that
   # excuse covered the read failure along with it, so a tick that had detected
-  # an I/O failure reported a healed runner (agent-review MEDIUM on #1858). The
+  # an I/O failure reported a healed runner (#1858). The
   # two facts are separate and now have separate statuses.
   local sink
   _SIGNAL_ERR=""
@@ -381,7 +381,7 @@ _KILL_ERR=""
 _kill_failed() {
   # APPEND one termination failure to ``_KILL_ERR``. ``_terminate_stuck_worker``
   # keeps going past a failed pid, so an assignment here would keep only the
-  # LAST pid's cause and hide every earlier one from the operator (agent-review
-  # MEDIUM on #1574, hstack#1697).
+  # LAST pid's cause and hide every earlier one from the operator (#1574,
+  # hstack#1697).
   _KILL_ERR="${_KILL_ERR}${_KILL_ERR:+; }$1"
 }

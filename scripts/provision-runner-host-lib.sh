@@ -87,7 +87,7 @@ runner_field() {
 #
 # The old form threw away both the failure and its cause and printed a generic
 # identity as ordinary output, so a multi-host provisioning log could not say
-# WHICH machine had the problem or why (round-14 review of hstack#1727). Not
+# WHICH machine had the problem or why (hstack#1727). Not
 # fatal -- the run is still correct without a name -- but it is a warning
 # carrying the cause, not a fabricated hostname.
 _host_label() {
@@ -106,15 +106,15 @@ is_configured() {
   local dir="$1" name="$2" agent="" url=""
   # ``-f`` is FALSE for a dangling link, so a linked ``.runner`` read as "no
   # runner here" and ``config.sh`` saved settings THROUGH it, outside --base-dir.
-  # Written by a CHILD, so round 20's write-enumeration could not see it (r21).
+  # Written by a CHILD, so an enumeration of this script's writes cannot see it.
   require_regular_file_or_absent "${dir}/.runner" "this runner's configuration file" || return 1
   # WHOSE runner, not merely that one is here. A ``.runner`` file was taken as
   # proof that this directory belongs to the requested name on the requested
   # repository, and it proves neither: a directory configured for another name,
   # or for another repo entirely, read as "already provisioned" and went down
   # the refresh path -- which restarts somebody else's listener, and on the
-  # re-registration branch runs ``config.sh remove --local`` inside it (round-12
-  # review of hstack#1727).
+  # re-registration branch runs ``config.sh remove --local`` inside it
+  # (hstack#1727).
   agent="$(runner_field "${dir}/.runner" agentName)"
   url="$(runner_field "${dir}/.runner" gitHubUrl)"
   # An identity that cannot be READ is not proof of ownership. Treating an
@@ -122,7 +122,7 @@ is_configured() {
   # a corrupt file, a truncated write, a future format -- passed BOTH checks
   # and was declared ours, after which the re-registration branch runs
   # ``config.sh remove --local`` inside a directory whose owner was never
-  # established (round-13 review of hstack#1727). Every ``.runner`` the runner
+  # established (hstack#1727). Every ``.runner`` the runner
   # itself writes carries both fields; all 20 on the fleet host do, verified
   # before this was made fatal. So an absent one means unreadable, not old.
   { [ -n "$agent" ] && [ -n "$url" ]; } \
@@ -134,7 +134,7 @@ is_configured() {
   # ``https://ghe.example/acme/widgets`` passed ownership validation for
   # ``--repo acme/widgets`` on github.com -- and if github.com then reports that
   # name unregistered, the re-registration path runs ``config.sh remove --local``
-  # against the OTHER server's configuration (round-14 review of hstack#1727).
+  # against the OTHER server's configuration (hstack#1727).
   #
   # Parameterised rather than baked in: ``--github-host`` (default
   # ``github.com``) so this same script serves a GitHub Enterprise host without
@@ -160,10 +160,10 @@ is_configured() {
 #
 # Its own function so ``refresh_existing`` stays under the 30-executable-line
 # cap; the seam is the state, which is what that ``case`` dispatches on anyway
-# (round-11 review of hstack#1727).
-# Re-registering DELETES .env below, so it must be rebuildable first. With no
+# (hstack#1727). Re-registering DELETES .env below, so it must be rebuildable
+# first. With no
 # --env-file nothing rebuilds it, and a setting kept only there was lost; an
-# unstamped one cannot be attributed (agent-review HIGH on hstack#1727). Both
+# unstamped one cannot be attributed (hstack#1727). Both
 # are refused while the file is intact, and the preview asks the same.
 _refuse_unrebuildable_environment() {
   local name="$1" dir="$2"
@@ -171,7 +171,7 @@ _refuse_unrebuildable_environment() {
   [ -n "$ENV_FILE" ] \
     || die "runner '${name}' must be re-registered, which replaces ${dir}/.env, but no --env-file was given to rebuild it: anything kept only in that file would be lost. Pass --env-file with the environment this runner should have, or move ${dir}/.env aside deliberately, then re-run."
   # By IDENTITY, not name: a source that is this .env, or links to it, is
-  # deleted below before the copy that needs it (agent-review HIGH on hstack#1727).
+  # deleted below before the copy that needs it (hstack#1727).
   if [ "$ENV_FILE" -ef "${dir}/.env" ] || [ "$ENV_FILE" -ef "${dir}/${ENV_DIGEST_FILE}" ]; then
     die "--env-file ${ENV_FILE} is the environment file of runner '${name}' itself (${dir}/.env, compared by device and inode): re-registration deletes that file before it copies the source, which would destroy the only copy. Copy it elsewhere, pass the copy, then re-run."
   fi
@@ -198,7 +198,7 @@ reregister_pruned_runner() {
   note "  cleared the stale local configuration"
   # config.sh's APPEND-ONLY block goes with the registration it belonged to:
   # left in place, config.sh sees each key present at re-registration and keeps
-  # the stale value (agent-review HIGH on hstack#1727). Safe only here, after
+  # the stale value (hstack#1727). Safe only here, after
   # the check at the top: the server pruned it and ``remove --local`` discarded
   # the rest. The digest goes too, so the target reads as absent.
   rm -f "${dir}/.env" "${dir}/${ENV_DIGEST_FILE}" \
@@ -216,7 +216,7 @@ _refresh_offline_runner() {
   # SAID, not merely skipped. Starting the listener is the whole repair on
   # this path, and a dry run that omits it prints "a real run would change
   # nothing" whenever .path already matches -- which is exactly backwards
-  # for a runner that is offline (round-11 review of hstack#1727).
+  # for a runner that is offline (hstack#1727).
   if [ "$DRY_RUN" = "1" ]; then
     note "  would start its service, which is the repair this state needs -- regardless of whether its environment files change"
   else
@@ -252,7 +252,7 @@ refresh_existing() {
 #
 # Split out for the line cap, on the same seam as the other branches: this is
 # one state of the ``case`` above, written after it because it is the fallthrough
-# (round-11 review of hstack#1727).
+# (hstack#1727).
 refresh_provisioned_runner() {
   local name="$1" dir="$2" state="$3" env_rc=0
   note "already provisioned: ${name} (${state})"
@@ -275,7 +275,7 @@ refresh_provisioned_runner() {
 # configured -- whether it was just created or left behind by a failed run.
 #
 # ``fetch_registration_token`` lives in the API library, whose comment says why
-# xtrace is suppressed for ``token``'s whole life (round-16 review, hstack#1727).
+# xtrace is suppressed for ``token``'s whole life (hstack#1727).
 configure_and_start() {
   local name="$1" dir="$2" token err_file trace
   err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-token-err.XXXXXX")" || die "could not create a temp file in ${TMPDIR:-/tmp} to capture the registration-token request's stderr. Refusing to ask for a token whose failure could not be reported."
@@ -304,10 +304,10 @@ configure_and_start() {
   # Re-asked AFTER the token, and the placement is the whole point: this used to
   # run before the request, which is itself a network round trip of tens of
   # seconds, so an idle runner could accept a job inside THAT window and
-  # ``--replace`` would record it as a failure on somebody's PR (round-29 review
-  # of hstack#1727). Nothing slow now sits between the question and its use. The
-  # residual -- ``config.sh`` is next, and a job can still arrive -- is stated
-  # rather than hidden, as ``restart_runner_service`` does for the same problem.
+  # ``--replace`` would record it as a failure on somebody's PR (hstack#1727).
+  # Nothing slow now sits between the question and its use. The residual --
+  # ``config.sh`` is next, and a job can still arrive -- is stated rather than
+  # hidden, as ``restart_runner_service`` does for the same problem.
   name_is_free_to_claim "$name"
   # Bounded, token-in-environment and stdout-to-stderr: each is explained where
   # it is done, in ``_config_sh_configure`` in the bounded library (hstack#1894).
@@ -326,13 +326,13 @@ configure_and_start() {
 }
 
 # The distribution half of first-time provisioning, split out of
-# ``register_one`` for the fleet's 30-executable-line cap (agent-review MEDIUM
-# on hstack#1727). Its GUARDS run in BOTH modes and only the extraction is
-# gated on DRY_RUN: the preview used to return before any of this, so a
-# symlinked extraction marker passed preview while the applied run refused it
-# (same review, second MEDIUM). The completion marker is written only AFTER tar
-# returns and carries the version, because ``config.sh`` present is not proof
-# the archive finished unpacking.
+# ``register_one`` for the fleet's 30-executable-line cap (hstack#1727). Its
+# GUARDS run in BOTH modes and only the extraction is gated on DRY_RUN: the
+# preview used to return before any of this, so a symlinked extraction marker
+# passed preview while the applied run refused it.
+# The completion marker is written only AFTER tar returns and carries the
+# version, because ``config.sh`` present is not proof the archive finished
+# unpacking.
 ensure_runner_distribution() {
   local dir="$1" tarball="$2" extracted="$3"
   # ``-f`` FOLLOWS a symlink, so a linked marker read as "already extracted" and
@@ -356,7 +356,7 @@ register_one() {
   refuse_symlinked_runner_dir "$name" "$dir"
   # BEFORE any lifecycle step: config.sh writes the environment even on
   # `remove --local`, so a linked or FIFO .path was followed, or blocked on,
-  # before the writer's own guard ran (agent-review HIGH on hstack#1727).
+  # before the writer's own guard ran (hstack#1727).
   _refuse_non_regular_environment_files "$dir"
   if is_configured "$dir" "$name"; then
     refresh_existing "$name" "$dir"
@@ -371,7 +371,7 @@ register_one() {
   name_is_free_to_claim "$name"
   # Before either mode branches: ``mkdir -p`` was the first thing establishing
   # this is a directory and the dry run never runs it, so a preview over a
-  # regular file or FIFO reported success (round-29 review of hstack#1727).
+  # regular file or FIFO reported success (hstack#1727).
   require_directory_or_absent "$dir" "the runner directory"
   ensure_runner_distribution "$dir" "${BASE_DIR}/actions-runner-osx-arm64-${RUNNER_VERSION}.tar.gz" \
     "${dir}/.hstack-extracted-${RUNNER_VERSION}"

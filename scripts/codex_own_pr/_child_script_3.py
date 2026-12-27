@@ -27,7 +27,7 @@ def part_13(v: ScriptVars) -> str:
         '        echo "WARNING: failed to delete temporary salvage ref ${salvage_tracking_ref} in $WORKTREE_PATH (git rc=$update_ref_rc); stale salvage refs can poison future pre-fetches. Salvage-push transcript:" >&2\n'
         '        cat "$salvage_log" >&2\n'
         '      fi\n'
-        # Sidecar invalidation (hstack#297 round-8 HIGH): delete the
+        # Sidecar invalidation (hstack#297): delete the
         # own-pr-merged-base sidecar at the end of every salvage attempt
         # so the next daemon-child cycle starts fresh. Without this,
         # a stale sidecar from a prior cycle could be reused by a later
@@ -46,7 +46,7 @@ def part_13(v: ScriptVars) -> str:
         # or any other early exit. Without unconditional cleanup, a
         # stale sidecar from a prior cycle could be reused by a later
         # cycle whose agent merged but failed to (re-)write the
-        # sidecar (hstack#297 round-9 HIGH). The agent\'s prompt always
+        # sidecar (hstack#297). The agent\'s prompt always
         # writes a fresh sidecar after every Step 0 stale-base merge,
         # so an invalidated-and-rewritten file is the steady state.
         '    if [[ -n "$sidecar_path" && -f "$sidecar_path" ]]; then\n'
@@ -146,11 +146,11 @@ def part_15(v: ScriptVars) -> str:
         f"  printf 'worktree_path=%s\\nclaim_script=%s\\nclaimed_slot=%s\\nworktree_root=%s\\n' "
         f'"$WORKTREE_PATH" {v.escaped_claim_script} "${{HSTACK_WORKTREE_SLOT:-}}" "$(dirname "$WORKTREE_PATH")" >> "${{{v.repo_runtime_state_var}}}"\n'
         "fi\n"
-        # Engine probe-and-refuse (#451 round-3 USER DECISION option B,
-        # relocated per round-4 review MEDIUM). Runs AFTER the worktree
-        # is claimed so the probe sees the actual per-PR runner the
-        # spawned shell will execute, not the daemon's shared checkout.
-        # The conditional decision is fully in the Python sub-command
+        # Engine probe-and-refuse (#451 USER DECISION option B,
+        # relocated). Runs AFTER the worktree is claimed so the probe
+        # sees the actual per-PR runner the spawned shell will execute,
+        # not the daemon's shared checkout. The conditional decision is
+        # fully in the Python sub-command
         # ``codex_own_pr.cli._cmd_probe_engine`` — bash just propagates
         # its non-zero exit, so this is one line with no bash
         # conditional shape that could flip-flop across review rounds.

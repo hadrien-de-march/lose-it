@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from issue_flow.model import Issue, Source
 
 SECTION: Final = "issues"
+PLACE: Final = 10
 REGISTRY_ROW: Final = "issue_flow_registry"
 SOURCE_ROW: Final = "issues_source_"
 UNREGISTERED_ROW: Final = "issues_unregistered"

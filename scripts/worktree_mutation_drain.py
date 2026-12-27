@@ -47,7 +47,7 @@ UNPROVEN_HOLD_SECONDS = 120.0
 # LOCK_UN releases the mutex for the surviving descendants too, since fork
 # SHARES the open file description the lock lives on. Merely CLOSING the
 # descriptor leaves the survivor holding it, which is the outcome this status
-# is routed to. (Measured both ways; see the round-8 note in the PR.)
+# is routed to. (Measured both ways.)
 UNPROVABLE_DRAIN_EXIT = 125
 
 _DRAINING: set[int] = set()
@@ -201,27 +201,25 @@ def drain_group(group: int, signum: int, sent_signals: set[int] | None = None,
                     # closed during cancellation) then the interrupt this
                     # reclaim exists to expose cannot be typed anyway -- while
                     # the group still holds the mutex and still has to die
-                    # (agent-review HIGH on hstack#1802 round 6, on round 5's
-                    # own change).
+                    # (hstack#1802).
                     diagnostic(f"worktree-mutation: cannot hand the terminal back before draining group "
                                f"{group}: {exc}; the drain continues, but an interrupt typed from here "
                                f"on is delivered to that group and this run will not observe it")
-        # THE ESCALATION DOES NOT DEPEND ON BEING ABLE TO OBSERVE. Round 7 ran
-        # the grace through a bare `group_stopped`, so a `/bin/ps` that failed
-        # threw straight past the SIGKILL: a TERM-resistant child was then never
-        # killed at all, and the supervisor left it alive holding the mutex --
-        # strictly worse than the unbounded wait it replaced (agent-review HIGH
-        # on hstack#1802 round 7, on round 7's own change). `_await_group_exit`
-        # reports an observation failure and keeps waiting until ITS deadline,
-        # so the grace still elapses and the kill still goes out when the
-        # inventory is broken.
+        # THE ESCALATION DOES NOT DEPEND ON BEING ABLE TO OBSERVE. An earlier
+        # form ran the grace through a bare `group_stopped`, so a `/bin/ps` that
+        # failed threw straight past the SIGKILL: a TERM-resistant child was
+        # then never killed at all, and the supervisor left it alive holding the
+        # mutex -- strictly worse than the unbounded wait it replaced
+        # (hstack#1802). `_await_group_exit` reports an observation failure and
+        # keeps waiting until ITS deadline, so the grace still elapses and the
+        # kill still goes out when the inventory is broken.
         stopped, _ = _await_group_exit(group, time.monotonic() + CANCEL_GRACE_SECONDS)
         if not stopped:
             diagnostic(f"worktree-mutation: group {group} survived cancellation; sending SIGKILL, mutex retained")
             send_group_signal(group, signal.SIGKILL, sent_signals)
         # SIGKILL cannot be caught, so this normally settles at once -- but the
         # OBSERVATION can still fail, and an unbounded wait on it is the trap
-        # this round's bound exists to close.
+        # this bound exists to close.
         stopped, cause = _await_group_exit(group, time.monotonic() + UNPROVEN_HOLD_SECONDS)
         if not stopped:
             raise GroupNotProvablyStopped(_unprovable_message(group, cause, UNPROVEN_HOLD_SECONDS))

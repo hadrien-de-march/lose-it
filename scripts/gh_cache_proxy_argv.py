@@ -70,7 +70,7 @@ _MUTATION_ARGV_HEADS: tuple[tuple[str, ...], ...] = (
     ("issue", "unpin"),
     # ``issue transfer`` writes to GitHub; ``issue develop`` (without
     # ``--list``) creates a development branch. Both got missed in the
-    # initial allowlist (#649 round-5 HIGH).
+    # initial allowlist (#649).
     ("issue", "transfer"),
     ("issue", "develop"),
     ("release", "create"),
@@ -174,11 +174,11 @@ _MAX_REQUEST_BYTES: int = 256 * 1024
 # the flag's value when it doesn't look like a flag itself; that's
 # safe for ``--repo OWNER/REPO`` but EATS the verb when the flag is
 # actually boolean (``gh api --paginate graphql -f query=...``
-# would silently lose ``graphql`` from the head — round-6 follow-up
-# MEDIUM). This list enumerates the common booleans that show up in
-# real ``gh`` invocations and tells the parser to skip ONLY the flag
-# token. Unknown flags fall back to the conservative
-# consume-next-token heuristic.
+# would silently lose ``graphql`` from the head). This list
+# enumerates the common booleans that show up in real ``gh``
+# invocations and tells the parser to skip ONLY the flag token.
+# Unknown flags fall back to the conservative consume-next-token
+# heuristic.
 _GH_BOOLEAN_FLAGS: frozenset[str] = frozenset({
     "--paginate", "--include", "-i", "--silent", "--help", "-h",
     "--version", "--web",
@@ -190,10 +190,9 @@ _GH_BOOLEAN_FLAGS: frozenset[str] = frozenset({
     "--paginate-by-cursor",
     # codespace / repo / workflow common booleans
     "--all", "--no-color", "--quiet", "--verbose",
-    # Round-3 follow-up review: ``--cache`` ACTUALLY TAKES A VALUE
-    # (``--cache 1h``) and was incorrectly listed here. Removed.
-    # ``--cache-control`` likewise takes a header value (``-H``-ish);
-    # removed.
+    # ``--cache`` ACTUALLY TAKES A VALUE (``--cache 1h``) and was
+    # incorrectly listed here. Removed. ``--cache-control`` likewise
+    # takes a header value (``-H``-ish); removed.
 })
 
 
@@ -211,8 +210,7 @@ def _argv_head_tuple(argv: list[str]) -> tuple[str, ...]:
     the first ``-`` token would either (a) miss the verb entirely
     (``gh -R x/y pr comment``) or (b) split mid-verb
     (``gh pr --repo x/y comment``). The over-consuming variant
-    (``--paginate graphql`` losing the verb) is the round-6 follow-up
-    MEDIUM.
+    (``--paginate graphql`` losing the verb) is the opposite defect.
 
     Robust approach: walk the whole argv collecting **non-flag**
     tokens up to depth 3. Flag tokens are skipped:
@@ -337,7 +335,7 @@ def _graphql_body_is_mutation(body: str) -> bool:
     string. We CONSERVATIVELY treat any ``@``-prefixed body as a
     write (could be a mutation), losing the cache optimization for
     file-backed read queries but preventing the cache-and-replay of
-    a file-backed mutation (#653 round-3 follow-up HIGH).
+    a file-backed mutation (#653).
 
     The regex tolerates a leading ``#`` comment block before the
     keyword — gh callers occasionally prepend a comment.

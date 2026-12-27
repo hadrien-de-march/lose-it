@@ -65,7 +65,7 @@ action_cache_dir() {
 # WHITESPACE too: the runner starts a ``.sh`` job hook as ``bash -e {path}``
 # through ProcessStartInfo.Arguments, which splits on spaces, so a hook path
 # with a space is never opened and the hook step FAILS every job on the runner
-# (agent-review HIGH on hstack#4516). The same set is refused by ``prepare`` in
+# (hstack#4516). The same set is refused by ``prepare`` in
 # runner_action_cache_fill.py, which ``enable`` goes through.
 _refuse_unusable_action_cache_dir() {
   case "$1" in

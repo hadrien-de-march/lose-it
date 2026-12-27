@@ -155,11 +155,11 @@ def credential_class(real_gh: str, env: Mapping[str, str], argv: Sequence[str] =
 
 def selector_hosts(argv: Sequence[str]) -> set[str]:
     """The hosts named by a selector of ``gh pr``/``gh issue``/``gh repo``: a URL, or for ``gh repo`` also
-    ``HOST/OWNER/REPO``, wherever it sits (round 2 of this PR).
+    ``HOST/OWNER/REPO``, wherever it sits.
 
     No flag arity is assumed, so a selector after a boolean flag (``--comments``) or after ``--`` is still read; an
     unknown flag's value that looks like one reads ``unknown``, the safe side. Only a prose flag's value is skipped
-    (``_TEXT_FLAGS``: round 1, a URL inside a body is not a destination).
+    (``_TEXT_FLAGS``: a URL inside a body is not a destination).
     """
     words = rules._command_words(argv)
     if not words or words[0][1] not in URL_SELECTOR_GROUPS:

@@ -34,7 +34,7 @@ ALLOW_DANGEROUS_VAR="LOSEIT_ALLOW_DANGEROUS"
 exec_real_sudo() {
   # A re-entry guard, because the failure mode of getting the skip wrong is an
   # INFINITE exec loop: this wrapper execs itself, which execs itself, and the
-  # operator gets a hang rather than an error (review of hstack#1626). exec
+  # operator gets a hang rather than an error (hstack#1626). exec
   # replaces the process, so nothing else can notice; only a marker carried in
   # the environment can. The privilege boundary scrubs the environment for the
   # command it finally runs, so this does not leak past it.
@@ -81,7 +81,7 @@ exec_real_sudo() {
 # instead: the message below names the exact variable for the wrapper that
 # actually ran, and the bypass only ever matters on the path where that message
 # is printed. If that proves insufficient in practice the answer is a clearer
-# message, not a wider bypass (review of hstack#1626).
+# message, not a wider bypass (hstack#1626).
 if [ "${!ALLOW_DANGEROUS_VAR:-0}" = "1" ]; then
   exec_real_sudo "$@"
 fi
@@ -89,7 +89,7 @@ fi
 # 2. Agent detection, from TWO independent signals.
 #
 # An exported marker is something an agent CLI must CHOOSE to publish, and two
-# supported ones do not publish anything usable (review of hstack#1626):
+# supported ones do not publish anything usable (hstack#1626):
 #
 #   * codex under the permissionless mode this repo documents,
 #     `-a never -s danger-full-access`, runs commands OUTSIDE a sandbox, so
@@ -179,7 +179,7 @@ if [ -z "$AGENT_SESSION_MARKER" ]; then
   done
   # Falling out of the loop on the BOUND is an incomplete answer, not a clean
   # one: a markerless agent sitting past the bound was classified as human and
-  # passed through, with nothing said (review of hstack#1626). Reaching pid 1
+  # passed through, with nothing said (hstack#1626). Reaching pid 1
   # exits the loop with hops still UNDER the bound, so only genuine exhaustion
   # lands here.
   if [ -z "$AGENT_SESSION_MARKER" ] && [ -z "$ANCESTRY_ERROR" ] && [ "$ancestry_hops" -ge 24 ]; then
@@ -193,7 +193,7 @@ fi
 # into a refusal would re-block the operator through the back door, which is
 # the defect this wrapper exists to fix. What is NOT acceptable is doing it
 # silently: an agent that exports no marker is then handed real root with no
-# trace of why the second signal did not speak (hstack#1626 review MEDIUM).
+# trace of why the second signal did not speak (hstack#1626).
 if [ -z "$AGENT_SESSION_MARKER" ]; then
   if [ -n "$ANCESTRY_ERROR" ]; then
     echo "hstack/sudo: NOTE the ancestry check could not read the process table - ${ANCESTRY_ERROR}." >&2

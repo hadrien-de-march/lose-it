@@ -80,10 +80,10 @@ def is_stamp_name(name, prefix):
         # raises ValueError. A sibling directory named with 5000 digits is
         # something anyone can create in the cache directory, and it made the
         # sweep die mid-run -- after the warning, before exec_gh, so gh never
-        # ran at all and the caller got an interpreter traceback (round-14
-        # review). No name this client writes comes close: window and bucket
-        # are epoch-derived, so the cap is generous by orders of magnitude and
-        # a longer field is by construction not ours.
+        # ran at all and the caller got an interpreter traceback. No name this
+        # client writes comes close: window and bucket are epoch-derived, so
+        # the cap is generous by orders of magnitude and a longer field is by
+        # construction not ours.
         len(field) <= MAX_STAMP_FIELD_DIGITS
         and field.isascii()
         and field.isdigit()
@@ -102,7 +102,7 @@ def fields_are_in_the_writers_range(window, bucket):
     perfectly and names a window one second past the ceiling the knob
     validator enforces, so this client can never write it. The sweep deleted
     that unrelated empty directory anyway, and unlinked an announced file
-    inside it on the way (round-17 review).
+    inside it on the way.
 
     The ranges are read off the WRITER rather than chosen here:
 
@@ -180,7 +180,7 @@ def remove_stale_stamp(path):
         # join followed a directory symlink, so a stamp-shaped link pointing at
         # any other directory deleted THAT directory announced file -- rmdir
         # would have refused the link a moment later, but by then the unlink
-        # had already happened somewhere else entirely (round-17 review).
+        # had already happened somewhere else entirely.
         #
         # A descriptor rather than an lstat test because the two are not the
         # same guarantee: a check followed by a path operation can be raced in
@@ -328,9 +328,9 @@ def warn_windowed(base, message):
         # announcement landed -- and leaving its marker alone meant every later
         # call in this bucket announced too: the suppression this function
         # promises would be gone for as long as the stamp stayed, which is the
-        # opposite failure from the permanent silence the age check fixed
-        # (round-16 review). Only a DIRECTORY is refreshed; an occupied name is
-        # somebody else fault and has its own report.
+        # opposite failure from the permanent silence the age check fixed. Only
+        # a DIRECTORY is refreshed; an occupied name is somebody else fault and
+        # has its own report.
         if stamp_is_a_directory(stamp):
             record_announcement(stamp)
         return

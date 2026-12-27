@@ -298,7 +298,7 @@ def _restamp(*, parent_pr: int, repo: str, head: str, override: int | None) -> i
         grades_originals=_grades_originals(pr_data, parent_pr=parent_pr),
     )
     comment = build_crosslink_comment(issue_number=number, head=head, block=block)
-    if new_body is not None:  # None: a retry, the round is already recorded (round 7 of #4704)
+    if new_body is not None:  # None: a retry, the round is already recorded (#4704)
         _gh_with_body_file(["issue", "edit", str(number), "--repo", repo], new_body, "issue")
     post_crosslink_comment(repo=repo, parent_pr=parent_pr, body=comment)
     print(number)
@@ -342,7 +342,7 @@ def _theme_restamp(
         lines = dtt.checked_lines(gh, repo, parent_pr, verdict_body(pr_data, parent_pr=parent_pr, head=head))
         section = render_section(parent=parent_pr, owner=owners[-1], source_sha=head, medium_lines=lines)
         if dtt.reuse_counted_round(gh, repo=repo, number=issue.number, row=prior_row, bodies=prior, parent=parent_pr,
-                                   source_sha=head, section=section):  # even sealed since (hstack#5481 MEDIUM 3)
+                                   source_sha=head, section=section):  # even sealed since (hstack#5481)
             return issue.number
         theme = theme_of(dtt.changed_files(gh, repo=repo, parent=parent_pr), policy)
         plan = dtt.plan_append(gh, repo=repo, theme=theme, parent=parent_pr, source_sha=head, section=section)
@@ -355,7 +355,7 @@ def _theme_restamp(
 
 
 def _grades_originals(pr_data: dict[str, object], *, parent_pr: int) -> bool:
-    """``review.grades_originals`` of the parent's BASE branch (round 8 of #4704); unreadable refuses (exit 1)."""
+    """``review.grades_originals`` of the parent's BASE branch (#4704); unreadable refuses (exit 1)."""
     base = pr_data.get("baseRefName")
     if not isinstance(base, str) or not base:
         raise RestampError(f"PR #{parent_pr} payload names no baseRefName, so review.grades_originals is unknown")

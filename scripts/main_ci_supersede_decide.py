@@ -319,8 +319,8 @@ def _plan_cancel(
         # through to the K-bounded branch below: cancelling it is a STARTED
         # cancellation that MUST count against K, exactly like in_progress
         # (else a chain already at max_cancels still cancels it, overspending
-        # K within one process — round-12 HIGH).
-        # did_start is False here (the branch guard is `not run.did_start`): a FREE reap.
+        # K within one process). did_start is False here (the branch guard is `not
+        # run.did_start`): a FREE reap.
         reap_reason = f"{run.status} {why}"
         return CancelAction(run.run_id, run.status, run.run_attempt, run.did_start, reap_reason, superseded_by)
     if run.fans_out:

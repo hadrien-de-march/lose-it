@@ -36,7 +36,7 @@ def _failure_exit_code(exc: BaseException) -> int:
     dry run, release, resume and reconcile alike. Mapping it to
     EXIT_COMMAND_FAILED on some paths and EXIT_POOL_PREFIX_UNRESOLVED on others
     breaks the distinct-status contract for exactly the callers that branch on it
-    (hstack#1508 review MEDIUM).
+    (hstack#1508).
     """
     if isinstance(exc, _seam().PoolPrefixUnresolvedError):
         return _seam().EXIT_POOL_PREFIX_UNRESOLVED
@@ -52,7 +52,7 @@ def _runner_pool_env_prefix(base_env: dict[str, str], maintain_bin: Path) -> str
     checkout, and it is the child that reads the namespace — so resolving here left
     an ambient child-prefixed root untouched while the legacy name was set to the
     lease's root, which is the split-brain the child then refuses, leaving the
-    recorded runner stopped (hstack#1508 review HIGH). The maintainer's own sibling
+    recorded runner stopped (hstack#1508). The maintainer's own sibling
     resolver is the one whose answer the child will agree with.
 
     Shells out to ``host_ci_config.sh`` rather than re-reading ``.hstack.yaml`` here:
@@ -64,7 +64,7 @@ def _runner_pool_env_prefix(base_env: dict[str, str], maintain_bin: Path) -> str
     ``<PREFIX>_RUNNERS_ROOT`` the ``runner-maintain`` child is handed, so guessing
     wrong hands it conflicting namespace values — and a yield-host dry run would
     exit 0 after that integrity failure, reporting success for a pool it never
-    identified (hstack#1508 review MEDIUM). There is no answer here that is safe to
+    identified (hstack#1508). There is no answer here that is safe to
     invent, so the failure propagates as a nonzero CLI result naming the captured
     cause.
     """
@@ -150,7 +150,7 @@ def _runner_pool_env_for_prefix(
     only ``HSTACK_HOST_CI_ENV_PREFIX`` left an ambient ``<PREFIX>_RUNNERS_ROOT``
     untouched while this set the legacy name to the lease's root. The child then saw
     two DIFFERENT roots, refused as a split-brain, and left the runner stopped
-    (hstack#1508 review HIGH). Asking the shared resolver keeps ONE definition of the
+    (hstack#1508). Asking the shared resolver keeps ONE definition of the
     prefix rather than a second, drifting copy of the YAML read.
 
     It takes the prefix rather than resolving it because resolving RUNS the
@@ -168,10 +168,10 @@ def _runner_pool_env_for_prefix(
     # Pinning only the roots left the CHILD to resolve the namespace itself, and
     # its resolver reads `.hstack.yaml` — so a config that became unreadable
     # after the first stop failed the second stop AND the rollback start, which
-    # is the hstack#1523 wedge one level down the call chain (hstack#1508 review
-    # round 14 HIGH). With this set, `resolve_runner_pool_env_prefix` in the
-    # child returns before it reads any file, so recovery depends on nothing the
-    # forward path has not already resolved.
+    # is the hstack#1523 wedge one level down the call chain (hstack#1508). With
+    # this set, `resolve_runner_pool_env_prefix` in the child returns before it
+    # reads any file, so recovery depends on nothing the forward path has not
+    # already resolved.
     #
     # EVERY name in that resolver's precedence chain is overwritten, not just the
     # bootstrap override. `HOST_CI_ENV_PREFIX` OUTRANKS

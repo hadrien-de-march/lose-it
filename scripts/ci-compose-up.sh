@@ -32,6 +32,8 @@
 # Env:
 #   CI_SUBNET                  (required) initial /28, e.g. 198.18.3.16/28
 #   CI_DB_PORT, CI_REDIS_PORT  passed through to compose as DB_PORT/REDIS_PORT
+#   CI_COMPOSE_RESOLVED_ENV    optional file that receives the final CI_DB_PORT, CI_REDIS_PORT and CI_SUBNET of a
+#                              healthy stack; naming it also lets an occupied host port advance to the next one
 #   CI_COMPOSE_UP_ATTEMPTS     default 6
 #   CI_NET_LOCK_DIR            default /tmp/<slug>-ci-netcreate.lock (repo.slug,
 #                              baked by hstack sync; one lock per repo on a host)
@@ -40,6 +42,17 @@
 #
 # Exit 0 on a healthy stack; non-zero (loud) after exhausting attempts.
 set -euo pipefail
+
+# The file of an earlier run goes before anything else can fail: a gate that finds one reads the ports of a stack that
+# is up. A file that cannot be replaced is refused and left alone.
+resolved_env="${CI_COMPOSE_RESOLVED_ENV:-}"
+if [ -n "$resolved_env" ]; then
+  if [[ -L "$resolved_env" || ( -e "$resolved_env" && ! -f "$resolved_env" ) || ! -d "$(dirname -- "$resolved_env")" ]]; then
+    echo "ci-compose-up: ERROR: CI_COMPOSE_RESOLVED_ENV='$resolved_env' must be a plain file in an existing directory (no symlink)" >&2
+    exit 2
+  fi
+  rm -f -- "$resolved_env"
+fi
 
 compose_file="${1:?usage: ci-compose-up.sh <compose-file>}"
 attempts="${CI_COMPOSE_UP_ATTEMPTS:-6}"
@@ -64,11 +77,15 @@ cleanup_script="${CI_CLEANUP_SCRIPT:-${script_dir}/cleanup-ci-docker-state.sh}"
 # start unlabelled and recreate the leak this helper is preventing.
 compose_args=(-f "$compose_file")
 _gc_override=""
+_resolved_candidate=""
 
 # shellcheck disable=SC2329  # invoked by trap
 _cleanup_gc_override() {
   if [[ -n "${_gc_override:-}" ]]; then
     rm -f "$_gc_override" 2>/dev/null || true
+  fi
+  if [[ -n "$_resolved_candidate" ]]; then
+    rm -f -- "$_resolved_candidate"
   fi
 }
 trap _cleanup_gc_override EXIT
@@ -160,6 +177,52 @@ _gc_write_label_override() {
   fi
 }
 
+# --- resolved endpoints. A host port that another stack holds is replaced by the next one ONLY when the caller
+# named a file to read the final ports from. Any other caller would connect its tests to whoever holds the port
+# it asked for, so it keeps the plain retry on the same ports.
+
+# Refuse ports that cannot be counted up, before any stack exists.
+_check_countable_ports() {
+  local name
+  for name in CI_DB_PORT CI_REDIS_PORT; do
+    if ! [[ "${!name}" =~ ^[1-9][0-9]{0,4}$ ]] || (( ${!name} > 65535 )); then
+      echo "ci-compose-up: ERROR: $name='${!name}' must be a port number from 1 to 65535" >&2
+      exit 2
+    fi
+  done
+  if [ "$CI_DB_PORT" = "$CI_REDIS_PORT" ]; then
+    echo "ci-compose-up: ERROR: CI_DB_PORT and CI_REDIS_PORT are both $CI_DB_PORT; two services cannot publish one host port" >&2
+    exit 2
+  fi
+}
+
+# Written beside the target and renamed, so a reader sees the whole file or none.
+_publish_resolved_env() {
+  _resolved_candidate="${resolved_env}.candidate.$$"
+  if ! (umask 077 && printf 'CI_DB_PORT=%s\nCI_REDIS_PORT=%s\nCI_SUBNET=%s\n' \
+          "$CI_DB_PORT" "$CI_REDIS_PORT" "$CI_SUBNET" > "$_resolved_candidate") \
+      || ! mv -f -- "$_resolved_candidate" "$resolved_env"; then
+    echo "ci-compose-up: ERROR: the stack is up, but its ports could not be written to CI_COMPOSE_RESOLVED_ENV='$resolved_env'" >&2
+    return 1
+  fi
+}
+
+# Move the port variable $1 to the next number that is not $2 when a line of the docker output $3 says it is taken.
+_rotate_busy_port() {
+  local name="$1" old="${!1}" other="$2" busy next
+  busy="$(grep -iE 'port is already allocated|address already in use' <<<"$3")" || [ $? -eq 1 ]
+  [[ "$busy" =~ :${old}([^0-9]|$) ]] || return 0
+  next=$(( old >= 65535 ? 20000 : old + 1 ))
+  if [ "$next" = "$other" ]; then
+    next=$(( next >= 65535 ? 20000 : next + 1 ))
+  fi
+  printf -v "$name" '%s' "$next"
+  echo "ci-compose-up: ${name} ${old} is occupied — advancing to ${next}" >&2
+}
+
+if [ -n "$resolved_env" ]; then
+  _check_countable_ports
+fi
 _build_gc_label_override
 
 # --- /28 ring over 198.18.0.0/15: index in [0,8192) <-> 198.A.B.C/28 ----
@@ -288,14 +351,23 @@ for (( attempt = 1; attempt <= attempts; attempt++ )); do
     out="${out}"$'\n'"${out2}"
   fi
 
-  [ "$rc" -eq 0 ] && exit 0
+  if [ "$rc" -eq 0 ]; then
+    if [ -n "$resolved_env" ]; then
+      _publish_resolved_env || exit 1
+    fi
+    exit 0
+  fi
 
   # A subnet/network-setup conflict → advance to the next /28 and retry.
   if printf '%s' "$out" | grep -qiE 'pool overlaps|overlaps with other|failed to set up container networking|all predefined address pools'; then
     index=$(( index + 1 ))
     echo "ci-compose-up: network conflict — advancing to next /28 (index ${index})" >&2
   fi
-  # Pass the same DB_PORT/REDIS_PORT so a compose file that interpolates
+  if [ -n "$resolved_env" ]; then
+    _rotate_busy_port CI_DB_PORT "$CI_REDIS_PORT" "$out"
+    _rotate_busy_port CI_REDIS_PORT "$CI_DB_PORT" "$out"
+  fi
+  # Pass DB_PORT/REDIS_PORT so a compose file that interpolates
   # them still parses during cleanup; surface (don't swallow) failures.
   if ! DB_PORT="$CI_DB_PORT" REDIS_PORT="$CI_REDIS_PORT" \
        docker compose "${compose_args[@]}" down -v --remove-orphans 2>&1; then

@@ -134,7 +134,7 @@ def _decide_from_evidence(
         # unproven identity is two facts about how blind this run was, and
         # reporting only the identity hid the failed probe, its return code
         # and its stderr from the operator -- the same drop this PR exists to
-        # end, one branch to the right (review round 2 of hstack#1542).
+        # end, one branch to the right (hstack#1542).
         return _seam()._Observation(
             "", _seam()._also(identity_changed, _seam()._unread_sources_note(evidence)), "", True
         )

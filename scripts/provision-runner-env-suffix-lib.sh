@@ -13,27 +13,26 @@
 # ``LANG`` (and everything else) it had inherited -- silently, because every
 # step succeeded, and lastingly, because only a re-REGISTRATION makes
 # ``config.sh`` append its block again and the refresh path merely restarts the
-# listener (round-22 review of hstack#1727).
+# listener (hstack#1727).
 #
 # Its own carrier because ``provision-runner-env-lib.sh`` was at its 400-line
-# cap, and the round before this one paid for a comment by compressing earlier
-# comments of its own. Shaving a fourth time to make room for a behaviour fix
+# cap, and its comments had been compressed three times to stay under it.
+# Shaving a fourth time to make room for a behaviour fix
 # is how the reasoning in a file gets spent on its line count.
 
 # --- the stamp: reading it back ---------------------------------------------
-# Moved from ``provision-runner-env-lib.sh`` when round 34 pushed that carrier
-# back to its 400-line cap, along the seam this file already draws: it owns
-# every function that WRITES a stamp, the first caller below is its own, and
-# the shell resolves calls at runtime so source order is unaffected.
+# Moved from ``provision-runner-env-lib.sh`` when that carrier reached its
+# 400-line cap, along the seam this file already draws: it owns every function
+# that WRITES a stamp, the first caller below is its own, and the shell
+# resolves calls at runtime so source order is unaffected.
 
 # Read the first ``size`` bytes of ``target`` into ``out``, capturing the
 # reason on stderr. ONE reader, because the interesting case is a special one
 # and history shows it gets special-cased in one caller and forgotten in the
 # next: ``head -c 0`` is not "read nothing" on macOS, it is ``head: illegal
 # byte count -- 0``, so an empty ``--env-file`` -- which this script accepts --
-# made an unguarded reader refuse a perfectly valid refresh (round-4 review of
-# hstack#1727, after round 14 fixed the first instance). Returns head's
-# status; the caller phrases its own refusal.
+# made an unguarded reader refuse a perfectly valid refresh (hstack#1727).
+# Returns head's status; the caller phrases its own refusal.
 read_env_prefix() {
   local target="$1" size="$2" out="$3" err="$4" rc=0
   if [ "$size" -eq 0 ]; then
@@ -117,7 +116,7 @@ _quiet_env_appended_suffix() {
   [ -f "$target" ] || return 0
   # No ADOPT_ENV exit: --adopt-env overrides only an UNSTAMPED target, for which
   # the line above already returns. A stamped block is provable, so it is kept
-  # (agent-review HIGH on hstack#1727).
+  # (hstack#1727).
   recorded="$(cat "$digest_file")" \
     || die "could not read ${digest_file} to find where this provisioner's own bytes end in ${target}."
   digest="${recorded%% *}"
@@ -131,7 +130,7 @@ _quiet_env_appended_suffix() {
   # block to keep", so an integrity failure in this provisioner OWN record was
   # indistinguishable from a fresh write -- the runner restarted without the
   # environment config.sh had appended, and every step reported success
-  # (round-25 review of hstack#1727).
+  # (hstack#1727).
   if ! is_plain_whole_number "$size"; then
     ENV_SUFFIX_LOST_REASON="${digest_file} records a byte count this run cannot read as a whole number (${size}); it was well-formed when this run validated it, so it changed underneath. The boundary between this provisioner bytes and the block config.sh appends cannot be located, so ${target} is being rewritten from the source WITHOUT that block, which config.sh re-appends at the next registration; until then this runner starts without the environment it had inherited."
     return 2
@@ -165,7 +164,7 @@ env_appended_suffix() {
 # An empty stamp is not "no stamp": the next run parses it, finds neither a
 # digest nor a byte count, and refuses the runner as malformed -- a healthy
 # runner turned unprovisionable by a failure in the step that was only meant to
-# describe it (round-24 review of hstack#1727).
+# describe it (hstack#1727).
 #
 # Staged beside the target rather than in ``$TMPDIR`` so the replacement is a
 # same-directory rename, which is atomic; a cross-device ``mv`` is a copy and
@@ -183,7 +182,7 @@ record_environment_stamp() {
   # The stamp is HANDED IN, already computed from the bytes the caller staged.
   # It used to be derived here from the source file, which meant the record
   # described whatever the source held at THIS moment rather than what was
-  # actually written (round-27 review of hstack#1727).
+  # actually written (hstack#1727).
   printf '%s\n' "$stamp" > "$staged" \
     || { rm -f "$staged"; die "could not write the environment stamp to ${staged}; ${digest_file} still holds the last one this run verified, and is left untouched."; }
   mv "$staged" "$digest_file" \
@@ -238,13 +237,13 @@ _refuse_unusable_planned_env() {
 #
 # Staged through a temp file because the normalisation is a transformation, and
 # ``install`` is what makes the destination appear complete rather than being
-# filled in view of a reader (round-11 review of hstack#1727). It lives beside
+# filled in view of a reader (hstack#1727). It lives beside
 # ``env_appended_suffix`` because the two are one operation: this function no
 # longer copies a file into place, it replaces THIS script's half of a
 # two-part file and carries the other half across.
 # Inherited records whose KEY the source now sets are DROPPED: the runner
 # applies the LAST assignment, so appended after the requested one a stale
-# inherited value won (agent-review HIGH on hstack#1727). Other inherited keys
+# inherited value won (hstack#1727). Other inherited keys
 # are kept as they were, and the stamp still covers the source prefix alone.
 #
 # Both halves are split into records by ``env_records`` -- the same rule
@@ -258,13 +257,13 @@ _refuse_unusable_planned_env() {
 # NAMED through ENVIRON, the block arrives on stdin, the result is redirected.
 # So no path is an operand -- and no retained VALUE is expanded by the shell. It
 # was, into ``filtered``, and ``set -x`` traces an assignment: a refresh under
-# ``bash -x`` printed an appended credential as ``+ filtered=TOKEN=...``
-# (agent-review HIGH, round 46). A value that only ever lives in a file cannot
-# be traced whatever flags the caller's shell carries -- which is the guarantee,
-# rather than turning the operator's tracing off.
+# ``bash -x`` printed an appended credential as ``+ filtered=TOKEN=...``. A
+# value that only ever lives in a file cannot be traced whatever flags the
+# caller's shell carries -- which is the guarantee, rather than turning the
+# operator's tracing off.
 install_env_file() {
   local source="$1" target="$2" digest_file="$3" staged="" planned=""
-  # BEFORE staging: ``install`` into a DIRECTORY exits 0 (round-18 HIGH).
+  # BEFORE staging: ``install`` into a DIRECTORY exits 0.
   require_regular_file_or_absent "$target" "the runner environment file" || :
   staged="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-env.XXXXXX")" \
     || die "could not create a temp file to stage ${source}."
@@ -278,14 +277,14 @@ install_env_file() {
   # here, and a GitHub state request sits between that judgement and this
   # install on the refresh path. A source rotated to ``PATH=/usr/bin:/bin`` in
   # that window installed clean, restarted clean, and came up online with no
-  # ``gh`` on the PATH its jobs would run under (agent-review HIGH on
-  # hstack#1727). The staged bytes are judged again and installed verbatim.
+  # ``gh`` on the PATH its jobs would run under (hstack#1727). The staged bytes
+  # are judged again and installed verbatim.
   _refuse_unusable_planned_env "$planned" "$source" "$target" \
     || { rm -f "$staged" "$planned"; die "refusing to install ${target}: the environment it would be replaced with is unusable (see above); the previous environment is unchanged."; }
   # Stamped from the staged SOURCE half, before anything else touches it: these
   # are exactly the bytes about to become this script's half of ``$target``, so
   # the record cannot describe a version of the source that was never installed
-  # (round-27 review of hstack#1727 -- no ordering of two reads fixes that, only
+  # (hstack#1727 -- no ordering of two reads fixes that, only
   # reading once does). Computed BEFORE the install, so a stamp that cannot be
   # produced stops the run with the previous environment and the previous record
   # both in place.
@@ -321,8 +320,8 @@ env_bytes_stamp() {
   # No pipelines in either half. Every caller runs this inside a command
   # substitution or on the left of an OR-list, so ``errexit`` is suspended and a
   # lost status becomes an EMPTY field -- a blank digest that later compares
-  # equal against another unhashable target (round 14), or a blank length that
-  # a later run reads as current (round 17).
+  # equal against another unhashable target, or a blank length that
+  # a later run reads as current.
   digest="$(_sha256_of_file "$body")" || die "could not compute a SHA-256 of ${body} to stamp it; refusing to record a stamp this run could not compute."
   size="$(wc -c < "$body")" || die "could not measure ${body} to stamp it."
   # Native expansion, not ``| tr``: ``wc -c`` emits spaces and digits, which
@@ -338,7 +337,7 @@ env_file_stamp() {
   # short and the digest was of a different string. A target edited to
   # ``FOO=barX`` still matched the seven-byte prefix of ``FOO=bar\n``, so a
   # corrupted runner environment was reported current and never repaired
-  # (round-14 review of hstack#1727).
+  # (hstack#1727).
   work="$(mktemp -d "${TMPDIR:-/tmp}/hstack-runner-envstamp.XXXXXX")" || die "could not create a temp directory in ${TMPDIR:-/tmp} to stamp ${source}."
   normalised_env_file "$source" > "${work}/body" || { rm -rf "$work"; die "could not read ${source} to stamp it."; }
   stamp="$(env_bytes_stamp "${work}/body")" || { rm -rf "$work"; die "could not stamp the normalised ${source}."; }
@@ -353,7 +352,7 @@ env_file_stamp() {
 # for every unequal sidecar -- and a truncated or garbled stamp is unequal to
 # everything. So a corrupted integrity record made an applied run rewrite
 # ``.env`` and restart the listener, reporting success, on the strength of a
-# file it could not read as a stamp at all (round-16 review of hstack#1727).
+# file it could not read as a stamp at all (hstack#1727).
 # "Cannot establish" is a refusal that names the file, exactly as an UNREADABLE
 # sidecar and an UNSTAMPED ``.env`` already are; the three states now give the
 # same kind of answer instead of two refusals and one guess.
@@ -380,7 +379,7 @@ _refuse_malformed_stamp() {
   # count is not a stamp this provisioner wrote -- and it is the operand of
   # ``$(( size + 1 ))`` where the suffix is split off, so ``010`` would splice
   # two of THIS script's bytes into the block config.sh appended, and ``08``
-  # would abort the shell (round-23 review of hstack#1727).
+  # would abort the shell (hstack#1727).
   is_plain_whole_number "$size" || _die_malformed_stamp "$file" "$target" "$recorded"
 }
 
@@ -388,7 +387,7 @@ _refuse_malformed_stamp() {
 _die_malformed_stamp() {
   # Quoted back BOUNDED: an unparseable stamp is diagnosed from its opening
   # bytes, and echoing the rest turns a diagnostic into an exfiltration channel.
-  # Second layer -- the symlink itself is refused before the read (round-20).
+  # Second layer -- the symlink itself is refused before the read.
   local shown="${3:0:120}"
   [ "${#3}" -le 120 ] || shown="${shown}... (truncated; ${#3} bytes total)"
   die "the environment stamp ${1} is malformed: it reads '${shown}', not the '<64 hex digits> <byte count>' that env_file_stamp writes. A stamp this run cannot parse records nothing, so it can report ${2} neither as current NOR as drifted -- and treating it as drift would rewrite ${2} and restart the listener on the strength of an unreadable integrity record. Remove ${1} and re-run with --adopt-env to force-rewrite ${2} from the source, or remove ${2} to provision the environment fresh."

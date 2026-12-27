@@ -41,6 +41,7 @@ from check_platform.room_listeners import Rooms, RoomState, shared_room
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 110
 NONE_ROW = "room_answer_latency"
 ROW_PREFIX = "room_answer_latency/"
 WINDOW = timedelta(hours=24)
@@ -231,11 +232,10 @@ def _row(ctx: Context, item: RoomListener, rooms: Rooms) -> Row:
     return grade(item, state, ctx)
 
 
-def collect(ctx: Context, rooms: Rooms | None = None) -> list[Row]:
-    """One row per ``room_listeners`` entry; ``rooms`` is the hub reads already made this run (shared), the failed
+def collect(ctx: Context) -> list[Row]:
+    """One row per ``room_listeners`` entry; ``ctx.rooms`` holds the hub reads already made this run, the failed
     ones included."""
     if not ctx.board.room_listeners:
         return [Row(NONE_ROW, SECTION, Status.NA, "no room declared (check_platform.room_listeners)", "no target")]
-    shared = {} if rooms is None else rooms
     return [row for item in ctx.board.room_listeners
-            for row in guarded(_row_id(item), SECTION, TARGET, lambda item=item: _row(ctx, item, shared))]
+            for row in guarded(_row_id(item), SECTION, TARGET, lambda item=item: _row(ctx, item, ctx.rooms))]

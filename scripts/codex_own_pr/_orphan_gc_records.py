@@ -33,8 +33,7 @@ class TerminationResult:
     # at signal time and it then died (or died after we'd confirmed it). False
     # for the "already gone or recycled" paths where the live PID was NOT
     # confirmed to be our daemon — its leases must NOT be swept by PID, because
-    # the PID may have been recycled to a different live writer (hstack#1122
-    # follow-up 2 review MEDIUM).
+    # the PID may have been recycled to a different live writer (hstack#1122).
     terminated: bool = False
     # True when the probe positively confirmed the orphan LOOP is no longer
     # running as our codex-loop daemon (pid gone, or recycled to an unrelated

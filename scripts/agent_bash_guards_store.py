@@ -11,7 +11,7 @@ REFUSED, by whatever wrapper, assignment, substitution or nested shell the text 
 * a command that names the folder or a file in it, unless it shows names only; a ``<`` from one of its files; the code
   of an interpreter (``python3 -c``, a heredoc) that names it; a recursive read (``grep -r``, ``tar``) of a parent of
   the folder, when the folder exists. A relative path, a ``cd``, a variable set in the same command, a wildcard and a
-  link on the disk are followed.
+  link on the disk are followed. What a subshell sets ends with it, where the text shows its end (:func:`_scoped`).
 
 ALLOWED: ``hstack secret run``, whose command is read like any other; the same ``security`` commands without ``-w`` and
 ``-g``, which show attributes and no value; ``ls`` of the folder; a search for these words in other files.
@@ -61,6 +61,8 @@ _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # Commands that run a string they are given; the sentences any other command is given are left alone.
 _RUNS_A_STRING = frozenset({"watch", "su", "tmux", "screen", "script", "env", "parallel", "trap", "alias", "xargs",
                             "flock", "docker", "podman", "nerdctl", "docker-compose", "kubectl", "oc"})
+# What ends a compound command whose output may go on into a pipe.
+_ENDS_A_GROUP = frozenset({"}", "done", "fi", "esac"})
 _UNREADABLE = "a command this guard cannot read, which names the store"
 
 
@@ -255,6 +257,32 @@ def _check_piece(before: str, piece: str, found: list[_Substitution], state: _Sc
     return named
 
 
+def _scoped(text: str, pieces: list[tuple[str, str]]) -> bool:
+    """Whether each parenthesis outside quotes opens or closes a subshell, and no group of commands feeds a pipe. If
+    not, a ``cd`` in a subshell counts for the commands after it too, which errs closed: a lone parenthesis may belong
+    to a ``case`` pattern or a comment, and a group may hand paths into the folder on to a reader."""
+    depth = 0
+    for (before, piece), (following, _piece) in zip(pieces, [*pieces[1:], ("", "")]):
+        depth += (before == "(") - (before == ")")
+        ends_group = before == ")" or bool(_ENDS_A_GROUP.intersection(piece.split()[:1]))
+        if depth < 0 or (ends_group and following == "|"):
+            return False
+    return depth == 0 and not re.search(r"(?:^|\s)#", text)
+
+
+def _check_pieces(text: str, found: list[_Substitution], script: _Script) -> bool:
+    """:func:`_check_piece` for each command of ``text``, in order; whether one names the folder."""
+    pieces = split_pieces(text)
+    scoped, outer, named = _scoped(text, pieces), [], False
+    for before, piece, _raw in piped_stages([(before, piece, False) for before, piece in pieces]):
+        if scoped and before == "(":
+            outer.append((script.store, dict(script.values)))
+        elif scoped and before == ")":
+            script.store, script.values = outer.pop()
+        named = _check_piece(before, piece, found, script) or named
+    return named
+
+
 def _check_script(script: _Script) -> bool:
     """Raise :class:`StoreRead` when ``script`` reads the store, or cannot be read and names it; else whether one of
     its commands names the folder, so that its output may be a path into it."""
@@ -263,8 +291,7 @@ def _check_script(script: _Script) -> bool:
         if script.depth > _MAX_DEPTH:
             raise ShellReadError("nested too deep")
         plain, found = _numbered(_lifted(text, script.heredocs))
-        reading = [(before, piece, False) for before, piece in split_pieces(strip_heredocs(plain))]
-        return any([_check_piece(before, piece, found, script) for before, piece, _raw in piped_stages(reading)])
+        return _check_pieces(strip_heredocs(plain), found, script)
     except ShellReadError:
         if script.store.in_text(text):
             raise StoreRead(_UNREADABLE) from None

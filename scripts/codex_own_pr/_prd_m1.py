@@ -85,7 +85,7 @@ def _resolve_gh_config_dir(repo_root: str, helper: Path) -> Path:
         # once-per-process (hstack#1050); a present-but-broken
         # ``hstack.daemon_gh_config`` (missing transitive dep, removed
         # symbol) stays loud so a genuinely broken install is not silenced
-        # as "vendored mode" (hstack#1055 — #1053 review MEDIUM).
+        # as "vendored mode" (hstack#1055 — #1053).
         if is_expected_missing_hstack(exc):
             note_optional_hstack_unavailable("gh-config isolation", exc)
         else:
@@ -284,7 +284,7 @@ def _register_with_registry(self: PRDaemon) -> None:
             # ``hstack.registry`` IS present but its import failed for
             # another reason (missing transitive dep, removed symbol).
             # That is NOT the expected vendored-mode condition (hstack#1055
-            # — #1053 review MEDIUM), so keep the loud diagnostic rather
+            # — #1053), so keep the loud diagnostic rather
             # than silencing a genuinely broken install as "vendored".
             _warn_registry_failure(exc)
         self._registry_daemon_id = None

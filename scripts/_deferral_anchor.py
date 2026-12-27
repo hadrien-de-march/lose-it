@@ -7,7 +7,7 @@ was observable.
 - No matching review was edited in place: the anchor is the EARLIEST creation time, inclusive, so a pure
   duplicate rerun of the same findings keeps an earlier deferral valid (hstack#461).
 - One was edited: the anchor is the LATEST last-modified time, strict, because an edit could have changed
-  the findings at that second (hstack#481, hstack#1428 round 5).
+  the findings at that second (hstack#481, hstack#1428).
 
 A newer same-head verdict whose MEDIUM section differs is a new findings set: it is not "matching", so its
 own creation time becomes the anchor and an older cross-link no longer counts. ``guarded-gh-pr-merge.sh``

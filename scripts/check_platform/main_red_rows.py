@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # the rolling issue's own module: a repository without the wo
     from main_red_state import Cleared, Entry, Ledger, Where
 
 SECTION = "main"
+PLACE = 20
 RECORD_ROW = "main_red/record"
 ISSUE_ROW = "main_red/issue"
 JOB_TARGET = "no judged job red on the default branch"

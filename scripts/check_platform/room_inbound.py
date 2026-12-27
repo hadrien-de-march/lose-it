@@ -38,6 +38,7 @@ from check_platform.room_delivery import channels_root
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 
 SECTION = "host"
+PLACE = 130
 ROW_PREFIX = "room_inbound/"
 HEALTH_FILE = "inbound.json"
 #: The mirror long-polls for 25 s, so a healthy mirror answers well inside this; override with the variable below.

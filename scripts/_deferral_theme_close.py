@@ -246,7 +246,7 @@ def body_prose(body: str) -> str:
 
     A blockquote runs from a ``>`` line to the next blank line: a later line without its own ``>`` is a LAZY
     continuation of the quoted paragraph (CommonMark), so it stays quoted (hstack#5642). THE prose every
-    declaration of a follow-up's body is read from: its ``Sections:`` line (grading AND ticking, #5647 round 2)
+    declaration of a follow-up's body is read from: its ``Sections:`` line (grading AND ticking, #5647)
     and its partial tracker references (``_theme_inventory_scope.partial_tracker_numbers``). A fenced block ends
     a quote too (``keep_block_boundaries``, hstack#5651): the prose after a fenced example is never quoted. Nor is
     the prose after an indented example that holds a ``>``: both are read in one pass, so code opens no quote."""
@@ -303,7 +303,7 @@ def _tracker_problems(state: SectionState, declared: frozenset[int], *, closing:
     still lands on this tracker (hstack#5594). Sections a CLOSE leaves unticked are no problem either: the close is
     one-shot (OPERATOR RULING 2026-12-01, DECIDED on hadrien-de-march/QuantTradingPoule#18222, hstack#5572), but
     each tracker a PR closes must hold at least one of its declared sections: the union check of
-    :func:`follow_up_refusal` alone would let a PR close a second tracker it names no section of (#5573 round 1)."""
+    :func:`follow_up_refusal` alone would let a PR close a second tracker it names no section of (#5573)."""
     if state.sealed_by is None and closing:
         # An unsealed tracker still takes sections: one appended after this check passed would be closed unseen.
         return [f"theme tracker #{state.tracker} is not sealed, so it still accepts sections and closing it could "
@@ -319,7 +319,7 @@ def _tracker_problems(state: SectionState, declared: frozenset[int], *, closing:
 
 def _untracked_sections(body: str) -> str | None:
     """A ``Sections:`` line with no theme tracker to tick is refused before merge, as the watchdog refuses it after
-    (``references no tracker``); a PR with no such line is not a theme follow-up (hstack#5521 round 1)."""
+    (``references no tracker``); a PR with no such line is not a theme follow-up (hstack#5521)."""
     if not has_sections_line(body):
         return None
     return ("this PR declares `Sections:` but references no theme tracker, so the watchdog could tick none of its "

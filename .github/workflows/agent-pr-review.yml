@@ -139,7 +139,7 @@ jobs:
       # secrets, etc.) on the self-hosted reviewer host. The same
       # subdir is then reused by the "Overlay main's reviewer" step
       # below to source the canonical agent-review.sh and prompt.
-      # Origin: agent-review HIGH on PR #645.
+      # Origin: PR #645.
       - name: Checkout main's trusted scripts (cannot be modified by the PR)
         if: steps.meta.outputs.should_run == 'true'
         uses: actions/checkout@v4
@@ -172,7 +172,7 @@ jobs:
         # ``scripts/ci-preflight-sweep.sh`` so a malicious PR cannot
         # tamper with the sweep script and run arbitrary code on the
         # self-hosted reviewer before the self-approval guard
-        # activates. Origin: agent-review HIGH on PR #645.
+        # activates. Origin: PR #645.
         if: steps.meta.outputs.should_run == 'true'
         run: |
           if [[ -x _reviewer_main/scripts/ci-preflight-sweep.sh ]]; then
@@ -233,7 +233,7 @@ jobs:
           # script. agent-review.sh resolves it at $SCRIPT_DIR, which is this
           # directory, so without this copy a policy synced into the consumer
           # is INERT in every real run and the review silently keeps the
-          # built-in defaults (agent-review HIGH on hstack#1904). Read from
+          # built-in defaults (hstack#1904). Read from
           # main, never from the PR head: a PR must not be able to choose the
           # reviewers or raise the effort ceiling that judges it. The file is
           # OPTIONAL — a consumer that has not synced one simply has none.
@@ -422,7 +422,7 @@ jobs:
         # review). KLLM carried this in a consumer overlay before it was
         # promoted here.
         if: steps.meta.outputs.should_run == 'true' && steps.wheel_fallback.outputs.enabled == 'true'
-        uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4 (pinned to a commit SHA: a token-backed step follows, so a mutable tag is a supply-chain risk — hstack#1268 review HIGH)
+        uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4 (pinned to a commit SHA: a token-backed step follows, so a mutable tag is a supply-chain risk — hstack#1268)
 
       - name: Run agent review cascade
         if: steps.meta.outputs.should_run == 'true'

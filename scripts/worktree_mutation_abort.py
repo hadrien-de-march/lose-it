@@ -55,7 +55,7 @@ def _cancel_mutation_subprocess(child: subprocess.Popen[str]) -> None:
 # which releases the mutex for the survivors too: `fork` SHARES the open file
 # description an `flock` lives on. A cancellation is preserved, not replaced --
 # `SystemExit` and `KeyboardInterrupt` are not `Exception` and are already
-# unrecoverable (agent-review HIGH on hstack#1802 round 9).
+# unrecoverable (hstack#1802).
 def _abort_unless_shutdown_is_proven(child: subprocess.Popen[str], argv: list[str],
                                      exc: BaseException) -> NoReturn:
     _cancel_mutation_subprocess(child)

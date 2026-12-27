@@ -39,6 +39,7 @@ from check_platform.context import Context, guarded
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 
 SECTION = "host"
+PLACE = 120
 NONE_ROW = "room_delivery"
 ROW_PREFIX = "room_delivery/"
 SENDS_FILE = "sends.jsonl"

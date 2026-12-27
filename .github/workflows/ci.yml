@@ -65,8 +65,7 @@ on:
 
 # Default permissions: read-only. Individual jobs that need write scope
 # (agent-review posts PR comments) set their own stricter permissions below.
-# Addresses agent-review HIGH finding: avoid giving every job write access to
-# the GITHUB_TOKEN.
+# Avoid giving every job write access to the GITHUB_TOKEN.
 permissions:
   contents: read
 
@@ -639,7 +638,7 @@ jobs:
             # on the wrong SHA and the PR head would KEEP its stale checks —
             # silently defeating the whole point. Fail loud with the correct
             # invocation so the operator re-dispatches on the head branch
-            # (hstack#1126 review MEDIUM).
+            # (hstack#1126).
             if [ "$RUN_SHA" != "$head" ]; then
               echo "::error::workflow_dispatch ran on SHA $RUN_SHA but PR #$num head is $head. Check results attach to the run's ref SHA, so they would NOT land on the PR head (it would keep stale checks). Re-dispatch ON the PR's head branch: gh workflow run ci.yml --repo $REPO --ref <pr-head-branch> -f pr=$num" >&2
               exit 1
@@ -756,7 +755,7 @@ jobs:
             # on the wrong SHA and the PR head would KEEP its stale checks —
             # silently defeating the whole point. Fail loud with the correct
             # invocation so the operator re-dispatches on the head branch
-            # (hstack#1126 review MEDIUM).
+            # (hstack#1126).
             if [ "$RUN_SHA" != "$head" ]; then
               echo "::error::workflow_dispatch ran on SHA $RUN_SHA but PR #$num head is $head. Check results attach to the run's ref SHA, so they would NOT land on the PR head (it would keep stale checks). Re-dispatch ON the PR's head branch: gh workflow run ci.yml --repo $REPO --ref <pr-head-branch> -f pr=$num" >&2
               exit 1
@@ -1199,7 +1198,7 @@ jobs:
           # On workflow_dispatch, test the PR's MERGE ref (head merged with the
           # CURRENT base) — exactly what a pull_request run tests — so a
           # retargeted PR's lanes catch base-interaction failures, not just the
-          # head in isolation (hstack#1126 review HIGH). pull_request and push
+          # head in isolation (hstack#1126). pull_request and push
           # keep the default checkout. Uses ``inputs.pr`` directly (no
           # ``needs: resolve-pr``, which would skip this lane on push).
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', github.event.inputs.pr) || '' }}
@@ -1544,7 +1543,7 @@ jobs:
           # key), and follow pip -r/--requirement and -c/--constraint includes
           # RECURSIVELY: a requirements.txt that pulls in requirements/base.txt
           # or a constraints.txt must rebuild when the INCLUDED file changes,
-          # not only when the top-level file does (agent-review #1345 HIGH).
+          # not only when the top-level file does (#1345).
           # pyproject.toml carries no such includes, so include-scanning is
           # skipped for .toml inputs.
           h = hashlib.sha256()
@@ -1684,7 +1683,7 @@ jobs:
           # the cache is hand-cleared. ``set -e`` aborts the step on any
           # failed install BEFORE the sentinel is touched, and a SIGKILL
           # never reaches the touch either, so the sentinel's presence is a
-          # true "fully installed" proof. (agent-review #1345 HIGH.)
+          # true "fully installed" proof. (#1345)
           venv_ready="${venv_dir}/.hstack-venv-complete"
           # Mark the venv in use under the cache lock BEFORE the hit check, so no collector can take it
           # from here on; one that already did leaves nothing to find, and this becomes a miss (hstack#3992).
@@ -2277,7 +2276,7 @@ jobs:
         with:
           # On workflow_dispatch, lint the PR's MERGE ref (head merged with the
           # CURRENT base) — what a pull_request run lints — so a retargeted PR's
-          # shell lanes catch base-interaction issues (hstack#1126 review HIGH).
+          # shell lanes catch base-interaction issues (hstack#1126).
           # pull_request and push keep the default checkout.
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', github.event.inputs.pr) || '' }}
 
@@ -3306,7 +3305,7 @@ jobs:
           # a bootstrap resolves its verifier from the tag the HEAD pins, a consumer
           # adopting at an older release would otherwise run a verifier that cannot
           # validate the very thing this path exists to validate — a green result
-          # asserting nothing, which is what hstack#1660 round 2 already had to fix
+          # asserting nothing, which is what hstack#1660 already had to fix
           # once. Refuse instead, and name the remedy (hstack#1660).
           if [[ "${HSTACK_BOOTSTRAP:-}" == "true" ]] && ! grep -Fxq -- "$bootstrap_contract" "$verifier"; then
             echo "managed-drift-guard: this is a first adoption, but the verifier at target v${head_pin} predates first-adoption render validation (no '${bootstrap_contract}' marker). Its no-base-ledger branch exits 0 without validating the render, so a green guard here would assert nothing. Pin an hstack version that carries first-adoption-v1." >&2
@@ -3465,7 +3464,7 @@ jobs:
     # ``resolve-pr`` is listed too: ``managed-drift-guard`` (and agent-review)
     # ``needs: resolve-pr``, so a resolve-pr FAILURE would skip drift-guard and
     # — without resolve-pr in this gate — publish a GREEN gate with the drift
-    # guard never run (hstack#1126 review MEDIUM). Aggregating resolve-pr's
+    # guard never run (hstack#1126). Aggregating resolve-pr's
     # result closes that bypass (a resolve-pr failure now fails the gate).
     # The base rule skips the test aggregate. Merge admission still requires
     # exact-head quality, managed drift and Agent Review.
@@ -3619,7 +3618,7 @@ jobs:
         # success|skipped: it is skipped on push (its own ``if``) but on a
         # PR/dispatch a resolve-pr FAILURE must fail the gate, because
         # drift-guard ``needs: resolve-pr`` and would otherwise be silently
-        # skipped into a green gate (hstack#1126 review MEDIUM).
+        # skipped into a green gate (hstack#1126).
         #
         # LEGIBILITY (hstack#1228 follow-up): when a lane's own step fails it
         # runs ``gh run cancel`` (fail-fast to free sibling self-hosted
@@ -3823,8 +3822,7 @@ jobs:
     # setup, checkout, verdict publication, and cleanup outside that budget.
     timeout-minutes: 40
     needs: [resolve-review-pr]
-    # Job-level guard: only run on non-draft PRs. Addresses agent-review
-    # MEDIUM finding: step-level draft skip didn't prevent later steps from
+    # Job-level guard: only run on non-draft PRs. Step-level draft skip didn't prevent later steps from
     # running. Runs on pull_request AND manual workflow_dispatch (hstack#1126)
     # so a retargeted PR can be re-reviewed on its new base; the draft guard
     # reads the event field on pull_request and the resolve-review-pr output
@@ -3851,9 +3849,8 @@ jobs:
       !cancelled()
       && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.resolve-review-pr.result == 'success'))
       && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'workflow_dispatch' && needs.resolve-review-pr.outputs.is_draft != 'true')
-    # Scoped write permissions only for this job. Addresses agent-review
-    # HIGH finding: workflow-level write grants were over-privileged for
-    # the quality/shellcheck/ci jobs.
+    # Scoped write permissions only for this job. Workflow-level write
+    # grants were over-privileged for the quality/shellcheck/ci jobs.
     permissions:
       contents: read
       pull-requests: write
@@ -3916,7 +3913,7 @@ jobs:
       # secrets, etc.) on the self-hosted reviewer host. The same
       # subdir is then reused by the "Overlay main's reviewer" step
       # below to source the canonical agent-review.sh and prompt.
-      # Origin: agent-review HIGH on PR #645.
+      # Origin: PR #645.
       - name: Checkout main's trusted scripts (cannot be modified by the PR)
         uses: actions/checkout@v4
         with:
@@ -3966,9 +3963,9 @@ jobs:
             # or unreadable, git prints nothing on stdout and exits non-zero,
             # and this step then announced the transitional skip and exited 0
             # — the workspace-shape guard silently not run, on exactly the
-            # runs where something is already wrong (agent-review MEDIUM on
-            # hstack#1818). Empty output is only meaningful once the query is
-            # known to have succeeded.
+            # runs where something is already wrong (hstack#1818). Empty
+            # output is only meaningful once the query is known to have
+            # succeeded.
             shape_probe_err="$(mktemp)"
             shape_probe_rc=0
             shape_tracked="$(git -C _reviewer_main ls-files -- scripts/ci-workspace-shape-guard.sh 2>"${shape_probe_err}")" || shape_probe_rc=$?
@@ -3996,7 +3993,7 @@ jobs:
         # ``scripts/ci-preflight-sweep.sh`` so a malicious PR cannot
         # tamper with the sweep script and run arbitrary code on the
         # self-hosted reviewer before the self-approval guard
-        # activates. Origin: agent-review HIGH on PR #645.
+        # activates. Origin: PR #645.
         run: |
           if [[ -x _reviewer_main/scripts/ci-preflight-sweep.sh ]]; then
             bash _reviewer_main/scripts/ci-preflight-sweep.sh
@@ -4076,7 +4073,7 @@ jobs:
           # script. agent-review.sh resolves it at $SCRIPT_DIR, which is this
           # directory, so without this copy a policy synced into the consumer
           # is INERT in every real run and the review silently keeps the
-          # built-in defaults (agent-review HIGH on hstack#1904). Read from
+          # built-in defaults (hstack#1904). Read from
           # main, never from the PR head: a PR must not be able to choose the
           # reviewers or raise the effort ceiling that judges it. The file is
           # OPTIONAL — a consumer that has not synced one simply has none.
@@ -4325,7 +4322,7 @@ jobs:
         # in never installs this external action — truly inert (hstack#1265;
         # token-gating per hstack#1266 review).
         if: steps.wheel_fallback.outputs.enabled == 'true'
-        uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4 (pinned to a commit SHA: a token-backed step follows, so a mutable tag is a supply-chain risk — hstack#1268 review HIGH)
+        uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4 (pinned to a commit SHA: a token-backed step follows, so a mutable tag is a supply-chain risk — hstack#1268)
 
       - name: Run agent review cascade
         env:

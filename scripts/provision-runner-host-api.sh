@@ -21,7 +21,7 @@
 # -- a half-open socket, a proxy that accepts and never answers, a DNS lookup
 # with no resolver -- is the part it does not, and one of those blocks
 # provisioning forever while the promised refusal is never reached
-# (round-27 review of hstack#1727).
+# (hstack#1727).
 #
 # Enforced here rather than with ``timeout(1)``, which macOS does not ship: this
 # template runs on the fleet's Macs, and requiring coreutils to bound a request
@@ -69,7 +69,7 @@ _lesser() {
 # termination grace is part of what a TIMED-OUT request costs, so it leaves the
 # budget BEFORE the cap rather than being spent on top of it: capping only the
 # wait let _gh_stop add the whole GH_TERM_GRACE_SECONDS after it, so a caller
-# bound of 1s took about six (agent-review MEDIUM on hstack#1727). Floored at 1,
+# bound of 1s took about six (hstack#1727). Floored at 1,
 # since a request handed zero seconds cannot answer -- so a bound shorter than
 # the grace is still overrun by it, a property of the grace, named not hidden.
 # Here rather than at the call site because the grace it subtracts is defined in
@@ -88,9 +88,9 @@ _request_budget() {
   # request runnable, and _gh_stop may then still spend the whole grace on top,
   # so RUNNER_ONLINE_TIMEOUT=1 with a 5s grace really takes about six. That is a
   # property of the grace, not of this arithmetic -- but it was only stated in a
-  # comment, so the run claimed a bound it could not keep (agent-review MEDIUM
-  # on hstack#1727 round 33). It is now SAID, once, where an operator reading
-  # the log can see which number is real.
+  # comment, so the run claimed a bound it could not keep (hstack#1727). It is
+  # now SAID, once, where an operator reading the log can see which number is
+  # real.
   if [ "$budget" -lt 1 ]; then
     budget=1
     # `${x:-0}`: under `set -u` an unset counter would ABORT inside the helper
@@ -171,11 +171,11 @@ _runner_state_reply() {
   _gh_bounded "$body" "$RUNNER_STATE_ERR_FILE" api --hostname "$GITHUB_HOST" --paginate "repos/${REPO}/actions/runners" \
     --jq ".runners[] | select(.name == \"${name}\") | \"\(.busy) \(.status)\""
   rc=$?
-  # The READ carries its own status, and losing it would be the round-17 defect
-  # in a new place: errexit is suspended here, so a ``cat`` that failed would
-  # leave the reply EMPTY, and empty is classified below as ``unregistered`` --
-  # the one answer that lets ``--replace`` claim a name out from under a live
-  # job. A response this run could not read is not a response.
+  # The READ carries its own status, and it must not be lost: errexit is
+  # suspended here, so a ``cat`` that failed would leave the reply EMPTY, and
+  # empty is classified below as ``unregistered`` -- the one answer that lets
+  # ``--replace`` claim a name out from under a live job. A response this run
+  # could not read is not a response.
   RUNNER_STATE_REPLY="$(cat "$body")" || read_rc=$?
   set -e
   [ "$read_rc" -eq 0 ] \
@@ -201,8 +201,7 @@ _runner_state_word() {
       # The OBSERVED value is recorded where ``runner_state_why`` reads, because
       # the callers diagnose every ``unknown`` as a failed API call and can
       # otherwise print only ``<no stderr>`` -- which names neither the parse
-      # failure nor the response that caused it (round-11 review of
-      # hstack#1727).
+      # failure nor the response that caused it (hstack#1727).
       printf 'the API call SUCCEEDED but its answer for %s was %s, which is none of the four states the API can legitimately produce\n' \
         "$name" "$(printf '%s' "$out" | sed 's/[^[:print:]]/?/g')" > "$RUNNER_STATE_ERR_FILE"
       echo "unknown"
@@ -226,7 +225,7 @@ runner_state() {
   # Native expansion, not ``| head -1``: this runs with errexit suspended, and a
   # head that failed would blank ``out``, which the case below reads as
   # "unregistered" -- the one answer that lets --replace claim a name out from
-  # under a live job (round-17 review of hstack#1727).
+  # under a live job (hstack#1727).
   out="${out%%$'\n'*}"
   # EXACT matches only. Prefix patterns turned any successful-but-odd response
   # into a confident answer: ``null online`` read as idle and let ``--replace``
@@ -240,7 +239,7 @@ runner_state() {
   # ``confirm_online_to_github`` asks "can the server dispatch to it", and ``true
   # offline`` is a listener that accepted a job and then DIED -- reading that as
   # proof of an online runner cleared the pending-restart marker and reported
-  # success for a runner that is gone (round-25 review of hstack#1727).
+  # success for a runner that is gone (hstack#1727).
   #
   # So the status bit is KEPT rather than folded into the answer, in a file for
   # the same reason gh stderr is: every caller reads this function through a
@@ -316,8 +315,7 @@ name_is_free_to_claim() {
 # one that inherited xtrace through ``SHELLOPTS`` or ``BASH_XTRACEFD``, printed
 # ``+ token=<the registration token>`` to stderr -- where it persists in
 # whatever captured that stream, and where it is enough for anyone reading that
-# log to register a runner of their own against the repository (agent-review
-# HIGH on hstack#1727).
+# log to register a runner of their own against the repository (hstack#1727).
 #
 # The state is REMEMBERED and put back, never cleared unconditionally: an
 # operator who asked for a trace gets the rest of their trace, exactly as the
@@ -350,7 +348,7 @@ _token_producer_succeeded() {
 # Fetched, used once, unset: never echoed, written or logged. gh's own stderr
 # IS surfaced on failure, so a 404, a rate limit and an expired login stay
 # distinguishable. It lives here because it ASKS GITHUB, this file's seam
-# (round-16 review of hstack#1727).
+# (hstack#1727).
 fetch_registration_token() {
   local err_file="$1" token rc=0 trace
   # BOTH this function and its caller guard: an assignment is traced in the
@@ -361,10 +359,10 @@ fetch_registration_token() {
   # ``--hostname``: otherwise gh talks to github.com whatever ``--github-host``
   # said, and a token minted elsewhere registers a runner that never appears.
   # BOUNDED WITHOUT A FILE: ``_gh_bounded`` captures into a temp file, which
-  # would put the token on disk (round 16). A process substitution is a
+  # would put the token on disk. A process substitution is a
   # DESCRIPTOR, ``read -t`` bounds the wait without ``timeout(1)`` (bash 3.2.57),
   # and the producer bounds ITSELF through ``_gh_wait_bounded``, since closing
-  # fd 3 does not stop gh (round 33). gh's stderr goes to ``err_file``. bash 3.2
+  # fd 3 does not stop gh. gh's stderr goes to ``err_file``. bash 3.2
   # returns 1 from ``read -t`` for a timeout AND an EOF, so the clock decides
   # which one to report rather than replacing the cause gh wrote.
   local token_fd_rc=0 token_started=0
@@ -372,7 +370,7 @@ fetch_registration_token() {
   exec 3< <(PATH="$RUNNER_PATH" gh api --hostname "$GITHUB_HOST" -X POST "repos/${REPO}/actions/runners/registration-token" --jq .token 2>"$err_file" & _gh_wait_bounded "$!" "$err_file"; printf '\n__rc=%s\n' "$?")
   read -r -t "$GH_REQUEST_TIMEOUT" token <&3 || token_fd_rc=$?
   # A gh that printed something and then FAILED returned that text as the token
-  # (agent-review MEDIUM on hstack#1727): its status is in the producer trailer.
+  # (hstack#1727): its status is in the producer trailer.
   [ -z "$token" ] || _token_producer_succeeded \
     || { printf 'the registration-token request printed output but did not succeed\n' >> "$err_file"; token=""; }
   exec 3<&-

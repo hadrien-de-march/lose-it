@@ -100,7 +100,7 @@ _loop_entry_killswitch() {
   # KeepAlive, _loop is re-entered after a previous loop exited, and that loop's
   # recorded claude children can still be running. "Nothing claimed by THIS
   # loop" is not "nothing running", so every restart reported a clean disabled
-  # state over live spend (review of hstack#1633).
+  # state over live spend (hstack#1633).
   #
   # A previous loop's children are ORPHANS by definition — their supervisor is
   # gone — so the orphan sweep is the one that can reach them.
@@ -109,7 +109,7 @@ _loop_entry_killswitch() {
   # would terminate this daemon's children, label it an operator action and
   # exit 0, hiding a broken install behind a message saying everything went as
   # intended. The poll loop draws this distinction; this gate has to draw it
-  # too (round-2 reasoning, applied to the gate round 5 added).
+  # too.
   _loop_ks_rc=0
   bash "${SCRIPT_DIR}/_own_pr_killswitch.sh" --check claude || _loop_ks_rc=$?
   if (( _loop_ks_rc != 0 && _loop_ks_rc != 3 )); then
@@ -125,7 +125,7 @@ _loop_entry_killswitch() {
       # Exit NON-ZERO, and leave the record. Sourcing the switch here exits 0,
       # so an unaccounted child produced a warning and a CLEAN stop report to
       # launchd -- which, with KeepAlive, then starts a fresh loop beside the
-      # very child this gate could not kill (review round 6 of hstack#1633).
+      # very child this gate could not kill (hstack#1633).
       log_err "kill-switch: ${TERMINATED_STRANDED_CHILDREN} child PID(s) could not be confirmed dead — the requested stop is INCOMPLETE; investigate ps -ef | grep claude"
       _record_stranded_stop "the kill-switch entry gate could not confirm ${TERMINATED_STRANDED_CHILDREN} child process(es) dead"
       exit 1

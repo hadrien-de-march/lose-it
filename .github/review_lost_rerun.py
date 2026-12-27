@@ -2,17 +2,18 @@
 
 A review whose worker crashed posts nothing, so ``review_infra_rerun`` has no verdict to act on.
 ``review_infra_rerun_tick`` calls :func:`recover` for a PR that nobody holds and whose current head has no verdict.
-Only the NEWEST review job of the head counts, and only once it and its run have ended: GitHub refuses to re-run a job
-of an open run. The re-run comes first and its record second, so a refused re-run stays possible at the next tick.
+Only the NEWEST review job of the head counts, and only once every run of its workflow on that head has ended: an open
+one can still answer, and GitHub refuses to re-run a job of an open run. The re-run comes first and its record second,
+so a refused re-run stays possible at the next tick.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import review_infra_rerun as rules
+import review_pulls_listing as listing
 
 Gh = Callable[[Sequence[str], str | None], str]
 #: The key prefix of the attempt record; ``review_infra_rerun.records`` reads it back like its own keys.
@@ -23,6 +24,8 @@ CHECK_NAMES = ("Agent PR Review", "agent-review")
 WORKFLOW = "ci.yml"
 #: How a job that died without answering ends. ``cancelled`` is somebody's decision, not a death.
 DEAD = frozenset({"failure", "timed_out"})
+#: How a job ends that was stopped or never began.
+STOPPED = frozenset({"cancelled", "skipped"})
 
 
 @dataclass(frozen=True)
@@ -35,18 +38,24 @@ class Job:
     conclusion: str
 
 
-def newest_job(gh: Gh, repo: str, head: str) -> Job | None:
-    """The newest review job of ``head``, or ``None`` when it never had one; a refused read raises. Read through the
-    Actions API: the tick's token has ``actions`` and no ``checks``, so the head's check runs answer HTTP 403."""
-    runs = gh(["api", "--paginate", f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={head}&per_page=100",
-               "--jq", ".workflow_runs[].id"], None)
-    named = " or ".join(f'.name == "{name}"' for name in CHECK_NAMES)
+def newest_job(gh: Gh, repo: str, head: str) -> Job | str | None:
+    """The newest review job of ``head``, ``None`` when it never had one, or, in words, a run that is still open.
+
+    The runs' own listing says that one is open, so the jobs of such a head are not read. A refused read, or a listing
+    that ends short of its total, raises: it is never "no job". Read through the Actions API: the tick's token has
+    ``actions`` and no ``checks``, so the head's check runs answer HTTP 403.
+    """
+    path = f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={head}&per_page=100"
+    runs = listing.counted(gh, path, "workflow_runs", "{id, status}")
+    for run in runs:
+        if run["status"] != "completed":
+            return f"run {run['id']} is {run['status']}"
     found: list[Job] = []
-    for run_id in map(int, runs.split()):
-        jq = f'.jobs[] | select({named}) | [.id, .status, .conclusion] | @json'
-        text = gh(["api", "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
-                   "--jq", jq], None)
-        found.extend(Job(int(row[0]), run_id, str(row[1]), str(row[2] or "")) for row in map(json.loads, text.split()))
+    for run in runs:
+        jobs = listing.counted(gh, f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100", "jobs",
+                               "{id, name, status, conclusion}")
+        found.extend(Job(int(str(job["id"])), int(str(run["id"])), str(job["status"]), str(job["conclusion"] or ""))
+                     for job in jobs if job["name"] in CHECK_NAMES)
     return max(found, key=lambda job: job.job_id, default=None)
 
 
@@ -79,6 +88,8 @@ def recover(gh: Gh, repo: str, pr: rules.PullRequest, *, dry_run: bool,
             reread: Callable[[], rules.PullRequest]) -> str:
     """Start the dead review of ``pr`` again when the rules allow it; returns what was decided, in words."""
     job = newest_job(gh, repo, pr.head)
+    if isinstance(job, str):
+        return f"wait: {job}, so its review can still answer or cannot be started again yet"
     reason = skip_reason(pr, job)
     if reason is not None or job is None:
         return f"skip: {reason}"

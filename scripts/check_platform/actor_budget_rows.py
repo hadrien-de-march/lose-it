@@ -10,13 +10,12 @@ does in ``actor_budgets.py report``. The readings are the lines ``actor_budgets.
 * ``host_actor_budget/<repo>/<runtime>``, one per actor with a budget: FAIL when any budgeted resource is OVER at
   the newest measure (naming resource, used, budget and the measure time); else UNMEASURED when one has no reading
   there (or only a lower bound under the budget); else PASS.
-* ``host_actor_budget_totals``: the budgets' RAM and disk sums against what the research floor leaves of the host,
-  FAIL when either exceeds it. A disk budget caps the GiB an actor already HOLDS, so the disk sum is set against
-  ``free + held - floor`` (``actor_budgets_history.disk_room``), never ``free - floor``; while the held sum is only a
-  lower bound (a ``partial`` measure), a sum above that bound reads UNMEASURED, never FAIL, and so does a sum within
-  the tenth of a GiB an older measure with no exact bytes rounds either way (hstack#5768). CPU budgets are caps that
-  may oversubscribe (``actor_budgets.cpu_budgets: caps``), so the CPU sum is shown and never graded, unless the config
-  makes them ``reservations``.
+* ``host_actor_budget_totals``: the budgets' RAM and disk sums against what the research floor leaves of the host, FAIL
+  when either exceeds it. A disk budget caps the GiB an actor HOLDS, so the disk sum is set against ``free + held -
+  floor`` (``actor_budgets_history.disk_room``), never ``free - floor``; while the held sum is only a lower bound (a
+  ``partial`` measure), a sum above that bound reads UNMEASURED, never FAIL, and so does a sum within the tenth of a GiB
+  an older measure with no exact bytes rounds either way (hstack#5768). CPU budgets are caps that may oversubscribe
+  (``actor_budgets.cpu_budgets: caps``), so their sum is shown, never graded, unless declared ``reservations``.
 * ``host_actor_budget_plists``: FAIL naming each launchd plist the newest measure skipped as unreadable, else PASS.
 * ``host_actor_budget_history``: the history's freshness: WARN past :data:`STALE_WARN` (the recorder runs hourly),
   FAIL past :data:`STALE_FAIL`, UNKNOWN when a line is unreadable (naming the file and the line numbers).
@@ -43,6 +42,7 @@ from check_platform.rows import Row, Status
 VALUE_CHARS: Final[int] = 400
 
 SECTION = "host"
+PLACE: Final = 60
 NA_ROW = "host_actor_budgets"
 ACTOR_ROW = "host_actor_budget"
 TOTALS_ROW = "host_actor_budget_totals"

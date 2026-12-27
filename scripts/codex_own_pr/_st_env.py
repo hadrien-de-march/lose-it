@@ -74,7 +74,7 @@ def is_expected_missing_hstack(exc: ImportError) -> bool:
     ``sys.path``.
 
     Distinguishes the failure shapes that ``except ImportError`` lumps
-    together (hstack#1050 review MEDIUM, PR #1055):
+    together (hstack#1050, PR #1055):
 
     * ``ModuleNotFoundError(name='hstack')`` → the ROOT package is absent →
       EXPECTED vendored mode → degrade quietly via
@@ -82,7 +82,7 @@ def is_expected_missing_hstack(exc: ImportError) -> bool:
     * Anything else is a GENUINE breakage that must stay LOUD:
       - ``ModuleNotFoundError(name='hstack.registry')`` etc. — an
         installed-but-version-skewed ``hstack`` whose submodule was removed
-        (#1053 review MEDIUM round 2). Python names the DEEPEST module it
+        (#1053). Python names the DEEPEST module it
         failed to resolve, so a missing submodule (root present) reports the
         submodule name, NOT ``hstack``.
       - ``ModuleNotFoundError`` for a missing transitive dependency

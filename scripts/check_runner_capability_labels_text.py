@@ -5,7 +5,7 @@ fleet's 400-line cap for the third time and every further fix broke it. The
 seam is the one it already had: nothing here decides anything, and the two
 blocks below are the only parts of that file a person ever reads on screen --
 ``USAGE`` is the ``--help`` text and ``HOW_TO_FIX`` is printed once after a
-list of violations (round-1 review of hstack#1736).
+list of violations (hstack#1736).
 
 Imported by path by its sibling, which is loaded by path itself.
 """

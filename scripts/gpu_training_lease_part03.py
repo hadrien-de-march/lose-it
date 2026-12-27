@@ -217,7 +217,7 @@ def _drain_runners(
         # this process. Rollback runs in-process, but a later `release` does not,
         # and both need the value that was true when the runner was stopped: if
         # the resolver has since stopped answering, re-deriving it fails and the
-        # runners never come back (hstack#1508 review round 13 HIGH). Recovery
+        # runners never come back (hstack#1508). Recovery
         # state must be executable from what is already recorded.
         action: dict[str, object] = {
             "kind": "runner",

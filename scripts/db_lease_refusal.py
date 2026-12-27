@@ -4,7 +4,7 @@
 where the write guard must turn a refusal into a verdict. The guard used to
 capture the sentence by swapping the process-wide `sys.stderr`, which is not
 thread-safe: two request threads could leave it pointing at a dead buffer and
-leak other threads' output into a verdict (review of hstack#1774, round 8).
+leak other threads' output into a verdict (hstack#1774).
 
 Here, not in `db_lease_state`, so that file (#1773's) changes by its `die` body and one import.
 `LeaseRefused` IS a `SystemExit`, so the CLI's exit code is unchanged; `QUIET`
@@ -44,8 +44,8 @@ def remedy_command(verb: str, dataset: str, *, to: str | None = None) -> str:
     """The `db-lease.py` command a refusal names as its remedy: one that RUNS when pasted.
 
     No `<placeholder>`: angle brackets are shell redirections, so a pasted remedy
-    truncated a file instead of running (the guard in round 1, the planner in
-    round 10 of hstack#1774). The token is the variable `acquire` printed
+    truncated a file instead of running (the guard, then the planner,
+    hstack#1774). The token is the variable `acquire` printed
     (`DB_LEASE_TOKEN=...`), because a holder path refuses without it.
     """
     target = f" --to {to}" if to is not None else ""

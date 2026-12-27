@@ -43,7 +43,7 @@ _CHECK_PENDING_STATUSES = {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUE
 # count as a checks-blocker. Without this set the per-class
 # taxonomy missed any branch-protection context that hadn't reported
 # yet, leaving a PR claimed unblocked while a required legacy
-# status was still running. hstack#343 round-2 MEDIUM (#351).
+# status was still running. hstack#343 (#351).
 _CHECK_PENDING_CONCLUSIONS = {"PENDING", "EXPECTED"}
 _CHECK_FAIL_CONCLUSIONS = {
     "FAILURE",
@@ -76,15 +76,15 @@ class _ProbeDegraded:
     knows the checks-class footer for that PR is incomplete
     rather than authoritative.
 
-    Pre-#351 round-5, ``None`` was overloaded for both "no list
+    Pre-#351, ``None`` was overloaded for both "no list
     available, treat all as required" (the test-friendly default)
     and "probe failed" (the cli status path). The first semantic
     is a false negative for real failing required checks; the
     second produces false positives by classifying optional
     failing checks as merge blockers. Splitting the two states
     into ``None`` (default — all required) vs ``PROBE_DEGRADED``
-    (skip checks branch + emit daemon entry) removes both bugs.
-    hstack#351 round-5 MEDIUMs.
+    (skip checks branch + emit daemon entry) removes both bugs
+    (hstack#351).
     """
 
     __slots__ = ()
@@ -110,8 +110,8 @@ def _has_blocking_required_check(
             and check_name not in required_check_names
         ):
             # Non-required check — not a merge gate. Skip per
-            # hstack#351 round-3 MEDIUM (an advisory Codecov job
-            # failing should not block).
+            # hstack#351 (an advisory Codecov job failing should
+            # not block).
             continue
         status = (check.get("status") or "").upper()
         conclusion = (check.get("conclusion") or "").upper()
@@ -122,8 +122,7 @@ def _has_blocking_required_check(
             # ``status`` is always COMPLETED and the actual
             # GitHub state is in ``conclusion``. PENDING /
             # EXPECTED conclusions mean the check is still
-            # running or hasn't reported yet. hstack#351 round-2
-            # MEDIUM.
+            # running or hasn't reported yet (hstack#351).
             return True
         if status == "COMPLETED" and conclusion in _CHECK_FAIL_CONCLUSIONS:
             return True
@@ -168,8 +167,7 @@ def classify_pr_blockers(
             entirely and the cli status path emits a separate
             DAEMON-LOCAL entry naming the degradation, so the
             checks-class footer doesn't carry false positives or
-            false negatives for that PR. hstack#351 round-5
-            MEDIUMs.
+            false negatives for that PR (hstack#351).
     """
     blockers: list[str] = []
 
@@ -192,7 +190,7 @@ def classify_pr_blockers(
     # degraded probe means we can't tell which checks are required,
     # so any classification here would carry false positives or
     # false negatives. The cli status path emits a daemon-level
-    # entry separately when the probe degrades. hstack#351 round-5.
+    # entry separately when the probe degrades (hstack#351).
     if snapshot is not None and not isinstance(
         required_check_names, _ProbeDegraded
     ):

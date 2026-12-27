@@ -31,6 +31,7 @@ from check_platform.context import Context, guarded, parse_instant
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "reviewer_auth"
+PLACE = 10
 ROW = "reviewer_credentials"
 #: ``agent-review.sh``'s ``REVIEWER_CREDENTIAL_HEALTH_LABEL`` default.
 LABEL = "reviewer-health"
@@ -42,8 +43,8 @@ _RUNNER = re.compile(r"Last seen: (?P<at>\S+) on runner `(?P<runner>[^`]+)`")
 _HOME = re.compile(r"at CODEX_HOME `(?P<home>[^`]+)`")
 _ACCOUNT = re.compile(r"sudo -u (?P<account>[\w.-]+) -H codex login")
 #: What may enter the command the operator pastes: an ssh host (``user@host``) and an account name, no shell character.
-_SAFE_HOST = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@:-]*")
-_SAFE_ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+SAFE_HOST = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@:-]*")
+SAFE_ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 LOGIN = "codex login --device-auth"
 CONFIG_NAME = ".hstack.yaml"
 
@@ -71,14 +72,14 @@ def _box(runner: str, boxes: list[tuple[str, str]]) -> str | None:
     ``None`` when no box does or its host is no plain ssh host."""
     owners = sorted((box for box in boxes if runner == box[0] or runner.startswith(box[0] + "-")),
                     key=lambda box: len(box[0]), reverse=True)
-    return owners[0][1] if owners and _SAFE_HOST.fullmatch(owners[0][1]) else None
+    return owners[0][1] if owners and SAFE_HOST.fullmatch(owners[0][1]) else None
 
 
 def _account(body: str) -> str | None:
     """The account the issue names, ``None`` when it names none or one that is no plain account name."""
     named, home = _ACCOUNT.search(body), _HOME.search(body)
     account = named.group("account") if named else Path(home.group("home")).parent.name if home else ""
-    return account if _SAFE_ACCOUNT.fullmatch(account) else None
+    return account if SAFE_ACCOUNT.fullmatch(account) else None
 
 
 def _command(host: str | None, account: str | None) -> str:

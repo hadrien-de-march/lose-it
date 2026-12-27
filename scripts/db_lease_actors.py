@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WHO acted on a chain: the four actor fields, behind one helper each.
 
-Split out of ``db_lease_predicates`` when round 21 took it past the fleet
+Split out of ``db_lease_predicates`` when it went past the fleet
 400-line limit for new production files, along the seam that module already
 drew in prose. ``db_lease_predicates`` answers what STATE a record is in --
 expired, forked, stale, whose displacement a force-take would be. This answers
@@ -10,10 +10,10 @@ still HOLDING it or has it released?
 
 That question was got wrong once per side. ``release`` writes ``holder: None``
 and ``released_by: <host>``, so a chain a host wrote and then released still
-belongs to it; asking only ``holder == host`` said it belonged to nobody. Round
-8 fixed the PEER side and round 12 the LOCAL side, each alone, because one half
-asked "who holds it?" while the other asked "who last acted on it?". Both are
-legitimate questions and they have SEPARATE helpers here -- held-or-released
+belongs to it; asking only ``holder == host`` said it belonged to nobody. The
+PEER side and the LOCAL side were each fixed alone, because one half asked "who
+holds it?" while the other asked "who last acted on it?". Both are legitimate
+questions and they have SEPARATE helpers here -- held-or-released
 (``foreign_peer`` / ``local_actor``) and still-holding (``foreign_holder`` /
 ``local_holds``) -- so that a caller must say which one it means.
 
@@ -58,7 +58,7 @@ def foreign_holder(data: Lease | None, host: str) -> str | None:
     report of the live writer needs. It is NOT an answer to whether the two
     chains met -- a never-met peer holding a later epoch has seen this host's
     released writes no more than one that has since released, and `is_forked`
-    no longer asks it that (agent-review MEDIUM on hstack#1773).
+    no longer asks it that (hstack#1773).
     """
     if data is None:
         return None
@@ -112,12 +112,12 @@ def local_actor(data: Lease | None, host: str) -> bool:
     The exact mirror of ``foreign_peer``, and it exists for the same reason that
     one does. ``release`` writes ``holder: None`` and ``released_by: <host>``, so
     a chain this host wrote and then released still belongs to this host; asking
-    only ``holder == host`` said it belonged to nobody. Round 8 fixed that
+    only ``holder == host`` said it belonged to nobody. A first fix closed that
     asymmetry on the PEER side, where an observed release stopped being invisible.
     The LOCAL side kept it, and the hole is symmetric: two never-met hosts each
     acquire, write and release epoch 1, then observe each other's released
     records, and both report UNHELD -- so ``acquire`` advances two unreconciled
-    branches instead of surfacing DIVERGED (agent-review HIGH on hstack#1773).
+    branches instead of surfacing DIVERGED (hstack#1773).
 
     Both sides now read "held OR released" through one helper each, which is
     what ``test_both_chains_are_read_the_same_way`` pins by COUNT so the pair
@@ -142,8 +142,7 @@ def peer_minted_over_local_release(data: Lease | None, host: str) -> bool:
     its ``peer_at_mint`` -- and only an observation can carry it across. Without
     it, ``release`` -> peer acquires -> observe read DIVERGED on a dataset
     nobody contested, and the release path could never recover except through
-    ``force-take``, which stamps a divergence that never happened (agent-review
-    HIGH on hstack#1773, round 37).
+    ``force-take``, which stamps a divergence that never happened (hstack#1773).
 
     The peer's CURRENT observation of this host would not do: a never-met peer
     that minted on its own and only LATER saw this release records the same
@@ -172,7 +171,7 @@ def handoff_reminted(data: Lease | None, host: str) -> tuple[str, str] | None:
     independent mint of E. Two hosts that each acquired and wrote epoch 1 and
     then each handed epoch 2 to the other read each other as REPLICA with exit
     0, because ``is_forked`` asked only about chains this host still holds or
-    released (agent-review HIGH on hstack#1773, round 42). A nameless sighting
+    released (hstack#1773). A nameless sighting
     at E says nothing about who minted it and stays out of this.
     """
     recipient = handed_away_to(data, host)
@@ -191,16 +190,16 @@ def handed_away_to(data: Lease | None, host: str) -> str | None:
     return _foreign_name(data.get("holder"), host)
 
 
-# LINEAGE (round 43): epoch -> the `mint_id` of the mint this chain descends
+# LINEAGE: epoch -> the `mint_id` of the mint this chain descends
 # from, stamped by `carry_forward` and transported by `observe --peer-lineage`.
 # It is what every earlier round was approximating from epochs and actor
 # names -- "did these two chains meet?" -- asked of the one fact that answers
 # it: two stores that record DIFFERENT mints of any common epoch wrote
-# independent branches (agent-review HIGH on hstack#1773, round 43: alpha
+# independent branches (hstack#1773: alpha
 # handed epoch 2 to beta while a never-met beta, at epoch 2 of its own, handed
 # epoch 3 to alpha, and both read healthy).
 # The epoch half is derived from `EPOCH_DIGITS`, and `parse_lineage` still asks
-# `is_epoch`: the encoding cannot accept an epoch the domain does not (round 46).
+# `is_epoch`: the encoding cannot accept an epoch the domain does not.
 _EPOCH_KEY = rf"[1-9][0-9]{{0,{EPOCH_DIGITS - 1}}}"
 _MINT_ID = r"[0-9a-f]{16}"
 _LINEAGE_PAIR = rf"{_EPOCH_KEY}:{_MINT_ID}"
@@ -228,7 +227,7 @@ def is_lineage(value: object) -> bool:
     Checked field by field, BEFORE anything formats or sorts it: the old
     round-trip through ``format_lineage`` sorted the keys with ``int`` first, so
     a key like ``"oops"`` raised ValueError instead of the exit-3 refusal
-    naming the file (agent-review MEDIUM on hstack#1773, round 48).
+    naming the file (hstack#1773).
     """
     if not isinstance(value, dict) or not value:
         return False
@@ -350,8 +349,8 @@ def unexplained_lineage_clash(data: Lease | None) -> int | None:
     let one force-take through epoch 1 excuse independent mints of epochs 2 and
     3 made long after it -- alpha force-took beta's epoch 1, handed epoch 3 to
     beta, and a beta that had independently reached epoch 3 read as healthy
-    (agent-review HIGH on hstack#1773, round 44). A force-take accepts the
-    divergence it displaced, not every divergence that follows it.
+    (hstack#1773). A force-take accepts the divergence it displaced, not every
+    divergence that follows it.
     """
     if data is None:
         return None
@@ -375,10 +374,10 @@ def release_minted_over(data: Lease | None) -> tuple[int, str] | None:
     that observes the other's release, reads DIVERGED and then force-takes
     stamps the same release-shaped snapshot an ordinary acquire does -- and
     forwarding it cleared the fork on the displaced host, which read REPLICA
-    exit 0 over its unreplicated writes (agent-review HIGH on hstack#1773,
-    round 38). `taken_from` (written by every displacing force-take, even with
-    no name) and `divergence_possible` are carried across every later mint, so
-    this stays silent for as long as the divergence is unreconciled.
+    exit 0 over its unreplicated writes (hstack#1773). `taken_from` (written
+    by every displacing force-take, even with no name) and
+    `divergence_possible` are carried across every later mint, so this stays
+    silent for as long as the divergence is unreconciled.
     """
     if data is None or "taken_from" in data or data.get("divergence_possible") is True:
         return None

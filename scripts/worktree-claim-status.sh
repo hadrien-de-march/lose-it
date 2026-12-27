@@ -178,7 +178,7 @@ cmd_touch_heartbeat() {
     # original claim subprocess. A failed write MUST surface — hiding it would
     # leave the marker on the dead starter PID while the caller believes the
     # claim was refreshed, letting ``hstack worktree gc --commit`` reclaim the
-    # live slot as DEAD_CLAIM (hstack#1040 MEDIUM follow-up).
+    # live slot as DEAD_CLAIM (hstack#1040).
     if ! echo "${HSTACK_WORKTREE_MUTATION_CALLER_PID:-${PPID:-0}}" > "$wt_path/.hstack-claim-pid"; then
       echo "ERROR: failed to refresh GC holder marker at $wt_path/.hstack-claim-pid" >&2
       return 1
@@ -216,17 +216,15 @@ _prune_one_slot() {
       _prune_slot_with_lost_metadata
       return 0
     fi
+    ! _prune_keeps_git_locked || return 0
     if ! _worktree_lock_is_safe_to_reclaim "$wt_path"; then
       # Work or a process keeps the slot from a plain release: a stale, dead-owner slot is preserved first
       # (#3341).
       _prune_preserve_release
       return 0
     fi
-    if _remove_git_worktree_registration "$wt_path" "prune slot '$sname'"; then
-      if ! _drop_slot_lock_loud "$slot_dir" "prune slot '$sname'"; then
-        had_failure=1
-        return 0
-      fi
+    if _remove_git_worktree_registration "$wt_path" "prune slot '$sname'" \
+       && _drop_slot_lock_loud "$slot_dir" "prune slot '$sname'"; then
       pruned=$((pruned + 1))
       echo "Pruned stale lock: $sname"
     else
@@ -234,6 +232,17 @@ _prune_one_slot() {
     fi
   fi
   return 0
+}
+
+# Keep, and say why, a stale slot whose worktree git holds locked: git refuses to unregister it, so a prune would
+# save its work and fail on every run. A lock state git cannot tell keeps it too, as a failure. Runs in
+# _prune_one_slot's scope; a checkout that is gone is not asked about.
+_prune_keeps_git_locked() {
+  local kept
+  [[ -d "$wt_path" ]] || return 1
+  kept="$(_slot_git_lock_keep_reason "$wt_path")" || return 1
+  echo "Kept stale slot $sname: $kept"
+  [[ "$kept" != *git-lock-unreadable ]] || had_failure=1
 }
 
 # The degraded prune of a stale slot whose worktree_path metadata is gone: global prune plus lock removal

@@ -2,7 +2,7 @@
 """The error type, the field readers and the scan bounds every module shares.
 
 Split out when ``deferral_tracker_probe`` crossed the 400-line budget for the
-second time (review of hstack#1576). It is the one seam that creates no import
+second time (hstack#1576). It is the one seam that creates no import
 cycle: this module imports nothing local, and the probe, the closure classifier
 and the timeline fetcher all import IT. Anything else worth extracting from the
 probe needs ``AuditError`` and would have to import back.
@@ -12,7 +12,7 @@ the failure the whole scan exists to surface, so turning one into a default
 would report an all-clear over a tracker nobody could examine.
 
 The ``gh issue list`` ROW readers -- title, body, number, and the list decoder
--- live here too since the round-20 review of hstack#1576: the probe had six
+-- live here too since hstack#1576: the probe had six
 lines of its 400-line budget left when the label pass grew a second output, and
 these are readers of exactly the kind this module collects.
 """
@@ -72,7 +72,7 @@ def _bool_field(repo: str, number: int, payload: dict[str, object], key: str) ->
     look exhausted, and an exhausted timeline is what a closure classification
     rests on. The associated-PR reader already validated its own copy of this
     field; the timeline reader did not, so the rule lives in one place now
-    (review of hstack#1576).
+    (hstack#1576).
     """
 
     value = payload.get(key)
@@ -117,8 +117,8 @@ def default_scan_limit() -> int:
 
 
 # ---- ``gh issue list`` row readers -------------------------------------------
-# Moved verbatim from ``deferral_tracker_probe`` (round-20 review of
-# hstack#1576); the probe calls them by these names.
+# Moved verbatim from ``deferral_tracker_probe`` (hstack#1576); the
+# probe calls them by these names.
 
 
 def _tracker_title(repo: str, issue: dict[str, object]) -> str:
@@ -127,7 +127,7 @@ def _tracker_title(repo: str, issue: dict[str, object]) -> str:
     ``str(title)`` turned a malformed ``null`` into the literal ``"None"``,
     which matches no prefix, so the row dropped OUT of the audit and the run
     reported all-clear. A tracker this scan could not read is exactly what it
-    must not stay quiet about (review of hstack#1576).
+    must not stay quiet about (hstack#1576).
     """
 
     title = issue.get("title")

@@ -154,13 +154,13 @@ def _json_pages(raw: str, where: str) -> list[list[object]]:
 
 
 def _listed_number(row: object, title: str, where: str) -> int | None:
-    """A listed row's number when it is an OPEN issue (never a pull request) titled exactly *title*."""
+    """A listed row's number if it is an OPEN issue titled *title*; None for a pull request or one closed meanwhile."""
     number = row.get("number") if isinstance(row, dict) else None
     if not isinstance(row, dict) or isinstance(number, bool) or not isinstance(number, int):
         raise ThemeSectionError(f"{where} returned a row with no integer number: {row!r:.160}")
-    if not isinstance(row.get("title"), str) or row.get("state") != "open":
-        raise ThemeSectionError(f"{where} returned #{number} with no title or not open: {row!r:.160}")
-    return number if row["title"] == title and "pull_request" not in row else None
+    if "pull_request" not in row and (type(row.get("title")) is not str or row.get("state") not in ("open", "closed")):
+        raise ThemeSectionError(f"{where} returned #{number} with no title or no state: {row!r:.160}")
+    return number if "pull_request" not in row and row["state"] == "open" and row["title"] == title else None
 
 
 def render_header(theme: str) -> str:

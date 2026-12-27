@@ -157,7 +157,7 @@ def _merge_state_suffix(snapshot: PRSnapshot) -> str:
         # but NOT as a "blocked" phase — the daemon's core job is
         # exactly to own such PRs through the rebase/merge-conflict
         # workflow. Blocking launches here would starve every PR
-        # with merge conflicts (hstack#187 review round 4 HIGH).
+        # with merge conflicts (hstack#187).
         return f" merge_state={snapshot.merge_state_status.lower()}"
     return ""
 
@@ -270,8 +270,8 @@ def _budget_exhausted_reason(
     # Separate budget from ``launch_failure_count`` so transient
     # pressure (~2 polls) doesn't retire a healthy PR while a
     # permanently broken host still eventually does. hstack#338 —
-    # surfaced by QTP #1693 round-3 + round-7 flip-flop on the
-    # launch_failure_count lever.
+    # surfaced by QTP #1693 flip-flop on the launch_failure_count
+    # lever.
     if state.preflight_refusal_count >= preflight_refusal_cap:
         return "max_preflight_refusals"
     return None

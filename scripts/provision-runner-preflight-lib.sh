@@ -2,7 +2,7 @@
 # The PRECONDITIONS: what must already be true before this host is touched.
 #
 # Split out of ``provision-runner-host.sh`` when that file passed the fleet's
-# 400-line cap for a fourth time (round-14 review of hstack#1727). The cap test
+# 400-line cap for a fourth time (hstack#1727). The cap test
 # beside these says the third carrier exists "rather than another round of
 # comment-shaving"; this is the same reasoning applied once more, along the seam
 # the file already drew with a banner of its own: everything here REFUSES, and
@@ -47,12 +47,12 @@ check_disk() {
 # resolved against each job's OWN checkout, so under `PATH=tools:/opt/homebrew/bin`
 # preflight resolves `gh` from Homebrew and reports it proven while a job holding
 # `tools/gh` runs that. An EMPTY entry (leading, trailing or doubled ":") is the
-# same hazard spelled differently. Round 32 enumerated the spellings it could
-# think of -- ".", "./x", "..", "../x" -- and plain `tools` walked through
-# (agent-review HIGH on hstack#1727 r33): enumerating BAD shapes is the wrong
-# rule, so this asserts the one good property instead. Refused once here rather
-# than at each of the EIGHTEEN by-name executions.
-# Optional: the PATH to judge and where it came from; defaults are the login PATH.
+# same hazard spelled differently. An earlier rule enumerated some spellings --
+# ".", "./x", "..", "../x" -- and plain `tools` walked through (hstack#1727):
+# enumerating BAD shapes is the wrong rule, so this asserts the one good property
+# instead. Refused once here rather than at each of the EIGHTEEN by-name
+# executions. Optional: the PATH to judge and where it came from; defaults are the
+# login PATH.
 _require_safe_runner_path() {
   local path="${1:-$RUNNER_PATH}" origin="${2:-the login-shell PATH}" remainder="" entry=""
   remainder="$path"
@@ -87,7 +87,7 @@ check_required_clis() {
   # ``curl`` fetches the runner archive. Both are unconditional and neither is
   # optional, and leaving one implicit is how a dry run exits 0 on a host that
   # cannot possibly finish -- the applied run then creates the pool root and
-  # dies at the download (round-4 review of hstack#1727).
+  # dies at the download (hstack#1727).
   REQUIRED_CLIS+=("gh" "curl")
   for cli in ${REQUIRED_CLIS+"${REQUIRED_CLIS[@]}"}; do
     # A value containing a slash is a path, and ``command -v`` resolves it
@@ -95,13 +95,13 @@ check_required_clis() {
     # ``--require-cli ./codex`` passed from the directory this script was
     # launched in while the runner PATH had no ``codex`` anywhere -- the precise
     # failure this check exists to catch, let through by the check itself
-    # (round-14 review of hstack#1727).
+    # (hstack#1727).
     case "$cli" in
       # A dash-leading value is an OPTION to ``command``, never a name it
       # resolves. ``--require-cli -v`` made ``command -v -v`` return 0 without
       # looking anything up, so preflight reported the requested tool present on
       # a host that has none -- the check answering "yes" to a question it never
-      # asked (round-17 review of hstack#1727). A ``--`` separator would not fix
+      # asked (hstack#1727). A ``--`` separator would not fix
       # it: the value would then be looked up as a FILE named ``-v``, reported
       # missing, and the operator sent to install a tool that does not exist.
       -*)
@@ -114,13 +114,13 @@ check_required_clis() {
   done
   # Under the EFFECTIVE PATH: a PATH= line in --env-file is loaded by the runner
   # OVER the login PATH, so a tool found only on the login PATH was missing at
-  # job time (agent-review HIGH on hstack#1727). Each runner's own planned
+  # job time (hstack#1727). Each runner's own planned
   # environment is asked again in register_one, where it is known, through the
   # SAME refusal -- one implementation, because two drifted (r34).
   # Every env file this run judges -- the source, each runner's ``.env`` -- is
   # checked for UTF-8 by iconv, so an iconv that cannot run is a precondition
   # the dry run must name, not a refusal the applied run words as a bad file
-  # (agent-review MEDIUM on hstack#1727 r52).
+  # (hstack#1727).
   utf8_validator_answers || die "iconv did not run (its own error is above), and it is how this provisioner checks that an env file is UTF-8 the way the runner decodes it. Put a working iconv on this shell's PATH, then re-run."
   local effective="" rc=0 origin="the login-shell PATH"
   effective="$(effective_runner_path "$ENV_FILE")" || rc=$?
@@ -138,7 +138,7 @@ check_required_clis() {
 # finished. On a host whose runner PATH has ``gh`` and ``curl`` but neither
 # ``shasum`` nor ``sha256sum``, a dry run reported success and the applied run
 # fetched the archive and then refused it, so the rehearsal answered "this will
-# work" about a run that cannot (round-15 review of hstack#1727). Here it is
+# work" about a run that cannot (hstack#1727). Here it is
 # reached by every invocation, preview included, like every other precondition.
 # The hashing half. Sourced HERE rather than by each caller so that
 # `sha256_hex`'s existing consumers -- the environment stamp and the archive
@@ -173,10 +173,10 @@ check_power() {
 #     identity check was skipped and ``>`` CREATED the link's destination; and
 #     true for a link to a real file, so the cached-tarball branch returned
 #     BEFORE the symlink refusal further down and unpacked an archive from
-#     outside --base-dir (rounds 17 and 18 of hstack#1727).
+#     outside --base-dir (hstack#1727).
 #   * ``install`` handed a DIRECTORY succeeds by copying the file INSIDE it, so
 #     provisioning stamped the environment and restarted the listener over a
-#     runner that still had no regular ``.env`` (round-18 HIGH).
+#     runner that still had no regular ``.env``.
 #
 # Returns 0 when a regular file is there and 1 when nothing is. It does not
 # return for anything else: a link, a directory, a fifo or a device is a path
@@ -187,7 +187,7 @@ check_power() {
 # each site used to carry its own ``readlink ... 2>/dev/null || printf
 # '<unreadable>'``, which discarded the failure cause, so a permissions
 # problem, an I/O error and a vanished link all reported the same word
-# (agent-review MEDIUM on hstack#1727). ``2>&1`` folds readlink's own errno
+# (hstack#1727). ``2>&1`` folds readlink's own errno
 # text into the capture, so on failure the label carries both the status and
 # the reason.
 symlink_target_label() {
@@ -209,7 +209,7 @@ symlink_target_label() {
 # great for base``, and ``00`` slips through a rejection spelled ``| 0)`` while
 # still being zero. Refusing every leading zero is the only rule under which the
 # three readers mean the same number, which is why it is asked here once rather
-# than at each site that happens to notice (round-23 review of hstack#1727).
+# than at each site that happens to notice (hstack#1727).
 is_plain_whole_number() {
   case "$1" in
     '' | *[!0-9]*) return 1 ;;
@@ -252,10 +252,9 @@ require_whole_number() {
 # `links="$(_hard_link_count "$path")"` turned a refusal into an EMPTY string --
 # which the `-gt 1` test below then reads as an integer error and reports as a
 # false HARD-LINKED diagnosis, instead of stopping with the link-count failure
-# that actually happened (round-30 review of hstack#1727).
+# that actually happened (hstack#1727).
 #
-# Round 27 fixed this shape for the permission probe and left the probe it had
-# been copied FROM untouched. Both sites now follow the one rule.
+# The permission probe and the probe it was copied FROM follow the one rule.
 HARD_LINK_COUNT=""
 _read_hard_link_count_or_die() {
   local path="$1" bsd="" gnu=""
@@ -289,7 +288,7 @@ _read_hard_link_count_or_die() {
 # ``have="$(_file_permission_bits "$path")" || return 1`` the refusal became an
 # ordinary "the mode differs": the caller rewrote the file, restarted the
 # listener and could exit 0 having logged that the mode was never established
-# (round-27 review of hstack#1727). Unset FIRST, so a stale value from an
+# (hstack#1727). Unset FIRST, so a stale value from an
 # earlier call can never be read as this one's answer.
 FILE_MODE_BITS=""
 _read_file_permission_bits_or_die() {
@@ -322,7 +321,7 @@ file_mode_is() {
 # ``config.sh remove --local`` runs after a ``cd`` into the computed directory,
 # and a symlink there points the whole re-registration path at whatever it
 # targets: a peer runner's configuration is then removed without its name or
-# its busy state ever being consulted (review of hstack#1727). The same is true
+# its busy state ever being consulted (hstack#1727). The same is true
 # of ``is_configured`` and the environment write -- they would all report on,
 # and act on, a directory this script was not asked about.
 #
@@ -333,7 +332,7 @@ refuse_symlinked_runner_dir() {
   local name="$1" dir="$2" target=""
   [ -L "$dir" ] || return 0
   # The shared label (env lib) carries readlink's status and errno text,
-  # unlike the ``readlink ... 2>/dev/null`` it replaces (agent-review MEDIUM).
+  # unlike the ``readlink ... 2>/dev/null`` it replaces.
   target="$(symlink_target_label "$dir")"
   die "runner directory ${dir} for '${name}' is a SYMLINK to ${target}. Everything below -- reading its .runner, rewriting its environment, and 'config.sh remove --local' on the re-registration path -- would act on the target instead, which may be another runner's directory and is not the one this run was asked about. Replace the symlink with a real directory, or point --base-dir at where the runners actually live."
 }
@@ -344,8 +343,8 @@ refuse_symlinked_runner_dir() {
 #
 # Only emptiness was checked, so ``--base-dir`` naming an existing regular file
 # previewed CLEAN -- a dry run finds every child path absent and reports a run
-# that would work -- and the applied run then died at ``mkdir -p`` (round-28
-# review of hstack#1727). Round 29 found the identical hole one level down, at
+# that would work -- and the applied run then died at ``mkdir -p``
+# (hstack#1727). The identical hole stood one level down, at
 # ``${BASE_DIR}/${name}``, which is why this takes the path and its NAME rather
 # than being written twice: two sites of one rule drift, and the second one took
 # a round to notice.
@@ -359,7 +358,7 @@ require_directory_or_absent() {
   # the branch that passes. A --base-dir pointing at one therefore cleared
   # this check and every child check below it, and the applied run then died
   # at mkdir -p because the link still occupies the path. Absent has to mean
-  # nothing is there under EITHER test (agent-review MEDIUM on hstack#1727).
+  # nothing is there under EITHER test (hstack#1727).
   { [ ! -e "$path" ] && [ ! -L "$path" ]; } || [ -d "$path" ] \
     || die "${what} at ${path} exists and is not a directory, so nothing could be created inside it. Without this check a dry run reports success, because every path it looks for below this one is absent."
 }
@@ -378,10 +377,10 @@ require_regular_file_or_absent() {
     # (``printf >``, ``: >``, ``curl -o``), so writing through the second name
     # rewrites the bytes behind the first: a peer runner's ``.path`` linked into
     # this runner's directory is overwritten while provisioning reports success,
-    # which is the promise not to touch a peer, broken (round-24 review of
-    # hstack#1727). ``install`` replaces the inode instead and would break the
-    # link rather than follow it, but the guard cannot know which writer its
-    # caller is, so it refuses for all of them.
+    # which is the promise not to touch a peer, broken (hstack#1727).
+    # ``install`` replaces the inode instead and would break the link rather
+    # than follow it, but the guard cannot know which writer its caller is, so
+    # it refuses for all of them.
     _read_hard_link_count_or_die "$path"
   links="$HARD_LINK_COUNT"
     [ "$links" -le 1 ] \

@@ -35,7 +35,7 @@ import sys
 from typing import NamedTuple
 
 # Re-exported below for callers that imported these from here before the
-# acknowledgement ledger was split out (review of hstack#1576).
+# acknowledgement ledger was split out (hstack#1576).
 from deferral_acknowledgements import (
     Acknowledgement,
     closure_evidence,
@@ -64,7 +64,7 @@ def _tracker_number(tracker: dict[str, object]) -> int:
     and the CLI then exited 1, the FINDINGS code, for what is a probe failure
     that deserves 2. Reporting "I found a problem" when the truth is "I could
     not read the answer" is the same class this audit exists to catch in other
-    people code (review of hstack#1576).
+    people code (hstack#1576).
     """
 
     raw = tracker.get("number")
@@ -87,7 +87,7 @@ class AuditReport(NamedTuple):
     # Declared as list[int] while the code stored and unpacked three-tuples,
     # which strict mypy rejects at five sites -- the summary prints the reason
     # beside the number, so the number alone was never the whole record
-    # (review of hstack#1576).
+    # (hstack#1576).
     acknowledged: list[tuple[int, str, str]]
 
 
@@ -98,7 +98,7 @@ def _created_at(tracker: dict[str, object]) -> dt.datetime:
     returns then raises ``TypeError`` when subtracted from the aware ``now``.
     That escaped as an uncaught traceback and exit 1 -- the code that means
     "findings" -- from a scan that had in fact failed to READ its input, which
-    exit 2 exists to say (review of hstack#1576).
+    exit 2 exists to say (hstack#1576).
     """
 
     raw = str(tracker.get("createdAt", ""))
@@ -125,8 +125,7 @@ def _commit_closer_problem(
 
     The probe cannot tell a reviewed merge from a direct push that GitHub also
     marked merged, and the earlier wording asserted the direct push outright,
-    which was wrong whenever the commit HAD been reviewed (review of
-    hstack#1576).
+    which was wrong whenever the commit HAD been reviewed (hstack#1576).
     """
 
     return (
@@ -175,7 +174,7 @@ def _acknowledgement_objection(
 ) -> str | None:
     """Why this acknowledgement does NOT cover this problem; ``None`` when it does.
 
-    Split out of ``audit`` for the 30-line cap (review of hstack#1576), and it
+    Split out of ``audit`` for the 30-line cap (hstack#1576), and it
     is the right seam: ``audit`` walks trackers, this decides one allowlist
     entry against one observed closure.
 
@@ -211,7 +210,7 @@ def _label_only_problems(issues: list[dict[str, object]], seen: set[int]) -> lis
     way. The label pass used to drop these -- its predicate could discover
     nothing the title and body passes would not -- so a renamed tracker whose
     marker was edited away vanished from the audit and its manual closure read
-    as an all-clear (round-20 review of hstack#1576).
+    as an all-clear (hstack#1576).
 
     Not acknowledgeable: the remedy lives in the issue (restore the marker or
     the title, or remove the label), and an allowlist entry that outlived the
@@ -296,8 +295,8 @@ def summarise(report: AuditReport) -> str:
         f"{counts['manual']} closed with no closing reference, "
         f"{counts['open']} still open, "
         # Beside the closure counts, not among them: these were never
-        # classified, and a summary that left them out would be the silent
-        # omission the round-20 review found one layer down.
+        # classified, and a summary that left them out would be a silent
+        # omission.
         f"{counts[LABEL_ONLY]} label-only (tracker label, no tracker title or body marker; not classified)"
     )
     if report.acknowledged:
@@ -319,7 +318,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         # at exit 1, the code that means FINDINGS, for what is a configuration
         # failure that this script promises to report as 2. It did so even when
         # a perfectly good ``--limit`` was passed, because the default is built
-        # whether or not it is used (review of hstack#1576).
+        # whether or not it is used (hstack#1576).
         "--limit", type=int, default=None,
         help="tracker search window; a search that fills it is refused, never truncated. "
              "Defaults wide because the label and body-marker searches match issues that "

@@ -90,7 +90,7 @@ _clone_full_checkout_kib() {
     echo "ERROR: worktree-claim: cannot read the allocation unit of the filesystem holding '${wt_path}' (got '${block_bytes:-}'); the claim is refused (hstack#4892)." >&2
     return 1
   fi
-  # Review round 3 of #5002: sized after checkout conversion (eol=crlf), not from the stored blob sizes. Sized in
+  # #5002: sized after checkout conversion (eol=crlf), not from the stored blob sizes. Sized in
   # the slot itself (hstack#5038): with extensions.worktreeConfig its config may differ from the shared checkout's.
   if ! _worktree_capture kib kib_diag _clone_helper checkout-kib "$wt_path" origin/main "$block_bytes" ||
      [[ ! "$kib" =~ ^[0-9]+$ ]]; then

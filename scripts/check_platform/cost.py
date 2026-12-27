@@ -25,6 +25,7 @@ from check_platform.context import Context, guarded, parse_instant
 from check_platform.rows import MeasureError, Row, Status
 
 SECTION = "cost"
+PLACE = 10
 SNAPSHOTS = "snapshots.json"
 WEEKLY_STATE = "weekly-issue-state.json"
 # The cadence is `platform_cost.weekly_snapshot` in .hstack.yaml (weekly by

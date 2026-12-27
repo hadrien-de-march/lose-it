@@ -14,7 +14,8 @@ without a verdict says in the evidence which reviewers refused and with what (:m
 
 Reads: one GraphQL call per 50 open PRs (their head and newest :data:`COMMENTS` comments), cached as a reduction: a
 comment body runs to tens of KB and is never kept. Comments count only from the logins the merge gate trusts. The
-same reading serves ``merge_flow_clean_reviews_open`` and ``issues_followup_unowned``: :func:`open_prs`.
+same reading serves ``merge_flow_clean_reviews_open``, ``merge_flow_deferred_unmerged`` and
+``issues_followup_unowned``: :func:`open_prs`.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Final
 
-from _own_pr_review_state_parse import _SHA_RE, _TRUSTED_AGENT_REVIEW_LOGINS
+from _own_pr_review_state_deferral import _crosslinks, _newest, _scan_deferral_crosslinks
+from _own_pr_review_state_parse import _SHA_RE, _TRUSTED_AGENT_REVIEW_LOGINS, _structured_current_review_counts
 
 from check_platform.context import TTL_LIVE_SECONDS, Context, as_list, guarded, parse_instant
 from check_platform.review_refusals import refusals, told
@@ -33,10 +35,13 @@ from check_platform.rows import VALUE_CHARS, Row, Status
 
 ROW: Final = "review_delivery"
 SECTION: Final = "ci"
+PLACE: Final = 30
 WINDOW_HOURS: Final = 6
 MAX_PAGES: Final = 10
 COMMENTS: Final = 20
 VERDICTS: Final = ("PASS", "FAIL")
+#: What the merge gate takes: a list of findings kept in an ISSUE.
+ISSUE_FORM: Final = "MEDIUMs deferred to issue #"
 TITLE: Final = re.compile(r"^## Agent Review . (?P<label>[A-Z_]+)")
 TARGET: Final = ("no open PR's current head is left with a review that gave no verdict; none on a superseded head in "
                  f"{WINDOW_HOURS} h")
@@ -58,7 +63,29 @@ query($owner: String!, $name: String!__DECLARED__) {{
 """
 
 
-def _publication(comment: Mapping[str, object]) -> dict[str, object] | None:
+def _counts(body: str, sha: str) -> dict[str, int] | None:
+    """How many findings of each severity a verdict has, by the classifier's own reader; None when it refuses it."""
+    try:
+        return _structured_current_review_counts(body, sha)
+    except ValueError:
+        return None
+
+
+def _deferral(comments: Sequence[Mapping[str, object]], head: str,
+              reviews: Sequence[Mapping[str, object]]) -> dict[str, object] | None:
+    """The issue and time of the newest ``MEDIUMs deferred to issue #N`` comment, when it names *head* and came after
+    that head's first review, by the classifier's own scan; None otherwise."""
+    given = [str(row["at"]) for row in reviews if row["sha"] and head.startswith(str(row["sha"]))]
+    rows = [dict(comment) for comment in comments]
+    if not given or not _scan_deferral_crosslinks(rows, head, min(given)).latest_names_current_head:
+        return None
+    link = _newest(_crosslinks(rows, head))
+    if link is None or not link.body.startswith(ISSUE_FORM):  # the gate refuses the older form, which names no issue
+        return None
+    return {"issue": link.issue, "at": link.created_at}
+
+
+def publication(comment: Mapping[str, object]) -> dict[str, object] | None:
     """A trusted Agent Review comment as its label, commit and time; None for any other comment."""
     author, body = comment.get("author"), str(comment.get("body") or "").lstrip()
     title = TITLE.match(body)
@@ -67,6 +94,7 @@ def _publication(comment: Mapping[str, object]) -> dict[str, object] | None:
         return None
     sha = _SHA_RE.search(body)
     return {"label": title["label"], "sha": sha.group(1) if sha else "", "at": str(comment.get("createdAt")),
+            "counts": _counts(body, sha.group(1)) if sha and title["label"] in VERDICTS else None,
             "refused": [] if title["label"] in VERDICTS else refusals(body)}
 
 
@@ -76,10 +104,12 @@ def _reduced(node: Mapping[str, object]) -> dict[str, object]:
     comments, total = objects(node.get("comments"), what), as_object(node.get("comments"), what).get("totalCount")
     if isinstance(total, bool) or not isinstance(total, int):
         raise fail(f"{what} carry no totalCount")
+    reviews = [found for comment in comments if (found := publication(comment)) is not None]
     return {"pr": node.get("number"), "head": node.get("headRefOid"), "cut": total > len(comments),
             "title": node.get("title"), "body": node.get("body"), "branch": node.get("headRefName"),
             "draft": node.get("isDraft"), "mergeable": node.get("mergeable"), "labels": node.get("labels"),
-            "reviews": [found for comment in comments if (found := _publication(comment)) is not None]}
+            "comments": total, "reviews": reviews,
+            "deferral": _deferral(comments, str(node.get("headRefOid")), reviews)}
 
 
 def _page(ctx: Context, cursor: str | None) -> tuple[list[dict[str, object]], str | None]:
@@ -165,7 +195,7 @@ def grade(ctx: Context, prs: Sequence[Mapping[str, object]]) -> Row:
 
 def open_prs(ctx: Context) -> list[dict[str, object]]:
     """Every open pull request as this row reads it: ``pr head title body branch draft mergeable labels ...``."""
-    listed = ctx.gh.remember(f"review-delivery:v2:{ctx.repo}", TTL_LIVE_SECONDS, lambda: _listing(ctx))
+    listed = ctx.gh.remember(f"review-delivery:v3:{ctx.repo}", TTL_LIVE_SECONDS, lambda: _listing(ctx))
     return as_list(listed, "cached open PR reviews")
 
 

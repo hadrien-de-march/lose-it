@@ -237,7 +237,6 @@ def _owner_login() -> str:
     ``HSTACK_GH_CACHE_DISABLE=1`` in the process env so the
     ``gh-cached`` wrapper short-circuits to direct ``gh`` exec
     and we get a fresh read. Restore the prior value in ``finally``.
-    Round-4 review HIGH.
     """
     env_login = runtime.os.environ.get("OWN_PR_GH_USER", "").strip()
     gh_login = runtime._gh_api_user_stdout(env_login).strip()

@@ -83,7 +83,7 @@ from reconcile_tracker_classify import (  # noqa: E402,F401 — re-exported API
 class PrerequisiteFailed(RuntimeError):
     """A prerequisite of the check failed, so NOTHING was verified.
 
-    agent-review MEDIUM on #7820 (tracker #7822). The failure this type exists
+    #7820, tracker #7822. The failure this type exists
     to prevent is the instruments-that-report-success-for-work-they-never-did
     class: a malformed ``gh`` response used to become zero trackers and a
     failed ``git rev-parse`` used to become an undated report, both of which
@@ -273,7 +273,7 @@ def measured_tree(repo_root: Path) -> str:
     mistake, and a shared checkout is routinely behind a worktree that just
     fetched, which makes it the likeliest place to make it.
 
-    agent-review MEDIUM on #7820 (tracker #7822): a failed ``git rev-parse``
+    #7820, tracker #7822: a failed ``git rev-parse``
     used to yield the string ``UNKNOWN (...)`` and let ``main`` print a clean,
     undated report and return 0. Pointing ``--repo-root`` at a non-git
     directory therefore rendered "checked nothing" as "nothing to check". It

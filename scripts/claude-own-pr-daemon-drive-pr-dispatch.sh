@@ -8,7 +8,7 @@
 #
 # One definition because both launchers reserve a path and must not drift on
 # what "reserved" means -- and inlining it put the lifeline holder over the
-# 30-line fleet cap at 32 (agent-review MEDIUM on hstack#1633 round 39).
+# 30-line fleet cap at 32 (hstack#1633).
 _own_pr_reserve_readiness_path() {
   local _what="$1" _mk_err="" _path=""
   _mk_err="$(mktemp 2>&1)" || {
@@ -19,8 +19,8 @@ _own_pr_reserve_readiness_path() {
   # The THIRD readiness-path clear, and the one missed when the other two were
   # routed through the shared helper: same family, same swallowed diagnostic,
   # so the refusal named the path and not whether permissions, a read-only
-  # filesystem or an I/O error caused it (agent-review MEDIUM on hstack#1633
-  # round 46). Enumerated by a test now, so a fourth cannot appear silently.
+  # filesystem or an I/O error caused it (hstack#1633). Enumerated by a test
+  # now, so a fourth cannot appear silently.
   if ! _own_pr_clear_readiness_path "$_path"; then
     log_err "${_what}: could not clear the readiness path ${_path} (rm said: ${_OWN_PR_READY_RM_ERR:-<no output>}); its readiness could not be told apart from a stale file"
     return 1
@@ -38,8 +38,7 @@ _own_pr_start_lifeline_holder() {
   # The holder creates $ready FIRST. ``$!`` is set the moment bash forks and
   # says nothing about whether perl ran, so it cannot be the evidence: a holder
   # that never started left descriptor 9 unheld, every reader at EOF, and the
-  # sessions ended while this shell reported a working lifeline (agent-review
-  # HIGH on hstack#1633 round 35).
+  # sessions ended while this shell reported a working lifeline (hstack#1633).
   perl -e '
     my ($parent, $ready) = @ARGV;
     open(my $fh, ">", $ready) or exit 1;
@@ -88,12 +87,12 @@ _own_pr_describe_path_kind() {
   printf 'a special file'
 }
 
-# Belt and braces: drop any inherited copy of the write end. Since round 34 the
-# loop does not hold one -- the holder does -- so in the daemon this closes a
-# descriptor that is already closed, which is a no-op and not an error. It stays
-# because a harness (or a future caller) may hand a shell the write end
-# directly, and because it costs nothing to make "this process must not pin the
-# lifeline" explicit at the two places that matter.
+# Belt and braces: drop any inherited copy of the write end. The loop does not
+# hold one -- the holder does -- so in the daemon this closes a descriptor that
+# is already closed, which is a no-op and not an error. It stays because a
+# harness (or a future caller) may hand a shell the write end directly, and
+# because it costs nothing to make "this process must not pin the lifeline"
+# explicit at the two places that matter.
 _own_pr_drop_lifeline_write_end() {
   exec 9>&-
 }

@@ -229,7 +229,7 @@ and each relief command, with the free space before and after. It only names the
 ### Salvage stores: compress, then expire only what is redundant (hstack#6066)
 
 A pool's `.incidents/preserved/` holds worktree-claim's preserves (hstack#3341), and the salvage root
-(`$HSTACK_WORKTREE_SALVAGE_ROOT`, default `~/.hstack/worktree-salvage`) the opt-in SALVAGE-REMOVE salvages
+(`host_disk.salvage_retention.root`, default `~/.hstack/worktree-salvage`) the opt-in SALVAGE-REMOVE salvages
 (hstack#4655). Either can be the ONLY copy of uncommitted work, so `gc-stale-incidents.sh` never touches
 `preserved/` (#6068), and the archive loop above skips it. They are aged instead by
 `scripts/salvage_retention.py`, which the hourly reclaim tick (`host-disk-reclaim-tick.sh`) runs on EVERY tick,
@@ -254,17 +254,33 @@ run (its summary keys: `retention_step`, `retention`):
    `gh pr list --head <branch>` per repo and branch; an OPEN PR on that head keeps it), AND no process holds any of
    its files, AND its private size could be measured, AND it holds no directory. A salvage entry is judged in the
    tick's own checkout (`--repo-root`), so another repository's salvage under a shared root is unprovable and kept.
-4. **Kept and named:** an unreadable record, a head unknown to its repo, a PR that cannot be looked up, or a
+4. **Kept and named:** an unreadable or incomplete record, one that names no owner or another repository, one that
+   records an empty patch where the patch file holds bytes, a head unknown to its repo, a PR that cannot be looked up, or a
    `SALVAGE-FAILED` record keeps the entry (`kept_unprovable`, `kept`), never removes it.
 5. **Removal** renames the entry into its store's one trash (`<salvage root>/.salvage-retention-trash/`,
    `<pool>/.incidents/preserved/.salvage-retention-trash/`), then removes it there; a killed run's leftover is
    emptied by the next `--apply` once its pid is dead. A symlink at the trash path is refused, named.
-6. **Bounded and single-flight:** `--max-seconds` (300, `<PREFIX>_RETENTION_MAX_SECONDS`); a run stopped
+6. **Bounded and single-flight:** `max_seconds` (300, or `<PREFIX>_RETENTION_MAX_SECONDS`); a run stopped
    short reads `"complete":false` and the rest waits for the next tick. One `--apply` at a time (a `flock` on
    `.salvage-retention.lock` beside the salvage root): a second exits 75, `retention_step` `already-running`.
 7. **A failed look fails the tick:** a store or entry that cannot be listed, an `lsof` that cannot answer, a failed
    compress or removal exits 3, named under `problems`, and the tick exits 5. A size that could not be measured
    is never counted as reclaimed.
+
+The folder and the limits are settings; these are the defaults:
+
+```yaml
+host_disk:
+  salvage_retention:
+    root: ~/.hstack/worktree-salvage   # both the salvage-remove step and this one use it
+    compress_after_hours: 24           # 24 or more
+    expire_after_days: 7               # 7 or more
+    max_seconds: 300
+```
+
+`<PREFIX>_WORKTREE_SALVAGE_ROOT`, then `HSTACK_WORKTREE_SALVAGE_ROOT`, replace the root for one run. A changed root
+moves nothing: what stands under the old one stays there and is no longer aged. `gc_worktree_salvage_remove.sh` run by
+hand reads only `HSTACK_WORKTREE_SALVAGE_ROOT`.
 
 To see what the step would do now (changes nothing), and to watch the stores' growth on the platform board, declare
 `<pool>/.incidents` and the salvage root as growers in the host's disk-runway growers file:
@@ -370,9 +386,11 @@ described as left in place) — with each affected path and git's own reason, so
 run that reclaimed nothing looks different from one that had nothing to reclaim.
 Any worktree it could not decide or reclaim makes the exit status `1`.
 
-One hung read does not hold the sweep: inside a worktree each read runs for at
-most `worktrees.gc_read_limit_seconds` (default 120), then is killed with its
-children, and the worktree is left in place and counted in `not_judged`. A high
+One hung read does not hold the sweep: each read runs for at most
+`worktrees.gc_read_limit_seconds` (default 120), then is killed with its
+children, and the worktree it was for is left in place and counted in
+`not_judged`. A cut list of the worktrees to examine stops the sweep
+(exit 3). A high
 `not_judged` means the host is overloaded: rerun later, never remove by hand.
 
 ### Tier 2b — bloated CI checkout `.git`

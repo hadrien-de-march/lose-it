@@ -17,7 +17,8 @@ The declaration lives here instead, and three things hang off it:
 
 :data:`CANONICAL_ALERT_LABELS` holds the labels of hstack's own channels. A consumer declares the labels of ITS
 channels in ``.hstack.yaml`` (``ci_alert_labels:``, a mapping of label to ``color`` and ``description``); sync renders
-them into ``ci_alert_labels_declared.json`` beside this file, which :func:`load_declared` reads.
+them into ``ci_alert_labels_declared.json`` beside this file, which :func:`load_declared` reads. An importer sees
+both together: ``ALERT_LABELS`` (:func:`alert_labels`) and ``spec_for(label)``.
 
 Usage:
   ci_alert_labels.py ensure --repo OWNER/NAME LABEL [LABEL ...] [--declared FILE]
@@ -79,9 +80,6 @@ CANONICAL_ALERT_LABELS: dict[str, LabelSpec] = {
 uses: the deferral, hold and review labels have their own provisioning next to their own gates.
 """
 
-#: The reference consumer's spelling of the same ledger.
-ALERT_LABELS = CANONICAL_ALERT_LABELS
-
 
 def spec_problem(name: object, color: object, description: object) -> str | None:
     """Why ``(name, color, description)`` cannot be provisioned on GitHub, or ``None`` when it can."""
@@ -126,9 +124,34 @@ def load_declared(path: Path = DECLARED_FILE) -> dict[str, LabelSpec]:
     return parse_declared(document, str(path))
 
 
+def alert_labels() -> dict[str, LabelSpec]:
+    """The canonical labels plus those ``.hstack.yaml`` declares: what ``ALERT_LABELS`` answers.
+
+    A checkout without the rendered file (hstack itself) has the canonical labels only, and stderr says so. A file
+    that is there but cannot be read is refused by name.
+    """
+    if not DECLARED_FILE.exists():
+        print(f"ci_alert_labels: {DECLARED_FILE} is absent, so only the canonical labels are known; `hstack sync` "
+              "renders it", file=sys.stderr)
+        return dict(CANONICAL_ALERT_LABELS)
+    return {**CANONICAL_ALERT_LABELS, **load_declared()}
+
+
+def __getattr__(name: str) -> dict[str, LabelSpec]:
+    """``ALERT_LABELS``, read when asked for: a broken declaration must not stop a channel at its import."""
+    if name == "ALERT_LABELS":
+        return alert_labels()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def spec_for(label: str, declared: Mapping[str, LabelSpec] | None = None) -> LabelSpec:
-    """The declared spec for ``label``, or a loud refusal naming it (never a default colour)."""
+    """The declared spec for ``label``, or a loud refusal naming it (never a default colour).
+
+    Without ``declared``, a label that is not canonical is looked up in :func:`alert_labels`.
+    """
     known = {**CANONICAL_ALERT_LABELS, **(declared or {})}
+    if declared is None and label not in known:
+        known = alert_labels()
     if label in known:
         return known[label]
     names = ", ".join(sorted(known)) or "(none)"

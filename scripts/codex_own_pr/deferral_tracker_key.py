@@ -285,7 +285,7 @@ def filed_body(body: str, verdict_path: str | None, *, grades_originals: bool) -
     """The body to file: plus the round-1 originals manifest when ``--verdict-file`` is given AND the
     reviewer grades originals (``review.grades_originals``); a :class:`ManifestError` refuses.
 
-    Round 9 of #4704: a supplied body that already carries a manifest block
+    #4704: a supplied body that already carries a manifest block
     (or a malformed one) is REFUSED under either capability, never stripped:
     only this helper writes the block, so a capability that is off never lets
     one reach the issue, and an on one never merges a hand-copied block.
@@ -306,7 +306,7 @@ def filed_body(body: str, verdict_path: str | None, *, grades_originals: bool) -
 
 
 def argument_refusal(args: argparse.Namespace, body: str) -> str | None:
-    """Why the CLI must not look anything up, or ``None``: the verbatim check, and (round 9 of #4704)
+    """Why the CLI must not look anything up, or ``None``: the verbatim check, and (#4704)
     a ``--verdict-file`` without ``--base-ref``, whose capability would otherwise come from a guessed base."""
     if args.verdict_file is None:
         return None

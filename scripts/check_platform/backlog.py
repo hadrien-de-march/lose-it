@@ -1,16 +1,15 @@
 """``backlog`` section: the repository's open issues and open PRs, graded.
 
 OPERATOR request 2026-11-15 (hstack#4379): an open issue with no open PR is a FAIL, an open issue with a PR a WARN, an
-open PR a FAIL, then ~10:05 Paris: a draft PR
-is one more FAIL. Corrected the same evening (hstack#4410): ONE ROW PER ITEM, so the
-section's FAIL, WARN and PASS counts equal the item counts. ``backlog_issue/<N>``: FAIL with no open PR on it,
-WARN with one. ``backlog_pr/<N>``: FAIL per open PR. ``backlog_draft/<N>``: one more FAIL per draft. A kind with
-no item is one PASS row (``backlog_issues``, ``backlog_prs``, ``backlog_drafts``). Every open issue and PR
-counts, whatever its label; the open trackers of one THEME count once, as ``backlog_theme/<theme>``
-(``backlog_themes``). A per-parent deferral tracker differs only in its ACTION (hstack#4980): it never offers
-a hand close, because the Medium Defer Watchdog re-files a tracker closed without a merged PR and its audit step
-fails on it. ``issues_tracker_tail/<N>`` (``backlog_tracker_tail``, consumer-port row d2) also
-FAILs a tracker over 24 h that no PR's TEXT names, a sidebar link notwithstanding.
+open PR a FAIL, then ~10:05 Paris: a draft PR is one more FAIL. Corrected the same evening (hstack#4410): ONE ROW PER
+ITEM, so the section's FAIL, WARN and PASS counts equal the item counts. ``backlog_issue/<N>``: FAIL with no open PR on
+it, WARN with one. ``backlog_pr/<N>``: FAIL per open PR. ``backlog_draft/<N>``: one more FAIL per draft. A kind with no
+item is one PASS row (``backlog_issues``, ``backlog_prs``, ``backlog_drafts``). Every open issue and PR counts, whatever
+its label; the open trackers of one THEME count once, as ``backlog_theme/<theme>`` (``backlog_themes``). A per-parent
+deferral tracker differs only in its ACTION (hstack#4980): it never offers a hand close, because the Medium Defer
+Watchdog re-files a tracker closed without a merged PR and its audit step fails on it. ``issues_tracker_tail/<N>``
+(``backlog_tracker_tail``, consumer-port row d2) also FAILs a tracker over 24 h that no PR's TEXT names, a sidebar link
+notwithstanding.
 
 An open PR ADDRESSES issue #N by one of three signals, and the row names which matched. PRIMARY: GitHub lists
 #N in the PR's ``closingIssuesReferences`` (its own parse of the closing keywords plus the sidebar links, so
@@ -39,6 +38,7 @@ from check_platform.context import Context
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 
 SECTION = "backlog"
+PLACE = 10
 ROW_ISSUE = "backlog_issue"
 ROW_PR = "backlog_pr"
 ROW_DRAFT = "backlog_draft"

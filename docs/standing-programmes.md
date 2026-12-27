@@ -62,6 +62,24 @@ programme:
 | `prs[].until`, `prs[].ruling` | both required in state `deferred`, refused in any other state: `until` names the trigger (below), `ruling` links the `DECIDED:` comment that deferred the row |
 | `in_flight` | optional; `agent` (who is building) and `at` (an ISO date-time with a UTC offset, refreshed at each step) |
 
+## The shape: a builder brief names the shape it builds
+
+A plan may declare its shape beside the `programme` block, so that no builder is briefed for a shape that was
+withdrawn:
+
+```yaml
+plan_shape:
+  current: gated-gap                       # the shape the latest ruling keeps (quote ids YAML reads as booleans: "off")
+  ruling: "DECIDED #123, comment 456"      # where that shape was ruled
+  rows: {gated-gap: [P1, G1], lever-h: [H1]}   # every programme.prs row, filed under exactly one shape
+```
+
+A brief with `Programme: <id>[/<row>]` whose plan declares `plan_shape` also carries `Shape: <shape id>`; the subagent
+brief lint (`scripts/brief_lint.py`, `agent_rules.brief_lint_mode`, warn by default) names a `Shape:` that is not
+`current`, a row filed under another shape or `dropped`, and a malformed `plan_shape`. The shape is read only from these
+fields, never from prose. A plan with no `plan_shape` is never a defect, and a brief with no `Programme:` line reads no
+plan.
+
 ## The owner: whose programme is it
 
 A stalled programme nobody owns is picked up by nobody (a consumer's board once read 9 of 24 programmes
@@ -174,7 +192,16 @@ functions, so the two never disagree on a verdict, and adds what the check does 
 * one line per STALLED programme, oldest first, with its age and its next unbuilt row. The age runs from the
   later of its `in_flight.at` stamp and the last commit on the base ref that touched its plan file; a
   programme with neither says so. The check's other findings on that plan follow, indented;
-* one line per programme that FAILs for another reason (a bad header field, a closed PR still declared open).
+* one line per programme that FAILs for another reason (a bad header field, a closed PR still declared open);
+* a goal count line last, `<FAIL|WARN|OK> open programmes N of M; stalled k: <id> (<owner>, <hours> h)`: FAIL when
+  any programme is stalled or failing, WARN while any is open (an unfinished programme is never silent), OK when none
+  is open. The JSON output carries it as `goal_line` and one entry per plan as `programmes` (id, path, level, status,
+  owner, merged, total, next, readable).
+
+Where the `deploy_evidence` group is on, `scripts/check-platform` turns the same block into one row per programme,
+`programme/<id>`: WARN while open and moving, FAIL when stalled, NA when done or paused, UNKNOWN for a header it cannot
+read, plus `programmes_goal` for the goal line (`docs/check_platform.md`, section `programmes`). `programmes_in_flight`
+stays as the aggregate verdict of the check, so tooling that greps it keeps working.
 
 A read that fails (`git` or `gh` exits non-zero or cannot start, an unreadable plan) prints one
 `standing programmes: UNREADABLE <cause>` line and exits 2: a KPI that could not grade the programmes is

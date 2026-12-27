@@ -1,0 +1,4 @@
+| Row | Grades |
+|---|---|
+| `issues_theme_cap/<N>` | FAIL for each open THEME tracker that took a new section past 16,000 bytes of open sections (founders' decision, 2026-12-13; older sections are not judged). A theme may have several open trackers. One PASS row when no cap or split row FAILs. UNKNOWN when a page or a permission cannot be read, or a section's author may not write. Detail: `backlog_theme_cap.py`. |
+| `issues_theme_split/<N>` | FAIL for each closed theme tracker whose open sections were split into others and are not all there, word for word (founders' decision, 2026-12-13). A tracker still open is not judged, and a complete split prints no row. An unreadable page or permission, or an author who may not write, makes `issues_theme_cap` UNKNOWN. Detail: `backlog_theme_cap.py`. |

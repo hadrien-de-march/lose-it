@@ -31,12 +31,12 @@ def _read_supervisor_record(
         _diagnostic(f"worktree-mutation: supervisor {child.pid} killed by signal {-child.returncode}; "
                     "aborting GC without unlock; surviving descendants retain inherited ownership")
         raise SystemExit(128 - child.returncode)
-    # THE RECORD DISCRIMINATES, NOT THE STATUS. Round 8 keyed the drain
-    # refusal on `returncode == UNPROVABLE_DRAIN_EXIT`, but that status
-    # belongs to the WRAPPED COMMAND: a command exiting 125 of its own
-    # accord writes a perfectly valid completion record and was then read
-    # as a drain refusal, aborting the entire GC sweep (agent-review HIGH
-    # on hstack#1802 round 8, on round 8's own change).
+    # THE RECORD DISCRIMINATES, NOT THE STATUS. An earlier form keyed the
+    # drain refusal on `returncode == UNPROVABLE_DRAIN_EXIT`, but that
+    # status belongs to the WRAPPED COMMAND: a command exiting 125 of its
+    # own accord writes a perfectly valid completion record and was then
+    # read as a drain refusal, aborting the entire GC sweep
+    # (hstack#1802).
     #
     # The record is the authoritative outcome and it separates the two
     # exactly: the supervisor that refuses a drain dies BEFORE writing one,
@@ -54,7 +54,7 @@ def _read_supervisor_record(
         # The supervisor's own stderr is REPLAYED rather than summarised:
         # it names the group and which observation failed, and "could not
         # prove its group stopped" cannot tell a process-inventory timeout
-        # from a fork or permission failure (agent-review MEDIUM).
+        # from a fork or permission failure.
         _diagnostic(f"worktree-mutation: supervisor {child.pid} could not prove its group stopped; "
                     "aborting GC without unlock; surviving descendants retain inherited ownership")
         if stderr:

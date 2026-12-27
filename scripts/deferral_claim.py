@@ -2,7 +2,7 @@
 """A local mutex over "who is filing the tracker for this deferral".
 
 Split out of ``check_deferral_duplicate`` when that module passed the 400-line
-cap for new files (agent-review MEDIUM on #6059). The seam is real rather than
+cap for new files (#6059). The seam is real rather than
 cosmetic: that module ASKS GITHUB a question, this one arbitrates a race on the
 local filesystem, and the two share nothing but the arguments.
 
@@ -103,7 +103,7 @@ def claim_path(repo: str, parent_pr: int, head_sha: str) -> Path:
     tracker matcher treats them as equal — but truncating each to 12 characters
     yields DIFFERENT filenames. Two sessions spelling the same Source SHA
     differently would then take different claims, both succeed, and both file
-    the duplicate this mutex exists to prevent (agent-review HIGH on #6059).
+    the duplicate this mutex exists to prevent (#6059).
 
     The deferral artifact CLAUDE.md specifies always carries the full SHA, so
     demanding it here costs the caller nothing and removes the ambiguity at the
@@ -127,7 +127,7 @@ def canonical_repo(repo: str) -> str:
     same repository — but keying on the caller's spelling verbatim gave them two
     different claims. Two concurrent sessions would each take their own, each
     see an empty tracker list, and both file the duplicate this mutex exists to
-    prevent (agent-review MEDIUM on #6059). Same treatment `claim_path` already
+    prevent (#6059). Same treatment `claim_path` already
     gives the head SHA: canonicalize, then refuse what cannot be canonicalized.
     """
     canonical = repo.strip().casefold()
@@ -163,13 +163,12 @@ def _describe(holder: dict[str, object]) -> str:
 def _validate_owner_pid(owner_pid: int) -> None:
     """Refuse an ``owner_pid`` that cannot be a real, probeable, long-lived
     process. Split out of :func:`acquire` to keep it under the fleet's
-    30-executable-line cap (agent-review MEDIUM on hstack#1999)."""
+    30-executable-line cap (hstack#1999)."""
     if owner_pid <= 0 or owner_pid > _expiry._PID_MAX:
         # The upper bound matters as much as the lower one: ``os.kill``
         # raises ``OverflowError`` -- not ``OSError`` -- for an integer past
         # the platform's pid type, so an unbounded value would escape past a
-        # caller that only catches ``ClaimStoreError`` (agent-review HIGH
-        # pattern from hstack#1693, applied here before it could recur).
+        # caller that only catches ``ClaimStoreError`` (hstack#1693).
         raise ClaimStoreError(
             f"owner_pid must be a positive integer within the OS pid "
             f"range (1..{_expiry._PID_MAX}); got {owner_pid}"
@@ -214,7 +213,7 @@ def acquire(
     to :func:`release`. It is not decoration: without it a stalled session that
     lost its claim to a TTL takeover could later run ``--release`` and delete
     the SUCCESSOR's live claim, freeing the key while the successor is still
-    filing (agent-review HIGH on #6059).
+    filing (#6059).
 
     ``owner_pid`` names a LONG-LIVED caller distinct from whatever process
     calls this function, for the same reason ``pr_writer_lease.acquire_lease``
@@ -276,8 +275,8 @@ def _take_over_expired(
     # rename-then-link dance is racy: session A renames the corpse aside and
     # publishes, then session B — which decided it was expired at the same
     # moment — renames A's LIVE replacement aside and publishes too, and both
-    # file trackers (agent-review HIGH on #6059 round 3). The link cannot
-    # arbitrate, because B's rename happens AFTER its link already failed.
+    # file trackers (#6059). The link cannot arbitrate, because B's rename
+    # happens AFTER its link already failed.
     #
     # flock is held only across the short unlink+publish, so a process dying
     # cannot strand it, and the kernel releases it on exit either way.
@@ -300,7 +299,7 @@ def _take_over_expired(
             # the fast path, A unlinks B's live claim and publishes its own.
             # Both acquires then return success and both sessions file a
             # tracker, which is the duplicate this module exists to prevent
-            # (round-6 review of hstack#1693).
+            # (hstack#1693).
             #
             # With no holder there is nothing to take over, so nothing is
             # unlinked and the publish below simply loses to whoever is there --
@@ -336,7 +335,7 @@ def live_holder(repo: str, parent_pr: int, head_sha: str) -> str | None:
     A corrupt claim RAISES out of :func:`read_claim` rather than being answered
     here. It used to be reported as "another session is publishing", which is
     the answer that made a broken store look like ordinary contention for six
-    hours (agent-review MEDIUM on #1693).
+    hours (#1693).
     """
     path = claim_path(repo, parent_pr, head_sha)
     holder = read_claim(path)
@@ -351,8 +350,7 @@ def _claim_directory_is_absent(parent: Path) -> bool:
     ``Path.exists()`` answers False for EVERY stat failure, so an unreadable
     claim directory was indistinguishable from one never created: ``release``
     returned success while the live claim stayed on disk, blocking producers
-    for the whole TTL (agent-review MEDIUM on #1693 round 2). Only
-    ``FileNotFoundError`` is absence.
+    for the whole TTL (#1693). Only ``FileNotFoundError`` is absence.
     """
     try:
         parent.stat()
@@ -386,8 +384,7 @@ def release(repo: str, parent_pr: int, head_sha: str, token: str) -> bool:
             if holder is None:
                 # The file is GONE, which is a completed release. A corrupt one
                 # no longer reaches here: it raises, rather than reporting a
-                # success that leaves the store broken (agent-review MEDIUM on
-                # #1693).
+                # success that leaves the store broken (#1693).
                 return True  # releasing twice is not an error
             if holder.get("token") != token:
                 return False

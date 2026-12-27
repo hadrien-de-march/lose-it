@@ -17,7 +17,9 @@
 # slot with probability 1/(SLOTS-1) per pair and a /28 with 1/8192. A collision
 # is absorbed by ci-compose-up.sh's retry: a /28 overlap advances to the next
 # /28, and a port bind failure is retried with backoff until the other stack
-# frees the port or the attempts run out. The derivation keeps that ladder the
+# frees the port or the attempts run out (a caller that names
+# CI_COMPOSE_RESOLVED_ENV has the port advance by one instead, and reads it from
+# that file). The derivation keeps that ladder the
 # second line of defence rather than the only one (decided on hstack#2322).
 # This script is the PRODUCER of the CI_DB_PORT / CI_REDIS_PORT / CI_SUBNET
 # that `ci-compose-up.sh` consumes.

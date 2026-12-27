@@ -104,7 +104,7 @@ def read_failed(reader: CoverageReader, owed: Sequence[OwedMerge]) -> bool:
 
     Defensive ledgering keeps every such merge safe, but the sweep must not
     then report success: a degraded read that exits 0 is a failure nobody
-    sees (review MEDIUM on #2307)."""
+    sees (#2307)."""
     unreadable = [entry.pr_number for entry in owed if entry.unreadable]
     if not reader.degraded and not unreadable:
         return False
@@ -145,7 +145,7 @@ def account_for_ui_merges(ledger: Path, repo_root: Path, since_hours: int) -> tu
     Returns ``(newly ledgered, fully accounted for)``. NEVER raises for a
     listing, ``gh`` or git failure: ``dispatch-or-defer`` runs this BEFORE
     ledgering its own merge, and an escaping probe error used to skip that
-    ledgering entirely (review HIGH on #2307). It is logged and the sweep
+    ledgering entirely (#2307). It is logged and the sweep
     reports ``False``.
     """
     log(f"reconcile-merges: sweeping PRs merged in the last {since_hours}h.")

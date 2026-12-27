@@ -42,7 +42,7 @@ UNRELEASED_HEADER = "## [Unreleased]"
 # Match Keep-a-Changelog release headers: ``## [Unreleased]`` and
 # ``## [<version>] - <date>``. The bracketed tag is what separates a
 # real release header from arbitrary level-2 markdown that may appear
-# in fragment bodies or fenced examples (hstack#254 review HIGH 1).
+# in fragment bodies or fenced examples (hstack#254).
 _RELEASE_HEADER_RE = re.compile(r"^## \[")
 _FENCE_START_RE = re.compile(r"^(?:```|~~~)")
 
@@ -166,7 +166,7 @@ def _split_changelog_around_unreleased(text: str) -> tuple[str, str, str]:
 
     Release headers match ``## [<something>]``. A bare ``## ``-prefixed
     line that is NOT a release header (e.g. inside a fenced example
-    in a fragment body) is NOT mistaken for one (hstack#254 HIGH 1).
+    in a fragment body) is NOT mistaken for one (hstack#254).
 
     Raises if no ``## [Unreleased]`` heading is present.
     """
@@ -213,10 +213,10 @@ def _existing_section_blocks(unreleased_block: str) -> OrderedDict[str, str]:
     """Parse the existing ``### <Section>`` blocks inside the
     [Unreleased] region. Returns ``section_title -> block body`` (no
     heading line, trailing blank lines stripped). Sections appear in
-    on-disk order so manual layouts are preserved (hstack#254 MEDIUM 2).
+    on-disk order so manual layouts are preserved (hstack#254).
 
     Fenced ``### …`` lines are part of the section body, NOT new
-    headings (hstack#254 MEDIUM 1) — without this guard, fragments
+    headings (hstack#254) — without this guard, fragments
     documenting templates with fenced ``### Foo`` lines would split
     into a fake section on the next ``--collect``.
     """
@@ -270,9 +270,9 @@ def _render_unreleased(
 ) -> str:
     """Combine existing section bodies with new fragment groups.
 
-    Existing sections render in their ON-DISK order (hstack#254 MEDIUM
-    2). New fragment bodies are appended within the matching section.
-    Sections that exist ONLY in fragments are appended at the end in
+    Existing sections render in their ON-DISK order (hstack#254). New
+    fragment bodies are appended within the matching section. Sections
+    that exist ONLY in fragments are appended at the end in
     SECTION_RENDER_ORDER.
     """
     rendered_chunks = _merge_section_chunks(existing_sections, new_groups)

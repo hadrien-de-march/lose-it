@@ -27,7 +27,7 @@ logger = logging.getLogger("codex_own_pr.daemon")
 # VM's kernel proc. It does NOT stop any containers; existing CI work
 # continues unaffected.
 #
-# QTP#2457 MEDIUM #1: the ``--privileged --pid=host`` launch grants the
+# QTP#2457: the ``--privileged --pid=host`` launch grants the
 # helper image host-PID access; auto-pulling a mutable ``alpine:3.20``
 # tag on a fresh host would let an upstream registry compromise, a CDN
 # poison, or a typosquat ride straight into that privileged execution
@@ -111,7 +111,7 @@ def _relief_image_ref() -> str:
     ``HSTACK_DOCKER_VM_RELIEF_IMAGE`` to point at a digest-pinned
     reference (e.g. ``alpine@sha256:...``); without the override we
     look up the documented ``alpine:3.20`` default locally — never
-    pulling. QTP#2457 MEDIUM #1.
+    pulling (QTP#2457).
     """
     override = os.environ.get(_RELIEF_IMAGE_ENV, "").strip()
     return override or _RELIEF_IMAGE
@@ -120,7 +120,7 @@ def _relief_image_ref() -> str:
 def _check_relief_image_locally_present(image_ref: str, *, api_timeout: float) -> tuple[bool, str]:
     """Return ``(True, "")`` when ``docker image inspect <image_ref>``
     succeeds (image is already in the local cache), else
-    ``(False, diagnostic)``. QTP#2457 MEDIUM #1 — refuse to auto-pull
+    ``(False, diagnostic)``. QTP#2457 — refuse to auto-pull
     a mutable tag into a ``--privileged --pid=host`` execution context.
     """
     try:
@@ -204,7 +204,7 @@ def _check_docker_vm_health(state_dir: str | None = None) -> tuple[bool, str]:
         ``MemPerc``, which is each container's percentage of its
         OWN limit, not a VM-wide signal: with mixed/no limits the
         sum can exceed 100% on a healthy host or understate real
-        VM pressure (QTP#1719 round-3 review HIGH).
+        VM pressure (QTP#1719).
 
     hstack#910: when the memory probe fails AND ``state_dir`` is
     provided, the gate attempts a bounded, non-destructive Linux

@@ -10,13 +10,13 @@
 # so a run whose start is STRICTLY AFTER creation provably ran, but an
 # EQUAL-timestamp cancelled run is ambiguous: EITHER a queued auto-cancel (never
 # ran) OR a zero-queue instant start that ran within the same second. A
-# timestamp-only reader cannot separate them (agent-review HIGH on #4650:
+# timestamp-only reader cannot separate them (#4650:
 # misclassifying instant starts as never-started lets the K-bound never fire →
 # stamp starvation). Only the per-run jobs API is authoritative, so this helper
 # probes jobs for EXACTLY the ambiguous rows — a bounded set: equal-timestamp
 # cancelled runs back to the last completion, PLUS the live pre-start rows
 # (queued/pending/waiting/requested) whose free-reap-vs-K-bound decision needs a
-# ground-truth did_start (hstack#1432 round-13 HIGH — a same-second instant start
+# ground-truth did_start (hstack#1432 — a same-second instant start
 # later gate-held in waiting/requested must be proven started or it is wrongly
 # free-reaped past K) — and leaves the cheap, provably-ran rows to jq.
 #
@@ -32,7 +32,7 @@
 #   never GUESS did_start. Defaulting it to true re-introduces the ~37-min K
 #   block when a correlated jobs-API failure hits several equal-timestamp queued
 #   auto-cancels at once (#4662); defaulting it to false would drop a real
-#   instant-start preemption (the #4650 HIGH). Both callers re-invoke this helper
+#   instant-start preemption (#4650). Both callers re-invoke this helper
 #   on their next cycle, so aborting defers the cancel one cycle when the API
 #   recovers rather than guessing the K-consuming value.
 set -euo pipefail

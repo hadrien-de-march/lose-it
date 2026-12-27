@@ -69,7 +69,7 @@ def sweep_terminated_orphan_leases(
     was NOT confirmed to be our daemon, so it may have been recycled to a
     DIFFERENT live writer — freeing leases by that PID would stomp the new
     writer's lease and re-introduce the exact double-writer race the leases
-    exist to prevent (hstack#1122 follow-up 2 review MEDIUM). A few orphan
+    exist to prevent (hstack#1122). A few orphan
     leases left to expire at TTL is the correct, conservative trade.
     ``release_leases_held_by_pid`` is same-host-only, so a coincidental
     foreign-host PID match is never touched. Returns the number of leases freed.

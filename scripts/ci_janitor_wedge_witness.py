@@ -65,8 +65,7 @@ def read_witness(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     ordinary first-sighting case. An UNREADABLE one is `(None, why)`: it never
     reaps either, but the caller has to be able to SAY so, because a witness
     directory that cannot be read disables WEDGED recovery permanently and
-    would otherwise look exactly like a first sighting forever (agent-review
-    MEDIUM).
+    would otherwise look exactly like a first sighting forever.
     """
     try:
         raw = path.read_text(encoding="utf-8")
@@ -95,8 +94,7 @@ def record_witness(
     survive every tick that sees the same state again. Re-stamping it on each
     unchanged observation made the measured age equal ONE TICK INTERVAL
     forever, so the confirmation window could never be reached and the whole
-    WEDGED arm was inert — the mechanism looked present and did nothing
-    (agent-review HIGH).
+    WEDGED arm was inert — the mechanism looked present and did nothing.
 
     So an unchanged fingerprint is left ALONE, and only a new or changed one
     starts a fresh clock.

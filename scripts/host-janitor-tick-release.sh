@@ -4,7 +4,7 @@
 # that script's shell: same variables, options and traps. Not executable on its own.
 
 remove_owned_lock() {
-  # Atomic identity-verified release (round-4, hstack#1432). The former
+  # Atomic identity-verified release (hstack#1432). The former
   # read-check-then-rm removal had a TOCTOU: between reading ${LOCK_DIR}/pid +
   # process-start and the rm/rmdir, a stale stealer could rename ${LOCK_DIR}
   # away and a third tick re-create ${LOCK_DIR} under its OWN identity — the rm
@@ -57,7 +57,7 @@ remove_owned_lock() {
 # remove_owned_lock's scope.
 _release_remove_private_copy() {
   # Provably OURS (identity matched on a copy no other process can mutate).
-  # Refuse unexpected contents (round-3 safety) before removing the private copy.
+  # Refuse unexpected contents before removing the private copy.
   find_err="$(mktemp)"
   if ! unexpected="$(find "${priv}" -mindepth 1 -maxdepth 1 \
       ! -name pid ! -name process-start -print -quit 2>"${find_err}")"; then
@@ -98,9 +98,8 @@ _release_verify_moved_identity() {
   # foreign identity. The old ``|| priv_pid=""`` conflated them: an emptied value
   # mismatched OWN_LOCK_* and took the foreign-restore path below, putting the lock
   # back at ${LOCK_DIR} and returning success — stranding the mutex until the
-  # ~15-min stale-steal while ticks skip their sweeps. Match the round-7 in-place
-  # gate (above): capture cat's status and split a read failure from a genuine
-  # mismatch.
+  # ~15-min stale-steal while ticks skip their sweeps. Match the in-place gate
+  # (above): capture cat's status and split a read failure from a genuine mismatch.
   id_pid_read_failed=0
   id_start_read_failed=0
   if ! priv_pid="$(cat "${priv}/pid" 2>"${id_err}")"; then priv_pid=""; id_pid_read_failed=1; fi
@@ -111,7 +110,7 @@ _release_verify_moved_identity() {
     id_detail="$(tr '\n' ' ' < "${id_err}")"
     rm -f "${id_err}"
     # We claimed a stealer's freshly-recreated lock, not ours. Refuse to delete a
-    # foreign lock: restore it to ${LOCK_DIR}. Nesting-safe (round-2): a mv onto
+    # foreign lock: restore it to ${LOCK_DIR}. Nesting-safe: a mv onto
     # an existing dir NESTS (rc 0) instead of failing, so never bury ${priv}
     # inside a concurrently re-created ${LOCK_DIR}.
     echo "host-janitor-tick: lock ${LOCK_DIR} identity changed (pid/start no longer ours: recorded ours pid ${OWN_LOCK_PID:-<unset>} start ${OWN_LOCK_START:-<unset>}; on disk pid ${priv_pid:-<absent>} start ${priv_start:-<absent>}${id_detail:+; read stderr ${id_detail}}) — another tick owns it now; restoring it and refusing cleanup" >&2
@@ -130,10 +129,10 @@ _release_refuse_unreadable_identity() {
   # The INDETERMINATE-read handling applies ONLY when we STAMPED an identity
   # (OWN_LOCK_* set): there a read fault we cannot resolve must not be misread as a
   # foreign identity (the bug). On the PRE-STAMP path (OWN_LOCK_* unset — an
-  # incomplete lock from a crash between mkdir and stamping, whose round-9 acquire
-  # cleanup already rm'd both metadata files) a missing/unreadable file is EXPECTED,
-  # so leave priv_pid/priv_start empty and let the empty==empty branch below clean
-  # it up — exactly as the round-7 in-place gate is itself gated on OWN_LOCK_*.
+  # incomplete lock from a crash between mkdir and stamping, whose acquire cleanup
+  # already rm'd both metadata files) a missing/unreadable file is EXPECTED, so
+  # leave priv_pid/priv_start empty and let the empty==empty branch below clean it
+  # up — exactly as the in-place gate is itself gated on OWN_LOCK_*.
   if [[ ( -n "${OWN_LOCK_PID:-}" || -n "${OWN_LOCK_START:-}" ) \
         && ( "${id_pid_read_failed}" -eq 1 || "${id_start_read_failed}" -eq 1 ) ]]; then
     id_detail="$(tr '\n' ' ' < "${id_err}")"
@@ -211,7 +210,7 @@ _release_claim_lock() {
 _release_pick_private_path() {
   # Atomic claim: move the lock to a process-private path. After this rename no
   # other tick can touch ${priv}. The target MUST be a GUARANTEED-ABSENT path
-  # first (hstack#1432 round-14 MEDIUM): ``mv DIR EXISTING_DIR`` NESTS DIR inside
+  # first (hstack#1432): ``mv DIR EXISTING_DIR`` NESTS DIR inside
   # EXISTING_DIR (rc 0) instead of renaming it, so a stale ``${LOCK_DIR}.release.
   # $$.<n>`` dir left by an earlier failed cleanup — after PID + ${RANDOM} reuse —
   # would swallow our LIVE lock. The post-move identity read would then see the
@@ -243,7 +242,7 @@ _release_pick_private_path() {
 # Split out of remove_owned_lock for the size cap (#1489) and called in place, so it runs in
 # remove_owned_lock's scope.
 _release_check_identity_in_place() {
-  # Round-7 in-place identity gate (hstack#1432). The atomic claim below renames
+  # In-place identity gate (hstack#1432). The atomic claim below renames
   # WHATEVER currently sits at ${LOCK_DIR} to a private path and only THEN reads
   # whose lock it was. A tick that was itself displaced (a stealer moved its lock
   # away while it still ran) firing this EXIT-trap cleanup would otherwise rename

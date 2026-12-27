@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from push_spool.store import Entry, Spool
 
 SECTION: Final = "host"
+PLACE: Final = 180
 STALE_ROW: Final = "push_spool_stale"
 QUEUE_ROW: Final = "push_spool_queue_wait"
 WINDOW_HOURS: Final = 24

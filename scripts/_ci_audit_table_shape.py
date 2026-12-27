@@ -1,7 +1,7 @@
 """The markdown TABLE rules: what counts as a row, and what would be lost.
 
 Split out of ``_ci_audit_body_shape`` when that file crossed the 400-line
-budget (agent-review MEDIUM on #1604), the same way that file was split out
+budget (#1604), the same way that file was split out
 of ``_ci_audit_helpers`` before it. The seam is the one the shape rules
 already had: a body is judged either against a markdown TABLE -- every line
 a row, no line wide enough to lose cells -- or against prose and fences.
@@ -34,7 +34,7 @@ def _table_body_reason(section: str, body: str) -> str | None:
     CommonMark opens an INDENTED CODE BLOCK at four columns, so a row
     indented that far stops extending the table and renders as literal
     text inside a code box — the same silent loss wearing a disguise
-    that ``lstrip()`` cannot see (review of hstack#1604).
+    that ``lstrip()`` cannot see (hstack#1604).
 
     How WIDE a row may be is not judged here: that depends on the table it
     is folded into, which only the fold can see. ``over_wide_row_reason``
@@ -58,7 +58,7 @@ def _table_body_reason(section: str, body: str) -> str | None:
 # header. Its presence is what makes the lines around it a table at all, and
 # it is the only unambiguous marker of one -- which is why locating the table
 # by it replaced four rounds of guessing whether a pipe-prefixed line counted
-# (review of hstack#1604).
+# (hstack#1604).
 _DELIMITER_CELL = r":?-{1,}:?"
 _DELIMITER_RE = re.compile(rf"^\|?\s*{_DELIMITER_CELL}\s*(\|\s*{_DELIMITER_CELL}\s*)*\|?$")
 
@@ -88,7 +88,7 @@ def is_table_row(line: str) -> bool:
     ``lstrip()`` test after validation was fixed, so a four-column-indented
     pipe line in a CommonMark code EXAMPLE counted as the table -- and a
     landmine row was inserted after that code line, as loose text, while the
-    real table below went unextended (review of hstack#1604).
+    real table below went unextended (hstack#1604).
     """
 
     return _indent_columns(line) < _CODE_BLOCK_INDENT and line.lstrip().startswith("|")
@@ -112,7 +112,7 @@ def table_cell_count(line: str) -> int:
     # (2 cells), but the replace consumed the second backslash with the pipe and
     # counted 1 -- so an over-wide row passed validation, lost its surplus cell
     # when rendered into the narrower table, and had its fragment deleted
-    # (review of hstack#1604). An escaped character -- whichever it is --
+    # (hstack#1604). An escaped character -- whichever it is --
     # contributes no separator, so both pairs simply drop out.
     raw = line.strip()
     kept: list[str] = []
@@ -135,7 +135,7 @@ def over_wide_row_reason(section: str, body: str, width: int) -> str | None:
     """Why folding ``body`` into a table ``width`` cells wide would lose content.
 
     ``width`` is the cell count of the DESTINATION table, read from the live
-    document by the fold -- never a constant (round-29 review).
+    document by the fold -- never a constant.
 
     ONLY an over-wide row is refused; the asymmetry is GFM's: a row with FEWER
     cells is PADDED with empty ones, visible and lossless, while one with MORE

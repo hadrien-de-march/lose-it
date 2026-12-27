@@ -94,7 +94,7 @@ def main_pass(main: Path, deadline: float = math.inf,
     kept = (snapshot.reader if snapshot is not None else Reader(deadline)).pass_of(main)
     if kept.goal_bad or kept.fatal():  # EVERY diagnostic of the pass, never the first (review of 948cb3603)
         raise ValueError(kept.problems())
-    return kept.goals, kept.calls, kept.problems()  # the deferred error names every bad line too (round 32)
+    return kept.goals, kept.calls, kept.problems()  # the deferred error names every bad line too
 
 
 def _newest_cap(goals: list[Goal], patterns: tuple[re.Pattern[str], ...], where: str) -> float | None:
@@ -167,7 +167,7 @@ def _burn_paths(opened: Snapshot, cut: float, deadline: float = math.inf) -> lis
     """The main transcript, every file the run history read (whatever its mtime: only its calls' own stamps decide) and
     every burn candidate, once each, the main first; linear (review of 594745d19). A file read for another reason only
     (a resume's model lookup, the launch search) joins by the candidate rule alone (review of 039a80f42). Keyed by
-    file identity (``Reader.key``), never by path (round 32): one file under two names is read and counted once."""
+    file identity (``Reader.key``), never by path: one file under two names is read and counted once."""
     key = opened.reader.key
     paths: dict[Identity | Path, Path] = {key(opened.main): opened.main}
     for path in [*opened.history.values(), *candidates(opened, cut)]:
@@ -290,7 +290,7 @@ def _launch_model(paths: list[Path], tool_use_id: str, deadline: float, notes: l
         for path in paths:
             kept = reader.pass_of(path)
             skipped += kept.bad_count  # each file's first bad line is named, before a failure refuses
-            firsts += [kept.problems()] if kept.bad_count else []  # EVERY bad line of the file (round 32)
+            firsts += [kept.problems()] if kept.bad_count else []  # EVERY bad line of the file
             if kept.fatal():  # the refusal names EVERY diagnostic of this file (``Pass.problems``)
                 raise ValueError(kept.problems())
             models |= kept.launched

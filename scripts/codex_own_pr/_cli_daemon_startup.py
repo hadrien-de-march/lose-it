@@ -126,15 +126,15 @@ def _refuse_incompatible_attach(running_config: DaemonConfig, args: argparse.Nam
             file=sys.stderr,
         )
         sys.exit(2)
-    # Engine compatibility (#450 round-2 review MEDIUM):
-    # attaching extra refs to an already-running daemon
-    # whose engine differs from the requested one would
-    # silently route the requested PRs through the WRONG
-    # runtime — a codex daemon would pick up a
-    # ``--engine claude`` add and run codex on it. Refuse
-    # with a clear message naming both engines so the
-    # operator stops the running daemon first or attaches
-    # with the matching ``--engine``.
+    # Engine compatibility (#450): attaching extra refs
+    # to an already-running daemon whose engine differs
+    # from the requested one would silently route the
+    # requested PRs through the WRONG runtime — a codex
+    # daemon would pick up a ``--engine claude`` add and
+    # run codex on it. Refuse with a clear message naming
+    # both engines so the operator stops the running
+    # daemon first or attaches with the matching
+    # ``--engine``.
     if running_engine != requested_engine:
         print(
             "Daemon already running with PID "
@@ -242,7 +242,7 @@ def _refuse_start_that_would_idle(
     allow_idle = bool(getattr(args, "allow_idle_on_foreign", False))
     # mismatch=True  -> confirmed foreign-only open set, refuse.
     # mismatch=None  -> probe could not verify identity coverage;
-    #                    fail closed (hstack#442 MEDIUM follow-up)
+    #                    fail closed (hstack#442)
     #                    so a probe outage cannot silently re-enter
     #                    the silent-idle mode this PR is closing.
     # mismatch=False -> at least one PR matches (or no open PRs);
@@ -255,7 +255,7 @@ def _refuse_start_that_would_idle(
         _print_unverified_identity_refusal()
         # _maybe_reexec_in_dedicated_worktree may have auto-claimed
         # a slot upstream; release it before exiting so a refused
-        # start does not leak the slot (review HIGH on PR #465).
+        # start does not leak the slot (PR #465).
     cli._release_autoclaimed_worktree(repo_root)
     sys.exit(2)
 

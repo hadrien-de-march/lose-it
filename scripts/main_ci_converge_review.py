@@ -2,14 +2,14 @@
 """The REVIEW/ACK contract over the outcome ledger — the token half.
 
 Split out of ``scripts/main_ci_converge_outcomes.py`` on the 400-line file cap
-(agent-review MEDIUM, #7650): that module owns the raw append-only ledger
+(#7650): that module owns the raw append-only ledger
 (``record_outcome``, ``outstanding``, the primitives every writer/reader
 shares); this one owns the READER-FACING contract built on top of it — a
 single locked read that answers both "what do I show?" and "is any of it a
 PROVEN red?", and the token an ``ack`` must quote back to prove it is
 answering the SAME review it displayed.
 
-ONE READ, ONE ANSWER (agent-review HIGH, #7650). Displaying the outstanding
+ONE READ, ONE ANSWER (#7650). Displaying the outstanding
 set and classifying it as verified-RED used to be two SEPARATE reads. A red
 outcome landing between them was displayed but not classified, so ``report``
 returned the generic "unconverged" code instead of the RED one and
@@ -86,7 +86,7 @@ def _write_reported_snapshot(
     inexpressible rather than merely unlikely: a second reader reviewing a
     different set overwrites this snapshot with a DIFFERENT token, so the
     first reader's ack no longer matches and is refused instead of silently
-    clearing somebody else's set (agent-review HIGH, #7650).
+    clearing somebody else's set (#7650).
 
     The token is per-REVIEW, not per-entry: what an operator is claiming when
     they ack is "I read that report", and the report is the unit they saw.
@@ -108,7 +108,7 @@ def _read_reported_snapshot(path: Path) -> tuple[str, set[str]] | None:
     that exists but cannot be read, parsed, or has the wrong shape raises
     :class:`StaleReview` naming the file and the cause — reporting it as
     "absent" sent the operator to re-run ``report`` without saying that the
-    file itself is broken (review MEDIUM on #2305). Either way ``acknowledge``
+    file itself is broken (#2305). Either way ``acknowledge``
     acks nothing.
     """
     snapshot = _reported_snapshot_path(path)
@@ -139,7 +139,7 @@ class StaleReview(RuntimeError):
 def _require_matching_review(path: Path, token: str) -> set[str]:
     """The reviewed id set for *token*, or raise :class:`StaleReview`.
 
-    Split out of :func:`acknowledge` (code-size cap, #7650 MEDIUM): this half
+    Split out of :func:`acknowledge` (code-size cap, #7650): this half
     is the VALIDATION — no snapshot, or a snapshot naming a DIFFERENT token,
     both mean the caller is not looking at the review it thinks it is.
     """
@@ -189,7 +189,7 @@ def acknowledge(path: Path, token: str) -> int:
     handled and would never be surfaced again. Keying to the snapshot fixed
     that half; it did NOT fix the other half, because a second READER
     overwrites the snapshot and the first reader's ack then clears a set they
-    never saw (agent-review HIGH, #7650).
+    never saw (#7650).
 
     So the ack must name the review it is answering — see
     :func:`_require_matching_review` — and only then does
@@ -208,7 +208,7 @@ class Review:
     reads of the ledger, and an outcome landing between them was shown but
     not classified: ``report`` then returned the generic unconverged code and
     a merge wrapper gating on it warned past a proven-broken main instead of
-    blocking the next untested waiver merge (agent-review HIGH, #7650).
+    blocking the next untested waiver merge (#7650).
 
     Making them fields of one value read under one lock is what stops the two
     answers from ever disagreeing again — there is no longer a second read
@@ -338,7 +338,7 @@ def peek_outstanding(path: Path, repo_root: Path) -> tuple[Peeked, ...]:
     deadlock the outcome ledger exists to avoid rather than cause.
 
     Observed twice live on 2026-08-29 while clearing the batch ledger
-    (agent-review MEDIUM #7737, deferred from #7650).
+    (#7737, #7650).
 
     The supersession judgement runs OUTSIDE the lock here: it is pure reading
     (a ``gh`` listing and local ``git`` ancestry), nothing is written from it,

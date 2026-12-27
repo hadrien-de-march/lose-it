@@ -39,26 +39,26 @@
 #     -k`` named a SERVICE and killed whatever launchd found inside it at the
 #     instant it ran — a different object from the one the checks establish — so
 #     check-then-kill stayed two operations, and five rounds of moving the check
-#     nearer the mutation each left a smaller window somewhere else (hstack#1574
-#     rounds 2-6). Naming the pid ends the class: a replacement Worker the
+#     nearer the mutation each left a smaller window somewhere else
+#     (hstack#1574). Naming the pid ends the class: a replacement Worker the
 #     Listener accepted in any window has a DIFFERENT pid and simply is not named
 #     by the command, so nothing that happens inside the window can change what
-#     the command means.
-#     The one thing a pid cannot carry by itself is identity across REUSE, so the
-#     pid's START INSTANT (``ps -o lstart=``) is captured when the Worker is
-#     first proven stuck and RE-READ immediately before signalling. A mismatch
-#     means the kernel handed that pid to somebody else: NOTHING is signalled,
-#     the recorded and the live start are both logged, and the tick reports the
-#     runner as unhealed rather than healed. A pid that has simply exited is
-#     healed-nothing. The residual is a pid recycled onto another process within
-#     the same start SECOND — the resolution ``lstart`` reports — which is far
-#     tighter than "whatever the service contained". (Stated in full: the capture
-#     reads ``ps`` immediately after the ``pgrep`` that proved the Worker, so a
-#     reuse landing in THAT sub-millisecond gap would be recorded as the
-#     identity and then faithfully re-verified. That is the exposure every
-#     pid-based tool has, bounded by pid wraparound rather than by anything this
-#     script waits on — unlike the service-level race, which was bounded by the
-#     ownership checks and a five-second re-confirmation.)
+#     the command means. The one thing a pid cannot carry by itself is identity
+#     across REUSE, so the pid's START INSTANT (``ps -o lstart=``) is captured
+#     when the Worker is first proven stuck and RE-READ immediately before
+#     signalling. A mismatch means the kernel handed that pid to somebody else:
+#     NOTHING is signalled, the recorded and the live start are both logged, and
+#     the tick reports the runner as unhealed rather than healed. A pid that has
+#     simply exited is healed-nothing. The residual is a pid recycled onto
+#     another process within the same start SECOND — the resolution ``lstart``
+#     reports — which is far tighter than "whatever the service contained".
+#     (Stated in full: the capture reads ``ps`` immediately after the ``pgrep``
+#     that proved the Worker, so a reuse landing in THAT sub-millisecond gap
+#     would be recorded as the identity and then faithfully re-verified. That is
+#     the exposure every pid-based tool has, bounded by pid wraparound rather
+#     than by anything this script waits on — unlike the service-level race,
+#     which was bounded by the ownership checks and a five-second
+#     re-confirmation.)
 #   * A process/launchd PROBE ERROR (pgrep rc>1, launchctl error, an unreadable
 #     ``_diag``, an unwritable state dir, a ``ps`` that cannot answer) is
 #     fail-safe: the runner is skipped, never healed on ambiguous state — and the
@@ -93,7 +93,7 @@ UID_NUM="$(id -u)"
 # override in play. Saying "HSTACK_RUNNERS_ROOT" on a host whose root came from
 # <PREFIX>_RUNNERS_ROOT sends the operator to fix a variable that is not in
 # play, and setting the legacy name to a second value is then the split-brain
-# `resolve_runner_pool_root` refuses (hstack#1508 review round 17 MEDIUM, the
+# `resolve_runner_pool_root` refuses (hstack#1508, the
 # same rule already applied to the healer installer's two install-time
 # refusals). Bound ONCE because five refusals below need it — the two members
 # that refuse in a single place keep the inline `${RUNNER_POOL_ROOT_VAR:-…}`

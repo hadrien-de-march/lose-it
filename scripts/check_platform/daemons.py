@@ -27,6 +27,7 @@ from check_platform.context import Context, expand, guarded
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "daemons"
+PLACE = 10
 NONE_ROW = "daemons"
 ROW_PREFIX = "daemon/"
 #: A merge janitor whose newest finished tick is older than this many intervals has stopped ticking.

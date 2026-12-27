@@ -93,10 +93,10 @@ _ignored_path_is_in_python_build_env() {
 # Set the unpublished-commit probe's diagnostic, through the shared compactor.
 #
 # ``_compact_diag`` reads STDIN (``sed`` with no file operand), so passing it an
-# ARGUMENT silently discards the message and leaves sed waiting on stdin -- the
-# round-2 MEDIUM, which happened at two call sites at once. Every diagnostic in
-# this probe goes through here, so there is exactly ONE place that can get the
-# calling convention wrong.
+# ARGUMENT silently discards the message and leaves sed waiting on stdin --
+# which happened at two call sites at once. Every diagnostic in this probe goes
+# through here, so there is exactly ONE place that can get the calling
+# convention wrong.
 _set_unpublished_probe_error() {
   WORKTREE_UNPUBLISHED_COMMITS_ERROR="$(printf '%s' "$1" | _compact_diag)"
 }
@@ -132,11 +132,11 @@ _worktree_snapshot_tree() {
 # ``published`` | ``unpublished`` | ``unparsable``.
 #
 # The verdict is carried on STDOUT and awk's exit status means only "did awk
-# run". Round 1's defect was conflating those two channels, so they stay
+# run". Conflating those two channels was a defect, so they stay
 # separate here by construction.
 #
 # Framing is OUT OF BAND -- awk's own ``FILENAME`` -- never an in-band record.
-# Round 2's HIGH 3 was an in-band ``__HSTACK_PATH_SET_SPLIT__`` separator that a
+# An earlier form had an in-band ``__HSTACK_PATH_SET_SPLIT__`` separator that a
 # tracked file could legitimately be NAMED; a filename cannot masquerade as a
 # filename-of-a-different-file.
 #
@@ -145,8 +145,8 @@ _worktree_snapshot_tree() {
 # carries the SAME oid. A submodule's gitlink entry (``160000 commit <sha>``) IS
 # its recorded pin, so a pin update is just another differing entry.
 # The verdict program, as DATA: kept out of the function so the function is
-# only its plumbing and stays under the 30-line cap (agent-review MEDIUM on
-# hstack#1861). The comment inside the function explains the selectors.
+# only its plumbing and stays under the 30-line cap (hstack#1861). The comment
+# inside the function explains the selectors.
 _WORKTREE_TREE_VERDICT_AWK='
     BEGIN {
       basef = ENVIRON["HSTACK_TREE_BASE_FILE"]
@@ -186,7 +186,7 @@ _WORKTREE_TREE_VERDICT_AWK='
 _worktree_tree_verdict() {
   # SELECTORS COME THROUGH ``ENVIRON``, NEVER ``-v``.
   #
-  # Round 3's HIGH, and the sixth fail-open in this one function: ``awk -v
+  # The sixth fail-open in this one function: ``awk -v
   # var=value`` ESCAPE-DECODES its value while ``FILENAME`` keeps the original
   # bytes. Measured on this runner -- a TMPDIR whose name contains the two
   # characters ``\`` and ``t`` arrives in ``basef`` as a TAB:
@@ -217,11 +217,10 @@ _worktree_tree_verdict() {
   # An awk OPERAND that begins `name=` is a variable ASSIGNMENT, not a file:
   # a relative snapshot path such as `snapshots=release/base` (GNU mktemp
   # keeps a TMPDIR prefix of that shape) was never read, all three arrays
-  # stayed empty, and the verdict fell through to `published` (agent-review
-  # HIGH on hstack#1861). A path that begins `/` or `./` can never be an
-  # assignment, so every relative path gets `./`, and the SAME spelling is
-  # used for the selectors below and for the operands, so FILENAME still
-  # equals its selector.
+  # stayed empty, and the verdict fell through to `published` (hstack#1861). A
+  # path that begins `/` or `./` can never be an assignment, so every relative
+  # path gets `./`, and the SAME spelling is used for the selectors below and
+  # for the operands, so FILENAME still equals its selector.
   local base_file="$1" head_file="$2" main_file="$3"
   case "$base_file" in /*) ;; *) base_file="./$base_file" ;; esac
   case "$head_file" in /*) ;; *) head_file="./$head_file" ;; esac
@@ -254,12 +253,12 @@ _worktree_snapshot_compare_trees() {
 #   1  none do           -> ``origin/main`` already holds this work exactly
 #   2  could not be probed; ``WORKTREE_UNPUBLISHED_COMMITS_ERROR`` is set
 #
-# COMPARE OBJECT IDS, NOT DIFF VERDICTS. Two review rounds produced five
-# fail-opens in this one function, and every one was a trust assumption about
-# an instrument. Round 1's were about a PIPELINE (an in-band separator, an
-# early ``exit`` SIGPIPE-ing the producer, an awk error) all landing on "safe
-# to remove". Round 2's were a different shape entirely: ``git diff``'s verdict
-# is USER-CONFIGURABLE, so it is not a property of the bytes --
+# COMPARE OBJECT IDS, NOT DIFF VERDICTS. There were five fail-opens in this one
+# function, and every one was a trust assumption about an instrument. The first
+# ones were about a PIPELINE (an in-band separator, an early ``exit``
+# SIGPIPE-ing the producer, an awk error) all landing on "safe to remove". The
+# others were a different shape entirely: ``git diff``'s verdict is
+# USER-CONFIGURABLE, so it is not a property of the bytes --
 #   * a ``diff=<driver>`` textconv that strips trailing whitespace makes
 #     ``diff --quiet`` exit 0 for two blobs with DIFFERENT oids (measured);
 #   * ``diff.ignoreSubmodules=all`` empties ``diff --name-only`` for a branch

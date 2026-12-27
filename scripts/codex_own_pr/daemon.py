@@ -71,11 +71,10 @@ from codex_own_pr._daemon_startup_claim import (
 # intentionally NOT imported here — daemon.py drives the lifecycle, the
 # launch module owns dispatch — but the call chain is:
 # ``daemon.py:_try_launch_pr -> _daemon_try_launch.try_launch_pr ->
-# _daemon_orchestrate_defer.orchestrate_defer``. Surfaced as
-# reviewer-confused HIGH on QTP PR #2330 ("never imported from
-# daemon.py") which read this file in isolation.
-# Seams: tests monkeypatch these names on this module; moved code looks them up here (#1489).
-# Seams: tests monkeypatch these names on this module; moved code looks them up here (#1489).
+# _daemon_orchestrate_defer.orchestrate_defer``. Read in isolation this file looks as if it
+# never imports it (QTP PR #2330). Seams: tests monkeypatch these names on this module; moved
+# code looks them up here (#1489). Seams: tests monkeypatch these names on this module; moved
+# code looks them up here (#1489).
 from codex_own_pr._daemon_watchset import OWNER_SCOPED_ALL_OPEN_ENV_VAR as OWNER_SCOPED_ALL_OPEN_ENV_VAR
 from codex_own_pr._dmn_core import _BACKOFF_CAP as _BACKOFF_CAP
 from codex_own_pr._dmn_core import _CLAIM_BACKOFF_CAP as _CLAIM_BACKOFF_CAP
@@ -112,9 +111,6 @@ from codex_own_pr._infrastructure_gc import (
     InfrastructureGC,
     discover_incident_pools,
 )
-from codex_own_pr.child import (
-    ChildMap,
-)
 from codex_own_pr.child import _writer_runtime_is_live as _writer_runtime_is_live
 from codex_own_pr.child import check_idle as check_idle
 from codex_own_pr.child import check_runtime as check_runtime
@@ -129,7 +125,6 @@ from codex_own_pr.snapshots import fetch_snapshot as fetch_snapshot
 from codex_own_pr.snapshots import has_external_response_after as has_external_response_after
 from codex_own_pr.snapshots import latest_escalation_comment as latest_escalation_comment
 from codex_own_pr.state import (
-    DaemonConfig,
     read_watch_override_refs,
     resolve_daemon_agent,
 )
@@ -262,7 +257,7 @@ class PRDaemon:
         ``proc.pid`` directly — calling ``os.getpgid(proc.pid)``
         first would race against the leader exiting (its descendants
         in the same group can outlive it) and silently skip the
-        SIGKILL. hstack#909 round-3 review HIGH.
+        SIGKILL (hstack#909).
         """
         try:
             os.killpg(proc.pid, signal.SIGKILL)

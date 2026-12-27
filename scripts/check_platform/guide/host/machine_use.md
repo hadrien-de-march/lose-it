@@ -1,0 +1,5 @@
+| Row | Grades |
+|---|---|
+| `machine_use/<machine>` | Whether its share of cores is in use. Under it: WARN, FAIL after `under_minutes` (a gap over `max_age_hours` restarts). No CPU reading: provider's 24 h mean, FAIL at once if under (WARN on a box too young), else UNKNOWN. No share: PASS when its measure answered. NA when `paused`. UNKNOWN when the newest measure did not answer. Detail: `machine_use.py`. |
+| `machines_undeclared_use` | Whether each paid box in `fleet-status.json` is a measured machine or has a role. FAIL naming the others with their price, PASS when there is none. UNKNOWN when an owner that could declare them was not read. UNMEASURED when that file is absent, malformed or over 24 h old. NA without a provider project. Detail: `machine_use.py`. |
+| `machines` | Shown only when the rows `memory_free_disk`, `memory_free_ram`, `machine_use` and `machines_undeclared_use` cannot be read: UNKNOWN naming the cause, such as a refused key. A repository without an `actor_budgets:` block has none of them. Detail: `machine_use.py`. |

@@ -121,8 +121,8 @@ def _destination(
     """The OPEN tracker (labelled) holding this round already (``True``), else the NEWEST open, unsealed one with room
     for it under the cap (``_has_room``); ``None`` files one, after ``PICK_READS`` full trackers or ``PICK_LISTED`` read
     in all (hstack#6659); a sealed one never counts as full. A round held on an older open tracker is found by ONE
-    timeline read (*held_search*; the append path made it already); the chosen one must read as one manifest (#5519
-    round 1). *numbers* is a listing made already, *reads* rows read."""
+    timeline read (*held_search*; the append path made it already); the chosen one must read as one manifest (#5519).
+    *numbers* is a listing made already, *reads* rows read."""
     listed = sorted(open_numbers(run_gh, repo=repo, title=title) if numbers is None else numbers, reverse=True)
     held = [n for n in holder_numbers(run_gh, repo=repo, title=title, parent=parent) if n in listed] \
         if held_search else []
@@ -215,7 +215,7 @@ def recorded_tracker(
     """The newest exact-title tracker, OPEN or CLOSED, sealed or not, that already COUNTS this round's section.
 
     A retry after a failed cross-link must reuse that section even when a follow-up sealed or closed the tracker
-    since: skipping a sealed tracker before this check filed the round twice (QTP #23018 MEDIUM 2, hstack#5481).
+    since: skipping a sealed tracker before this check filed the round twice (QTP #23018, hstack#5481).
     ``open_only`` reuses an OPEN tracker only: a recovery that proved the closed section undischarged lands the round
     on an open tracker, never the closed one again (hstack#5712, from QTP #23225 and hstack#5572). Only the trackers
     ONE read of the parent's timeline names as holding a section of this parent are read (``holder_numbers``), never
@@ -327,7 +327,7 @@ def _held_round(pick: _Pick, record: PostRecord, *, plan: AppendPlan, open_only:
 
 def _counted_after_post(pick: _Pick, number: int, *, reuse_open_only: bool | None = None) -> bool | None:
     """One read-back of a post: ``False`` (retry on another tracker) when it was closed or linked to a closing PR
-    (QTP #23009 MEDIUM 2) or shows the section after a seal; ``None`` when it does not show the post at all. For an
+    (QTP #23009) or shows the section after a seal; ``None`` when it does not show the post at all. For an
     earlier run's post, *reuse_open_only* is the append's ``open_only``: a round counted there is reused as
     :func:`recorded_tracker` reuses it, on a tracker sealed or closed since too unless only an open one will do."""
     run_gh, repo, parent, sha = pick.run_gh, pick.repo, pick.parent, pick.source_sha

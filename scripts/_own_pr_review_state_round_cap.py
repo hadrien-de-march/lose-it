@@ -144,7 +144,7 @@ def operator_logins_matter(result: JsonObject, pr_data: JsonObject) -> bool:
 
     Only a fix-round state (or its cap) with a ``DECIDED:`` after the LATEST round cap escalation is decided by who
     wrote it. A bot's or a reviewer's clears under no list, and one after the owner's own changes nothing (the FIRST
-    clearing reply counts): neither causes the API read, nor a refusal when it fails (hstack#5515 round 2).
+    clearing reply counts): neither causes the API read, nor a refusal when it fails (hstack#5515).
     """
     if result.get("state") not in CAPPED_STATES | {ROUND_CAP_STATE}:
         return False

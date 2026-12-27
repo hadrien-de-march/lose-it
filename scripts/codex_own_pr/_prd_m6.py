@@ -188,8 +188,7 @@ def _release_writer_leases(self: PRDaemon) -> None:
     # The dead-owner sweep must honor the same skip set: a protected PR
     # whose re-home FAILED still has its lease owned by a dead prior-loop
     # pid, which this sweep would otherwise move aside — freeing it under
-    # the live writer the skip set exists to protect (hstack#1157 review
-    # HIGH on the unfiltered sweep).
+    # the live writer the skip set exists to protect (hstack#1157).
     try:
         swept = _seam().sweep_broken_pid_leases(skip_pr_numbers=protected_prs)
     except OSError:
@@ -254,14 +253,13 @@ def _enumerate_watch_set(self: PRDaemon) -> list[int]:
             # break — silently using a stale watch set when
             # ``gh pr list``'s output schema actually changed
             # would let newly-opened PRs go untracked
-            # indefinitely (hstack#387 round-1 MEDIUM, fixed in
-            # the followup). Original transient-fallback rationale
-            # (hstack#384): observed live on QTP 2026-04-29 16:14
-            # — the ``gh pr list ... --limit 1000`` call hit
-            # GraphQL rate limit and the daemon process exited.
-            # The next cycle re-tries enumeration; an actually-
-            # broken config eventually surfaces via repeated
-            # warnings.
+            # indefinitely (hstack#387, fixed in the followup).
+            # Original transient-fallback rationale (hstack#384):
+            # observed live on QTP 2026-04-29 16:14 — the ``gh pr
+            # list ... --limit 1000`` call hit GraphQL rate limit
+            # and the daemon process exited. The next cycle
+            # re-tries enumeration; an actually-broken config
+            # eventually surfaces via repeated warnings.
             excluded_refs = set(_seam().read_excluded_watch_refs(self.config.state_dir))
             _seam().logger.warning(
                 "all-open enumeration failed (%s); falling back to "
@@ -338,7 +336,7 @@ def _recover_block_anchor_if_missing(
     # "latest_escalation_comment", ...)`` and
     # ``daemon_module._utc_now_iso`` propagate into the recovery
     # helper. The daemon module's bindings are the seam tests
-    # expect (hstack#377 round-1 deferred MEDIUM, fixed in #380).
+    # expect (hstack#377, fixed in #380).
     recover_block_anchor_if_missing(
         self.config.state_dir,
         pr_number,

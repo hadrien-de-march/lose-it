@@ -10,13 +10,11 @@ _status_report_stranded() {
     # what this state can look like while a child is still alive.
     # stderr AND a non-zero exit, because this IS a failure state: reporting it
     # only on stdout while returning success meant every scripted consumer read
-    # a healthy daemon while children might still be alive (review of
-    # hstack#1592).
+    # a healthy daemon while children might still be alive (hstack#1592).
     stranded_status=1
     printf 'STRANDED: a previous stop left children unaccounted for (%s)\n' "$STRANDED_FILE" >&2
     # CHECKED here for the same reason as in the refusal: "and I cannot read
-    # it either" is itself what an operator needs to know (review of
-    # hstack#1592).
+    # it either" is itself what an operator needs to know (hstack#1592).
     if ! cat "$STRANDED_FILE" >&2; then
       printf 'and the record itself could not be read; inspect %s directly\n' "$STRANDED_FILE" >&2
     fi
@@ -321,7 +319,7 @@ is_actionable() {
   # REQUIRED escalation (would burn Anthropic tokens on a blocked PR).
   # hstack#492 cycle-1 MEDIUM.
   #
-  # ``--paginate`` on both probes (QTP#1813 review MEDIUM): GitHub's
+  # ``--paginate`` on both probes (QTP#1813): GitHub's
   # /issues/<n>/comments endpoint returns 100 comments per page in
   # oldest-first order. Without pagination, a USER DECISION REQUIRED
   # comment posted past page 1 (PR with > 100 comments) is silently

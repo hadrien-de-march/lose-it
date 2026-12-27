@@ -57,6 +57,7 @@ from check_platform.owner_reader import owner_json, owner_runner
 from check_platform.rows import BOARD_COMMAND, VALUE_CHARS, GitHubNotFound, MeasureError, Row, Status
 
 SECTION = "consumers"
+PLACE = 10
 UP_ROW = "consumer_up_to_date"
 INNOVATION_ROW = "consumer_innovations"
 UP_TARGET = "the pin equals hstack's newest release tag"
@@ -127,9 +128,10 @@ def kept_parts(retired: tuple[str, ...], kept: tuple[str, ...]) -> tuple[tuple[s
     """``retired`` less the ``kept_retired`` declaration (hstack#4452): (still reported, value notes, actions).
 
     A declared path the consumer still carries is named, never counted as a file to remove. A declared path that
-    is not a retired file present here is a STALE declaration, named with an action, so it can never hide one."""
+    is not a retired file present here is a STALE declaration, named with an action, so it can never hide one. A
+    ``.local.`` file needs no declaration, and one that names it is not stale (:func:`census.is_own_extension`)."""
     declared = [path for path in retired if path in kept]
-    stale = [path for path in kept if path not in retired]
+    stale = [path for path in kept if path not in retired and not census.is_own_extension(path)]
     notes: list[str] = []
     actions: list[str] = []
     if declared:
@@ -281,7 +283,7 @@ def innovation_row(name: str, found: Census, consumer: Source, hstack: Hstack, a
                f"add its glob to `innovation_exclude` ({name})")
 
 
-def _graded(row_id: str, target: str, build: Callable[[], Row]) -> Callable[[], Row]:
+def graded(row_id: str, target: str, build: Callable[[], Row]) -> Callable[[], Row]:
     """A row builder whose declared non-measurement is UNMEASURED and whose missing source is UNKNOWN naming every
     place tried; any other failure is ``guarded``'s UNKNOWN."""
 
@@ -299,9 +301,9 @@ def _graded(row_id: str, target: str, build: Callable[[], Row]) -> Callable[[], 
 
 def _pair(name: str, up: Callable[[], Row], innovations: Callable[[], Row]) -> list[Row]:
     return [
-        *guarded(f"{UP_ROW}/{name}", SECTION, UP_TARGET, _graded(f"{UP_ROW}/{name}", UP_TARGET, up)),
+        *guarded(f"{UP_ROW}/{name}", SECTION, UP_TARGET, graded(f"{UP_ROW}/{name}", UP_TARGET, up)),
         *guarded(f"{INNOVATION_ROW}/{name}", SECTION, INNOVATION_TARGET,
-                 _graded(f"{INNOVATION_ROW}/{name}", INNOVATION_TARGET, innovations)),
+                 graded(f"{INNOVATION_ROW}/{name}", INNOVATION_TARGET, innovations)),
     ]
 
 

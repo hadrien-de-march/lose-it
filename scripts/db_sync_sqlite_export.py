@@ -1,7 +1,7 @@
 """The SQLite adapter's divergence export: everything this host holds, copied aside first.
 
-A MIXIN split out of `db_sync_sqlite.py` when the WAL-safe landing (round 6 of
-hstack#1774) took that file past the 400-line cap. Like the Postgres role
+A MIXIN split out of `db_sync_sqlite.py` when the WAL-safe landing
+(hstack#1774) took that file past the 400-line cap. Like the Postgres role
 changes, the agent's tick never calls this: an export precedes a destructive
 reconciliation that a human drives. It relies on the adapter for `local_root`,
 `db_name`, `sidecars`, `_db` and `_snapshot`.
@@ -37,7 +37,7 @@ class SqliteDivergenceExport:
             # of a live database omits committed writes still in the WAL — and
             # then used `copyfile` in the one place where losing them is
             # unrecoverable: the export that must preserve the loser's writes
-            # BEFORE a destructive reconciliation (round 1 of hstack#1774).
+            # BEFORE a destructive reconciliation (hstack#1774).
             self._snapshot(database, destination / self.db_name)
             self._dump_seed(database, destination / "seed.sql")
         for name in self.sidecars:

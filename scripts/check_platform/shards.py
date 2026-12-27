@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from shard_bound_ledger import LaneLedger
 
 SECTION = "shards"
+PLACE = 10
 GUARD_MODULE = "shard_bound_guard"
 GUARD_COMMAND = "python3 scripts/shard_bound_guard.py --ratchet"
 #: The ledger's MODEL transition: a lane re-measured on the bound's label has its old-hardware entries retired.

@@ -40,7 +40,7 @@ set -euo pipefail
 
 # UNSET-only default (`-`, not `:-`): an explicitly EMPTY value is a wiring
 # defect like any other, refused below -- never silently read as "true" and
-# allowed to cancel gating siblings (review HIGH on #2255).
+# allowed to cancel gating siblings (#2255).
 cancel_run="${CI_LANE_FAIL_FAST_CANCEL-true}"
 case "$cancel_run" in
   true|false) ;;
@@ -82,19 +82,19 @@ what="${lane}"
 # the statuses this script writes BY RUN IDENTITY to decide whether a failure
 # REPEATS. Without the attempt segment those groups collapse, fifty attempts of
 # one run look like one observation, and a genuinely deterministic red can never
-# be recognised (agent-review HIGH on QTP #8408). `/attempts/<n>` is also a real
+# be recognised (QTP #8408). `/attempts/<n>` is also a real
 # GitHub URL, so the link a human follows gets more precise, not less.
 run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}/attempts/${GITHUB_RUN_ATTEMPT:-1}"
 
 # The LANE identity, as a URL FRAGMENT — never sent to any server, so it
 # cannot break the link, but readable by scripts/ci_janitor_lane_evidence.py's
-# `coverage_key` (QTP #10633 round 2). ATTEMPT alone cannot tell two
+# `coverage_key` (QTP #10633). ATTEMPT alone cannot tell two
 # DIFFERENT failing lanes of one attempt apart: several lanes can each fail and
 # each independently run this script before the fleet-wide cancel lands, each
 # writing its OWN `ci-lane-failure` status and its OWN `ci-lane-failure-ids`
 # check run. Without a lane identity on BOTH, the janitor could match one
 # lane's status to a DIFFERENT lane's check-run ids and silently report a
-# partial set `Resolved` (agent-review HIGH). Stamped on `$run_url` here, once,
+# partial set `Resolved`. Stamped on `$run_url` here, once,
 # so the status (`target_url`) and the check run (`details_url`) below can
 # never drift into disagreeing about which lane a row is.
 lane_id="${lane}"
@@ -175,7 +175,7 @@ else
   # truncated channel exactly like a truncated description — never silently
   # trusting a partial list as complete.
   #
-  # AGENT-REVIEW HIGH on QTP #10633 round 2. The awk below used to `exit` the
+  # QTP #10633. The awk below used to `exit` the
   # instant the budget was exceeded, while `printf` on the LEFT of the pipe was
   # still writing the remainder of a large (~1 MB+) list. `awk` closing its
   # stdin early makes `printf`'s NEXT write hit a closed pipe and die of
@@ -209,7 +209,7 @@ else
   # syntax (see .github/workflows/agent-pr-review.yml's identical usage), not a
   # shell glob range.
   #
-  # `conclusion=neutral`, DELIBERATELY not `failure` (agent-review LOW). This
+  # `conclusion=neutral`, DELIBERATELY not `failure`. This
   # check run exists to carry DATA (the uncapped id list), not a pass/fail
   # verdict of its own — `ci-lane-failure` is already the failure signal on
   # this head. A `failure` conclusion here would be an extra permanently-red
@@ -278,7 +278,7 @@ printf '## CI failed in the `%s` lane\n\n%sThe run was cancelled to free sibling
 #
 # A FAILED cancel is not swallowed: the summary above already says the run is
 # being cancelled, so a silent failure would leave that claim false while the
-# siblings keep their runners (review MEDIUM on #2255). The failing lane is
+# siblings keep their runners (#2255). The failing lane is
 # still named first -- the identity above is already published -- and the
 # failure is reported with the repository, run and cause, then exits 1.
 run_id="${GITHUB_RUN_ID:?ci-lane-fail-fast.sh: GITHUB_RUN_ID is unset}"

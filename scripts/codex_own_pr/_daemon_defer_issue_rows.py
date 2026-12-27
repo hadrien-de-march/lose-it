@@ -34,18 +34,16 @@ if "_exec_source_part" not in globals():
 # title about somebody else repository count as cross-linking our parent -- so
 # with a matching label and Source SHA the fallback could adopt and overwrite an
 # unrelated issue, and the shared pre-merge gate accepted the foreign
-# cross-link too (round-14 review of hstack#1566). A ``#`` preceded by a word
+# cross-link too (hstack#1566). A ``#`` preceded by a word
 # character, a slash, or any other character a repository NAME may end in
 # belongs to a qualifier, not to us. GitHub repository names admit ``-``, ``.``
 # and ``_``, so checking only for a word character accepted ``other/repo-#2315``
-# as a local reference (round-15 review of hstack#1566).
-# Bounded on BOTH sides by non-word characters: ``#2315abc`` is not a
-# reference to 2315 any more than ``#23150`` is (round-25 review of
-# hstack#1566).
-# A QUALIFIED reference (``owner/repo#N``) is captured with its repository, so
-# the caller can accept the one naming the CURRENT repository -- a genuine
-# cross-link GitHub renders the same way -- while a reference into another
-# repository stays what it is (round-40 review of hstack#1566).
+# as a local reference (hstack#1566). Bounded on BOTH sides by non-word
+# characters: ``#2315abc`` is not a reference to 2315 any more than ``#23150``
+# is (hstack#1566). A QUALIFIED reference (``owner/repo#N``) is captured with
+# its repository, so the caller can accept the one naming the CURRENT repository
+# -- a genuine cross-link GitHub renders the same way -- while a reference into
+# another repository stays what it is (hstack#1566).
 _ISSUE_REFERENCE_RE = re.compile(r"(?<![\w./-])(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)(?![\w])")
 
 # The type each ``gh issue list`` field must have, and the two request shapes
@@ -71,7 +69,7 @@ _TRACKER_LABEL_SCAN_LIMIT = 1000
 # with the type it must have. A dict alone is not enough: ``{"state": 1}`` is an
 # object, so a shape-only check passed it and every downstream guard then skipped
 # it quietly — a malformed payload read as "no tracker" and filed a duplicate
-# (hstack#1517 review MEDIUM).
+# (hstack#1517).
 #
 # ``number`` is validated FIRST and separately (``_validated_issue_number``)
 # rather than as another row here, because it is the field every other refusal
@@ -92,13 +90,13 @@ def _validate_issue_labels(
     ``("labels", list)`` validates only the OUTER container, so a row carrying
     ``labels: [null]`` passed and was then read downstream as unlabelled. If that
     row is the existing current-SHA tracker, the malformed response is reported
-    as "no tracker" and a duplicate is filed (hstack#1517 review MEDIUM).
+    as "no tracker" and a duplicate is filed (hstack#1517).
 
     "Able to name itself" means a NON-BLANK name. ``{"name": ""}`` is a str and
     passed the type check, but the matcher then compares ``""`` against the
     tracker labels, misses, and reads the row as unlabelled — the identical
     duplicate-filing outcome as ``labels: [null]``, reached one line later
-    (hstack#1517 review round 25 MEDIUM). A bare ``""`` string entry is refused
+    (hstack#1517). A bare ``""`` string entry is refused
     by the same rule, because the matcher reads that one as unlabelled too.
 
     An ABSENT label is not this: a row whose ``labels`` is ``[]``, or which
@@ -109,8 +107,7 @@ def _validate_issue_labels(
     ``issue_number`` is threaded in because the repo, the query and the bad value
     do not identify WHICH row was bad: a label scan returns up to
     ``_TRACKER_LABEL_SCAN_LIMIT`` rows and every one of them produces the same
-    three, so the log could not name the issue to repair (hstack#1517 review
-    round 24 MEDIUM).
+    three, so the log could not name the issue to repair (hstack#1517).
     """
     for label in labels:
         # ``gh`` emits objects; a bare string is accepted because the matcher
@@ -138,7 +135,7 @@ def _validated_issue_number(
     Validated before any other field because every later refusal quotes it: a
     label scan returns up to ``_TRACKER_LABEL_SCAN_LIMIT`` rows, so a message
     carrying only the repo, the query and the bad value cannot say WHICH issue
-    to repair (hstack#1526, and hstack#1517 review round 24 for the label half).
+    to repair (hstack#1526, and hstack#1517 for the label half).
 
     When the NUMBER itself is the malformed field there is nothing truthful to
     quote, so this refusal says exactly that and falls back to the row's

@@ -43,9 +43,9 @@ while IFS=' ' read -r run_id run_sha run_branch run_status run_head_repo \
   # auth masking and is indeterminate. Any OTHER probe failure —
   # auth, rate limit, network — proves NOTHING about the branch, and treating
   # it as absence would cancel healthy queued/pending/IN-PROGRESS runs on a
-  # transient error (agent-review HIGH on this sweep). Those skip the row
-  # LOUDLY and count probe_indeterminate: a reaping decision was skipped, so
-  # the tick must go red via the exit-code contract, not silently no-op.
+  # transient error. Those skip the row LOUDLY and count probe_indeterminate: a
+  # reaping decision was skipped, so the tick must go red via the exit-code
+  # contract, not silently no-op.
   if ! run_branch_uri="$(urlencode_path_component "${run_branch}")"; then
     printf 'ci-janitor: sweep-1 could not URL-encode branch %q for run %s — refusing to probe or cancel\n' \
       "${run_branch}" "${run_id}" >&2

@@ -196,7 +196,7 @@ def normalize(text: str) -> str:
 def _decode_strictly(candidate: Path) -> str | None:
     """The file's text decoded STRICTLY, or ``None`` when it cannot be.
 
-    agent-review MEDIUM on #7820 (tracker #7822): this used to decode with
+    #7820, tracker #7822: this used to decode with
     ``errors="replace"``. A file carrying invalidly encoded bytes INSIDE a
     quoted spelling would then have that spelling mangled into replacement
     characters, the spelling would look absent, and the finding would be

@@ -39,6 +39,7 @@ from check_platform.scheduled_jobs_state import Reading, Record, kept, limit
 from check_platform.shared_checkout import main_root
 
 SECTION: Final = "daemons"
+PLACE: Final = 20
 ROW: Final = "scheduled_jobs"
 STATE_ROW: Final = "scheduled_jobs/state"
 PREFIX: Final = "scheduled_job/"

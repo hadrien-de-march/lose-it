@@ -1,4 +1,5 @@
-"""What one Agent Review verdict body says of its MEDIUMs' classes, and how many findings it only re-posts."""
+"""What one Agent Review verdict body says of its MEDIUMs' classes, and how many of its findings the review tooling put
+there by rule, whatever the reviewer that answered thinks of the diff."""
 
 from __future__ import annotations
 
@@ -18,6 +19,11 @@ _HEADING = re.compile(r"^### ", re.MULTILINE)
 #: it. A line that only starts like one stays the reviewer's own.
 _CARRIED = re.compile(r"^- \[[^\]]+\] `* ?Previous-round (HIGH|MEDIUM) \d+ \(verdict on [0-9a-f]{12}.*?\) is "
                       r"unresolved on this head \(", re.MULTILINE)
+#: The HIGHs ``agent-review.sh`` adds to a follow-up's verdict: a deferred original graded unresolved, originals it
+#: could not grade whole, and a fixed-on-main ledger line it could not prove. It prints a reviewer's own description in
+#: a code span, so a finding that only quotes one of these never matches.
+_ADDED_HIGH = re.compile(r"^- \[[^\]]+\] (?:UNRESOLVED deferred original \S+: `|INCOMPLETE grading of the deferred "
+                         r"originals \(hstack#4702\): \d+ gap|UNPROVEN fixed-on-main ledger line \S+: `)", re.MULTILINE)
 
 
 def classes_of(body: str) -> list[str] | None:
@@ -33,25 +39,27 @@ def classes_of(body: str) -> list[str] | None:
 
 
 def carried_of(body: str, severity: str) -> int:
-    """How many findings of the verdict's ``severity`` section (``HIGH``, ``MEDIUM``) a previous round already
-    counted at that severity."""
-    sections = (part for part in _HEADING.split(body)[1:] if re.match(rf"{severity} \(\d+\)", part))
-    return sum(_CARRIED.findall(section).count(severity) for section in sections)
+    """How many findings of the verdict's ``severity`` section (``HIGH``, ``MEDIUM``) are there by rule: a previous
+    round already counted them at that severity, or, for a HIGH, the runner added them (:data:`_ADDED_HIGH`)."""
+    sections = [part for part in _HEADING.split(body)[1:] if re.match(rf"{severity} \(\d+\)", part)]
+    added = sum(len(_ADDED_HIGH.findall(section)) for section in sections) if severity == "HIGH" else 0
+    return added + sum(_CARRIED.findall(section).count(severity) for section in sections)
 
 
 def _carried(row: dict[str, object], key: str, total: str, where: str, *, bounded: bool) -> int:
-    """A kept record's count of re-posted findings. ``bounded``: never more than the findings of its severity. The
-    MEDIUM rows refuse their own excess, so that one verdict costs those two rows and not the whole section."""
+    """A kept record's count of findings put in by rule. ``bounded``: never more than the findings of its severity.
+    The rows that count MEDIUMs refuse the excess themselves, so that one verdict costs those rows and not the whole
+    section."""
     carried, found = row.get(key), row.get(total)
     if type(carried) is not int or type(found) is not int or carried < 0 or (bounded and carried > found):
         raise MeasureError("read a kept review record", f"{where} has {key} {carried!r} and {total} {found!r}, not "
-                           "a count of re-posted findings within the findings of that severity")
+                           "a count of findings put in by rule within the findings of that severity")
     return carried
 
 
 def from_record(row: dict[str, object], where: str) -> tuple[tuple[str, ...] | None, int, int]:
-    """The classes, the re-posted MEDIUMs and the re-posted HIGHs of a kept review record; a malformed one is a
-    named failure."""
+    """The classes, and the MEDIUMs and the HIGHs put in by rule, of a kept review record; a malformed one is a named
+    failure."""
     classes = row.get("classes", False)
     listed = isinstance(classes, list) and all(isinstance(item, str) for item in classes)
     if not (classes is None or listed):

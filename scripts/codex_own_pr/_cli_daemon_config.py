@@ -133,7 +133,7 @@ def _setup_gh_config_dir_before_first_gh(repo_root: str) -> None:
         # (``hstack`` tree absent) logs quietly once-per-process — sharing the
         # "gh-config isolation" key with daemon.py so the two passes log once
         # total (hstack#1050). A present-but-broken ``hstack.daemon_gh_config``
-        # stays loud (hstack#1055 — #1053 review MEDIUM).
+        # stays loud (hstack#1055 — #1053).
         _report_gh_config_import_failure(exc)
         _run_gh_config_helper(helper, repo_root)
         return
@@ -215,7 +215,7 @@ def _scope_start_environment(args: argparse.Namespace) -> bool:
     # left the daemon still agent-scoped, so `compute_state_dir` /
     # `compute_repo_lock_path` landed on an inherited `-<agent>` /
     # STATE_DIR_OVERRIDE path that COLLIDES with a live supervisor child and
-    # hides the daemon from clean `status`/`stop` (#1056 review MEDIUM).
+    # hides the daemon from clean `status`/`stop` (#1056).
     #
     # A manual `daemon start` (no --owner-scoped) is therefore a CLEAN,
     # repo-wide daemon: strip the ENTIRE supervised-child env cluster so it
@@ -241,8 +241,7 @@ def _scope_start_environment(args: argparse.Namespace) -> bool:
         # The overflow-child instance discriminator: ``_agent_scope_identity``
         # folds it into the state-dir/lock suffix as ``<agent>-instance-N``,
         # so a stale inherited value would re-scope even a single-PR start
-        # that derives a fresh OWN_PR_DAEMON_AGENT afterwards (#1057 review
-        # MEDIUM).
+        # that derives a fresh OWN_PR_DAEMON_AGENT afterwards (#1057).
         "OWN_PR_DAEMON_AGENT_INSTANCE",
         STATE_DIR_OVERRIDE_ENV_VAR,
     ):

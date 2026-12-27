@@ -38,6 +38,8 @@ The knobs, all optional:
 * ``quality.hot_test_modules_ledger`` — the repo-relative ``.json`` ledger of the test modules that may not GAIN a
   test (``check_hot_test_modules.py``); ``run_static_gates.py`` runs that check when the base sets it. Unset by
   default: nothing is checked (hstack#4669).
+* ``quality.function_growth`` — ``false`` lets a function already over its cap grow (``function_growth.py``,
+  ``function_growth_shell.py``). Default ``true`` where ``quality.function_size_cap`` is a number.
 * ``quality.file_growth``, ``quality.added_prose`` and ``quality.source_hygiene`` — the checks ``regrowth.py`` runs
   (``regrowth_config.py``).
 
@@ -84,6 +86,7 @@ QUALITY_KEYS = (
     "hot_test_modules_ledger",
     "record_coupled_tests",
     "file_growth",
+    "function_growth",
     "added_prose",
     "added_line_rules",
     "source_hygiene",

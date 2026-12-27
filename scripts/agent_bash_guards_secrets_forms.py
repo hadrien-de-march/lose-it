@@ -7,7 +7,7 @@ One simple command's words in, a kind out:
   ``/proc/<pid>/environ``, JSON), so the trusted redactor right after it in the pipeline makes it safe;
 * ``FILE``: any read of an env file (``.env``, ``.env.*``, ``*.env``, ``.envrc``): env files are never readable by
   agents, not even their key names through the redactor, since shell quoting and line continuations cannot be bounded
-  safely (OPERATOR DECISION 2026-12-11 on hstack#6211, round 9; secrets reach agents through the broker of
+  safely (OPERATOR DECISION 2026-12-11 on hstack#6211; secrets reach agents through the broker of
   hstack#6212);
 * ``UNFRAMED``: prints records whose boundaries the redactor cannot see, so no redactor can mask them safely: an
   environment dumped one variable per LINE, where a multi-line secret (a private key) cannot be told from the next

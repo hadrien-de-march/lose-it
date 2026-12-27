@@ -140,7 +140,7 @@ _DATE = (
 #: A bare day is not a time (``9:30``, ``21h``), a count (``5%``), a decimal, nor the start of a range whose month
 #: comes after its end (``Sat 5 – Sun 6 Dec``, ``Sat 12 to Sun 13 Dec``).
 _RANGE = r"[ \t]*(?:[–—&-]|(?:to|through|until|and|au|et)\b)"
-#: An hour with AM/PM (``Tue 9 am``, ``Tue 9 P.M.``) is a time, not a bare day (#24186 LOW).
+#: An hour with AM/PM (``Tue 9 am``, ``Tue 9 P.M.``) is a time, not a bare day (#24186).
 _AMPM = r"[ \t\u00a0]*[aApP]\.?[mM](?![^\W\d_])"
 _BARE_DAY = rf"(?P<day>\d{{1,2}}){_ORD}(?![^\W_]|[:/%-]|\.\d|{_RANGE}|{_AMPM})"
 #: ``<weekday> <date>``; the weekday is not the end of a range (``Mon-Fri``, ``Mon/Fri``) nor inside a word.
@@ -242,7 +242,7 @@ def weekday_defects(text: str, today: dt.date | None = None) -> list[str]:
     for pattern in (WEEKDAY_THEN_DATE, DATE_THEN_WEEKDAY):
         for match in pattern.finditer(text):
             if pattern is WEEKDAY_THEN_DATE and _RANGE_HEAD.search(text, 0, match.start()):
-                continue  # the end of a weekday-only range (#24186 LOW)
+                continue  # the end of a weekday-only range (#24186)
             named = matched_date(match, reference)
             claimed = WEEKDAYS[match.group("wd").rstrip(".")]
             defect = (

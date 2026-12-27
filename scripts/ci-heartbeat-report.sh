@@ -4,7 +4,7 @@
 # that script's shell: same variables, options and traps. Not executable on its own.
 
 # log (rotate first: keep the file bounded). Write EXACTLY ONE record for this
-# tick's FINAL state (round-13 finding 5): the durable HEALTHY line — DEFERRED from
+# tick's FINAL state: the durable HEALTHY line — DEFERRED from
 # the pre-serialization appendability probe above so it can never coexist with a
 # DEGRADED line at the same $ts — OR the DEGRADED line, never both. The final
 # $state already folds in every STATE_FILE-probe/serializer failure (each reclassifies
@@ -15,7 +15,7 @@
 # is suppressed, and the exit gate reports the tick unhealthy; the DEGRADED path keeps
 # its `|| true` (problems[] already carries the reason and the exit gate covers it).
 if [[ -f "$LOG" ]]; then
-  # Count lines with a CHECKED rc before deciding to rotate (round-19 MEDIUM). The
+  # Count lines with a CHECKED rc before deciding to rotate. The
   # prior `[[ "$(wc -l < "$LOG")" -gt 5000 ]]` ignored wc's exit status: a write-only
   # (unreadable) $LOG fails the read redirect, wc yields an empty count, and
   # `[[ "" -gt 5000 ]]` evaluates as 0 > 5000 = false — so rotation is SILENTLY
@@ -32,8 +32,8 @@ if [[ -f "$LOG" ]]; then
       # surfaced LOUD but NON-fatal (a benign ENOSPC/permission fault must not fail an
       # otherwise-healthy tick — and a truly un-loggable $LOG is already caught fatally
       # by the HEALTHY-append gate below). A bare `tail > tmp && mv` swallowed the
-      # failure entirely, letting the log grow unbounded with no record (round-18
-      # MEDIUM). Check the chain, clean up any partial temp, and record the cause.
+      # failure entirely, letting the log grow unbounded with no record. Check the
+      # chain, clean up any partial temp, and record the cause.
       if ! _rotate_err="$( { tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; } 2>&1 )"; then
         rm -f "$LOG.tmp"
         echo "$ts LOG-ROTATE-FAILED could not rotate $LOG ($(printf '%s' "${_rotate_err:-<no stderr>}" | tr '\n' ' ')) — the heartbeat log is not being bounded this tick" >> "$LOG" || true
@@ -57,29 +57,29 @@ else
 fi
 for r in ${remediations[@]+"${remediations[@]}"}; do
   # The REMEDIATED line is the AUDIT record that a mutation was actually taken; a
-  # bare `>> $LOG` dropped it silently on ENOSPC/permission (round-18 MEDIUM).
+  # bare `>> $LOG` dropped it silently on ENOSPC/permission.
   # This runs in the report TAIL — AFTER status.json is already serialized (Option
   # A) and it does NOT reclassify $state, so a `problems+=` here reaches NO durable
   # sink: on a HEALTHY tick status.json is already written, last_state commits
-  # HEALTHY, and the tick exits 0, so the dropped-audit problem vanishes (round-19
-  # MEDIUM). The durable channel for a failed $LOG append discovered this late is
-  # STDERR (→ launchd.err.log), NOT problems+= (too late) and NOT $LOG (the failing
-  # target). Emit the drop there. Best-effort audit hygiene: do NOT reclassify the
-  # tick DEGRADED for a dropped audit LINE (the mutation itself still happened and
-  # its own remediation notify still fires below).
+  # HEALTHY, and the tick exits 0, so the dropped-audit problem vanishes. The
+  # durable channel for a failed $LOG append discovered this late is STDERR (→
+  # launchd.err.log), NOT problems+= (too late) and NOT $LOG (the failing target).
+  # Emit the drop there. Best-effort audit hygiene: do NOT reclassify the tick
+  # DEGRADED for a dropped audit LINE (the mutation itself still happened and its
+  # own remediation notify still fires below).
   if ! _rem_log_err="$( { echo "$ts REMEDIATED $r" >> "$LOG"; } 2>&1 )"; then
     echo "$ts REMEDIATION-AUDIT-DROPPED ${r} — could not append to $LOG ($(printf '%s' "${_rem_log_err:-<no stderr>}" | tr '\n' ' '))" >&2
   fi
 done
 
-# Authoritative last_state commit (round-14 HIGH 1) — the SINGLE SOURCE OF TRUTH
+# Authoritative last_state commit — the SINGLE SOURCE OF TRUTH
 # for "was this tick healthy", written LAST and ONCE, via an atomic temp+rename.
 # Reader contract (Option A, hstack#1433): THIS record + the tick exit code are the
 # authoritative health signal; status.json above is an advisory best-effort snapshot.
 # It carries the FINAL $state, which is DEGRADED whenever ANY advisory write above
 # failed (status.json OR the durable log line — each already reclassified $state), so
 # it can NEVER PERSIST a false HEALTHY, and the value it ATTEMPTS to write always
-# equals the state the notify below fires on (round-6 finding 6: the next healthy tick
+# equals the state the notify below fires on (the next healthy tick
 # must be able to detect the recovery transition, so the DESIGN writes the FINAL
 # DEGRADED outcome here rather than skipping the write as the QTP donor's
 # unconditional `echo "$state"` would). If the atomic commit ITSELF fails, last_state
@@ -114,7 +114,7 @@ fi
 # the Report — the state the PREVIOUS tick durably committed to $STATE_FILE).
 notify() { # notify <message> — best-effort desktop alert; a failure is logged, never fatal
   local _n_err _n_rc
-  # round-15 HIGH 4: pass the message and title as osascript ARGV (data, not code).
+  # Pass the message and title as osascript ARGV (data, not code).
   # Interpolating $1 / ${HOST_CI_SLUG} into the -e SOURCE let a hostile agentName
   # (e.g. `x" & (do shell script "...") & "y`) break out of the string literal and
   # execute. As ARGV items they are opaque data the AppleScript never parses as code.
@@ -137,13 +137,13 @@ if [[ "$state" != "$prev_state" ]]; then
     first="${problems[0]}"
     notify "DEGRADED (${#problems[@]}): ${first:0:180}"
   elif [[ "$prev_state" == "DEGRADED" && "$authoritative_committed" -eq 1 ]]; then
-    # "recovered" fires ONLY on a VALIDATED DEGRADED -> HEALTHY transition
-    # (round-18 MEDIUM). prev_state is UNKNOWN on the first run and on an
-    # unreadable/absent last_state, and could be any malformed byte-string from a
-    # corrupt file; `state != prev_state` alone treats every one of those as a
-    # recovery, so a clean INITIAL healthy tick (UNKNOWN -> HEALTHY) would emit a
-    # false "recovered". Require prev_state to be EXACTLY the DEGRADED it recovers
-    # from — the authoritative_committed gate still guards the durable commit.
+    # "recovered" fires ONLY on a VALIDATED DEGRADED -> HEALTHY transition.
+    # prev_state is UNKNOWN on the first run and on an unreadable/absent
+    # last_state, and could be any malformed byte-string from a corrupt file;
+    # `state != prev_state` alone treats every one of those as a recovery, so a
+    # clean INITIAL healthy tick (UNKNOWN -> HEALTHY) would emit a false
+    # "recovered". Require prev_state to be EXACTLY the DEGRADED it recovers from
+    # — the authoritative_committed gate still guards the durable commit.
     notify "recovered — pool HEALTHY"
   fi
 fi
@@ -154,12 +154,12 @@ done
 # A tick that could not install its status file must exit non-zero so launchd
 # records the unhealthy tick (finish_guard has already left a DEGRADED status).
 [[ "$status_written" -eq 1 ]] || exit 1
-# A HEALTHY tick whose heartbeat-log append failed must NOT exit 0 (round-11
-# finding 2): the append is the durable healthy signal, so a silent failure would
-# report false success. finish_guard leaves the already-installed status alone.
+# A HEALTHY tick whose heartbeat-log append failed must NOT exit 0: the append is
+# the durable healthy signal, so a silent failure would report false success.
+# finish_guard leaves the already-installed status alone.
 [[ "${log_append_failed:-0}" -ne 1 ]] || exit 1
 # The authoritative last_state is what the NEXT tick reads to detect a transition;
 # if its atomic commit failed the record is stale, so exit non-zero (launchd-visible)
-# rather than report success over a persistence failure (round-14 HIGH 1).
+# rather than report success over a persistence failure.
 [[ "$authoritative_committed" -eq 1 ]] || exit 1
 exit 0

@@ -117,7 +117,7 @@ if TYPE_CHECKING:
 # Bound BEFORE the grammar import below, which warns on the incomplete-sync
 # fallback: a logger assigned further down the module would not exist yet and
 # the import crashed with NameError on exactly the path it exists to support
-# (round-69 review of hstack#1566).
+# (hstack#1566).
 logger = logging.getLogger(__name__)
 
 
@@ -235,9 +235,9 @@ def _open_issues_by_title(*, repo: str, title: str) -> list[int]:
     describe the OLD, already-fixed findings — and the closed issue would
     no longer re-trigger ``a follow-up PR``. So a CLOSED-only title match is
     treated as "no reusable issue": the caller files a FRESH issue for the
-    new findings and the closed one stays as audit history (hstack#1104
-    agent-review HIGH). When OPEN matches exist the oldest number wins
-    (deterministic if a race left duplicates).
+    new findings and the closed one stays as audit history (hstack#1104).
+    When OPEN matches exist the oldest number wins (deterministic if a race
+    left duplicates).
 
     Read LIVE from the REST listing of the open ``deferred-medium`` trackers
     (``_tracker_listing``, ``fresh=True``: this runs under the filing claim, so
@@ -270,9 +270,9 @@ def _create_or_reuse_after_failure(
             repo=repo, candidates=_open_issues_by_title(repo=repo, title=title), title=title
         )
         if not_reusable:
-            # Fail-visible, as on the primary path (round-56 review of
-            # hstack#1566): each candidate that appeared and then stopped
-            # being an OPEN tracker under this title is named with why.
+            # Fail-visible, as on the primary path (hstack#1566): each
+            # candidate that appeared and then stopped being an OPEN
+            # tracker under this title is named with why.
             logger.warning(
                 "orchestrate-defer: PR #%d mode=%s — after the create failure, title-matched issue(s) "
                 "were not reusable on the live re-read (%s); expected exact title %r",
@@ -303,7 +303,7 @@ def _refresh_tracking_issue(*, repo: str, number: int, body: str) -> None:
     would otherwise still describe the OLD findings while the parent's defer
     comment cross-links the CURRENT head. Rewriting the body on every reuse
     keeps the issue an accurate snapshot of the deferral it's actually attached
-    to (hstack#1104 agent-review HIGH). ``--add-label`` re-asserts
+    to (hstack#1104). ``--add-label`` re-asserts
     ``deferred-medium`` (idempotent) so a reused issue that somehow lost the
     label still carries it.
 
@@ -322,13 +322,12 @@ def _refresh_tracking_issue(*, repo: str, number: int, body: str) -> None:
     # The re-read and the write are still two calls with a gap -- GitHub offers
     # no conditional update on an issue body -- but what a wrong match now costs
     # is a demoted section, never lost writing (hstack#1566 DECIDED 2026-08-21,
-    # option 1 of the round-11 escalation). The body is BOUNDED to the limit
-    # GitHub enforces: what no longer fits is moved, oldest first, into
-    # comments on the same issue, and moved BEFORE the body is rewritten --
-    # if a comment cannot be posted the body is left as it was and nothing is
-    # lost (round-28 review of hstack#1566). A retry after a partial move
-    # reads the comments already on the issue first and reposts none of
-    # them (round-29 review MEDIUM).
+    # option 1). The body is BOUNDED to the limit GitHub enforces: what no
+    # longer fits is moved, oldest first, into comments on the same issue, and
+    # moved BEFORE the body is rewritten -- if a comment cannot be posted the
+    # body is left as it was and nothing is lost (hstack#1566). A retry after a
+    # partial move reads the comments already on the issue first and reposts
+    # none of them.
     previous = _current_issue_body(repo=repo, number=number)
     live, sections = _superseded_parts(body, previous)
     kept, moved = _bounded_for_issue_body(live, sections)

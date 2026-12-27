@@ -4,7 +4,9 @@
     python3 scripts/size_merge_gate.py --pr <n> --head <sha> --base-branch <branch> --repo-root <path> < pr.json
 
 Founders' decision, 24 December 2026: this refuses under every ``merge.gate``, while the CI ``quality`` job, which runs
-the same check, may be red at a merge. ``pr-merge-preflight.sh`` and ``guarded-gh-pr-merge.sh`` call it.
+the same check, may be red at a merge. A change that says ``Size deferred: <why now>`` in a commit message or in its
+text passes (founders' decision, 25 December 2026): the check reads that line (``size_deferral.py``) and its refusal
+names it. ``pr-merge-preflight.sh`` and ``guarded-gh-pr-merge.sh`` call it.
 
 THE CHECK DECIDES. This runs ``check_function_size_cap.py`` from beside itself, by name, and obeys its exit status:
 0 merges, 1 refuses, anything else means the check gave no answer. A repository that keeps its own version of that file
@@ -148,8 +150,9 @@ def _verdict(request: Request) -> int:
     if not answer.refuses:
         print(f"size-gate: {named} passes. {answer.text}", file=sys.stderr)  # the check may have warned
         return PASSES
-    print(f"REFUSED: {named} brings code over the size limits. Split it, push, and let the review run again; no "
-          f"merge.gate setting waives this (founders' decision, 24 December 2026).\n{answer.text}", file=sys.stderr)
+    print(f"REFUSED: {named} brings code over the size limits. Split it, push, and let the review run again, "
+          f"or defer it where the check below says how; no merge.gate setting waives this.\n{answer.text}",
+          file=sys.stderr)
     return REFUSED
 
 

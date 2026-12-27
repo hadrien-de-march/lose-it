@@ -17,7 +17,7 @@
 # this script has written it. A last line with no terminator therefore has the
 # first appended variable concatenated onto its VALUE, and the runner starts
 # with a corrupted environment rather than the requested one -- silently, since
-# both steps succeeded (review of hstack#1727).
+# both steps succeeded (hstack#1727).
 #
 # ``[ -n "$(tail -c 1 …)" ]`` is exact rather than clever: command substitution
 # strips trailing newlines, so the result is EMPTY when the last byte is a
@@ -29,8 +29,8 @@
 # value, have it become empty a moment later, and the ``-s`` guard returns
 # before the newline is added: the bytes are already installed, ``config.sh``
 # concatenates its first appended variable onto the last value, and the run
-# succeeds (round-28 review of hstack#1727). Same shape as the round-27 stamp
-# fix and the same remedy -- read once, then answer every question of the copy.
+# succeeds (hstack#1727). Same shape as the stamp and the same remedy -- read
+# once, then answer every question of the copy.
 normalised_env_file() {
   local source="$1" copy="" last="" tail_rc=0 rc=0
   copy="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-envsnap.XXXXXX")" || {
@@ -43,7 +43,7 @@ normalised_env_file() {
     # ``tail``'s own status, because inside ``[ -n "$( … )" ]`` it vanished: a
     # failing ``tail`` produced empty output, which reads as "the file already
     # ends in a newline", and provisioning then succeeded without adding one
-    # (agent-review MEDIUM on hstack#1727). A byte this function could not read
+    # (hstack#1727). A byte this function could not read
     # is not a byte it may guess.
     last="$(tail -c 1 -- "$copy")" || tail_rc=$?
   fi
@@ -67,14 +67,12 @@ normalised_env_file() {
 # so the file on disk is legitimately LONGER than the source: an equality test
 # reports a difference on the very next run, rewrites ``.env``, drops
 # everything config.sh added, and restarts the listener onto a different
-# environment than the one it was running -- every run, forever (round-11
-# review of hstack#1727). A bare prefix comparison was tried next and cannot
-# see a REMOVAL: delete the last line of the env file and the file on disk
-# still begins with the shortened source, so it read as current and the
-# deleted variable stayed in the runner's environment forever (round-12 and
-# the final agent-review HIGH on hstack#1727 -- which is why no prefix
-# fallback exists any more; an unstamped file is adopted explicitly or
-# refused).
+# environment than the one it was running -- every run, forever (hstack#1727).
+# A bare prefix comparison was tried next and cannot see a REMOVAL: delete the
+# last line of the env file and the file on disk still begins with the
+# shortened source, so it read as current and the deleted variable stayed in
+# the runner's environment forever (hstack#1727 -- which is why no prefix
+# fallback exists; an unstamped file is adopted explicitly or refused).
 #
 # So the digest of the NORMALISED source -- what was actually written,
 # trailing newline included -- goes next to ``.env``, and THAT is compared. It sees additions, edits and removals alike, and it says nothing
@@ -104,7 +102,7 @@ _sha256_of_file() {
 # source still what we last wrote" -- it never looked at the target, so making
 # ${dir}/.env unreadable, or editing it, while leaving the sidecar intact
 # reported the environment current and skipped the rewrite and the restart
-# (round-14 review of hstack#1727). The length is what lets the target be
+# (hstack#1727). The length is what lets the target be
 # checked at all: everything past it is the block ``config.sh`` appends, which
 # this script neither wrote nor may read as a difference.
 
@@ -116,10 +114,10 @@ env_file_is_current() {
     # environment differs", which a dry run then previews as an ordinary
     # rewrite and an applied run performs -- so a permissions problem on this
     # file was indistinguishable from an edited ``.env``, and the preview
-    # exited 0 about an integrity failure (round-15 review of hstack#1727).
+    # exited 0 about an integrity failure (hstack#1727).
     # ``2>/dev/null`` threw away the one thing that separates a permissions
     # problem from a vanished sidecar from an I/O error, leaving the refusal to
-    # report a bare exit code (round-4 review of hstack#1727). The cause is
+    # report a bare exit code (hstack#1727). The cause is
     # captured and quoted, exactly as every other refusal in this file does it.
     local read_rc=0 read_why="" read_err=""
     read_err="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-stamp.XXXXXX")" \
@@ -150,7 +148,7 @@ env_file_is_current() {
     # Bytes AND mode. A ``.env`` chmod'ed to 644 after a valid provision has the
     # same bytes and the same stamp, so it was reported current forever -- and a
     # re-run, the operator's whole remedy, left a file that can hold tokens
-    # readable by every local user (round-26 review of hstack#1727). Reported as
+    # readable by every local user (hstack#1727). Reported as
     # DRIFT, not repaired: this function only DECIDES, and the applied run's
     # ``install -m "$ENV_FILE_MODE"`` puts the mode back on the same path that
     # rewrites the bytes. Asked only on the STAMPED branch, which is
@@ -167,7 +165,7 @@ env_file_is_current() {
   # since REMOVED from the source -- and no comparison short of a recorded
   # stamp can tell those apart. The retired prefix rule tried anyway and
   # returned success over a removed variable, leaving it active in the
-  # runner's environment forever (agent-review HIGH on hstack#1727). The only
+  # runner's environment forever (hstack#1727). The only
   # two honest outcomes for an unstamped file are an explicit forced rewrite
   # or a refusal that names the file.
   if [ "$ADOPT_ENV" = "1" ]; then
@@ -185,8 +183,7 @@ env_file_is_current() {
 # and that block cannot be located, so applying the run rewrites ``.env``
 # WITHOUT the inherited variables and finishes degraded. ``--dry-run`` said
 # only "would copy ... to .../.env" and exited cleanly, so the operator
-# previewed an ordinary copy and applied a degradation (agent-review MEDIUM,
-# round 46).
+# previewed an ordinary copy and applied a degradation.
 #
 # The locator is asked AFRESH rather than reading whatever
 # ``ENV_SUFFIX_LOST_REASON`` some earlier call left behind: that global is
@@ -221,7 +218,7 @@ _warn_preview_env_suffix_loss() {
 #
 # Its own function so ``write_runner_environment`` stays under the fleet's
 # 30-executable-line cap, along the seam that was already there: nothing here
-# writes anything (round-11 review of hstack#1727).
+# writes anything (hstack#1727).
 report_environment_preview() {
   local dir="$1" path_changed="$2" env_changed="$3"
   if [ "$path_changed" -eq 0 ] && [ "$env_changed" -eq 0 ]; then
@@ -231,7 +228,7 @@ report_environment_preview() {
   # Each line names a file the applied run actually writes, from the SAME flag
   # that decides the write. Announcing ``.path`` whenever anything differed
   # described a write that a run changing only ``.env`` does not perform
-  # (round-23 review of hstack#1727).
+  # (hstack#1727).
   [ "$path_changed" -eq 0 ] || note "  would write ${dir}/.path (login-shell PATH, ${#RUNNER_PATH} chars)"
   [ "$env_changed" -eq 0 ] || note "  would copy ${ENV_FILE} to ${dir}/.env (mode 600, contents never logged)"
   [ "$env_changed" -eq 0 ] || _warn_preview_env_suffix_loss "$dir"
@@ -243,14 +240,14 @@ report_environment_preview() {
 # The writing half. Split from ``write_runner_environment``, which reached 33
 # executable lines against the fleet's 30-line cap once the symlink refusals
 # were added, along the seam it already had: everything above it DECIDES and
-# nothing here does (round-14 review of hstack#1727).
+# nothing here does (hstack#1727).
 _write_environment_files() {
   local dir="$1" path_changed="$2" env_changed="$3"
   # Each file is written only when THAT file differs, because the dry run
   # promises exactly this: a preview reporting "a real run would change
   # nothing" was followed by an applied run that rewrote ``.path`` regardless,
   # so an already-correct but unwritable ``.path`` previewed clean and then
-  # failed (round-23 review of hstack#1727). Owning every byte of a file is a
+  # failed (hstack#1727). Owning every byte of a file is a
   # reason to overwrite it when it is WRONG, not a reason to touch it when it
   # is right.
   if [ "$path_changed" -eq 1 ]; then
@@ -260,7 +257,7 @@ _write_environment_files() {
   # Only when the ENV file itself changed. Writing it whenever anything changed
   # discards the block ``config.sh`` appends to it -- so a run that merely
   # refreshed ``.path`` would still strip the runner of its inherited variables
-  # (round-11 review of hstack#1727).
+  # (hstack#1727).
   [ "$env_changed" -eq 1 ] || return 0
   install_env_file "$ENV_FILE" "${dir}/.env" "${dir}/${ENV_DIGEST_FILE}"
 }
@@ -269,10 +266,10 @@ _write_environment_files() {
 # anything other than a regular file or absent.
 #
 # Called from BOTH modes so the preview refuses what the applied run refuses
-# (agent-review MEDIUM on hstack#1727). These asked ``[ -L ]`` alone, a NARROWER
+# (hstack#1727). These asked ``[ -L ]`` alone, a NARROWER
 # question than the writes need: ``> "${dir}/.path"`` on a FIFO does not fail,
 # it BLOCKS forever. The link-only guard is deleted rather than left beside this
-# one, so no later site can reach for it (round-19 review). Absent is the
+# one, so no later site can reach for it. Absent is the
 # ordinary case and returns 1, which is why each call ends in ``|| :``.
 _refuse_non_regular_environment_files() {
   local dir="$1"
@@ -289,14 +286,14 @@ write_runner_environment() {
   # comparisons made it a guard in name only: ``cat`` on ``.path`` and on the
   # digest sidecar had already followed whatever link was there, and a
   # malformed-stamp refusal QUOTES what it read -- so a sidecar aimed at a
-  # credentials file printed it into the provisioning log (round-20 review).
+  # credentials file printed it into the provisioning log.
   # A guard placed after the use it protects is not early enough to be one.
   _refuse_non_regular_environment_files "$dir"
   # Every caller captures this function's status with an OR-list, so ``set -e``
   # never fires inside it and a failed read here was simply an empty string --
   # an ordinary difference, overwritten, with the run still exiting 0. A
   # ``.path`` this user cannot read is not a ``.path`` that differs
-  # (round-14 review of hstack#1727).
+  # (hstack#1727).
   if [ -f "${dir}/.path" ]; then
     previous="$(cat "${dir}/.path")" || path_rc=$?
     [ "$path_rc" -eq 0 ] \
@@ -325,7 +322,7 @@ write_runner_environment() {
       || die "could not record a pending restart in ${dir}/${RESTART_MARKER}; refusing to rewrite an environment whose restart could then be forgotten."
   fi
   _write_environment_files "$dir" "$path_changed" "$env_changed"
-  # No stamp is recorded HERE any more, and its absence IS the round-27 fix;
+  # No stamp is recorded HERE any more, and its absence is deliberate;
   # ``install_env_file`` stamps the bytes it stages, and says why there.
   [ "$changed" -eq 0 ] || return "$ENV_CHANGED"
   return 0
@@ -369,7 +366,7 @@ _service_start_confirmed() {
   # under that heading -- and a listener that exited the instant it came up
   # leaves a row whose PID column is ``-``. Accepting the heading therefore
   # cleared the restart marker and reported a healthy provision over a runner
-  # that is offline (round-13 review of hstack#1727).
+  # that is offline (hstack#1727).
   SERVICE_START_PID="$(service_start_pid "$SERVICE_START_OUT")"
   case "$SERVICE_START_PID" in
     ""|*[!0-9]*) return 1 ;;

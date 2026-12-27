@@ -171,7 +171,7 @@ _FOLLOWUP_TITLE_RE = re.compile(
 #: orchestrator read it as a parent. That direction is the dangerous one: a
 #: parent classified as a follow-up SKIPS the deferral it owes, silently. The
 #: guard reads "no slash remains after the shape", i.e. we are in the last
-#: segment (round-17 review of hstack#1770).
+#: segment (hstack#1770).
 _CODEX_FIX_HEAD_RE = re.compile(
     r"(?:^|/)(?:fix-issue-\d+(?:-|$)"
     r"|(?:" + _FOLLOWUP_SEVERITY_ALT + r")-followup-from-\d+"
@@ -210,7 +210,7 @@ _TRACKER_TITLE_RE = re.compile(
 #: 2.87.3 against this PR), so the title has to be fetched per issue with
 #: ``gh issue view``. Reading a ``title`` key off the reference objects
 #: themselves always yields ``None`` in production while every fabricated test
-#: fixture passes -- the exact inert-fix shape round 1 of this PR shipped.
+#: fixture passes -- an inert fix.
 _CLOSING_ISSUE_TITLES_KEY = "closingIssueTitles"
 
 
@@ -318,7 +318,7 @@ def _ci_probes() -> CiProbes:
 
 
 def _is_followup(pr_data: JsonObject) -> bool:
-    """Is this PR itself a deferral real-fix / follow-up PR? ``is_followup_by`` decides (round 4 of #4704)."""
+    """Is this PR itself a deferral real-fix / follow-up PR? ``is_followup_by`` decides (#4704)."""
     return is_followup_by(
         pr_data,
         _FOLLOWUP_TITLE_RE.match(str(pr_data.get("title") or "")),

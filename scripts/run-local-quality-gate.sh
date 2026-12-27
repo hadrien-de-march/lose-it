@@ -54,11 +54,11 @@ echo "=== Isolation Guard ==="
 # `-f` alone answered "is there a regular file here", and every NO was reported
 # as a deletion or a sync-exclude. A directory, a dangling symlink and a device
 # node are broken INSTALLS with different remedies, and naming the wrong one
-# sends the operator to re-run a sync that will not fix it (round-3 review).
+# sends the operator to re-run a sync that will not fix it.
 # A SYMLINK is refused even when it resolves, and the test comes FIRST because
 # `-f` and `-d` both follow the link. Pointing the guard at an external script
 # that exits 0 made this gate report success over foreign tracked content, which
-# is the silent skip the hard failure exists to prevent (round-7 review). Every
+# is the silent skip the hard failure exists to prevent. Every
 # rendered agent-safety script is a regular file, so no legitimate install is
 # refused here.
 if [[ -L "${ISOLATION_GUARD}" || ! -f "${ISOLATION_GUARD}" ]]; then

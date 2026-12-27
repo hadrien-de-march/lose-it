@@ -18,20 +18,20 @@ classifier (``_own_pr_review_state_medium.py``) and the merge gate
    the PR head, in a ``### Deferred originals`` section of the verdict. An
    UNRESOLVED original blocks the merge as a HIGH does. The originals are the
    entries of the tracker's machine-written manifest
-   (``_own_pr_review_state_manifest``, round 5 of #4704), never its Markdown;
+   (``_own_pr_review_state_manifest``, #4704), never its Markdown;
    the runner names each ``<owner>/<repo>#<n>.<round>.<k>`` and the section is
    COMPLETE only when each of them carries exactly one grade: a missing,
    duplicated or unknown identifier, an oversized tracker or a tracker that
-   lists no original renders an ``- INCOMPLETE`` row (and, since round 3 of
-   #4704, a blocking HIGH), and an incomplete or absent section (an older
-   reviewer, one that graded nothing) cannot defer: it fails closed. The
-   heading carries the digest of the inventory it graded
-   (:func:`inventory_digest`: every tracker identity and its FULL body); a
-   deferral is authorized only while the CURRENT trackers hash to the same
-   digest, so ANY edit to a tracker after the review needs a fresh review,
-   whatever the verdict (:func:`inventory_stale`, clean PASS included). A
-   tracker without a manifest has nothing to grade: its follow-up cannot
-   defer. Which trackers a PR addresses is decided ONCE, by the resolver in
+   lists no original renders an ``- INCOMPLETE`` row (and, since #4704, a
+   blocking HIGH), and an incomplete or absent section (an older reviewer, one
+   that graded nothing) cannot defer: it fails closed. The heading carries the
+   digest of the inventory it graded (:func:`inventory_digest`: every tracker
+   identity and its FULL body); a deferral is authorized only while the
+   CURRENT trackers hash to the same digest, so ANY edit to a tracker after
+   the review needs a fresh review, whatever the verdict
+   (:func:`inventory_stale`, clean PASS included). A tracker without a
+   manifest has nothing to grade: its follow-up cannot defer. Which trackers a
+   PR addresses is decided ONCE, by the resolver in
    ``_own_pr_review_state_chain`` (its ``is_followup_by`` reads the result).
 2. **The chain is bounded.** A follow-up of a follow-up (depth 2 or more) fixes
    in place at review rounds 1-2; from review round :data:`DEPTH_DEFER_ROUND`
@@ -289,11 +289,11 @@ def reviewer_grades_none(verdict: str) -> bool:
 def inventory_stale(grades: OriginalGrades, inventory: str | None) -> bool:
     """Whether the verdict's grades are not about the CURRENT inventory (``None`` = unread).
 
-    ONE rule for EVERY verdict of a follow-up, a clean PASS included (round 6
-    of #4704): grades authorize closing a tracker only while it is the
-    inventory they graded, and a verdict with no section graded nothing, so a
-    current inventory holding a manifest tracker (one linked after the
-    review) needs a fresh review. Only legacy trackers keep the clean path.
+    ONE rule for EVERY verdict of a follow-up, a clean PASS included (#4704):
+    grades authorize closing a tracker only while it is the inventory they
+    graded, and a verdict with no section graded nothing, so a current
+    inventory holding a manifest tracker (one linked after the review) needs
+    a fresh review. Only legacy trackers keep the clean path.
     """
     if grades.inventory is not None:
         return grades.inventory != inventory

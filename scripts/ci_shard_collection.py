@@ -52,9 +52,9 @@ def publish_once(path: Path, text: str, what: str) -> bool:
     THE ONE PUBLICATION RULE for every per-run artifact the shards of a lane
     read: the durations snapshot (``ci_shard_durations.py``) and the shared
     collection (``store`` below). Shard 1 reading one version and shard 2 a
-    replacement split the suite and drop a file (review HIGH on #2246, rounds 1
-    and 4). Duration SLICES are the one deliberate exception: each has a single
-    writer and is frozen into the snapshot before any shard reads it.
+    replacement split the suite and drop a file (#2246). Duration SLICES are
+    the one deliberate exception: each has a single writer and is frozen into
+    the snapshot before any shard reads it.
 
     ``os.link`` of a fully written temp file is the atomic "create only if
     absent" -- no check-then-replace window for a concurrent publisher. A

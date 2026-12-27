@@ -2,7 +2,7 @@
 """Is this pickup claim DEAD? — the one question, and the three ways to ask it.
 
 Split out of ``deferral_claim.py`` when that file passed the fleet's 400-line
-cap (round-7 review of hstack#1693). The seam is the one the recent rounds drew:
+cap (hstack#1693). The seam is the one the recent rounds drew:
 everything here decides whether a claim has stopped being held -- by its own
 timestamp, by the file's mtime, or by whether its publisher is still running --
 while the module that loads this one owns the claim PATH, the publish and the
@@ -98,7 +98,7 @@ def _is_expired(path: Path, holder: dict[str, object] | None) -> bool:
     made such a claim IMMORTAL: ``{}`` is valid JSON and a valid object, so it
     passes :func:`read_claim`, and no elapsed time could ever retire it. Every
     deferral filing for that pickup would have been blocked forever by a file
-    nothing could age out (agent-review MEDIUM on hstack#1693).
+    nothing could age out (hstack#1693).
 
     The file's mtime is the right fallback rather than "expired at once": it is
     the same clock the vanished-file case uses, it is written by the same
@@ -124,12 +124,11 @@ def _is_expired(path: Path, holder: dict[str, object] | None) -> bool:
         return True
     if age < 0:
         # NEITHER timestamp can age this claim. Falling through from a future
-        # ``claimed_at`` to the mtime was the round-4 fix and it does not hold:
+        # ``claimed_at`` to the mtime was an earlier fix and it does not hold:
         # a host whose clock was fast when the claim was published stamped BOTH
         # the payload and the staging inode, so after the clock is corrected
         # both ages are negative and every producer stays blocked until that
-        # future moment arrives -- years, for a far-future value (round-5
-        # review of hstack#1693).
+        # future moment arrives -- years, for a far-future value (hstack#1693).
         #
         # Time is the wrong question here, so ask the one that still has an
         # answer: is the holder still running? That is observable on this host
@@ -159,8 +158,7 @@ def _claim_age(path: Path, holder: dict[str, object] | None) -> float | None:
     written by the ``os.link`` that publishes the claim — and SAYS SO on
     stderr: the fallback is correct, but taking it silently meant a malformed
     claim could be aged out and replaced with no diagnostic naming the file,
-    the invalid value, or the clock actually used (agent-review MEDIUM on
-    hstack#1693).
+    the invalid value, or the clock actually used (hstack#1693).
     """
     raw = holder.get("claimed_at") if holder is not None else None
     if holder is not None:
@@ -190,12 +188,11 @@ def _probeable_pid(path: Path, holder: dict[str, object], *, key: str = "pid") -
     The payload is arbitrary JSON, and an integer larger than the platform's
     pid type raises ``OverflowError`` from inside the liveness probe -- which
     is neither ProcessLookupError nor OSError, so it escaped this module
-    entirely and crashed the daemon's deferral path (round-7 review of
-    hstack#1693). The round-7 bound answered "gone", which converted a pid the
-    store cannot PARSE into a licence to replace the claim with no liveness
-    probe at all. "I cannot read who holds this" is not "nobody holds this": a
-    malformed pid fails CLOSED, and the claim stands until an operator looks
-    (agent-review HIGH on hstack#1693).
+    entirely and crashed the daemon's deferral path (hstack#1693). An earlier
+    bound answered "gone", which converted a pid the store cannot PARSE into a
+    licence to replace the claim with no liveness probe at all. "I cannot read
+    who holds this" is not "nobody holds this": a malformed pid fails CLOSED,
+    and the claim stands until an operator looks (hstack#1693).
     """
     pid = holder.get(key)
     if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= _PID_MAX:
@@ -218,7 +215,7 @@ def _probeable_host(path: Path, holder: dict[str, object]) -> str:
     because ``""`` never equals a real hostname. So a corrupt payload written
     by a still-live LOCAL producer was reported gone before ``_probeable_pid``
     could fail closed, ``acquire`` unlinked it, and a second producer entered
-    the filing section (agent-review HIGH on hstack#1693).
+    the filing section (hstack#1693).
 
     A host that cannot be read is not a host that differs. It fails CLOSED,
     exactly as an unparseable pid does in ``_probeable_pid``.
@@ -260,17 +257,16 @@ def _holder_is_gone(path: Path, holder: dict[str, object] | None) -> bool:
         # A PRE-IDENTITY payload: it records neither who published the claim
         # nor where, so there is no identity to read and nothing a refusal
         # could protect. Refusing here would make a far-future legacy claim
-        # immortal -- the deadlock rounds 4-6 already rejected. The round-5
-        # answer stands for this shape and this shape only.
+        # immortal -- a deadlock. Letting it go stands for this shape and
+        # this shape only.
         return True
     if _probeable_host(path, holder) != socket.gethostname():
         return True
     pid = _probeable_pid(path, holder)
     # A claim written before this field existed carries no start time. Refusing
-    # to age those out would deadlock exactly the case round 6 fixed -- a
-    # future-stamped claim whose publisher is gone -- so they keep the
-    # round-6 answer: the bare liveness probe, which is weaker and is all the
-    # payload supports. A claim that HAS the field gets the strong check.
+    # to age those out would deadlock a future-stamped claim whose publisher is
+    # gone, so they keep the bare liveness probe, which is weaker and is all
+    # the payload supports. A claim that HAS the field gets the strong check.
     recorded_start = holder.get("pid_start")
     verifiable = isinstance(recorded_start, str) and bool(recorded_start)
     try:
@@ -285,7 +281,7 @@ def _holder_is_gone(path: Path, holder: dict[str, object] | None) -> bool:
     except OSError as exc:
         # Every OTHER failure is unexpected, and converting it into "gone"
         # authorises a takeover of a claim that may well be live -- the
-        # duplicate this module exists to prevent (round-7 review).
+        # duplicate this module exists to prevent.
         raise ClaimStoreError(
             f"could not probe whether pid {pid} still holds this pickup: {exc}"
         ) from exc
@@ -300,10 +296,10 @@ def _holder_is_gone(path: Path, holder: dict[str, object] | None) -> bool:
         # it made a repeated ``/bin/ps`` failure look like proof that the number
         # had been reused, so ``acquire`` would unlink a claim whose holder is
         # alive and a second producer would file concurrently: exactly the
-        # duplicate this module exists to prevent (round-7 review of
-        # hstack#1693). That module's own docstring already promised the
-        # opposite -- "the caller treats an unverifiable identity as a holder
-        # that STANDS" -- and this is the caller keeping it.
+        # duplicate this module exists to prevent (hstack#1693). That module's
+        # own docstring already promised the opposite -- "the caller treats an
+        # unverifiable identity as a holder that STANDS" -- and this is the
+        # caller keeping it.
         return False
     return observed != recorded_start
 
@@ -318,7 +314,7 @@ def _usable_timestamp(value: object) -> float | None:
     greater than the TTL) and then raised ``OverflowError`` out of
     ``time.gmtime``. That raw exception escaped ``ClaimStoreError`` and
     terminated the daemon instead of producing the contextual fail-closed
-    refusal (agent-review HIGH on #1693 round 3).
+    refusal (#1693).
 
     Non-finite is therefore NOT a timestamp, and neither is a bool. Both fall
     back to the file's mtime, which is the path a claim with no ``claimed_at``
@@ -332,13 +328,13 @@ def _usable_timestamp(value: object) -> float | None:
         return None
     if not math.isfinite(number):
         return None
-    # FINITE is not REPRESENTABLE, which is the distinction round 3 missed:
-    # ``1e308`` passes ``isfinite`` and ``time.gmtime`` still raises
-    # ``OverflowError`` on it, so the raw exception escaped ``ClaimStoreError``
-    # and killed the daemon exactly as ``inf`` had (agent-review HIGH on #1693
-    # round 4). The only honest test of "can this be formatted as a time" is to
-    # ASK the formatter -- a bound written here would be a second guess about
-    # the platform's ``time_t`` and would drift from it.
+    # FINITE is not REPRESENTABLE, a distinction that matters: ``1e308`` passes
+    # ``isfinite`` and ``time.gmtime`` still raises ``OverflowError`` on it, so
+    # the raw exception escaped ``ClaimStoreError`` and killed the daemon
+    # exactly as ``inf`` had (#1693). The only honest test of "can this be
+    # formatted as a time" is to ASK the formatter -- a bound written here
+    # would be a second guess about the platform's ``time_t`` and would drift
+    # from it.
     try:
         time.gmtime(number)
     except (OverflowError, ValueError, OSError):

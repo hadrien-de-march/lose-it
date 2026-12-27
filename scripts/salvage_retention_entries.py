@@ -224,6 +224,16 @@ def _owner_problem(manifest: dict[str, object], repo: Path | None) -> str | None
     return None if same else f"manifest.json belongs to {owner}, tick checkout is {repo}"
 
 
+def _payload_problem(entry: Entry, manifest: dict[str, object]) -> str | None:
+    """Why the folder contradicts a manifest that records an empty patch or no untracked file, or None. The file is the
+    work, not the record. ``untracked.tar`` is not judged by its size: an empty archive has bytes too."""
+    for key, name in (("diff_bytes", "diff.patch"), ("staged_bytes", "staged.patch"),
+                      ("untracked_files", "untracked.lst")):
+        if manifest.get(key) == 0 and (entry.has(f"{name}.gz") or entry.size_of(name)):
+            return f"manifest.json records {key} 0, but {name} holds bytes"
+    return None
+
+
 def salvage_provenance(entry: Entry, repo: Path | None) -> Provenance:
     """manifest.json of a salvage entry; the repo is the one the salvage-remove sweep ran for (``--repo-root``)."""
     failed = entry.has("SALVAGE-FAILED")
@@ -234,9 +244,10 @@ def salvage_provenance(entry: Entry, repo: Path | None) -> Provenance:
     if not isinstance(manifest, dict):
         return Provenance(None, None, None, None, failed, "manifest.json unreadable: not an object")
     head, branch = manifest.get("head_commit"), manifest.get("branch")
-    problem = _owner_problem(manifest, repo) or _head_or_problem(head, "manifest.json")
+    problem = (_owner_problem(manifest, repo) or _head_or_problem(head, "manifest.json")
+               or _payload_problem(entry, manifest))
     counts = [manifest.get(key) for key in ("diff_bytes", "staged_bytes", "untracked_files")]
-    empty = all(c == 0 for c in counts) if all(isinstance(c, int) for c in counts) else None
+    empty = all(c == 0 for c in counts) if all(type(c) is int for c in counts) else None  # `false` is no count
     return Provenance(repo, head if problem is None else None, branch if isinstance(branch, str) else None,
                       empty, failed, problem)
 

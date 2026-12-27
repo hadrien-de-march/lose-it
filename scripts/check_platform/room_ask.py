@@ -46,6 +46,7 @@ from check_platform.room_ask_sessions import sessions_row
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 160
 NONE_ROW = "room_ask"
 ROW_ID = "room_ask/questions"
 AUDIT_FILE, PENDING_DIR, ASK_FILE = "ask-audit.jsonl", "ask-pending", "ask.json"

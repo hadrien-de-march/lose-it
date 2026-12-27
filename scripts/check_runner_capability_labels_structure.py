@@ -63,7 +63,7 @@ def canonical_source(text: str) -> str:
     GitHub accepts ``needs.p.outputs.runner`` and ``needs['p'].outputs.runner``
     for the same value. Recognising both is not enough while the accounting
     compares raw text: normalise before every comparison, or a producer written
-    one way never matches a key built the other (hstack#1736 round 5).
+    one way never matches a key built the other (hstack#1736).
     """
     return _BRACKET_DEREF_RE.sub(
         lambda m: "." + (m.group(1) if m.group(1) is not None else m.group(2)), text
@@ -78,9 +78,9 @@ def split_top_level(text: str, operator: str) -> list[str]:
     were ``str.split`` being unable to see structure --
 
       * ``A && B && C`` splits at the FIRST ``&&``, so ``B`` came back as part
-        of the value when it is a condition (round 5);
+        of the value when it is a condition;
       * ``A && (X || Y) && Z`` splits at the ``||`` INSIDE the parentheses, so a
-        condition group was torn into two bogus alternatives (round 6);
+        condition group was torn into two bogus alternatives;
       * ``'a || b'`` splits inside a string literal, which is not an operator at
         all.
 
@@ -172,9 +172,9 @@ def _peel_redundant_parentheses(text: str) -> str:
     """Drop parentheses that wrap the WHOLE expression and group nothing.
 
     ``(needs.p.outputs.runner)`` is one reference in brackets, not a grouping —
-    abstaining on it made a DECLARED producer report UNRESOLVED (round-17 review
-    of hstack#1736). ``(a || b) && c`` keeps its parentheses, because there the
-    first ``(`` does NOT close at the end and the paren really does group.
+    abstaining on it made a DECLARED producer report UNRESOLVED (hstack#1736).
+    ``(a || b) && c`` keeps its parentheses, because there the first ``(`` does
+    NOT close at the end and the paren really does group.
 
     Bounded by the text length, so a pathological input cannot spin.
     """
@@ -187,7 +187,7 @@ def _peel_redundant_parentheses(text: str) -> str:
             # `has_grouping_parenthesis` skip it. Counting a `)` inside a string
             # made `(true && 'self-hosted' || 'foo)')` look grouped, so the scan
             # abstained and a declaration covered a bare label set that is right
-            # there in the file (round-18 review of hstack#1736).
+            # there in the file (hstack#1736).
             if quote:
                 quote = "" if char == quote else quote
                 continue
@@ -212,7 +212,7 @@ def reachable_values(expr: str) -> list[str] | None:
     value`` chain the reachable set is EXACT and every scan may rely on it.
     Where the expression GROUPS, no flat model can compute that set at all, and
     guessing produced a false refusal in one direction and a false pass in the
-    other (hstack#1736 rounds 4-7, which asked for opposite treatments of the
+    other (hstack#1736, which asked for opposite treatments of the
     same construct).
 
     Abstaining is not approving: an unreadable expression falls through to the
@@ -229,7 +229,7 @@ def reachable_values(expr: str) -> list[str] | None:
 # GitHub expression FUNCTION names are case-insensitive, and whitespace may sit
 # between the name and its parenthesis. Matching `fromJSON(` literally let
 # `fromJson('["self-hosted","macOS","ARM64"]')` skip the literal-label check
-# entirely (round-15 review of hstack#1736). Only the NAME is case-folded: the
+# entirely (hstack#1736). Only the NAME is case-folded: the
 # context and property names elsewhere are a separate question this finding did
 # not raise.
 _FROM_JSON_RE = re.compile(r"(?i:fromJSON)\s*\(")
@@ -239,8 +239,8 @@ def _quoted_array(text: str) -> list[object] | None:
     """A quoted JSON array and nothing else.
 
     Items come back AS PARSED. Stringifying them turned `null` into `"None"`,
-    which reads as a capability — the same laundering round 13 removed from the
-    two `runs-on` shapes and left here (round-14 review of hstack#1736).
+    which reads as a capability — the same laundering the two `runs-on` shapes
+    had (hstack#1736).
     """
     stripped = text.strip()
     if len(stripped) < 2 or stripped[0] != stripped[-1] or stripped[0] not in "'\"":
@@ -300,7 +300,7 @@ def _whole_value_scalar(value: str) -> str | None:
 
     ``inputs.arch == 'ARM64'`` is a comparison OPERAND and stays unread -- but
     that is a rule about conditions. In a VALUE half a bare quoted string is the
-    label set (hstack#1736 round 7).
+    label set (hstack#1736).
 
     "Whole" is load-bearing: a quoted string inside a call is an argument, so
     ``format('{0}-latest', 'ubuntu')`` is not read.
@@ -326,7 +326,7 @@ class GitHubYaml(yaml.SafeLoader):
     reached this guard as the key `True`: a declaration for `ci.yml:yes` was
     then looked up as `ci.yml:True`, missed, and the guard refused a job the
     operator HAD declared while naming a job the file does not contain
-    (round-19 review of hstack#1736).
+    (hstack#1736).
 
     Mapping keys are additionally kept as their SOURCE TEXT, because the same
     rename survives the 1.2 schema for the two words it does keep: a job id is a

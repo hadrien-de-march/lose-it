@@ -100,7 +100,7 @@ def _resolve_active_state_dir(repo_root: str) -> str:
     no live owner, discover any agent-scoped sibling lock and follow the first
     live one to the state dir it recorded.
 
-    hstack#1052 review HIGH: sibling discovery runs ONLY for an UNSCOPED caller
+    hstack#1052: sibling discovery runs ONLY for an UNSCOPED caller
     (the plain operator shell — ``_agent_scope_suffix()`` empty). A caller that
     is ITSELF agent-scoped (e.g. ``OWN_PR_DAEMON_AGENT_SCOPED=1
     OWN_PR_DAEMON_AGENT=aelita``) has already computed the correct
@@ -123,7 +123,7 @@ def _resolve_active_state_dir(repo_root: str) -> str:
 
     # Only an UNSCOPED caller may follow a foreign agent's sibling lock; a
     # scoped caller's env-derived path is authoritative for ITS agent
-    # (hstack#1052 review HIGH).
+    # (hstack#1052).
     if not runtime._agent_scope_suffix():
         discovered = runtime._discover_live_scoped_state_dir(repo_root, exclude_lock_path=lock_path)
         if discovered is not None:
@@ -187,7 +187,7 @@ def _live_sibling_state_dir(sibling: str) -> str | None:
     try:
         running_pid = int(raw_pid)
     except (TypeError, ValueError):
-        # hstack#1052 review MEDIUM: a corrupt/non-numeric pid is an
+        # hstack#1052: a corrupt/non-numeric pid is an
         # on-disk lock-integrity problem, not "no daemon". Surface the
         # offending lock path + bad value so an operator can diagnose it
         # from the status/stop log instead of silently falling back to
@@ -200,7 +200,7 @@ def _live_sibling_state_dir(sibling: str) -> str | None:
         return None
     locked_state_dir = str(metadata.get("state_dir") or "")
     if not locked_state_dir:
-        # hstack#1052 review MEDIUM: a live-looking pid with NO recorded
+        # hstack#1052: a live-looking pid with NO recorded
         # state_dir is another on-disk lock-integrity problem. The recorded
         # state dir is the only thing we can follow, so an empty one makes
         # the lock unusable — surface it loudly (naming the lock path +

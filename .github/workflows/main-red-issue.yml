@@ -25,7 +25,7 @@ run-name: Main Red Issue — run ${{ github.event.workflow_run.id || inputs.run_
 on:
   workflow_run:
     # Only the workflows that hold a judged job: a run of any other would wait in the one line below for nothing.
-    workflows: ["Main CI"]
+    workflows: ["Main CI", "Main Size Limits"]
     types: [completed]
   # GitHub sends no `workflow_run` for a run that a workflow's own token started. The last job of Main CI starts this
   # workflow for those (`announce-end`), and an operator can for a run that was missed.
@@ -129,4 +129,5 @@ jobs:
           "${control_python}" scripts/main_red_issue.py --repo "${REPO}" --run-id "${RUN_ID}" --branch "${MAIN}" \
             --judged "Main CI quality=main-ci.yml" \
             --judged "Main CI full verification=main-ci.yml" \
+            --judged "Main size limits=main-size-limits.yml" \
             --timezone Europe/Paris

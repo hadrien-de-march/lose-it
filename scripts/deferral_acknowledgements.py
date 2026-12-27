@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """The acknowledgement ledger for ``audit_deferral_trackers``.
 
-Split out of that module when it crossed the 400-line budget (review of
-hstack#1576). The seam is a real responsibility boundary, not a line count: the
-audit ASKS how each tracker was closed and decides what is a problem, while this
-module owns the operator-written allowlist -- its on-disk form, the two shapes it
-has had, and the fingerprint an entry is bound to. Nothing here reaches GitHub
-and nothing here classifies a closure.
+Split out of that module when it crossed the 400-line budget (hstack#1576). The
+seam is a real responsibility boundary, not a line count: the audit ASKS how each
+tracker was closed and decides what is a problem, while this module owns the
+operator-written allowlist -- its on-disk form, the two shapes it has had, and
+the fingerprint an entry is bound to. Nothing here reaches GitHub and nothing
+here classifies a closure.
 
 ``audit_deferral_trackers`` re-exports these names, so a caller that imported
 them from there before the split still works.
@@ -46,11 +46,11 @@ def closure_evidence(closure: Closure) -> str:
     The instant is not enough either, and the timeline logic beside it says so
     outright: GitHub stamps events at SECOND resolution, ``_last_reopen_key``
     exists because close/reopen/re-close inside one second is a shape this probe
-    must handle, and round 20 added a timeline-index tie-break for exactly that
-    case. A same-actor same-second re-close therefore fingerprinted identically
-    to the closure an operator had already signed off, and the acknowledgement
+    must handle, and a timeline-index tie-break exists for exactly that case. A
+    same-actor same-second re-close therefore fingerprinted identically to the
+    closure an operator had already signed off, and the acknowledgement
     suppressed a dropped fix nobody had looked at -- the hole this binding
-    exists to close, one second wide (round-18 review of hstack#1576).
+    exists to close, one second wide (hstack#1576).
 
     ``event_id`` is the forge's own globally unique name for the event, so the
     fingerprint now names ONE close event rather than a second in which one may

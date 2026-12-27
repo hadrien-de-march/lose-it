@@ -46,6 +46,7 @@ from check_platform.context import Context, expand, guarded, parse_instant, run_
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 190
 ROW = "voice_call_service"
 STALE_MINUTES = 5
 RECONNECT_WARN_MINUTES = 10

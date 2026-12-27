@@ -6,7 +6,7 @@
 # itself. It was split out of the guard when that file passed the fleet's
 # 400-line limit for new production files (546 lines) — extracting only the
 # reporting half, as the review suggested, would have left 419 and still failed
-# the cap, so the checks moved too (agent-review MEDIUM on hstack#1818).
+# the cap, so the checks moved too (hstack#1818).
 #
 # The guard keeps the shared state (``offences``, ``offending_config_keys``,
 # ``partial_clone_offences``) and ``main``. Sourcing runs these definitions in
@@ -49,7 +49,7 @@ _print_host_state_note() {
 # key set anywhere -- and a cone-mode workspace keeps ``core.sparseCheckoutCone``
 # in ``.git/config.worktree``. The printed command then found nothing to unset,
 # exited 5, and took the rest of the repair down with it before the promisor
-# cleanup and the refetch ever ran (agent-review MEDIUM on hstack#1818).
+# cleanup and the refetch ever ran (hstack#1818).
 #
 # ``--show-scope`` names where the effective value comes from, so the emitted
 # command targets that file. A scope this cannot read is REPORTED in the
@@ -65,7 +65,7 @@ _print_host_state_note() {
 # LOCAL-only command this function exists to avoid, the one that exits 5 on a
 # worktree-scoped key and aborts the rest of the advertised repair. A helper
 # that cannot read the scope must say so, not print the failure mode as advice
-# (agent-review MEDIUM on hstack#1818, round 2).
+# (hstack#1818).
 #
 # NO ``head`` EITHER. ``_summarise_list`` in the sibling module already refuses
 # that shape: under ``set -o pipefail`` the SIGPIPE ``head`` legitimately causes

@@ -120,7 +120,7 @@ def parse_log_text(text: str) -> tuple[list[dict[str, object]], int]:
 
 def require_intact(events: Iterable[dict[str, object]], unreadable: int, log: Path, window: str) -> None:
     """Raise OSError naming the log unless every line is a placeable event: an unreadable line may be a lost claim
-    or release, so no window rate is published from the readable subset (hstack#5718 round 2). The one check of
+    or release, so no window rate is published from the readable subset (hstack#5718). The one check of
     every window rate: ``run`` here and ``actor_resources_disk.net_rates``."""
     if unreadable:
         raise OSError(f"{log}: {unreadable} unreadable event line(s), so the net GiB/h over {window} cannot be "

@@ -32,6 +32,7 @@ from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 from check_platform.shared_checkout import git, listed, main_root, registered
 
 SECTION: Final = "host"
+PLACE: Final = 220
 CHECKOUT_ROW: Final = "hygiene_shared_checkout_on_main"
 MISSING_ROW: Final = "hygiene_worktrees_missing"
 UNTRACKED_ROW: Final = "hygiene_untracked_in_shared_checkout"

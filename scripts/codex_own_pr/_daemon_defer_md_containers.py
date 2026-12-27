@@ -28,15 +28,15 @@ def _container_opens_paragraph(content: str) -> bool:
     ``- # Metadata`` and ``> # Metadata`` open a heading, ``- ```` `` and
     ``> ```` `` a fence, ``- ---`` a thematic break, ``>     code`` indented
     code: an unindented line after each of those is a NEW paragraph outside
-    the container, not a lazy continuation (measured 2026-08-21; round-54 and
-    round-56 reviews of hstack#1566 -- the field after a heading item, then
-    after a heading quote, was blanked as a continuation and the tracker
-    missed). ``- > quote``, ``> - item`` and ``> > inner`` open a paragraph the
-    next line DOES continue (measured), as does prose.
+    the container, not a lazy continuation (measured 2026-08-21; hstack#1566 --
+    the field after a heading item, then after a heading quote, was blanked as
+    a continuation and the tracker missed). ``- > quote``, ``> - item`` and ``>
+    > inner`` open a paragraph the next line DOES continue (measured), as does
+    prose.
     """
     # A nested container is judged by ITS content, all the way down: ``> > #
     # Metadata`` is a heading two quotes deep and the unindented line after
-    # it is outside (measured 2026-08-21; round-57 review of hstack#1566).
+    # it is outside (measured 2026-08-21; hstack#1566).
     quote = _BLOCKQUOTE_LINE_RE.match(content)
     if quote is not None:
         return _container_opens_paragraph(_quote_content(quote))
@@ -51,8 +51,8 @@ def _item_interrupts_paragraph(item: re.Match[str]) -> bool:
 
     GFM lets only an ordered list that starts at 1 interrupt a paragraph, so
     ``Example:`` + ``2. # copied heading`` + a field is ONE paragraph and the
-    field is not standalone (measured 2026-08-21; round-59 review of
-    hstack#1566 -- the item was read as a block and the field exposed).
+    field is not standalone (measured 2026-08-21; hstack#1566 -- the item was
+    read as a block and the field exposed).
     """
     marker = item.group("marker")
     if marker in "-+*":
@@ -65,7 +65,7 @@ def _quote_content(quote: re.Match[str]) -> str:
 
     ``>`` + four spaces + text is a paragraph (three spaces remain), ``>`` +
     five spaces + text is indented code (four remain) -- measured 2026-08-21;
-    round-58 review of hstack#1566: passing the raw padding through read the
+    hstack#1566: passing the raw padding through read the
     four-space paragraph as code and left the field after it standing.
     """
     rest = quote.group("quote")
@@ -83,7 +83,7 @@ def _item_content(item: re.Match[str]) -> str:
 
     ``-`` + five spaces + text is a code block inside the item and the next
     unindented line is outside it; ``-`` + four spaces + text is a paragraph
-    (measured 2026-08-21; round-58 review of hstack#1566).
+    (measured 2026-08-21; hstack#1566).
     """
     gap = _item_gap_columns(item)
     text = item.group("item")
@@ -107,7 +107,7 @@ def _item_gap_columns(item: re.Match[str]) -> int:
 # four columns: in ``- <space><tab>text`` the gap is three columns, so the item
 # holds a paragraph and the line after it is its lazy continuation -- expanding
 # the tab to four made the gap five, read the content as indented code and
-# exposed the field (measured 2026-08-21; round-66 review of hstack#1566).
+# exposed the field (measured 2026-08-21; hstack#1566).
 _TAB_STOP = 4
 
 
@@ -156,7 +156,7 @@ class _ContainerWalk:
         if item is not None:
             if (self.paragraph_open or self.prose_open) and not _item_interrupts_paragraph(item):
                 # An ordered item not starting at 1 cannot interrupt a paragraph:
-                # the line is a lazy continuation (measured; round-59 review).
+                # the line is a lazy continuation (measured).
                 return True
             self.paragraph_open = _container_opens_paragraph(_item_content(item))
             self.item_offset = _item_content_offset(item)
@@ -178,11 +178,11 @@ class _ContainerWalk:
         # The line after a blank INSIDE a list item: True when it stays in the
         # item (the block its dedented content opens decides -- prose resumes
         # the paragraph, a heading or a fence opens a block whose next
-        # unindented line is OUTSIDE, measured 2026-08-21, round-63 review of
-        # hstack#1566). Otherwise the item is closed and the line is judged as
-        # an ORDINARY one by the caller, so ``- item`` + blank +
-        # ``Example metadata:`` opens a prose paragraph whose next line is a
-        # continuation (round-41 review of hstack#1566).
+        # unindented line is OUTSIDE, measured 2026-08-21, hstack#1566).
+        # Otherwise the item is closed and the line is judged as an ORDINARY
+        # one by the caller, so ``- item`` + blank + ``Example metadata:``
+        # opens a prose paragraph whose next line is a continuation
+        # (hstack#1566).
         self.after_blank = False
         if _leading_columns(bare) >= self.item_offset:
             self.paragraph_open = _container_opens_paragraph(_dedented(bare, self.item_offset))
@@ -196,11 +196,11 @@ class _ContainerWalk:
         if self.in_table and bare.strip():
             # A GFM table absorbs a following ordinary line as a ROW, so a
             # ``**Source SHA:**`` line under a delimiter row is a cell, not this
-            # deferral's field (measured 2026-08-21; round-67 review of
-            # hstack#1566 -- it was left standing as a field). A BLOCK START
-            # breaks the table instead (GFM: the table ends at a blank line or
-            # the beginning of another block-level structure -- a heading after
-            # a header-only table renders as a heading, measured round 42).
+            # deferral's field (measured 2026-08-21; hstack#1566 -- it was left
+            # standing as a field). A BLOCK START breaks the table instead (GFM:
+            # the table ends at a blank line or the beginning of another
+            # block-level structure -- a heading after a header-only table
+            # renders as a heading, measured).
             if _PARAGRAPH_INTERRUPT_RE.match(bare) is None:
                 return True
             self.in_table = False
@@ -221,9 +221,8 @@ class _ContainerWalk:
         # A plain line opens an ordinary paragraph; the lines after it are its
         # continuation until a blank line or a block start. An INDENTED CODE
         # line opens none: the unindented line after it is a new paragraph,
-        # not a continuation (measured 2026-08-21; round-55 review of
-        # hstack#1566 -- a field after a code sample was erased as one and the
-        # tracker duplicated).
+        # not a continuation (measured 2026-08-21; hstack#1566 -- a field
+        # after a code sample was erased as one and the tracker duplicated).
         self.prose_open = _paragraph_text_line(bare)
         return False
 
@@ -235,20 +234,19 @@ def _outside_lazy_continuation_lines(text: str) -> str:
     content -- continues on the next line even without the marker, so
     ``> copied stamp`` or ``- copied stamp`` + newline + ``**Source SHA:** ...``
     renders the field INSIDE the quote or the item while the raw line stands
-    at column zero and matched the line-anchored field regex (round-33 and
-    round-34 reviews of hstack#1566). The paragraph ends at a blank line, at an
-    empty ``>`` line, or at a block interrupter -- operator_signoff's grammar
-    again, so a heading after a quote or an item stays the heading GitHub
-    renders. An ORDINARY paragraph continues the same way: a non-blank line
-    after a plain prose line is part of that paragraph, so ``Example
-    metadata:`` + newline + ``**Source SHA:** ...`` renders the stamp inside
-    the prose (round-37 review of hstack#1566) -- the canonical fields each
-    stand as their own paragraph, after a blank line or a heading. A list
+    at column zero and matched the line-anchored field regex (hstack#1566). The
+    paragraph ends at a blank line, at an empty ``>`` line, or at a block
+    interrupter -- operator_signoff's grammar again, so a heading after a quote
+    or an item stays the heading GitHub renders. An ORDINARY paragraph continues
+    the same way: a non-blank line after a plain prose line is part of that
+    paragraph, so ``Example metadata:`` + newline + ``**Source SHA:** ...``
+    renders the stamp inside the prose (hstack#1566) -- the canonical fields
+    each stand as their own paragraph, after a blank line or a heading. A list
     ITEM survives a blank line when the next paragraph is
     indented to its content offset (``- second`` + blank + two-space-indented
     paragraph, whose unindented next line is again inside the item; one
     space, or none, is outside -- GitHub rendering measured with the
-    /markdown API, 2026-08-21; round-36 review of hstack#1566). Marker lines
+    /markdown API, 2026-08-21; hstack#1566). Marker lines
     and indented lines are left alone: they are already off the line start the
     field regexes anchor to.
     """

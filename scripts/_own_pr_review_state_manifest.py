@@ -1,4 +1,4 @@
-"""The deferral tracker's ORIGINALS MANIFEST (hstack#4702, round 5 of #4704).
+"""The deferral tracker's ORIGINALS MANIFEST (hstack#4702, #4704).
 
 The review grades the findings the deferral writer records in this block. It uses stable IDs
 so Markdown fences, nested lists and continuation lines cannot change which findings it grades::
@@ -21,7 +21,7 @@ that is malformed, a second block or a duplicated id is a :class:`ManifestError`
 ``agent-review.sh`` (its render step) mirrors :func:`parse_manifest`, and
 ``tests/test_followup_r5_originals_manifest.py`` runs one case table against both.
 
-Round 7 of #4704 ends the write/read disagreement class. The block is located
+#4704 ends the write/read disagreement class. The block is located
 ONLY as whole lines (:data:`OPENER_LINE` alone on its line at column 0, then
 the first :data:`CLOSER_LINE` line), and its JSON encodes ``<``, ``>`` and
 ``--`` as escapes, so no finding text can open, close or fake it: a finding
@@ -156,7 +156,7 @@ def render_manifest(entries: list[Original]) -> str:
 def checked_body(body: str, intended: list[Original], limit: int | None = BODY_BYTE_LIMIT) -> str:
     """*body*, once it parses back to exactly *intended* and fits *limit* bytes; else :class:`ManifestError`.
 
-    The writer's round trip (round 7 of #4704): run on the FINAL body, before
+    The writer's round trip (#4704): run on the FINAL body, before
     any GitHub write, so a body the review reader would refuse is never filed.
     """
     size = len(body.encode("utf-8"))

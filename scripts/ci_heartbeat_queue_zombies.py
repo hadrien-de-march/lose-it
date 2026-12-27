@@ -30,7 +30,7 @@ reading is ``ci_janitor_run_capacity.runner_idle_state``, the same one the
 janitor's wedge argument uses, so the two cannot drift apart.
 
 The pool-wide gate is only a cheap early out: an idle CPU-only runner says
-nothing about a GPU job whose GPU runner is busy (agent-review HIGH). Before
+nothing about a GPU job whose GPU runner is busy. Before
 cancelling ONE run, §7 fetches that run's jobs and ``run_capacity`` requires
 EVERY queued job to have an online, explicitly idle runner carrying ALL of its
 labels — matched by ``ci_janitor_run_capacity.queued_job_capacity``, the same
@@ -40,7 +40,7 @@ truncated jobs page) blocks the cancel, and so does any sign in the FRESH jobs
 that the run moved on after the queue snapshot (a job no longer ``queued``, a
 runner assigned, a ``completed_at``).
 
-THE SNAPSHOT ONLY NOMINATES (agent-review HIGHs on c733ef090, c834bd62d, e4d0eabac)
+THE SNAPSHOT ONLY NOMINATES (c733ef090, c834bd62d, e4d0eabac)
 ===================================================================================
 Closed rule: the run object read last must prove id, attempt, queued status and
 >6h attempt age; the snapshot only nominates. The reap list carries the

@@ -4,6 +4,7 @@
 * ``issues_followup_pickup``: the p50 and p90 age of the open sections per theme. FAIL over a theme's target.
 * ``issues_followup_cost``: the estimated AI % of the follow-ups merged since then, per closed section.
 * ``issues_followup_unowned``: the trackers with old findings nobody works on (:mod:`drain_unowned`).
+* ``issues_deferral_chain``: how many times a section's findings were postponed in a row (:mod:`deferral_chain_row`).
 * ``issues_section_source_sha``: the sections whose Source SHA is cut short: no pickup claim can name them.
 * ``issues_followup_queue``: the scheduled planner's last pass and its oldest waiting prompt. NA where it is not set up.
 
@@ -20,7 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from check_platform import drain_unowned
+from check_platform import deferral_chain_row, drain_unowned
 from check_platform.api_budget import budget_of
 from check_platform.context import Context, state_dir
 from check_platform.issue_flow_rows import _listing_reader, _permission_reader
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     Reader = Callable[[Context, Settings], Reading]
 
 SECTION: Final = "issues"
+PLACE: Final = 20
 DRAIN_ROW: Final = "issues_followup_drain"
 FLOW_ROW: Final = "issues_followup_stock_flow"
 PICKUP_ROW: Final = "issues_followup_pickup"
@@ -250,7 +252,9 @@ def _section_rows(ctx: Context, settings: Settings, read: Reader) -> list[Row]:
     flow, first = history.flow(past, reading, ctx.now), past[0].at if past else None
     return [_flow_row(ctx, settings, reading, flow, first), _pickup_row(ctx, settings, reading),
             _guarded(COST_ROW, _cost_target(settings), lambda: _cost_row(ctx, settings, reading, flow, first)),
-            _unowned_row(ctx, settings, reading), _sha_row(reading), *_snapshot(ctx, path, past, reading)]
+            _unowned_row(ctx, settings, reading),
+            _guarded(deferral_chain_row.ROW, deferral_chain_row.TARGET, lambda: deferral_chain_row.row(ctx, reading)),
+            _sha_row(reading), *_snapshot(ctx, path, past, reading)]
 
 
 def collect(ctx: Context, read: Reader = read_sections) -> list[Row]:

@@ -83,8 +83,7 @@ def _publication_created_at(publication: JsonObject) -> str:
     """The IMMUTABLE publication timestamp: when the review was posted.
 
     Creation/submission only — never an edit stamp. Two independent reasons,
-    both of which a ``max()`` over edit fields got wrong (review round 6 on
-    #1585):
+    both of which a ``max()`` over edit fields got wrong (#1585):
 
     1. ``gh pr view --json comments`` does not export one. The payload carries
        ``createdAt`` and the ``includesCreatedEdit`` boolean, and nothing else
@@ -199,8 +198,7 @@ def _latest_review_and_anchor_at_head(
     An earlier attempt inverted this — it took a maximum so the anchor would be
     ``>=`` the gate's — which made the reader stricter and produced the
     opposite defect: cross-links reported stale that the gate accepts, costing
-    a pointless re-stamp on every duplicate review rerun (review round 6
-    MEDIUM on #1585).
+    a pointless re-stamp on every duplicate review rerun (#1585).
     """
     latest_body: str | None = None
     latest_created = ""

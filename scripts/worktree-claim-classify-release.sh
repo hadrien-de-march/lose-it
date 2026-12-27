@@ -97,9 +97,9 @@ _force_release_via_registry() {
     # that merely live under the slot dir. The fail-loud guard
     # canonicalizes both paths via ``pwd -P`` (handles symlink-spelt
     # equivalents like ``/var/...`` vs ``/private/var/...``) and
-    # refuses degraded cleanup when they differ. (QTP #1604 reviewer
-    # round-2 HIGH: v0.7.5 release shipped this regression by
-    # dropping the guard; restored here for v0.7.6.)
+    # refuses degraded cleanup when they differ. (QTP #1604: v0.7.5
+    # release shipped this regression by dropping the guard; restored
+    # here for v0.7.6.)
     local slot_root="$expected_slot_root" slot_root_real derived_wt_path_real
     local __r__resolve_slot_root_and_derived_path='' __r__release_registry_derived_worktree=''
     _resolve_slot_root_and_derived_path
@@ -273,7 +273,7 @@ _path_is_currently_claimed() {
     # whose ownership we cannot verify). Previously
     # ``cat ... 2>/dev/null || echo ""`` collapsed both into
     # "no claim", letting sweep delete a held worktree on transient
-    # I/O failure (hstack#196 review round 5 HIGH).
+    # I/O failure (hstack#196).
     if [[ ! -e "$slot_dir/worktree_path" ]]; then
       continue
     fi
@@ -325,8 +325,8 @@ _worktree_cleanable_paths() {
   # contains a 0o000 directory). ``git status --porcelain`` exits 0
   # in that scenario with EMPTY stdout — so without surfacing stderr,
   # an unreadable scratch directory would be silently classified as
-  # safe-to-reset and destroyed by the subsequent ``git clean -fdx``.
-  # hstack#185 review round 16 follow-up.
+  # safe-to-reset and destroyed by the subsequent ``git clean -fdx``
+  # (hstack#185).
   local status_output status_err status_rc
   local __r__cleanable_git_status=''
   _cleanable_git_status

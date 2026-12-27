@@ -260,7 +260,7 @@ _touch_heartbeat() {
 
 _auto_heartbeat() {
   # Runs before command dispatch, usually under the host mutex, over EVERY lock dir: one unreadable sibling is
-  # logged by slot name and skipped, never the end of the loop (review round 2 HIGH on #208: aborting made live
+  # logged by slot name and skipped, never the end of the loop (#208: aborting made live
   # claims miss their refresh and get reclaimed while in use).
   #
   # No process per folder. With a temp file, a `cat` and an `rm` for each of 101 folders, this loop held the
@@ -268,7 +268,7 @@ _auto_heartbeat() {
   local caller_token slot_dir wt_path tok
   caller_token="$(_session_token)"
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
-    # A missing file is nothing to refresh; one that cannot be read is said (review round 3 MEDIUM on #208).
+    # A missing file is nothing to refresh; one that cannot be read is said (#208).
     [[ -e "$slot_dir/worktree_path" ]] || continue
     if ! _read_lock_field wt_path "$slot_dir/worktree_path"; then
       echo "worktree-claim: _auto_heartbeat: skipping slot '$(_slot_from_lock_dir "$slot_dir")' — worktree_path read failed (cause above): $slot_dir/worktree_path" >&2

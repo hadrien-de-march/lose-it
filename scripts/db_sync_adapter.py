@@ -77,8 +77,8 @@ class Adapter(Protocol):
 
         A field an adapter sets to ``True`` at construction answered "seeded" for
         a laptop with an empty data directory, so the planner never took the seed
-        branch and the metered refusal never fired for either real engine (review
-        of hstack#1774, round 2). Each engine answers from disk instead.
+        branch and the metered refusal never fired for either real engine
+        (hstack#1774). Each engine answers from disk instead.
         """
         ...
 
@@ -201,7 +201,7 @@ class FakeAdapter:
 #
 # This held classes and called them with no arguments, which works only for the
 # fake: `SqliteAdapter` needs two roots and `PostgresAdapter` four connection
-# facts, so resolving either raised `TypeError` (round 1 of hstack#1774). An
+# facts, so resolving either raised `TypeError` (hstack#1774). An
 # adapter is configured per dataset, so the registry has to accept that
 # configuration — a registry that can only build the thing that needs nothing is
 # a registry for tests.
@@ -211,7 +211,7 @@ class FakeAdapter:
 # the whole point of there being an adapter at all.
 #
 # TYPED AS `Adapter`, not `object`: every caller then suppressed the checker at
-# the call site instead of the boundary being typed once (round 2 of #1774).
+# the call site instead of the boundary being typed once (#1774).
 Builder = Callable[[str, Mapping[str, object]], "Adapter"]
 _REGISTRY: dict[str, Builder] = {"fake": lambda dataset, options: FakeAdapter()}
 
@@ -237,8 +237,8 @@ def adapter_for(engine: str, options: Mapping[str, object] | None = None, datase
 
 # ONE divergence root for every engine. The Postgres half used `~/.hstack/divergence`
 # while SQLite, the changelog and a dead constant beside it said `db-divergence`,
-# and a test that patched the dead one wrote into the runner's real HOME (round 2
-# of hstack#1774). Every export goes through `divergence_dir`, which reads this.
+# and a test that patched the dead one wrote into the runner's real HOME
+# (hstack#1774). Every export goes through `divergence_dir`, which reads this.
 DIVERGENCE_ROOT = "~/.hstack/db-divergence"
 
 

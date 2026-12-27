@@ -78,7 +78,7 @@ def read_changed(data: bytes, *, nul: bool, json_lines: bool) -> list[str]:
     paths: list[str] = []
     # Records end at LF ONLY. ``str.splitlines`` would also split at U+0085,
     # U+2028 and U+2029, which JSON carries unescaped inside a string, so a
-    # filename holding one would be cut in half (review HIGH, #2208 round 4).
+    # filename holding one would be cut in half (#2208).
     for number, line in enumerate(data.decode("utf-8", "surrogateescape").split("\n"), start=1):
         if not line.strip():
             continue
@@ -116,7 +116,7 @@ def impact_tests(args: argparse.Namespace, decisions: Sequence[LaneDecision], ch
             spaced = next((test for test in tests if any(char.isspace() for char in test)), None)
             if spaced is not None:
                 # The output is space-separated and one line; a path holding
-                # whitespace cannot be carried whole (review HIGH on #2261 r7).
+                # whitespace cannot be carried whole (#2261).
                 raise FullShardsFallbackError(f"{spaced!r} holds whitespace the lane_<lane>_tests format cannot carry")
         except FullShardsFallbackError as exc:
             print(f"ci-lane-select: {decision.lane.name} impact -> {FULL_SHARDS_TOKEN}: {exc}", file=sys.stderr)

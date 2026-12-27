@@ -266,8 +266,7 @@ class GhCacheProxy(_GhCacheProxyBudget):
             # was in flight are parked on `inflight`; returning without
             # assigning it woke them with the synthetic "finished without a
             # response" rc 1, so the leader fell back and ran gh while
-            # everybody else got a failure gh never produced (round-16
-            # review).
+            # everybody else got a failure gh never produced.
             return degraded
         rate_limited = _looks_like_rate_limit(rc, stderr)
         entry = self._new_entry(argv, key, now, ttl_override_s, result, rate_limited)

@@ -81,7 +81,7 @@ _counter_dry_run_op() {
 
 # janitor_prune_counters <open_pr_rows>
 # — drop the counter state of every exact head that is no longer an open PR
-#   head, so the state directory stays bounded (agent-review LOW). A head that
+#   head, so the state directory stays bounded. A head that
 #   moved can never be rerun again, so its budget can never be read again.
 #   Called only with a listing that SUCCEEDED; only entries this file names
 #   (`<kind>-<40 hex>`, never a link) are touched.
@@ -149,7 +149,7 @@ janitor_review_block_decision() {
 #   (default 1800): the probe and the cause read each start a `gh pr view`
 #   (GraphQL) child, and a refused head is refused until a commit lands, so
 #   asking every ~180s tick spends the GraphQL budget the host layer shares
-#   with the operator (agent-review MEDIUM). The window stays bounded because
+#   with the operator. The window stays bounded because
 #   an `ultramerge` label can turn a HIGH `cancel` into `keep` on the same SHA.
 janitor_review_block_cached() {
   local pr_num="$1" pr_sha="$2" file recheck now line epoch decision cause

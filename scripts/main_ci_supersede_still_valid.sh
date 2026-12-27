@@ -13,7 +13,7 @@
 #         free-reap candidate that has since occupied a runner), or its
 #         superseder ended without a verdict (cancelled, timed out, ...), so
 #         nothing would verify the ancestor any more; the reason is on stdout. Cancelling it would spend a preemption the K bound never
-#         authorised (review HIGH on hstack#2289: a queued ancestor nominated as
+#         authorised (hstack#2289: a queued ancestor nominated as
 #         a free reap that starts before the cancel call).
 # Exit 2: a probe failed; the reason is on stderr. The caller must NOT cancel.
 #
@@ -57,7 +57,7 @@ fi
 # alone is not enough: an in_progress run that started in the second it was
 # created reads did_start=false (run_started_at == created_at), yet decide()
 # budgets it against K. Probing it here found its started job and refused it as
-# stale on every retry (review HIGH on hstack#2289 13063b66d).
+# stale on every retry (hstack#2289 13063b66d).
 free_reap=0
 if [[ "${EXPECTED_DID_START}" == "false" ]]; then
   case "${EXPECTED_STATUS}" in

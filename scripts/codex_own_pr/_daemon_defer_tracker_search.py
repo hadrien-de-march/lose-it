@@ -62,9 +62,9 @@ def _existing_open_issue_by_source_sha(
     also spares the repo-wide label enumerations on the common path.
 
     SATURATION IS JUDGED BY WHICH OBSERVATION DECIDES THE PREDICATE, not by
-    which search happened to fill its window (hstack#1566 review
-    DESIGN_CONFLICT). A refusal exists to say "I could not look", so it is
-    honest only while the question is genuinely UNANSWERED:
+    which search happened to fill its window (hstack#1566). A refusal
+    exists to say "I could not look", so it is honest only while the
+    question is genuinely UNANSWERED:
 
     * A LABEL enumeration that saturated leaves the predicate UNDECIDED -- the
       label set IS clause 2, so a qualifying row may sit unseen past the window.
@@ -109,7 +109,7 @@ def _exact_title_matches(
     """The exact-title rows split into (OPEN, CLOSED) numbers, oldest first.
 
     Split out of ``_existing_open_issue_by_title`` so that function stays under
-    the fleet's 30-line limit (hstack#1566 review MEDIUM), and so BOTH passes
+    the fleet's 30-line limit (hstack#1566), and so BOTH passes
     read a row's state through ``_validated_issue_state`` in a place small
     enough to see it: an unclassifiable state refuses here rather than falling
     out of both lists in silence and filing a duplicate under the very title it
@@ -157,7 +157,7 @@ def _title_match_still_open(*, repo: str, number: int, title: str) -> bool:
     only the stamped branch re-read the live issue: an issue that CLOSED
     between discovery and the refresh was written to, and the merge gate then
     accepted CLOSED as terminal with the current findings recorded only in a
-    resolved tracker (round-26 review HIGH on hstack#1566). Same fail-safe
+    resolved tracker (hstack#1566). Same fail-safe
     direction as the stamped branch: a negative answer costs a fresh tracker;
     what the re-read could not READ raises.
     """
@@ -197,7 +197,7 @@ def _reuse_open_title_match(
         # -- that is the title-independent identity this PR exists for, and
         # the refresh is append-only, so a wrong match costs a demoted
         # section, never lost writing. Anything else gets a fresh tracker
-        # (round-31 review of hstack#1566: the earlier wording promised a
+        # (hstack#1566: the earlier wording promised a
         # fresh tracker unconditionally, which the structural pass did not
         # keep).
         logger.warning(
@@ -224,7 +224,7 @@ def _current_issue_body(*, repo: str, number: int) -> str:
     # The field must be PRESENT and a string. ``{}`` is a successful response
     # that did not carry the body, and reading it as "empty body" would let the
     # refresh below overwrite an issue it never read -- the exact loss the
-    # preserve step exists to rule out (round-24 review HIGH on hstack#1566).
+    # preserve step exists to rule out (hstack#1566).
     if not isinstance(loaded, dict) or not isinstance(loaded.get("body"), str):
         raise OrchestrateDeferError(
             f"gh issue view {number} in {repo} returned no string body field while reading the "
@@ -232,8 +232,7 @@ def _current_issue_body(*, repo: str, number: int) -> str:
         )
     # The answer must name the issue asked for: a stale or crossed response
     # would have the refresh preserve SOME body and overwrite this issue with
-    # it, which defeats the append-only guarantee (round-34 review of
-    # hstack#1566).
+    # it, which defeats the append-only guarantee (hstack#1566).
     if loaded.get("number") != number:
         raise OrchestrateDeferError(
             f"gh issue view {number} in {repo} answered for issue {loaded.get('number')!r} while "

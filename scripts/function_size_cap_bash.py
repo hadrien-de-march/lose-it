@@ -81,7 +81,7 @@ def _version(bash: str) -> tuple[int, int]:
     try:
         done = subprocess.run(argv, capture_output=True, text=True, check=False, env=_env())
     except OSError as error:
-        raise BashUnavailable(f"full-tree size gate: cannot run {bash} to parse shell functions: {error}") from error
+        raise BashUnavailable(f"size gate: cannot run {bash} to parse shell functions: {error}") from error
     fields = done.stdout.split()
     if done.returncode != 0 or len(fields) != 2 or not all(field.isdigit() for field in fields):
         raise BashUnavailable(f"{bash} did not report its version (exit {done.returncode}): {done.stderr.strip()}")
@@ -94,11 +94,11 @@ def resolve_bash() -> str:
     bash = configured or shutil.which("bash")
     source = f"${BASH_ENV_KNOB}" if configured else "the first bash on PATH"
     if bash is None:
-        raise BashUnavailable("full-tree size gate: no bash on PATH to parse shell functions with")
+        raise BashUnavailable("size gate: no bash on PATH to parse shell functions with")
     found = _version(bash)
     if found < MIN_BASH:
         raise BashUnavailable(
-            f"full-tree size gate: shell functions are measured by bash's own parser, which needs bash >= "
+            f"size gate: shell functions are measured by bash's own parser, which needs bash >= "
             f"{MIN_BASH[0]}.{MIN_BASH[1]} (older bash keeps the inside of $(…) as text, hiding functions "
             f"defined there); {source} is {bash}, bash {found[0]}.{found[1]}. Install a newer bash "
             f"(macOS: brew install bash) ahead of it on PATH, or set {BASH_ENV_KNOB}=/path/to/bash."
@@ -119,7 +119,7 @@ def identity(bash: str) -> str:
     try:
         done = subprocess.run([bash, "--version"], capture_output=True, text=True, check=False, env=_env())
     except OSError as error:
-        raise BashUnavailable(f"full-tree size gate: cannot run {bash} --version: {error}") from error
+        raise BashUnavailable(f"size gate: cannot run {bash} --version: {error}") from error
     if done.returncode != 0 or not done.stdout.strip():
         raise BashUnavailable(f"{bash} --version printed no version (exit {done.returncode}): {done.stderr.strip()}")
     locale = " ".join(f"{name}={os.environ.get(name, '')}" for name in _LOCALE)

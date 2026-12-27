@@ -29,7 +29,7 @@ def read_repo_lock_metadata(lock_path: str) -> dict[str, Any] | None:
     a torn Dropbox sync) — or a legacy ``lock.env`` with a non-integer pid — is
     treated as NO usable lock rather than allowed to raise. A single corrupt
     sibling lock must NOT crash ``daemon status`` / ``stop`` while they scan the
-    repo-lock dir for agent-scoped siblings (hstack#1052 review MEDIUM,
+    repo-lock dir for agent-scoped siblings (hstack#1052,
     surfaced on the KLLM 0.11.33 sync). The bad lock is logged once so it stays
     diagnosable.
     """

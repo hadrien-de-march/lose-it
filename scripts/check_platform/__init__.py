@@ -1,10 +1,10 @@
 """``scripts/check-platform``: one read-only board for the platform's targets.
 
-One module per section, each exposing ``collect(ctx) -> list[Row]`` and listed
-in ``sections.py`` (the append-only registry). A section REUSES an existing
-measurer and only grades what it returned; it measures nothing itself, runs no
-workflow, opens no window and writes no issue. Every per-consumer value comes
-from the rendered ``config.json`` beside this file and from
+Each row module exposes ``collect(ctx) -> list[Row]`` and names its ``SECTION``
+and its ``PLACE`` there (``sections.py``). It REUSES an existing measurer and
+only grades what it returned; it measures nothing itself, runs no workflow,
+opens no window and writes no issue. Every per-consumer value comes from the
+rendered ``config.json`` beside this file and from
 ``scripts/deploy_evidence_config.json``. Reference: ``docs/check_platform.md``.
 """
 

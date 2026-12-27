@@ -10,8 +10,7 @@ module stays about imports:
   rooted at its first ancestor directory WITHOUT an ``__init__.py`` -- that
   directory is put on ``sys.path``. So ``tests/helper.py`` (no
   ``tests/__init__.py``) is importable as plain ``helper`` by its sibling tests;
-  a closure that knew only package names would never connect them (review HIGH
-  on #2261, round 5).
+  a closure that knew only package names would never connect them (#2261).
 * **Modules pytest loads BY NAME** (:func:`declared_plugins`): ``pytest_plugins``
   declarations in any source and ``-p`` options in pytest config. Their
   fixtures reach tests that never import them.
@@ -42,7 +41,7 @@ import python_import_graph as graph  # noqa: E402
 
 FULL_SHARDS_TOKEN = "FULL_SHARDS"
 #: EVERY filename pytest reads configuration from (pytest 9 added the TOML
-#: pair). A missing one bypassed both config guards (#2261 round 9).
+#: pair). A missing one bypassed both config guards (#2261).
 PYTEST_CONFIG_FILES = (
     "pytest.toml",
     ".pytest.toml",
@@ -55,11 +54,11 @@ PYTEST_CONFIG_FILES = (
 #: Pytest settings that change WHICH files are tests (``python_files``) or HOW
 #: they are imported (``pythonpath``, ``--import-mode``). The closure models the
 #: defaults -- ``test_*.py``/``*_test.py`` files, prepend-mode names -- so any of
-#: these makes a static selection unsound (review HIGH on #2261, round 7).
+#: these makes a static selection unsound (#2261).
 #:
 #: Matched as a bare SUBSTRING anywhere in the config file, deliberately not as
 #: a key: a key-spelling regex was widened twice (INI ``key =``, then a quoted
-#: TOML ``"key" =``) and each widening left the next spelling out (round 8). A
+#: TOML ``"key" =``) and each widening left the next spelling out. A
 #: substring has no spelling to miss -- quoted keys, ``-o python_files=...`` in
 #: addopts, any section -- and a mere mention (a comment) only OVER-selects.
 _COLLECTION_OVERRIDE = re.compile(r"python_files|pythonpath|import[-_]mode")
@@ -110,7 +109,7 @@ def sys_path_dirs(anchors: Iterable[str], package_inits: Collection[str]) -> fro
 
     A helper beside an ANCESTOR conftest is importable by its bare name there
     (``from helper import X`` in ``tests/conftest.py`` above root ``tests/unit``),
-    so the alias is not limited to the test roots (#2261 round 16).
+    so the alias is not limited to the test roots (#2261).
     """
 
     bases = (prepend_base(path, package_inits) for path in anchors)
@@ -122,7 +121,7 @@ def sys_path_names(path: str, sys_path: Collection[str]) -> list[str]:
 
     Relative to EACH such directory, with or without ``__init__.py`` files on
     the way: Python imports a namespace package too, so ``flat/ns/helper.py``
-    is ``ns.helper`` once ``flat`` is on ``sys.path`` (#2261 round 17). An
+    is ``ns.helper`` once ``flat`` is on ``sys.path`` (#2261). An
     extra name only adds edges, never hides one.
     """
 
@@ -155,7 +154,7 @@ def config_files(repo_root: Path) -> list[str]:
 
     Not only the repo root: pytest takes its rootdir and inifile from the
     ancestors of the paths it is given, so a ``tests/pytest.ini`` governs a run
-    started there (#2261 round 9). A config nobody uses only over-selects.
+    started there (#2261). A config nobody uses only over-selects.
     """
 
     names = frozenset(PYTEST_CONFIG_FILES)
@@ -168,7 +167,7 @@ def refuse_collection_overrides(repo_root: Path) -> None:
     for config in config_files(repo_root):
         raw = (repo_root / config).read_text(encoding="utf-8", errors="replace")
         # The raw text AND the decoded pytest configuration: a TOML escape
-        # (``"python\u005ffiles"``) spells a key the raw text never shows (#2261 round 11).
+        # (``"python\u005ffiles"``) spells a key the raw text never shows (#2261).
         match = _COLLECTION_OVERRIDE.search(raw) or _COLLECTION_OVERRIDE.search(pytest_section_text(repo_root, config))
         if match:
             raise FullShardsFallbackError(
@@ -194,7 +193,7 @@ def entry_point_texts(repo_root: Path) -> list[str]:
     """The text of every tracked packaging file that declares a ``pytest11`` entry point.
 
     pytest auto-loads every ``pytest11`` entry point of the installed project
-    (#2261 round 13), declared in any of these formats and layouts. Located by
+    (#2261), declared in any of these formats and layouts. Located by
     the GROUP NAME, never by a format-specific parser: a file that mentions
     ``pytest11`` raw or TOML-decoded (an escape cannot hide it) contributes its
     WHOLE text, so every local module it names counts as a plugin. That
@@ -218,11 +217,11 @@ def pytest_section_text(repo_root: Path, config: str) -> str:
     ``pytest.toml``/``.pytest.toml`` whole but DECODED, ``pyproject.toml``'s
     ``[tool.pytest]`` table (``ini_options`` included), the ``[pytest]``/
     ``[tool:pytest]`` sections of ``tox.ini``/``setup.cfg``. Every TOML file is
-    decoded, so an escaped key or value reads as what pytest sees (round 11). Scoped
+    decoded, so an escaped key or value reads as what pytest sees. Scoped
     because a shared file names modules for OTHER tools (an entry point like
     ``pkg.cli:main``), and those are not plugins. An unreadable file is refused.
     Every ``addopts`` is ALSO appended shell-decoded, as pytest reads it
-    (``-p pkg."plugin"`` loads ``pkg.plugin``, #2261 round 18).
+    (``-p pkg."plugin"`` loads ``pkg.plugin``, #2261).
     """
 
     text = (repo_root / config).read_text(encoding="utf-8", errors="replace")
@@ -286,8 +285,8 @@ def config_mentions(text: str, name: str) -> bool:
     """Whether ``name`` occurs in config ``text`` ending at a name boundary.
 
     Deliberately NOT a ``-p`` parser: a raw-text ``-p`` regex was widened for
-    ``-px`` and the TOML ``"-p", "x"`` array (round 4) and still missed a comment
-    inside that array (#2261 round 10). A mention has no layout to miss -- any
+    ``-px`` and the TOML ``"-p", "x"`` array and still missed a comment
+    inside that array (#2261). A mention has no layout to miss -- any
     option syntax, any quoting, comments, glued ``-pNAME`` (the left side is
     unbounded) -- and a name mentioned for another reason only OVER-selects.
     A following ``.`` is a boundary, so a plugin's package ancestors count too.
@@ -306,9 +305,9 @@ def plugins_in_source(path: str, source: str, *, plugin: bool = False) -> set[st
     """Every name a ``pytest_plugins`` assignment in ``source`` declares, read from the AST.
 
     A string, or a list/tuple of strings, through ``=``, an annotated ``=`` or
-    ``+=``, in ANY layout (a regex once missed a multiline list, #2261 round 4).
+    ``+=``, in ANY layout (a regex once missed a multiline list, #2261).
     A single string is split on commas exactly as pytest splits it
-    (``"a.b,c"`` is two plugins, #2261 round 5). A value that is not literal (a
+    (``"a.b,c"`` is two plugins, #2261). A value that is not literal (a
     variable, a call, a comprehension) cannot be resolved statically and is
     REFUSED, never ignored. So is EVERY other reference to the identifier
     (:func:`_refuse_unaccounted_references`).
@@ -342,7 +341,7 @@ def refuse_dynamic_declarations_in_plugins(
     """Re-read every LOADED plugin module with the string-constant check on.
 
     pytest reads ``pytest_plugins`` from EVERY module it registers, not only
-    conftests and tests (#2261 round 15), so a loaded plugin's
+    conftests and tests (#2261), so a loaded plugin's
     ``globals()["pytest_plugins"]`` is a declaration, never data. A literal
     declaration there is already read from every source; this adds only the
     refusal, so it needs no fixpoint.
@@ -372,17 +371,16 @@ def _pytest_imports_itself(path: str) -> bool:
 def _refuse_unaccounted_references(path: str, tree: ast.AST, accounted: set[int], *, constants: bool) -> None:
     """FULL_SHARDS on ANY reference to ``pytest_plugins`` that is not a supported declaration's target.
 
-    Closed over AST SHAPES rather than enumerating binding forms (#2261 round
-    12 found a destructuring ``pytest_plugins, = (...)`` after rounds 4-5 grew
-    the assignment forms): every node with a field equal to the identifier --
-    a Name in any context, an attribute, an import alias, ``global``, a
-    keyword, a def/class/match/except name, an exact string constant as in
-    ``globals()["pytest_plugins"]`` -- is either accounted for or refused. A
-    name assembled at run time is dynamic code, the same boundary as a dynamic
-    import, which no static closure models. A string constant counts only in a
-    file pytest imports itself (conftest, a default-named test): elsewhere it is
-    data -- this very module holds one -- and pytest never reads the attribute --
-    unless the file is a LOADED plugin (:func:`refuse_dynamic_declarations_in_plugins`).
+    Closed over AST SHAPES rather than enumerating binding forms (#2261 found a
+    destructuring ``pytest_plugins, = (...)`` after the assignment forms had grown):
+    every node with a field equal to the identifier -- a Name in any context, an
+    attribute, an import alias, ``global``, a keyword, a def/class/match/except name, an
+    exact string constant as in ``globals()["pytest_plugins"]`` -- is either accounted
+    for or refused. A name assembled at run time is dynamic code, the same boundary as a
+    dynamic import, which no static closure models. A string constant counts only in a
+    file pytest imports itself (conftest, a default-named test): elsewhere it is data --
+    this very module holds one -- and pytest never reads the attribute -- unless the
+    file is a LOADED plugin (:func:`refuse_dynamic_declarations_in_plugins`).
     """
 
     for node in ast.walk(tree):

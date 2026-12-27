@@ -8,44 +8,42 @@ about 20 minutes and two operator messages sat unseen while no row said so.
 
 One row per ``check_platform.room_listeners`` entry, read-only (it never posts, re-arms or restarts anything):
 
-- FAIL when no live process runs ``hstack room listen <room> ... --for <member>`` (or the older ``room wait``;
-  matched word by word, :func:`check_platform.room_listener_reads.is_listener`);
-- for a detached listener (``room listen --detach``) whose recorded pid is dead, the value says for how long and what
-  the room hub's watchdog does (restarts it, stopped on purpose, gave up past 3 restarts an hour, no recorded command
-  line: :mod:`check_platform.room_listener_watchdog`), also while a session's ``room listen`` still follows its inbox
-  (that live process is not the dead listener); WARN instead of FAIL for its first 5 min dead while the hub will
-  restart it (FAIL still while an operator answer is overdue), with an action that names the automatic restart and
-  its ETA instead of a manual re-arm (a second listener beside the one the hub restarts), so only a listener still
-  dead past 5 min asks for a re-arm (hstack#6266); the restarts and give-ups are read from the hub's members answer
-  (``host_duties``: the hub's own under ``host_duties`` ``local``, the Mac's host agent's report under ``remote``,
-  row 4c of docs/plans/room-hub-on-vps.md), and with none fresh no restart is promised;
-- WARN while the hub reports an open stale-inbox episode for the member (an unread inbox line and no ``room inbox``
-  reader past the room's ``reader_stale_after``, the one wake notice posted), naming since when;
-- FAIL when the listener's heartbeat (``~/.hstack/agent-room/<room>/listen-<member>.beat``, written by
-  ``hstack room listen`` at least every 30 s) is missing, older than 2 min, or names a dead pid, saying which
-  (operator order, 2026-12-07 ~17:11 Paris, QTP room #807: the listeners stop failing; a listener whose CLI build was
-  deleted looped on "No such file or directory" for 1 h 20 while its process still matched): so "no listener" reads
-  apart from "slow answer";
-- FAIL when an operator message to the member or to no one has had no answer from a member for longer than the
-  room's ``answer_deadline`` (``off``: only the process test applies), naming each message and its age (what counts
-  as an answer: :func:`check_platform.room_listener_reads.unanswered`);
-- for a member the room runner drives (any driver but ``channel``, e.g. ``claude-cli``: ``hstack room run-drivers``
-  runs one turn per message addressed to it, and it must run no listener of its own): PASS on the heartbeat the
-  runner writes for it (``driver: run-drivers``), FAIL when there is none, or it is older than 2 min, or its pid is
-  dead, exactly like a listener (reported by LVM, #376, 2026-12-07: every driven member read "no heartbeat"); FAIL
-  also while the heartbeat carries a ``fault``: the member's last request failed (the kill-switch, a refused worktree
-  claim, a budget gate), which the runner no longer posts to the room (QTP room #889-#919, 2026-12-08), naming the
-  message, its age and the cause, until the member answers a later request; and, while the heartbeat carries
-  ``pending`` (requests refused for a transient cause that the runner keeps retrying, a disk floor or a killed
-  worker: ``hstack.agent_room.runner_retry``), WARN once the oldest has waited over 10 min and FAIL over 2 h, naming
-  its id, cause and start;
-- for a member whose config carries a ``typing`` entry now (the hub types its operator messages into its terminal tab,
-  ``hstack.agent_room.term_typing``): WARN ``typing failed: <reason>`` while the hub's members answer reports a kept
-  typing failure (a shell in the tab, macOS Automation consent missing, no Terminal tab on the tty, the tty gone),
-  with the failure's action, until a later message is typed; WARN too when the hub reports no typing state at all;
-- FAIL when the hub has no such room, or the member is not a member of it: the declaration is wrong;
-- UNKNOWN when the hub does not answer, naming its URL and the fix: an unreachable hub is never green; FAIL instead
-  when the local evidence already fails (no listener process, a missing, stale or dead-pid heartbeat), naming both.
+- FAIL when no live process runs ``hstack room listen <room> ... --for <member>`` (or the older ``room wait``; matched
+word by word, :func:`check_platform.room_listener_reads.is_listener`); - for a detached listener (``room listen
+--detach``) whose recorded pid is dead, the value says for how long and what the room hub's watchdog does (restarts it,
+stopped on purpose, gave up past 3 restarts an hour, no recorded command line:
+:mod:`check_platform.room_listener_watchdog`), also while a session's ``room listen`` still follows its inbox (that live
+process is not the dead listener); WARN instead of FAIL for its first 5 min dead while the hub will restart it (FAIL
+still while an operator answer is overdue), with an action that names the automatic restart and its ETA instead of a
+manual re-arm (a second listener beside the one the hub restarts), so only a listener still dead past 5 min asks for a
+re-arm (hstack#6266); the restarts and give-ups are read from the hub's members answer (``host_duties``: the hub's own
+under ``host_duties`` ``local``, the Mac's host agent's report under ``remote``, row 4c of
+docs/plans/room-hub-on-vps.md), and with none fresh no restart is promised; - WARN while the hub reports an open
+stale-inbox episode for the member (an unread inbox line and no ``room inbox`` reader past the room's
+``reader_stale_after``, the one wake notice posted), naming since when; - FAIL when the listener's heartbeat
+(``~/.hstack/agent-room/<room>/listen-<member>.beat``, written by ``hstack room listen`` at least every 30 s) is
+missing, older than 2 min, or names a dead pid, saying which (operator order, 2026-12-07 ~17:11 Paris, QTP room #807:
+the listeners stop failing; a listener whose CLI build was deleted looped on "No such file or directory" for 1 h 20
+while its process still matched): so "no listener" reads apart from "slow answer"; - FAIL when an operator message to
+the member or to no one has had no answer from a member for longer than the room's ``answer_deadline`` (``off``: only
+the process test applies), naming each message and its age (what counts as an answer:
+:func:`check_platform.room_listener_reads.unanswered`); - for a member the room runner drives (any driver but
+``channel``, e.g. ``claude-cli``: ``hstack room run-drivers`` runs one turn per message addressed to it, and it must run
+no listener of its own): PASS on the heartbeat the runner writes for it (``driver: run-drivers``), FAIL when there is
+none, or it is older than 2 min, or its pid is dead, exactly like a listener (reported by LVM, #376, 2026-12-07: every
+driven member read "no heartbeat"); FAIL also while the heartbeat carries a ``fault``: the member's last request failed
+(the kill-switch, a refused worktree claim, a budget gate), which the runner no longer posts to the room (QTP room
+#889-#919, 2026-12-08), naming the message, its age and the cause, until the member answers a later request; and, while
+the heartbeat carries ``pending`` (requests refused for a transient cause that the runner keeps retrying, a disk floor
+or a killed worker: ``hstack.agent_room.runner_retry``), WARN once the oldest has waited over 10 min and FAIL over 2 h,
+naming its id, cause and start; - for a member whose config carries a ``typing`` entry now (the hub types its operator
+messages into its terminal tab, ``hstack.agent_room.term_typing``): WARN ``typing failed: <reason>`` while the hub's
+members answer reports a kept typing failure (a shell in the tab, macOS Automation consent missing, no Terminal tab on
+the tty, the tty gone), with the failure's action, until a later message is typed; WARN too when the hub reports no
+typing state at all; - FAIL when the hub has no such room, or the member is not a member of it: the declaration is
+wrong; - UNKNOWN when the hub does not answer, naming its URL and the fix: an unreachable hub is never green; FAIL
+instead when the local evidence already fails (no listener process, a missing, stale or dead-pid heartbeat), naming
+both.
 
 No entry declared: one NA row.
 """
@@ -63,6 +61,7 @@ from check_platform.room_listener_config import RoomListener
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "host"
+PLACE = 100
 NONE_ROW = "room_listener"
 ROW_PREFIX = "room_listener/"
 TARGET = ("a live `hstack room listen <room> --for <member>` process with a heartbeat under 2 min and a live pid (a "
@@ -79,7 +78,7 @@ class RoomState:
     deadline: timedelta | None
     messages: list[reads.Json]
     # Per member whose config carries `typing` NOW, the failure THE HUB keeps for it (None: none), read from the
-    # hub's members answer, never from this host's disk: the hub may be remote (review of #6030 round 3).
+    # hub's members answer, never from this host's disk: the hub may be remote (#6030).
     typing: dict[str, reads.Json | None] = field(default_factory=dict)
     # Per member, its listener watchdog and reader-wake state as the hub serves it (`host_duties`, row 4c of
     # docs/plans/room-hub-on-vps.md): the hub's own under host_duties local, the reporting Mac's under remote.
@@ -178,7 +177,7 @@ def _listener(item: RoomListener, argvs: list[list[str]], ctx: Context,
     problem = reads.beat_problem(beat, ctx.now)
     if problem is not None:
         # A Claude session's `room listen` only follows the detached listener's inbox: its live process matches,
-        # yet the dead detached pid is the listener, so its age and the hub's action still show (review of #6275).
+        # yet the dead detached pid is the listener, so its age and the hub's action still show (#6275).
         dead = watchdog.dead_detail(item.room, item.member, ctx.now, duties)
         if dead:
             return f"listener DOWN{dead}: {problem}; the live `room listen` is not the detached listener", rearm
@@ -382,12 +381,11 @@ def _graded_row(ctx: Context, item: RoomListener, rooms: Rooms,
     return grade(item, state, argvs, ctx)
 
 
-def collect(ctx: Context, shared: Rooms | None = None) -> list[Row]:
-    """The rows; ``shared`` is the hub reads this board run keeps for the rows that grade the same rooms."""
+def collect(ctx: Context) -> list[Row]:
+    """The rows; ``ctx.rooms`` keeps the hub reads for the other rows that grade the same rooms."""
     if not ctx.board.room_listeners:
         return [Row(NONE_ROW, SECTION, Status.NA, "no room listener declared (check_platform.room_listeners)",
                     "no target")]
-    rooms: Rooms = {} if shared is None else shared
     listing: list[list[list[str]]] = []
 
     def argvs() -> list[list[str]]:
@@ -396,4 +394,4 @@ def collect(ctx: Context, shared: Rooms | None = None) -> list[Row]:
         return listing[0]
 
     return [row for item in ctx.board.room_listeners
-            for row in guarded(_row_id(item), SECTION, TARGET, lambda item=item: _row(ctx, item, rooms, argvs))]
+            for row in guarded(_row_id(item), SECTION, TARGET, lambda item=item: _row(ctx, item, ctx.rooms, argvs))]

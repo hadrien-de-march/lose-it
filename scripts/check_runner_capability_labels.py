@@ -101,7 +101,7 @@ def capability_labels(labels: list[object]) -> list[object]:
     looks like. ``[self-hosted, macOS, ARM64, "${{ inputs.capability }}"]`` used
     to satisfy the guard purely because the string ``${{ inputs.capability }}``
     is not in ``BASE_LABELS`` -- while the value it stands for may be ``ARM64``
-    (review of hstack#1736). An opaque label proves nothing in either direction,
+    (hstack#1736). An opaque label proves nothing in either direction,
     so it is not counted as a capability and not counted as a selector.
     """
     return [
@@ -109,7 +109,7 @@ def capability_labels(labels: list[object]) -> list[object]:
         for label in labels
         # `[self-hosted, macOS, ARM64, ""]` came back CLEAN: "" is not a base
         # selector and holds no interpolation, so it passed both halves of the
-        # rule while denoting nothing (round-11 review of hstack#1736).
+        # rule while denoting nothing (hstack#1736).
         if str(label).strip()
         and str(label).lower() not in BASE_LABELS
         # A GitHub image name is an OS selector with a version, not a capability.
@@ -141,7 +141,7 @@ def _check_labels(labels: list[object], origin: str, hosted_shortcut: bool = Tru
         return f"runs-on{where} is {labels!r} — {unreadable!r} is not a label"
     # False for the `{group: ...}` form: a runner GROUP is a set of SELF-HOSTED
     # machines, so a GitHub-image-looking label there does not mean the job runs
-    # on GitHub. Round 13 handed that form this shortcut by accident.
+    # on GitHub. That form must not take this shortcut.
     if (hosted_shortcut and _is_github_hosted(labels)) or capability_labels(labels):
         return None
     opaque = [label for label in labels if "${{" in str(label)]
@@ -180,21 +180,21 @@ def _check_expression(expr: str, key: str, root: Path) -> str | None:
     declared = expression_jobs(root)
     workflow = key.rsplit(":", 1)[0]
     # Value halves only, and canonicalised: `needs['select-runner']…` is the
-    # same producer as the dot spelling (round-5), and a producer named in a
-    # CONDITION can never reach the runs-on (round-7).
+    # same producer as the dot spelling, and a producer named in a
+    # CONDITION can never reach the runs-on.
     producers = value_producers(expr)
     if key in declared:
         # A declaration on the CONSUMING job says a human checked THIS job. It
         # does not license the producer's labels: when the value comes from a
         # producer output those labels come from the knob, and the knob still
-        # has to name a capability (round-18 review of hstack#1736).
+        # has to name a capability (hstack#1736).
         if not producers:
             return None
         labels, origin = config_labels(root)
         return _check_labels(labels, f"(resolved via {origin}, declared by {DECLARATION_KEY})")
     # Declaring the producers says a human checked what THOSE emit; it says
     # nothing about a sibling branch reading somewhere else, which was approved
-    # outright (round-3 review of hstack#1736). Declared AND sole, or
+    # outright (hstack#1736). Declared AND sole, or
     # UNRESOLVED.
     residue = unaccounted_values(expr, producers)
     if producers and not residue and all(
@@ -221,7 +221,7 @@ def _check_runs_on(runs_on: object, key: str, root: Path) -> str | None:
         return _check_mapping(runs_on)
     # The last default-pass in the file: ``runs-on: null``, a number, anything
     # this guard has no rule for used to return compliant. It cannot know such a
-    # value is safe, so it says so instead (review of hstack#1736).
+    # value is safe, so it says so instead (hstack#1736).
     return (
         f"runs-on is {runs_on!r} ({type(runs_on).__name__}), which this guard has no rule for — "
         "UNRESOLVED, not approved"
@@ -239,7 +239,7 @@ def _check_mapping(runs_on: dict[str, object]) -> str | None:
     labels = runs_on.get("labels")
     # A single label may be a bare scalar here, not only a list. Items are NOT
     # stringified, and this form DELEGATES: it called `capability_labels`
-    # directly, so the round-13 non-label rule did not reach it.
+    # directly, so the non-label rule did not reach it.
     listed = labels if isinstance(labels, list) else ([] if labels is None else [labels])
     group = runs_on.get("group")
     scope = f"group {str(group)!r}" if group else "no group"
@@ -257,7 +257,7 @@ def iter_workflows(root: Path) -> Iterator[Path]:
     nothing is indistinguishable from a repository whose every job is already
     compliant: a mistyped ``--root``, or a checkout without
     ``.github/workflows``, printed the all-clear and exited 0 having checked
-    nothing (round-1 review of hstack#1736). This guard's whole value is being
+    nothing (hstack#1736). This guard's whole value is being
     unable to pass by accident.
     """
     directory = root / ".github" / "workflows"
@@ -277,8 +277,7 @@ def _workflow_jobs(path: Path, rel: str) -> tuple[dict[str, object] | None, list
     """The jobs mapping, or the violations that say why there is not one.
 
     Every branch here REPORTS. Returning [] would say "checked, nothing wrong"
-    about a file nothing was read from, which is the false all-clear rounds 4 and
-    5 each found one level of.
+    about a file nothing was read from, which is a false all-clear.
     """
     try:
         document = _structure.parse_yaml(path.read_text(encoding="utf-8"))
@@ -330,7 +329,7 @@ def check_repo(root: Path) -> list[Violation]:
     Refuses when NO workflow was read. A missing directory was the first way to
     reach that state and an EMPTY one is the second: the walk yields nothing, the
     CLI prints its all-clear, and it exits 0 having opened no file — the same
-    false success by a different route (round-2 review of hstack#1736). The
+    false success by a different route (hstack#1736). The
     condition worth refusing is "this guard checked nothing", so that is what is
     tested, rather than one of the ways to arrive there.
     """

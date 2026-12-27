@@ -138,7 +138,7 @@ def _child_start_command(
     # ``daemon start --multi-agent --engine claude`` actually starts
     # claude-driven children — without this the supervisor passes no
     # ``--engine`` flag and every child silently defaults to codex
-    # (#450 review MEDIUM).
+    # (#450).
     if engine and engine != "codex":
         cmd.extend(["--engine", engine])
     if all_open:

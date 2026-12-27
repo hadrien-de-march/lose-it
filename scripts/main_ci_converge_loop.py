@@ -201,7 +201,7 @@ def _child_argv(args: argparse.Namespace) -> list[str]:
     """The detached ``run``, with every RESOLVED path spelled out. ``--config``
     only for a file that EXISTS: an auto-discovered, absent ``.hstack.yaml``
     passed as ``--config`` would become explicit in the child, which refuses
-    an explicit missing file before taking its lock (review HIGH on #2305)."""
+    an explicit missing file before taking its lock (#2305)."""
     config = ["--config", str(args.config)] if Path(args.config).is_file() else []
     return [
         sys.executable, str(ENTRY_POINT), "run", *config,

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""The ONE snapshot of a Fable gate decision (hstack#4693 round 27).
+"""The ONE snapshot of a Fable gate decision (hstack#4693).
 
 Every transcript a decision may read (the main transcript, a resume's target, the files of an inherited resume's launch
 search, the run history's and the burn's candidates) is read AT MOST ONCE, by ``Reader.pass_of``, into a ``Pass`` that
 keeps what EVERY consumer needs: the cap's /goal commands, the model lookup's named calls, the launch search's models,
 the history's and the burn's calls, the undecodable lines, the pass's own failure and the mtime and IDENTITY of the
-descriptor read. Files are known by that identity (``st_dev``, ``st_ino``), never by a path's spelling (round 28).
+descriptor read. Files are known by that identity (``st_dev``, ``st_ino``), never by a path's spelling.
 No other function of the gate opens a transcript, so two consumers of one decision can never see two versions of one
-file, whichever entry (launch, resume, inherited resume) the decision took. Rounds 8-26 each found one more consumer
-reading a file a second time; this is the shape that ends that class.
+file, whichever entry (launch, resume, inherited resume) the decision took. Consumers that each read a file a second
+time were found one by one; this is the shape that ends that class.
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ class Pass:
         """EVERY diagnostic the pass recorded, in ONE fixed order, never the first one found (review of 948cb3603):
         the undecodable lines (the first, the count, the first that may hold a /goal and the last, each once), the
         digest or prefix change, then the identity failure. A timeout is the exception that propagates (``carried``:
-        its cause first, then these lines). Every refusal and warning formatter reports from this (round 32)."""
+        its cause first, then these lines). Every refusal and warning formatter reports from this."""
         named = {self.first_bad[1]} if self.bad_count else set()
         goal = self.goal_bad if self.goal_bad not in named else ""
         last = self.last_bad[1] if self.bad_count > 1 and self.last_bad[1] not in {*named, goal} else ""
@@ -126,7 +126,7 @@ def carried(error: OSError, kept: Pass) -> OSError:
     cause first: a timeout never hides a file and line already found (reviews of 2d1c9ec1d and 7e30b9d2d: the first
     malformed line alone dropped a second one that may hold a /goal). Callers raise it ``from error`` when ``kept``
     recorded one, else re-raise ``error`` as it is."""
-    if error.errno is not None:  # its errno and filename are kept (review of #4965, hstack#5000)
+    if error.errno is not None:  # its errno and filename are kept (#4965, hstack#5000)
         return type(error)(error.errno, f"{error.strerror or error}; read before it: {kept.problems()}", error.filename)
     return type(error)(f"{error}; read before it: {kept.problems()}")
 
@@ -135,7 +135,7 @@ def stream_pass(path: Path, deadline: float, kept: Pass, listed: Identity | None
                 launch: str = "", now: float | None = None) -> Iterator[Call]:
     """``path`` read ONCE (``read_calls``: one verified version) into ``kept``, everything every consumer needs kept,
     each call YIELDED AS ITS LINE IS DECODED: a consumer records what it learns (an unnamed call on line 1) before a
-    later chunk can time out (review of b65c14837; the round-15/16 rule). A ``ValueError`` of the pass (replaced,
+    later chunk can time out (b65c14837). A ``ValueError`` of the pass (replaced,
     truncated, changed during the read) is kept as its failure; an ``OSError`` (the deadline, an absent file)
     propagates, carrying the undecodable lines recorded before it."""
     def seen(info: os.stat_result) -> None:

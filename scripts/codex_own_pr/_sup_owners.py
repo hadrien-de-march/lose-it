@@ -58,7 +58,7 @@ def enumerate_open_pr_owners(
     inside the child and letting external/non-agent branches be
     mutated. The roster filter is the supervisor-side defense; the
     cross-agent guard inside the child is the second layer
-    (#425 review HIGH).
+    (#425).
 
     Fails LOUDLY with a clear stderr message if ``gh pr list`` is
     unavailable / errors / returns unparseable JSON. The supervisor
@@ -142,7 +142,7 @@ def _canonical_agent_roster(repo_root: str | None) -> set[str]:
     spawn a child daemon with ``OWN_PR_DAEMON_AGENT=fix``. The cross-agent
     guard would then pass inside that child and let external/fix/feature
     branches be mutated — exactly the failure the supervisor is supposed to
-    prevent (#425 review HIGH).
+    prevent (#425).
     """
     canonical_roster: set[str] = set()
     if repo_root is None:

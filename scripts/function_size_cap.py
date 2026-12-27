@@ -187,6 +187,26 @@ def _walk_functions(parent: ast.AST, *, prefix: str) -> list[tuple[str, _Functio
     return found
 
 
+def paired_definitions(head: list[Definition], base: list[Definition]) -> list[tuple[Definition, Definition | None]]:
+    """Each definition of one name with the one it was before, or ``None`` when it is new.
+
+    First one with the same decorators, then any left. So deleting an ``@overload`` stub leaves the unchanged
+    implementation paired, while a NEW setter beside a getter is not.
+    """
+    remaining = list(base)
+    pairs: list[tuple[Definition, Definition | None]] = []
+    unmatched: list[Definition] = []
+    for definition in head:
+        same = next((old for old in remaining if old.signature == definition.signature), None)
+        if same is None:
+            unmatched.append(definition)
+        else:
+            remaining.remove(same)
+            pairs.append((definition, same))
+    left = [*remaining, *[None] * len(unmatched)]
+    return pairs + list(zip(unmatched, left, strict=False))
+
+
 def measure_definitions(text: str, *, filename: str) -> dict[str, list[Definition]]:
     """Every function definition in ``text``, grouped by dotted qualified name, in source order.
 

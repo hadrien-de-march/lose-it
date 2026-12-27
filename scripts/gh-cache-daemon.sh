@@ -71,9 +71,8 @@ done
 # Resolve REPO + socket path consistently with the daemon and the
 # ``gh-cached`` wrapper. ``HSTACK_REPO`` is exported alongside QTP /
 # KLLM / DS in the shell snapshot, so a fixed-order first-match
-# would resolve a QTP daemon onto the HSTACK socket (round-5
-# review HIGH). Match by PWD-prefix first, then fall back to
-# longest-match env var.
+# would resolve a QTP daemon onto the HSTACK socket. Match by
+# PWD-prefix first, then fall back to longest-match env var.
 #
 # The candidates are every exported ``<PREFIX>_REPO`` holding an absolute
 # path, never a fixed list of names (hstack#1675). A fixed list both goes

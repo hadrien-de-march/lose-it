@@ -89,7 +89,7 @@ def render_ledger(closing: Closing, main_sha: str) -> str:
     lines = ["# Deferred findings whose code no longer exists on main", "",
              f"Written by `scripts/tracker_proven_gone.py` at main `{main_sha[:12]}`. Each line proves that the "
              "code one deferred finding is about was removed (grammar: `review.tracker_regrade_ledger_dir` in "
-             "docs/feature-reference.md)."]
+             "docs/settings/review.tracker_regrade_ledger_dir.md)."]
     for tracker, section in closing:
         lines += ["", f"## Tracker #{tracker}, section #{section.parent}", "",
                   *(ledger_line(section.parent, finding) for finding in section.findings)]

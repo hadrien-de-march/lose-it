@@ -83,7 +83,8 @@ class Review:
     #: row matches it to the ledger's claims. ``at`` is the verdict's publication time (ISO 8601).
     run_id: str = ""
     at: str = ""
-    #: The class of each MEDIUM, None for a verdict without the line; how many MEDIUMs, then HIGHs, are re-posts.
+    #: The class of each MEDIUM, None for a verdict without the line; how many MEDIUMs, then HIGHs, the review
+    #: tooling put in by rule (``reviews_medium_verdict.carried_of``).
     medium_classes: tuple[str, ...] | None = None
     carried_medium: int = 0
     carried_high: int = 0
@@ -101,9 +102,9 @@ FAMILY = "reviews"
 #: 2026-11-27), v3's can count from a pull_request run created after the verdict (hstack#5292), v4's from another PR's
 #: run on a head two PRs share (hstack#5069), v5's carry no PR size (hstack#4783), v6's carry no run id (programme
 #: claude-review-budget-2026-12 row 7), v7's no MEDIUM class, v8's no file list, which the HIGH row's low side reads
-#: to leave synced files out (hstack#4783), v9's no count of re-posted HIGHs, so none is read and every PR in the
-#: window is read again once.
-CACHE_KEY = "reviews-pr:v10"
+#: to leave synced files out (hstack#4783), v9's no count of re-posted HIGHs, v10's count leaves out the HIGHs the
+#: runner adds to a follow-up's verdict, so none is read and every PR in the window is read again once.
+CACHE_KEY = "reviews-pr:v11"
 
 #: Why a fresh verdict's wait was not measured, as the wait row words it (hstack#5008: the two are different facts).
 #: A start that cannot be read is never guessed: the verdict is counted here instead.
@@ -308,6 +309,10 @@ def _as_review(record: object) -> Review:
     run, at = row.get("run"), row.get("at")
     if not isinstance(run, str) or not isinstance(at, str):
         raise _fail(f"{where} has run {run!r} and at {at!r}, not two texts")
+    try:
+        parse_instant(at)
+    except ValueError as exc:
+        raise _fail(f"{where} was published at {at!r}, which is no instant: {exc}") from exc
     return Review(int(str(row["pr"])), str(row["head"]), str(row["rung"]), int(str(row["high"])),
                   int(str(row["medium"])), row.get("fresh") is True, measured, reason, str(rule), size, run, at,
                   *from_record(row, where), files=_kept_files(row, where))

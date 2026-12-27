@@ -190,7 +190,7 @@ def _batch_env(args: argparse.Namespace) -> dict[str, str]:
     # preserves the daemon's ``OWN_PR_DAEMON_ENGINE=claude`` env
     # set by ``launch_child`` from ``DaemonConfig.engine``. An
     # explicit ``run --engine codex`` still clobbers an inherited
-    # ``=claude`` from the operator's shell. (#450 rounds 2 + 3.)
+    # ``=claude`` from the operator's shell. (#450)
     engine = (getattr(args, "engine", "") or "").strip()
     if engine:
         env["OWN_PR_DAEMON_ENGINE"] = engine
@@ -205,7 +205,7 @@ def _cmd_probe_engine(args: argparse.Namespace) -> None:
     engine, exits 1 with a loud diagnostic when the probe refuses.
     Single source of truth for the engine refusal across the daemon
     spawn path AND the manual ``run``/``batch`` paths
-    (``_refuse_if_engine_unsupported``). (#451 round-4 review MEDIUM.)"""
+    (``_refuse_if_engine_unsupported``). (#451)"""
     worktree = args.worktree
     engine = (args.engine or "").strip()
     if not engine or engine == "codex":

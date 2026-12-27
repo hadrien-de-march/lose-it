@@ -25,7 +25,7 @@ from _own_pr_review_state_parse import (
 # finding about a whole file is written ``[Makefile]``, and requiring the line
 # made BOTH sides of the deferral comparison come back empty, so a changed
 # finding compared equal and the classifier re-stamped instead of escalating
-# (review round 10 on #1585).
+# (#1585).
 #
 # The severity TAGS are excluded by name because they occupy the same
 # ``[WORD]`` shape. The vocabulary is closed and is the same one
@@ -34,24 +34,24 @@ from _own_pr_review_state_parse import (
 _SEVERITY_TAGS = ("DESIGN_CONFLICT", "DESIGN CONFLICT", "HIGH", "MEDIUM", "LOW")
 # NOT a subscript: the ``(?<![^\s])`` head requires the bracket to open at a
 # line start or after whitespace, so ``items[0]`` in reflowed prose is an index
-# rather than a citation for file ``0`` (review round 15 on #1585).
+# rather than a citation for file ``0`` (#1585).
 #
 # NOT a markdown link: the ``(?!\()`` tail is what keeps a wrapped continuation
 # like ``see [docs](url)`` from starting a new finding block and changing the
-# fingerprint of a finding that never moved (review round 13 on #1585).
+# fingerprint of a finding that never moved (#1585).
 #
 # Requiring the token to LOOK like a path (a dot or a slash) was considered and
-# rejected: it would have re-broken ``[Makefile]``, which is the extension-less
-# whole-file citation round 10 exists to support. A bracketed word in prose that
-# is not a link and not a severity tag can still start a block, and that is the
-# safe direction for this signal -- it produces a false CHANGED, which escalates,
+# rejected: it would have re-broken ``[Makefile]``, which is a supported
+# extension-less whole-file citation. A bracketed word in prose that is not a
+# link and not a severity tag can still start a block, and that is the safe
+# direction for this signal -- it produces a false CHANGED, which escalates,
 # rather than a false unchanged, which silently re-stamps.
 #
 # Case-INSENSITIVE on the exclusion, matching ``_AUTOMATED_INLINE_FINDING_RE``:
 # a record copied as ``[medium] [a.py:10] defect`` would otherwise fingerprint
 # as ``medium|...`` on one side and ``a.py:10|...`` on the other, and two
 # renderings of ONE finding would escalate as if the findings had moved
-# (review round 12 on #1585).
+# (#1585).
 _CITATION_RE = re.compile(
     r"(?<![^\s])\[(?!(?:" + "|".join(_SEVERITY_TAGS) + r")\])"
     r"([^\]\s]+(?::\d+)?)\](?!\()",
@@ -72,13 +72,13 @@ def _section_body(header: re.Pattern[str], body: str) -> str:
 
 #: The PUBLISHED contract: ``<path>:<line>`` only.
 #
-#: Deliberately NOT ``_CITATION_RE``. That one was widened in round 10 so a
-#: whole-file citation could be fingerprinted, and sharing it here changed what
+#: Deliberately NOT ``_CITATION_RE``. That one was widened so a whole-file
+#: citation could be fingerprinted, and sharing it here changed what
 #: ``medium_citations`` emits — bare paths, which the pre-push scope classifier
-#: splits at ``:`` and then reads as main-resident (review round 20 on #1585).
-#: Fingerprinting wants every citation; this contract is defined only over the
-#: ones that carry a line, so a whole-file finding is absent from it rather than
-#: present in a shape its consumers cannot parse.
+#: splits at ``:`` and then reads as main-resident (#1585). Fingerprinting wants
+#: every citation; this contract is defined only over the ones that carry a
+#: line, so a whole-file finding is absent from it rather than present in a
+#: shape its consumers cannot parse.
 _CITATION_WITH_LINE_RE = re.compile(
     r"(?<![^\s])\[(?!(?:" + "|".join(_SEVERITY_TAGS) + r")\])"
     r"([^\]\s]+:\d+)\](?!\()",
@@ -107,7 +107,7 @@ def _severity_findings_text(
     the same comparison with different rules: the current review through the
     canonical ``### MEDIUM`` section and the cross-link raw. That asymmetry made
     a QTP inline review yield nothing on one side and everything on the other,
-    so unchanged deferrals reported as changed (review round 9 HIGH on #1585).
+    so unchanged deferrals reported as changed (#1585).
 
     ``unsectioned_is_all`` is the ONE deliberate difference and it belongs to
     the cross-link: a verdict always carries severity headers, so a body with
@@ -144,7 +144,7 @@ def _lines_for_severity(body: str, severity: str) -> list[str]:
     alone left the continuation behind, and a continuation attaches to whatever
     record precedes it -- so an unchanged stale MEDIUM followed by a wrapped
     LOW fingerprinted as CHANGED and raised a spurious USER DECISION escalation
-    (review round 29 on #1585). Indentation decides what a record covers here
+    (#1585). Indentation decides what a record covers here
     for the same reason it does in ``_finding_blocks``: the characters cannot.
     """
 

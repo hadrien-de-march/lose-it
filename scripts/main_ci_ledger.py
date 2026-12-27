@@ -230,7 +230,7 @@ def _verdicts(entries: Sequence[str], runs: Sequence[Run], repo_root: Path) -> D
 #: converger registers one per round (:func:`observe_discharges`) so a RED
 #: verdict reaches its durable outcome from the discharge ITSELF — never inferred
 #: from the flush's aggregate exit code, which a later dispatch failure in the
-#: same flush overrides (review HIGH on #2305).
+#: same flush overrides (#2305).
 _OBSERVERS: list[Callable[[Discharge], None]] = []
 
 

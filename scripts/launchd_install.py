@@ -2,7 +2,7 @@
 
     python3 scripts/launchd_install.py --list          the jobs, and the command that installs each
     python3 scripts/launchd_install.py <job>           write the plist and load the job
-    python3 scripts/launchd_install.py <job> --check   exit 1 unless the plist is current
+    python3 scripts/launchd_install.py <job> --check   exit 1 unless the plist is current and launchd has the job
     python3 scripts/launchd_install.py <job> --print   print the plist, change nothing
     python3 scripts/launchd_install.py <job> --uninstall  unload the job, delete its plist
 
@@ -71,6 +71,27 @@ def load_agent(plist: Path, service: str, runner: Runner) -> None:
         raise LaunchdError(f"`launchctl bootstrap {domain} {plist}` exited {out.returncode}: {out.stderr.strip()}")
 
 
+def installed_state(plist: Path, expected: bytes, service: str, runner: Runner) -> str:
+    """``current`` when the plist holds ``expected`` and launchd has the service, else what is missing: a load that
+    failed leaves a current plist behind."""
+    if not (plist.is_file() and plist.read_bytes() == expected):
+        return "absent or stale"
+    return "current" if is_loaded(service, runner) else "written, but launchd has not loaded it: install again"
+
+
+def install_command(job: LaunchdJob, repo: Path) -> str:
+    """The command that installs ``job`` from ``repo``, or what ``repo`` lacks for it: not every project holds every
+    job's script."""
+    own = job in launchd_jobs.OTHER_JOBS
+    command = job.installer if own else f"scripts/launchd_install.py {job.name}"
+    if not command.startswith("scripts/"):
+        return command
+    needed = command.split()[0] if own else job.script
+    if (repo / needed).is_file() or (repo / needed / "__main__.py").is_file():
+        return f"python3 {command}"
+    return f"not from this checkout, it has no {needed}"
+
+
 def checkout_problem(job: LaunchdJob, repo: Path) -> str | None:
     """Why the job cannot run from ``repo``, None when it can."""
     if job.script and not (repo / job.script).is_file():
@@ -102,12 +123,13 @@ def _paths(label: str, home: Path) -> tuple[Path, Path, str]:
     return plist, plist.with_name(f"{plist.name}.pending-reload"), f"gui/{os.getuid()}/{label}"
 
 
-def check(label: str, expected: bytes, home: Path) -> int:
+def check(label: str, expected: bytes, home: Path, runner: Runner) -> int:
     """0 when the plist is current and launchd took it, else 1."""
-    plist, pending, _ = _paths(label, home)
-    current = plist.is_file() and plist.read_bytes() == expected
-    state = "absent or stale" if not current else "written, not loaded yet" if pending.exists() else "current"
-    print(f"{plist}: {state}")
+    plist, pending, service = _paths(label, home)
+    state = installed_state(plist, expected, service, runner)
+    if state == "current" and pending.exists():  # the loaded service may still be the replaced job
+        state = "written, not loaded yet"
+    print(f"{plist}: {state}", file=sys.stdout if state == "current" else sys.stderr)
     return 0 if state == "current" else 1
 
 
@@ -146,7 +168,7 @@ def options(description: str, repo: Path) -> argparse.ArgumentParser:
     parser.add_argument("--repo", type=Path, default=repo, help="the long-lived hstack checkout")
     parser.add_argument("--python", default=None, help="the interpreter (default: python3 on the job's PATH)")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="exit 1 unless the plist is current; change nothing")
+    mode.add_argument("--check", action="store_true", help="exit 1 unless current and loaded; change nothing")
     mode.add_argument("--print", action="store_true", dest="show", help="print the plist; change nothing")
     mode.add_argument("--uninstall", action="store_true", help="unload the job and delete its plist")
     return parser
@@ -171,7 +193,7 @@ def run(job: LaunchdJob, args: argparse.Namespace, said: str, runner: Runner, *,
             sys.stdout.write(expected.decode("utf-8"))
             return 0
         if args.check:
-            return check(label, expected, home)
+            return check(label, expected, home, runner)
         if args.uninstall:
             return uninstall(label, home, runner)
         return install(label, expected, home, runner, loaded=loaded)
@@ -188,7 +210,7 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = run_command) -> 
     args = parser.parse_args(argv)
     if args.list:
         for job in launchd_jobs.JOBS:
-            print(f"{job.name}: {job.about} Install: {job.installer or f'scripts/launchd_install.py {job.name}'}")
+            print(f"{job.name}: {job.about} Install: {install_command(job, args.repo)}")
         return 0
     try:
         job = launchd_jobs.find(args.job or "")
@@ -196,7 +218,8 @@ def main(argv: Sequence[str] | None = None, *, runner: Runner = run_command) -> 
         print(f"launchd_install: {exc}", file=sys.stderr)
         return 2
     if job in launchd_jobs.OTHER_JOBS:
-        print(f"launchd_install: {job.name} has its own installer: {job.installer}", file=sys.stderr)
+        print(f"launchd_install: {job.name} has its own installer: {install_command(job, args.repo)}",
+              file=sys.stderr)
         return 2
     return run(job, args, "launchd_install", runner)
 

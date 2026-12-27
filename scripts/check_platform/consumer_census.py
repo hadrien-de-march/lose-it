@@ -14,6 +14,9 @@ code, so a renamed or split hstack module is never miscounted. Everything is rea
 An owned file whose path hstack EVER shipped (any commit of any ref: ``git log --all``) but no longer ships is a
 RETIRED canonical file (hstack#4385): ``hstack sync`` stopped rendering it and left it behind. It is not an
 innovation and is reported on the pin row instead. The history is read once per hstack commit and cached.
+
+A code file named ``<name>.local.<suffix>`` is neither: hstack's own scripts run it where a repository has one
+(``scripts/run-local-quality-gate.local.sh``), also at a path that an early hstack shipped.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ ROOT_GROUPS = frozenset({"ao", "suite-shards", "agent-safety", "linux-runners", 
 CODE_SUFFIXES = (".py", ".sh", ".j2", ".yml", ".yaml")
 PY_FUNCTION = re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.MULTILINE)
 SHELL_FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", re.MULTILINE)
+_OWN_EXTENSIONS = tuple(f".local{suffix}" for suffix in CODE_SUFFIXES)
 MANIFEST = ".hstack-rendered-hashes.json"
 HSTACK_YAML = ".hstack.yaml"
 _LIST_ITEM = re.compile(r"^\s+-\s+(.*?)\s*$")
@@ -219,6 +223,11 @@ def is_code(path: str) -> bool:
     return path.endswith(CODE_SUFFIXES)
 
 
+def is_own_extension(path: str) -> bool:
+    """A file by which a repository extends a script of hstack: never retired, and no innovation to centralize."""
+    return path.endswith(_OWN_EXTENSIONS)
+
+
 @dataclass(frozen=True)
 class History:
     """The consumer-side code paths hstack has ever shipped, and the ones it ships at the commit read."""
@@ -239,7 +248,8 @@ def group_prefix(group: str) -> str:
 
 def rendered_path(source_path: str) -> str | None:
     """The consumer path an hstack source path renders to: ``scripts/x`` as it is, ``templates/<group>/<rest>``
-    under its group's target prefix with ``.j2`` and ``.example`` dropped. ``None``: not a rendered code file."""
+    under its group's target prefix with ``.j2`` and ``.example`` dropped. ``None``: not a rendered code file, or one of
+    the repository's own (:func:`is_own_extension`)."""
     rendered = source_path
     if source_path.startswith(TEMPLATE_ROOT):
         group, _, rest = source_path[len(TEMPLATE_ROOT):].partition("/")
@@ -249,7 +259,7 @@ def rendered_path(source_path: str) -> str | None:
         rendered = f"{prefix}/{rest}" if prefix else rest
     for suffix in (".j2", ".example"):
         rendered = rendered.removesuffix(suffix)
-    return rendered if is_code(rendered) else None
+    return rendered if is_code(rendered) and not is_own_extension(rendered) else None
 
 
 def rendered_set(source_paths: list[str]) -> frozenset[str]:
@@ -349,7 +359,8 @@ def census(consumer: Source, hstack: Source, globs: tuple[str, ...], left_out: t
     A retired file is reported whatever ``left_out`` says (domain code is never a path hstack once shipped)."""
     config = read_blobs(consumer, [HSTACK_YAML, MANIFEST])
     managed = managed_paths(config.get(MANIFEST))
-    candidates = owned_files(tracked(consumer), sync_exclude(config.get(HSTACK_YAML, "")), managed, globs, ())
+    candidates = [path for path in owned_files(tracked(consumer), sync_exclude(config.get(HSTACK_YAML, "")), managed,
+                                               globs, ()) if not is_own_extension(path)]
     # A manifest path is still rendered by hstack, even when `sync_exclude` also keeps it: never retired.
     retired = [path for path in candidates if path not in managed and history.retired(path)]
     owned = [path for path in candidates if path not in retired and not matches(path, left_out)]

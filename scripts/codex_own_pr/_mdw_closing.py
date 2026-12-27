@@ -137,7 +137,7 @@ def _closing_pr_state(
     Returned as ``object`` (matching ``_gh_json``'s own declared type) rather
     than ``dict[str, object]`` -- gh's JSON output is not narrowed here, so
     the caller's ``isinstance(closing_pr, dict)`` check remains the actual
-    guard against a non-dict response (agent-review MEDIUM on hstack#2071).
+    guard against a non-dict response (hstack#2071).
     """
     try:
         return _gh_json(
@@ -244,7 +244,7 @@ def _hand_filed_findings_block(body: str, *, issue_number: int) -> str | None:
         # ``strip`` because Markdown indents a bullet freely — a hand-filed
         # ``### MEDIUM (1)`` whose bullet carries two leading spaces renders as
         # one finding, and counting the RAW line called it zero and aborted the
-        # sweep on a well-formed tracker (hstack#1517 review MEDIUM).
+        # sweep on a well-formed tracker (hstack#1517).
         bullets = sum(
             1 for line in section.splitlines() if _FINDING_RECORD_RE.match(line.strip())
         )

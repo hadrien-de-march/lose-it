@@ -42,8 +42,7 @@ def _current_sha_ultramerge_defer_comment_present(
     recovery path mis-classifies a HIGH+ultramerge verdict as non-
     deferrable and falls through to ``launch_for_pr`` (parent-LLM on
     a deferred PR — the failure mode #790 exists to close). The defer
-    comment itself is durable on-PR evidence; trust it. (hstack#790
-    round-14+ HIGH).
+    comment itself is durable on-PR evidence; trust it. (hstack#790).
     """
     if not head_oid:
         return False
@@ -86,8 +85,7 @@ def _classify_current_sha_verdict_mode(
     durable on-PR ground truth posted by a previous run; trusting it
     closes the failure mode where a transient
     ``_pr_has_ultramerge_label`` gh outage re-classifies a deferred
-    HIGH+ultramerge verdict as non-deferrable (hstack#790 round-14+
-    HIGH).
+    HIGH+ultramerge verdict as non-deferrable (hstack#790).
     """
     if not head_oid:
         return None
@@ -149,9 +147,8 @@ def _recovery_defer_comment_matches_current_verdict(
     """Return True iff a current-SHA defer comment of the EXACT shape
     the current-SHA verdict implies is present in the snapshot.
 
-    This is the #790-round-14 redesign (user-approved option A on the
-    Step-Back escalation): it replaces the
-    ``_current_sha_defer_comment_exists`` + (now-deleted)
+    This is the #790 redesign (user-approved option A): it replaces
+    the ``_current_sha_defer_comment_exists`` + (now-deleted)
     ``_latest_current_sha_verdict_is_blocking`` pair with ONE
     verdict-consistent check.
 
@@ -160,9 +157,9 @@ def _recovery_defer_comment_matches_current_verdict(
     recovery branch then tried to bolt verdict-awareness on with a
     second boolean. That left the genuine signal —
     *defer-comment-type ↔ current-verdict-classification consistency*
-    — unrepresented, so each review round patched one cell of
+    — unrepresented, so each fix patched one cell of
     ``{verdict findings} × {which defer shape exists} × {ultramerge}``
-    and a new cell surfaced next round (rounds 11/12/13 flip-flop).
+    and a new cell surfaced next.
 
     The fix: re-derive the mode the CURRENT verdict implies
     (``_classify_current_sha_verdict_mode``), look up the ONE
@@ -175,8 +172,7 @@ def _recovery_defer_comment_matches_current_verdict(
 
     Operates on already-fetched ``snapshot_comments`` (never a fresh
     ``gh pr view`` — a transient probe failure would fail-open and
-    spawn the LLM on a deferred PR). hstack#780 round-3 / #790
-    round-5 + round-14.
+    spawn the LLM on a deferred PR). hstack#780 / #790.
     """
     if not head_oid:
         return False

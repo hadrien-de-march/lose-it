@@ -216,8 +216,8 @@ def _and_the_recheck(uncertain: list[str], identity_changed: str) -> list[str]:
 
     A LIST, because that is what the observation builders count and summarize.
     Handing them a joined string made each CHARACTER a source: the count was the
-    length of the sentence and the summary was its letters (review round 2 of
-    hstack#1542, which strict mypy also rejects).
+    length of the sentence and the summary was its letters (hstack#1542, which
+    strict mypy also rejects).
     """
 
     return [*uncertain, identity_changed] if identity_changed else list(uncertain)

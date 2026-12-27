@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cache
+from itertools import dropwhile
 
 import agent_bash_guards_secrets_forms as FORMS
 from agent_bash_guards_search import GREP_FAMILY, grep_parts, grep_reads_env_file, pattern_given
@@ -48,6 +49,7 @@ _PATTERN_FIRST = frozenset({"awk", "gawk", "mawk", "sed", "jq", "yq"})
 _FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 CODE = re.compile(r"python[\d.]*|perl|ruby|node|deno|bun|php|osascript|lua|[gm]?awk")
 _CODE_OPTION = re.compile(r"-[A-Za-z]*[ceEpr]|--eval|--print")
+_COUNTS = re.compile(r"-[clmwL]+")  # the options of ``wc``, which else read as files of the directory
 _TREE_READERS = frozenset({"rg", "ag", "tar", "zip", "rsync", "ditto"})
 _WITH_RECURSION = GREP_FAMILY | {"cp", "scp"}
 _RECURSIVE = re.compile(r"-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive|--dereference-recursive")
@@ -176,7 +178,7 @@ def folder_read(name: str, args: Sequence[str], store: Store) -> bool:
 
     if name in GREP_FAMILY:
         return grep_reads_env_file(args, reads)
-    files = list(args)
+    files = list(dropwhile(_COUNTS.fullmatch, args) if name == "wc" else args)
     if name in _SEARCHERS:
         options, operands = grep_parts([name, *args], name)
         files = operands if "--files" in options or pattern_given(options) else operands[1:]

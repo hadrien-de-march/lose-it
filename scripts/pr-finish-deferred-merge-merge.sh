@@ -65,7 +65,7 @@ else
   # branch is deleted on merge. The previous WARNING+continue path
   # masked that as "best-effort" but the resulting auto-close is
   # silent and recoverable only by re-opening each child manually.
-  # (KLLM PR #380 round-1 finding.)
+  # (KLLM PR #380)
   echo "pr-finish-deferred-merge: FAIL — pr-retarget-stacked-children.sh not found at $retarget_script. Stacked children would auto-close on parent merge; refusing to proceed. Fix the script path or pass --skip-retarget to bypass." >&2
   exit 2
 fi

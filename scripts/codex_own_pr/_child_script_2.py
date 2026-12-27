@@ -53,11 +53,10 @@ def part_08(_v: ScriptVars) -> str:
         '            cat "$salvage_log" >&2\n'
         '          fi\n'
         '        fi\n'
-        # Sidecar-based wrong-base-publish guard (hstack#297 round-5
-        # HIGH redesign). The agent's merge step writes
-        # ``.git/own-pr-merged-base`` containing TWO lines:
-        #   line 1: branch name fetched (e.g. ``main`` or
-        #           ``feature/parent``).
+        # Sidecar-based wrong-base-publish guard (hstack#297). The
+        # agent's merge step writes ``.git/own-pr-merged-base``
+        #   containing TWO lines: line 1: branch name fetched (e.g.
+        #           ``main`` or ``feature/parent``).
         #   line 2: the OID of ``origin/<branch>`` at fetch time
         #           — this is parent[1] of the resulting stale-base
         #           merge.
@@ -66,7 +65,7 @@ def part_08(_v: ScriptVars) -> str:
         #   1. ``live_base_name == sidecar_branch`` — catches retarget
         #      to a different base branch (cycle-6 HIGH).
         #   2. ``sidecar_oid is_ancestor live_base_oid`` — catches
-        #      force-push/rebase of the same base (round-5 HIGH);
+        #      force-push/rebase of the same base;
         #      a normal advance (base + new commits on top) keeps
         #      sidecar_oid as an ancestor of live_oid.
         # Both checks must pass; either failure refuses salvage with
@@ -77,7 +76,7 @@ def part_08(_v: ScriptVars) -> str:
         # have no merge to validate against the base, so they pass
         # without the sidecar. Without this gate, ahead-only fix
         # commits made without a stale-base merge step would be
-        # quarantined unnecessarily (hstack#297 round-6 HIGH).
+        # quarantined unnecessarily (hstack#297).
         #
         # If the sidecar file is absent AND a merge IS in the range,
         # the agent merged but did not record the base. FAIL-CLOSED:
@@ -91,8 +90,7 @@ def part_08(_v: ScriptVars) -> str:
         # block immediately after would then unconditionally fall through
         # the ``elif [[ -z "$sidecar_path" ]]`` refusal branch, breaking
         # all single-merge salvage even when the sidecar exists and was
-        # correctly resolved (hstack#371; surfaced on QTP#1721 round-1
-        # review HIGH).
+        # correctly resolved (hstack#371; surfaced on QTP#1721).
         '        local merges_in_range=0\n'
         '        if [[ "$ahead_probe_failed" -eq 0 && "$merge_base_rc" -le 1 && "$ahead" -gt 0 && "$descended" -eq 1 ]]; then\n'
         '          local merges_count_probe=""\n'
@@ -117,11 +115,11 @@ def part_08(_v: ScriptVars) -> str:
         # range, only the last is covered by the sidecar — earlier
         # merges could be against a wrong/rebased base and still slip
         # through if validated only via the sidecar's last record.
-        # Refuse multi-merge ranges fail-closed (hstack#297 round-7
-        # HIGH). The agent's prompt does Step 0 ONCE per cycle, so
-        # multi-merge ranges should not occur in the normal flow;
-        # if they do, the agent did something unusual and operator
-        # review (manual push if confident) is the right path.
+        # Refuse multi-merge ranges fail-closed (hstack#297). The
+        # agent's prompt does Step 0 ONCE per cycle, so multi-merge
+        # ranges should not occur in the normal flow; if they do, the
+        # agent did something unusual and operator review (manual
+        # push if confident) is the right path.
         '          elif [[ "$merges_in_range" -gt 1 ]]; then\n'
     )
 
@@ -159,7 +157,7 @@ def part_10(_v: ScriptVars) -> str:
         '                fi\n'
         # Re-query gh pr view AND fetch the live base tip in one
         # subshell so both stderr streams route to the same log
-        # (per round-4 MEDIUM about diagnosability).
+        # (diagnosability).
         '                if live_base="$(cd "$WORKTREE_PATH" && gh pr view "$PR_NUMBER" --json baseRefName --jq .baseRefName 2>"$live_lookup_log")"; then\n'
         '                  if [[ "$live_base" != "$sidecar_branch" ]]; then\n'
         '                    echo "NOTE: salvage-push refused: PR #${PR_NUMBER} was retargeted from ${sidecar_branch} (recorded at agent merge time) to ${live_base} (live at salvage time) — the agent\'s merge was against the OLD base and must NOT be published to the PR\'s NEW base. Falling through to quarantine; operator can manually push if desired. Salvage-push transcript:" >&2\n'
@@ -176,7 +174,7 @@ def part_10(_v: ScriptVars) -> str:
         # unchanged base. Resolve the sole merge in range and assert
         # ``sidecar_oid`` is in its parent set BEFORE falling into
         # the existing live-base ancestry check; refuse fail-closed
-        # otherwise. Round-3 review HIGH on QTP #1693.
+        # otherwise (QTP #1693).
         '                    local sole_merge="" sole_merge_parents="" sole_merge_check=0\n'
         '                    if sole_merge="$(cd "$WORKTREE_PATH" && git rev-list --merges --max-count=1 "${salvage_tracking_ref}..HEAD" 2>>"$salvage_log")" && [[ -n "$sole_merge" ]]; then\n'
         '                      if sole_merge_parents="$(cd "$WORKTREE_PATH" && git rev-list --parents -n 1 "$sole_merge" 2>>"$salvage_log")"; then\n'
@@ -220,7 +218,7 @@ def part_11(_v: ScriptVars) -> str:
         # absent (expected when fetch failed before creating it); rc>1
         # real git failure (corrupt/permission). Surface a WARNING for
         # rc>1 so operators see why the temp ref was left behind, not
-        # silently skip cleanup (hstack#297 round-6 MEDIUM).
+        # silently skip cleanup (hstack#297).
         '                      local lbr_rc=0\n'
         '                      (cd "$WORKTREE_PATH" && git rev-parse --verify --quiet "$live_base_ref" >/dev/null) 2>>"$salvage_log"\n'
         '                      lbr_rc=$?\n'

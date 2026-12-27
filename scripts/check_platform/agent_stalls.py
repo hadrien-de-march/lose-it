@@ -35,6 +35,7 @@ from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_
 from check_platform.shared_checkout import listed, registered
 
 SECTION: Final = "host"
+PLACE: Final = 210
 ROW: Final = "agent_stalls"
 WINDOW: Final = timedelta(hours=24)
 RECENT: Final = timedelta(hours=1)

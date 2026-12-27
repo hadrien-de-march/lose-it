@@ -29,6 +29,7 @@ from check_platform.github_growth_reads import CORE_CALLS, GRAPHQL_POINTS, Readi
 from check_platform.rows import BOARD_COMMAND, Row, Status, unknown_row
 
 SECTION: Final = "github"
+PLACE: Final = 10
 CONFIG_NAME: Final = ".hstack.yaml"
 REPOSITORY_LIMITS: Final = ("https://docs.github.com/en/repositories/creating-and-managing-repositories/"
                             "repository-limits")

@@ -38,7 +38,7 @@ _HOOK_ACTION="this branch switch"
 # pre-commit.j2 carries, substituted by the same installer. Without them this
 # hook could only ever know the prefix of whoever installed it LAST, and with
 # one absolute ``core.hooksPath`` serving several repos that meant repo B's
-# dangerous flag waived the guard while pushing repo A (review of hstack#1650).
+# dangerous flag waived the guard while pushing repo A (hstack#1650).
 # There is deliberately no peer-prefix list: no peer's flag is ever honoured
 # here, so the hook has no use for one.
 BAKED_SHARED_ROOTS='@@HSTACK_SHARED_ROOTS@@'
@@ -53,7 +53,7 @@ _UNBAKED_SENTINEL="@@HSTACK_SHARED""_ROOTS@@"
 # return code, so a record that stopped resolving -- a moved worktree, a
 # removed symlink, a permission change -- silently degraded attribution to
 # UNKNOWN on every later push, with nothing telling the operator which record
-# or what to repair (round-5 review MEDIUM on hstack#1650). The caller runs
+# or what to repair (hstack#1650). The caller runs
 # this in a command substitution, so stderr is the only channel that reaches
 # the operator.
 _canonical_dir() {
@@ -92,7 +92,7 @@ _prefix_for_checkout() {
     # through to the broad peer-prefix bypass below, where ANY peer prefix's
     # dangerous flag waives THIS repo's protected-branch block. A difference in
     # spelling therefore silently widened the waiver across every repo sharing
-    # one ``core.hooksPath`` (hstack#1650 review HIGH).
+    # one ``core.hooksPath`` (hstack#1650).
     if [ -z "$want_canonical" ]; then
       unresolved=1
       continue
@@ -105,7 +105,7 @@ _prefix_for_checkout() {
       # caller must make: "no records" widens the bypass to every peer prefix,
       # and answering that for a checkout somebody DID bake a record for is
       # how one repo's dangerous flag ends up waiving another repo's
-      # protected-branch block (hstack#1650 review HIGH). The record and the
+      # protected-branch block (hstack#1650). The record and the
       # cause were just named above; this line says what follows from it.
       echo "hstack/${_HOOK_NAME}: WARNING - attribution of this checkout is therefore UNKNOWN and no bypass flag is honoured for ${_HOOK_ACTION}; re-run scripts/activate-safety-hooks.sh from ${baked_prefix}'s checkout at its current location to repair the record." >&2
       unresolved=1
@@ -135,8 +135,8 @@ _dangerous_for_prefix() {
 # Every path that ALLOWS the git operation hands off to a hook the operator chained in
 # ``pre-hstack.d`` -- not just the final one: an early ``exit 0`` (feature
 # branch, detached HEAD, dangerous-mode bypass) would otherwise skip the
-# consumer check on exactly the most ordinary operations (hstack#1650 review
-# HIGH). Installing hstack must ADD a guard, never replace one.
+# consumer check on exactly the most ordinary operations (hstack#1650). Installing
+# hstack must ADD a guard, never replace one.
 _exit_allowing() {
   # A hook in ``pre-hstack.d/<same name>`` -- placed there BY HAND by an
   # operator who decided it does not depend on its location; activation never
@@ -144,7 +144,7 @@ _exit_allowing() {
   # dispatcher that selects which checks to run from ``basename "$0"`` — the
   # ordinary shape for one hook shared across pre-commit/pre-push — matched
   # nothing when it was renamed to ``<name>.pre-hstack`` and silently ran none
-  # of them (review of hstack#1650).
+  # of them (hstack#1650).
   #
   # ``exec -a`` does NOT fix that: for a ``#!`` script the kernel discards the
   # caller's argv[0] and execs the interpreter with the script PATH, so ``$0``

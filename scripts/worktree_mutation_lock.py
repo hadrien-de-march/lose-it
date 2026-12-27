@@ -168,10 +168,9 @@ def _reclaim_and_drain(terminal: tuple[int, int] | None, group: int, signum: int
     the timer. `_remove_slot` reads either as ONE slot's problem and carries on
     deleting later slots.
 
-    Round 4 of this review reclaimed at the post-exit drain and round 5 found
-    the identical hole at the timer-driven one. Every drain therefore goes
-    through here, so a new drain cannot be added without the reclaim
-    (agent-review HIGH on hstack#1802, rounds 4 and 5). The count is pinned by
+    The post-exit drain and the timer-driven one had the identical hole. Every
+    drain therefore goes through here, so a new drain cannot be added without
+    the reclaim (hstack#1802). The count is pinned by
     `test_every_drain_reclaims_the_terminal_first`.
 
     The reclaim is handed to `drain_group` rather than done here, because it
@@ -190,12 +189,12 @@ def _wait_child(child: int, previous_mask: set[int | signal.Signals], timeout: f
     # then interrupts during the drain, the cancellation is the one the caller
     # must act on: `_remove_slot` treats a timeout as one slot's failure and
     # continues deleting later slots, which is precisely what an interrupt is
-    # asking it not to do (agent-review HIGH on hstack#1802).
+    # asking it not to do (hstack#1802).
     #
     # This records only the cancellations the SUPERVISOR receives. A tty Ctrl-C
     # goes to the foreground group, which `_give_terminal` has made the CHILD's,
     # so this handler never runs for it; that case is recovered from the child's
-    # death signal in `classify_completion` (round 3 of the same review).
+    # death signal in `classify_completion`.
     cancelled = [0]
     timeout_signals: set[int] = set()
 
@@ -258,7 +257,7 @@ def _supervise(fd: int, argv: list[str], timeout: float | None = None, *,
             # disconnected terminal raised here REPLACES what the body was
             # returning or raising, so a cancellation became status 1 with no
             # completion record -- recoverable, and then unlocked, against the
-            # invariant at `_abort_unless_shutdown_is_proven` (round-8 HIGH).
+            # invariant at `_abort_unless_shutdown_is_proven`.
             _diagnostic(f"worktree-mutation: cannot restore the terminal after supervising {child}: "
                         f"{exc}; the authoritative outcome is preserved")
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
@@ -382,8 +381,7 @@ def main(argv: list[str]) -> int:
         # BEFORE the RuntimeError handler it is a subclass of, and with its own
         # status: returning 1 here made this indistinguishable from an ordinary
         # failure, which the caller recovers from and then UNLOCKS -- releasing
-        # the mutex for a survivor that is still running (agent-review HIGH on
-        # hstack#1802 round 7).
+        # the mutex for a survivor that is still running (hstack#1802).
         _diagnostic(f"worktree-mutation: {mutex_path()}: {exc}")
         return UNPROVABLE_DRAIN_EXIT
     except (OSError, RuntimeError, ValueError) as exc:

@@ -92,8 +92,8 @@ def escalation_rows(publications: list[JsonObject], head_sha: str, round_no: int
 
     The runner counts the current head as a round whatever its verdict shape
     (``review_round``), so the table ends on that round and its finding
-    (hstack#5461 round 1). The current-head row is built from the verdict the
-    route selected, in both shapes (hstack#5461 round 2). An automated review
+    (hstack#5461). The current-head row is built from the verdict the
+    route selected, in both shapes (hstack#5461). An automated review
     on an EARLIER head stays out, as the runner skips it.
     """
     rows = recorded_rounds(publications)

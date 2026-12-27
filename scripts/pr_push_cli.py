@@ -137,7 +137,7 @@ def cmd_record_push_result(args: argparse.Namespace) -> int:
         # never "the push failed". Warn and exit 0 for every one of them,
         # not just the two named subclasses: a caller that follows
         # `own-pr.md` must never read exit 1 here as "retry the push"
-        # (agent-review MEDIUM — the header comment already promised this
+        # (the header comment already promised this
         # for ALL failures, not only `UnattributableSessionError` and
         # `ConfigUnavailableError`).
         return _warn_not_recorded(str(exc))

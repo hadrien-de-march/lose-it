@@ -91,7 +91,7 @@ def weighted(calls: Iterable[Counts]) -> float:
 class Diagnostics(list[str]):
     """The ONE accumulator of a gate decision: every function that learns something appends it AT THE MOMENT it learns
     it (a skipped line, the cap's source), and EVERY exit of the decision renders the whole list (``decision_warning``),
-    so a later failure never loses an earlier diagnostic (rounds 9-15). The unnamed calls share one summary entry."""
+    so a later failure never loses an earlier diagnostic. The unnamed calls share one summary entry."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -112,7 +112,7 @@ class Diagnostics(list[str]):
     def _render_unnamed(self) -> None:
         if self._slot >= 0:
             self[self._slot] = (f"{len(self.unnamed)} call(s) naming no model are not counted as runs, at "
-                                f"{', '.join(self.unnamed)}")  # EVERY one, never the first (round 32)
+                                f"{', '.join(self.unnamed)}")  # EVERY one, never the first
 
     def cap_source(self, cap: float, source: str) -> None:
         """Note where the cap came from: an unreadable one always; the DEFAULT only on a refusal (``shown``), because
@@ -253,7 +253,7 @@ def settled_run(snapshot: Snapshot, since: float, until: float, cap: float, dead
     set of read files only grows, so it ends; the deadline is checked at every file (review of 594745d19). The files
     read are kept in ``snapshot.history``: the burn reads them too, and nothing else the decision read for another
     reason (a resume's model lookup, the launch search) joins them unless the same candidate rule selects it. Both
-    are keyed by file identity (``Reader.key``), never by path (round 32)."""
+    are keyed by file identity (``Reader.key``), never by path."""
     done: set[Identity | Path] = set()
     sizes: list[float] = []
     fresh = candidates(snapshot, since)
@@ -361,7 +361,8 @@ def once_fit(read: Callable[[], Fit | tuple[float, str]]) -> OnceFit:
 DEADLINE_S = 20.0
 
 
-def decision_deadline() -> float:
+def decision_deadline(seconds: float | None = None) -> float:
     """The ONE place a gate decision's deadline is made (review of 27d3b2c8a): the entry point that starts a decision
-    calls it once and hands the value to every check, so no sibling starts a second clock."""
-    return time.monotonic() + DEADLINE_S
+    calls it once and hands the value to every check, so no sibling starts a second clock. ``seconds``: the shorter
+    share of the runway guard, which runs after those checks and only warns when its time is up."""
+    return time.monotonic() + (DEADLINE_S if seconds is None else seconds)

@@ -65,7 +65,7 @@ POLICY = (
     "leaves: for the Fable pool the lever is the model, never the effort. A launch above medium effort is refused "
     "while the session's overall burn over max(3 h, its median run / the cap) is at or over its /goal's general cap. "
     f"`{BUDGET_KEY} <reason>` passes those two checks, logged. A Fable launch or resume is also refused while the "
-    "account's weekly-limit runway (the gauge's `account` line) is shorter than the hours to its weekly reset; an "
+    "account's weekly-limit runway (the gauge's `account` line) or Fable's own is under the hours to the reset; an "
     f"unknown runway only warns, and `{BUDGET_KEY} <reason>` passes it too, logged. A NEW launch (never a resume) is "
     "held after repeated API 529s (2 in 10 min by default, `agent_hooks.launch_overload`); `Overload override: "
     f"<reason>` passes it, logged. A launch with subagent_type \"{EXEMPT_SUBAGENT_TYPE}\" is exempt: it inherits its "
@@ -277,7 +277,7 @@ def actor_verdict(raw: str, fields: dict[str, object], session: object, audit: P
 
 def runway_verdict(tool_name: str, tool_input: object, session: object, transcript: object,
                    audit: Path) -> tuple[str | None, str]:
-    """Refuses a Fable launch or resume while the account's weekly-limit runway is shorter than the hours to its reset;
+    """Refuses a Fable launch or resume while the general or the Fable weekly limit would end before its reset;
     a runway that ``agent_effort_gate_runway.py`` cannot measure, or a failure of that module, only warns."""
     return fail_open(RUNWAY_MODULE, tool_name, lambda runway: (
         runway.launch_verdict(launch_fields(tool_input), session, audit) if tool_name == GATED_TOOL

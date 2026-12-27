@@ -99,7 +99,7 @@ def _owner_resolvers(
         # repo_root context so a template/package drift that leaves
         # _cli_status.py ahead of codex_own_pr.state is diagnosable
         # — silent fallback is the same hidden-failure class this
-        # whole change is fixing (#449 review MEDIUM).
+        # whole change is fixing (#449).
         print(
             f"NOTE: status owner-resolver import failed "
             f"(repo_root={repo_root!r}): {type(exc).__name__}: {exc}; "
@@ -146,7 +146,7 @@ def _excluded_owner_labels(
     except Exception as exc:  # noqa: BLE001 — keep status alive
             # Surface the diagnostic so a permission/parse error
             # while reading repo identity does not silently
-            # suppress STRANDED markers (#448 review MEDIUM).
+            # suppress STRANDED markers (#448).
         print(
             f"NOTE: status owner-resolve failed for PR #{pr_number} "
             f"head_ref={head_ref!r} repo_root={repo_root!r}: "

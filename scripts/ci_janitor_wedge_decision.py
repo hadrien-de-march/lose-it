@@ -25,8 +25,7 @@ def _decide_not_only_queued(other: list[str]) -> Decision:
     dependencies: nothing will ever satisfy them, so it can never start. That
     argument does not carry to `waiting`, `pending` or `requested` — an
     environment-approval or deployment gate is idle because it is waiting on a
-    HUMAN, and force-cancelling it destroys a run that was about to move
-    (agent-review HIGH).
+    HUMAN, and force-cancelling it destroys a run that was about to move.
 
     An ALLOWLIST, not a denylist: GitHub may add a status tomorrow, and the
     safe default for an unknown one is "it might still progress". Enumerating

@@ -150,7 +150,7 @@ def positional_files(tracked: Sequence[str], roots: Roots) -> frozenset[str]:
     of a test file (pytest loads conftests from the rootdir down and imports a
     test's whole package chain), plus any under a test root. One classification
     for both the universe and the invisible-consumer rule: an ancestor above
-    the configured root escaped both (#2261 round 14).
+    the configured root escaped both (#2261).
     """
 
     test_dirs = {str(parent) for path in tracked if is_test_file(path, roots) for parent in PurePosixPath(path).parents}
@@ -187,7 +187,7 @@ def build_universe(repo_root: Path, tracked: Iterable[str], roots: Roots) -> Uni
     (a test, a conftest, a helper under ``tests/unit-tests/``) is parsed with no
     package anchor and joins the closure through its own imports; skipped for
     lacking a name, it would silently never be selected, and a conftest there
-    would escape the reached-conftest rule (review HIGHs on #2261, rounds 1-2).
+    would escape the reached-conftest rule (#2261).
     A relative import in such a file has no anchor and is refused.
     """
 
@@ -225,13 +225,13 @@ def build_universe(repo_root: Path, tracked: Iterable[str], roots: Roots) -> Uni
 def invisible_consumer_files(reached: set[str], universe: Universe, roots: Roots, plugins: set[str]) -> list[str]:
     """Reached files whose effect on tests travels WITHOUT an import a closure can follow.
 
-    The class, enumerated rather than grown one site per review round (review
-    HIGHs on #2261, rounds 1-3). Pytest runs code for a test that never imports
-    it in exactly these ways, so a change reaching any of them is FULL_SHARDS:
+    The class, enumerated rather than grown one site per review round (#2261).
+    Pytest runs code for a test that never imports it in exactly these ways, so
+    a change reaching any of them is FULL_SHARDS:
 
     * ``conftest.py`` -- its fixtures and hooks reach every test below it;
     * a test package's ``__init__.py`` -- executed at collection; both of these
-      in or ABOVE a test root (:func:`positional_files`, round 14);
+      in or ABOVE a test root (:func:`positional_files`);
     * a PLUGIN module -- loaded by name through ``pytest_plugins`` or ``-p`` --
       and every package ``__init__`` above it, which loading it executes;
     * a non-test file with NO dotted name -- imported through ``sys.path`` tricks.

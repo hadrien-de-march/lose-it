@@ -371,7 +371,7 @@ def read(ctx: Context) -> Reading:
     tip_run, legacy = _as_in_flight(raw.get("tip_run"), ZoneInfo(ctx.board.timezone), tip if hit else "")
     unlinked = cached_pairs(raw, COMMAND, "tip_unlinked")
     rejected, unclocked = cached_pairs(raw, COMMAND, "tip_rejected"), cached_pairs(raw, COMMAND, "tip_unclocked")
-    # Every run the reading names is logged on every reading, a cache hit included (hstack#5058, round 2 of #5163).
+    # Every run the reading names is logged on every reading, a cache hit included (hstack#5058, #5163).
     for pairs, words in ((tip_red, "completed {}, so no tip run earns the grace"), (unlinked, "is {}, named without a "
                          "link"), (rejected, "lists status {}, not an in-flight status"), (unclocked, "earns no grace: {}")):
         for url, why in pairs:

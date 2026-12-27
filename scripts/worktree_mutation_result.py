@@ -29,7 +29,7 @@ class IncompleteCapture(subprocess.SubprocessError):
     descendant still holds, and it used to report that as an ordinary return.
     An exit-zero command then looked like one that printed only what had been
     read so far -- `_prune_one_repo` counted zero pruned entries and reported
-    OK (agent-review MEDIUM on hstack#1802, hstack#1816). Carrying the partial
+    OK (hstack#1802, hstack#1816). Carrying the partial
     output in an exception keeps what was read AND makes the gap a failure.
     `cmd`/`returncode` are filled in by `completed_result` once the record
     says how the command ended.
@@ -123,7 +123,7 @@ def classify_completion(received: int, cancelled: int, result: int, group: int,
     `_remove_slot` treats a timeout as one slot's ordinary failure and goes on
     to delete later slots, which is the opposite of what the interrupt asked
     for. Cancellation therefore takes precedence over the timer here
-    (agent-review HIGH on hstack#1802).
+    (hstack#1802).
 
     ``timeout_signals`` is what the drain ACTUALLY sent, and it is deliberately
     REQUIRED rather than defaulted. An omitted set reads as "the drain sent
@@ -138,7 +138,7 @@ def classify_completion(received: int, cancelled: int, result: int, group: int,
         # made the child's -- so the supervisor's handler never runs and
         # `cancelled` stays zero. The command's death signal is then the only
         # record that it happened, and a signal this drain never sent cannot
-        # have come from the drain (agent-review HIGH on hstack#1802, round 3).
+        # have come from the drain (hstack#1802).
         cancelled = cancelled or -result
     if cancelled:
         if received == signal.SIGALRM:
@@ -182,7 +182,7 @@ def _stop_capture(child: subprocess.Popen[str], diagnose: Callable[[str], None],
     an unprovable drain, where the message says WHY, `/bin/ps` not answering or
     the fork cap -- an empty capture silently suppressed it. Everything read
     before the descendant wedged the pipe is real output that was already in
-    hand (agent-review MEDIUM on hstack#1802).
+    hand (hstack#1802).
     """
     close_capture(child)
     diagnose(f"worktree-mutation: supervisor {child.pid} {reason}")
@@ -198,7 +198,7 @@ def communicate_while_supervised(child: subprocess.Popen[str],
     still holds the inherited stdout and stderr, so EOF never arrives and the
     caller waits on a process nothing is going to stop. The timeout mechanism
     died with the supervisor, so nothing else bounds that wait either
-    (agent-review HIGH on hstack#1802).
+    (hstack#1802).
 
     While the supervisor is alive its own timer is the bound and this simply
     keeps reading. Once it is gone, a short grace lets a normal exit flush, and

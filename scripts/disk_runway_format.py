@@ -6,17 +6,17 @@ sample is, or which records may expire. A record is the bytes between two LF byt
 :meth:`str.splitlines`, which also splits on U+2028 inside a JSON string), numbered and decoded alone; every field,
 ``version`` included, is required.
 
-THE INPUT CONTRACT (round 10), enforced in ONE place per kind, imported by the writer and the board alike:
+THE INPUT CONTRACT, enforced in ONE place per kind, imported by the writer and the board alike:
 
-- **control characters** (round 15): a path or a record's string field (host, volume, ts) with a NUL or other control
+- **control characters**: a path or a record's string field (host, volume, ts) with a NUL or other control
   character is malformed on both sides, never stripped.
 - **paths** (ledger, volume): :func:`resolve_path`: ``~`` expanded (an unexpanded ``~user`` refused), absolute (a
   relative path refused), resolved (each symlink followed before the ``..`` after it). THE LEDGER SPELLING RULE
-  (round 35, ending 34 rounds of one spelling at a time): a LEDGER spelling (the writer's ``--ledger``, the board's
+  (ending 34 rounds of one spelling at a time): a LEDGER spelling (the writer's ``--ledger``, the board's
   config), in its raw text AND every symlink target met while walking it, is refused before anything is created when
   it has a ``..`` component, ends in ``/`` or ``.``, or needs more than :data:`MAX_HOPS` symlink hops (for every
   path, a walk out of hops is a refusal, never a partial walk read as success). Volumes keep the rules before it.
-- **messages** (round 35): every refusal names its CAUSE first and the spelling or path last, once, so the board's
+- **messages**: every refusal names its CAUSE first and the spelling or path last, once, so the board's
   400-character cut keeps WHY (:func:`cause_first` orders an ``OSError``).
 - **file kinds**: the ledger and its lock are a regular file or absent (:func:`require_regular`, ``lstat`` first; any
   other ``OSError`` propagates by its type); every open is :func:`open_nofollow` (``O_NOFOLLOW | O_NONBLOCK``, the
@@ -28,7 +28,7 @@ THE INPUT CONTRACT (round 10), enforced in ONE place per kind, imported by the w
   ``disk_runway_warn_hours`` / ``disk_runway_fail_hours`` 1..:data:`MAX_HOURS`, ``free_bytes`` / ``floor_bytes``
   0..:data:`MAX_BYTES`, so everything the board divides or formats stays finite.
 
-THE TRUST MODEL (round 27, the audit), each guarantee held by one function of this module:
+THE TRUST MODEL: each guarantee held by one function of this module:
 
 - **G1, one rule per input**: the writer and the board accept or refuse a path (:func:`resolve_path`: the spelling
   rules on the text and its resolved target; nothing after an existing non-directory in the RAW text, symlink
@@ -85,7 +85,7 @@ def _check_spelling(text: str, subject: str) -> None:
 
 #: The symlink hops a walk may follow (Linux's own limit); one more is a refusal, never a partial walk.
 MAX_HOPS = 40
-#: The LEDGER SPELLING RULE, the cause every one of its refusals leads with (round 35).
+#: The LEDGER SPELLING RULE, the cause every one of its refusals leads with.
 LEDGER_RULE = "a ledger is a file, so its spelling must not contain a '..' component nor end in '/' or '.'"
 
 
@@ -140,9 +140,9 @@ def resolve_path(text: str, home: Path | None = None, file: bool = False) -> Pat
                          f"from each directory): {text!r}")
     if file:
         _refuse_parent_step(expanded.split("/"), "in its text", text)
-    try:  # EVERY filesystem call of the resolver runs inside this handler (round 33), and the walk is the only one
+    try:  # EVERY filesystem call of the resolver runs inside this handler, and the walk is the only one
         physical, last = _refuse_component_after_file(expanded, text, file)
-    except OSError as exc:  # an EIO on a link read surfaces here, never a different path (round 39)
+    except OSError as exc:  # an EIO on a link read surfaces here, never a different path
         raise ValueError(f"cannot be resolved ({type(exc).__name__}: {exc.strerror or exc}): {text!r}") from exc
     if file and last in ("", "."):
         raise ValueError(f"{LEDGER_RULE}; it ends in {last or '/'!r}: {text!r}")
@@ -258,7 +258,7 @@ def check_reserved_name(ledger: Path) -> None:
 
 
 def read_ledger_bytes(path: Path) -> bytes | None:
-    """The bytes of ``path``, a :func:`resolve_path` result (never resolved again here, round 39: a link is a refused
+    """The bytes of ``path``, a :func:`resolve_path` result (never resolved again here: a link is a refused
     kind), ``None`` when absent; a non-regular file raises ``ValueError`` without ever blocking."""
     check_reserved_name(path)
     present = require_regular(path, single_name=True)  # same order as the writer: ledger first, then its lock
@@ -297,7 +297,7 @@ def _instant(raw: object) -> datetime:
     text = _text(raw, "ts")
     if _INSTANT.fullmatch(text) is None:
         raise ValueError(f"timestamp {raw!r} is not YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DDTHH:MM:SS.ffffffZ (UTC)")
-    try:  # the grammar passes an impossible date (Feb 30): the refusal names the field and the value (round 39)
+    try:  # the grammar passes an impossible date (Feb 30): the refusal names the field and the value
         at = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ" if "." in text else "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
         raise ValueError(f"ts is not a calendar date ({exc}), got {text!r}") from None

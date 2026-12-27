@@ -86,7 +86,7 @@ class PoolPrefixUnresolvedError(RuntimeError):
     BaseException, so raising it from inside a yield walked straight past the
     claim rollback handler: the lease had already been persisted, the rollback
     never ran, and the caller was left with a durable token-protected lease
-    whose token was never printed (hstack#1508 review HIGH). Raised here,
+    whose token was never printed (hstack#1508). Raised here,
     caught with the other yield failures, and mapped to
     EXIT_POOL_PREFIX_UNRESOLVED at the CLI boundary.
     """
@@ -313,7 +313,7 @@ _POOL_PREFIX_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 # C-locale resolver leaves untouched and then REJECTS. Normalizing with anything
 # wider than ASCII therefore accepts a namespace the declaration never validly
 # named, which is the divergence this whole path exists to close
-# (hstack#1549 review round 2 HIGH).
+# (hstack#1549).
 _ASCII_UPPERCASE = str.maketrans(
     "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
@@ -331,14 +331,14 @@ def _declared_pool_env_prefix(base_env: dict[str, str]) -> tuple[str, str] | Non
     the higher one is unusable — it fails — so a path that fell through would
     return ``KLLM`` where the resolver refuses on ``HOST_CI_ENV_PREFIX=9bad``,
     resolving a different pool than the maintainer child on a host that sets both
-    (hstack#1549 review HIGH). Emptiness, not blankness, is the test for the same
+    (hstack#1549). Emptiness, not blankness, is the test for the same
     reason: ``${VAR:-…}`` treats ``"   "`` as set, and the resolver then rejects
     it rather than moving on.
 
     The names come from ``POOL_PREFIX_ENV_NAMES`` — the same tuple the claim path
     pins on a child, guarded by the resolver-sync test — rather than a second
     literal beside it. Two copies of one precedence chain drift apart silently,
-    and only one of them was under test (hstack#1549 review round 2 MEDIUM).
+    and only one of them was under test (hstack#1549).
     """
     for name in POOL_PREFIX_ENV_NAMES:
         declared = base_env.get(name, "")

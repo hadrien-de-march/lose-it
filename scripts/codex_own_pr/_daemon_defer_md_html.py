@@ -28,11 +28,10 @@ if "_exec_source_part" not in globals():
 # such a block as raw HTML -- Markdown inside it is NOT processed, so a
 # ``## Source MEDIUM findings`` written inside ``<div>`` ... ``</div>`` is
 # literal text to the reader and no heading. Hiding ``<pre>``/``<code>`` only
-# (round-10 and round-15 of hstack#1566) was a tag list, and the round-22 review
-# named the next tag the list lacked. The spec is finite where a list is not:
-# kinds 1-5 are opened by a fixed prefix, kind 6 by one of the block-level tag
-# names below, and kind 7 by ANY other complete tag standing alone on its line.
-# Nothing is left to enumerate.
+# (hstack#1566) was a tag list, and a list always lacks the next tag. The spec
+# is finite where a list is not: kinds 1-5 are opened by a fixed prefix, kind 6
+# by one of the block-level tag names below, and kind 7 by ANY other complete
+# tag standing alone on its line. Nothing is left to enumerate.
 #
 # The cost asymmetry every remover in this file shares: a block recognised
 # where GitHub would not recognise one hides real prose and costs a duplicate
@@ -54,14 +53,14 @@ _HTML_BLOCK_KIND6_TAGS = frozenset((
 # operator_signoff verified against the renderer) and CommonMark 0.31's
 # (``search``, which replaced it): hiding is the safe direction, and a tag in
 # either spec is a block to some renderer. Omitting ``source`` let a multiline
-# ``<source ...>`` opener hide the tracker shape (round-35 review of
-# hstack#1566); a test pins every name in operator_signoff's list.
-# Kind 1 here covers script/style/textarea ONLY. ``<pre>`` (and the inline
-# ``<code>``) stay with the nesting-aware parser below: the spec ends a kind-1
-# block at the FIRST closing tag, but the rendered DOM NESTS, and the round-13
-# case -- ``<pre>outer<pre>inner</pre>`` followed by a heading and ``</pre>`` --
-# really shows that heading as code. The counter models the DOM; the spec
-# boundary would under-hide it.
+# ``<source ...>`` opener hide the tracker shape (hstack#1566); a test pins
+# every name in operator_signoff's list. Kind 1 here covers
+# script/style/textarea ONLY. ``<pre>`` (and the inline ``<code>``) stay with
+# the nesting-aware parser below: the spec ends a kind-1 block at the FIRST
+# closing tag, but the rendered DOM NESTS, and the nested case --
+# ``<pre>outer<pre>inner</pre>`` followed by a heading and ``</pre>`` -- really
+# shows that heading as code. The counter models the DOM; the spec boundary
+# would under-hide it.
 _HTML_BLOCK_KIND1_START_RE = re.compile(r"<(?P<tag>pre|script|style|textarea)(?=[ \t>]|$)", re.IGNORECASE)
 _HTML_BLOCK_KIND4_START_RE = re.compile(r"<![A-Za-z]")
 _HTML_BLOCK_TAG_NAME_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9-]*)(?=[ \t/>]|$)")
@@ -83,8 +82,7 @@ def _html_block_end_condition(
     interrupt one, kind 7 cannot (CommonMark 4.6) -- ``Preamble`` + a custom
     tag alone on the next line + a heading renders the heading (measured with
     the /markdown API, 2026-08-21), and reading the tag as a block hid a real
-    tracker's heading and filed a duplicate beside it (round-49 review of
-    hstack#1566).
+    tracker's heading and filed a duplicate beside it (hstack#1566).
 
     Returns ``(ends, inclusive)``: ``ends`` is a predicate over a line, true on
     the line that ends the block; ``inclusive`` says whether that ending line
@@ -102,7 +100,7 @@ def _html_block_end_condition(
         # The block ends at the closing tag of the tag that OPENED it -- the
         # spec end condition is per tag, and a single any-of-three pattern let
         # ``<script>`` ... ``</style>`` expose the rest of the script block
-        # early (round-25 review of hstack#1566).
+        # early (hstack#1566).
         closer = re.compile(r"</" + re.escape(kind1.group("tag")) + r">", re.IGNORECASE)
         return (lambda candidate: bool(closer.search(candidate))), True
     if rest.startswith("<!--"):
@@ -121,8 +119,8 @@ def _html_block_end_condition(
     # its line opens a kind-7 block, the open ``<code>`` included: GitHub
     # renders the lines after it as raw text up to the blank line, the
     # ``</code>`` and a heading among them (measured with the /markdown API,
-    # 2026-08-21: round-38 review of hstack#1566 for ``<code/>``, round-44
-    # for ``<code>``). ``<pre>`` is kind 1 above and ends at its closer.
+    # 2026-08-21: hstack#1566, for ``<code/>`` and ``<code>``). ``<pre>`` is
+    # kind 1 above and ends at its closer.
     if paragraph_open:
         return None
     if named is not None and _HTML_BLOCK_KIND7_RE.match(rest) and not _owned_tag(rest, named.group(1)):
@@ -148,7 +146,7 @@ class _OwnedTagPairing:
     def outside_comments(self, line: str) -> str:
         # A tag inside an HTML comment opens and closes nothing -- the inline
         # parser ignores it too -- and a comment may run on across lines
-        # (round-40 review of hstack#1566).
+        # (hstack#1566).
         out: list[str] = []
         cursor = 0
         while True:
@@ -171,7 +169,7 @@ class _OwnedTagPairing:
             # cannot interrupt a paragraph, so it opens no block and pairs with
             # nothing. ``Preamble`` then ``<code>`` then a bare ``</code>`` still
             # starts the block at the CLOSER, which makes the heading after it
-            # literal (measured 2026-08-21; round-76 review of hstack#1566). The
+            # literal (measured 2026-08-21; hstack#1566). The
             # comment state above is still updated, because a comment opened here
             # runs on into later lines.
             return
@@ -180,7 +178,7 @@ class _OwnedTagPairing:
             # inline opener never pairs with a block-level closer: GitHub reads
             # ``\\\\<code>`` -- an escaped backslash then a real tag -- as a
             # paragraph, and still starts a type-7 block at the later bare
-            # ``</code>`` (measured 2026-08-21; round-73 review of hstack#1566).
+            # ``</code>`` (measured 2026-08-21; hstack#1566).
             return
         for tag in _OWNED_TAG_RE.finditer(visible):
             if tag.group("self"):
@@ -220,7 +218,7 @@ def _outside_html_blocks(body: str) -> str:
             # A closing owned tag alone on its line with NO open tag pending
             # pairs with nothing: CommonMark starts a kind-7 block there and
             # GitHub renders the lines up to the blank one as raw text (measured
-            # 2026-08-21; round-39 review of hstack#1566). A paired closer stays
+            # 2026-08-21; hstack#1566). A paired closer stays
             # with the nesting parser that pairs it.
             condition = (lambda candidate: not candidate.strip()), False
         if condition is None:
@@ -245,7 +243,7 @@ def _outside_html_blocks(body: str) -> str:
 # an ATX heading, a blockquote, a list item or a thematic break -- after each
 # of these GitHub starts a kind-7 block on the next line (measured 2026-08-21).
 # A bare ``-`` or ``1.`` is an EMPTY list item and closes the paragraph the
-# same way (measured; round-51 review of hstack#1566).
+# same way (measured; hstack#1566).
 _NOT_PARAGRAPH_TEXT_RE = re.compile(
     r"^(?:[ \t]*$| {4,}|\t| {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)"
     r"|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$))"
@@ -259,13 +257,13 @@ def _paragraph_text_line(line: str) -> bool:
 
 # A Setext level-1 underline: it CLOSES the paragraph above it as a heading,
 # and a kind-7 tag on the next line starts a block; alone, with no paragraph
-# open, the same line IS a paragraph (both measured 2026-08-21; round-50
-# review of hstack#1566). The level-2 underline is a thematic-break shape and
-# already not paragraph text.
+# open, the same line IS a paragraph (both measured 2026-08-21; hstack#1566).
+# The level-2 underline is a thematic-break shape and already not paragraph
+# text.
 _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}[=-]+[ \t]*$")
 # An EMPTY list marker cannot interrupt an open paragraph: ``Preamble`` then
 # ``1.`` (or ``*``/``+``) is one paragraph and the line after it is still in it
-# (measured 2026-08-21; round-68 review of hstack#1566). With NO paragraph open
+# (measured 2026-08-21; hstack#1566). With NO paragraph open
 # the same line opens an empty list item, which the interrupter grammar already
 # says. ``-`` is NOT here: alone under a paragraph it is a Setext underline
 # (measured), which closes the paragraph as a heading.
@@ -316,7 +314,7 @@ def _unclosed_owned_openers(block: list[str]) -> str:
     not close keeps rendering what FOLLOWS the block as code: ``<pre>``,
     ``outer``, ``<pre>inner</pre>`` is one kind-1 block (it ends at the first
     closer line) and GitHub shows the heading after it inside the outer
-    ``<pre>`` (measured 2026-08-21; the round-13 nesting case). The block is
+    ``<pre>`` (measured 2026-08-21; the nested case). The block is
     gone from the text, so its net openers stand in for it on the line it
     leaves behind, and the nesting parser hides the rest as it does for any
     unclosed opener. A block that CLOSES more than it opens -- a stray
@@ -327,7 +325,7 @@ def _unclosed_owned_openers(block: list[str]) -> str:
     # Counted over the block's JOINED text: an open tag may span lines --
     # ``<pre``, newline, ``class="x">`` is one tag, and the kind-1 block it
     # starts ends at the first closer line, leaving the outer ``<pre>`` open
-    # in the DOM (measured 2026-08-21; round-51 review of hstack#1566) -- so
+    # in the DOM (measured 2026-08-21; hstack#1566) -- so
     # a line-by-line count missed it and exposed the heading after the block.
     text = _HTML_COMMENT_RE.sub(" ", "\n".join(block))
     pending: dict[str, int] = {}
@@ -348,5 +346,5 @@ def _unclosed_owned_openers(block: list[str]) -> str:
 # OPTIONAL in this pattern, so a stray opener hides everything after it. That
 # is the SAFE direction, exactly as for an unclosed fence: the issue is simply
 # not adopted, which costs a duplicate tracker rather than destroying writing
-# that belongs to someone else (hstack#1566 review HIGH, round 2).
+# that belongs to someone else (hstack#1566).
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)

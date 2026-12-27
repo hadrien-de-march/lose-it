@@ -30,7 +30,6 @@ Guard tests: tests/test_check_platform_machine_share_watch.py
 
 from __future__ import annotations
 
-import fcntl
 import importlib
 import json
 import sys
@@ -42,12 +41,14 @@ from pathlib import Path
 from check_platform import actor_budget_remote_rows, actor_budget_rows
 from check_platform.context import Context
 from check_platform.machine_config import THIS_HOST
-from check_platform.programme_ping import EXIT_DEFERRED, PingError, room_poster, write_state
+from check_platform.programme_ping import PingError, room_poster, write_state
 from check_platform.room_listener_config import RoomListener
 from check_platform.rows import Row, Status
+from check_platform.watch_state import forget, remove, under_lock
 
 STATE_NAME = "machine-share-watch.json"
 LOCK_NAME = "machine-share-watch.lock"
+WATCH = "machine share watch"
 SCHEMA = 1
 LINE_CHARS = 190  #: the room's readability lint refuses a line over 200 characters
 PROJECTS_SHOWN = 8
@@ -202,15 +203,6 @@ def tick(rows: Sequence[Row], opened: Mapping[str, Mapping[str, object]], found:
     return kept, sent, failures
 
 
-def _forget(path: Path) -> int:
-    """What a tick that finds the watch off does with the state file, damaged or not; the caller holds the lock."""
-    if path.exists():
-        path.unlink()
-        print(f"machine share watch off: {path} removed, so an episode left open does not silence the next one",
-              file=sys.stderr)
-    return 0
-
-
 def _locked(path: Path, ctx: Context, post: Post) -> int:
     rows = actor_budget_rows.collect(ctx) + actor_budget_remote_rows.collect(ctx)
     blind = [row for row in rows if row.id in READERS and row.status is Status.UNKNOWN]
@@ -218,7 +210,7 @@ def _locked(path: Path, ctx: Context, post: Post) -> int:
         raise PingError("; ".join(f"{row.id}: {row.value}" for row in blind))
     found = measures(rows, ctx.now)
     if not found:
-        return _forget(path)  # no actor budget is declared here
+        return remove(path, WATCH)  # no actor budget is declared here
     kept, sent, failures = tick(rows, load_open(path), found, post,
                                 lambda instant: actor_budget_rows.local_time(ctx, instant))
     write_state(path, {"schema": SCHEMA, "measured_at": ctx.now.isoformat(), "open": kept})
@@ -228,26 +220,15 @@ def _locked(path: Path, ctx: Context, post: Post) -> int:
     return 1 if failures else 0
 
 
-def _under_lock(state_dir: Path, work: Callable[[Path], int]) -> int:
-    """``work`` on the state file while this tick holds the watch's lock; 75 when another tick holds it."""
-    state_dir.mkdir(parents=True, exist_ok=True)
-    with (state_dir / LOCK_NAME).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("machine share watch deferred: another tick holds its lock", file=sys.stderr)
-            return EXIT_DEFERRED
-        return work(state_dir / STATE_NAME)
-
-
 def board_tick(state_dir: Path, ctx: Context, listeners: Sequence[RoomListener]) -> int:
     """The archive tick's watch: one tick, or without a room off, said on stderr, and its state file removed."""
     try:
         if not listeners:
             print("machine share watch off: no check_platform.room_listeners entry names a room", file=sys.stderr)
-            return _under_lock(state_dir, _forget) if (state_dir / STATE_NAME).exists() else 0
+            return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
         poster, member = room_poster(listeners[0]), listeners[0].member
-        return _under_lock(state_dir, lambda path: _locked(path, ctx, lambda text: poster(member, text)))
+        return under_lock(state_dir / STATE_NAME, LOCK_NAME, WATCH,
+                          lambda path: _locked(path, ctx, lambda text: poster(member, text)))
     except Exception as exc:  # noqa: BLE001 - the archive is done: name the failure and exit non-zero, no traceback
         print(f"machine share watch FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

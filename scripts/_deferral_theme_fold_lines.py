@@ -143,7 +143,7 @@ def findings_of(section_text: str) -> str:
 
 
 def _names(line: FoldLine, section: Section) -> bool:
-    # The exact stored SHA: a shared prefix of two rounds of one parent must never cover both (round 1 MEDIUM).
+    # The exact stored SHA: a shared prefix of two rounds of one parent must never cover both.
     return line.parent == section.parent and section.source_sha == line.source_sha
 
 

@@ -2,7 +2,7 @@
 """HOW a deferral tracker was closed, for ``audit_deferral_trackers``.
 
 Split out of ``deferral_tracker_probe`` when that module crossed the 400-line
-budget (review of hstack#1576). The seam is the one the audit already works
+budget (hstack#1576). The seam is the one the audit already works
 in two steps: FIND the trackers, then ask of each how it was closed. This is
 the second step.
 
@@ -12,7 +12,7 @@ type. Each closer type is then a module of its own, on the seam the closure
 categories already draw: ``deferral_commit_closure`` for a Commit closer and
 ``deferral_pull_request_closure`` for a PullRequest one. Each of those asks a
 different question of a different connection, and keeping both here put this
-file back over the 400-line budget (round-18 review of hstack#1576).
+file back over the 400-line budget (hstack#1576).
 
 Everything here imports from ``deferral_tracker_probe``,
 ``deferral_closure_fetch`` and the two closer modules, and none of them imports
@@ -93,11 +93,11 @@ def classify_closure(repo: str, number: int) -> Closure:
 def _no_readable_closure(repo: str, number: int, reopened_at: str) -> AuditError:
     """The refusal for a CLOSED issue whose timeline explains no closure.
 
-    Split out of ``_strongest_closer`` for the 30-line cap (review of
-    hstack#1576). Two messages rather than one, because the two states are
-    genuinely different evidence: an empty timeline is an unreadable response,
-    while a timeline whose every closure predates the last reopen says the
-    issue was closed AFTER that reopen by an event this probe never saw.
+    Split out of ``_strongest_closer`` for the 30-line cap (hstack#1576). Two
+    messages rather than one, because the two states are genuinely different
+    evidence: an empty timeline is an unreadable response, while a timeline
+    whose every closure predates the last reopen says the issue was closed
+    AFTER that reopen by an event this probe never saw.
     """
     if reopened_at:
         return _unreadable(
@@ -130,8 +130,8 @@ def _strongest_closer(
     open that the previous closure did not settle the matter, so evidence from
     before it is spent: a tracker closed by a merged fix PR, reopened because
     that fix was incomplete, then closed by hand with nothing landed used to
-    report ``pull-request`` and exit clean over a dropped deferral (review of
-    hstack#1576, filed across four rounds).
+    report ``pull-request`` and exit clean over a dropped deferral
+    (hstack#1576).
 
     This does NOT reverse what this PR set out to pin. The promise is that a
     merged fix PR survives any number of later closures, and it still does --
@@ -150,7 +150,7 @@ def _strongest_closer(
     anyway was a real hole: a tracker closed by a commit and acknowledged, then
     reopened and manually closed, still reported the old ``commit-closer``
     fingerprint, so the acknowledgement granted for it matched and the audit
-    exited clean over a closure nobody had looked at (review of hstack#1576).
+    exited clean over a closure nobody had looked at (hstack#1576).
     The newest problem is the one a reader has to answer for.
 
     Within a kind the LATEST event wins for the same reason: ``setdefault`` kept
@@ -165,7 +165,7 @@ def _strongest_closer(
         # decoded. Decoding first meant an unreadable event the reopen had
         # already disowned raised and killed the whole audit -- the run
         # exiting 2 over evidence it was about to discard, while the current
-        # closure sat there readable (round-20 review). Nothing that fails
+        # closure sat there readable. Nothing that fails
         # this test is looked at any further.
         key = (_closed_at_of(repo, number, node), index)
         if key <= reopen_key:
@@ -193,7 +193,7 @@ def _last_reopen_key(
     resolution, so a close, a reopen and a manual close inside one second all
     carry the same value: every closure then compared ``<=`` the reopen, all of
     them were discarded as superseded, and the audit raised over a tracker
-    whose current closure was sitting right there (round-20 review).
+    whose current closure was sitting right there.
 
     No comparison on that value fixes it -- the value does not distinguish the
     events -- so this adds the one other signal the response carries: GitHub
@@ -221,7 +221,7 @@ def _closer_actor(repo: str, number: int, actor_node: object) -> str:
     ``None`` is legitimate -- GitHub reports a deleted or app actor that way,
     and the audit says "an unknown actor". Anything ELSE is a response this
     probe could not read, and coercing it produced a report naming a
-    fabricated actor at exit 1 instead of exit 2 (review of hstack#1576).
+    fabricated actor at exit 1 instead of exit 2 (hstack#1576).
     """
 
     if actor_node is None:
@@ -247,9 +247,9 @@ def _closure_of_event(
 
     Every branch carries the event's IDENTITY -- its instant and its node id --
     alongside its classification, because an acknowledgement is granted for one
-    close event and the classification alone cannot say which (round-18 review
-    of hstack#1576). The id is read once, here, so no classifier below can
-    return a closure that names an instant without the event that produced it.
+    close event and the classification alone cannot say which (hstack#1576).
+    The id is read once, here, so no classifier below can return a closure that
+    names an instant without the event that produced it.
     """
     if not isinstance(node, dict):
         raise _unreadable(repo, number, f"a ClosedEvent node is {node!r}, expected an object")
@@ -269,8 +269,7 @@ def _closure_of_event(
         # An absent or non-string __typename is an unreadable RESPONSE, not an
         # unfamiliar closer. Falling through reported it as an other-closer
         # FINDING at exit 1, which says "this tracker was closed oddly" when
-        # the truth is that the probe could not read the reply (review of
-        # hstack#1576).
+        # the truth is that the probe could not read the reply (hstack#1576).
         raise _unreadable(repo, number, f"a ClosedEvent closer reports __typename={typename!r}")
     if typename == "Commit":
         return _commit_closure(

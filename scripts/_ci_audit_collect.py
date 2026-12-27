@@ -2,7 +2,7 @@
 """Running a ``--collect``: the lock, the journal, and the recovery.
 
 Split out of ``ci_audit_fragments`` when that file crossed the 400-line
-budget (review of hstack#1604). The entry point keeps argument parsing and
+budget (hstack#1604). The entry point keeps argument parsing and
 the read-only modes; everything that MUTATES the audit lives here, which is
 also where every crash-safety concern ended up.
 
@@ -81,7 +81,7 @@ def _collect_lock(audit_path: Path) -> Iterator[None]:
     outright -- A reads the audit, B folds and deletes ITS fragment, A writes
     its own snapshot back over B's result, and B's fragment is already gone.
     The atomic rename protects a single write from truncation; it cannot
-    protect a sequence from another writer (review of hstack#1604).
+    protect a sequence from another writer (hstack#1604).
 
     The lock is taken on a dedicated file BESIDE the audit, and that detail is
     load-bearing twice over.
@@ -94,9 +94,9 @@ def _collect_lock(audit_path: Path) -> Iterator[None]:
     is held on an INODE, and ``write_atomic`` finishes with a rename that
     replaces the audit's inode -- so a second collector arriving mid-run
     locked the NEW inode, sailed past a lock the first collector was still
-    holding on the old one, and folded the same fragments twice (review of
-    hstack#1604). This file is created once and never replaced, so its inode
-    is stable for the whole critical section.
+    holding on the old one, and folded the same fragments twice
+    (hstack#1604). This file is created once and never replaced, so its
+    inode is stable for the whole critical section.
     """
 
     lock_path = audit_path.with_name(f"{audit_path.name}.collect-lock")
@@ -105,7 +105,7 @@ def _collect_lock(audit_path: Path) -> Iterator[None]:
     # so a symlink at this path locks the inode it POINTS AT -- and if that is
     # the audit, ``write_atomic``'s rename replaces the locked inode and the
     # next collector locks the new one, which is exactly the double-fold this
-    # separate file was introduced to stop (review of hstack#1604). A symlink
+    # separate file was introduced to stop (hstack#1604). A symlink
     # here fails with ELOOP and is reported, not followed.
     try:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -143,7 +143,7 @@ def _collect(audit_path: Path, fragments_dir: Path) -> int:
     # whose audit document had been deleted reported a clean no-op and exited
     # 0 -- the broken state hidden behind the very command that would have
     # named it, and automation reading the exit code told nothing was wrong
-    # (review of hstack#1604).
+    # (hstack#1604).
     _require_audit_document(audit_path)
     if not fragment_paths(fragments_dir) and not has_journal:
         print(f"ci_audit_fragments: no fragments under {fragments_dir}; nothing to collect.")
@@ -164,9 +164,9 @@ def _read_and_digest(paths: list[Path]) -> tuple[dict[str, str], dict[str, bytes
     window -- original bytes at the first hash, a replacement during grouping,
     the original restored before the second hash. The comparison passed while
     the REPLACEMENT was folded and journalled under the original digest, so the
-    delete pass then matched and removed the fragment (agent-review HIGH on
-    #1604). Returning the bytes closes it by construction rather than narrowing
-    it: what is folded IS what was hashed.
+    delete pass then matched and removed the fragment (#1604). Returning the
+    bytes closes it by construction rather than narrowing it: what is folded IS
+    what was hashed.
     """
 
     digests: dict[str, str] = {}
@@ -177,7 +177,7 @@ def _read_and_digest(paths: list[Path]) -> tuple[dict[str, str], dict[str, bytes
         # than vanishing from the walk. This runs BEFORE classification, so it
         # was the first thing to touch such an entry -- and opening a FIFO
         # nobody writes to blocks forever, taking the whole --collect with it
-        # instead of reporting a malformed fragment (round-27 review). The
+        # instead of reporting a malformed fragment. The
         # same test classify_fragment applies, applied before the open.
         if path.is_symlink() or not path.is_file():
             raise SystemExit(
@@ -209,7 +209,7 @@ def _require_unchanged_while_read(paths: list[Path], before: dict[str, str]) -> 
     the journal carried the new body's digest, and the deletion pass then
     matched that digest and removed the new content unread. The edit was gone,
     and the only record of it was the digest that had just authorised its
-    deletion (review of hstack#1604).
+    deletion (hstack#1604).
 
     Nothing has been written at this point, so refusing is free and total.
     """
@@ -232,8 +232,8 @@ def _require_audit_unchanged(audit_path: Path, before: str) -> None:
     ``write_atomic`` then replaces the file WHOLESALE. An editor saving the
     audit, or a rebase rewriting it, between those two moments had its content
     silently discarded and the run still reported success -- the collect lock
-    only serialises collectors, and neither an editor nor git takes it (review
-    of hstack#1604).
+    only serialises collectors, and neither an editor nor git takes it
+    (hstack#1604).
 
     The same rule the fragments already get, applied to the file the fragments
     are folded INTO. Checked immediately before the rename, so the window this
@@ -301,7 +301,7 @@ def _journalled_fold(
     # editor or a rebase that replaced a fragment during the collect had its
     # new content unlinked unread while the audit carried the OLD body -- the
     # edit permanently lost. A guarantee that holds only after a crash is not
-    # the guarantee (review of hstack#1604).
+    # the guarantee (hstack#1604).
     removed = _remove_folded_fragments(fragments_dir, journal, recorded)
     journal.unlink(missing_ok=True)
     return removed
@@ -325,7 +325,7 @@ def _collect_locked(audit_path: Path, fragments_dir: Path) -> int:
     # fragments leaves the audit necessarily DIRTY, so gating any earlier
     # refused the very collect that heals it -- and nothing could clear it,
     # because every later run saw the same dirty file and refused again
-    # (agent-review HIGH on #1604).
+    # (#1604).
     #
     # Recovery is safe under a dirty audit because it does not trust the file:
     # it compares the digest against the two states the journal recorded and
@@ -352,21 +352,19 @@ def _report_collect_outcome(
     # The deletion pass leaves behind any fragment that changed after it was
     # folded, and says so on stderr while asking for another collect. Reporting
     # 0 anyway told automation the queue was empty when it was not, so the
-    # partial operation looked exactly like a complete one (review of #1604).
+    # partial operation looked exactly like a complete one (#1604).
     #
     # The success line comes AFTER that check and states what was actually
     # consumed. Printed first, it claimed every fragment had been collected
     # and the error followed on another stream, so a reader scanning stdout --
     # or a log that interleaves the two -- saw a full success next to a
-    # non-zero exit (round-28 review).
-    # OBSERVED, not inferred from the count. ``removed`` counts inodes the
-    # claim-and-compare pass deleted; it says nothing about the PATHNAME. An
-    # editor that recreates a fragment immediately after the claim leaves
-    # removed == len(recorded) with a replacement file still sitting there, so
-    # the count-only test exited 0 on a non-empty queue -- the same
-    # false-complete this block exists to prevent (agent-review MEDIUM on
-    # #1604). Re-listing answers the question actually being asked: is anything
-    # still pending?
+    # non-zero exit. OBSERVED, not inferred from the count. ``removed`` counts
+    # inodes the claim-and-compare pass deleted; it says nothing about the
+    # PATHNAME. An editor that recreates a fragment immediately after the claim
+    # leaves removed == len(recorded) with a replacement file still sitting
+    # there, so the count-only test exited 0 on a non-empty queue -- the same
+    # false-complete this block exists to prevent (#1604). Re-listing answers
+    # the question actually being asked: is anything still pending?
     still_pending = [path.name for path in fragment_paths(fragments_dir)]
     if removed < recorded_count or still_pending:
         detail = (

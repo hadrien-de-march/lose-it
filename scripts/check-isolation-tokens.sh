@@ -67,11 +67,11 @@ foreign_env_tokens() {  # <content> <allow-alternation> -> offending tokens, one
     | sort -u
 }
 
-# The CONTENT this module reads, beside the scan it feeds (agent-review MEDIUM
-# on hstack#1667); `SCOPE` and `REV` come from the caller. NUL becomes a
-# separator (a command substitution deletes it, which would glue a token to its
-# neighbouring bytes); BINARY blobs are read, not skipped (``-I`` skipped a
-# compiled helper carrying a foreign token).
+# The CONTENT this module reads, beside the scan it feeds (hstack#1667);
+# `SCOPE` and `REV` come from the caller. NUL becomes a separator (a command
+# substitution deletes it, which would glue a token to its neighbouring bytes);
+# BINARY blobs are read, not skipped (``-I`` skipped a compiled helper carrying
+# a foreign token).
 file_env_token_content() {  # <path> -> that file's whole content
   if [ -n "${REV:-}" ]; then
     git show "${REV}:$1"

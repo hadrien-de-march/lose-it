@@ -1,7 +1,8 @@
 """The rendered ``gate_starvation`` entry of ``config.json`` (``check_platform.gate_starvation``).
 
 ``hstack sync`` validated each field when it wrote the file (``hstack.check_platform_gate_starvation``), so a missing
-or malformed one is a defect of the file. An absent key (a render older than this knob) is none: both rows are NA.
+or malformed one is a defect of the file. An absent key (a render older than this knob) is none, and so is a block
+without a gate kind for the two starvation rows: both are NA.
 """
 
 from __future__ import annotations
@@ -24,17 +25,18 @@ class GateStarvation:
 
 
 def read_gate_starvation(payload: dict[str, object], path: Path, error: type[Exception]) -> GateStarvation | None:
-    """``gate_starvation``: an object with ``scaler_log`` and ``gate_kinds``; absent is none; a defect raises."""
+    """``gate_starvation``: an object with ``scaler_log`` and ``gate_kinds``, which may be empty when nobody is to be
+    told; absent is none; a defect raises."""
     raw = payload.get("gate_starvation")
     if raw is None:
         return None
     log = raw.get("scaler_log") if isinstance(raw, dict) else None
     kinds = raw.get("gate_kinds") if isinstance(raw, dict) else None
     member = raw.get("notify_member") if isinstance(raw, dict) else None
-    if not (isinstance(log, str) and log and isinstance(kinds, list) and kinds
+    if not (isinstance(log, str) and log and isinstance(kinds, list) and (kinds or member is None)
             and all(isinstance(k, str) and _NAME_RE.fullmatch(k) for k in kinds)
             and (member is None or (isinstance(member, str) and _NAME_RE.fullmatch(member)))):
-        raise error(f"{path}: 'gate_starvation' needs a 'scaler_log' path, a non-empty 'gate_kinds' list of kind "
-                    f"names and an optional 'notify_member' matching {_NAME_RE.pattern!r}; got {raw!r}. "
-                    "Re-run `hstack sync`.")
+        raise error(f"{path}: 'gate_starvation' needs a 'scaler_log' path, a 'gate_kinds' list of kind names and, "
+                    f"beside at least one kind, an optional 'notify_member' matching {_NAME_RE.pattern!r}; "
+                    f"got {raw!r}. Re-run `hstack sync`.")
     return GateStarvation(log, tuple(str(k) for k in kinds), member)

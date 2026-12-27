@@ -48,7 +48,7 @@ def _title_crosslinks_parent(title: str, *, parent_pr: int, repo: str | None = N
     the pre-merge gate ``_assert_issue_exists_and_crosslinks_parent``. The two
     cannot disagree, which is what makes an adopted differently-titled tracker
     provably able to pass that gate instead of wedging every retry on it
-    (hstack#1566 review HIGH).
+    (hstack#1566).
 
     The reference is matched as a WHOLE ``#<digits>`` token, never as a raw
     substring: ``"#2315" in "#23150"`` is True, and reading that as a cross-link
@@ -80,7 +80,7 @@ def _validated_issue_state(row: dict[str, object], *, number: int, context: str)
     and was then compared against ``"OPEN"``, missed, and read as an ordinary
     non-match. With no other candidate the caller filed a duplicate beside the
     tracker it could not classify — the hidden-failure path this whole module
-    exists to close (hstack#1566 review MEDIUM).
+    exists to close (hstack#1566).
 
     A GitHub issue has exactly two states, so a third value is not a non-match:
     it is a malformed answer about an issue that may well BE the tracker. Refuse
@@ -118,7 +118,7 @@ def _body_records_head(*, body: str, number: int, current_head: str) -> bool:
     """Whether the body's ``**Source SHA:**`` FIELD records ``current_head``.
 
     A FIELD read, anchored to its own line, not a substring test over the whole
-    body (hstack#1566 review HIGH): the stamp may be ABBREVIATED (a 7-to-40 hex
+    body (hstack#1566): the stamp may be ABBREVIATED (a 7-to-40 hex
     prefix, which a substring test rejects and then duplicates), and a foreign
     tracker may QUOTE our full stamp inside a sentence or record it beside its
     OWN Source SHA (which a substring test adopts and then overwrites).
@@ -147,9 +147,9 @@ def _tracker_mismatch_reason(
 
     THE predicate, in the order the section comment above states it, returning
     the first failing clause WITH the observed value so a live re-read that
-    refuses a discovery match can be diagnosed from the log alone (round-37
-    review of hstack#1566). Rows reaching here are already validated, so every
-    field read is total.
+    refuses a discovery match can be diagnosed from the log alone
+    (hstack#1566). Rows reaching here are already validated, so every field
+    read is total.
     """
     number = _validated_issue_number(row, context=context, position="")
     state = _validated_issue_state(row, number=number, context=context)
@@ -243,7 +243,7 @@ def _tracker_in_one_page(
     """One resolved query's page: the winning tracker, and whether it saturated.
 
     Split out of ``_existing_open_issue_by_source_sha`` so each unit stays under
-    the fleet's 30-line limit (hstack#1566 review MEDIUM): this one judges ONE
+    the fleet's 30-line limit (hstack#1566): this one judges ONE
     page, the caller sequences the query forms and owns the saturation refusal.
 
     The saturation flag is reported, not raised on, because this function cannot
@@ -285,7 +285,7 @@ def _reread_live_tracker_row(
 ) -> dict[str, object] | None:
     """The LIVE row for issue ``number``, or ``None`` when the issue is gone.
 
-    Split from the predicate for the 30-line cap (review of hstack#1566), and
+    Split from the predicate for the 30-line cap (hstack#1566), and
     because reading is a different job from judging: this decides only whether
     there IS a row to judge.
 
@@ -337,7 +337,7 @@ def _still_this_deferrals_tracker_reason(
     OVERWRITES a body. In between, another actor can close the issue, drop its
     tracker label, retitle it, or repurpose it — and the four identity clauses
     then hold of a snapshot rather than of the thing being written to, which is
-    the only place they mean anything (hstack#1566 review round 8 HIGH).
+    the only place they mean anything (hstack#1566).
 
     A negative answer is NOT an error: it means this issue stopped being our
     tracker, so the caller falls through to filing a fresh one. That costs a
@@ -358,14 +358,14 @@ def _still_this_deferrals_tracker_reason(
     # The row must be the issue that was ASKED for. Every clause below reads
     # fields OF THE ROW, so a response carrying a different issue -- a stale
     # cache, a redirect, a gh bug -- satisfied the predicate on #740 and
-    # authorised overwriting #739 (round-9 review HIGH). Identity is the one
+    # authorised overwriting #739. Identity is the one
     # thing the predicate cannot check for itself, because it is not a property
     # of the row.
     #
     # It RAISES rather than answering False: a response for the wrong issue is
     # an invalid re-read, not a genuine predicate miss, and returning False sent
     # the caller on to file a duplicate at exit 0 over what is a broken forge
-    # answer (round-11 review MEDIUM).
+    # answer.
     returned = _validated_issue_number(row, context=context, position="")
     if returned != number:
         raise OrchestrateDeferError(

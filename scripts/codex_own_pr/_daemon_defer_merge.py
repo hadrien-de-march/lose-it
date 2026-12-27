@@ -42,8 +42,7 @@ def _post_defer_comment(
     would return success while no comment exists, and
     ``pr-finish-deferred-merge.sh`` would later exit 0/no-action for
     missing current-SHA defer. The daemon would then think it had
-    deferred + merged when neither happened. Hstack #780 round-2
-    agent-review MEDIUM.
+    deferred + merged when neither happened (Hstack #780).
     """
     out = _run_gh([
         "pr", "comment", str(parent_pr), "--repo", repo, "--body", body,
@@ -107,7 +106,7 @@ def _assert_issue_exists_and_crosslinks_parent(
     # ``_title_crosslinks_parent`` is the SAME function tracker-identity clause 4
     # applies when ADOPTING a differently-titled tracker, so acceptance is a
     # strict subset of what this gate accepts and no adopted tracker can be
-    # body-refreshed here and then rejected on every retry (hstack#1566 HIGH).
+    # body-refreshed here and then rejected on every retry (hstack#1566).
     #
     # A theme tracker (theme-medium-trackers PR 4) names no parent in its title: it cross-links
     # this parent only through a COUNTED section at ``current_head``, refused when absent.
@@ -208,7 +207,7 @@ def _run_finish_deferred_merge(*, pr_number: int, repo: str, repo_root: str) -> 
 
 def _confirm_parent_merged(*, pr_number: int, repo: str) -> None:
     """Refuse unless the parent PR now reads MERGED (the finish script's rc=0 is not proof)."""
-    # Round-3 HIGH fix: pr-finish-deferred-merge.sh ALSO exits 0
+    # pr-finish-deferred-merge.sh ALSO exits 0
     # on its idempotent no-action path (e.g. "no canonical deferral
     # comment referencing current head — no action"). A bare
     # rc=0 check would treat that as success, return True to the

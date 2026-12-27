@@ -41,7 +41,7 @@ def _parse_dataset(entry: object) -> DatasetConfig:
     Its own function because `load_config` reached the 30-line cap. A malformed
     budget is REFUSED rather than silently read as unlimited: `"1000"` is a
     plausible thing to write and reading it as "no limit" turns a bound the
-    operator asked for into no bound at all (round 1 of hstack#1774).
+    operator asked for into no bound at all (hstack#1774).
     """
     if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
         raise SystemExit(f"db-sync-agent: each dataset needs a `name`. Got {entry!r}.")
@@ -54,7 +54,7 @@ def _parse_dataset(entry: object) -> DatasetConfig:
         )
     limit = entry.get("budget_bytes_per_hour")
     # POSITIVE: a budget of 0 was accepted and then skipped every tick as an
-    # idle wait that never ends (round 6 of hstack#1774). Omit it for unlimited.
+    # idle wait that never ends (hstack#1774). Omit it for unlimited.
     if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
         raise SystemExit(
             f"db-sync-agent: dataset {name!r} has budget_bytes_per_hour={limit!r}, which is not "
@@ -64,7 +64,7 @@ def _parse_dataset(entry: object) -> DatasetConfig:
     options = entry.get("options", {})
     if not isinstance(options, dict):
         # Refused, not dropped to {}: the adapter would then blame a missing key
-        # inside a block that is not a mapping at all (round 7 of hstack#1774).
+        # inside a block that is not a mapping at all (hstack#1774).
         raise SystemExit(f"db-sync-agent: dataset {name!r} has options={options!r}, which is not a mapping.")
     return DatasetConfig(name, engine, limit, options)
 
@@ -89,7 +89,7 @@ def load_config(raw: object) -> AgentConfig:
     duplicated = sorted({name for name in names if names.count(name) > 1})
     if duplicated:
         # One status entry per NAME: a second dataset of the same name silently
-        # overwrote the first's, degraded or not (round 7 of hstack#1774).
+        # overwrote the first's, degraded or not (hstack#1774).
         raise SystemExit(f"db-sync-agent: dataset names must be unique; {duplicated} appear more than once.")
     return AgentConfig(
         datasets=tuple(datasets),
@@ -102,7 +102,7 @@ def _flag(raw: dict[str, object], key: str) -> bool:
     """A real YAML boolean, or absent for false -- never a coerced string.
 
     `bool("false")` is True, so a quoted `allow_seed_on_metered: "false"` turned
-    full seeds ON over a metered link (round 5 of hstack#1774). Refused by name,
+    full seeds ON over a metered link (hstack#1774). Refused by name,
     exactly as a quoted budget already is.
     """
     value = raw.get(key, False)

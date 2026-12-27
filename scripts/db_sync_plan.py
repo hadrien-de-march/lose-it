@@ -109,7 +109,7 @@ class MeasurementFailed(Exception):
 
     ``None`` means the engine cannot size a transfer cheaply; this means it
     tried and failed. The two were one value, so a failure was admitted silently
-    and nothing recorded that the bound had been skipped (round 3 of hstack#1774).
+    and nothing recorded that the bound had been skipped (hstack#1774).
     """
 
 
@@ -133,7 +133,7 @@ class Plan:
     # otherwise. Carried into the status entry so a skipped bound is visible.
     estimate_error: str = ""
     # A SKIP that no amount of waiting clears: the agent reports it DEGRADED, not
-    # idle. `idle` exits 0, which hid a permanent stall (round 5 of hstack#1774).
+    # idle. `idle` exits 0, which hid a permanent stall (hstack#1774).
     stuck: bool = False
 
 
@@ -152,23 +152,22 @@ def role_of(lease: Lease | None, host: str, now: float) -> str:
     `last_heartbeat`, `ttl_seconds` and `token`. Requiring `active` made EVERY
     host classify as replica, and a replica is told to PULL — so a real holder
     would have overwritten its own authoritative copy from its replica. The
-    reviewer caught it; it is data loss, not a mislabel (round 1 of hstack#1774).
+    reviewer caught it; it is data loss, not a mislabel (hstack#1774).
 
     AN EXPIRED HOLDER IS ITS OWN ROLE. It may not act as primary -- it has been
     out of contact and the peer may have taken the lease by force -- but that is
     no evidence the PEER's copy is newer. Classifying it as a replica told it to
     PULL, and a SQLite pull overwrote the holder's own copy, losing every write
-    since the last successful push: the same data loss round 1 named, reachable
-    again through a lapsed heartbeat (round 4 of hstack#1774). It moves nothing.
+    since the last successful push: the same data loss, reachable
+    again through a lapsed heartbeat (hstack#1774). It moves nothing.
 
     AN UNHELD LEASE IS ITS OWN ROLE TOO. After `release` the record names no
     holder, and it was read as "someone else holds it", so BOTH hosts were told
-    to pull -- the last writer over its own unpushed writes (round 7 of
-    hstack#1774). Nobody holding it sanctions no direction for either host.
+    to pull -- the last writer over its own unpushed writes (hstack#1774).
+    Nobody holding it sanctions no direction for either host.
 
-    NO LEASE RECORD AT ALL IS THE SAME: nobody holds it (round 8 extends round
-    7, which had left a missing record a replica). Two hosts adopting the agent
-    over existing copies both pulled, each over the other's writes.
+    NO LEASE RECORD AT ALL IS THE SAME: nobody holds it. Two hosts adopting the
+    agent over existing copies both pulled, each over the other's writes.
     """
     if lease is None:
         return ROLE_UNHELD
@@ -228,7 +227,7 @@ def _budget_refusal(
     limit that was never exceeded. A FAILED measurement is different: it is
     returned as the second value so the status shows the bound was skipped, and
     on a METERED host it refuses -- the link the budget exists to protect does
-    not take a transfer nobody could size (round 3 of hstack#1774).
+    not take a transfer nobody could size (hstack#1774).
     """
     remaining = rolled.remaining()
     if remaining is None:
@@ -340,7 +339,7 @@ def _seed_plan(dataset: str, is_holder: bool, metered: bool, allow_on_metered: b
     and returned without one, so the adapter had to guess — SQLite seeds by
     pushing the holder's copy out, Postgres by the replica pulling a base backup
     in, and a directionless verb is wrong for one of them whichever way it is
-    read (round 1 of hstack#1774).
+    read (hstack#1774).
 
     The metered flag refuses the FULL copy only. An incremental sync on a metered
     host is fine and is what the flag protects the capacity for; refusing

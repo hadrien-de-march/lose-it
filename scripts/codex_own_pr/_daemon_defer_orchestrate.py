@@ -66,7 +66,7 @@ def orchestrate_defer(
             race where the head advances between dispatch and this
             call and the stale mode gets applied to the new SHA
             (e.g. MEDIUM-only mode applied to a HIGH-no-ultramerge
-            head). Hstack #780 round-2 agent-review HIGH.
+            head) (Hstack #780).
     """
     spec = _MODE_SPECS[mode]
     if repo is None:
@@ -81,7 +81,7 @@ def orchestrate_defer(
     # ``resolve_daemon_agent(...)`` here (``_daemon_try_launch.py``), i.e. the
     # SAME identity ``the deferral flow::issue_owner_slug`` resolves the intake
     # daemon to (its ``daemon``/``cto`` role or ``OWN_PR_DAEMON_AGENT``), so the
-    # owner matches and intake proceeds (hstack#1104 agent-review HIGH).
+    # owner matches and intake proceeds (hstack#1104).
     owner_slug = (agent_slug or "").strip()
     logger.info(
         "orchestrate-defer: PR #%d mode=%s — daemon orchestrating defer "
@@ -157,8 +157,7 @@ def _verified_current_head(
     # new head would apply (for example) a MEDIUM-only defer to a
     # HIGH-no-ultramerge SHA. The caller (``try_launch_pr``) gets
     # False back and falls through to the LLM session, which will
-    # re-classify on the next snapshot.
-    # Hstack #780 round-2 agent-review HIGH.
+    # re-classify on the next snapshot (Hstack #780).
     if dispatch_head_sha and dispatch_head_sha != current_head:
         raise OrchestrateDeferError(
             f"head advanced between dispatch ({dispatch_head_sha[:8]}) "
@@ -176,7 +175,7 @@ def _current_head_verdict(*, pr_number: int, repo: str, current_head: str) -> st
     # Re-verify the verdict actually matches the current head SHA
     # — if the head advanced between dispatch and this lookup, the
     # orchestrator MUST abort. Without this guard the daemon could
-    # defer on the wrong head. Hstack #780 round-1 agent-review HIGH.
+    # defer on the wrong head (Hstack #780).
     if not verdict_body:
         raise OrchestrateDeferError(
             "latest agent-review verdict does not match the current "

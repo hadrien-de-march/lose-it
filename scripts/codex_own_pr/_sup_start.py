@@ -137,7 +137,7 @@ def cmd_supervisor_start(args: argparse.Namespace) -> None:
 #   would preserve the overlapping children this GC is meant to
 #   eliminate.
 #
-# Issue: hstack#753 (item 3 of 3, deferred from QTP #2263 MEDIUM).
+# Issue: hstack#753 (item 3 of 3, QTP #2263).
 _ORPHAN_GC_OPTIONAL_MODULES = frozenset(
     {
         "codex_own_pr._orphan_gc",

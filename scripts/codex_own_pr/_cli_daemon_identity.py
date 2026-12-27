@@ -21,7 +21,7 @@ def _all_open_daemon_identity_mismatches_open_prs(repo_root: str) -> bool | None
     None when the probe could not verify identity coverage (e.g. ``gh``
     auth/access/rate-limit failure), in which case the caller MUST
     fail-closed unless the operator passed ``--allow-idle-on-foreign``
-    (hstack#442 MEDIUM follow-up — silent degrade-open re-enabled the
+    (hstack#442 — silent degrade-open re-enabled the
     silent-idle mode this PR is closing). Side effect: prints a loud
     stderr diagnostic naming the foreign PRs AND the actionable
     remediations (``--multi-agent`` or per-agent daemons).
@@ -100,7 +100,7 @@ def _warn_if_all_open_daemon_identity_mismatches_open_prs(
     # ``my_agent == "codex"`` and the cross-agent boundary check would
     # falsely accept any open ``codex/...`` branch as a match — letting
     # ``--all-open`` daemon start without proving its identity matches
-    # the actual daemon (round-1 review MEDIUM on hstack#482).
+    # the actual daemon (hstack#482).
     my_agent = normalize_agent_identity(resolve_daemon_agent(repo_root, default="") or "")
     if not my_agent:
         # hstack#480: identity unresolvable → tri-state ``None`` so the
@@ -229,15 +229,15 @@ def _foreign_open_prs(
     for number, head_ref in visible:
         head_owner = resolve_head_ref_owner_identity(head_ref, repo_root=repo_root)
         if head_owner is None:
-            # hstack#465 round-2 MEDIUM follow-up: branch-owner
-            # resolution failure leaves identity coverage unverified
-            # for this PR. Returning False here would falsely report a
-            # confirmed-clean state and bypass the new fail-closed
-            # path in cmd_daemon_start, re-enabling exactly the silent-
-            # idle mode hstack#442 closes (a `medium-followup-from-407`
-            # PR whose parent lookup times out would let the daemon
-            # start and only fail at the cross-agent boundary later).
-            # Return None instead so the caller fails closed unless
+            # hstack#465: branch-owner resolution failure leaves
+            # identity coverage unverified for this PR. Returning False
+            # here would falsely report a confirmed-clean state and
+            # bypass the new fail-closed path in cmd_daemon_start,
+            # re-enabling exactly the silent-idle mode hstack#442
+            # closes (a `medium-followup-from-407` PR whose parent
+            # lookup times out would let the daemon start and only fail
+            # at the cross-agent boundary later). Return None instead
+            # so the caller fails closed unless
             # ``--allow-idle-on-foreign`` was explicitly passed.
             print(
                 f"hstack#465: --all-open identity-mismatch probe could "

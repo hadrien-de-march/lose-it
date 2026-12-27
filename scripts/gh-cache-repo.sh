@@ -53,7 +53,7 @@ elif slug:
 # The value of $<PREFIX>_REPO for prefix $1, or empty. Slug fallback can yield
 # GitHub-style names like ``my-repo``. Those are valid repo slugs but NOT valid
 # bash variable identifiers, so skip promotion instead of triggering an invalid
-# indirect expansion (#653 round-4 HIGH).
+# indirect expansion (#653).
 _promoted_repo_env() {
   local prefix_upper env_var_name
   [[ -n "$1" ]] || return 0
@@ -65,7 +65,7 @@ _promoted_repo_env() {
 }
 
 # Walk up from $PWD to the nearest .hstack.yaml; print its promoted $<PREFIX>_REPO
-# (so sibling worktrees share a socket, #649 follow-up MEDIUM round-2) or that
+# (so sibling worktrees share a socket, #649) or that
 # directory. Prints nothing when there is none; exit 1 on an unparseable file.
 _repo_from_hstack_yaml() {
   local probe="$PWD" prefix canonical
@@ -73,7 +73,7 @@ _repo_from_hstack_yaml() {
     if [[ -f "$probe/.hstack.yaml" ]]; then
       # NOTE: do NOT swallow python stderr -- an unreadable yaml or syntax
       # error must not let the daemon manager proceed with an empty prefix,
-      # masking real config errors (#653 round-3 MEDIUM).
+      # masking real config errors (#653).
       if ! prefix="$(_hstack_yaml_prefix "$probe/.hstack.yaml")"; then
         echo "gh-cache-daemon: failed to parse $probe/.hstack.yaml for repo.env_var_prefix/slug" >&2
         return 1

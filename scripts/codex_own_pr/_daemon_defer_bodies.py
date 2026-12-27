@@ -43,7 +43,7 @@ _TRACKER_LABELS = (DEFERRED_MEDIUM_LABEL, _LEGACY_TRACKER_LABEL)
 # created with. So every label comparison in this module folds case — an
 # exact-casing test rejected a ``Deferred-Medium``-labelled tracker the very
 # query that returned it had matched, and filed a duplicate beside it
-# (hstack#1566 review HIGH). Folded names are the CANONICAL form used for every
+# (hstack#1566). Folded names are the CANONICAL form used for every
 # membership test; the ORIGINAL casing is what gets written back, so a repo's
 # own label spelling is never silently renamed.
 _TRACKER_LABELS_FOLDED = frozenset(label.casefold() for label in _TRACKER_LABELS)
@@ -59,7 +59,7 @@ def findings_heading(severity_uc: str) -> str:
     free to be LOOSER than it, which is precisely how ``^## Source \\S+ findings$``
     came to accept headings no producer ever writes -- and an unrelated
     ``codex:fix`` issue carrying one became adoptable, then body-overwritten
-    (hstack#1566 review HIGH). Derivation, not restatement, is what makes that
+    (hstack#1566). Derivation, not restatement, is what makes that
     class of drift unrepresentable.
     """
     return f"## Source {severity_uc} findings"
@@ -198,7 +198,7 @@ def _deferral_claim() -> ModuleType:
     # fail-closed refusal, and the same is true of the sibling this module now
     # loads: ``deferral_claim.py`` imports ``deferral_claim_file.py``, so a
     # consumer that received one file and not the other fails INSIDE the exec
-    # (round-4 review of hstack#1693).
+    # (hstack#1693).
     #
     # Caught broadly on purpose. What may go wrong here is "the mutex is not
     # loadable", and the refusal is the same whatever the reason -- a missing
@@ -261,7 +261,7 @@ def _theme_gh(dtt: ModuleType) -> Callable[[Sequence[str]], str]:
 
 def _base_probe(cmd: list[str], *, timeout: int, base_ref: str, repo_root: str) -> subprocess.CompletedProcess[str]:
     """One git probe of the base config; a probe that cannot start or finish is the deferral's refusal, never an
-    escaped ``TimeoutExpired`` / ``OSError`` that aborts the daemon (hstack#5481 MEDIUM 4)."""
+    escaped ``TimeoutExpired`` / ``OSError`` that aborts the daemon (hstack#5481)."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -338,7 +338,7 @@ def _theme_section_resolver(
     """Under the filing claims: append this parent's section to its theme tracker and return that tracker.
 
     *verdict* is the ONE verdict read the caller also built the parent's cross-link from: a second read here could
-    see a same-head re-review and record other findings than the cross-link (hstack#5481 MEDIUM 2). *run_gh* is the
+    see a same-head re-review and record other findings than the cross-link (hstack#5481). *run_gh* is the
     ``gh`` runner (default :func:`_theme_gh`); a test passes its in-memory fake."""
     _require_verdict_of_head(verdict, current_head=current_head, pr_number=pr_number, repo=repo)
     dtt = _theme_tracker_module()  # before the runner: a broken install refuses first

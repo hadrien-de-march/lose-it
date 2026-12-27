@@ -48,9 +48,8 @@ import salvage_retention_expire as exp
 import worktree_private_size as wps
 
 MIB, GIB = 1 << 20, 1 << 30
-# UNVALIDATED: gzip was assumed to manage 20 MiB/s; a file that would not finish before the bound is not started (a
-# kill leaves only a temp, which the next run removes). Candidates go smallest first, so a big file never starves
-# its siblings; one that no run's budget could finish is a problem.
+# UNVALIDATED: gzip was assumed to manage 20 MiB/s; a file that would not finish before the bound is not started. The
+# smallest candidate goes first, so a big file never starves its siblings; one no run could finish is a problem.
 GZIP_BYTES_PER_SECOND = 20 * MIB
 NAMED_MAX = 20  # entries named per list in the JSON
 
@@ -103,8 +102,7 @@ def _private_of(path: Path) -> tuple[int | None, int]:
 
 
 def _candidates(entry: ent.Entry, run: Run) -> list[ent.FileInfo]:
-    names = ent.PAYLOAD.get(entry.kind, ())
-    files = [f for f in entry.files if f.name in names and f.regular and f.nlink == 1]
+    files = [f for f in entry.files if f.name in ent.PAYLOAD.get(entry.kind, ()) and f.regular and f.nlink == 1]
     # the entry-size threshold gates only the first compression: once a tick has recorded one, a sibling that was
     # open then (so the eligible total fell under the threshold) still gets gzip'd on a later tick (hstack#6201)
     if not entry.has(ent.NOTE) and sum(f.size for f in files) < run.args.min_entry_mib * MIB:
@@ -112,30 +110,34 @@ def _candidates(entry: ent.Entry, run: Run) -> list[ent.FileInfo]:
     return [f for f in files if f.size >= run.args.min_file_mib * MIB]
 
 
-def _compress_one(entry: ent.Entry, info: ent.FileInfo, run: Run, store: Store) -> comp.Compressed | None:
-    src = entry.path / info.name
-    if comp.verified_restore_pair(src, repair_note=run.args.apply, seconds_left=run.left):
-        store.keep("restored_payload")
-        return None
+def _private_if_allowed(src: Path, run: Run, store: Store) -> int | None:
+    """The private bytes of ``src``; None, counted or named, for a file the step leaves alone whatever its size."""
     private, allocated = _private_of(src)
     if private is None:
-        store.problems.append(f"{entry.path / info.name}: its private size cannot be read; not compressed")
-        return None
-    if private < allocated:
+        store.problems.append(f"{src}: its private size cannot be read; not compressed")
+    elif private < allocated:
         store.keep("payload_shares_clone_blocks")
-        return None
-    if comp.open_by([entry.path / info.name], run.args.lsof, seconds=run.left()):
+    elif comp.held_open(src, run.args.lsof, run.left):
         store.keep("payload_open")
-        return None
-    if not run.args.apply:
-        store.compressed_files += 1
-        store.compressed_bytes_in += info.size
-        return None
-    done = comp.compress(entry.path / info.name, run.args.lsof, seconds_left=run.left)
+    else:
+        return private
+    return None
+
+
+def _compress_one(entry: ent.Entry, info: ent.FileInfo, run: Run, store: Store) -> None:
+    """Gzip one payload; only one that may be touched can be "too large for any run", which fails every tick."""
+    src = entry.path / info.name
+    private = _private_if_allowed(src, run, store)
+    if private is None or not _fits(entry, info, run, store):
+        return
+    if comp.verified_restore_pair(src, repair_note=run.args.apply, seconds_left=run.left):
+        store.keep("restored_payload")
+        return
+    if run.args.apply:
+        done = comp.compress(src, run.args.lsof, seconds_left=run.left)
+        store.freed_by_compress += max(0, private - done.bytes_out)
     store.compressed_files += 1
     store.compressed_bytes_in += info.size
-    store.freed_by_compress += max(0, private - done.bytes_out)
-    return done
 
 
 def _fits(entry: ent.Entry, info: ent.FileInfo, run: Run, store: Store) -> bool:
@@ -144,9 +146,9 @@ def _fits(entry: ent.Entry, info: ent.FileInfo, run: Run, store: Store) -> bool:
     if need > run.args.budget_ceiling_seconds:
         store.problems.append(
             f"{entry.path / info.name}: deferred: too large for any run's budget ({info.size} bytes need ~{need:.0f}s "
-            f"at the estimated {GZIP_BYTES_PER_SECOND // MIB} MiB/s, "
-            f"the budget is {run.args.budget_ceiling_seconds:g}s);"
-            " gzip it by hand (`gzip -k`, check, then remove the original) or raise --budget-ceiling-seconds")
+            f"at the estimated {GZIP_BYTES_PER_SECOND // MIB} MiB/s, the budget is {run.args.budget_ceiling_seconds:g}s);"
+            " gzip it by hand (`gzip -k`, check, then remove the original) or raise --budget-ceiling-seconds"
+            " (in .hstack.yaml: host_disk.salvage_retention.max_seconds)")
         return False
     if run.left() < need:
         run.not_reached.append(f"{entry.path / info.name} (deferred: too large for this run's budget left)")
@@ -156,8 +158,6 @@ def _fits(entry: ent.Entry, info: ent.FileInfo, run: Run, store: Store) -> bool:
 
 def compress_entry(entry: ent.Entry, run: Run, store: Store) -> None:
     for info in sorted(_candidates(entry, run), key=lambda f: (f.size, f.name)):
-        if not _fits(entry, info, run, store):
-            continue
         try:
             _compress_one(entry, info, run, store)
         except comp.DeadlineReachedError as exc:  # not a failure: the file waits for the next tick, original kept

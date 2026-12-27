@@ -62,7 +62,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         # indistinguishable at reunion. Two never-met hosts each mint epoch 1;
         # one writes, releases, and its release then reads as the legal
         # release-within-an-epoch, leaving the other PRIMARY and the fork
-        # undetected (agent-review HIGH on hstack#1773). The identity is the only
+        # undetected (hstack#1773). The identity is the only
         # thing that separates them, so the release keeps it.
         write_lease(path, {
             **data,
@@ -95,7 +95,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         # `carry_forward`, because `new_lease` starts fresh: a handoff after a
         # forced take was silently dropping `taken_from`/`divergence_possible`,
         # erasing the marker that says the displaced host must still export its
-        # unseen writes before rejoining (round 4 of hstack#1773).
+        # unseen writes before rejoining (hstack#1773).
         handed = carry_forward(data, new_lease(args.dataset, args.to, next_epoch(data), ttl, time.time()))
         handed["handed_from"] = host
         write_lease(path, handed)
@@ -181,7 +181,7 @@ def _revert_absent_field_refusal(data: Lease, dataset: str) -> str | None:
     Both read absence as a refusal rather than as a number nobody wrote:
     a missing `acquired_at` made every contact look post-handoff, and a
     missing `observe_seq_at_mint` did the same through the counter that
-    replaced it (agent-review HIGH on hstack#1773, twice).
+    replaced it (hstack#1773).
     """
     # `_require_lease_shape`, and a handed-away one inherits it through `{**data}`;
     # this refuses the remaining shape, a hand-written released lease that never
@@ -199,7 +199,7 @@ def _revert_absent_field_refusal(data: Lease, dataset: str) -> str | None:
     # pre-handoff observation and the handoff makes the stale timestamp look
     # newer -- so this check passed with no post-handoff evidence at all and
     # `revert` minted a second writer while the peer was already writing
-    # (agent-review HIGH on hstack#1773). `observe_seq` is written only by
+    # (hstack#1773). `observe_seq` is written only by
     # `observe` and cannot move backwards, so "more observations than when this
     # record was minted" is a fact no clock change can fake.
     # ABSENCE IS NOT ZERO, and this counter inherited exactly the hole the
@@ -207,7 +207,7 @@ def _revert_absent_field_refusal(data: Lease, dataset: str) -> str | None:
     # any observation", so every pre-handoff observation counted as
     # post-handoff evidence and `revert` minted this host as holder claiming
     # "no divergence is possible" -- the stuck case this check exists to refuse
-    # (agent-review HIGH on hstack#1773). The `acquired_at` guard directly above
+    # (hstack#1773). The `acquired_at` guard directly above
     # already refuses absence for the same reason; this one reasoned from a
     # number nobody wrote.
     if "observe_seq_at_mint" not in data:
@@ -229,13 +229,13 @@ def _revert_evidence_refusal(data: Lease, host: str, dataset: str) -> str | None
     arrived while its acknowledgement did not, in which case the peer is
     already writing and a revert mints the second writer. The design doc calls
     that state `stuck`, not `revert` — an operator whose link is genuinely up
-    records the evidence in one command (round 4 of hstack#1773).
+    records the evidence in one command (hstack#1773).
     """
     # AN ABSENT TIMESTAMP IS NOT A ZERO ONE. `as_float(..., 0.0)` made a lease
     # carrying no `acquired_at` compare as "handed away at the epoch", so ANY
     # real `last_sync_at` looked like contact SINCE the handoff and `revert` was
-    # allowed against a peer that had already accepted it — two writers (round 5
-    # of hstack#1773). A holder-bearing lease is required to carry the field by
+    # allowed against a peer that had already accepted it — two writers
+    # (hstack#1773). A holder-bearing lease is required to carry the field by
     absent = _revert_absent_field_refusal(data, dataset)
     if absent is not None:
         return absent
@@ -253,7 +253,7 @@ def _revert_evidence_refusal(data: Lease, host: str, dataset: str) -> str | None
     # hand epoch 2 to beta, observe beta's independently minted-and-released
     # epoch 1, and revert -- the mint then treated that observation as a
     # continuation and reported no divergence possible, over beta's unseen
-    # writes (agent-review HIGH on hstack#1773). Same predicate ``is_forked``
+    # writes (hstack#1773). Same predicate ``is_forked``
     # uses, so the evidence `revert` demands and the evidence a fork is detected
     # from cannot disagree.
     #
@@ -261,7 +261,7 @@ def _revert_evidence_refusal(data: Lease, host: str, dataset: str) -> str | None
     # peer is still a replica of this host's chain -- it has not taken the
     # handoff, which is the state `revert` exists for. A FORK behind that name
     # is caught before this runs, by `refuse_if_diverged` (lineage): that guard
-    # is what round 45's revert-over-a-fork was missing.
+    # is what stops a revert over a fork.
     observed = foreign_peer(data, host)
     if observed is not None:
         return (

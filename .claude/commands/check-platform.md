@@ -35,7 +35,9 @@ scripts/check-platform $ARGUMENTS
 - `--offline`: the cache only, no GitHub call; a read with no cached answer is UNKNOWN;
 - `--live`: also run the production fleet reader, when `check_platform.fleet_command`
   names one. Without the flag, or without a reader, that row is NA;
-- `--prs N`: merged PR heads the `ci` section samples (default 10, at most 15).
+- `--prs N`: merged PR heads the `ci` section samples (default 10, at most 15);
+- `--open [--owner NAME]`: from the archive alone, every row that is not PASS or NA, by owner, oldest first, with its
+  age; `--evolution [--runs N]`: the status counts of the last archived readings and what changed.
 
 Exit code: `0` no FAIL and no UNKNOWN, `1` any FAIL, `2` any UNKNOWN without a
 FAIL. WARN, UNMEASURED and NA do not change it.

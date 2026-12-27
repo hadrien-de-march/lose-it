@@ -17,7 +17,9 @@ so no new daemon. One tick:
    the once-per-stall memory.
 
 The room, the sender and the hub are the FIRST ``check_platform.room_listeners`` entry of the rendered config (the
-member this repository's sessions answer for); a repository that declares none has the ping off, said on stderr.
+member this repository's sessions answer for); a repository that declares none has the ping off, said on stderr. A
+tick that finds the ping off removes its state file, so a stall left open does not silence the next one: a programme
+still STALLED when the ping is on again is pinged once more.
 A stall is keyed by (programme, owner, next PR): a programme leaves ``pinged`` as soon as a tick reads it not
 STALLED, so its next stall pings again, and a new owner or a new next PR of a still-stalled programme is a new
 ping. A stalled programme with no owner is never pinged: nobody can be guessed, and the board already FAILs it.
@@ -43,12 +45,14 @@ from pathlib import Path
 
 from check_platform.room_listener_config import OWNER_MEMBERS_KEY, RoomListener
 from check_platform.rows import MeasureError
+from check_platform.watch_state import EXIT_DEFERRED as EXIT_DEFERRED
+from check_platform.watch_state import forget
 
 STATE_NAME = "programme-stalls.json"
 LOCK_NAME = "programme-ping.lock"
+WATCH = "programme ping"
 KPI_SCRIPT = "standing_programmes_kpi.py"
 SCHEMA = 1
-EXIT_DEFERRED = 75
 POST_TIMEOUT_SECONDS = 60.0
 READ_TIMEOUT_SECONDS = 300.0
 PAGE = 100
@@ -264,13 +268,14 @@ def run(state_dir: Path, now: datetime, read: Callable[[], list[Stall]], post: P
 def board_tick(state_dir: Path, now: datetime, repo_root: Path, repo: str, branch: str,
                listeners: Sequence[RoomListener], runner: GhRunner,
                owner_members: Mapping[str, str] | None = None) -> int:
-    """The archive tick's ping: off (0, said on stderr) with no room listener or no KPI script, else :func:`run`."""
+    """The archive tick's ping: off (said on stderr, its state removed) with no room listener or no KPI script, else
+    :func:`run`."""
     if not listeners:
         print("programme ping off: no check_platform.room_listeners entry names a room to post in", file=sys.stderr)
-        return 0
+        return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
     if not (repo_root / "scripts" / KPI_SCRIPT).is_file():
         print(f"programme ping off: scripts/{KPI_SCRIPT} is not shipped in {repo_root}", file=sys.stderr)
-        return 0
+        return forget(state_dir / STATE_NAME, LOCK_NAME, WATCH)
     return run(state_dir, now, lambda: read_stalls(repo_root, branch, open_prs(runner, repo), now),
                room_poster(listeners[0], owner_members))
 

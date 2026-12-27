@@ -24,8 +24,8 @@ if "_exec_source_part" not in globals():
     )
 
 
-# The private name the synced sibling is registered under (round-63 review of
-# hstack#1566): the plain name belongs to whatever the consumer imported.
+# The private name the synced sibling is registered under (hstack#1566): the
+# plain name belongs to whatever the consumer imported.
 _SIGNOFF_MODULE_NAME = "codex_own_pr._operator_signoff_grammar"
 # What a module must carry to BE the sign-off scanner for this package.
 _SIGNOFF_REQUIRED_ATTRIBUTES = ("_CODE_SPAN_PATTERN", "_PARAGRAPH_INTERRUPT_BODY")
@@ -37,20 +37,20 @@ def _import_operator_signoff() -> ModuleType:
     Loaded from the SYNCED SIBLING first: ``hstack sync`` lays the script out
     beside this package (``scripts/operator_signoff.py`` next to
     ``scripts/codex_own_pr/``), and that path is the one this package is
-    versioned with. An ambient ``import operator_signoff`` was tried first
-    until round 62: the daemon runs with the CONSUMING repository as its
-    working directory, so an unrelated top-level ``operator_signoff.py`` there
-    shadows the synced script and the tracker grammar would be built from a
-    stranger's file (round-62 review of hstack#1566). The ambient import is
-    now only the fallback for a layout that has no sibling, and a module that
-    answers neither is refused NAMING the path and the sync group.
+    versioned with. An ambient ``import operator_signoff`` was tried first:
+    the daemon runs with the CONSUMING repository as its working directory, so
+    an unrelated top-level ``operator_signoff.py`` there shadows the synced
+    script and the tracker grammar would be built from a stranger's file
+    (hstack#1566). The ambient import is now only the fallback for a layout
+    that has no sibling, and a module that answers neither is refused NAMING
+    the path and the sync group.
 
     The sibling is registered under a PRIVATE module name, never the plain
     ``operator_signoff``: a consumer that imported an unrelated module of that
     name first would otherwise be handed to us by the ``sys.modules`` cache --
     the very shadowing this loader exists to prevent -- and registering ours
-    under the shared name would clobber theirs (round-63 review of
-    hstack#1566). Only that private entry is reused across imports.
+    under the shared name would clobber theirs (hstack#1566). Only that
+    private entry is reused across imports.
     """
     cached = sys.modules.get(_SIGNOFF_MODULE_NAME)
     if cached is not None:
@@ -73,8 +73,8 @@ def _ambient_operator_signoff(sibling: Path) -> ModuleType:
         ) from exc
     # The synced sibling is missing, so this is an INCOMPLETE layout: say so,
     # and prove the module that answered carries the grammar this package
-    # borrows before building the identity regexes from it (round-68 review of
-    # hstack#1566 -- a silent fallback could build them from unrelated code).
+    # borrows before building the identity regexes from it (hstack#1566 -- a
+    # silent fallback could build them from unrelated code).
     logger.warning(
         "orchestrate-defer: %s is missing (incomplete sync of the scripts group); falling back to the "
         "importable operator_signoff at %s",
@@ -102,8 +102,7 @@ def _load_module_from_path(name: str, path: Path) -> ModuleType:
     # annotations through ``sys.modules[__name__]`` while its body runs. A
     # failure therefore has to REMOVE it again: a half-executed module left
     # cached is what a retrying caller would be handed, and its grammar
-    # attributes are bound early enough to look complete (round-70 review of
-    # hstack#1566).
+    # attributes are bound early enough to look complete (hstack#1566).
     sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
@@ -117,6 +116,6 @@ _signoff = _import_operator_signoff()
 # The two grammar strings this module borrows, typed at the boundary: the
 # module is loaded dynamically, so its attributes are ``Any`` to a type
 # checker and a pattern compiled from them would make every ``.sub`` return
-# ``Any`` (round-60 review of hstack#1566, strict mypy ``no-any-return``).
+# ``Any`` (hstack#1566, strict mypy ``no-any-return``).
 _SIGNOFF_CODE_SPAN_PATTERN: str = str(_signoff._CODE_SPAN_PATTERN)
 _SIGNOFF_PARAGRAPH_INTERRUPT_BODY: str = str(_signoff._PARAGRAPH_INTERRUPT_BODY)

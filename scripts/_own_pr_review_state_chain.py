@@ -1,6 +1,6 @@
 """A follow-up PR's trackers, deferral chain depth and current inventory (hstack#4702).
 
-Split out of ``own_pr_review_state.py``. ONE resolver decides which trackers a PR addresses (round 4 of #4704): the
+Split out of ``own_pr_review_state.py``. ONE resolver decides which trackers a PR addresses (#4704): the
 UNION of its closing references, its ledger-mode ``fix-issue-<n>-*`` branch and its ``Fix #<n>:`` title, deduplicated
 by :class:`TrackerRef` ``(owner/repo, number)``, each kept only once its title proves it is a deferral tracker; plus
 the THEME trackers a partial follow-up declares in its body (``Sections:`` with ``Refs #<n>`` or ``Partially addresses
@@ -10,7 +10,7 @@ without its remainder resolves nothing), the form lose-it's grader reads (its
 for each parent, is THE follow-up decision (:func:`is_followup_by`): it feeds the follow-up test, the parent lookup (in
 the TRACKER's repository) and the inventory digest. ``agent-review.sh`` (``followup_tracker_refs``) enumerates the same
 union, the partial form through the same ``_theme_inventory_scope.partial_tracker_numbers``. The digest costs a ``gh``
-call per tracker; it is read for EVERY verdict of a follow-up (round 6 of #4704: a clean PASS and a verdict with no
+call per tracker; it is read for EVERY verdict of a follow-up (#4704: a clean PASS and a verdict with no
 originals section included, so a manifest tracker linked after the review is caught); the depth only for a MEDIUM-only
 verdict whose route it can change (``depth_needed``, which reads the review round: hstack#4891).
 """
@@ -388,7 +388,7 @@ def annotate_followup(
     body = _latest_review_at_head(publications, head)
     if body is None or not is_followup(pr_data):
         return
-    # Round 6 of #4704: EVERY verdict, so a manifest tracker linked after the review is never closed ungraded.
+    # #4704: EVERY verdict, so a manifest tracker linked after the review is never closed ungraded.
     record_inventory(pr_data, trackers, fetch, body)
     grades = parse_original_grades(body, pr_body=str(pr_data.get("body") or ""))
     round_no = read_review_round(publications, head).number

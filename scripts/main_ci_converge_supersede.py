@@ -34,8 +34,7 @@ SPOKEN for EVERY SHA the entry names (``verified_red`` ∪ ``pending``):
     discharge would accept (``main_ci_ledger.verdict_run_of``: jobs materialised,
     and not a run whose every test lane was skipped). A
     ``cancelled``, reaped, or ``jobs=0`` run proves NOTHING and never
-    supersedes — the identical doctrine ``main_ci_batch`` discharges on (r3
-    DESIGN_CONFLICT on #7454).
+    supersedes — the identical doctrine ``main_ci_batch`` discharges on (#7454).
   * LATER, PROVEN rather than assumed. The run that PRODUCED an outcome
     trivially covers that outcome's SHAs, so "a covering run exists" would
     make every red instantly supersede ITSELF — churn that rewrites the
@@ -256,7 +255,7 @@ class SupersedeProbe:
             if speaks is None:
                 # UNKNOWN is never "no": an unreadable NEWER run may be the red
                 # that matters, so no OLDER run may speak past it — whichever
-                # check could not answer (review HIGHs on #2305, rounds 3-4).
+                # check could not answer (#2305).
                 notes.append("a newer run's verdict is UNKNOWN (above), so no OLDER run supersedes this now.")
                 return Verdict(None, tuple(notes))
             if speaks:
@@ -322,7 +321,7 @@ class SupersedeProbe:
         One definition, ``main_ci_ledger.verdict_run_of``: a run with no jobs,
         or whose every declared test lane was SKIPPED, completed without
         measuring the code, so it can no more retire a red here than it can
-        discharge a ledger SHA there (review HIGH on #2305: a job count alone
+        discharge a ledger SHA there (#2305: a job count alone
         let a ``success`` with skipped test lanes clear a genuine red).
         ``None`` = its jobs were unreadable: UNKNOWN, which the caller must not
         read as "no" and skip past.

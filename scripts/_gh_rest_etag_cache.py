@@ -57,6 +57,18 @@ RESET_WAIT_MAX_SECONDS = 900.0
 RESET_WAIT_ENV = "HSTACK_GH_RESET_WAIT_MAX_SECONDS"
 RESET_MARGIN_SECONDS = 5.0
 RESET_STALE_SECONDS = 60.0
+
+#: How the gh wrapper words a read it refused to keep its reserve (``.safety-hooks/bin/gh_quota_argv.py``).
+FLOOR_REFUSAL = "hstack/gh: QUOTA FLOOR - "
+#: Longest a refusal is repeated without a call: the bucket may refill sooner than the refusal said.
+FLOOR_SECONDS = 60
+#: ``0`` turns that memory off.
+FLOOR_ENV = "HSTACK_GH_FLOOR_MEMORY"
+#: In a refusal of the wrapper itself: the seconds to the reset.
+_FLOOR_RESET_RE = re.compile(r"\(in (\d+) s\)")
+#: What the wrapper picks the login and the floor from, beside the program and the endpoint (``gh_app_token.py``).
+_LOGIN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "HOME", "HSTACK_GH_CALLER", "XPC_SERVICE_NAME",
+              "HSTACK_GH_CLASS")
 _RESET_RE = re.compile(r"^x-ratelimit-reset:\s*(\d+)", re.I | re.M)
 
 Runner = Callable[[List[str]], "subprocess.CompletedProcess[str]"]  # noqa: UP006 -- runtime alias, Python 3.8
@@ -188,6 +200,36 @@ def cache_key(endpoint: str) -> str:
     return _cache_key(endpoint)
 
 
+def _floor_key(endpoint: str) -> str:
+    """The record of the last floor refusal that also holds for *endpoint*: same class, same login.
+
+    The user and the App have separate allowances, and the wrapper picks between them for every call: from the calling
+    program, the environment, the repository and the permission its kind of endpoint needs. Any difference in those is
+    another record. A digest, because a token is one of them."""
+    path = endpoint.split("?", 1)[0].strip("/").split("/")
+    kind = [*path[:4], *{"actions": path[4:5], "commits": path[5:6]}.get("".join(path[3:4]), [])]
+    env = [(name, value) for name, value in sorted(os.environ.items())
+           if name in _LOGIN_ENV or name.startswith("HSTACK_GH_APP")]
+    where = os.getcwd() if "{" in endpoint else ""
+    login = json.dumps([os.path.basename(sys.argv[0]), where, kind, env])
+    return f"floor|{hashlib.sha256(login.encode('utf-8')).hexdigest()}"
+
+
+def _note_floor(key: str, said: str) -> None:
+    """Remember a refusal the wrapper itself just gave: at most :data:`FLOOR_SECONDS`, and never past its reset."""
+    if FLOOR_REFUSAL in said and os.environ.get(FLOOR_ENV) != "0":
+        reset = _FLOOR_RESET_RE.search(said)
+        write_record(key, {"until": time.time() + min(FLOOR_SECONDS, int(reset.group(1)) if reset else FLOOR_SECONDS)})
+
+
+def _refuse_as_before(key: str, endpoint: str) -> None:
+    """Raise what this read would raise again, without the call. It writes nothing, so no repeat makes it last."""
+    until = (read_record(key) or {}).get("until") if os.environ.get(FLOOR_ENV) != "0" else None
+    if isinstance(until, float) and 0 < until - time.time() <= FLOOR_SECONDS:
+        raise RestUnavailable(f"gh api {endpoint}: not asked: {FLOOR_REFUSAL}the same login was refused less than "
+                              f"{FLOOR_SECONDS} s ago")
+
+
 def _conditional_argv(cached: Record | None, since: str | None) -> list[str]:
     """``gh api --include`` plus the one validator offered: *since* as ``If-Modified-Since`` when a body is cached,
     else the cached ETag as ``If-None-Match``, else none."""
@@ -247,6 +289,8 @@ def get_page(endpoint: str, run: Runner = run_gh, *, since: str | None = None,
     ETag: only for a resource whose ETag also moves on fields the caller does not read, and whose every field it does
     read moves ``Last-Modified`` (the caller vouches for it; hstack#6943). A fresh body is stored with its
     ``Last-Modified``, ``Date`` and local fetch time, plus *extra*."""
+    refused = _floor_key(endpoint)
+    _refuse_as_before(refused, endpoint)
     key = _cache_key(endpoint)
     cached = read_record(key)
 
@@ -261,6 +305,7 @@ def get_page(endpoint: str, run: Runner = run_gh, *, since: str | None = None,
         return run_with_backoff(attempt, f"gh api {endpoint}")
 
     done = _read_through_reset(read, endpoint)
+    _note_floor(refused, done.stderr or "")
     limited = refusal_line(done)
     if limited is not None:
         raise RestRateLimited(f"gh api {endpoint}: {limited}")

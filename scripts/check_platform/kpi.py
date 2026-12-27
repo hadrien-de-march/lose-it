@@ -30,7 +30,7 @@ from check_platform.rows import BASE_GRADES, Status, displayed_grades
 
 EXIT_OK = 0
 EXIT_STALE = 3
-STATUSES = BASE_GRADES  # DANGER leads the columns only when a shown reading holds one (see render_kpi)
+STATUSES = BASE_GRADES  # DANGER leads the columns only when a shown reading holds one (see reading_table)
 PASSING = frozenset({Status.PASS.value, Status.NA.value})
 VALUE_CHARS = 110
 ARCHIVE_COMMAND = "scripts/check-platform --archive"
@@ -100,21 +100,26 @@ def _goal_lines(snapshot: dict[str, Any], goal_rows: Sequence[tuple[str, str]]) 
     return lines
 
 
-def render_kpi(history: list[dict[str, Any]], newest_snapshot: dict[str, Any], now: datetime,
-               settings: KpiSettings, timezone: str) -> str:
-    """The KPI answer from archived readings only; ``history`` is oldest first, as ``archive.read_history`` returns."""
-    selected = history[-(settings.readings + 1):]
-    shown = selected[-settings.readings:]
+def reading_table(history: Sequence[dict[str, Any]], count: int, now: datetime, timezone: str) -> list[str]:
+    """The table of the last ``count`` readings of ``history``, oldest first: status counts, total and changes."""
+    selected = history[-(count + 1):]
+    shown = selected[-count:]
     # Each shown reading's predecessor: the one reading before the window when the history holds it, then the window.
     previous: list[dict[str, Any] | None] = [selected[0] if len(selected) > len(shown) else None, *shown[:-1]]
     grades = displayed_grades(status for summary in shown for status in summary["row_statuses"].values())
     header = "| Reading | Age | Scope | " + " | ".join(grades) + " | Total | cleared / gone / new / still open |"
-    lines = [header, "|---" * (len(grades) + 5) + "|"]
-    lines += [_reading_line(summary, before, now, timezone, grades)
-              for summary, before in zip(shown, previous, strict=True)]
-    newest = parse_instant(selected[-1]["timestamp"])
+    return [header, "|---" * (len(grades) + 5) + "|",
+            *(_reading_line(summary, before, now, timezone, grades)
+              for summary, before in zip(shown, previous, strict=True))]
+
+
+def render_kpi(history: list[dict[str, Any]], newest_snapshot: dict[str, Any], now: datetime,
+               settings: KpiSettings, timezone: str) -> str:
+    """The KPI answer from archived readings only; ``history`` is oldest first, as ``archive.read_history`` returns."""
+    lines = reading_table(history, settings.readings, now, timezone)
+    newest = parse_instant(history[-1]["timestamp"])
     lines += ["", f"Goal counts at {stamp(newest, timezone)} ({age(newest, now)} old, board "
-                  f"{selected[-1]['collector_sha'][:9]}):", ""]
+                  f"{history[-1]['collector_sha'][:9]}):", ""]
     lines += _goal_lines(newest_snapshot, settings.goal_rows)
     calls = newest_snapshot.get("github_calls", {})
     lines += ["", f"Archive: written by `{ARCHIVE_COMMAND}` every {settings.interval_minutes} min; the newest reading "
@@ -125,7 +130,7 @@ def render_kpi(history: list[dict[str, Any]], newest_snapshot: dict[str, Any], n
 def answer(archive_dir: Path, now: datetime, settings: KpiSettings, *, repo: str, timezone: str) -> tuple[int, str]:
     """``(exit code, text)``: the table, or the named refusal when the archive is empty or stale. Only ``repo``'s
     readings count, for the freshness check and the evolution alike."""
-    history = [row for row in archive.read_history(archive_dir) if str(row["repo"]).lower() == repo.lower()]
+    history = archive.readings_of(archive_dir, repo)
     if not history:
         return EXIT_STALE, (f"check-platform --kpi: REFUSED, no archived reading of {repo} in {archive_dir}; "
                             f"run `{ARCHIVE_COMMAND}` once")

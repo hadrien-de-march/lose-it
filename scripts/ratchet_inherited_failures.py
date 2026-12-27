@@ -106,7 +106,7 @@ def _junit(report: Path) -> set[Failure]:
         for tag in ("failure", "error"):
             for node in case.findall(tag):
                 # The diagnostic is the message attribute, else the element's text: a report that carries the
-                # measured value only as text must still tell 40 from 50 (review round 2).
+                # measured value only as text must still tell 40 from 50.
                 found.add((f"{tag}:{test_id}", (node.get("message") or node.text or "").strip()))
     return found
 

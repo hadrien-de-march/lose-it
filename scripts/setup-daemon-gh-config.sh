@@ -307,7 +307,7 @@ if ! _verify_repo_resolvable; then
   if ! _self_heal_to_resolvable_account; then
     AUTH_STATUS_DIAG=""
     if [[ "${_AUTH_STATUS_RC:-0}" -ne 0 ]]; then
-      # QTP#2457 MEDIUM #2: include the captured gh auth status
+      # QTP#2457: include the captured gh auth status
       # rc+stderr in the final die so the operator sees the actual
       # auth failure (corrupt hosts.yml, keyring read error, …)
       # instead of just the generic no-resolve message.

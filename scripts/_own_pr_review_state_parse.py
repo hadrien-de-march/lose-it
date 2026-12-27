@@ -33,8 +33,7 @@ _ANY_SEVERITY_HEADER_RE = re.compile(
 # count there made the section unfindable: extraction fell through to the
 # unsectioned path, which then saw a severity header and returned nothing -- so
 # a stale cross-link carrying real findings read as INCOMPARABLE and routed to
-# re-stamp instead of the repeat-deferral escalation (review round 14 on
-# hstack#1585).
+# re-stamp instead of the repeat-deferral escalation (hstack#1585).
 _MEDIUM_SECTION_RE = re.compile(r"^### MEDIUM\b", re.MULTILINE)
 _LOW_SECTION_RE = re.compile(r"^### LOW\b", re.MULTILINE)
 _INFRASTRUCTURE_TITLE_RE = re.compile(r"^## Agent Review . INFRASTRUCTURE")

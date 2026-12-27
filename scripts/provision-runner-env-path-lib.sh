@@ -19,7 +19,7 @@
 # ``File.ReadAllLines`` ends a record at CR, LF or CRLF and CONSUMES a leading
 # UTF-8 BOM, so a BOM-prefixed ``PATH=`` and a ``PATH=`` after a lone CR are
 # assignments the runner applies and a ``^PATH=`` match over LF-split lines
-# cannot see (agent-review HIGH on hstack#1727 r35).
+# cannot see (hstack#1727).
 #
 # Every consumer runs awk under ``LC_ALL=C``, and that is part of the rule
 # rather than a flourish: the BOM is matched as the three BYTES the runner
@@ -50,7 +50,7 @@ function env_records(text, bom, out,   n) {
 #     one surrounding pair of quotes, so ``PATH="/opt/homebrew/bin:/usr/bin"``
 #     was validated as two directories and INSTALLED as one whose name begins
 #     with a quote: preflight passed and the runner's jobs then resolved
-#     nothing (agent-review HIGH on hstack#1727 r34);
+#     nothing (hstack#1727);
 #   * an EMPTY value is a REMOVAL, not an absence. The runner passes null to
 #     SetEnvironmentVariable, which DELETES the variable, so ``PATH=`` leaves a
 #     job with no PATH at all -- where this used to substitute the login PATH
@@ -58,14 +58,13 @@ function env_records(text, bom, out,   n) {
 #   * a line ends at CR, LF or CRLF and a leading UTF-8 BOM is CONSUMED, both
 #     of which come from ``File.ReadAllLines``; the records it yields are the
 #     ones ``ENV_RECORDS_AWK`` above produces, and nothing here re-derives
-#     them (agent-review HIGH on hstack#1727 r35).
+#     them (hstack#1727).
 #   * the bytes are ones this parser can MODEL at all -- see
 #     ``_env_file_unmodelled_encoding`` below; anything else is status 4, never
-#     "sets no PATH" (agent-review HIGH on hstack#1727 r50).
+#     "sets no PATH" (hstack#1727).
 # Status: 0 the file sets a PATH (on stdout), 3 it sets none (the login PATH is
 # printed instead), 2 it REMOVES PATH (nothing printed), 1 it could not be read
-# (why on stdout, when known),
-# 4 it is in an encoding this parser cannot model (the encoding on stdout).
+# (why on stdout, when known), 4 it is in an encoding this parser cannot model (the encoding on stdout).
 # No ``die`` here: every caller runs this in a command substitution, where a
 # ``die`` would exit only that SUBSHELL and leave the run going.
 # The file reaches awk on stdin, so its name is never an operand. It is always
@@ -104,7 +103,7 @@ effective_runner_path() {
 # sequence with U+FFFD. The records above are cut from raw BYTES, so the two
 # agree only on valid UTF-8 without NUL: a UTF-16 ``PATH=`` was a record the
 # runner applied and ``^PATH=`` never saw, and the login PATH was validated in
-# its place (agent-review HIGH on hstack#1727 r50). The class is closed rather
+# its place (hstack#1727). The class is closed rather
 # than enumerated -- anything outside valid NUL-free UTF-8 (an optional UTF-8
 # BOM included) is refused; the byte-order marks are only NAMED, for the message.
 # Status: 0 modelled; 1 not (what it is on stdout); 2 the file could not be read.
@@ -112,9 +111,9 @@ effective_runner_path() {
 # Every tool below reads the FILE itself and answers with a status; no byte of
 # the file is ever held in a shell variable or passed as an argument. A capture
 # of the whole file as hex put every credential in ``.env`` into a ``bash -x``
-# trace in reversible form (agent-review HIGH on hstack#1727 r51), and a status
-# dropped inside that capture's pipeline let a NUL-bearing file pass (MEDIUM,
-# same round). Any tool failure is status 2 -- a refusal, never "modelled".
+# trace in reversible form (hstack#1727), and a status
+# dropped inside that capture's pipeline let a NUL-bearing file pass.
+# Any tool failure is status 2 -- a refusal, never "modelled".
 _env_file_unmodelled_encoding() {
   local file="$1" rc=0
   _env_file_byte_order_mark "$file" || return $?
@@ -124,10 +123,10 @@ _env_file_unmodelled_encoding() {
   # iconv's STATUS is the verdict, so it is a verdict about the FILE only once
   # iconv is known to answer at all: a missing, non-executable or
   # wrong-architecture iconv also exits non-zero, and read as "not UTF-8" it
-  # told the operator to re-save a file with nothing wrong in it (agent-review
-  # MEDIUM on hstack#1727 r52). Then 1 is iconv's "invalid input" and anything
-  # else is iconv failing -- status 2, like its siblings. Its complaint about
-  # the FILE is replaced by the refusal the caller words, naming the file.
+  # told the operator to re-save a file with nothing wrong in it
+  # (hstack#1727). Then 1 is iconv's "invalid input" and anything else is
+  # iconv failing -- status 2, like its siblings. Its complaint about the FILE
+  # is replaced by the refusal the caller words, naming the file.
   utf8_validator_answers || { printf 'iconv, which checks the file is UTF-8, did not run'; return 2; }
   rc=0
   LC_ALL=C iconv -f UTF-8 -t UTF-8 < "$file" > /dev/null 2>&1 || rc=$?
@@ -206,7 +205,7 @@ _clis_missing_under() {
 # shell, so ``command -v`` was the wrong oracle: it also answers for functions
 # (an exported ``codex`` function passed ``--require-cli codex`` with no codex
 # anywhere on the runner's PATH), aliases, keywords and builtins, none of which
-# a job inherits (agent-review HIGH on hstack#1727 r50). A relative or empty
+# a job inherits (hstack#1727). A relative or empty
 # entry names the job's working directory, which is not known here, so it
 # resolves nothing.
 _cli_is_executable_on() {
@@ -228,8 +227,7 @@ _cli_is_executable_on() {
 # ``--env-file``, and ``register_one``, about the environment this run would
 # LEAVE on a runner's disk. They were separate code and they drifted -- the
 # per-runner one stopped asking the moment a source was supplied, and neither
-# could tell an empty assignment from an absent one (agent-review HIGH on
-# hstack#1727 r34).
+# could tell an empty assignment from an absent one (hstack#1727).
 # Usage: _refuse_unusable_runner_path <effective_runner_path status> <path>
 #        <what sets it> <whose PATH it is>
 _refuse_unusable_runner_path() {
@@ -262,7 +260,7 @@ _refuse_unusable_runner_path() {
 # the prefix still matches, so nothing is installed -- and the file the runner
 # actually loads is the one ALREADY on disk, appended block included. Judging
 # the source's PATH there approved a runner whose effective PATH had no ``gh``
-# (agent-review HIGH on hstack#1727 r35).
+# (hstack#1727).
 #
 # Evaluated afresh at each site rather than cached in a global, because the
 # answer legitimately CHANGES within one run: ``reregister_pruned_runner``
@@ -291,7 +289,7 @@ env_rewrite_is_planned() {
 # and its sidecar before rebuilding, so neither the file on disk nor its
 # appended block survives. The plan is composed against an ABSENT target --
 # exactly what that path installs -- instead of refusing a PATH the
-# re-registration was about to discard (agent-review HIGH on hstack#1727 r49).
+# re-registration was about to discard (hstack#1727).
 PLANNED_RUNNER_PATH=""
 PLANNED_RUNNER_PATH_ORIGIN=""
 plan_runner_path() {
@@ -324,8 +322,8 @@ plan_runner_path() {
 # It used to ask only when NO --env-file was supplied, and only of the ``.env``
 # already on disk; then only of the source whenever one was supplied. Both
 # halves were wrong for the same reason -- what the runner loads is decided by
-# whether this run replaces that file (agent-review HIGHs on hstack#1727 r34
-# and r35) -- and ``plan_runner_path`` is the one place that now decides it.
+# whether this run replaces that file (hstack#1727) -- and ``plan_runner_path``
+# is the one place that now decides it.
 _refuse_clis_missing_under_env() {
   local name="$1" dir="$2" cleared="${3:-0}" rc=0
   plan_runner_path "$dir" "$cleared" || rc=$?
@@ -348,7 +346,7 @@ env_record_keys() {
 
 # --- dropping the keys the source sets -------------------------------------
 # Moved here from ``provision-runner-env-suffix-lib.sh`` when that carrier
-# crossed the 400-line cap (round 47 of hstack#1727). The seam is the one
+# crossed the 400-line cap (hstack#1727). The seam is the one
 # this file already declares: it OWNS ``ENV_RECORDS_AWK`` and ``env_records``,
 # and this function is two ``env_records`` passes over two files -- it decides
 # nothing about suffixes or stamps. ``_compose_env_file`` still calls it across
@@ -360,7 +358,7 @@ env_record_keys() {
 # exactly like end-of-file: an unreadable key list left ``seen`` empty or
 # partial while awk exited 0, so inherited assignments the source was meant
 # to replace survived, and a requested value could be overridden by the one
-# it should have displaced (agent-review MEDIUM on hstack#1727). The status
+# it should have displaced (hstack#1727). The status
 # is kept and a read error is a refusal that names the file. ``exit`` in a
 # BEGIN rule still runs END, so the flag is checked there too.
 _filter_out_source_keys() {

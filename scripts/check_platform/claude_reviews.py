@@ -35,6 +35,7 @@ from check_platform.reviews_read import Review
 from check_platform.rows import Row, Status, unknown_row
 
 SECTION = "claude_reviews"
+PLACE = 10
 ROW_DAILY = "claude_reviews_rung_daily"
 ROW_GRANTS = "claude_review_grants"
 ROW_REQUEST = claude_reviews_request.ROW

@@ -65,7 +65,7 @@
 # honour the switch: it must terminate its in-flight children first. A sourced
 # helper that exits on the spot cannot give it that chance, and a caller that
 # exits the poll loop while background children keep running has a kill-switch
-# in name only (hstack#1620 review round 1 HIGH).
+# in name only (hstack#1620).
 _own_pr_ks_mode="source"
 if [[ "${1:-}" == "--check" ]]; then
   _own_pr_ks_mode="check"
@@ -90,8 +90,8 @@ esac
 # ``OWN_PR_DISABLE_FILE=.control/own-pr.disabled`` and an unsearchable
 # ``./.control``, the ``[[ -f ]]`` probe is indeterminate but the walk inspects
 # ``/.control``, finds it genuinely missing, reports ``absent`` — and the switch
-# FAILS OPEN, which is the one outcome this file exists to prevent (hstack#1620
-# review round 1 HIGH).
+# FAILS OPEN, which is the one outcome this file exists to prevent
+# (hstack#1620).
 #
 # Resolved against the caller's PHYSICAL working directory, matching what the
 # codex daemon launcher does with its own override before calling the same
@@ -109,8 +109,8 @@ esac
 #     ``link`` pointing outside the launch directory, the operator's sentinel
 #     lands where the KERNEL resolves it (beside the link's TARGET) while this
 #     helper computed the launch directory instead, found nothing, and the
-#     switch FAILED OPEN -- measured, not argued (agent-review HIGH on
-#     hstack#1633 round 41). ``-P`` follows the link first, as ``open(2)`` does.
+#     switch FAILED OPEN -- measured, not argued (hstack#1633). ``-P`` follows
+#     the link first, as ``open(2)`` does.
 #   * ``pwd -P``, not ``$PWD``. ``$PWD`` is the LOGICAL path the shell walked
 #     in, so the same override reached through a symlinked cwd resolves to a
 #     different string than the one the kernel uses.
@@ -141,8 +141,7 @@ _own_pr_ks_absolute() {
   # relative override into a ROOT-relative path: ``.control/own-pr.disabled``
   # was checked as ``/.control/own-pr.disabled``, an indeterminate sentinel
   # rendered as ``absent``, and the shared kill-switch failed OPEN -- the one
-  # direction this file exists to prevent (agent-review HIGH on hstack#1633
-  # round 46).
+  # direction this file exists to prevent (hstack#1633).
   #
   # So it REFUSES instead of guessing, the same way the ancestor walk refuses.
   # The caller renders an unresolvable path as engaged, not as absent.
@@ -159,7 +158,7 @@ _own_pr_ks_absolute() {
 # an ancestor is GENUINELY missing -- absence of a parent is absence of the
 # sentinel, which the caller renders as ``absent``.
 #
-# Extracted from ``_own_pr_ks_classify`` (round-9 review MEDIUM: that function
+# Extracted from ``_own_pr_ks_classify`` (that function
 # was 31 executable lines, over the fleet's 30-line cap). The walk is the part
 # that has grown with every round of this review, so it is the part that has to
 # stand on its own; the classifier is left as the three-step composition it
@@ -179,7 +178,7 @@ _own_pr_ks_blocked_ancestor() {
         # target lies below a directory this process may not search -- and the
         # second is not absence. Classifying it as absent failed the switch
         # OPEN on the most ordinary layout there is, ``$HOME/.hstack`` being a
-        # symlink (round-7 review HIGH). ``-L`` is true for a symlink whatever
+        # symlink. ``-L`` is true for a symlink whatever
         # its target, which is exactly the distinction ``-e`` cannot make.
         printf '%s' "$prefix"
       fi
@@ -228,13 +227,13 @@ _own_pr_ks_classify() {
   # is the same indeterminacy an unresolvable ANCESTOR gets above, so it gets
   # the same fail-CLOSED answer: an operator who plants the sentinel as a
   # symlink was reported as having planted nothing, and the switch read OPEN
-  # (round-8 review HIGH on hstack#1633).
-  # And a final component that EXISTS as something other than a regular file
+  # (hstack#1633). And a final component that EXISTS as something other than a
+  # regular file
   # -- a directory, a FIFO, a socket, a device -- is not absence either: ``-f``
   # was false, the walk never looked at it, and ``absent`` was printed while
   # the Python classifier (``os.stat`` succeeds) read the SAME path as
-  # engaged, so the two gates disagreed on one shared sentinel (round-12
-  # review MEDIUM on hstack#1633). Fail CLOSED; the reason names its kind.
+  # engaged, so the two gates disagreed on one shared sentinel
+  # (hstack#1633). Fail CLOSED; the reason names its kind.
   if [[ -L "$target" || -e "$target" ]]; then
     printf 'blocked:%s' "$target"
     return 0
@@ -302,7 +301,7 @@ for _own_pr_ks_candidate in \
       # actionable: an operator told "presence indeterminate under
       # ~/.hstack/own-pr.disabled" still has to go hunting for WHICH directory
       # in the chain refused, while "/Users/x/.hstack is not searchable" is a
-      # chmod away from resolved (hstack#1620 review round 1 MEDIUM).
+      # chmod away from resolved (hstack#1620).
       _own_pr_ks_engaged=1
       _own_pr_ks_blocker="${_own_pr_ks_state#blocked:}"
       if [[ "$_own_pr_ks_blocker" == "$_own_pr_ks_path" ]]; then

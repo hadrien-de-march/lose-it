@@ -244,11 +244,11 @@ _infra_read_classification_cache() {
 #
 # A pid is a NAME, and the kernel reuses names. Between "this pid is still my
 # child" and "kill <pid>" the child can exit and the number can be handed to an
-# unrelated process, which then receives the signal meant for the child. Rounds
-# 8 to 27 of hstack#1633 narrowed that window over and over -- a start-instant
-# identity, then a launch-argv identity, then a per-member start-instant
-# ownership window -- and each one left a window, for reasons that were finally
-# MEASURED rather than argued:
+# unrelated process, which then receives the signal meant for the child.
+# hstack#1633 narrowed that window over and over -- a start-instant identity,
+# then a launch-argv identity, then a per-member start-instant ownership window
+# -- and each one left a window, for reasons that were finally MEASURED rather
+# than argued:
 #
 #   * ``ps -o lstart=`` is one-second precise and ``etime`` no better; BSD ps
 #     has no ``etimes``. A pid recycled inside that second presents the same
@@ -292,7 +292,7 @@ _infra_read_classification_cache() {
 # inherited by everything the loop runs -- a poll ``sleep``, a hung ``gh``, any
 # helper -- and each of those then holds the FIFO open. A SIGKILLed loop would
 # therefore NOT deliver EOF until that unrelated process happened to exit, which
-# defeats the whole mechanism (agent-review HIGH on hstack#1633 round 33).
+# defeats the whole mechanism (hstack#1633).
 # Closing it per spawn is an enumeration nobody can keep correct, so it is done
 # by CONSTRUCTION instead: one dedicated HOLDER process owns the write end, the
 # loop closes its own copy immediately, and from then on no descendant of the

@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 def credential_identity(real_gh: str, env: Mapping[str, str], host: str = "") -> str:
-    """A digest of the credential gh itself selects for ``host``, never the credential (review round 9).
+    """A digest of the credential gh itself selects for ``host``, never the credential.
 
     ``gh auth token`` is asked rather than predicted: it applies gh's own rule (``GH_TOKEN``/``GITHUB_TOKEN`` for
     github.com, ``GH_ENTERPRISE_TOKEN``/``GITHUB_ENTERPRISE_TOKEN`` for a server, else the host's ACTIVE account),
@@ -57,7 +57,7 @@ def token_class(token: str) -> str:
 
 #: The ``gh`` groups whose calls GitHub serves from the REST core bucket, each with its WRITE verbs (and their
 #: built-in aliases). Every other verb of these groups is judged as a read: an allowlist of reads missed gh's own
-#: ``ls`` aliases (review of #3987), and a verb gh adds later should meet the floor, not slip past it.
+#: ``ls`` aliases (#3987), and a verb gh adds later should meet the floor, not slip past it.
 REST_WRITE_VERBS = {
     "run": {"cancel", "delete", "rerun"},
     "workflow": {"disable", "enable", "run"},
@@ -169,7 +169,7 @@ def _command_words(argv: Sequence[str]) -> list[tuple[int, str]]:
 
     A flag spelled without ``=`` takes the next argument as its value unless it is a known boolean, as cobra reads
     a flag it does not know at that level: ``gh --repo o/r run list`` and ``gh run -R o/r list`` are both ``run list``
-    (review of #3987).
+    (#3987).
     """
     words: list[tuple[int, str]] = []
     index = 0
@@ -234,7 +234,7 @@ def _host_value_flags(argv: Sequence[str]) -> set[str]:
 
 
 def _host_flags(argv: Sequence[str]) -> tuple[str, str]:
-    """The last ``--hostname`` and the last ``-R/--repo`` value: pflag keeps the LAST of a repeated flag (round 5)."""
+    """The last ``--hostname`` and the last ``-R/--repo`` value: pflag keeps the LAST of a repeated flag."""
     hostname = repo = ""
     value_flags = _host_value_flags(argv)
     index = 0
@@ -349,10 +349,10 @@ def _api_url_host(argv: Sequence[str], group_index: int) -> str:
 
 
 def destination_hosts(argv: Sequence[str], env: Mapping[str, str], cwd: str | None = None) -> list[str]:
-    """Every host this call can reach, each judged against its own bucket (review of #3987, rounds 3, 5 and 7).
+    """Every host this call can reach, each judged against its own bucket (#3987).
 
     ``gh api`` reaches an absolute endpoint URL's own host, whatever ``--hostname`` says, because gh requests the URL
-    as written and authenticates for its host (round 8); else ``--hostname``, else gh's default host (``""``:
+    as written and authenticates for its host; else ``--hostname``, else gh's default host (``""``:
     github.com). A repository command reaches the host of ``-R/--repo`` or ``GH_REPO`` (``HOST/OWNER/REPO`` or a URL),
     else of the git remote gh picks. That pick is not predicted: every logged-in remote host is judged with the default
     ones, a superset. git is asked only while a remote can add one: never when github.com is the one login and default.

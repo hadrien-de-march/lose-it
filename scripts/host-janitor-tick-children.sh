@@ -6,14 +6,14 @@
 enumerate_tick_children() {
   # Echoes the pids of this tick's LIVE direct children, or returns non-zero
   # having said why. Split out of terminate_tick_children so each function does
-  # one thing and neither exceeds the size cap (agent-review MEDIUM on #1688).
+  # one thing and neither exceeds the size cap (#1688).
   #
   # The read is BOUNDED, by the same mechanism as every other probe here. An
   # unbounded pgrep was the one remaining way for cleanup to hang: it reads the
   # process table, which is the failure class the bounded /bin/ps calls exist
   # for, and it runs BEFORE either grace deadline is armed -- so a stall held
   # LOCK_DIR forever and left the tick wedged with nothing to end it
-  # (agent-review HIGH on #1688).
+  # (#1688).
   #
   # run_bounded is deliberately NOT reused: it calls fail, which EXITS, and an
   # exit from cleanup would abandon the lock mid-release. Every failure here
@@ -33,7 +33,7 @@ enumerate_tick_children() {
   # A FAILED read is not an empty child list. Folding the two together let a
   # successful pgrep whose output could not be read report "no children", so
   # cleanup released the lock without reaping the children it had just detected
-  # (agent-review MEDIUM on #1688).
+  # (#1688).
   if ! kids="$(tr '\n' ' ' < "${pgrep_out}")"; then
     rm -f "${pgrep_out}" "${pgrep_marker}"
     echo "host-janitor-tick FAILED: could not read the enumeration of this tick's children from ${pgrep_out}; the lock is being released without reaping" >&2
@@ -45,7 +45,7 @@ enumerate_tick_children() {
   # diagnostic, a partial listing); reading it as "none" would let the words
   # of that diagnostic pass through the liveness filter below, vanish there,
   # and report an empty tick to a cleanup that then releases the lock with a
-  # live child still running (agent-review HIGH on #1688). A LARGER status is
+  # live child still running (#1688). A LARGER status is
   # an operational failure and was never folded in.
   if (( pgrep_rc > 1 )) || { (( pgrep_rc == 1 )) && [[ -n "${kids// /}" ]]; }; then
     echo "host-janitor-tick FAILED: could not enumerate this tick's children (pgrep exit ${pgrep_rc}): ${kids:-pgrep failed without output}" >&2
@@ -99,7 +99,7 @@ terminate_tick_children() {
   # runs its EXIT trap and returns -- while the perl wrapper and its isolated
   # probe are still alive, now orphaned, and the lock they were covered by has
   # just been removed. The next tick starts a remediation beside the one still
-  # running (agent-review HIGH on #1688).
+  # running (#1688).
   #
   # So the shell ends what the shell started, and BEFORE remove_owned_lock:
   # releasing the mutex is the last thing that should happen, not the first.
@@ -108,7 +108,7 @@ terminate_tick_children() {
   # wrapper ends the group of its own un-reaped child. No pid is ever signalled
   # from here, because a pid is a name the kernel can hand to someone else
   # between any check and any kill -- three narrowings of that window were each
-  # still a window (agent-review HIGH on #1688). Never a name pattern either,
+  # still a window (#1688). Never a name pattern either,
   # which on this shared host matches other repos' jobs and other sessions'
   # pytest runs.
   #
@@ -147,7 +147,7 @@ tick_terminated_by() {
   # A cancelled tick must LOOK cancelled. Running cleanup from the signal trap
   # made it read $? from terminate_tick_children -- always 0 -- so the tick
   # exited 0 and launchd, the log and any watcher saw a healthy run where a
-  # stop had happened (agent-review HIGH on #1688).
+  # stop had happened (#1688).
   #
   # So: end the children, release the lock, then die of the signal actually
   # received, with the handler back at DEFAULT and the EXIT trap disarmed so
@@ -156,12 +156,12 @@ tick_terminated_by() {
   # Never bare under ``set -e``: a credential that could not be unlinked would
   # abort this function, so the EXIT trap ran with the signal handler still
   # disarmed-to-default pending and the tick exited 1 -- hiding the signal it
-  # actually died of and skipping the stop diagnostic below (agent-review MEDIUM
-  # on #1688). The function already reports each failure loudly itself, so
-  # continuing here loses no information and keeps the cancellation legible.
-  # Same reasoning as cleanup, minus the status: this path dies BY the signal,
-  # which is already the loudest possible answer. The reaper prints its own
-  # diagnostic when a child survives.
+  # actually died of and skipping the stop diagnostic below (#1688). The
+  # function already reports each failure loudly itself, so continuing here
+  # loses no information and keeps the cancellation legible. Same reasoning as
+  # cleanup, minus the status: this path dies BY the signal, which is already
+  # the loudest possible answer. The reaper prints its own diagnostic when a
+  # child survives.
   terminate_tick_children || true
   trap - EXIT
   release_owned_lock_or_warn || true
@@ -176,7 +176,7 @@ cleanup() {
   # (or could not be enumerated at all). The mutex is released anyway -- holding
   # it forever would strand the host -- but the tick must not also report
   # success, because the next tick is about to start beside a process this one
-  # could not end (agent-review HIGH on #1688).
+  # could not end (#1688).
   if ! terminate_tick_children; then
     status=1
   fi

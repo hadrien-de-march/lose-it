@@ -117,7 +117,7 @@ def _drain_cutoff(host: DutyHost, minute: int) -> int | None:
     # (1380, 1440) and (0, 55) -- and 1440 is where the DAY ends, not where this
     # host stopped accepting. Reading it as a cutoff made the diagnostic say
     # "stopped accepting at 24:00" at 01:00, when the real answer is 00:55
-    # (agent-review MEDIUM on hstack#1771). A span whose end is another span's
+    # (hstack#1771). A span whose end is another span's
     # start is a stretch that CONTINUES, so it is skipped and the true ending is
     # found on the far side of midnight.
     #
@@ -140,9 +140,8 @@ def _off_duty_explanation(name: str, host: DutyHost, windows: str, minute: int) 
     Reporting the raw window alone made the drain case read as a contradiction:
     at 21:30 the message said "off duty (11:00-23:00 UTC)" while the window it
     quoted was plainly still open, so the one number that explains the verdict --
-    the cutoff the drain moved it to -- was the number missing (agent-review
-    MEDIUM on hstack#1771). The verdict comes from `accepting`, so the message
-    says what `accepting` used.
+    the cutoff the drain moved it to -- was the number missing (hstack#1771). The
+    verdict comes from `accepting`, so the message says what `accepting` used.
     """
     if not host.on_duty(minute):
         return f"{name} — off duty ({host.host_id}: {windows} UTC); parked, not lost"
@@ -177,10 +176,10 @@ def _cap_parked(
     rather than guessing it from who happens to be offline. The distinction is
     the whole fix: an earlier revision excused ``sorted(offline)[:shortfall]``,
     which with pool a/b/c capped at 2, a parked `c` and a failed `a` excused `a`
-    and reported `c` (agent-review DESIGN_CONFLICT on hstack#1771, round 12). An
-    ordering over the OFFLINE set is a guess about the reconciler; the recorded
-    assignment is the reconciler's own instruction, so it excuses `c` and
-    reports `a`, whatever order the names arrive in.
+    and reported `c` (hstack#1771). An ordering over the OFFLINE set is a guess
+    about the reconciler; the recorded assignment is the reconciler's own
+    instruction, so it excuses `c` and reports `a`, whatever order the names
+    arrive in.
 
     WHEN THE RECORD DOES NOT MATCH THE POOL it is not trusted: if a listener the
     record says is parked is NOT reported offline, something other than the
@@ -194,13 +193,13 @@ def _cap_parked(
     This accounts for the DECLARED cap and nothing else. `_load_adjusted` in
     ``hstack.host_duty_controller`` can also park a listener -- it sheds under
     load pressure down to ``MIN_ONLINE_UNDER_PRESSURE`` -- and a runner shed
-    that way is reported here as a FAULT (agent-review DESIGN_CONFLICT on
-    hstack#1771, round 11). The shed target is a function of LIVE host load,
-    which no committed record can know; asking the host would make this a
-    probe, which the classifier promises not to be. `plan_for_host` has no
-    caller today, so nothing is shed yet and this boundary costs nothing; the
-    day it starts costing something the symptom is a false FAULT on a
-    deliberately shed runner, and this note is how that is told from a real one.
+    that way is reported here as a FAULT (hstack#1771). The shed target is a
+    function of LIVE host load, which no committed record can know; asking the
+    host would make this a probe, which the classifier promises not to be.
+    `plan_for_host` has no caller today, so nothing is shed yet and this
+    boundary costs nothing; the day it starts costing something the symptom is a
+    false FAULT on a deliberately shed runner, and this note is how that is told
+    from a real one.
     """
     excused: dict[str, tuple[str, str]] = {}
     for (host_id, label_class), offline in _offline_by_class(schedule, names, minute).items():
@@ -242,7 +241,7 @@ def _offline_by_class(
             # silently dropped the runner from the cap accounting, which would
             # under-excuse a parked listener and report it as lost capacity: the
             # false alarm this whole PR exists to remove, arrived at through a
-            # branch that says nothing (agent-review LOW on hstack#1771).
+            # branch that says nothing (hstack#1771).
             raise AssertionError(
                 f"{name!r} is owned by host {host.host_id!r} but that host's pool "
                 f"reports no class for it. `directory_for` and `class_of` answer "

@@ -310,7 +310,7 @@ def _handled_without_parent_llm(
         pr_number=pr_number, repo_root=config.repo_root
     )
     mode = _orchestration_mode(config, pr_number, snapshot, has_ultramerge)
-    # Round-4 HIGH 1: when detect_orchestration_mode returns None
+    # When detect_orchestration_mode returns None
     # specifically because an existing current-SHA defer comment
     # signaled "already-deferred", the caller MUST drive the
     # recovery script to complete the merge — falling through to
@@ -323,11 +323,10 @@ def _handled_without_parent_llm(
     # detect_orchestration_mode. The recovery branch fires ONLY when
     # the current-SHA defer comment's TYPE matches the mode the
     # current-SHA verdict implies — see
-    # ``_recovery_defer_comment_matches_current_verdict`` (#790
-    # round-14 redesign, user-approved option A). A stale-but-present
-    # defer comment of the wrong shape, or a non-deferrable verdict
-    # (DESIGN_CONFLICT / HIGH-no-ultramerge), no longer authorizes
-    # recovery.
+    # ``_recovery_defer_comment_matches_current_verdict`` (#790,
+    # user-approved option A). A stale-but-present defer comment of
+    # the wrong shape, or a non-deferrable verdict (DESIGN_CONFLICT /
+    # HIGH-no-ultramerge), no longer authorizes recovery.
     if mode is None and _recovery_defer_comment_matches_current_verdict(
         snapshot_comments=snapshot.comments,
         head_oid=snapshot.head_oid,

@@ -2,7 +2,7 @@
 """Fetching and decoding a deferral tracker's ``ClosedEvent`` timeline.
 
 Split out of ``deferral_closure_probe`` when that module crossed the 400-line
-budget (review of hstack#1576). The seam is the one the probe already works in
+budget (hstack#1576). The seam is the one the probe already works in
 two steps: ASK GitHub what the timeline is, then decide what it means. This is
 the first step, and it knows nothing about closure categories -- it validates
 the response shape and hands back raw nodes.
@@ -148,7 +148,7 @@ def _decode_closer_probe(
     if not isinstance(default_branch, str) or not default_branch:
         # Without it, "did this merge reach the branch the commit had to reach"
         # has no answer, and guessing "main" would quietly mis-clear a commit in
-        # any repo that names it otherwise (review of hstack#1576).
+        # any repo that names it otherwise (hstack#1576).
         raise _unreadable(repo, number, f"repository defaultBranchRef is {branch_ref!r}")
     return str(state), nodes, cursor, default_branch
 
@@ -166,7 +166,7 @@ def _is_closed_event(repo: str, number: int, node: object) -> bool:
     typename fell through and was read as a closure. A timeline kind this probe
     has never seen, arriving with a ``createdAt``, would then be classified as a
     real closure and produce findings or an all-clear instead of the exit 2 that
-    means "I could not read this" (review of hstack#1576).
+    means "I could not read this" (hstack#1576).
 
     I keyed it negatively on purpose when the reopen probe went in, so that
     adding it could not change any answer that did not involve a reopen -- with
@@ -202,7 +202,7 @@ def _node_typename(repo: str, number: int, node: object) -> str:
         # malformed ReopenedEvent read as a closure, which does not end the
         # closure episode -- so an older merged-PR closure stayed selected and
         # the audit exited 0 over a tracker whose timeline it could not read
-        # (review of hstack#1576).
+        # (hstack#1576).
         raise _unreadable(repo, number, f"a timeline node __typename is {typename!r}")
     return typename
 
@@ -222,7 +222,7 @@ def _last_reopen(repo: str, number: int, nodes: list[dict[str, object]]) -> str:
     A reopen is the boundary of the current closure episode: it is a human
     stating that the closure before it did not settle the matter, so every
     closure older than it has been disowned and must not be selected as
-    evidence (review of hstack#1576).
+    evidence (hstack#1576).
     """
 
     stamps = [
@@ -240,7 +240,7 @@ def _closed_at_of(repo: str, number: int, node: object) -> str:
     how it happened. An absent or non-string value is an unreadable RESPONSE,
     not an unfamiliar closure: accepting it would put two distinct closures back
     under one fingerprint, which is the defect this field exists to close
-    (review of hstack#1576).
+    (hstack#1576).
 
     Shared with the OPEN path, which needs the instant and nothing else, so a
     timeline this probe cannot read is refused identically whether the tracker
@@ -259,7 +259,7 @@ def _closed_at_of(repo: str, number: int, node: object) -> str:
         # "zzz" sorted as the NEWEST closure and was selected as the evidence:
         # a pre-reopen merged-PR closure then beat both the reopen that
         # disowned it and the later manual close, and the audit exited 0 over a
-        # tracker whose timeline it had misread (round-17 review).
+        # tracker whose timeline it had misread.
         parsed = datetime.strptime(closed_at, _INSTANT_FORMAT)
     except ValueError as exc:
         raise _unreadable(
@@ -269,19 +269,18 @@ def _closed_at_of(repo: str, number: int, node: object) -> str:
             f"instant GitHub emits ({_INSTANT_FORMAT}): {exc}. These values are "
             f"COMPARED, and only that form compares chronologically",
         ) from exc
-    # Parsing is NOT the whole check, and round 17 said it was. strptime does
+    # Parsing is NOT the whole check: strptime does
     # not require fixed-width fields, so "2026-1-20T00:00:00Z" parses happily
     # -- and compares as GREATER than "2026-02-02T00:00:00Z", because "1"
     # sorts after "0". A January closure therefore landed after a February
-    # reopen and returned an all-clear (round-18 review).
+    # reopen and returned an all-clear.
     #
     # The round trip is what settles it, and it settles both questions at
     # once: strftime emits the canonical padded spelling, so any value that
     # does not reproduce itself is by construction not one GitHub sent. Same
     # shape as the ``str(int(field))`` test in the stamp-name grammar -- the
     # writer IS the specification, rather than a pattern maintained alongside
-    # it, which is how round 17 came to delete a check that turned out to
-    # decide something after all.
+    # it, which would drift from it.
     if parsed.strftime(_INSTANT_FORMAT) != closed_at:
         raise _unreadable(
             repo,
@@ -300,12 +299,11 @@ def _event_id_of(repo: str, number: int, node: object) -> str:
     The INSTANT was supposed to make an event identifiable, and it cannot:
     GitHub stamps the timeline at second resolution, and this probe's own
     timeline logic is built around close/reopen/re-close inside one second
-    (``_last_reopen_key``, and the round-20 tie-break by timeline index). A
+    (``_last_reopen_key``, and the tie-break by timeline index). A
     same-actor same-second re-close therefore produced a fingerprint identical
     to the closure before it, so an acknowledgement granted for the first
     silently suppressed the second -- the stale-acknowledgement hole the
-    fingerprint exists to close, one second wide (round-18 review of
-    hstack#1576).
+    fingerprint exists to close, one second wide (hstack#1576).
 
     ``id`` is the forge's own globally unique name for the event, which is what
     "this event, not another one that looks like it" requires. An absent or
@@ -336,7 +334,7 @@ def _last_close_event(
     as ``open:::`` -- indistinguishable from every other. Acknowledge one, and a
     tracker later closed against an INCOMPLETE fix and reopened produced the
     identical evidence, so the old acknowledgement suppressed a state nobody had
-    looked at (review of hstack#1576). Reopening is the whole mechanism by which
+    looked at (hstack#1576). Reopening is the whole mechanism by which
     a stale-open tracker becomes a NEW stale-open tracker, so the closure it was
     last given is exactly what separates the two.
 
@@ -351,10 +349,9 @@ def _last_close_event(
     ``_last_reopen_key`` uses, because GitHub stamps the timeline at SECOND
     resolution: ``max`` over instants alone returns the FIRST of several
     same-second closures, so a stale-open tracker closed and reopened twice
-    inside one second would be identified by the closure that came first
-    (round-18 review). The event id is read for the SELECTED event only, so a
-    superseded event this probe cannot read does not fail a scan that was
-    about to discard it.
+    inside one second would be identified by the closure that came first. The
+    event id is read for the SELECTED event only, so a superseded event this
+    probe cannot read does not fail a scan that was about to discard it.
     """
 
     # Keyed on the POSITIVE signal -- exclude what is explicitly a reopen --

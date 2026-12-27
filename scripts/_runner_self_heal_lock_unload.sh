@@ -16,7 +16,7 @@
 # either has written its plist, both conclude "no duplicate", and both load — the
 # exact outcome the guard exists to prevent. The check and the act must therefore
 # be one critical section, host-wide rather than per-prefix, because the racing
-# processes are by definition under different prefixes (hstack#1508 review HIGH).
+# processes are by definition under different prefixes (hstack#1508).
 #
 # ``mkdir`` is the lock: atomic on every POSIX filesystem, needs no flock(1)
 # (absent on macOS), and leaves a directory whose mtime says when it was taken.
@@ -38,14 +38,14 @@ _release_healer_install_lock() {
   # A release that FAILS is not a detail to swallow: the directory stays, and
   # every later install and uninstall on this host is refused by a lock nobody
   # is holding. Say so, naming the path and the removal command, instead of
-  # reporting success and leaving the host wedged (hstack#1508 review round 10).
+  # reporting success and leaving the host wedged (hstack#1508).
   if ! rmdir "${_HEALER_INSTALL_LOCK}" 2>"${err}"; then
     echo "ERROR: could not release the install lock ${_HEALER_INSTALL_LOCK} ($(tr '\n' ' ' <"${err}")). Every later install and uninstall on this host will refuse until it is gone: 'rmdir ${_HEALER_INSTALL_LOCK}'" >&2
     rm -f "${err}"
     # The flag STAYS set and the status is non-zero. Clearing it suppressed the
     # EXIT-trap retry, and returning success let the command print "installed"
     # while leaving a lock nobody holds — a host wedged by its own cleanup
-    # (hstack#1508 review round 11).
+    # (hstack#1508).
     return 1
   fi
   rm -f "${err}"
@@ -91,7 +91,7 @@ _take_healer_install_lock() {
 # A bare ``could not find`` pattern also matched a DOMAIN error ("Could not find
 # domain for gui/501"), so a domain-scope failure was wrongly read as
 # our-service-absent — reporting a successful unload (and deleting the plist)
-# while the job state was actually UNKNOWN (hstack#1471, HIGH). The service-absent
+# while the job state was actually UNKNOWN (hstack#1471). The service-absent
 # message ALWAYS names the service ("Could not find service \"X\" in domain for
 # …", or the legacy "Could not find specified service" / "not find service"),
 # whereas a domain error names only the domain; so require the word ``service`` in
@@ -112,7 +112,7 @@ _refuse_mismatched_unload_handle() {
   # declare a different healer, uninstall unloaded THAT job, confirmed only the
   # requested label absent (it always was), deleted the plist and reported
   # success -- a foreign healer killed and its only on-disk reference removed, on
-  # a command that named a different job (hstack#1508 review round 14 HIGH).
+  # a command that named a different job (hstack#1508).
   #
   # So the file has to agree before it is used as an unload handle. Install
   # already passes the foreign Label deliberately when it means to unload one;
@@ -208,7 +208,7 @@ safe_unload() {
   local label="${1:-${LABEL}}"
   # Always OUR plist. The second parameter existed for the legacy-label
   # migration, which this PR removed, and no caller ever supplied it
-  # (hstack#1508 review round 12).
+  # (hstack#1508).
   local plist="${PLIST_PATH}"
   local err rc
   _refuse_mismatched_unload_handle "${label}" "${plist}" || return 1

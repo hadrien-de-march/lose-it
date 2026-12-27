@@ -69,14 +69,14 @@ from gh_quota_credential import credential_class, ledger_fields, login_tag  # no
 
 KEEP_HOURS = 48
 PAGINATED_CALLS = 2  # a paginated line without ``requests``, like the board's ``gh_callers.PAGINATED_CALLS``
-CACHE_OUTCOMES = {"hit-304", "hit-floor", "miss", "bypass", "damaged", "store-error", "credential-unresolved",
-                  "unavailable", "hit-porcelain", "shadow-same", "shadow-differ", "shadow-miss"}
+CACHE_OUTCOMES = {*"hit-304 hit-floor miss bypass damaged store-error credential-unresolved unavailable hit-porcelain "
+                   "shadow-same shadow-differ shadow-miss shadow-old shadow-voided shadow-unkept".split()}
 CACHE_CAUSES = {"corrupt-json", "schema", "base64", "checksum", "permission", "oserror", "timeout",
                 "exit-nonzero", "empty-credential", "execution", "oversize", "future-mtime", "import-error"}
 MAX_FIELD_CHARS = 300
 #: A line at most this long is one atomic O_APPEND write on every local filesystem (PIPE_BUF is 4096 on Linux).
 MAX_LINE_BYTES = 3500
-#: No leading word boundary: a token embedded after a word character (``prefix_ghp_...``) is still a token (round 4).
+#: No leading word boundary: a token embedded after a word character (``prefix_ghp_...``) is still a token.
 TOKEN_SHAPES = re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 #: A secret-named assignment (digits allowed in the name, ``API_KEY2``) hides EVERYTHING after its ``=``.
 SECRET_ASSIGNMENT = re.compile(
@@ -150,10 +150,10 @@ def endpoint_field(endpoint: str) -> str:
     The prefix is ``repos/{}/{}``, ``orgs/{}``, ``users/{}`` or ``enterprises/{}``. Then come namespace words, which
     a fixed word always follows (``actions``, ``git``, ``search``, ``user``), then at most ONE collection word. The
     first segment after a collection, or any unknown segment, ends the template as a single ``{}``: whatever
-    follows a value is never read, since its role cannot be known without a full route table (round 5 found an owner
-    spelled ``actions``, round 6 a tag spelled ``keys``). So ``repos/o/r/actions/runs`` reads
-    ``repos/{}/{}/actions/runs`` and ``repos/o/r/releases/tags/keys`` reads ``repos/{}/{}/releases/{}``. No query
-    either, not even a name: a bare ``?<token>`` is all name (round 3)."""
+    follows a value is never read, since its role cannot be known without a full route table (an owner may be
+    spelled ``actions``, a tag ``keys``). So ``repos/o/r/actions/runs`` reads ``repos/{}/{}/actions/runs`` and
+    ``repos/o/r/releases/tags/keys`` reads ``repos/{}/{}/releases/{}``. No query either, not even a name: a bare
+    ``?<token>`` is all name."""
     path = endpoint.partition("?")[0].partition("#")[0]
     if "://" in path:
         path = path.partition("://")[2].partition("/")[2]
@@ -300,7 +300,7 @@ def load(root: Path, since: float) -> tuple[list[dict[str, object]], list[str]]:
     """Every recorded call at or after ``since``, and one ``<file>:<line>: <cause>`` per line that is not a call.
 
     Appends are atomic, so a damaged line is real corruption: ``main`` reports it and exits 1, so the totals are
-    never read as complete (#4186 review round 5).
+    never read as complete (#4186).
     """
     rows: list[dict[str, object]] = []
     damaged: list[str] = []

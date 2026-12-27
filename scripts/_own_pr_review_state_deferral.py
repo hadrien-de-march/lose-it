@@ -25,10 +25,9 @@ from _own_pr_review_state_parse import JsonObject
 # then ``DEFERRED_FIRST_LINE_RE.match(first_line)``, whose pattern ends in
 # ``$``). Without the anchor a comment opening ``MEDIUMs deferred to issue #999
 # trailing-garbage`` matched here while the gate refused it, so a PR the gate
-# blocks was counted as carrying a valid cross-link (review round 2 HIGH on
-# #1585). A reader of this protocol must not be LOOSER than the gate that
-# enforces it.
-#: The issue number is CAPTURED (group 1) so a repeat round can name the tracker
+# blocks was counted as carrying a valid cross-link (#1585). A reader of this
+# protocol must not be LOOSER than the gate that enforces it.
+# The issue number is CAPTURED (group 1) so a repeat round can name the tracker
 #: it must re-stamp instead of filing a second one (operator ruling 2026-09-08).
 #: Adding the group changes nothing about WHAT matches, so the shape stays
 #: byte-compatible with the gate's own first-line contract.
@@ -53,8 +52,7 @@ def _defer_crosslink_first_line(body: str) -> str:
 # the blocked PR reported as ready. Case-insensitivity matters in the other
 # direction: without it a differently-cased header the gate DOES accept was
 # read here as missing. Both are the same defect — a reader of this protocol
-# must parse it exactly as the gate that enforces it (review round 3 HIGH on
-# #1585).
+# must parse it exactly as the gate that enforces it (#1585).
 _SOURCE_SHA_RE = re.compile(
     r"(?im)^\s*\*\*Source SHA:\*\*\s*`([0-9a-f]{7,40})`"
 )
@@ -116,7 +114,7 @@ def _scan_deferral_crosslinks(
     findings that cross-link deferred against the findings on the current head.
     Staleness alone cannot tell a stale POINTER from moved FINDINGS -- it only
     compares SHAs and order -- and those two have opposite correct actions
-    (review round 7 HIGH on #1585).
+    (#1585).
 
     ``prior_round`` counts cross-links whose ``**Source SHA:**`` names a head
     OTHER than the current one. The current round's own cross-link (Source SHA
@@ -136,8 +134,7 @@ def _scan_deferral_crosslinks(
     nothing else. Counting current-head matches ANYWHERE instead let a
     current-head cross-link followed by a later stale-head one report "not
     stale" while the gate selected the later, stale one and refused — preserving
-    exactly the silent deadlock this signal exists to surface (review round 3
-    HIGH on #1585).
+    exactly the silent deadlock this signal exists to surface (#1585).
 
     *anchor* is a LOWER BOUND on the gate's deferral anchor — the earliest
     same-head review creation time (see ``_latest_review_and_anchor_at_head`` for the
@@ -156,7 +153,7 @@ def _scan_deferral_crosslinks(
     reader, which keeps the reader's eligible set a superset of the gate's.
     That is the safe direction (see the one-directional note below); matching
     the gate's strictness on data we do not have would be a guess that can only
-    move the signal into the UNSAFE direction (review round 6 HIGH on #1585).
+    move the signal into the UNSAFE direction (#1585).
 
     Passing ``""`` (no review timestamp available) disables the filter, which
     is simply the widest superset of all.
@@ -165,7 +162,7 @@ def _scan_deferral_crosslinks(
     SHA — the gate fails those closed (they cannot prove currency), so such a PR
     is just as blocked and just as silent, while ``prior_round`` deliberately
     stays 0 because the comment cannot prove it belongs to an earlier round
-    either (review round 1 HIGH on #1585).
+    either (#1585).
 
     ## The resulting signal is deliberately ONE-DIRECTIONAL
 
@@ -199,7 +196,7 @@ def _scan_deferral_crosslinks(
     # Tracked across EVERY cross-link, not just the anchor-eligible ones.
     # The anchor governs which comment the GATE will validate; "what did a
     # previous round defer" is a question about history, like ``prior``
-    # below. The round-7 scenario is precisely a cross-link built for the
+    # below. The scenario is precisely a cross-link built for the
     # PREVIOUS head, which is ineligible against the CURRENT review by
     # construction -- filtering it out here would discard the only evidence
     # that the findings moved.

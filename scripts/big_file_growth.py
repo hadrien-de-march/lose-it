@@ -1,7 +1,9 @@
-"""No file goes over the limit (2,000 lines, 800 for test code), and a file already over it never grows.
+"""No file goes over its limit, and a file already over it never grows.
 
-The 400-line cap reads Python only, skips tests and lets a file already over it grow. This one reads tests, shell,
-YAML, styles and docs too. ``regrowth.py`` runs it; its settings are ``quality.file_growth`` (``regrowth_config.py``).
+The limit is 800 lines for test code, under 400 for other code (``code_limit``), 2,000 for documents and settings.
+
+The 400-line cap of ``check_function_size_cap.py`` reads Python only and lets a file already over it grow. This one
+reads every language. ``regrowth.py`` runs it; its settings are ``quality.file_growth`` (``regrowth_config.py``).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from function_size_cap import is_exempt_path, is_test_path, physical_lines  # noqa: E402
 from regrowth_changes import Change  # noqa: E402
 from regrowth_config import FileGrowthPolicy  # noqa: E402
+from size_refusal import advice, longest_parts  # noqa: E402
 
 #: Written by a tool, one entry after the other.
 RECORDS = ("CHANGELOG.md", "pnpm-lock.yaml")
@@ -57,7 +60,12 @@ def _is_test_code(path: str) -> bool:
 
 
 def limit_of(path: str, policy: FileGrowthPolicy) -> int:
-    return min(policy.limit, policy.test_limit) if _is_test_code(path) else policy.limit
+    """The most lines the file may have. ``code_limit`` is the first count that is too long, like the 400-line cap."""
+    if _is_test_code(path):
+        return min(policy.limit, policy.test_limit)
+    if policy.code_limit is None or _suffix(path) in PROSE_AND_SETTINGS:
+        return policy.limit
+    return min(policy.limit, policy.code_limit - 1)
 
 
 def _is_source(change: Change) -> bool:
@@ -74,6 +82,8 @@ def refusals(changes: Iterable[Change], policy: FileGrowthPolicy) -> list[str]:
         if after > max(limit, before) and _is_source(change):
             was = f"{before} -> {after} lines" if change.before else f"new file, {after} lines"
             also = f" (and {change.copies} identical copies)" if change.copies else ""
-            how = "; split it by behaviour into test_<thing>_<part>.py" if limit < policy.limit else ""
-            grown.append(f"{change.path}: {was}, limit {limit}{also}{how}")
+            how = "; split it by behaviour into test_<thing>_<part>.py" if _is_test_code(change.path) else ""
+            parts = longest_parts(change.after, document=_suffix(change.path) == ".md")
+            grown.append(f"{change.path}: {was}, limit {limit}{also}{how}"
+                         + advice(after - max(limit, before), "another file", parts))
     return grown

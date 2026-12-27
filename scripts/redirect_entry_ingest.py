@@ -41,7 +41,7 @@ from typing import Protocol
 # Exactly what agent-review.sh writes. The merge gate also counts entries off
 # this header, so the count and the parse read one pattern.
 SECTION_HEADER_RE = re.compile(r"^### REDIRECT_TO_HSTACK \((\d+)\)", re.MULTILINE)
-# hstack#1507 round 12: the MARKER decides a channel is PRESENT, the strict
+# hstack#1507: the MARKER decides a channel is PRESENT, the strict
 # pattern decides only whether its payload is USABLE, so a corrupt channel
 # refuses instead of masquerading as an entry that never had one. The payload
 # must be non-empty: the producer emits no channel for an empty title.
@@ -49,17 +49,17 @@ TITLE_CHANNEL_MARKER_RE = re.compile(r"^<!--\s*hstack:redirect-suggested-issue-t
 TITLE_CHANNEL_RE = re.compile(
     r"^<!--\s+hstack:redirect-suggested-issue-title-b64\s+([A-Za-z0-9+/]+={0,2})\s+-->$"
 )
-# hstack#1507 round 13: the producer dropped entries for size. A body carrying
+# hstack#1507: the producer dropped entries for size. A body carrying
 # this marker does not vouch for every entry of its review; both callers refuse.
 ENTRIES_OMITTED_RE = re.compile(r"^<!--\s*hstack:redirect-entries-omitted\b.*$", re.MULTILINE)
-# hstack#1507 round 19: every entry is present but the exact-bytes title
+# hstack#1507: every entry is present but the exact-bytes title
 # channels were dropped for size, so channel-less titles are the lossy cell.
 TITLE_CHANNELS_DROPPED_RE = re.compile(
     r"^<!--\s*hstack:redirect-title-channels-dropped\b.*$", re.MULTILINE
 )
-# The producer statement of WHY an entry carries no channel (hstack#1507 rounds
-# 21 and 25). Read from these out-of-band lines, never inferred from the cell,
-# which is reviewer-controlled text describing itself.
+# The producer statement of WHY an entry carries no channel (hstack#1507). Read
+# from these out-of-band lines, never inferred from the cell, which is
+# reviewer-controlled text describing itself.
 TITLE_ABSENCE_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("withheld", re.compile(r"^<!--\s*hstack:redirect-title-withheld\s*-->$")),
     ("empty", re.compile(r"^<!--\s*hstack:redirect-title-empty\s*-->$")),
@@ -87,7 +87,7 @@ class RedirectEntry:
     title: str
     description: str
     # The comment dropped the title channels for size AND this entry had one to
-    # lose, so ``title`` is the lossy rendered cell (hstack#1507 round 27).
+    # lose, so ``title`` is the lossy rendered cell (hstack#1507).
     title_from_lossy_cell: bool
 
 
@@ -139,12 +139,11 @@ def split_entry_bullet(line: str, source: str) -> tuple[str, str]:
     """``(path, text)`` for one ``- [path] text`` bullet; the path VERBATIM.
 
     The path is already the body representation: agent-review.sh
-    ``_encode_for_body`` encoded it, so encoding it again is the hstack#1507
-    round-25 double encode. A bullet with no bracketed field is REFUSED
-    (round 27): substituting a placeholder records a location no reviewer wrote.
-    agent-review.sh renders the field on every entry and writes
-    ``(unspecified)`` when the reviewer named no file, so nothing legitimate
-    reaches the refusal.
+    ``_encode_for_body`` encoded it, so encoding it again is the double encode
+    of hstack#1507. A bullet with no bracketed field is REFUSED: substituting a
+    placeholder records a location no reviewer wrote. agent-review.sh renders
+    the field on every entry and writes ``(unspecified)`` when the reviewer
+    named no file, so nothing legitimate reaches the refusal.
     """
     match = _BULLET_RE.match(line[2:].strip())
     if match is None:
@@ -248,7 +247,7 @@ def parse_redirect_entries(body: str, source: str) -> list[RedirectEntry]:
     """Every REDIRECT_TO_HSTACK entry of ``body``, numbered from 1 across sections.
 
     Lossiness is PER ENTRY: only an entry with no channel AND no producer-stated
-    reason lost its channel to the size drop (hstack#1507 rounds 21, 25, 27).
+    reason lost its channel to the size drop (hstack#1507).
     """
     dropped = bool(title_channels_dropped_marker(body))
     entries: list[RedirectEntry] = []
@@ -271,12 +270,12 @@ def parse_redirect_entries(body: str, source: str) -> list[RedirectEntry]:
 # THE INVARIANT: what the matcher sees and what a human reads in the issue body
 # must be the same thing. A raw title carrying ``<details><summary>`` hid the
 # finding detail from every reader while a raw-bytes matcher still matched
-# (hstack#1507 round 20). Percent-encoding renders as the literal characters it
+# (hstack#1507). Percent-encoding renders as the literal characters it
 # is made of, and ``%`` is in the set, so the encoding is INJECTIVE.
 TITLE_BODY_UNSAFE_CHARS = "%<>&[]" + chr(96) + chr(92) + "\r\n\t"
 TITLE_BODY_UNSAFE_RE = re.compile("[" + re.escape(TITLE_BODY_UNSAFE_CHARS) + "]")
 # Line 0 of every issue body the filer writes, before any interpolated field:
-# a position reviewer content cannot occupy (hstack#1507 rounds 23 and 24).
+# a position reviewer content cannot occupy (hstack#1507).
 ISSUE_BODY_ENCODING_MARKER = "<!-- hstack:issue-body-encoding v1 -->"
 ENTRY_OPENING_LINE = "Consumer-surfaced Agent Review finding from a HStack propagation PR."  # line 1 of each entry
 
@@ -296,7 +295,7 @@ def issue_body_title_form(body: str, title: str) -> str:
 
     Scoped to the title: it is the one field that reaches a consumer RAW, on
     the base64 channel. The path arrives already encoded and is matched
-    verbatim (hstack#1507 round 25).
+    verbatim (hstack#1507).
     """
     return encode_title_for_body(title) if issue_body_is_tagged(body) else title
 
@@ -311,7 +310,7 @@ def issue_body_carries_entry(body: str, pr_url: str, entry: EntryFields) -> bool
 
     Used by the filer's dedup search AND the merge gate, so what one run files
     the next run finds and the gate accepts. Every part is TERMINATED
-    (hstack#1507 round 26): a bare containment test is prefix-capable, and a
+    (hstack#1507): a bare containment test is prefix-capable, and a
     title shortened to its own prefix matched the issue filed for the longer
     one. No stored value holds the terminator -- the rationale and title are
     compacted onto one line and the encoder covers CR, LF and TAB.
@@ -365,7 +364,7 @@ def match_entries_to_blocks(
     """Entry position -> the position of the ONE block that files it, each block used at most once.
 
     A release issue holds several entries of one PR, so each is matched on its
-    own (hstack#4841 round 2). ``skip``: positions matched in an earlier issue.
+    own (hstack#4841). ``skip``: positions matched in an earlier issue.
     """
     used: set[int] = set()
     matches: dict[int, int] = {}
@@ -384,7 +383,7 @@ def comment_bodies_or_none(comments: object) -> list[str] | None:
     """The bodies of a ``gh ... --json comments`` list, or ``None`` when any record is unreadable.
 
     A record that is not an object, or whose ``body`` is missing or not a
-    string, is UNREADABLE, never an empty comment (hstack#4841 round 2): read as
+    string, is UNREADABLE, never an empty comment (hstack#4841): read as
     empty, it hides a section the filer would then append twice, and makes the
     gate report a missing entry instead of the malformed record.
     """

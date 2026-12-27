@@ -45,7 +45,7 @@ def _orchestration_mode(config: DaemonConfig, pr_number: int, snapshot: PRSnapsh
     # half and route through to defer on its own findings.
     # Fail-closed when title-probe raises: skip orchestration entirely
     # so the LLM session handles it (where it can read the title via
-    # its own retry policy). Hstack #780 round-3 MEDIUM.
+    # its own retry policy) (Hstack #780).
     snapshot_title = _probe_pr_title(config, pr_number)
     if snapshot_title is None:
         # Fail-closed: don't try to dispatch with a half-empty
@@ -122,7 +122,7 @@ def _dispatch_orchestrated_defer(
         pr_number=pr_number, mode=mode, repo_root=config.repo_root, agent_slug=agent_slug,
             # Pass the head SHA dispatch classified against so the
             # orchestrator can refuse if the live head has advanced
-            # (hstack #780 round-2 HIGH).
+            # (hstack #780).
         dispatch_head_sha=snapshot.head_oid,
     ):
         return True  # parent merged via orchestrator; no LLM launch
@@ -136,22 +136,21 @@ def _dispatch_orchestrated_defer(
     # recreates the very ``LLM-iterates-on-parent`` failure mode
     # this PR was built to eliminate. The recovery script will
     # finish the merge on the next poll cycle once preflight
-    # clears. (Hstack #780 round-3 HIGH.)
+    # clears. (Hstack #780)
     #
-    # Round-6 HIGH (#790): orchestrate_defer posts the defer
-    # comment BEFORE returning False on the preflight-refused
+    # #790: orchestrate_defer posts the defer comment BEFORE
+    # returning False on the preflight-refused
     # path, so the pre-dispatch ``snapshot.comments`` is stale —
     # the comment we want to detect cannot be in it yet. Re-fetch
     # the snapshot here so
     # ``_recovery_defer_comment_matches_current_verdict`` sees the
-    # freshly posted comment. Round-5 MEDIUM (#790)
-    # warned the round-4 live re-probe could fail closed on
-    # rate-limit/auth/network and let the LLM launch through;
-    # the post-refresh exception handler treats any fetch failure
-    # as "defer may be posted" (refuse launch). Round-7 HIGH
-    # (#790): ``fetch_snapshot`` routes through ``gh-cached`` when
-    # the proxy is on PATH and the ``pr view`` cache TTL is 60s,
-    # so a re-fetch within the cache window would replay the same
+    # freshly posted comment. #790: the live re-probe could fail
+    # closed on rate-limit/auth/network and let the LLM launch
+    # through; the post-refresh exception handler treats any fetch
+    # failure as "defer may be posted" (refuse launch). #790:
+    # ``fetch_snapshot`` routes through ``gh-cached`` when the
+    # proxy is on PATH and the ``pr view`` cache TTL is 60s, so a
+    # re-fetch within the cache window would replay the same
     # pre-dispatch snapshot and miss the just-posted defer
     # comment. Force a one-shot cache bypass via
     # ``HSTACK_GH_CACHE_BYPASS=1`` so the gh-cached daemon

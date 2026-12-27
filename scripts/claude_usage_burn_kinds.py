@@ -53,10 +53,61 @@ def _rx(text: str) -> re.Pattern[str]:
     return re.compile(text, re.IGNORECASE)
 
 
+#: One piece of a shell word: a whole quoted text, or one character outside quotes.
+_PIECE = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|()`"'])"""
+_WORD = _PIECE + r"+"
+
+
+def _options(valued: str, more: str = "") -> str:
+    """The options before a program's name, and ``more``. A ``valued`` letter always takes the next word: read both
+    ways, a chain of them would cost twice the time with each one."""
+    return r"(?:\s+(?:-[" + valued + r"]\s+" + _WORD + r"|-(?![" + valued + r"](?:\s|$))" + _WORD + more + r"))*"
+
+
+#: ``perl -e '...; exec @ARGV'``, which starts the words after its text. ``-n`` and ``-p`` read files instead.
+_PERL = r"perl\s+-(?!\w*(?-i:[np]))\w*e\s+(?:" + "|".join(
+    quote + r"(?:[^" + quote + r"\n]*;)?\s*exec\b[^;" + quote + r"\n]*@ARGV[^;" + quote + r"\n]*;?\s*" + quote
+    for quote in "\"'") + r")(?:\s+[\d.]+)?"
+#: The programs that start another one, each with the words it takes itself. The next word IS the program: ``nice git
+#: diff <script>`` is git.
+_LAUNCHERS = (
+    r"(?:(?:" + _PIECE + r"*/)?(?:nohup|nice" + _options("n") + r"|time" + _options("fo") + r"|exec" + _options("a")
+    + r"|timeout" + _options("ks") + r"\s+(?!-)" + _WORD + r"|env" + _options("uCP", r"|\w+=" + _PIECE + r"*")
+    + r"|" + _PERL + r")\s+)*"
+)
+#: What may stand before a program: keywords, assignments, launchers.
+_BEFORE = r"(?:(?:if|then|elif|else|do|while|until|!|\{)\s+|\w+=" + _PIECE + r"*\s+)*" + _LAUNCHERS
+#: A shell and the options with which it runs what follows: ``-n``, alone or among other letters, and ``-o noexec`` only
+#: read it.
+_SHELL_START = (
+    r"(?:" + _PIECE + r"*/)?(?:ba|z)?sh\s+(?:(?:-(?!\w*(?-i:[nc]))(?:\w*(?-i:o)\s+(?!noexec\b)\w+|\w+)"
+    r"|--(?:login|no\w+|posix))\s+)*"
+)
+#: Where a program stands: at the start of a command, or of the text of a ``bash -c`` that stands there.
+_COMMAND = (
+    r"(?:^|[;&|(`\n])\s*" + _BEFORE
+    + r"(?:" + _SHELL_START + r"""-(?!\w*(?-i:n))\w*(?-i:c)\s+(?:["']|(?!["']))\s*""" + _BEFORE + r")*"
+)
+#: A shell that runs the script named next.
+_SHELL_PROGRAM = r"(?:" + _SHELL_START + r"(?:--\s+)?)?"
+#: The folder of a script: quoted, half quoted or bare. A space belongs to it only inside quotes.
+_FOLDER = r"""(?:""" + _PIECE + r"""*?(?:"[^"\n]*?|'[^'\n]*?)?/)?["']?"""
+#: The commands that make, list or remove a worktree. The bare word is no sign of one: worktrees live under folders
+#: named after it, so every command on a file there holds it. A script counts where a command RUNS it: ``git diff
+#: scripts/worktree-claim.sh`` reads code. And ``worktree-assert.sh`` guards ordinary git work. A pattern is no
+#: shell: a separator inside a quoted text still reads as the start of a command.
+_WORKTREE_UPKEEP = (
+    r"\bgit\b[^;&|\n]*?\sworktree\s+(add|list|lock|move|prune|remove|repair|unlock)\b"
+    r"|" + _COMMAND + _SHELL_PROGRAM + _FOLDER
+    + r"(?:worktree-(?!assert\.sh)[\w-]+|gc-[\w-]*worktree[\w-]*)\.sh\b"
+)
+
 # UNVALIDATED: the patterns are the 2026-11-14 Portfolio audit's, generalized (hstack#4315); an unmatched
 # call reads ``other``, so a gap shows as a larger ``other`` share and is fixed by adding a rule here.
 RULES: tuple[Rule, ...] = (
-    Rule(DISK, _SHELL, _rx(r"worktree|\bdf -|\bdu -|diskutil|rm -rf|fstrim|clean-disk|\bfree disk|GiB free")),
+    Rule(DISK, _SHELL, _rx(
+        _WORKTREE_UPKEEP + r"|\bdf -|\bdu -|diskutil|rm -rf|fstrim|clean-disk|\bfree disk|GiB free"
+    )),
     Rule(CI_POLL, frozenset({"Monitor", "TaskOutput", "ScheduleWakeup"})),
     Rule(CI_POLL, _SHELL, _rx(
         r"gh (run|api|pr (checks|view|list|status)|workflow)\b|pr-merge-preflight|guarded-gh-pr-merge"

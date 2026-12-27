@@ -36,8 +36,7 @@ from gh_cache_proxy_cache import (  # noqa: E402 -- sibling split of gh_cache_pr
 #: the empty stdout and exits with whatever status it finds here. Passing gh
 #: real rc through meant a successful-but-undecodable call reached an old
 #: client as blank output AND success -- the exact silent-corruption shape this
-#: field was added to prevent, delivered to the clients least able to notice
-#: (round-18 review).
+#: field was added to prevent, delivered to the clients least able to notice.
 #:
 #: A non-zero status is what an old client can act on without knowing anything
 #: about the protocol: it reports a failure rather than an empty success, and a
@@ -228,7 +227,7 @@ class _GhCacheProxyBudget:
         One definition for all three execution branches. It was copied into
         each of them, stats and logging included, and the copies had already
         started to drift: the cache-miss path is the only one that must also
-        publish to the waiters, and when that was found (round-16) the fix
+        publish to the waiters, and when that was found the fix
         landed in one branch while the other two went on answering the same
         question separately. What differs between the branches is what they do
         AFTER the refusal, so that is what stays at the call sites.

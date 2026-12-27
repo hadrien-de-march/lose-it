@@ -70,10 +70,16 @@ _STEP = "    "
 
 @dataclass(frozen=True)
 class ShellFunction:
-    """One shell function: its name and executable-line count in bash's rendering."""
+    """One shell function: its name, executable-line count and body in bash's rendering.
+
+    ``closing`` is what the closing line carries: its redirections and their here-documents. ``code`` and ``closing``
+    are empty when the measurement comes from the stored answers of the full-tree gate, and never compared.
+    """
 
     name: str
     count: int
+    code: str = field(default="", compare=False)
+    closing: str = field(default="", compare=False)
 
 
 @dataclass
@@ -214,25 +220,37 @@ def _measure_renderings(bash: str, files: dict[int, _Rendering]) -> dict[int, Sh
         if isinstance(closer, str):
             result.unmeasurable, result.functions = result.unmeasurable or closer, []
         elif result.unmeasurable is None:
-            result.functions.append(ShellFunction(headers[key].name, _count(files[key[0]], key[1], closer)))
+            rendering = files[key[0]]
+            code = "\n".join(rendering.lines[key[1] + 2 : closer])
+            count, closing = _count(rendering, key[1], closer), "\n".join(_closing(rendering, closer))
+            result.functions.append(ShellFunction(headers[key].name, count, code, closing))
     return results
 
 
+def _closing(rendering: _Rendering, closer: int) -> list[str]:
+    """The closing line when it carries a redirection, then the here-documents attached to it; else nothing.
+
+    The ``;`` bash prints there only separates the function from a next command, so it is left out.
+    """
+    lines, printed = rendering.lines, rendering.printed
+    closing = lines[closer].strip().removesuffix(";")
+    if closing == "}":
+        return []
+    trailing = closer + 1
+    while trailing < len(lines) and not printed[trailing]:
+        trailing += 1
+    return [closing, *lines[closer + 1 : trailing]]
+
+
 def _count(rendering: _Rendering, header: int, closer: int) -> int:
-    """Header + counted body lines + what a redirection on the closing line carries (round 12 of #2348).
+    """Header + counted body lines + what a redirection on the closing line carries (#2348).
 
     ``} <<'EOF'`` attaches a here-document to the FUNCTION: the closing line is
     then code, and the body the printer copies verbatim after it (the unmoved
     lines up to the next printer-generated line) is code the function carries.
     """
-    lines, printed = rendering.lines, rendering.printed
-    count = 1 + sum(1 for line in lines[header + 2 : closer] if _counted(line))
-    if lines[closer].strip().rstrip(";") == "}":
-        return count
-    trailing = closer + 1
-    while trailing < len(lines) and not printed[trailing]:
-        trailing += 1
-    return count + 1 + sum(1 for line in lines[closer + 1 : trailing] if _counted(line))
+    body, closing = rendering.lines[header + 2 : closer], _closing(rendering, closer)
+    return 1 + sum(1 for line in body if _counted(line)) + len(closing[:1]) + sum(map(_counted, closing[1:]))
 
 
 def _rendered(bash: str, sources: list[str]) -> tuple[dict[int, ShellMeasurement], dict[int, _Rendering]]:

@@ -53,7 +53,8 @@ class Step(NamedTuple):
 
 
 class Direct(NamedTuple):
-    """The server's own weekly figure; ``per_hour`` is None, with ``rate_why``, when its steps do not give a rate."""
+    """The server's own weekly figure. ``per_hour`` is None when its steps do not give a rate; ``rate_why`` says why, or
+    which part of the history a rate was drawn without."""
 
     now: Step
     per_hour: float | None
@@ -121,13 +122,13 @@ def same_reset(first: datetime, second: datetime) -> bool:
 
 
 def mixed(steps: Sequence[Step], last: Step, since: datetime) -> str:
-    """Why the steps since ``since`` are not one login's, or "". Windows still open on an earlier login write its
-    figure again, so the two resets take turns; and inside one week a percent never falls."""
+    """Why the steps since ``since`` are not one login's, or "". Another week still open at ``last`` is another
+    login's, whether the two take turns (windows still open on an earlier login write its figure again) or the login
+    changed once; an earlier week that has ended is this login's own. And inside one week a percent never falls."""
     mine = [step for step in steps if same_reset(step.resets_at, last.resets_at)]
     for step in steps:
-        other = step.resets_at > step.at and not same_reset(step.resets_at, last.resets_at)
-        if other and mine and step.at > max(mine[0].at, since):
-            return f"two weekly resets take turns in its history, the other at {paris_label(step.resets_at)}"
+        if step.at > since and step.resets_at > last.at and not same_reset(step.resets_at, last.resets_at):
+            return f"two weekly resets stand in its recent history, the other at {paris_label(step.resets_at)}"
     for before, after in pairwise([*mine, last]):
         if after.used < before.used - TOLERANCE_PCT:
             return f"its percent fell from {before.used:g} to {after.used:g} without a reset"
@@ -140,6 +141,15 @@ def fits(reading: Reading, steps: Sequence[Step]) -> bool:
     low = max((step.used for step in steps if step.at <= reading.at), default=0.0)
     high = min((step.used for step in steps if step.at > reading.at), default=100.0)
     return low - TOLERANCE_PCT <= reading.weekly_percent <= high + TOLERANCE_PCT
+
+
+def held(reading: Reading, steps: Sequence[Step]) -> bool:
+    """Whether ``steps`` speak FOR ``reading``: it fits, a step came before it, and with no step after it its percent is
+    the last one's. Before the first step nearly every percent fits, so that says nothing of whose figure it is."""
+    before = [step.used for step in steps if step.at <= reading.at]
+    if not before or not fits(reading, steps):
+        return False
+    return len(before) < len(steps) or abs(before[-1] - reading.weekly_percent) <= TOLERANCE_PCT
 
 
 def _said(reading: Reading) -> str:
@@ -163,9 +173,8 @@ def other_login(readings: Sequence[Reading], week: Sequence[Step]) -> tuple[str,
     if mine:
         return "", f"it fits {_said(mine[-1])}"
     for reading in reversed(this_week if login else []):
-        held = [step.used for step in week if step.at <= reading.at]
         its_week = reading.week_resets_at is None or same_reset(reading.week_resets_at, last.resets_at)
-        if reading.account and its_week and held and abs(held[-1] - reading.weekly_percent) <= TOLERANCE_PCT:
+        if reading.account and its_week and held(reading, week):
             return f"it fits {_said(reading)}, and account {login} has none this week", ""
     return "", f"the file names no account, and no reading of account {login or 'not known'} this week confirms it"
 

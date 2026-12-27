@@ -186,7 +186,7 @@ _diag_branch() {
 # ``_worktree_slot_activity_keep_reason <lock_dir> <wt_path>`` prints ONE
 # ``keep_reason=...`` token and returns 0 when the slot must be KEPT; it
 # returns 1 (printing nothing) only when idleness is PROVEN. A probe that
-# cannot answer is a KEEP. Checks: (a) a live process inside the worktree;
+# cannot answer is a KEEP. Checks: a ``git worktree lock``; (a) a live process inside the worktree;
 # (c) the claiming session (lock ``session_pid`` + ``session_pid_start``,
 # written at claim) or ``.hstack-claim-pid`` still alive; (b) the lock dir,
 # the worktree's git HEAD/reflog, or any file of the tree written within the
@@ -351,16 +351,8 @@ _slot_dir_recency_keep_reason() {
   return 1
 }
 
-_worktree_slot_activity_keep_reason() {
-  local lock_dir="${1:-}" wt_path="${2:-}" hours="$WORKTREE_ACTIVE_WINDOW_HOURS" live_rc=0 live_out
-  if [[ ! "$hours" =~ ^[0-9]+$ || "$hours" -lt 1 ]]; then
-    echo "keep_reason=active-window-invalid(HSTACK_WORKTREE_ACTIVE_WINDOW_HOURS=$hours)"
-    return 0
-  fi
-  if [[ -z "$wt_path" || ! -d "$wt_path" ]]; then
-    echo "keep_reason=worktree-path-unreadable"
-    return 0
-  fi
+_slot_live_process_keep_reason() {
+  local wt_path="$1" live_rc=0 live_out
   live_out="$(_has_live_cwd_in_worktree "$wt_path" 2>&1)" || live_rc=$?
   if [[ "$live_rc" -eq 0 ]]; then
     echo "keep_reason=live-process-in-worktree"
@@ -370,6 +362,21 @@ _worktree_slot_activity_keep_reason() {
     echo "keep_reason=live-process-probe-unprovable(rc=$live_rc)"
     return 0
   fi
+  return 1
+}
+
+_worktree_slot_activity_keep_reason() {
+  local lock_dir="${1:-}" wt_path="${2:-}" hours="$WORKTREE_ACTIVE_WINDOW_HOURS"
+  if [[ ! "$hours" =~ ^[0-9]+$ || "$hours" -lt 1 ]]; then
+    echo "keep_reason=active-window-invalid(HSTACK_WORKTREE_ACTIVE_WINDOW_HOURS=$hours)"
+    return 0
+  fi
+  if [[ -z "$wt_path" || ! -d "$wt_path" ]]; then
+    echo "keep_reason=worktree-path-unreadable"
+    return 0
+  fi
+  _slot_git_lock_keep_reason "$wt_path" && return 0
+  _slot_live_process_keep_reason "$wt_path" && return 0
   _slot_session_pid_keep_reason "$lock_dir" && return 0
   _slot_claim_pid_keep_reason "$wt_path" && return 0
   if [[ -n "$lock_dir" && -d "$lock_dir" ]]; then

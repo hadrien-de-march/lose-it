@@ -50,14 +50,14 @@ def response_object(line, raw):
     # and a body that is not text cannot cross this protocol. The daemon used
     # to substitute replacement characters and send them under gh own exit
     # status, so the caller acted on mangled bytes with nothing marked
-    # degraded (round-15 review). Read BEFORE the fields, because the fields
+    # degraded. Read BEFORE the fields, because the fields
     # of such a response are deliberately empty.
     #
     # PRESENCE is what triggers the fallback, not the shape of the value. A
     # daemon that sets this field is saying it could not answer, and a field
     # that arrives malformed -- `"degraded": true`, say -- was ignored
     # entirely, so a deliberately blank refusal was served as a healthy empty
-    # success (round-16 review). The shape only decides which words go out.
+    # success. The shape only decides which words go out.
     if "degraded" in resp:
         fall_back_for_degraded(resp["degraded"], raw)
     missing = [name for name in ("rc", "stdout", "stderr") if name not in resp]
@@ -99,7 +99,7 @@ def checked_reproducible(out, err, raw):
     # encoder will accept -- and the whole promise this client makes is to
     # reproduce gh byte for byte, so the write at the other end raised
     # UnicodeEncodeError and produced a Python traceback where a healthy
-    # CACHED response was expected (round-14 review). gh cannot emit one, so
+    # CACHED response was expected. gh cannot emit one, so
     # the response is malformed rather than merely unusual, and the answer is
     # the same as for every other malformed response: run gh.
     #
@@ -145,7 +145,7 @@ def checked_status(rc, raw):
         # daemon that has not yet learned to translate it sends -15 for a gh
         # killed by SIGTERM. Refusing the response re-ran that gh uncached --
         # a cacheable call executed twice, and a signal death reported as a
-        # client-side protocol fault (round-13 review). A shell reports the
+        # client-side protocol fault. A shell reports the
         # same death as 128+signal, so that is what this returns. It is a
         # translation, not a guess, and it is ANNOUNCED, because the daemon
         # should be doing it and a silent repair is how the old daemon stays
@@ -153,8 +153,7 @@ def checked_status(rc, raw):
         #
         # Only a REAL signal number, though. `rc: -1000` is not a death any
         # subprocess reports; accepting it returned 255 plus whatever output
-        # the response carried, as though gh had produced them (round-14
-        # review). Signals run
+        # the response carried, as though gh had produced them. Signals run
         # 1..MAX_SIGNAL_NUMBER, so the translation lands at or below 192 and
         # needs no clamp -- the bound is what keeps it in range, and a clamp
         # here would be the silent repair the paragraph above refuses.

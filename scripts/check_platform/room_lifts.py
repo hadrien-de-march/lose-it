@@ -34,6 +34,7 @@ from check_platform.context import Context
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 
 SECTION = "host"
+PLACE = 170
 NONE_ROW = "room_lifts"
 ROW_PREFIX = "room_lifts/"
 #: The driver's ledgers (``hstack.agent_room.runner_state.runner_dir``) and their names.

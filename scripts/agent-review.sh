@@ -346,9 +346,9 @@ _nonshim_python_caller_can_write() {
 # The two were ONE function, and the skip decision inherited the exemption --
 # which inverts the safety it is asking about. Under EUID 0 every path reported
 # "not user controlled", so a caller-writable candidate could emit the marker,
-# name /bin/echo, and have the confirming spawn skipped (hstack#1611 review
-# round 8 HIGH). For a non-root caller the two predicates agree exactly, so the
-# split changes nothing off that path.
+# name /bin/echo, and have the confirming spawn skipped (hstack#1611). For a
+# non-root caller the two predicates agree exactly, so the split changes
+# nothing off that path.
 _nonshim_python_user_controlled() {
   [[ $EUID -ne 0 ]] && _nonshim_python_caller_can_write "$1"
 }
@@ -406,7 +406,7 @@ _nonshim_python_confirm_can_be_skipped() {
   # symlink pointing at root's file reported "not user controlled" while its
   # owner remained free to retarget it. That let a stub exec, name /bin/echo,
   # retarget itself at /usr/bin/python3 on the way out, and have confirmation
-  # skipped -- returning /bin/echo as the interpreter (review of hstack#1611).
+  # skipped -- returning /bin/echo as the interpreter (hstack#1611).
   #
   # The directory test closes the same hole one level up: write access to the
   # containing directory replaces the entry wholesale, no symlink needed.
@@ -426,7 +426,7 @@ _nonshim_python_confirm_can_be_skipped() {
 # is what this check exists to produce. Exit 2 is a DEGRADATION: the check
 # could not run. They were one status, so a detected failure reached the caller
 # looking exactly like a routine "confirmation required" and only ever appeared
-# on stderr (review round 7 of hstack#1611).
+# on stderr (hstack#1611).
 _NONSHIM_PYTHON_PARENT=""
 _nonshim_python_stable_parent() {
   _NONSHIM_PYTHON_PARENT=""
@@ -436,7 +436,7 @@ _nonshim_python_stable_parent() {
   # a dirname that failed contributed the EMPTY string -- and an empty path is
   # neither owned nor writable, so it read as "not user controlled" and the
   # skip was granted. That fails OPEN on exactly the input this clause exists
-  # to refuse (review round 2 of hstack#1611).
+  # to refuse (hstack#1611).
   if ! parent_dir="$(dirname -- "$candidate")" || [[ -z "$parent_dir" ]]; then
     echo "WARN($_nonshim_python_tag): could not take the directory of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
     return 2
@@ -445,7 +445,7 @@ _nonshim_python_stable_parent() {
   # The WHOLE chain, because -O/-w follow symlinked PARENT components: with
   # /tmp/owned-link/python3 and owned-link -> /usr/bin, the final component is
   # no symlink and both ownership tests resolved to root's file, while the
-  # caller stayed free to retarget the link before the probe (review round 3).
+  # caller stayed free to retarget the link before the probe.
   #
   # ``cd``'s stderr is captured on stdout so the diagnostic and the exit status
   # arrive together from ONE probe; on success ``cd`` is silent and the capture
@@ -479,7 +479,7 @@ _nonshim_python_ancestors_uncontrolled() {
     [[ "$ancestor" != "/" ]] || break
     # The SAME rule as the dirname above, which was fixed alone and left its
     # sibling silent: a dirname that succeeds for the immediate parent can
-    # still fail partway up (review of hstack#1611).
+    # still fail partway up (hstack#1611).
     if ! next="$(dirname -- "$ancestor")" || [[ -z "$next" ]]; then
       echo "WARN($_nonshim_python_tag): could not walk above $ancestor while checking the ancestors of Python candidate $candidate (dirname failed); confirming the reported interpreter by re-executing it instead of skipping." >&2
       return 2
@@ -525,15 +525,14 @@ resolve_nonshim_python() {
   # Decided ONCE, here, before a single probe has executed. Asking after the
   # candidate has run reads whatever the candidate left behind: the previous
   # form ran this check after the exec, so a candidate could change what the
-  # check would see about itself (review of hstack#1611).
+  # check would see about itself (hstack#1611).
   # Status 2 is a DEGRADATION -- the skip question could not be answered -- and
   # is recorded rather than folded into the ordinary "confirmation required".
   # The resolution itself is NOT failed by it: confirming by re-execution is
   # the STRONGER check, so falling back to it is always a safe answer, and
   # failing here would refuse to resolve an interpreter on a host with an odd
   # `dirname`. What was wrong is that the fact reached no further than stderr,
-  # so a caller could not tell a degraded run from a fast one (review round 7
-  # of hstack#1611).
+  # so a caller could not tell a degraded run from a fast one (hstack#1611).
   local skip_confirm=1 skip_rc=0 degraded=""
   _nonshim_python_confirm_can_be_skipped "$start" "$ownership" || skip_rc=$?
   if [[ "$skip_rc" -eq 0 ]]; then
@@ -1131,10 +1130,10 @@ log() {
 # that shape and its priming call is exactly that caller
 # (``_resolve_grok_default_model > /dev/null``), so a models response without
 # the expected ``Default model:`` line reproducibly cached the unresolved label
-# with no diagnostic on EITHER stream (agent-review MEDIUM on hstack#1853
-# round 5). Separate function rather than ``log "..." >&2`` at each call site:
-# the redirect is the load-bearing part and a named function is what stops the
-# next diagnostic added to a value-returning function from losing it again.
+# with no diagnostic on EITHER stream (hstack#1853). Separate function rather
+# than ``log "..." >&2`` at each call site: the redirect is the load-bearing
+# part and a named function is what stops the next diagnostic added to a
+# value-returning function from losing it again.
 log_stderr() {
   echo "[agent-review] $*" >&2
 }
@@ -2574,7 +2573,7 @@ AGENT_REVIEW_OVERSIZE_NOTE=""
 AGENT_REVIEW_OVERSIZE_REFUSAL=""
 # When a sync diff is narrowed to its non-canonical subset, this points at the
 # SHOWN file list so the finding-scope validator scopes against the subset, not
-# the full PR file set (hstack#1190; #1191 MEDIUM). Empty = use the complete list.
+# the full PR file set (hstack#1190, #1191). Empty = use the complete list.
 AGENT_REVIEW_SCOPE_FILES_FILE=""
 
 # hstack#1190 — context-window size gate (hybrid: subset-then-PASS).
@@ -2625,7 +2624,7 @@ prepare_oversize_sync_diff_body() {
   # A subset-filter or parser FAILURE (python crashed / unreadable input) is an
   # integrity error, NOT a verified "no reviewable subset" — it must force the
   # loud INFRASTRUCTURE path, never a deterministic PASS that would skip review
-  # of non-canonical hunks (agent-review #1191 MEDIUM).
+  # of non-canonical hunks (#1191).
   local filter_error="no"
   local generated_emptied="no" all_proven="no" refusal
 
@@ -2758,7 +2757,7 @@ if not hmac.compare_digest(actual_sha256, sys.argv[5]):
     )
 # LF ONLY, keeping ends. str.splitlines() also breaks at \v, \f, \x1c-\x1e, \x85 and U+2028/9, which
 # git and the renderer keep INSIDE a line, so an added line holding \v + "diff --git a/gen/..." forged a
-# section header and its own added code was omitted (agent-review HIGH on #3335 round 9). The hstack#3325
+# section header and its own added code was omitted (#3335). The hstack#3325
 # manifest verifier splits with this same expression, so its section hashes name these exact sections.
 lines = re.findall(r"[^\n]*\n|[^\n]+\Z", diff_bytes.decode("utf-8", errors="replace"))
 out_path = Path(sys.argv[3])
@@ -2866,7 +2865,7 @@ out_path.write_bytes(output_bytes)
 # argv[4]: the repo-relative paths actually SHOWN in the subset, so the
 # finding-scope validator can scope against the shown set instead of the full
 # PR file list — otherwise a (hallucinated) finding on an OMITTED canonical path
-# would survive and block the merge (agent-review #1191 MEDIUM).
+# would survive and block the merge (#1191).
 Path(sys.argv[4]).write_text(
     "\n".join(sorted(kept_paths)) + ("\n" if kept_paths else ""), encoding="utf-8"
 )
@@ -2892,7 +2891,7 @@ PY
         && [[ "$subset_bytes" =~ ^[0-9]+$ ]] && [[ "$subset_bytes" -le "$remainder_limit" ]]; then
         AGENT_REVIEW_DIFF_BODY_FILE="$subset_file"
         AGENT_REVIEW_DIFF_BODY_SHA256="$subset_sha256"
-        # Scope findings against the SHOWN subset, so one on an omitted canonical path never blocks (#1191 MEDIUM).
+        # Scope findings against the SHOWN subset, so one on an omitted canonical path never blocks (#1191).
         AGENT_REVIEW_SCOPE_FILES_FILE="$subset_scope_file"
         local canonical_dropped=$((dropped_files - generated_dropped))
         AGENT_REVIEW_OVERSIZE_NOTE=""
@@ -2922,7 +2921,7 @@ $AGENT_REVIEW_OVERSIZE_NOTE}"
         return 0
       fi
       # A remainder EMPTIED by omitting generated sections must not reach the label PASS below with generated data
-      # nobody reviewed: canonical bytes are reviewed upstream, generated data is not (agent-review HIGH on #2228).
+      # nobody reviewed: canonical bytes are reviewed upstream, generated data is not (#2228).
       if [[ "${kept_files:-0}" == "0" && "${generated_dropped:-0}" =~ ^[1-9][0-9]*$ ]]; then
         generated_emptied="yes"
       fi
@@ -2940,7 +2939,7 @@ $AGENT_REVIEW_OVERSIZE_NOTE}"
   fi
 
   # An integrity failure (parser/filter crash) never means "no reviewable subset": the full diff reaches the cascade,
-  # and no deterministic PASS is given, even with the hstack-sync label (#1191 MEDIUM).
+  # and no deterministic PASS is given, even with the hstack-sync label (#1191).
   if [[ "$filter_error" == "yes" ]]; then
     log "oversize diff (${diff_bytes} bytes > ${threshold}): subset filter/parser integrity failure; keeping full diff so the cascade emits INFRASTRUCTURE (loud). Fix the runner and re-run; do not rely on the hstack-sync label here (hstack#1190)."
     return 0
@@ -3155,7 +3154,7 @@ verify_generated_against_manifests() {
   local diff_body_file="$1" globs_file="$2" verified_file="$3" findings_file="$4"
   local review_tree="${AGENT_REVIEW_TREE:-}" tree_head="" review_git_dir="" reader_b64="" summary=""
   # "yes" whenever generated globs are declared and the proof did not cover every candidate: the
-  # hstack-sync label PASS then stands down (agent-review HIGH on #3335 round 4).
+  # hstack-sync label PASS then stands down (#3335).
   AGENT_REVIEW_GENERATED_UNPROVEN="no"
   : > "$verified_file"
   : > "$findings_file"
@@ -3204,7 +3203,7 @@ diff_sha, python, diff_path, globs_path, verified_path, findings_path, proof_pat
 MANIFEST = "SHA256SUMS"
 # One sha256sum record: 64 hex, a space, a mode marker, then a path with NO control character. Records
 # are split on LF only: str.splitlines() also splits on \v, \f, \x1c-\x1e and others, so one record
-# could invent a second entry (agent-review HIGH on #3335 round 8). Anything else is malformed.
+# could invent a second entry (#3335). Anything else is malformed.
 LINE = re.compile(r"([0-9a-f]{64}) [ *]([^\x00-\x1f\x7f]+)")
 INDEX = re.compile(r"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]{6})?$")
 #: Marks a path this parser could not read without guessing; it never matches a glob and is unproven.
@@ -3253,7 +3252,7 @@ def parse_manifest(key: str, raw: bytes) -> dict[str, str]:
         if match is None:
             sys.exit(f"{key}:{number}: not a '<sha256>  <path>' line")
         digest, listed = match.group(1), match.group(2)
-        # Contradictory entries prove nothing: fail closed, never last-wins (agent-review HIGH, #3335 r2).
+        # Contradictory entries prove nothing: fail closed, never last-wins (#3335).
         if entries.get(listed, digest) != digest:
             sys.exit(f"{key}:{number}: {listed!r} is listed twice with different digests")
         entries[listed] = digest
@@ -3279,7 +3278,7 @@ def sections(text: str) -> list[list[str]]:
     """The omission filter's exact split (LF only, keeping ends), so a section's bytes are identical in both.
 
     Never str.splitlines(): it also breaks at \v and other separators git keeps inside a line, so an added
-    line could forge a "diff --git" header (agent-review HIGH on #3335 round 9).
+    line could forge a "diff --git" header (#3335).
     """
     out: list[list[str]] = []
     for line in re.findall(r"[^\n]*\n|[^\n]+\Z", text):
@@ -3320,7 +3319,7 @@ def unquote(ref: str) -> str:
 
 def strip_side(ref: str) -> str | None:
     # Surrounding whitespace may be part of the name (git marks it with a tab); it is never guessed at
-    # (agent-review HIGH, #3335 r6: `data/a.csv ` was read as the listed `data/a.csv`).
+    # (#3335: `data/a.csv ` was read as the listed `data/a.csv`).
     if ref != ref.strip():
         return UNREADABLE
     ref = unquote(ref)
@@ -3362,7 +3361,7 @@ def classify(paths: set[str]) -> str:
         return "manifest"
     matching = [any(fnmatch.fnmatchcase(p, g) for g in globs) for p in paths]
     # A manifest beside a data path (a rename) or a section only partly under a glob is never exempt
-    # (agent-review HIGH, #3335 r6).
+    # (#3335).
     if any(named) or any(matching) and not all(matching):
         return "mixed"
     return "candidate" if all(matching) else "plain"
@@ -3665,7 +3664,7 @@ _REVIEWER_QUOTA_PATTERNS='You.{0,3}ve hit your (usage|weekly|daily|monthly|hour(
 #: ``_REVIEWER_QUOTA_PATTERNS`` proving the provider authenticated the
 #: credential before refusing. A bare ``quota`` / ``rate limit`` does NOT
 #: qualify -- a local ``Disk quota exceeded`` would otherwise pass as proof of
-#: a working credential (QTP agent-review HIGH on #10703).
+#: a working credential (QTP #10703).
 _PROVIDER_QUOTA_REFUSAL_PATTERNS='You.{0,3}ve hit your (usage|weekly|daily|monthly|hour(ly)?) limit|HTTP 429|"?api_error_status"?[[:space:]]*:[[:space:]]*429'
 
 #: Self-contained billing-exhaustion signatures: each one names the exhaustion
@@ -3691,7 +3690,7 @@ contains_quota_refusal() {
 #: bare ``billing`` mention qualifies only beside an exhaustion token: "429:
 #: see your billing dashboard for higher quota tiers" is a rate limit, and
 #: telling that operator waiting "does nothing" is the opposite of the truth
-#: (QTP agent-review LOW on #9044).
+#: (QTP #9044).
 contains_billing_exhaustion() {
   grep -qiE "$_REVIEWER_BILLING_PATTERNS" <<<"$1" && return 0
   grep -qiE "billing" <<<"$1" &&
@@ -3972,7 +3971,7 @@ disposition_require_single_record() {
 disposition_require_positive_int() {
   local name="$1" value="$2"
   # At most 10 digits: bash arithmetic is 64-bit, and a wider value would wrap in
-  # the cap comparison while the Python renderer admits it (#5161 round 3).
+  # the cap comparison while the Python renderer admits it (#5161).
   if [[ "$value" =~ ^[1-9][0-9]{0,9}$ ]]; then
     return 0
   fi
@@ -4281,11 +4280,11 @@ prepare_disposition_issue_context() {
 # the $META_FILE fetch, so a PR that resolves nothing makes no extra gh call.
 # Every route yields ONE identity, the lower-cased ``<owner>/<repo>`` plus the
 # number, deduplicated, exactly as ``_own_pr_review_state_chain.
-# tracker_candidates`` resolves it (round 4 of #4704: a closing reference never
+# tracker_candidates`` resolves it (#4704: a closing reference never
 # erases the branch tracker); the render step keeps only an issue whose title
 # is a deferral tracker title, and an answer for another issue than the one
 # requested is a loud INCOMPLETE row, never a silent skip. Originals come ONLY
-# from the tracker's machine-written manifest (round 5 of #4704,
+# from the tracker's machine-written manifest (#4704,
 # ``_own_pr_review_state_manifest``: an HTML comment ``hstack-deferral-originals
 # v1`` holding one JSON entry per MEDIUM row of the source verdict), never from
 # its Markdown; a tracker without one is neither sealed nor graded (its
@@ -4391,7 +4390,7 @@ tracker_re = re.compile(r"^Deferred (?:(?:" + severity + r") )?findings from #\d
 # The same pattern as _deferral_theme_sections.THEME_TITLE_RE (a test pins them equal).
 theme_title_re = re.compile(r"^Deferred MEDIUM findings, theme ([a-z0-9][a-z0-9-]*)$")
 issue_url_re = re.compile(r"^https://[^/]+/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)$")
-# Round 7 of #4704: the same constants as _own_pr_review_state_manifest (OPENER_LINE, CLOSER_LINE,
+# #4704: the same constants as _own_pr_review_state_manifest (OPENER_LINE, CLOSER_LINE,
 # _OPENER_PREFIX, BODY_BYTE_LIMIT; a test pins them equal); the block is located by whole lines only.
 opener_line = "<!-- hstack-deferral-originals v1"
 closer_line = "-->"
@@ -4587,7 +4586,7 @@ for line in Path(manifest).read_text(encoding="utf-8").splitlines():
     if themed:
         themed_ids.append(tid)
     originals.extend(mine)
-    # Round 6 of #4704: every issue-authored string (title, citation, finding
+    # #4704: every issue-authored string (title, citation, finding
     # text, body) sits INSIDE the nonce-delimited block; outside it the runner
     # prints only identifiers it made itself.
     listing = "\n".join(f"- {o['id']} -> {o['citation']}: {o['text']}" for o in mine)
@@ -4632,7 +4631,7 @@ if trackers:
 PY
 }
 
-# Round 7 of #4704 (the reviewer sees what it grades): the reviewer runs in the
+# #4704 (the reviewer sees what it grades): the reviewer runs in the
 # trusted base checkout, so "read the cited file at the head" could grade an
 # UNCHANGED cited file at another revision. The runner therefore reads every
 # cited file from the PR head commit itself (its tree entry at $REVIEW_SHA,
@@ -4685,7 +4684,7 @@ PY
 # argv: <list> <out dir>. Reads each "<key> TAB <url-encoded path>" row of
 # <list> from the reviewed commit $REVIEW_SHA into <out dir>/<key> and prints
 # "<key> TAB <FOUND|ABSENT|NONREGULAR|UNREAD> TAB <cause, or ->" per row
-# (round 3 of hstack#4779). A row with a third field EXCLUDED is a protected
+# (hstack#4779). A row with a third field EXCLUDED is a protected
 # path: only its tree entry is read, so it is ABSENT when the tree does not
 # hold it and EXCLUDED when it does, and its blob is never fetched (hstack#5159).
 # A path API follows a symbolic link to its target, so none is asked: the
@@ -4998,7 +4997,7 @@ def unread(original, kind, cause):
         incomplete(original, "it is a do-not-read path the runner never fetched (hstack#4779)")
         return [f"NOT READ: {original['file']} is a do-not-read path of this repository (hstack#4779), so the runner "
                 "never fetched it and no head excerpt exists."]
-    if cause != "-":  # a symbolic link, a submodule, a directory, or a read the runner cannot trust (round 3)
+    if cause != "-":  # a symbolic link, a submodule, a directory, or a read the runner cannot trust
         incomplete(original, f"the runner did not read it: {cause}")
         return [f"NOT READ: {original['file']} at PR head {head}: {cause}. The runner fetched nothing."]
     incomplete(original, "it is not a plain repository path, so the runner read nothing")
@@ -5037,7 +5036,7 @@ def excerpt(original):
     if b"\0" in raw:
         incomplete(original, "it is not text at the head")
         return [f"BINARY: {original['file']} at PR head {head} is not text; no excerpt."]
-    try:  # never a replacement character: a file shown whole is shown exactly (round 3)
+    try:  # never a replacement character: a file shown whole is shown exactly
         lines = raw.decode("utf-8").removesuffix("\n").split("\n")
     except UnicodeDecodeError as exc:
         incomplete(original, f"it is not valid UTF-8 at byte {exc.start} ({exc.reason})")
@@ -5058,7 +5057,7 @@ for original in originals:
     print(f"--- HEAD EXCERPT {nonce} BEGIN {original['id']} ---")
     print("\n".join(excerpt(original)))
     print(f"--- HEAD EXCERPT {nonce} END {original['id']} ---")
-for gap in gaps:  # the job log carries every cause the verdict does (round 3)
+for gap in gaps:  # the job log carries every cause the verdict does
     print(f"follow-up excerpt at {head}: {gap}", file=sys.stderr)
 if gaps:  # see incomplete(): the grading is INCOMPLETE, never a RESOLVED on partial evidence
     inventory["incomplete"] = [*(inventory.get("incomplete") or []), *gaps]
@@ -5208,7 +5207,7 @@ prepare_followup_originals_context() {
 # argv: <request> <jq filter>; prints the 40-hex answer of one ``gh api`` read
 # for review_merge_base_sha. A failed call, an answer that is no SHA, or ANY
 # stderr (even at exit 0) goes on the job log AND in the verdict's runner
-# notes, naming the request and its error, and returns 1 (round 3, hstack#5146).
+# notes, naming the request and its error, and returns 1 (hstack#5146).
 merge_base_api_sha() {
   local request="$1" filter="$2" value err="$WORKDIR/merge-base-api.err" note rc=0
   value="$(gh api "$request" --jq "$filter" 2> "$err")" || rc=$?
@@ -5290,7 +5289,7 @@ fetch_pr_publications_rest() {
 # Writes the context JSON and the reviewer's PREVIOUS ROUND block; reads the
 # delta with ``gh api``. The baseline is the newest trusted non-INFRASTRUCTURE
 # verdict ONLY when agent_review_context_predicate accepts it under the current
-# review context, the very rule the verdict reuse applies (hstack#4743 round 4);
+# review context, the very rule the verdict reuse applies (hstack#4743);
 # otherwise the round is a FULL review.
 render_prior_round_context() {
   local predicate
@@ -5308,7 +5307,7 @@ from pathlib import Path
 
 pubs_path, head, trusted_csv, repo, out_json, out_prompt, max_bytes = sys.argv[1:8]
 mode_inputs, inventory, dispositions = sys.argv[8:11]
-# The review context NOW, keyed like REVIEW_CONTEXT_COMPONENTS (hstack#4743 round 4).
+# The review context NOW, keyed like REVIEW_CONTEXT_COMPONENTS (hstack#4743).
 current = {"mode_inputs": mode_inputs, "tracker_inventory": inventory, "disposition_digests": dispositions}
 source = os.environ.get("AGENT_REVIEW_CONTEXT_PY", "")
 if not source.strip():
@@ -5358,7 +5357,7 @@ def verdicts(raw):
 
 
 def carried(encoded):
-    """A finding's fix proposal as its verdict carried it (base64 of zlib-compressed JSON, hstack#4743 round 3)."""
+    """A finding's fix proposal as its verdict carried it (base64 of zlib-compressed JSON, hstack#4743)."""
     try:
         proposal = json.loads(zlib.decompress(base64.b64decode(encoded, validate=True)).decode("utf-8"))
     except (ValueError, zlib.error) as exc:
@@ -5370,7 +5369,7 @@ def carried(encoded):
 
 def decoded(location):
     """The raw path of a rendered ``[path]``: the renderer escapes each unsafe character as ``%XX`` (``%`` itself
-    included, so this inverse is exact), and the re-post escapes the raw path once again (hstack#4743 round 4)."""
+    included, so this inverse is exact), and the re-post escapes the raw path once again (hstack#4743)."""
     return re.sub(r"%([0-9A-F]{2})", lambda m: chr(int(m.group(1), 16)), location)
 
 
@@ -5611,7 +5610,7 @@ def anchored(entries, files):
 
 
 def diff_moved(body):
-    """Round 2 of #5096: why a verdict on THIS head is no baseline for the diff now, or None. At the same head the
+    """#5096: why a verdict on THIS head is no baseline for the diff now, or None. At the same head the
     diff still changes when the base is retargeted or the merge base moves; that verdict compared another diff, so
     an empty delta against it would carry findings from the old comparison (a full review runs instead)."""
     current = os.environ.get("AGENT_REVIEW_REVIEWED_DIFF_SHA256", "").strip()
@@ -5783,7 +5782,7 @@ PYPRIORROUND
 }
 
 # A context step that cannot run is a FULL review whose verdict SAYS so
-# (hstack#4743 round 3): the reason ($2, with the step's stderr file $3 printed
+# (hstack#4743): the reason ($2, with the step's stderr file $3 printed
 # to the log in full) is written as the context JSON's ``unreadable``, so the
 # grade step renders a ``### PREVIOUS ROUND`` section naming it and the previous
 # findings read as UNGRADED, never as an empty history.
@@ -5885,7 +5884,7 @@ CITED_LINES_CAP = 2000
 # between them), and the ``deleted`` mark right before one.
 token_sep_re = re.compile(r"[\s,;]")
 deleted_mark_re = re.compile(r"(?:\A|[\s,;])deleted\s+\Z")
-# A sentence-ending period may follow the line number (round 3); the parsed spans still decide.
+# A sentence-ending period may follow the line number; the parsed spans still decide.
 caused_re = re.compile(r"\A\s*Caused by (deleted )?([^\r\n]+?):(\d+)(?=\.?(?:\s|\Z))")
 # A previous finding about the PR description: no file, and its text names the description (hstack#4817).
 # hstack#4863: "the request body" is application data; only "PR / pull request ['s] description|body" counts.
@@ -5919,7 +5918,7 @@ def hunks(diff):
             path = target[2:] if target.startswith("b/") else None
         hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
         if hunk and path is not None:
-            # A zero-length head side (``+0,0``: the file was emptied) has no line to cite (hstack#4743 round 4).
+            # A zero-length head side (``+0,0``: the file was emptied) has no line to cite (hstack#4743).
             start, count = int(hunk.group(1)), int(hunk.group(2) or "1")
             if count:
                 out.setdefault(path, []).append([start, start + count - 1])
@@ -6093,6 +6092,25 @@ def generic_miss():
             "is unreadable) nor a `deleted <path>:<line>` this round's delta removed" + unavailable())
 
 
+def same_ending(path, known):
+    """The changed files a cited path may mean when it is none itself: those it is the last part of. A reviewer may
+    write only the name of a file."""
+    return [] if not path or path in known else sorted(name for name in known if name.endswith("/" + path))
+
+
+def whole_paths(tokens, known):
+    """``tokens`` with each path that is the last part of exactly ONE changed file read as that file. A name that two
+    changed files share names neither (``shared_name``)."""
+    named = [(token, same_ending(token[1], known)) for token in tokens]
+    return [(token[0], longer[0], *token[2:]) if len(longer) == 1 else token for token, longer in named]
+
+
+def path_ends(known):
+    """Every end of a changed file's path that starts after a `/`: what a reviewer may write for the file. The parser
+    must know them, or it cuts ``my file.py`` down to another changed ``file.py`` and reads ``2026.py`` as line 2026."""
+    return {path[i + 1:] for path in known for i, char in enumerate(path) if char == "/"}
+
+
 def span_text(token, lo, hi):
     return ("deleted " if token[0] else "") + f"{token[1]}:{lo}" + (f"-{hi}" if hi != lo else "")
 
@@ -6130,15 +6148,29 @@ def head_miss(token, locations, proof):
         "(hstack#6464)")
 
 
+def shared_name(token, known):
+    """``(cited span, why)`` for a token, deleted or not, whose path several changed files end with, or None."""
+    longer = same_ending(token[1], known)
+    if not longer:
+        return None
+    why = f"not a complete path: {len(longer)} changed files end with it ({longer[0]}, {longer[1]})"
+    return ("deleted " if token[0] else "") + token[3], why
+
+
 def resolved_grade(item, citation, proof):
     """A ``resolved`` code citation: proven only when EVERY cited token is (QTP reference row a23b): a head-side line
     this round's delta added (``head_miss``), or a ``deleted`` one naming the finding's own previous-head location
-    (``deleted_miss``; hstack#4863, hstack#6445). The first unproven token is named."""
+    (``deleted_miss``; hstack#4863, hstack#6445). A path may be only the end of the one changed file it names
+    (``whole_paths``). A shared name is named first, whatever its lines are; else the first unproven token."""
     proof, locations = same_head_proof(item, proof)
-    tokens, reason = citations(citation, proof["known"] | {norm(at["file"] or "") for at in locations})
-    if tokens and reason:
+    known = proof["known"] | {norm(at["file"] or "") for at in locations}
+    tokens, reason = citations(citation, known | path_ends(known))
+    tokens = whole_paths(tokens, known)
+    shared = [name for name in (shared_name(token, known) for token in tokens) if name is not None]
+    if tokens and reason and not shared:
         return "unresolved", f"graded resolved citing {citation}, which proves nothing: {reason} (hstack#6454)"
-    misses = [deleted_miss(t, locations, proof["removed"]) if t[0] else head_miss(t, locations, proof) for t in tokens]
+    misses = shared or [deleted_miss(t, locations, proof["removed"]) if t[0] else head_miss(t, locations, proof)
+                        for t in tokens]
     misses = [miss for miss in misses if miss is not None] if tokens else [("", generic_miss())]
     if not misses:
         return "resolved", citation
@@ -6170,7 +6202,7 @@ def grade(item, entries, proof):
 
 
 def uncarried(item, prev_sha):
-    """The pointer for a previous item whose verdict carried no proposal: one posted before hstack#4743 round 3,
+    """The pointer for a previous item whose verdict carried no proposal: one posted before hstack#4743,
     or whose block was withheld for size (its runner log holds it). Never the description as a snippet."""
     return {"prompt": f"Goal: previous-round {item['severity']} {item['item']} is fixed at this head and the next review "
                       "grades it resolved with a path:line citation.\nChange: apply the fix proposal the verdict comment "
@@ -6212,7 +6244,7 @@ def located(item, citation, spans, prev_sha):
 
 def reposted(item, evidence, spans, prev_sha, citation):
     """An unresolved previous item at its ORIGINAL severity and its CURRENT-head location, with its ORIGINAL fix
-    proposal (snippet, options and their costs) carried verbatim (hstack#4743 round 3)."""
+    proposal (snippet, options and their costs) carried verbatim (hstack#4743)."""
     carried = item.get("fix_proposal")
     path, line, note = located(item, citation, spans, prev_sha)
     # REPOST_MARK is reserved: escaped in the round's own commentary, spelled with ANY whitespace since the
@@ -6350,7 +6382,7 @@ PYPRIORGRADE
 # safeguard grades the tracker originals on the result): applies the delta
 # contract to $VERDICT_JSON and points AGENT_REVIEW_PRIOR_ROUND_SECTION_FILE at
 # the rows the verdict comment renders. A delta is published only as a delta
-# (hstack#4743 round 2): the reviewer was told to leave the previous findings out
+# (hstack#4743): the reviewer was told to leave the previous findings out
 # of ``findings``, so a grade step that cannot run or write its result stops the
 # job before anything is posted, never publishing the delta as a full review.
 AGENT_REVIEW_PRIOR_ROUND_SECTION_FILE=""
@@ -6657,7 +6689,7 @@ fi
 #: invoked an undefined function: `$(...)` came back empty, the arithmetic
 #: comparison errored, `(( ))` was false, and the clamp silently did NOT fire —
 #: so `AGENT_REVIEW_MAX_EFFORT=xhigh` sailed past a `medium` policy with only
-#: stderr noise to show for it (agent-review HIGH on #1904).
+#: stderr noise to show for it (#1904).
 agent_review_effort_rank() {
   case "$1" in
     none) printf '0' ;;
@@ -6835,7 +6867,7 @@ AGENT_REVIEW_MAX_EFFORT="${AGENT_REVIEW_MAX_EFFORT:-medium}"
 # unknown name, so `(( -1 > <anything> ))` is false and an invalid environment
 # ceiling silently overrides the shipped policy. That is exactly the
 # "an override may never RAISE the ceiling" hole the policy loader exists to
-# close (agent-review HIGH on #1904).
+# close (#1904).
 #
 # It DIES rather than falling back. A ceiling is a safety control: one that
 # cannot be read cannot be enforced, and quietly substituting a guess would
@@ -8160,8 +8192,7 @@ _CLAUDE_EFFORT_PROBE_CAUSE=""
 # empty string on a read failure, ``grep`` then finds no marker, and an
 # unreadable sidecar becomes indistinguishable from a clean one — so the claude
 # stage publishes a verdict whose effort was never verified, which is exactly
-# the hidden-failure shape this file's header forbids (agent-review MEDIUM,
-# hstack#1853 round 4).
+# the hidden-failure shape this file's header forbids (hstack#1853).
 #
 # ``[[ -s "$f" ]]`` does NOT close it: it proves the path is NONEMPTY, not that
 # it is readable, and the two differ for a directory, a mode-000 file, an I/O
@@ -8194,7 +8225,7 @@ _claude_effort_was_ignored() {
 # pipe buffer killed ``printf`` with SIGPIPE -- and under ``set -o pipefail``
 # that is rc 141 for the whole substitution, aborting model-cache priming with
 # no diagnostic before any reviewer runs. Reproduced with a 1 MB suffix
-# (agent-review HIGH, hstack#1853 round 8). The FIRST match still wins.
+# (hstack#1853). The FIRST match still wins.
 _parse_grok_default_model() {
   printf '%s\n' "$1" | awk '
     found == 0 && NF == 3 && $1 == "Default" && $2 == "model:" { model = $3; found = 1 }
@@ -8217,7 +8248,7 @@ _resolve_grok_default_model() {
   _AGENT_REVIEW_GROK_DEFAULT_MODEL="$AGENT_REVIEW_CLI_DEFAULT_MODEL_UNRESOLVED_LABEL"
   # Every diagnostic below goes to STDERR, not ``log``'s stdout: this function
   # RETURNS its answer on stdout, so its callers redirect stdout away and would
-  # take the diagnostic with it (hstack#1853 round 5).
+  # take the diagnostic with it (hstack#1853).
   if ! command -v grok >/dev/null 2>&1; then
     log_stderr "grok default-model query skipped: grok is not installed on this runner."
   else
@@ -8225,7 +8256,7 @@ _resolve_grok_default_model() {
     parsed="$(_parse_grok_default_model "$out")"
     # What grok PRINTED is quoted, bounded and on one line: stdout is where it
     # explains a failure, and dropping it left only a status to diagnose from
-    # (agent-review MEDIUM on hstack#1853). Parameter expansion, not a pipe.
+    # (hstack#1853). Parameter expansion, not a pipe.
     sample="${out//$'\n'/ }"
     sample="${sample:0:200}"
     if [[ "$rc" -ne 0 ]]; then
@@ -8515,8 +8546,7 @@ healthcheck_cli() {
   # mid-run (disk full, permission change, /tmp wiped) — a runner
   # I/O issue, NOT a CLI problem. Misclassifying it as "did not
   # reply 'ok'" or "exited non-zero with empty stderr" would send
-  # the operator chasing the wrong cause. (hstack#253 round-2
-  # review MEDIUM.)
+  # the operator chasing the wrong cause. (hstack#253)
   if [[ ! -r "$out_file" ]] || ! out="$(cat "$out_file")"; then
     rm -f "$out_file" "$err_file"
     echo "$name: healthcheck temp stdout file '$out_file' became unreadable after the CLI invocation (runner I/O issue — disk full, permission change, or /tmp wiped mid-run; NOT a CLI fault). Inspect runner storage and re-run."
@@ -8623,7 +8653,7 @@ healthcheck_cli() {
   # meant to prevent. The prompt asks for the literal word "ok", so
   # the substring match is intentional; the model occasionally adds
   # punctuation or a leading politeness ("Sure, ok!") which the word-
-  # boundary regex still accepts. (hstack#253 review MEDIUM 2.)
+  # boundary regex still accepts. (hstack#253)
   if ! grep -qiE '(^|[^a-zA-Z])ok([^a-zA-Z]|$)' <<<"$out"; then
     out_sample="${out//$'\n'/ }"
     out_sample="${out_sample:0:200}"
@@ -8749,7 +8779,7 @@ if [[ "$MODE" == "healthcheck" ]]; then
   # sustained quota exhaustion) still fails within one shared preflight wall.
   # All attempts, probes, and backoffs share the 90s default TOTAL so this
   # separate workflow step cannot consume the 1050s cascade's verdict margin
-  # (hstack#1386 review HIGH). Tunable for fleets with a larger job cap.
+  # (hstack#1386). Tunable for fleets with a larger job cap.
   hc_attempts="${AGENT_REVIEW_HEALTHCHECK_ATTEMPTS-3}"
   hc_backoff="${AGENT_REVIEW_HEALTHCHECK_BACKOFF_SECONDS-20}"
   if ! [[ "$hc_attempts" =~ ^[1-9][0-9]*$ ]]; then
@@ -8813,7 +8843,7 @@ fi
 # only stdout and the message sidecar. A reviewer that fails with its cause on
 # stderr alone (a transport error, a CLI banner, an auth prompt) therefore
 # reported the useless "no stdout/stderr captured." while the actual cause sat
-# unread on disk. Agent-review MEDIUM on hstack#1853 round 2 named the claude
+# unread on disk. hstack#1853 named the claude
 # case; codex and grok had the identical hole and are fixed by the same change.
 #
 # The optional FIFTH argument is the stage budget in seconds when the stage was
@@ -8853,7 +8883,7 @@ def _read(path_str):
     except OSError as exc:
         # Two ways to get this wrong, and BOTH have now been shipped on this PR.
         #
-        # Raising is what agent-review HIGH (round 5) caught: `is_file()` is
+        # Raising is the defect avoided here: `is_file()` is
         # true for a regular file this process cannot READ, so `read_text`
         # raised an uncaught PermissionError while assembling diagnostics for a
         # reviewer the stage had ALREADY refused — and under `set -e` that
@@ -8862,7 +8892,7 @@ def _read(path_str):
         # the messenger was not.
         #
         # Returning a bare "" is the OTHER failure — it is exactly the hole
-        # closed one level up in `_claude_effort_was_ignored` (round 4), where
+        # closed one level up in `_claude_effort_was_ignored`, where
         # an unreadable capture became indistinguishable from a clean one. So
         # the failure is RECORDED and reported by name below, never silently
         # flattened into "nothing was captured".
@@ -8875,14 +8905,14 @@ def _read(path_str):
 # budget, so a chatty CLI -- three startup banners is enough -- pushed the only
 # evidence of the real failure (a TLS handshake error, an auth prompt) out of
 # the published diagnostic entirely. Reading them as one stream fixed the
-# earlier "no stdout/stderr captured" lie (round 2) but left this one
-# (agent-review MEDIUM on hstack#1853 round 6).
+# earlier "no stdout/stderr captured" lie but left this one
+# (hstack#1853).
 stdout_raw = "\n".join(text for text in (_read(message_path), _read(out_path)) if text).strip()
 stderr_raw = _read(err_path)
 if _READ_FAILURES:
     # Named on BOTH streams: stdout is what the PR comment publishes, stderr is
-    # the runner log. Saying "no stdout/stderr captured" here would be the same
-    # lie round 2 removed — the capture existed, this process could not read it.
+    # the runner log. Saying "no stdout/stderr captured" here would be a lie —
+    # the capture existed, this process could not read it.
     detail = "; ".join(_READ_FAILURES)
     print(f"{reviewer}: capture file(s) exist but could NOT be read: {detail}")
     print(
@@ -9005,10 +9035,10 @@ PYBODYSHA
 }
 
 # sha256 of the review MODE inputs in a ``gh pr view --json title,labels``
-# payload $1 (hstack#4743 round 2): the title, the labels that change how the
+# payload $1 (hstack#4743): the title, the labels that change how the
 # review runs (hstack-sync, ultramerge) and the knobs that change what a verdict
 # means or who reaches it (MEDIUM_BLOCKS_MERGE, AGENT_REVIEW_DELTA_REVIEW, and the
-# explicit primary-reviewer override AGENT_REVIEW_PRIMARY, round 4, and the ordered
+# explicit primary-reviewer override AGENT_REVIEW_PRIMARY, and the ordered
 # reviewer set AGENT_REVIEW_REVIEWERS that picks the primary when that override
 # is unset, hstack#4782), canonically serialised.
 # Recorded on every verdict as ``**Review mode inputs:**`` and part of the reuse
@@ -9017,7 +9047,7 @@ PYBODYSHA
 agent_review_mode_inputs_sha256() {
   # Each MODE_KNOBS value as THIS SHELL holds it, exported or not: the policy
   # loader sets a knob with ``printf -v``, which a child never inherits, so the
-  # digest read the environment alone would miss it (hstack#4782 round 2).
+  # digest read the environment alone would miss it (hstack#4782).
   MEDIUM_BLOCKS_MERGE="${MEDIUM_BLOCKS_MERGE:-}" AGENT_REVIEW_DELTA_REVIEW="${AGENT_REVIEW_DELTA_REVIEW:-}" \
     AGENT_REVIEW_PRIMARY="${AGENT_REVIEW_PRIMARY:-}" AGENT_REVIEW_REVIEWERS="${AGENT_REVIEW_REVIEWERS:-}" \
     AGENT_REVIEW_DISABLED_REVIEWERS="${AGENT_REVIEW_DISABLED_REVIEWERS:-}" AGENT_REVIEW_ROTATION_MOVED="${AGENT_REVIEW_ROTATION_MOVED:-}" \
@@ -9197,7 +9227,7 @@ def blocking_count(body, where):
         # Under the strict policy (MEDIUM_BLOCKS_MERGE != "0") a MEDIUM finding
         # blocks the merge exactly like a HIGH, so a same-SHA MEDIUM FAIL -> clean
         # PASS is just as much a silent downgrade and must be refused too
-        # (hstack#1381 review HIGH). Advisory policy ("0") keeps MEDIUM out of the
+        # (hstack#1381). Advisory policy ("0") keeps MEDIUM out of the
         # count — an advisory MEDIUM flip-flop is harmless (it auto-defers).
         total += counts.get("MEDIUM", 0)
     return total
@@ -9381,7 +9411,7 @@ resolve_agent_review_job_id() {
 # turn), whose ``**Body SHA256:**`` equals the CURRENT body hash AND whose
 # ``### Deferred originals`` heading names the follow-up tracker inventory
 # digest the trackers hash to NOW (none on both sides when the PR has no
-# sealed tracker; round 9 of #4704): the trackers are read BEFORE the reuse
+# sealed tracker; #4704): the trackers are read BEFORE the reuse
 # decision, so a tracker edited at the same head is graded afresh by the
 # exact-job rerun the classifier prescribes. Every "cannot
 # confirm" case -- unreadable API page, missing line, legacy verdict -- fails
@@ -9434,10 +9464,10 @@ PYNEWEST
 }
 
 #: The Python source of the ONE rule "this verdict was reached under the review
-#: context that holds NOW" (hstack#4743 round 4):
-#: ``review_context_mismatch(body, current)`` returns None when the verdict comment
-#: ``body`` agrees with ``current`` on EVERY component of REVIEW_CONTEXT_COMPONENTS,
-#: and the first component's reason otherwise. The components are listed ONCE:
+#: context that holds NOW" (hstack#4743): ``review_context_mismatch(body, current)``
+#: returns None when the verdict comment ``body`` agrees with ``current`` on EVERY
+#: component of REVIEW_CONTEXT_COMPONENTS, and the first component's reason
+#: otherwise. The components are listed ONCE:
 #: provenance (a PASS or FAIL by the PRIMARY reviewer itself, no size-gate,
 #: fallback or disposition-only shortcut), the review mode inputs
 #: (agent_review_mode_inputs_sha256: title, mode labels, review knobs and the
@@ -9603,7 +9633,7 @@ exec(source, predicate)
 # head and body, and nothing here re-reads that comment.
 if any(line.strip().startswith("Dismissal acceptance reviewed: ") for line in predicate["_unfenced_lines"](body)):
     sys.exit("verdict-reuse: the newest trusted verdict graded a dismissal acceptance, a comment that can change at an unchanged head and is not re-read here; re-reviewing.")
-# The ONE rule the delta baseline applies too (hstack#4743 round 4); the reuse adds the same head and body.
+# The ONE rule the delta baseline applies too (hstack#4743); the reuse adds the same head and body.
 reason = predicate["review_context_mismatch"](body, {
     "mode_inputs": current_mode_inputs, "tracker_inventory": current_inventory, "disposition_digests": None})
 if reason:
@@ -9632,7 +9662,7 @@ if current_render not in ("", "pending") and recorded_render != current_render a
     sys.exit(f"verdict-reuse: the newest trusted verdict was reached with the trusted render "
              f"{recorded_render or 'unrecorded (a legacy verdict)'}, but this run's render is {current_render}; "
              "a render-blind verdict is never reused once the render works (hstack#5523); re-reviewing.")
-# hstack#5523 round 2: two render-blind runs can still grant different canonical-scoping privileges (the exact-tag
+# hstack#5523: two render-blind runs can still grant different canonical-scoping privileges (the exact-tag
 # probe can withdraw the missing-tag fallback), so an ``unavailable`` verdict is reused only when its
 # ``**Render scope SHA256:**`` (the digest of the review context it was scoped by) equals this run's. A verdict
 # without that line, or a run that could not record its own digest, is reviewed afresh.
@@ -9666,7 +9696,7 @@ _verdict_reuse_decision() {
 #: The follow-up tracker inventory digest the trackers hash to NOW (hstack#4702),
 #: or nothing when the PR has no sealed tracker: the same fetch and render
 #: prepare_followup_originals_context runs before a full review, read BEFORE the
-#: reuse decision (round 9 of #4704) so a tracker edited at the same head is
+#: reuse decision (#4704) so a tracker edited at the same head is
 #: reviewed afresh. Returns 1 (run a full review) when the trackers cannot be read.
 _verdict_reuse_current_inventory() {
   # $1 (optional): the prior verdict the reuse would re-affirm; its graded sections bound an implicit theme scope
@@ -9715,14 +9745,14 @@ _verdict_reuse_render_diagnostics() {
 
 #: The digest a rendered tracker inventory ($1, inventory.json) records, the one a
 #: verdict's ``### Deferred originals (...; inventory <digest>)`` names: read by the
-#: verdict reuse and by the delta-review baseline (hstack#4743 round 4). Exit 1 on
+#: verdict reuse and by the delta-review baseline (hstack#4743). Exit 1 on
 #: an unreadable file or a missing digest.
 followup_inventory_digest() {
   "$AGENT_REVIEW_PYTHON" -I -c 'import json, sys; digest = json.load(open(sys.argv[1], encoding="utf-8")).get("digest"); sys.exit("the tracker inventory records no digest") if not isinstance(digest, str) or not digest else print(digest)' "$1"
 }
 
 #: agent_review_mode_inputs_sha256 of the CURRENT title and labels, fetched
-#: fresh and read BEFORE the reuse decision (hstack#4743 round 2), so a label,
+#: fresh and read BEFORE the reuse decision (hstack#4743), so a label,
 #: title or knob change at an unchanged head and body is reviewed afresh. Prints
 #: the digest; on any failure logs why (stderr) and returns 1.
 # A subshell body, so its EXIT trap releases the temp file on every path,
@@ -9901,7 +9931,7 @@ _verdict_reuse_prior_failed() {
 
 #: Whether the reuse key read before the decision -- body hash $1, tracker
 #: inventory $2 and review mode inputs $3 -- still holds NOW, re-read just
-#: before the reused verdict is posted (hstack#4743 round 3), as a full review
+#: before the reused verdict is posted (hstack#4743), as a full review
 #: re-reads the body before it posts. Returns 1 (run a full review), with the
 #: reason logged, when a read fails or any part changed since the decision.
 _verdict_reuse_key_still_holds() {
@@ -9936,7 +9966,7 @@ _verdict_reuse_publish() {
   fi
   assert_review_sha_current "before re-posting the reused verdict"
   _verdict_reuse_key_still_holds "${3:-}" "${4:-}" "${5:-}" "$1" || return 0
-  # Last, after every other re-read (round 2 of #5096): a retarget during them is still seen (hstack#4807).
+  # Last, after every other re-read (#5096): a retarget during them is still seen (hstack#4807).
   _verdict_reuse_same_diff "$1" || return 0
   if ! gh pr comment "$PR_NUMBER" --body-file "$restamped"; then
     die "verdict-reuse: failed to re-post the reused verdict comment on PR #$PR_NUMBER"
@@ -9989,7 +10019,7 @@ rejudge_if_body_changed_during_review() {
 
 #: Whether this run may reuse a verdict at all: not when AGENT_REVIEW_REUSE_PRIOR_VERDICT=0,
 #: and not when AGENT_REVIEW_VERDICT_JSON_OUT asks for the NORMALIZED verdict JSON
-#: (hstack#4743 round 4): only a review produces it, and the posted comment cannot
+#: (hstack#4743): only a review produces it, and the posted comment cannot
 #: be turned back into it (proposals withheld for size), so that caller gets a
 #: full review that writes the file instead of a reuse that would leave it missing or stale.
 _verdict_reuse_wanted() {
@@ -10073,7 +10103,7 @@ reuse_render_blind_verdict_or_continue() {
   reuse_prior_verdict_or_continue
 }
 
-#: hstack#5523 round 2: on a render-blind run, export AGENT_REVIEW_RENDER_SCOPE_SHA,
+#: hstack#5523: on a render-blind run, export AGENT_REVIEW_RENDER_SCOPE_SHA,
 #: the SHA-256 of the review context (HSTACK_REVIEW_CONTEXT_FILE) this run's
 #: canonical scoping came from. The verdict records it and the deferred reuse
 #: compares it, so a render-blind verdict is never re-posted for a run whose
@@ -10286,9 +10316,9 @@ class Unprovable(Exception):
 #: EVERY token this block reads out of untrusted comment text is validated
 #: here, by NAME, with ``fullmatch``. THREE consecutive rounds of hstack#1853
 #: found the same fail-open in three DIFFERENT fields: a severity count that
-#: would not parse (round 4), the same count malformed so the pattern did not
-#: match at all (round 5), and a SHA token accepted as a usable PREFIX
-#: (round 6 -- ``aaaaaaaaxyz`` silently became the head ``aaaaaaaa``). Every
+#: would not parse, the same count malformed so the pattern did not
+#: match at all, and a SHA token accepted as a usable PREFIX
+#: (``aaaaaaaaxyz`` silently became the head ``aaaaaaaa``). Every
 #: time, unreadable history LOWERED the review effort instead of taking the
 #: unprovable path to the ceiling.
 #:
@@ -10349,15 +10379,14 @@ LABEL_LINE_RE = re.compile(r"^\*\*([A-Za-z][A-Za-z ]*):\*\*[ \t]*(.*?)[ \t]*$", 
 #: HOW a metadata token is DELIMITED, per field. The companion to
 #: ``FIELD_PATTERNS``, which says only what a token may CONTAIN.
 #:
-#: Round 7 was the SECOND consecutive round caused by ONE tokenizer serving two
-#: fields whose lines have different shapes. ``words[0]`` was chosen because
-#: ``**Verdict:** FAIL - findings=3`` legitimately carries trailing prose, and
-#: applying that to the SHA line SILENTLY DISCARDED everything after the first
-#: word: a remainder of ``aaaaaaaa bbbbbbbb`` handed back ``aaaaaaaa``, which
-#: validates. Totality cannot be a property of the PATTERN alone while the
-#: DELIMITER throws bytes away before the pattern ever sees them -- and the
-#: round-6 fix, which made every field ``fullmatch``, could not see this because
-#: it hardened the wrong half.
+#: ONE tokenizer must not serve two fields whose lines have different shapes.
+#: ``words[0]`` was chosen because ``**Verdict:** FAIL - findings=3``
+#: legitimately carries trailing prose, and applying that to the SHA line
+#: SILENTLY DISCARDED everything after the first word: a remainder of ``aaaaaaaa
+#: bbbbbbbb`` handed back ``aaaaaaaa``, which validates. Totality cannot be a
+#: property of the PATTERN alone while the DELIMITER throws bytes away before
+#: the pattern ever sees them -- and making every field ``fullmatch`` could not
+#: see this because it hardened the wrong half.
 #:
 #: The evidence that this was invisible rather than merely unfixed: the test
 #: family enumerating malformed SHAs had no space-bearing member. It could not
@@ -10391,7 +10420,7 @@ def uncode(token):
     ```` `aaaaaaaa ````; stripping that backtick yielded ``aaaaaaaa``, a
     well-formed abbreviated SHA, so a malformed history was read as a provable
     one and the round lowered the effort under an ``xhigh`` ceiling instead of
-    keeping it (agent-review HIGH, hstack#1853 round 8).
+    keeping it (hstack#1853).
 
     Removing a balanced pair is not cosmetic: the renderer writes the SHA
     inside a code span, so the unwrap is what makes the ORDINARY line readable.
@@ -10482,8 +10511,8 @@ def declared_finding_counts(body, where):
 
     TWO questions, asked separately and in this order, because ONE pattern
     answering both is the defect this shape removes -- and that defect produced
-    the SAME fail-open twice on hstack#1853. Round 4: a non-integer count
-    inside the parentheses. Round 5: the same section with no closing
+    the SAME fail-open twice on hstack#1853. A non-integer count
+    inside the parentheses. The same section with no closing
     parenthesis. Both times the single pattern simply did not match, the
     section read as ABSENT, and ``### HIGH (unreadable`` beside
     ``### LOW (1)`` resolved to ``medium`` under an xhigh ceiling -- LESS
@@ -10496,11 +10525,11 @@ def declared_finding_counts(body, where):
        has, so absence is a legitimate answer rather than a gap. The count is
        not consulted to reach it.
     2. COUNT? Asked only of a section already known to be DECLARED, and split
-       once more in round 6: ``COUNT_TOKEN_RE`` LOCATES the token and
-       ``field()`` decides whether it is well-formed, with ``fullmatch``. So a
-       malformation raises ``Unprovable`` whatever it is -- named or not yet
-       seen -- because neither the declaration nor the token's location
-       depended on the token being valid.
+       once more: ``COUNT_TOKEN_RE`` LOCATES the token and ``field()`` decides
+       whether it is well-formed, with ``fullmatch``. So a malformation raises
+       ``Unprovable`` whatever it is -- named or not yet seen -- because
+       neither the declaration nor the token's location depended on the token
+       being valid.
 
     A repeated declaration of one section raises too: two answers to one
     question, and picking either is a guess. The renderer emits each section
@@ -10517,7 +10546,7 @@ def declared_finding_counts(body, where):
         section = field("severity section", match.group(1), where)
         rest = match.group(2)
         # The SECTION is part of WHERE for everything read off its own heading
-        # line. Round 5 requires the detail to NAME the malformed header, and
+        # line. The detail must NAME the malformed header, and
         # routing the count through a shared validator that knew only the
         # comment index would have silently dropped that name -- a regression
         # inside a hardening fix.
@@ -10561,7 +10590,7 @@ def decoded_comments(raw, current):
         raise Unprovable("current head SHA not supplied")
     # The runner's own SHA goes through the SAME validator: it is the other
     # operand of every prefix comparison below, so leaving it unchecked would
-    # reopen the round-6 fail-open from the trusted side.
+    # reopen the fail-open from the trusted side.
     field("current head SHA", current, "the runner's REVIEW_SHA")
     if not raw:
         raise Unprovable("PR comment list unavailable")
@@ -10599,7 +10628,7 @@ def verdict_head(body, where):
     The verdict WORD is read and validated even though the tier does not use
     it. An announced verdict whose own verdict token will not parse is not a
     verdict this ladder can count, and "that field is only a presence check"
-    is how the round-6 SHA hole survived three rounds of hardening beside it.
+    is how the SHA hole survived the hardening beside it.
     """
     sha = metadata_token(body, "SHA", "SHA", where)
     metadata_token(body, "Verdict", "verdict", where)
@@ -11015,7 +11044,7 @@ prime_unpinned_reviewer_models() {
       # ONLY stdout is discarded -- that is this function's RETURN VALUE and
       # the cache now holds it. Its diagnostics are on stderr
       # (``log_stderr``), so an unresolved default is loud in the runner log
-      # instead of being cached silently (hstack#1853 round 5).
+      # instead of being cached silently (hstack#1853).
       _resolve_grok_default_model > /dev/null
       return 0
     fi
@@ -11207,7 +11236,7 @@ elif [[ -n "$CWD_HEAD_SHA" ]]; then
   # base branch advanced still has REVIEW_SHA among its parents (and can
   # be clean), yet its TREE is the OLD merge — manifest, trusted render,
   # and the too_large diff fallback would all read the wrong post-merge
-  # state (#1183 review HIGH, round 6). ``merge_commit_sha`` moves
+  # state (#1183). ``merge_commit_sha`` moves
   # whenever base or head moves, so equality pins this workspace to the
   # merge GitHub would test RIGHT NOW; null/empty (GitHub still
   # recomputing, or the probe failed) stays untrusted — fail closed, the
@@ -11223,9 +11252,9 @@ if [[ "$CWD_IS_REVIEWED_TREE" == "true" ]]; then
   # tree: the manifest and drift code below read mutable working-tree
   # files (``cp "$HSTACK_MANIFEST_PATH"``, $PWD hashing), and a
   # persistent-runner leftover at the right HEAD can carry a dirty
-  # tracked manifest — deleted or edited by a previous job (#1183 review
-  # HIGH, round 3). One probe (``-uall``) captures both tracked
-  # divergence and untracked files, handled differently:
+  # tracked manifest — deleted or edited by a previous job (#1183). One
+  # probe (``-uall``) captures both tracked divergence and untracked
+  # files, handled differently:
   #   * TRACKED divergence (any non-``??`` line), or a failed probe,
   #     revokes trust immediately — the checkout's content is not the
   #     reviewed commit's.
@@ -11233,14 +11262,13 @@ if [[ "$CWD_IS_REVIEWED_TREE" == "true" ]]; then
   #     later: they can only poison the working-tree READS (manifest
   #     copy, drift hashing, .hstack.yaml) — commit-to-commit ``git
   #     diff``s never see untracked content — so they revoke trust only
-  #     when one sits at a path those reads consume (#1183 round 8's
+  #     when one sits at a path those reads consume (#1183's
   #     deleted-manifest shadow). A blanket revoke on ANY untracked file
   #     would break every legitimate run: the canonical workflows
   #     themselves copy the overlaid reviewer into an untracked
-  #     ``.hstack-reviewer/`` before invoking this script (#1183 review
-  #     HIGH, round 10). The scoped check lives after the modified-path
-  #     list is built (it needs that list); see
-  #     CWD_UNTRACKED_PATHS_FILE below.
+  #     ``.hstack-reviewer/`` before invoking this script (#1183). The
+  #     scoped check lives after the modified-path list is built (it
+  #     needs that list); see CWD_UNTRACKED_PATHS_FILE below.
   if ! CWD_STATUS_ALL="$(git status --porcelain --untracked-files=all 2>> "$CWD_HEAD_ERR")"; then
     CWD_IS_REVIEWED_TREE=false
     CWD_UNTRUST_NOTE="matches the reviewed lineage, but the git status probe failed: $(tr '\n' ' ' < "$CWD_HEAD_ERR")"
@@ -11248,7 +11276,7 @@ if [[ "$CWD_IS_REVIEWED_TREE" == "true" ]]; then
   fi
   CWD_UNTRACKED_PATHS_FILE="$WORKDIR/cwd-untracked-paths.txt"
   # sed consumes its whole input (no SIGPIPE under pipefail, unlike head
-  # — #1183 round 5); ``?? `` lines are untracked, everything else is
+  # — #1183); ``?? `` lines are untracked, everything else is
   # tracked divergence.
   printf '%s\n' "$CWD_STATUS_ALL" | sed -n 's/^?? //p' > "$CWD_UNTRACKED_PATHS_FILE"
   CWD_TRACKED_DIRT="$(printf '%s\n' "$CWD_STATUS_ALL" | sed -n '/^??/!{/./p;}')"
@@ -11267,7 +11295,7 @@ fi
 DIFF_SOURCE_NOTE=""
 DIFF_FETCH_ERR="$WORKDIR/pr-diff-error.txt"
 DIFF_FILE_SHA256=""
-# hstack#5146 round 2: the merge base is read BEFORE and AFTER the diff, and
+# hstack#5146: the merge base is read BEFORE and AFTER the diff, and
 # recorded only when the two reads agree, so it names the base of the diff
 # sealed between them (bound_merge_base). The exact-SHA fallback below takes
 # its merge base from the very compare it diffs against instead.
@@ -11278,7 +11306,7 @@ fi
 if ! DIFF_FILE_SHA256="$(fetch_and_seal_pr_diff)"; then
   # Read the captured gh stderr LOUDLY: if this diagnostic file itself is
   # unreadable (permission/filesystem fault), the cause string must say so
-  # instead of silently degrading to empty (review MEDIUM on hstack#1164).
+  # instead of silently degrading to empty (hstack#1164).
   if ! diff_fetch_error="$(cat "$DIFF_FETCH_ERR" 2>&1)"; then
     diff_fetch_error="(could not read captured gh stderr at $DIFF_FETCH_ERR: $diff_fetch_error)"
   fi
@@ -11343,7 +11371,7 @@ if ! DIFF_FILE_SHA256="$(fetch_and_seal_pr_diff)"; then
     # fork that happens to carry the same PR number and REVIEW_SHA would then
     # fetch its OWN metadata and self-verify (``api_base_repo == checkout_repo``
     # holds trivially), letting the runner diff/post a verdict for the wrong PR
-    # (hstack#1332 review HIGH). Querying the target first makes the
+    # (hstack#1332). Querying the target first makes the
     # ``checkout_repo`` comparison below a real cross-check. The ``.head.sha``
     # selector is load-bearing for the identity guards; join on a single line.
     if ! fallback_pr_fields="$(read_github_with_retry "the head and base of PR #$PR_NUMBER" "$fallback_exact_err" \
@@ -11477,8 +11505,7 @@ fi
 # an auth, rate-limit, repo-resolution, or jq/API-output failure vanishes and
 # the validator silently keeps every finding with only a generic message. Both
 # fail-open paths — a non-zero rc AND an rc=0-but-empty file list — are logged
-# with the captured cause before proceeding (hstack#1103, follow-up to the
-# #1102 MEDIUM).
+# with the captured cause before proceeding (hstack#1103, follow-up to #1102).
 COMPLETE_FILES_ERR="$WORKDIR/files-complete.err"
 complete_files_rc=0
 read_github_with_retry "the paged changed files of PR #$PR_NUMBER" "$COMPLETE_FILES_ERR" \
@@ -11536,9 +11563,9 @@ fi
 #   * HSTACK_MANAGED_PATHS    — newline-separated list of modified
 #                               paths that ARE in the manifest AND in
 #                               the canonical-paths allowlist baked
-#                               into this runner (see hstack#433
-#                               round-2 HIGH for why both gates are
-#                               required, not just the manifest).
+#                               into this runner (see hstack#433 for
+#                               why both gates are required, not just
+#                               the manifest).
 #   * HSTACK_DRIFTED_PATHS    — subset of MANAGED whose current SHA-256
 #                               or PR-head manifest value does NOT match
 #                               a trusted render of the pinned hstack
@@ -11564,7 +11591,7 @@ fi
 # PR-head manifest. Without the trusted render, a sync-titled PR could
 # edit a canonical file AND update `.hstack-rendered-hashes.json` to the
 # edited hash, making manifest-only drift detection report no drift.
-# Surfaced as hstack#433 round-3 HIGHs on the runner's helper discovery
+# Surfaced in hstack#433, in the runner's helper discovery
 # and manifest-trusting drift check.
 #
 # The list sits between the BEGIN/END markers. DO NOT EDIT BY HAND: a sync
@@ -11648,9 +11675,13 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/hstack-execution/ci_unit_shard_files.py",
   ".github/review-generated-paths.txt",
   ".github/review-medium-classes.json",
+  ".github/review_call_limit_attempts.py",
   ".github/review_infra_rerun.py",
   ".github/review_infra_rerun_tick.py",
+  ".github/review_infra_waiting.py",
   ".github/review_lost_rerun.py",
+  ".github/review_pulls_listing.py",
+  ".github/review_rerun_report.py",
   ".github/workflows/agent-pr-review.yml",
   ".github/workflows/agent-pytest.yml",
   ".github/workflows/agent-review-on-body-edit.yml",
@@ -11668,9 +11699,11 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".github/workflows/main-ci-tip-quality.yml",
   ".github/workflows/main-ci.yml",
   ".github/workflows/main-red-issue.yml",
+  ".github/workflows/main-size-limits.yml",
   ".github/workflows/main-verdict-watchdog.yml",
   ".github/workflows/medium-defer-watchdog.yml",
   ".github/workflows/pr-ci-observability-watchdog.yml",
+  ".github/workflows/revert-proof.yml",
   ".github/workflows/review-infra-rerun.yml",
   ".github/workflows/runner-health-watchdog.yml",
   ".github/workflows/schedule-catchup.yml",
@@ -11849,6 +11882,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/_own_pr_review_state_test_high_route.py",
   "scripts/_pick_codex_pr_python.sh",
   "scripts/_pr_daemon_checks.sh",
+  "scripts/_revert_proof_plan.py",
+  "scripts/_revert_proof_pytest_plugin.py",
+  "scripts/_revert_proof_report.py",
+  "scripts/_revert_proof_run.py",
   "scripts/_runner_self_heal_lock_unload.sh",
   "scripts/_runner_self_heal_scan.sh",
   "scripts/_setup_daemon_gh_config_self_heal.sh",
@@ -12034,12 +12071,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/api_spend.py",
   "scripts/check_platform/archive.py",
   "scripts/check_platform/archive_changes.py",
+  "scripts/check_platform/archive_readers.py",
   "scripts/check_platform/backlog.py",
   "scripts/check_platform/backlog_runless.py",
   "scripts/check_platform/backlog_theme_cap.py",
   "scripts/check_platform/backlog_themes.py",
   "scripts/check_platform/backlog_tracker_tail.py",
   "scripts/check_platform/board_reader.py",
+  "scripts/check_platform/bounded_command.py",
   "scripts/check_platform/ci.py",
   "scripts/check_platform/claude_reviews.py",
   "scripts/check_platform/claude_reviews_ledger.py",
@@ -12049,16 +12088,25 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/config.py",
   "scripts/check_platform/consumer_census.py",
   "scripts/check_platform/consumer_config.py",
+  "scripts/check_platform/consumer_size_check.py",
   "scripts/check_platform/consumers.py",
   "scripts/check_platform/context.py",
   "scripts/check_platform/cost.py",
+  "scripts/check_platform/daemon_config.py",
   "scripts/check_platform/daemon_logs.py",
   "scripts/check_platform/daemons.py",
+  "scripts/check_platform/declared_runners.py",
   "scripts/check_platform/declared_sections.py",
+  "scripts/check_platform/deferral_chain_row.py",
   "scripts/check_platform/deploy.py",
+  "scripts/check_platform/deploy_attempts.py",
+  "scripts/check_platform/deploy_locks.py",
+  "scripts/check_platform/deploy_prepare_row.py",
+  "scripts/check_platform/deploy_records.py",
   "scripts/check_platform/disk_runway.py",
   "scripts/check_platform/disk_runway_growers.py",
   "scripts/check_platform/drain_unowned.py",
+  "scripts/check_platform/evolution.py",
   "scripts/check_platform/fixed_runner_idle.py",
   "scripts/check_platform/fleet_boxes.py",
   "scripts/check_platform/fleet_claude_gate.py",
@@ -12078,14 +12126,122 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/github_growth_config.py",
   "scripts/check_platform/github_growth_history.py",
   "scripts/check_platform/github_growth_reads.py",
+  "scripts/check_platform/guide/api_budget/api_spend.md",
+  "scripts/check_platform/guide/archive/archive_changes.md",
+  "scripts/check_platform/guide/archive/weekly_freshness.md",
+  "scripts/check_platform/guide/backlog/backlog.md",
+  "scripts/check_platform/guide/backlog/backlog_runless.md",
+  "scripts/check_platform/guide/backlog/backlog_theme_cap.md",
+  "scripts/check_platform/guide/backlog/backlog_themes.md",
+  "scripts/check_platform/guide/backlog/backlog_tracker_tail.md",
+  "scripts/check_platform/guide/ci/ci.md",
+  "scripts/check_platform/guide/ci/declared_runners.md",
+  "scripts/check_platform/guide/ci/fixed_runner_idle.md",
+  "scripts/check_platform/guide/ci/gate_starvation.md",
+  "scripts/check_platform/guide/ci/idle_beside_queue.md",
+  "scripts/check_platform/guide/ci/pool_app_coverage.md",
+  "scripts/check_platform/guide/ci/pool_blind.md",
+  "scripts/check_platform/guide/ci/pool_feeder.md",
+  "scripts/check_platform/guide/ci/pool_full_disk.md",
+  "scripts/check_platform/guide/ci/pool_guest_record.md",
+  "scripts/check_platform/guide/ci/pool_idle_cause.md",
+  "scripts/check_platform/guide/ci/pool_mac_share.md",
+  "scripts/check_platform/guide/ci/pool_mirror.md",
+  "scripts/check_platform/guide/ci/pool_queue_wait.md",
+  "scripts/check_platform/guide/ci/pool_spend.md",
+  "scripts/check_platform/guide/ci/pool_tier_wait.md",
+  "scripts/check_platform/guide/ci/pr_runs_pending.md",
+  "scripts/check_platform/guide/ci/revert_proof_rows.md",
+  "scripts/check_platform/guide/ci/review_delivery.md",
+  "scripts/check_platform/guide/ci/review_listeners.md",
+  "scripts/check_platform/guide/ci/review_mirror.md",
+  "scripts/check_platform/guide/ci/runner_version.md",
+  "scripts/check_platform/guide/ci/schedule_cadence.md",
+  "scripts/check_platform/guide/ci/secrets_box_row.md",
+  "scripts/check_platform/guide/claude_reviews/claude_reviews.md",
+  "scripts/check_platform/guide/claude_reviews/claude_reviews_request.md",
+  "scripts/check_platform/guide/consumers/consumer_census.md",
+  "scripts/check_platform/guide/consumers/consumer_size_check.md",
+  "scripts/check_platform/guide/consumers/consumers.md",
+  "scripts/check_platform/guide/cost/cost.md",
+  "scripts/check_platform/guide/cost/fleet_boxes.md",
+  "scripts/check_platform/guide/daemons/daemons.md",
+  "scripts/check_platform/guide/daemons/scheduled_jobs.md",
+  "scripts/check_platform/guide/deploy/deploy.md",
+  "scripts/check_platform/guide/deploy/deploy_attempts.md",
+  "scripts/check_platform/guide/deploy/deploy_locks.md",
+  "scripts/check_platform/guide/deploy/deploy_prepare_row.md",
+  "scripts/check_platform/guide/fleet_claude_gate/fleet_claude_gate.md",
+  "scripts/check_platform/guide/github/github_growth.md",
+  "scripts/check_platform/guide/host/actor_budget_remote_rows.md",
+  "scripts/check_platform/guide/host/actor_budget_rows.md",
+  "scripts/check_platform/guide/host/actor_budget_storage_rows.md",
+  "scripts/check_platform/guide/host/agent_stalls.md",
+  "scripts/check_platform/guide/host/disk_runway.md",
+  "scripts/check_platform/guide/host/gh_callers.md",
+  "scripts/check_platform/guide/host/gh_first_wrapper.md",
+  "scripts/check_platform/guide/host/gh_rest_floor.md",
+  "scripts/check_platform/guide/host/host_pool.md",
+  "scripts/check_platform/guide/host/hygiene.md",
+  "scripts/check_platform/guide/host/hygiene_worktrees.md",
+  "scripts/check_platform/guide/host/launchd_background.md",
+  "scripts/check_platform/guide/host/machine_use.md",
+  "scripts/check_platform/guide/host/memory_free.md",
+  "scripts/check_platform/guide/host/push_spool_rows.md",
+  "scripts/check_platform/guide/host/room_answer.md",
+  "scripts/check_platform/guide/host/room_ask.md",
+  "scripts/check_platform/guide/host/room_ask_hooks.md",
+  "scripts/check_platform/guide/host/room_ask_sessions.md",
+  "scripts/check_platform/guide/host/room_delivery.md",
+  "scripts/check_platform/guide/host/room_flood.md",
+  "scripts/check_platform/guide/host/room_inbound.md",
+  "scripts/check_platform/guide/host/room_lifts.md",
+  "scripts/check_platform/guide/host/room_listeners.md",
+  "scripts/check_platform/guide/host/room_telegram.md",
+  "scripts/check_platform/guide/host/salvage_owner.md",
+  "scripts/check_platform/guide/host/secret_audit.md",
+  "scripts/check_platform/guide/host/voice_call_service.md",
+  "scripts/check_platform/guide/issues/deferral_chain_row.md",
+  "scripts/check_platform/guide/issues/drain_unowned.md",
+  "scripts/check_platform/guide/issues/followup_drain_rows.md",
+  "scripts/check_platform/guide/issues/issue_flow_rows.md",
+  "scripts/check_platform/guide/issues/issue_waiting_rows.md",
+  "scripts/check_platform/guide/looked_after/looked_after.md",
+  "scripts/check_platform/guide/looked_after/looked_after_fleet.md",
+  "scripts/check_platform/guide/main/main_branch.md",
+  "scripts/check_platform/guide/main/main_red_rows.md",
+  "scripts/check_platform/guide/merge_flow/main_dispatch_outcomes.md",
+  "scripts/check_platform/guide/merge_flow/main_post_merge.md",
+  "scripts/check_platform/guide/merge_flow/merge_conflicts.md",
+  "scripts/check_platform/guide/merge_flow/merge_flow_clean.md",
+  "scripts/check_platform/guide/merge_flow/merge_flow_deferred.md",
+  "scripts/check_platform/guide/merge_flow/merge_flow_latency.md",
+  "scripts/check_platform/guide/merge_flow/merge_flow_open.md",
+  "scripts/check_platform/guide/merge_flow/merge_hold_row.md",
+  "scripts/check_platform/guide/merge_flow/urgent_lane_reviews.md",
+  "scripts/check_platform/guide/programmes/programme_ping_row.md",
+  "scripts/check_platform/guide/programmes/programmes.md",
+  "scripts/check_platform/guide/retro/retro_weekly.md",
+  "scripts/check_platform/guide/reviewer_auth/review_machines.md",
+  "scripts/check_platform/guide/reviewer_auth/reviewer_auth.md",
+  "scripts/check_platform/guide/reviews/reviews.md",
+  "scripts/check_platform/guide/reviews/reviews_audits.md",
+  "scripts/check_platform/guide/reviews/reviews_medium.md",
+  "scripts/check_platform/guide/reviews/reviews_pool.md",
+  "scripts/check_platform/guide/shards/shards.md",
   "scripts/check_platform/host_pool.py",
   "scripts/check_platform/hygiene.py",
+  "scripts/check_platform/hygiene_worktrees.py",
   "scripts/check_platform/idle_beside_queue.py",
   "scripts/check_platform/idle_beside_queue_jobs.py",
+  "scripts/check_platform/issue_deadlines.py",
   "scripts/check_platform/issue_flow_rows.py",
+  "scripts/check_platform/issue_waiting_rows.py",
+  "scripts/check_platform/job_log_gone.py",
   "scripts/check_platform/kpi.py",
   "scripts/check_platform/kpi_config.py",
   "scripts/check_platform/kpi_schedule.py",
+  "scripts/check_platform/lane_machine.py",
   "scripts/check_platform/launchd_background.py",
   "scripts/check_platform/looked_after.py",
   "scripts/check_platform/looked_after_fleet.py",
@@ -12106,11 +12262,15 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/merge_flow.py",
   "scripts/check_platform/merge_flow_clean.py",
   "scripts/check_platform/merge_flow_config.py",
+  "scripts/check_platform/merge_flow_deferred.py",
   "scripts/check_platform/merge_flow_latency.py",
   "scripts/check_platform/merge_flow_open.py",
   "scripts/check_platform/merge_hold_row.py",
   "scripts/check_platform/merge_silent_leases.py",
   "scripts/check_platform/open_listing.py",
+  "scripts/check_platform/open_rows.py",
+  "scripts/check_platform/open_rows_config.py",
+  "scripts/check_platform/open_rows_ping.py",
   "scripts/check_platform/owner_reader.py",
   "scripts/check_platform/pool_app_coverage.py",
   "scripts/check_platform/pool_blind.py",
@@ -12132,6 +12292,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/pool_tier_wait.py",
   "scripts/check_platform/pr_runs_pending.py",
   "scripts/check_platform/programme_ping.py",
+  "scripts/check_platform/programme_ping_row.py",
   "scripts/check_platform/programmes.py",
   "scripts/check_platform/proof_walk.py",
   "scripts/check_platform/push_spool_rows.py",
@@ -12139,18 +12300,25 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/quiet_windows.py",
   "scripts/check_platform/render.py",
   "scripts/check_platform/retro_weekly.py",
+  "scripts/check_platform/revert_proof_rows.py",
+  "scripts/check_platform/review_audits_config.py",
   "scripts/check_platform/review_delivery.py",
   "scripts/check_platform/review_listeners.py",
+  "scripts/check_platform/review_machine_readings.py",
+  "scripts/check_platform/review_machines.py",
   "scripts/check_platform/review_mirror.py",
   "scripts/check_platform/review_refusals.py",
   "scripts/check_platform/reviewer_auth.py",
   "scripts/check_platform/reviews.py",
+  "scripts/check_platform/reviews_audits.py",
   "scripts/check_platform/reviews_batch.py",
+  "scripts/check_platform/reviews_interval.py",
   "scripts/check_platform/reviews_listing.py",
   "scripts/check_platform/reviews_medium.py",
   "scripts/check_platform/reviews_medium_history.py",
   "scripts/check_platform/reviews_medium_verdict.py",
   "scripts/check_platform/reviews_pool.py",
+  "scripts/check_platform/reviews_rates.py",
   "scripts/check_platform/reviews_read.py",
   "scripts/check_platform/room_answer.py",
   "scripts/check_platform/room_ask.py",
@@ -12168,6 +12336,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/rows.py",
   "scripts/check_platform/run_links.py",
   "scripts/check_platform/runner_version.py",
+  "scripts/check_platform/salvage_owner.py",
   "scripts/check_platform/schedule_cadence.py",
   "scripts/check_platform/schedule_cron.py",
   "scripts/check_platform/scheduled_jobs.py",
@@ -12183,6 +12352,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/state_lock.py",
   "scripts/check_platform/urgent_lane_reviews.py",
   "scripts/check_platform/voice_call_service.py",
+  "scripts/check_platform/watch_state.py",
   "scripts/check_platform/watchdog_runs.py",
   "scripts/check_platform/weekly_freshness.py",
   "scripts/check_platform/windows.py",
@@ -12384,6 +12554,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/claude_usage_burn_desktop.py",
   "scripts/claude_usage_burn_direct.py",
   "scripts/claude_usage_burn_drill.py",
+  "scripts/claude_usage_burn_fable_calls.py",
+  "scripts/claude_usage_burn_fable_week.py",
   "scripts/claude_usage_burn_fields.py",
   "scripts/claude_usage_burn_kept.py",
   "scripts/claude_usage_burn_kinds.py",
@@ -12526,6 +12698,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/codex_own_pr/_mdw_theme.py",
   "scripts/codex_own_pr/_mdw_theme_catch_up.py",
   "scripts/codex_own_pr/_mdw_theme_close.py",
+  "scripts/codex_own_pr/_mdw_theme_repaired.py",
   "scripts/codex_own_pr/_mdw_trackers.py",
   "scripts/codex_own_pr/_medium_deferral.py",
   "scripts/codex_own_pr/_open_stale_deferrals.py",
@@ -12697,6 +12870,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/dependency_audit/resolve.py",
   "scripts/dependency_audit/tree.py",
   "scripts/deploy_alerts.py",
+  "scripts/deploy_attempt_ledger.py",
   "scripts/deploy_candidate_matrix.py",
   "scripts/deploy_candidate_still_red.py",
   "scripts/deploy_config.py",
@@ -12738,6 +12912,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_lock.sh",
   "scripts/deploy_lock_identity.sh",
   "scripts/deploy_lock_report.sh",
+  "scripts/deploy_lock_state.sh",
   "scripts/deploy_migrations.py",
   "scripts/deploy_migrations_database.py",
   "scripts/deploy_migrations_plan.py",
@@ -12822,6 +12997,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/followup_drain/tick.py",
   "scripts/followup_drain/trackers.py",
   "scripts/fresh_read.py",
+  "scripts/function_growth.py",
+  "scripts/function_growth_shell.py",
   "scripts/function_size_cap.py",
   "scripts/function_size_cap_bash.py",
   "scripts/function_size_cap_cache.py",
@@ -12948,6 +13125,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_match.py",
   "scripts/hcloud_ci_scaler_model.py",
   "scripts/hcloud_ci_scaler_next_jobs.py",
+  "scripts/hcloud_ci_scaler_order_answer.py",
   "scripts/hcloud_ci_scaler_orphan_gc.py",
   "scripts/hcloud_ci_scaler_pace.py",
   "scripts/hcloud_ci_scaler_pacer.py",
@@ -13056,6 +13234,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/install-pr-daemon-launchd.sh",
   "scripts/install-review-box.sh",
   "scripts/install-review-pool-failover-launchd.sh",
+  "scripts/install-reviewer-token-store.sh",
   "scripts/install-reviewer-token.sh",
   "scripts/install-runner-self-heal-launchd.sh",
   "scripts/install-tailnet-route-watch-launchd.sh",
@@ -13212,6 +13391,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/never_waived_green_check.py",
   "scripts/newest_green_quality_sha.py",
   "scripts/open-reviewer-token-install.sh",
+  "scripts/open_pull_requests.py",
   "scripts/operator_signoff.py",
   "scripts/own_pr_review_state.py",
   "scripts/pool_route.py",
@@ -13399,6 +13579,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/retrospective-weekly.sh",
   "scripts/revert-bad-pr-merge.sh",
   "scripts/revert_bad_pr_merge.py",
+  "scripts/revert_proof.py",
   "scripts/review-pool-failover-tick.sh",
   "scripts/review-pool-failover.py",
   "scripts/review-rung-auth.py",
@@ -13528,17 +13709,22 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/shard_wall_deadline.py",
   "scripts/silent_failure_parse.py",
   "scripts/size_check_answer.py",
+  "scripts/size_deferral.py",
+  "scripts/size_main_check.py",
   "scripts/size_merge_gate.py",
   "scripts/size_push_gate.py",
+  "scripts/size_refusal.py",
   "scripts/source_hygiene.py",
   "scripts/source_hygiene_patterns.py",
   "scripts/source_hygiene_text.py",
   "scripts/stacked_pr_notice_status.py",
+  "scripts/stage-reviewer.sh",
   "scripts/standing_programmes_kpi.py",
   "scripts/standing_programmes_owner.py",
   "scripts/standing_programmes_prs.py",
   "scripts/standing_programmes_reader.py",
   "scripts/step_deadline.py",
+  "scripts/stored_work_folders.py",
   "scripts/subagent_stop_tasks.py",
   "scripts/subagent_stop_wait.py",
   "scripts/suite_shard_collection_filter.py",
@@ -13715,13 +13901,13 @@ SYNC_AUXILIARY_PATHS=(
 # Modified paths for classification come EXCLUSIVELY from the PR's live
 # paginated REST file list, never from a local ``git diff``: a stale or dirty
 # workspace, or a stale base ref, misread a mixed PR as a sync and the reverse
-# (#1183 rounds 1-4). GitHub computes the list against the PR's CURRENT base, so
+# (#1183). GitHub computes the list against the PR's CURRENT base, so
 # it is the same for every trigger event. Every list source silently truncates
 # (100 entries via gh pr view, 3000 via REST), so it is verified against the
 # authoritative ``changed_files`` COUNT and a mismatch dies loud. A rename is one
 # entry named by its DESTINATION; its SOURCE (``previous_filename``) is appended
 # AFTER the count check, or a renamed-away consumer file would be invisible to
-# the strict sync gate (#1183 round 9). Classification GATES the review mode, so
+# the strict sync gate (#1183). Classification GATES the review mode, so
 # it never proceeds on an unverified list; it never replaces the diff reviewed.
 MODIFIED_PATHS_FILE="$WORKDIR/modified-paths.txt"
 HSTACK_BASE_REF="${HSTACK_BASE_REF:-origin/main}"
@@ -13761,7 +13947,7 @@ MANIFEST_FILE="$WORKDIR/manifest.json"
 HSTACK_MANIFEST_PATH="${HSTACK_MANIFEST_PATH:-.hstack-rendered-hashes.json}"
 HSTACK_CONFIG_PATH="${HSTACK_CONFIG_PATH:-.hstack.yaml}"
 
-# Deferred scoped untracked check (#1183 rounds 8+10, see the identity gate).
+# Deferred scoped untracked check (#1183, see the identity gate).
 # Untracked files can only poison the working-tree READS below: the manifest
 # copy, the render's .hstack.yaml and drift hashing. One at any of THOSE paths
 # revokes trust; litter elsewhere, the workflows' own ``.hstack-reviewer/``
@@ -14067,7 +14253,7 @@ fi
 # AGENT_REVIEW_TRUSTED_RENDER=0 to skip the reviewer's SECOND, render-based drift
 # check: every modified path is then reviewed as ordinary code. Default ON.
 AGENT_REVIEW_TRUSTED_RENDER="${AGENT_REVIEW_TRUSTED_RENDER:-1}"
-#: Round 2 of #5096: whether the modified-path list $1 names the managed-block ledger or a host file it lists
+#: #5096: whether the modified-path list $1 names the managed-block ledger or a host file it lists
 #: (CLAUDE.md, AGENTS.md). A sync that only repairs a block and its ledger at the same pin changes neither the
 #: whole-file manifest nor .hstack.yaml, yet its block range is verified against the trusted render's digests.
 managed_block_files_modified() {
@@ -14127,7 +14313,7 @@ if [[ "$AGENT_REVIEW_TRUSTED_RENDER" == "0" ]]; then
   # or label, hstack#1152), emit the render-blind sentinel, so a file first shipped
   # in the sync TARGET version, absent from the baked allowlist, is not falsely
   # flagged MANIFEST_TAMPERED. Non-sync PRs leave the file EMPTY: tamper-flagging
-  # is unchanged, preserving the hstack#433 round-2 anti-smuggle invariant.
+  # is unchanged, preserving the hstack#433 anti-smuggle invariant.
   if [[ "$IS_SYNC_PR" == "true" ]]; then
     printf '%s\n' "trusted hstack render not performed: AGENT_REVIEW_TRUSTED_RENDER=0 (lean mode); managed-path drift is enforced independently by the managed-drift-guard CI gate, so no expected hashes are available for sync-PR manifest scoping (hstack#1128)." > "$EXPECTED_HASH_ERROR_FILE"
     log "AGENT_REVIEW_TRUSTED_RENDER=0 on a sync-titled PR: emitting render-blind sentinel so new-canonical manifest entries are not mis-flagged as MANIFEST_TAMPERED (hstack#1128)."
@@ -14149,7 +14335,7 @@ fi
 # Resolve the MAIN-owned canonical hstack slug of the source clones and of the
 # render-blind exact-tag probe (hstack#1352). NEVER derived from the PR-head
 # ``.hstack.yaml`` ($HSTACK_CONFIG_PATH), where a PR could redirect the clone to
-# attacker-controlled bytes (#1092 HIGH). Order: (1) HSTACK_SOURCE_REPO; (2) the
+# attacker-controlled bytes (#1092). Order: (1) HSTACK_SOURCE_REPO; (2) the
 # ``# Source of truth:`` comment of the MAIN-owned HSTACK_TRUSTED_CONFIG_PATH, so
 # a consumer resolves its OWN mirror; (3) the canonical default. Prints the slug.
 # Returns 2 (the lookup stderr in $1) when a provided trusted config cannot be
@@ -14316,7 +14502,7 @@ if [[ "$NEEDS_TRUSTED_RENDER" == "true" ]]; then
         :
       elif [[ "$clone_ok" != "true" ]]; then
         echo "trusted hstack render unavailable: failed to prepare hstack source for v${hstack_version}." > "$EXPECTED_HASH_ERROR_FILE"
-      # Round 2 of #5096: every verifier step runs ``-I`` (no cwd, no PYTHON* variables, no user site on
+      # #5096: every verifier step runs ``-I`` (no cwd, no PYTHON* variables, no user site on
       # sys.path), because the working directory is the reviewed checkout, which the PR author controls.
       elif ! "$HSTACK_VERIFY_PYTHON" -I -m venv "$VERIFY_VENV" > "$WORKDIR/hstack-venv.out" 2> "$WORKDIR/hstack-venv.err"; then
         {
@@ -14630,7 +14816,7 @@ modified = sorted(
 # context block. Previous behavior swallowed JSON errors with
 # `loaded = None` then dropped the manifest silently — the reviewer
 # saw "MANIFEST_PRESENT: no" without any hint that a corrupt manifest
-# was the cause. (hstack#433 round-2 review MEDIUM `agent-review.sh:548`.)
+# was the cause. (hstack#433)
 manifest_text = Path(manifest_path).read_text(encoding="utf-8")
 manifest: dict[str, str] = {}
 manifest_parse_error: str = ""
@@ -14811,7 +14997,7 @@ def actual_hash(rel_path: str, root: Path = repo_root) -> str:
 # the consumer's manifest AND (b) the path is in this list. Without (b),
 # a sync-titled PR could ADD a consumer application path to the manifest
 # with its current hash, then have that path scoped OUT of review.
-# (hstack#433 round-2 review HIGH `agent-review.sh:561`.)
+# (hstack#433)
 canonical_paths_raw = os.environ.get("HSTACK_CANONICAL_PATHS_JSON", "")
 canonical_paths: set[str] = set()
 canonical_paths_load_error: str = ""
@@ -14980,7 +15166,7 @@ hstack_sync_label = os.environ.get("HSTACK_SYNC_LABEL") == "true"
 # the bootstrap window only. It only scopes findings: a diff above the size
 # threshold is never passed unread or shortened on this list (hstack#7543).
 #
-# hstack#1352 (agent-review HIGH): gate on `missing_target_version` — the
+# hstack#1352: gate on `missing_target_version` — the
 # POSITIVE tag-absent marker — NOT on the mere presence of any render error.
 # `expected_render_error` is true for auth, permission, clone-infra, venv,
 # pip, and render-code failures too; enabling the downgrade for those let a
@@ -15214,7 +15400,7 @@ def _head_bytes(rel: str) -> bytes | None:
 
     Never the working tree: ``_cwd_is_reviewed_tree`` also accepts GitHub's
     test-merge commit, where a line ``main`` added above a block would shift
-    every range by one (round 4 of #4785).
+    every range by one (#4785).
     """
     git = ["git", "-C", str(repo_root)]
     listing = subprocess.run([*git, "ls-tree", "-z", _review_head_sha, "--", rel], capture_output=True, check=False)
@@ -15279,7 +15465,7 @@ def _verified_block_ranges() -> list[str]:
 
 
 def _block_withheld(rel: str, observed: str | None, recorded: str, expected: str | None) -> None:
-    """Round 2 of #5096: name the host and the three digests of a block whose range was withheld, on stderr (the
+    """#5096: name the host and the three digests of a block whose range was withheld, on stderr (the
     job log) and in the runner notes the verdict prints, so a lost redirect is never silent."""
     note = (f"Managed-block range withheld for {rel}: body {observed or 'missing or malformed'}, PR ledger "
             f"{recorded}, trusted render {expected or 'no digest for this path'}; findings on its lines stay "
@@ -16220,7 +16406,7 @@ PY
 # invalid-output wording, which is what puts the cause into the diagnostic
 # PUBLISHED on a successful fallback -- ``summarize_reviewer_failure``, the only
 # other place it could surface, runs solely when the WHOLE cascade fails
-# (agent-review MEDIUM on hstack#1853 round 4).
+# (hstack#1853).
 _record_stage_refusal() {
   local out_file="$1" cause="$2"
   printf '%s\n' "$cause" > "${out_file%.out}.stage-reason"
@@ -16231,10 +16417,9 @@ _record_stage_refusal() {
 # near-identical inline blocks, and they drifted exactly as duplicated blocks
 # do -- claude's recorded the cause while grok's and codex's did not, so a
 # refusal followed by a SUCCESSFUL later stage published "produced invalid
-# output" for a decision the runner had made deliberately (agent-review MEDIUM
-# on hstack#1853 rounds 4 and 5, the same defect found twice on two different
-# rungs). Refusing through one function is what makes a fourth rung unable to
-# forget the recording.
+# output" for a decision the runner had made deliberately (hstack#1853, the
+# same defect found twice on two different rungs). Refusing through one
+# function is what makes a fourth rung unable to forget the recording.
 #
 # Emptying BOTH parse sources is what ENFORCES the refusal: ``run_reviewer``
 # extracts JSON from the message sidecar and from stdout INDEPENDENTLY of the
@@ -16329,7 +16514,7 @@ invoke_claude() {
   # consulted when claude exits ZERO -- so a run that warned, wrote schema-valid
   # JSON and exited NON-ZERO walked straight past it, and ``run_reviewer``
   # extracts and publishes any parseable JSON it finds INDEPENDENTLY of this
-  # stage's return value. Agent-review HIGH on hstack#1853 round 2: a check
+  # stage's return value. hstack#1853: a check
   # placed inside a success-only branch cannot police a failure path, and the
   # verdict still claimed an effort claude had ignored.
   # The probe has THREE answers and only one of them is "claude was fine";
@@ -16482,7 +16667,7 @@ reviewer_prompt_with_schema() {
 # schema, because the adapter adds the schema file to every request it counts
 # (codex and claude send it beside the prompt). grok, whose schema rides inside
 # its prompt, is built here around an empty schema file, so its schema is
-# counted ONCE (#4699 round 14 MEDIUM: it was counted twice per part request).
+# counted ONCE (#4699: it was counted twice per part request).
 packed_review_prompt_text() {
   if [[ "$1" == "grok" ]]; then
     local SCHEMA_FILE=/dev/null
@@ -16494,7 +16679,7 @@ packed_review_prompt_text() {
 
 # REVIEWER REQUEST BYTES -- begin. What each engine is sent comes from ONE
 # producer, so every size bound and cost estimate measures the bytes the
-# invocation sends (#4699 round 5 HIGH: the grok call sent the schema-appended
+# invocation sends (#4699: the grok call sent the schema-appended
 # prompt while the bound measured the bare one). grok reads the schema inside
 # its prompt; codex (``--output-schema``) and claude (``--json-schema``) send it
 # beside the prompt, so it is counted for them too. argv: <codex|claude|grok>.
@@ -16935,7 +17120,7 @@ _packed_review_record_cause() {
   local engine="$1" request="$2" timeout="$3" rc="$4" reply="$5" reason_file="${5%.json}.stage-reason"
   local cause excerpt summary size review_bytes original_bytes
   # The PART's own request size, the diff body sent for review and the original
-  # PR diff, each named for what it measures (#5161 round 3): mirror dedupe and
+  # PR diff, each named for what it measures (#5161): mirror dedupe and
   # the oversize filter replace the review body, never the PR diff (hstack#5162).
   review_bytes="$(_file_bytes_or_unreadable "${AGENT_REVIEW_DIFF_BODY_FILE:-}")"
   original_bytes="$(_file_bytes_or_unreadable "${DIFF_FILE:-}")"
@@ -16955,7 +17140,7 @@ _packed_review_record_cause() {
   printf '%s\n' "$summary" > "${reply%.json}.cause" \
     || die "cannot record the cause of the failed $engine packed request '$request' in '${reply%.json}.cause'"
   # Every cause is on the runner log as it is recorded, so the ones the stage
-  # refusal only counts are still readable there (#5161 round 2).
+  # refusal only counts are still readable there (#5161).
   log "packed review: $summary"
 }
 
@@ -17604,7 +17789,7 @@ _invoke_codex_once() {
   fi
   # Capture codex's real exit code via ``|| rc=$?`` (NOT inside an
   # ``if ! cmd; then`` body, where ``$?`` reflects the negated
-  # pipeline status — hstack#603 review MEDIUM 2026-05-10).
+  # pipeline status — hstack#603, 2026-05-10).
   # Reads AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS = min(per-reviewer cap,
   # remaining cascade budget), set by compute_effective_reviewer_timeout
   # before this stage, so the cascade total stays bounded (hstack#1105).
@@ -17688,7 +17873,7 @@ _invoke_codex_once() {
   # reviewer prompt explicitly has a "Forbidden Destructive Commands"
   # category, so a legitimate FAIL verdict naming "forbidden" /
   # "unauthorized" / "rate limit" must not be discarded —
-  # hstack#603 review HIGH 2026-05-10).
+  # hstack#603, 2026-05-10).
   #
   # BUT: cross-check stderr first. Stderr is CLI infrastructure output
   # (rate-limit banners, auth-error envelopes, network failures), not
@@ -17799,7 +17984,7 @@ invoke_codex() {
 # refusal is ALWAYS the extractor's only stderr line: it runs after a payload
 # was found, so no parse diagnostic or fenced-text dump precedes it. Those dumps
 # quote reviewer-controlled text, which may itself start with the schema prefix
-# (#5750 round 2), so a multi-line stderr is never read as a schema refusal.
+# (#5750), so a multi-line stderr is never read as a schema refusal.
 # Always returns 0: no schema line is an answer, not a failure.
 _extract_schema_reason() {
   local err="$1" prefix='agent-review extract_json: schema: '
@@ -17943,7 +18128,7 @@ run_reviewer() {
     LAST_REVIEWER_FAILURE_REASON="reviewer '$name' timed out after ${AGENT_REVIEW_EFFECTIVE_TIMEOUT_SECONDS}s without producing a verdict: stage time limit reached $(review_size_phrase "$input_file") (per-stage budget AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS=${AGENT_REVIEW_REVIEWER_TIMEOUT_SECONDS}s)"
     # A marker printed before the hang (HTTP 429) is kept as secondary context,
     # never as the classification: a fallback that succeeds publishes this
-    # reason without the raw stderr (hstack#5029 round 2).
+    # reason without the raw stderr (hstack#5029).
     local timeout_marker
     # The set-aside moved stdout to .partial: it is read for the marker only, never for a verdict.
     # stderr is the CLI's own channel; the captures that may hold review prose count a
@@ -19153,7 +19338,7 @@ apply_canonical_redirect
 # when an oversized sync was narrowed to its non-canonical subset (hstack#1190),
 # the reviewer only saw the SHOWN subset, so $AGENT_REVIEW_SCOPE_FILES_FILE holds
 # that shown set and we scope against it — otherwise a finding on an OMITTED
-# canonical path would survive and block the merge (#1191 MEDIUM).
+# canonical path would survive and block the merge (#1191).
 #
 # Scope of the drop is deliberately narrow:
 #   * File-less / repo-level findings (a DESIGN_CONFLICT on overall PR
@@ -19167,7 +19352,7 @@ apply_canonical_redirect
 # hallucinated ``tests/foo.py`` finding when only ``src/foo.py`` changed.
 #   * The hstack#3325 manifest-gate verdict is EXEMPT: its findings are the runner's own measurement, not a
 #     reviewer's claim, and the shown-subset scope spells a C-quoted path differently from the decoded path
-#     the finding names, so scoping it dropped a measured HIGH and turned FAIL into PASS (#3335 round 7).
+#     the finding names, so scoping it dropped a measured HIGH and turned FAIL into PASS (#3335).
 if [[ -n "$VERDICT_JSON" && -f "$VERDICT_JSON" && "${USED_REVIEWER:-}" != manifest-gate* ]]; then
   SCOPED_VERDICT_JSON="$WORKDIR/verdict.scoped.json"
   SCOPE_FILES_FILE="${AGENT_REVIEW_SCOPE_FILES_FILE:-$COMPLETE_FILES_FILE}"
@@ -19669,7 +19854,7 @@ if ! AGENT_REVIEW_BODY_SHA256="$(agent_review_body_sha256 "$META_FILE")"; then
 fi
 export AGENT_REVIEW_BODY_SHA256
 # The review MODE inputs this verdict is reached under (title, mode labels, mode
-# knobs), from the same $META_FILE; part of the reuse key (hstack#4743 round 2).
+# knobs), from the same $META_FILE; part of the reuse key (hstack#4743).
 if ! AGENT_REVIEW_MODE_INPUTS_SHA256="$(agent_review_mode_inputs_sha256 "$META_FILE")"; then
   die "failed to hash the review mode inputs in $META_FILE for the verdict Review mode inputs line; see the agent_review_mode_inputs_sha256 error above."
 fi
@@ -19752,7 +19937,7 @@ from typing import NamedTuple
 # descriptions always render monospace, and a description that quotes code shows
 # its backticks literally.
 
-# hstack#1507 review round 2: ``html.unescape`` RAISES ValueError on a numeric
+# hstack#1507: ``html.unescape`` RAISES ValueError on a numeric
 # character reference whose digit run exceeds Python's limit for converting a
 # string to an int (4300 digits, ``sys.set_int_max_str_digits``). An exception
 # anywhere in this block kills the render before the comment and exit-state
@@ -19782,7 +19967,7 @@ _NUMERIC_REFERENCE_RE = re.compile(
 # own cap made the threshold a statement about the PRODUCER: with the cap
 # disabled here a 4301-digit reference was emitted unchanged and then raised in
 # a downstream Python still at the default, which is the one thing normalizing
-# exists to prevent (hstack#1507 review round 5). The producer cannot observe
+# exists to prevent (hstack#1507). The producer cannot observe
 # the consumer, so it must not ask itself questions about it.
 #
 # The local cap is folded in ONLY when it is even lower, and it can never RAISE
@@ -19827,7 +20012,7 @@ def _unescape(text: str) -> str:
     return html.unescape(_resolvable(text))
 
 
-# hstack#1507 review rounds 3-5: a code span is only a code span while its
+# hstack#1507: a code span is only a code span while its
 # CLOSING delimiter survives, and the gate resolves HTML markup BEFORE it strips
 # code spans. ``html.parser`` reads an UNTERMINATED token -- ``<!--``, ``<a``,
 # ``<?``, ``<![CDATA[`` -- as running to the end of the text, so a sampled
@@ -19835,14 +20020,14 @@ def _unescape(text: str) -> str:
 # and hands the phrase in front of it back to the gate as visible prose. Sizing
 # the fence cannot help: nothing closes the span early, the delimiter is gone.
 #
-# Round 3 answered that by PARSING the finished span here and defusing only when
-# the local parser said the delimiter had been eaten. That check is a statement
-# about THIS process. The gate runs in a different process and may run a
-# different Python, and the versions disagree about exactly these constructs:
+# An earlier form answered that by PARSING the finished span here and defusing
+# only when the local parser said the delimiter had been eaten. That check is a
+# statement about THIS process. The gate runs in a different process and may run
+# a different Python, and the versions disagree about exactly these constructs:
 # 3.14 reads ``<![foo]>`` as a bogus comment ending at ``>`` and leaves the span
 # intact, while 3.9 parses it as a marked section and does not. A producer
 # cannot observe its consumer, so a conditional built on a local parse can
-# always be made to disagree with the process that matters (round 5).
+# always be made to disagree with the process that matters.
 #
 # So the defusing is UNCONDITIONAL. ``html.parser`` opens a construct at ``<``
 # only when the next character is an ASCII letter or one of ``!``, ``?``, ``/``
@@ -19850,9 +20035,9 @@ def _unescape(text: str) -> str:
 # version emit it as ordinary data. A rule that reads neither ``sys.version_info``
 # nor any runtime-queried limit cannot disagree with a downstream process by
 # construction, which is the same reason the decoding fixed point closed the
-# exhaustion ambiguity in round 4. The cost is that an ordinary ``<div>`` in a
-# diagnostic renders as ``< div>``; that is stated on stderr rather than done
-# silently, and it is the same edit for every reader.
+# exhaustion ambiguity. The cost is that an ordinary ``<div>`` in a diagnostic
+# renders as ``< div>``; that is stated on stderr rather than done silently, and
+# it is the same edit for every reader.
 _HTML_CONSTRUCT_OPENER_RE = re.compile(r"<(?=[A-Za-z!?/])")
 
 
@@ -19880,11 +20065,11 @@ _LITERAL_BACKTICK_CAUSE = (
     "literal backticks were dropped, since the delimiter around this text is "
     "fixed at ONE backtick and cannot contain another"
 )
-# hstack#1507 review round 7 HIGH. The gate strips a code span only when its
+# hstack#1507. The gate strips a code span only when its
 # content holds no literal pipe: GitHub pairs backticks within a single table
 # CELL, so a run whose closer is only reachable across a ``|`` boundary is not a
 # span GitHub forms, and the gate deliberately SCANS such text rather than strip
-# it (``_CODE_SPAN_PATTERN`` in operator_signoff.py, hstack#1483 round 7). That
+# it (``_CODE_SPAN_PATTERN`` in operator_signoff.py, hstack#1483). That
 # is sound for the gate and fatal here: ``summarize_reviewer_failure`` joins the
 # sampled reviewer lines with a pipe, so a diagnostic carries pipes BY
 # CONSTRUCTION, and claim vocabulary beside one was read as an authorization
@@ -19904,7 +20089,7 @@ _PIPE_CAUSE = (
     "purpose -- a pipe can be a GFM table-cell boundary, so such a run may not "
     "be one span at all"
 )
-# hstack#1507 review round 7 MEDIUM: collapsing whitespace is a rewrite of
+# hstack#1507: collapsing whitespace is a rewrite of
 # reviewer bytes exactly as defusing a construct opener is, so it belongs in the
 # same announcement. Reporting it was previously impossible because the collapse
 # happened OUTSIDE the reporting helper, which therefore quoted the already
@@ -19915,7 +20100,7 @@ _WHITESPACE_COLLAPSE_CAUSE = (
     "since a blank line inside a code span ends the paragraph and leaves the "
     "delimiter around the text unclosed"
 )
-# hstack#1507 review round 9 MEDIUM: substituting a placeholder for an empty or
+# hstack#1507: substituting a placeholder for an empty or
 # whitespace-only reviewer value is the most invisible rewrite of the set -- the
 # reader sees a parenthesized phrase that reads like this script talking, with
 # nothing saying which reviewer field it stands for. It is announced like every
@@ -19927,7 +20112,7 @@ _EMPTY_PLACEHOLDER_CAUSE = (
 )
 
 
-# hstack#1507 review round 6 MEDIUM: stderr is ONE surface. The PR owner reads
+# hstack#1507: stderr is ONE surface. The PR owner reads
 # the finding in the COMMENT and never sees the runner log, so a defused
 # ``<div>`` or a normalized numeric reference still reached them as reviewer
 # text that had silently changed. The engineering standard is that a degraded
@@ -19954,7 +20139,7 @@ def _report_rewrite(surface: str, original: str, rendered: str, cause: str) -> N
     The rendered comment shows only the result, so a reader comparing it with
     the reviewer output had no way to tell a deliberate defusing from a bug
     here. Rewriting reviewer-authored bytes is not a thing to do quietly
-    (hstack#1507 review rounds 5-6); the withheld-title diagnostic already had
+    (hstack#1507); the withheld-title diagnostic already had
     this shape and now every rewrite path does, in the comment as well as on
     stderr. Only the log carries the ORIGINAL bytes -- reprinting them in the
     comment would put the very text that had to be defused back into it.
@@ -19964,7 +20149,7 @@ def _report_rewrite(surface: str, original: str, rendered: str, cause: str) -> N
     a ``redirect_to_hstack`` entry carries one the finding-scope validator does
     NOT confine to the changed files of the PR, so a newline in it used to end
     this record and begin one that reads as an independent diagnostic
-    (hstack#1507 review round 8). A forged record in the very log that documents
+    (hstack#1507). A forged record in the very log that documents
     the rewrites defeats the log.
     """
     _REWRITES.append((surface, cause))
@@ -19983,8 +20168,8 @@ def _note_rewrite(causes: list[str], before: str, after: str, cause: str) -> str
     the whitespace collapse was announced where a finding description is
     rendered and silent where a suggested-issue title is, so a multi-line title
     reached the reader collapsed onto one line with neither the stderr line nor
-    the in-comment banner reporting that reviewer text had changed (hstack#1507
-    review round 8). A step added to one path now has no way to skip the
+    the in-comment banner reporting that reviewer text had changed
+    (hstack#1507). A step added to one path now has no way to skip the
     announcement in another.
     """
     if after != before:
@@ -20001,9 +20186,9 @@ def _safe_body(raw: str, surface: str, placeholder: str) -> str:
     what it received against what it produces, so a caller that normalized first
     handed it an already-modified value and the comparison had nothing left to
     see. Three review rounds each found one instance of that same shape -- the
-    collapse in this path (round 7), the collapse in the title path (round 8),
+    collapse in this path, the collapse in the title path,
     then a call-site trim and a whitespace-only value silently becoming a
-    placeholder (round 9). The collapse, the placeholder substitution and every
+    placeholder. The collapse, the placeholder substitution and every
     defusing step are one tracked sequence now, so a call site has no
     normalization left to perform and the stderr line quotes ``raw`` -- the bytes
     the reviewer emitted, which is what the in-comment banner promises the runner
@@ -20037,7 +20222,7 @@ def _quoted(raw: str, surface: str, placeholder: str) -> str:
     happens inside ``_safe_body``, where it is announced. There is deliberately
     no second helper between a call site and this one -- one used to collapse the
     whitespace on the way in, which is precisely how a normalization came to live
-    outside the announcing path (hstack#1507 review round 9).
+    outside the announcing path (hstack#1507).
 
     CommonMark ends a code span at the first run of backticks matching the
     opening run, so the delimiter is one longer than the longest run inside. A
@@ -20047,22 +20232,21 @@ def _quoted(raw: str, surface: str, placeholder: str) -> str:
     BOTH the run length AND the padding decision are measured over the
     HTML-DECODED text: the gate resolves character references BEFORE it strips
     inline code, so ``&grave;&grave;`` closes a two-backtick fence there while
-    looking like ordinary letters here (hstack#1524 review HIGH). Sizing the
+    looking like ordinary letters here (hstack#1524). Sizing the
     fence on the decoded text but deciding the padding on the RAW text left the
     same trick working at either END -- a leading ``&#96;`` decodes INTO the
     opening delimiter, so the opening run outgrows the closing one, no span
-    opens at all, and the whole text lands in visible prose (hstack#1507 review
-    round 1).
+    opens at all, and the whole text lands in visible prose (hstack#1507).
 
     What is WRAPPED is ``_resolvable`` of the text rather than the text as it
     arrived: a reference too long for any decoder to convert would otherwise
     leave this block intact and raise in the merge gate that reads the rendered
-    comment instead (hstack#1507 review round 2). For every ordinary text the two
+    comment instead (hstack#1507). For every ordinary text the two
     are the same string.
 
     A fence sized against the content is still not enough, because an
     unterminated HTML token in the content does not CLOSE the span early -- it
-    deletes the closing delimiter outright (hstack#1507 review round 3). What is
+    deletes the closing delimiter outright (hstack#1507). What is
     wrapped is therefore ``_safe_body(raw, ...)``, which is inert under every
     Python rather than under this one; see the note above ``_html_inert`` for
     why a local parse cannot answer a question about the consumer process.
@@ -20075,7 +20259,7 @@ def _quoted(raw: str, surface: str, placeholder: str) -> str:
     return f"{fence}{pad}{body}{pad}{fence}"
 
 
-# hstack#1507 review round 14 MEDIUM. Not every reviewer value is wrapped in a
+# hstack#1507. Not every reviewer value is wrapped in a
 # code span. Four of them are rendered BARE, in a position that STRUCTURES the
 # comment: the finding location, the REDIRECT_TO_HSTACK entry location, the
 # verdict word and the summary. The rows of this comment are joined with a
@@ -20156,7 +20340,7 @@ def _rendering_notes() -> list[str]:
     return notes
 
 
-# hstack#1507 review rounds 1-4: ``_label`` has no fence to widen -- its
+# hstack#1507: ``_label`` has no fence to widen -- its
 # delimiter is fixed at ONE backtick for the two downstream parsers -- so a
 # title that resolves to a backtick at ANY decoding depth cannot be emitted. The
 # gate resolves character references before it strips inline code, so
@@ -20165,12 +20349,12 @@ def _rendering_notes() -> list[str]:
 #
 # What this helper no longer does is REPAIR such a title. Every defect found in
 # it lived in the repair, because a repair has to CHOOSE which bytes to rewrite
-# and each round chose differently and wrongly: round 1 decoded the whole label;
-# round 2 kept that decode for an encoded backtick and resolved every bystander
-# reference along with it; round 3 narrowed it to an ampersand-anchored span,
-# which still swallowed an earlier harmless reference whenever the growing slice
-# happened to reach the dangerous one. The rule is now total, and has nothing
-# left to choose:
+# and each choice was wrong: the first decoded the whole label; the next kept
+# that decode for an encoded backtick and resolved every bystander reference
+# along with it; the last narrowed it to an ampersand-anchored span, which still
+# swallowed an earlier harmless reference whenever the growing slice happened to
+# reach the dangerous one. The rule is now total, and has nothing left to
+# choose:
 #
 #   * no decoding depth holds a backtick -> emit the title BYTE FOR BYTE
 #   * some decoding depth holds one      -> withhold the WHOLE title, and say so
@@ -20189,7 +20373,7 @@ def _rendering_notes() -> list[str]:
 # present at the decoding FIXED POINT, which makes "the fixed point holds no
 # backtick" exactly equivalent to "no depth holds one".
 _WITHHELD_LABEL = "(title withheld: it resolves to a backtick at some decoding depth)"
-# hstack#1507 review round 7 MEDIUM: the placeholder for a title that is empty,
+# hstack#1507: the placeholder for a title that is empty,
 # or that nothing survives of, lives HERE rather than at the call site. Applied
 # downstream of ``_label`` it was applied downstream of the stderr line too, so a
 # title of nothing but backticks was logged as rendering to the empty string
@@ -20212,7 +20396,7 @@ def _reaches_a_backtick(text: str) -> bool:
     The bound it replaces was a flat 16 passes that answered "dangerous" when it
     ran out, which conflated the two: ``&`` + ``amp;`` x 15 + ``copy;`` holds no
     backtick at any depth, yet it needs 16 passes to settle, so it was treated
-    as a hazard and its bytes were rewritten (hstack#1507 review round 3).
+    as a hazard and its bytes were rewritten (hstack#1507).
     """
     current = text
     for _ in range(len(text) + 1):
@@ -20235,7 +20419,7 @@ def _report_withheld_label(original: str, examined: str) -> None:
     is the very thing being prevented -- so the runner log is the only place the
     offending value can appear. Without it a reader sees a redirect entry whose
     title is gone with no way to tell an adversarial payload from a bug in this
-    helper (hstack#1507 review round 2).
+    helper (hstack#1507).
     """
     print(
         "agent-review: withholding a REDIRECT_TO_HSTACK suggested-issue title: it "
@@ -20270,22 +20454,22 @@ def _label(text: str) -> str:
     bytes holds a backtick, so the one-backtick span holds however the title
     spelled the character. A title that still reaches one is withheld whole
     rather than repaired -- see the note above this function for why no repair
-    is attempted any more (hstack#1507 review round 4).
+    is attempted any more (hstack#1507).
 
     The delimiter also has to still BE there. An unterminated HTML token in the
     title deletes it exactly as it does in a finding description, since the gate
     resolves markup before it strips code spans, so every construct opener is
     defused unconditionally -- see the note above ``_html_inert`` for why asking
     the local parser whether that is necessary answers about the wrong process
-    (hstack#1507 review round 5).
+    (hstack#1507).
 
     Collapsing the whitespace is itself announced, through the same
     ``_note_rewrite`` step ``_safe_body`` announces it with. It was the one
     transformation here that happened silently, so a title carrying a blank line
     and nothing else worth defusing shipped as one line with no record of the
     change on either surface -- the exact silent alteration the rest of this
-    change set exists to end (hstack#1507 review round 8). The placeholder
-    substitution is announced through that step too (round 9), and this helper
+    change set exists to end (hstack#1507). The placeholder
+    substitution is announced through that step too, and this helper
     takes the title RAW for the reason ``_safe_body`` takes its text raw: a
     caller that normalized first would leave the comparison nothing to see.
     """
@@ -20306,9 +20490,9 @@ def _label(text: str) -> str:
     )
     # What is REPORTED is what SHIPS, placeholder included: the substitution is
     # decided here so the stderr line cannot describe a different value than the
-    # comment carries (hstack#1507 review round 7), and it goes through the same
+    # comment carries (hstack#1507), and it goes through the same
     # announcing step as the rest, so a title that is empty or that nothing
-    # survives of no longer becomes a placeholder silently (round 9).
+    # survives of no longer becomes a placeholder silently.
     label = _note_rewrite(
         causes, label, label or _NO_TITLE_LABEL, _EMPTY_PLACEHOLDER_CAUSE
     )
@@ -20317,9 +20501,9 @@ def _label(text: str) -> str:
     return label
 
 
-# hstack#1507 review round 10 DESIGN_CONFLICT, settled as option A. Every
-# rewrite ``_label`` performs is LOSSY, and the pipe respelling is lossy in the
-# way that matters most: it is not INJECTIVE. A title holding a literal pipe and
+# hstack#1507, settled as option A. Every rewrite ``_label`` performs is LOSSY,
+# and the pipe respelling is lossy in the way that matters most: it is not
+# INJECTIVE. A title holding a literal pipe and
 # a title holding the reference for one render as the SAME bytes, so a consumer
 # that scrapes the rendered cell cannot tell those two titles apart, and the
 # byte-for-byte fidelity this section promised its two parsers was false for
@@ -20351,7 +20535,7 @@ def _title_channel(raw: str) -> str:
     return f"  <!-- {_TITLE_CHANNEL_MARKER} {encoded} -->"
 
 
-# hstack#1507 review round 11 HIGH. The channel above DUPLICATES the title, at
+# hstack#1507. The channel above DUPLICATES the title, at
 # the 4/3 expansion base64 costs, and nothing bounded the value it duplicates:
 # the review schema puts no length on ``suggested_issue_title``, so a title of
 # 30000 characters produced a comment past the 65536-character GitHub limit,
@@ -20382,11 +20566,11 @@ def _title_channel(raw: str) -> str:
 # past the ``_MAX_INT_STRING_DIGITS``-digit conversion cap, which no title
 # shorter than that many characters can hold -- a bound below the cap would
 # route every such title to the marker before ``_label`` ever ran, quietly
-# making round 3 of this change set unreachable. Twice the cap leaves every
-# neutralization live on a title of any plausible shape, and is still far short
-# of the comment limit: at this bound ONE entry costs its cell plus a channel of
-# four thirds of it, so no single entry can approach 65536 on its own and the
-# many-entry shape is what the assembled-comment pass below exists for.
+# making the rule above unreachable. Twice the cap leaves every neutralization
+# live on a title of any plausible shape, and is still far short of the comment
+# limit: at this bound ONE entry costs its cell plus a channel of four thirds of
+# it, so no single entry can approach 65536 on its own and the many-entry shape
+# is what the assembled-comment pass below exists for.
 _SUGGESTED_ISSUE_TITLE_MAX_CHARS = 2 * _MAX_INT_STRING_DIGITS
 
 
@@ -20460,7 +20644,7 @@ _VERDICT_COMMENT_MAX_CHARS = 65536
 # so it never reaches the comment, and it is CHECKED to be present exactly once
 # rather than assumed to be.
 _REDIRECT_ENTRIES_SLOT = "<!-- hstack:redirect-entries-slot -->"
-# hstack#1507 review round 15 HIGH: the rendering-notes banner used to be
+# hstack#1507: the rendering-notes banner used to be
 # spliced into the body as finished rows, which made it the one auxiliary
 # section the ladder could not give up -- and it is the section that GROWS with
 # the reviewer payload. 200 small titles each carrying one construct opener
@@ -20471,7 +20655,7 @@ _REDIRECT_ENTRIES_SLOT = "<!-- hstack:redirect-entries-slot -->"
 # degradation. So the banner travels as a SLOT too, and the ladder decides
 # whether it is rendered per value or collapsed to one line.
 _RENDERING_NOTES_SLOT = "<!-- hstack:rendering-notes-slot -->"
-# hstack#1507 review round 18 HIGH. The REDIRECT section HEADER and its
+# hstack#1507. The REDIRECT section HEADER and its
 # instructions paragraph are scaffolding for entries the terminal rung no longer
 # carries, so they travelled as ordinary rows and could not be given up: one
 # entry plus a 64600-character HIGH description rendered 65976 characters and
@@ -20485,8 +20669,8 @@ _REDIRECT_SECTION_SLOT = "<!-- hstack:redirect-section-slot -->"
 # reserved up front and asserted on the rows actually published
 # (``_assert_terminal_aux_bounded``), so the required rows are guaranteed to fit
 # whenever they fit at all. A ladder whose last rung can still be pushed over the
-# limit by payload-dependent text has not terminated, which is what the two
-# round-18 numbers showed.
+# limit by payload-dependent text has not terminated, which is what the numbers
+# behind ``_RENDERING_NOTES_SLOT`` showed.
 _TERMINAL_AUX_MAX_CHARS = 512
 # Deliberately carries NO interpolated value. A count would be bounded only by
 # its digits, which is still payload-dependent, and the whole point of this rung
@@ -20581,7 +20765,7 @@ def _entries_omitted_note(shown: int, omitted: int, total: int, observed_chars: 
     )
 
 
-# hstack#1507 review round 13 HIGH. The note above is PROSE, written for a
+# hstack#1507. The note above is PROSE, written for a
 # human, and the section it degrades is read by MACHINES as well: the
 # sync-redirect filer and the merge gate. The header keeps the ORIGINAL entry
 # total while a degraded body carries fewer entries, and every entry the body
@@ -20594,7 +20778,7 @@ def _entries_omitted_note(shown: int, omitted: int, total: int, observed_chars: 
 # title channel beside each entry: an HTML comment, invisible once rendered,
 # whose marker no reviewer byte can forge because every reviewer value reaches
 # the comment through ``_html_inert`` -- the wrapped ones through ``_quoted``
-# and ``_label``, the bare ones through ``_structural`` (round 14, which is
+# and ``_label``, the bare ones through ``_structural`` (which is
 # where four values that reached NEITHER were found). Both consumers REFUSE on
 # it rather than working around it -- the filer files NOTHING and the merge
 # gate refuses the sync-redirect path -- because neither can establish from a
@@ -20606,7 +20790,7 @@ def _entries_omitted_note(shown: int, omitted: int, total: int, observed_chars: 
 # here record the discrepancy explicitly instead, and the consumers key on the
 # marker rather than on any count arithmetic.
 _REDIRECT_ENTRIES_OMITTED_MARKER = "hstack:redirect-entries-omitted"
-# hstack#1507 review round 19 MEDIUM. Same contract as the marker above, for the
+# hstack#1507. Same contract as the marker above, for the
 # rung one step higher. Dropping the exact-bytes title channels leaves every
 # entry PRESENT, so neither consumer refuses -- and neither could tell that the
 # titles it was reading are the lossy rendered cells rather than the reviewer
@@ -20625,7 +20809,7 @@ _REDIRECT_ENTRIES_OMITTED_MARKER = "hstack:redirect-entries-omitted"
 # Fixed string plus two decimal counts, so it obeys the terminal-rung size
 # invariant: no reviewer text is interpolated into it.
 _TITLE_CHANNELS_DROPPED_MARKER = "hstack:redirect-title-channels-dropped"
-# hstack#1507 review round 21 MEDIUM. An entry whose title exceeded the per-title
+# hstack#1507. An entry whose title exceeded the per-title
 # bound carries no channel for a reason unrelated to the assembled-comment limit,
 # and the consumer used to tell the two apart by matching the RENDERED CELL
 # against the bound-marker phrase -- reviewer-controlled text describing itself.
@@ -20634,7 +20818,7 @@ _TITLE_CHANNELS_DROPPED_MARKER = "hstack:redirect-title-channels-dropped"
 # now travels out-of-band, from the producer state that actually knows, in the
 # same position and family as the title channel it stands in for.
 _TITLE_WITHHELD_MARKER = "hstack:redirect-title-withheld"
-# hstack#1507 review round 25 MEDIUM. The THIRD reason an entry can carry no
+# hstack#1507. The THIRD reason an entry can carry no
 # exact-bytes title channel, and the only one that used to be stated by nothing
 # at all: the reviewer supplied an EMPTY title, so there were never any bytes to
 # carry. The consumer read the absence of both the channel and the withheld
@@ -20646,11 +20830,11 @@ _TITLE_WITHHELD_MARKER = "hstack:redirect-title-withheld"
 # Absence cannot answer the question, because absence is what all three cases
 # have in common. The producer is the only party that knows WHICH of them held,
 # so it says so, on the same out-of-band line and in the same family as the
-# channel it stands in for -- exactly the round-21 move that took the withheld
-# provenance off the rendered cell. The consumer then reads a REASON instead of
-# inferring one from a gap.
+# channel it stands in for -- exactly the move ``_TITLE_WITHHELD_MARKER`` made,
+# which took the withheld provenance off the rendered cell. The consumer then
+# reads a REASON instead of inferring one from a gap.
 _TITLE_EMPTY_MARKER = "hstack:redirect-title-empty"
-# hstack#1507 review round 22 HIGH. The SAME defect as the round-21 title, one
+# hstack#1507. The SAME defect as the title of ``_TITLE_WITHHELD_MARKER``, one
 # field over: ``loc`` is reviewer-controlled and is embedded in ``[{loc}]``, a
 # delimiter ``_structural`` does not escape, and both consumers parse the path
 # only to the FIRST ``]``. A redirect for ``scripts/foo]bar.sh`` was therefore
@@ -20672,7 +20856,7 @@ def _encode_for_body(raw: str) -> str:
     (hstack#1616); a test compares the two.
 
     OWNERSHIP -- stated here because this is where the encoding lives, and read
-    by every consumer of a verdict comment (hstack#1507 round 25 HIGH).
+    by every consumer of a verdict comment (hstack#1507).
 
     THIS SCRIPT OWNS THE ENCODING. A reviewer value that leaves here through a
     RENDERED field -- the ``[{loc}]`` path of a finding or of a
@@ -20686,10 +20870,10 @@ def _encode_for_body(raw: str) -> str:
     set precisely because that is what makes the encoding INJECTIVE. Re-encoding
     turns ``scripts/foo%5Dbar.sh`` into ``scripts/foo%255Dbar.sh``, so the site
     that WROTE the value and the site that MATCHES it stop agreeing -- the
-    round-25 defect, where ``hstack-sync-review-feedback.py`` stored the
-    producer path unchanged but searched for the doubly-encoded one, filing a
-    duplicate issue on every rerun while the merge gate rejected the issue that
-    same script had just created.
+    defect where ``hstack-sync-review-feedback.py`` stored the producer path
+    unchanged but searched for the doubly-encoded one, filing a duplicate issue
+    on every rerun while the merge gate rejected the issue that same script had
+    just created.
 
     The one value a consumer DOES encode is the one that reaches it RAW: the
     exact-bytes suggested-issue title arrives base64-encoded in
@@ -20883,8 +21067,8 @@ def _proposal_confidence(raw: object, raw_loc: str) -> tuple[str, list[str]]:
 
 # A diagnostic quoting a rejected value is bounded like the proposal it speaks
 # for: past this many characters only the head is quoted and the length is
-# named, so one oversized value cannot evict every other diagnostic (#5161
-# round 3). The full value is on the runner log, written above.
+# named, so one oversized value cannot evict every other diagnostic (#5161).
+# The full value is on the runner log, written above.
 _REJECTED_VALUE_SHOWN = 200
 
 
@@ -20991,7 +21175,7 @@ def _proposal_option_rows(option: object, ordinal: int, raw_loc: str) -> list[st
         *_proposal_option_cost_rows(option, ordinal, raw_loc),
     ]
     # An option none of whose fields renders is no "pick one" entry: its heading
-    # goes, its field defects stay (#5161 round 3).
+    # goes, its field defects stay (#5161).
     if not any(row.strip() and not isinstance(row, _DefectRow) for row in fields):
         heading = [row for row in heading if isinstance(row, _DefectRow)]
     return [*heading, *fields]
@@ -21057,7 +21241,7 @@ def _snippet_rows(proposal: dict[str, object], raw_loc: str) -> list[str]:
     The snippet is fenced like the prompt, line structure and diff markers kept,
     because it is meant to be applied, not read. A missing snippet is stated by
     ``_proposal_diagnostic_rows``, on every branch, never here: a block given up
-    for size must not take that statement with it (#4699 round 15 MEDIUM).
+    for size must not take that statement with it (#4699).
     """
     snippet = proposal.get("snippet")
     if snippet is None or (isinstance(snippet, str) and not snippet.strip()):
@@ -21112,7 +21296,7 @@ def _snippet_exact_rows(snippet: str) -> list[str]:
     # too, so the agent still gets the whole patch from the exact-bytes copy.
     # So is any line break other than LF, wherever it sits (first, inner or last
     # character): ``_logical_rows`` turns each into a row boundary. A count of
-    # the lines missed one at the very end (#4699 round 4 MEDIUM).
+    # the lines missed one at the very end (#4699).
     defused = any(_record_inert(line) != line for line in snippet.splitlines()) or any(
         char in _NON_LF_LINE_BREAKS for char in snippet
     )
@@ -21137,7 +21321,7 @@ def _proposal_rows(
     DESIGN_CONFLICT; ``normalized`` names the finding's fields the text gate
     rewrote (``_normalized_payload``). The verdict publishes the block followed
     by the diagnostics; the fit pass, when it gives the block up, publishes the
-    diagnostics alone (#4699 round 15). Every defect row a builder returned
+    diagnostics alone (#4699). Every defect row a builder returned
     (``_DefectRow``) is a diagnostic, never block content (hstack#4728).
 
     Bounded: past ``_PROPOSAL_MAX_CHARS`` the block is withheld with its
@@ -21167,7 +21351,7 @@ def _proposal_rows(
     bounded = _size_bounded_proposal_rows(defused, raw_loc) if defused else []
     # A block withheld for size is a statement ABOUT the proposal, not a block:
     # it travels with the diagnostics, so no drop counter counts it and no fit
-    # pass gives it up as a block (hstack#4728, #5161 round 2).
+    # pass gives it up as a block (hstack#4728, #5161).
     withheld = [] if bounded == defused else bounded
     diagnostics = _proposal_diagnostic_rows(
         proposal, raw_loc, snippet_required, changed, normalized,
@@ -21181,7 +21365,7 @@ _PROPOSAL_CARRY_SEVERITIES = ("HIGH", "DESIGN_CONFLICT", "MEDIUM")
 
 
 def _proposal_carried(proposal: object, block: list[str], severity: str) -> list[str]:
-    """``block`` with the proposal itself inside it, for the next round's delta review (hstack#4743 round 3).
+    """``block`` with the proposal itself inside it, for the next round's delta review (hstack#4743).
 
     An unresolved previous HIGH, DESIGN_CONFLICT or MEDIUM is re-posted by the
     next round, and the agent that fixes it needs the ORIGINAL change (snippet,
@@ -21219,10 +21403,10 @@ def _proposal_diagnostic_rows(
     defused as verdict records, the fields the text gate rewrote. The ONE function every
     branch takes them from -- the block fitted, withheld past the per-proposal
     bound, shed as advisory, or given up by the fit pass -- so no branch can
-    drop a statement another keeps (#4699 round 14: the withheld block had
-    dropped one; round 15: a fitted block and every block of a fitted verdict).
-    After a block, each note follows a blank row: a ``</details>`` HTML block
-    runs until one, and would swallow the note's markdown.
+    drop a statement another keeps (#4699: the withheld block had dropped one, then a
+    fitted block and every block of a fitted verdict). After a block, each note follows
+    a blank row: a ``</details>`` HTML block runs until one, and would swallow the
+    note's markdown.
     """
     notes: list[str] = []
     if proposal is None:
@@ -21273,7 +21457,7 @@ def _missing_snippet_row(raw_loc: str) -> str:
 # prefix (``_RECORD_PREFIX``: leading whitespace, diff markers ``-`` ``+`` and
 # list markers ``-`` ``*`` ``+``, with or without a following space), because a
 # reader that strips the line (``line.strip()``) or skips ``[ \t]*`` sees a
-# record behind such a prefix, and #4699 round 14 found one behind a diff
+# record behind such a prefix, and #4699 found one behind a diff
 # deletion (``-[item] = values``) that the old citation-only shape missed.
 # A row matches zero characters wide where its record starts; the backslash
 # goes at the end of the match. Column-0 readers (``^### ``, ``^#{1,6}[ \t]+``,
@@ -21422,7 +21606,7 @@ def _size_bounded_proposal_rows(rows: list[str], raw_loc: str) -> list[str]:
     ]
 
 
-# THE TEXT GATE (#4699 round 15 HIGH). A JSON string may carry an escape such as
+# THE TEXT GATE (#4699). A JSON string may carry an escape such as
 # ``\ud800``: ``json.loads`` decodes it to an UNPAIRED SURROGATE, which no
 # renderer step minds and the UTF-8 writer refuses, so one character in one
 # snippet stopped the WHOLE verdict from being published. Every string of the
@@ -21601,11 +21785,11 @@ class _IngestedRedirect(NamedTuple):
 def _redirect_provenance_row(raw_title: str, carry_exact_bytes: bool) -> str:
     """The one row that says where the exact title bytes of an entry are.
 
-    An EMPTY title carries no channel (hstack#1507 round 12): an empty payload
+    An EMPTY title carries no channel (hstack#1507): an empty payload
     field is the one shape that would keep the consumers from telling a CORRUPT
-    channel from an absent one. It states its own marker instead (round 25), so
+    channel from an absent one. It states its own marker instead, so
     "no channel" never has to be read as "dropped for size"; a title past the
-    bound states the withheld marker for the same reason (round 21).
+    bound states the withheld marker for the same reason.
     """
     if not carry_exact_bytes:
         return _title_withheld_channel()
@@ -21624,7 +21808,7 @@ def _ingest_redirect_entry(entry: dict[str, object]) -> _IngestedRedirect:
     """
     file_ref = entry.get("file") or "(unspecified)"
     line_ref = entry.get("line")
-    # The round-14 MEDIUM: a hostile path spanning several lines used to author
+    # A hostile path spanning several lines used to author
     # rows of this comment, one of which can be the omission marker both
     # consumers refuse on.
     raw_loc = f"{file_ref}:{line_ref}" if line_ref is not None else f"{file_ref}"
@@ -21696,12 +21880,12 @@ def _assert_one_slot(rows: list[str], slot: str, name: str) -> None:
         )
 
 
-# hstack#1507 review round 24 HIGH x3. THE RULE, stated once: a control marker
+# hstack#1507. THE RULE, stated once: a control marker
 # must be STRUCTURALLY distinguishable from content, never merely textually
 # distinct. Any text a reviewer can write, a reviewer can write -- so a substring
 # search over a region that contains reviewer-controlled text can never establish
-# provenance. Round 8 established this for TITLE_BOUND_MARKER_PREFIX; it applies
-# to markers themselves for exactly the same reason.
+# provenance. This holds for TITLE_BOUND_MARKER_PREFIX; it applies to markers
+# themselves for exactly the same reason.
 #
 # Here the structure is the WHOLE LINE. A marker row is a complete HTML comment
 # and nothing else; an entry cell always begins "- ", and every reviewer value
@@ -21879,7 +22063,7 @@ def _rung_rows(
             # lost the reason an entry carries no channel and attached the
             # aggregate-limit disclosure to a bound-withheld entry. Same
             # count-versus-kind confusion as _channel_bearing, one rung over
-            # (hstack#1507 round 23).
+            # (hstack#1507).
             kept.extend(row for row in entry if not _is_title_channel_row(row))
     body: list[str] = []
     for row in rows:
@@ -21891,7 +22075,7 @@ def _rung_rows(
             body.extend(_notes_rows(notes, detail))
         elif _is_fix_proposal_slot(row):
             # A rung that gives the proposals up keeps each one's diagnostics
-            # (``_proposal_diagnostic_rows``; #4699 round 15 MEDIUM).
+            # (``_proposal_diagnostic_rows``; #4699).
             body.extend(proposals[row] if with_proposals else proposal_diagnostics[row])
         else:
             body.append(row)
@@ -21921,10 +22105,10 @@ def _select_rung(
     its description all survive, and the proposals themselves are on the runner
     log. They also GROW with the payload -- a 4000-character bound each, one per
     blocking finding -- so leaving them non-degradable would let them push a
-    publishable verdict over the limit, which is the round-15 failure that put
+    publishable verdict over the limit, which is the failure that put
     the rendering-notes banner on this ladder in the first place.
 
-    Rung 4 is what hstack#1507 review round 15 added. The banner announcing the
+    Rung 4 is what hstack#1507 added. The banner announcing the
     per-value rewrites grows with the reviewer payload and used to be
     non-degradable, so a payload of many small rewritten titles left the body
     over the limit with rungs 1-3 exhausted -- the announcement of a degradation
@@ -22123,7 +22307,7 @@ def _fall_to_terminal_if_needed(
     if _comment_size(final) <= _VERDICT_COMMENT_MAX_CHARS:
         return final, False
     # The diagnostics are bounded per finding but not by a constant: the floor
-    # keeps them while they fit, and gives them up only to fit (#4699 round 15).
+    # keeps them while they fit, and gives them up only to fit (#4699).
     with_diagnostics = _terminal_rung_rows(
         _proposal_diagnostics_spliced(rows), section, entries, notes, supplied_proposals
     )
@@ -22196,11 +22380,10 @@ def _shed_advisory_proposals(
     ``full`` is the size of the body with every proposal. Under the limit, or
     with no advisory proposal, nothing changes. Over it, every MEDIUM and LOW
     block is written to the runner log in full and replaced by its
-    ``diagnostics`` (a missing snippet, defused lines, rewritten text: #4699
-    rounds 8 and 15), and one in-band row says so; the blocking proposals stay
-    for the ladder, which gives them up only if the body is STILL over. So
-    carrying a fix on every finding can never cost a HIGH the proposal it had
-    before.
+    ``diagnostics`` (a missing snippet, defused lines, rewritten text: #4699),
+    and one in-band row says so; the blocking proposals stay for the ladder,
+    which gives them up only if the body is STILL over. So carrying a fix on
+    every finding can never cost a HIGH the proposal it had before.
     """
     # Only a SUPPLIED proposal (one with a block) is shed: a slot holding only
     # diagnostics has nothing to give up.
@@ -22211,7 +22394,7 @@ def _shed_advisory_proposals(
     # The notice is RETURNED, never appended: the fit pass measures the body
     # without it, and ``_with_fitting_notice`` adds the longest form that still
     # fits. Appended here it was a required row, so a verdict whose findings fit
-    # was refused for the sake of its own announcement (#4699 round 3 HIGH).
+    # was refused for the sake of its own announcement (#4699).
     count = len(shed)
     notices = [
         [
@@ -22250,7 +22433,7 @@ def _with_fitting_notice(rows: list[str], notices: list[list[str]], dropped: int
 
     Called on the body the fit pass already brought under the limit, so the
     notice is what gives way, never a finding row or a HIGH proposal (ported
-    from the reference consumer's design, #4699 round 3 HIGH).
+    from the reference consumer's design, #4699).
     """
     for notice in notices:
         if _comment_size(rows + notice) <= _VERDICT_COMMENT_MAX_CHARS:
@@ -22360,7 +22543,7 @@ except Exception as exc:
         {"severity": "HIGH", "file": None, "line": None,
          "description": f"aggregator could not parse reviewer payload: {exc}"},
     ]}
-# The text gate (#4699 round 15 HIGH): before ANY renderer sees reviewer text.
+# The text gate (#4699): before ANY renderer sees reviewer text.
 _normalized_paths: list[tuple[object, ...]] = []
 data = _normalized_payload(data, (), _normalized_paths)
 _log_normalized(_normalized_paths)
@@ -22395,7 +22578,7 @@ supplied_proposals: dict[str, list[str]] = {}
 # The MEDIUM and LOW slots: the proposals the fit pass gives up FIRST.
 advisory_slots: set[str] = set()
 # Per slot, what ``_proposal_diagnostic_rows`` states about its proposal: every
-# branch that gives a block up keeps these (#4699 round 15).
+# branch that gives a block up keeps these (#4699).
 proposal_diagnostics: dict[str, list[str]] = {}
 # One class per MEDIUM, in the order the MEDIUM section lists them (hstack#6705).
 # Only an id of the list this review was graded against is printed: a MEDIUM with
@@ -22445,7 +22628,7 @@ for finding_index, f in enumerate(findings):
     block = _proposal_carried(f.get("fix_proposal"), block, sev)
     fix_proposals[slot] = [*block, *proposal_diagnostics[slot]]
     # Supplied = a block to give up; a missing snippet stays a stated diagnostic
-    # whatever the severity (#4699 round 15 MEDIUM).
+    # whatever the severity (#4699).
     if block:
         supplied_proposals[slot] = fix_proposals[slot]
     finding_rows.append(slot)
@@ -22463,7 +22646,7 @@ for finding_index, f in enumerate(findings):
 # The grades are validated against the inventory, never counted: exactly one
 # grade per numbered original, and a missing, duplicated or unknown identifier
 # (or an oversized or empty tracker) renders an ``- INCOMPLETE`` row AND one
-# blocking HIGH naming the trackers and the gaps (round 3 of #4704): a review
+# blocking HIGH naming the trackers and the gaps (#4704): a review
 # that was SENT an inventory and did not finish grading it can never route to
 # clean_pass. Only a review sent no inventory (no tracker) has no section at
 # all. The heading carries the inventory digest the runner computed, so a
@@ -22491,7 +22674,7 @@ def _original_inventory() -> tuple[list[dict[str, str]], list[str], str]:
 
 
 def _grade_gap(entry: dict[str, str], original: dict[str, str]) -> "str | None":
-    """Why a grade of a KNOWN original is not complete, or ``None`` (round 6 of #4704).
+    """Why a grade of a KNOWN original is not complete, or ``None`` (#4704).
 
     The grade must cite exactly the citation the runner listed and carry
     evidence: a grade of the right id that cites another file, or says
@@ -22701,7 +22884,7 @@ if _review_merge_base:
 _trusted_render_state = os.environ.get("AGENT_REVIEW_TRUSTED_RENDER_STATE", "").strip()
 if _trusted_render_state in ("loaded", "not-needed", "unavailable"):
     lines.append(f"**Trusted render:** `{_trusted_render_state}`")
-# hstack#5523 round 2: the review-context digest a render-blind verdict was scoped by; the reuse requires it equal.
+# hstack#5523: the review-context digest a render-blind verdict was scoped by; the reuse requires it equal.
 _render_scope_sha = os.environ.get("AGENT_REVIEW_RENDER_SCOPE_SHA", "").strip()
 if _trusted_render_state == "unavailable" and re.fullmatch(r"[0-9a-f]{64}", _render_scope_sha):
     lines.append(f"**Render scope SHA256:** `{_render_scope_sha}`")
@@ -22762,7 +22945,7 @@ def _reviewer_with_model(label: str, name: str, annotation_env: str) -> str:
     """``**<label>:** `<name>` (`<model>, effort <effort>`)``, or the bare name."""
     # Bound RAW and only TESTED for emptiness: every trim/collapse of a value
     # handed to ``_quoted`` belongs INSIDE it, where the change is announced
-    # (hstack#1507 review round 9, and the AST guard that now enforces it).
+    # (hstack#1507, and the AST guard that now enforces it).
     annotation = os.environ.get(annotation_env, "")
     if not annotation.strip():
         return f"**{label}:** `{name}`"
@@ -22844,7 +23027,7 @@ if diff_source_note:
 lines.append("")
 # ``verdict`` above is already uppercased for the dispatch, and a value that
 # reached the announcing helper pre-transformed would leave the comparison
-# inside it nothing to see (hstack#1507 review round 9). So the RAW word is what
+# inside it nothing to see (hstack#1507). So the RAW word is what
 # is constrained, and the display casing is applied to the result.
 lines.append(
     f"**Verdict:** "
@@ -22885,9 +23068,9 @@ lines.append("")
 # Where the rendering-notes banner goes: above every rendered surface, so the
 # reader meets the "this text was altered" statement before the altered text.
 # The banner itself can only be BUILT once every surface has been rendered, so
-# it is spliced in here at the end (hstack#1507 review round 6). What goes in is
+# it is spliced in here at the end (hstack#1507). What goes in is
 # a SLOT row rather than the banner itself, because the banner is degradable and
-# only the fitting pass knows at which rung it is rendered (round 15).
+# only the fitting pass knows at which rung it is rendered.
 lines.append(_RENDERING_NOTES_SLOT)
 runner_notes: list[str] = []
 if runner_notes_path.is_file():
@@ -23113,7 +23296,7 @@ else:
         lines.append("Reviewer returned PASS with no blocking findings.")
 
 # LAST, on the fully assembled body, because the rendering-notes banner is
-# itself part of what has to fit -- and, since round 15, part of what can be
+# itself part of what has to fit -- and part of what can be
 # given up. Degrades the exact-bytes channels, then the redirect entries, then
 # the per-value rendering notes down to one line that still names how many
 # values were altered; the verdict header, the SHA, the severity counts and the
@@ -23151,7 +23334,7 @@ lines = _fit_comment(
 )
 
 # The shed notice goes on LAST, onto the body the fit pass already brought
-# under the limit, and only in a form that still fits (#4699 round 3 HIGH).
+# under the limit, and only in a form that still fits (#4699).
 lines = _with_fitting_notice(
     lines, _shed_notices,
     sum(1 for slot in advisory_slots if fix_proposals.get(slot) != _unshed_proposals.get(slot)),

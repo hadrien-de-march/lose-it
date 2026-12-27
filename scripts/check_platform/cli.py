@@ -7,6 +7,8 @@
     scripts/check-platform --live             # also run the configured production fleet reader
     scripts/check-platform --archive          # also publish this run as an archived reading
     scripts/check-platform --kpi              # the KPI table from the archive alone: no GitHub call
+    scripts/check-platform --open             # the archive's open rows by owner, oldest first (--owner NAME: one's)
+    scripts/check-platform --evolution        # the counts of the last archived readings (--runs N: how many)
     scripts/check-platform --archive-tick     # the scheduled archiver: one guarded, archived full board, then
                                               # the programme-stall ping (one room post per stall)
     scripts/check-platform --print-schedule   # the launchd agent that runs --archive-tick every interval
@@ -26,8 +28,9 @@ from pathlib import Path
 import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
-from check_platform import api_budget, archive, gate_starvation, gate_starvation_watch, gh_throttle, kpi, kpi_config
-from check_platform import archive_changes, gh_floor_stop, kpi_schedule, machine_watch, main_red_watch, programme_ping
+from check_platform import api_budget, archive, archive_changes, archive_readers, gate_starvation
+from check_platform import gate_starvation_watch, gh_floor_stop, gh_throttle, kpi_config, kpi_schedule
+from check_platform import machine_watch, main_red_watch, open_rows_ping, programme_ping
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.api_ledger import run_order
@@ -67,8 +70,7 @@ def _parse_args(argv: list[str] | None, names: list[str] | None = None) -> argpa
     parser.add_argument("--live", action="store_true", help="also run the configured fleet reader (production)")
     parser.add_argument("--prs", type=int, help=f"merged PR heads the ci section samples (default {DEFAULT_PR_SAMPLE})")
     parser.add_argument("--archive", action="store_true", help="also publish this run as a completed archive reading")
-    parser.add_argument("--kpi", action="store_true", help="answer the KPI table from the archive alone (no GitHub "
-                        "call); exit 3 when the archive is empty or stale")
+    archive_readers.add_options(parser)
     parser.add_argument("--archive-tick", action="store_true", help="the scheduled archiver: a guarded full "
                         "non-live board, archived; exit 75 when deferred")
     parser.add_argument("--print-schedule", action="store_true", help="print the launchd agent of --archive-tick")
@@ -80,18 +82,15 @@ def _parse_args(argv: list[str] | None, names: list[str] | None = None) -> argpa
 
 def _refuse_mode_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Exit 2 on a board option a mode would silently ignore. ``--prs`` is ``None`` until the caller gives it, so its
-    default value given explicitly is refused too. ``--kpi`` reads no checkout: only the package's own root, which the
-    wrapper always passes, is accepted beside it."""
-    modes = [flag for flag, on in (("--kpi", args.kpi), ("--archive-tick", args.archive_tick),
-                                   ("--print-schedule", args.print_schedule)) if on]
+    default value given explicitly is refused too."""
+    modes = [*archive_readers.given(args), *(flag for flag, on in (
+        ("--archive-tick", args.archive_tick), ("--print-schedule", args.print_schedule)) if on)]
     board_option = (args.archive or args.section or args.as_json or args.offline or args.live
                     or args.prs is not None)
     if len(modes) > 1 or (modes and board_option):
         parser.error(f"{' and '.join(modes)}: a mode takes no other mode and no --archive, --section, --json, "
                      "--offline, --live or --prs")
-    if args.kpi and args.repo_root.resolve() != OWN_REPO_ROOT:
-        parser.error(f"--kpi reads the archive of this checkout ({OWN_REPO_ROOT}); it takes no other --repo-root, "
-                     f"got {args.repo_root}")
+    archive_readers.refuse(parser, args, OWN_REPO_ROOT)
 
 
 def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collector] | None = None,
@@ -223,20 +222,6 @@ def build_context(args: argparse.Namespace, now: datetime) -> Context:
                    offline=offline, live=bool(args.live), pr_sample=int(args.prs))
 
 
-def kpi_main(now: datetime) -> int:
-    """``--kpi``: the archived answer, or its named refusal (exit 3); an unreadable config or archive is exit 2."""
-    try:
-        evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
-        code, text = kpi.answer(archive.directory(state_dir(board, Path.home())), now, settings,
-                                repo=evidence.repo, timezone=board.timezone)
-    except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
-            KeyError, TypeError) as exc:
-        print(f"check-platform --kpi: cannot answer, the config or the archive is unreadable: {exc}", file=sys.stderr)
-        return EXIT_UNKNOWN
-    print(text, file=sys.stdout if code == kpi.EXIT_OK else sys.stderr)
-    return code
-
-
 def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
     """Publish this run as one completed reading; ``""`` or the named reason it could not be archived."""
     try:
@@ -265,8 +250,9 @@ def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
     the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
     row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b) and the
-    three machine watches (:func:`_machine_watches`, row a33), unless the archive deferred. The exit is the
-    first FAILURE in that order; a deferral (75) of one never hides a failure of the next."""
+    three machine watches (:func:`_machine_watches`, row a33), last the daily notice of new open rows
+    (``open_rows_ping.py``), unless the archive deferred. The exit is the first FAILURE in that order; a deferral
+    (75) of one never hides a failure of the next."""
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
         runner = pinned_gh(evidence.github_login)
@@ -291,7 +277,9 @@ def tick_main(now: datetime, repo_root: Path) -> int:
     red = main_red_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), Path(repo_root).resolve(),
                                     evidence.repo, board.room_listeners, runner,
                                     gate_starvation.when_in(board.timezone))
-    for watched in (ping, watch, red, *_machine_watches(evidence, board, repo_root, runner)):
+    machines = _machine_watches(evidence, board, repo_root, runner)
+    told = open_rows_ping.board_tick(state_dir(board, Path.home()), datetime.now(UTC), evidence.repo, board)
+    for watched in (ping, watch, red, *machines, told):
         code = programme_ping.after_archive(code, watched)
     return code
 
@@ -327,14 +315,13 @@ def print_schedule_main(repo_root: Path) -> int:
 
 
 def _mode_main(args: argparse.Namespace) -> int | None:
-    """The exit code of an archive mode (``--kpi``, ``--archive-tick``, ``--print-schedule``), else ``None``."""
-    if args.kpi:
-        return kpi_main(datetime.now(UTC))
+    """The exit code of an archive mode (``archive_readers.py``, ``--archive-tick``, ``--print-schedule``), else
+    ``None``."""
     if args.archive_tick:
         return tick_main(datetime.now(UTC), args.repo_root)
     if args.print_schedule:
         return print_schedule_main(args.repo_root)
-    return None
+    return archive_readers.main(args, datetime.now(UTC))
 
 
 def main(argv: list[str] | None = None) -> int:

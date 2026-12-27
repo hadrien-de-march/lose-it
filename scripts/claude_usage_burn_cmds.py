@@ -29,6 +29,7 @@ from claude_usage_burn_drill import (
     find_session,
     render_drilldown,
 )
+from claude_usage_burn_fable_calls import keep_current
 from claude_usage_burn_labels import LabelSet, SessionsDir, deferred_dir, resolve_labels
 from claude_usage_burn_meter import (
     SHOWN_METERS,
@@ -101,6 +102,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     else:
         print(render_report(agg, args.weights, result, labels))
         print("\n".join(meters_report_lines(tallies, args.weights, len(agg.sessions))))
+    keep_current(root, seconds=20.0)  # for the Agent gate, whose own time is short
     return EXIT_OK
 
 

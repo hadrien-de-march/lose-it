@@ -146,8 +146,7 @@ def _collect_bound_names(tree: ast.AST) -> set[str]:
     Coverage must extend beyond ``from x import ... as alias`` to local
     assignment aliases (e.g. ``resolver = resolve_claude_command_path`` or
     ``resolver = imported_alias``), otherwise a future caller can route the
-    invocation through the alias and evade the contract (#555 review
-    MEDIUM-2 / round-3).
+    invocation through the alias and evade the contract (#555).
     """
     bound_names: set[str] = {_RESOLVE_NAME}
     changed = True

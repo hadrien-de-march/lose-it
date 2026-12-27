@@ -198,6 +198,20 @@ def blocks_of(path: str, text: str) -> Blocks:
     return found
 
 
+def inside(path: str, text: str, block: Block) -> str:
+    """The lines between the first and the last one of a block of ``text``; where a name repeats, of the longest."""
+    lines = text.split("\n")
+    if path.endswith(".py"):
+        spans = [(node.lineno, (node.end_lineno or node.lineno) - (kind == "object"))
+                 for kind, name, node in _python_nodes(ast.parse(text)) if (kind, name) == (block.kind, block.name)]
+    else:
+        found = [(number, _OPENS.match(line)) for number, line in enumerate(lines)]
+        spans = [(number + 1, _closing_line(lines, number)) for number, opened in found
+                 if opened and (opened["name"] or opened["bound"] or "default") == block.name]
+    start, end = max(spans, key=lambda span: span[1] - span[0], default=(0, 0))
+    return "\n".join(lines[start:end])
+
+
 def _more(block: Block | None, than: Block | None) -> Counter[str]:
     """The statements ``block`` holds and ``than`` does not."""
     return Counter(block.parts if block else ()) - Counter(than.parts if than else ())

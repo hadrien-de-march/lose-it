@@ -100,7 +100,7 @@ def _migrate_reused_tracker_labels(*, repo: str, number: int) -> None:
     ``codex:fix``-free set. No race, and no label-less window. Idempotent: a
     no-op when the set already matches.
 
-    Every comparison FOLDS case (hstack#1566 review HIGH): a repo whose label
+    Every comparison FOLDS case (hstack#1566): a repo whose label
     reads ``Codex:Fix`` would otherwise keep it through the migration — the very
     label this decouple exists to strip, left attached to re-fire the auto-fixer
     — and one whose label reads ``Deferred-Medium`` would be PATCHed with a

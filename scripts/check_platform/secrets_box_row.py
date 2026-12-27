@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from ci_secrets_box import SecretsBox
 
 SECTION: Final = "ci"
+PLACE: Final = 60
 ROW: Final = "ci_secrets_box"
 BLOCK: Final = "ci_secrets_box"
 CONFIG_NAME: Final = ".hstack.yaml"
@@ -50,8 +51,8 @@ def _declared(ctx: Context) -> SecretsBox | None:
         raise MeasureError(COMMAND, str(exc)) from exc
 
 
-def _runners(ctx: Context) -> list[Runner]:
-    """Every registered runner: one page proves that a runner is there, never that no other carries the label."""
+def registered(ctx: Context) -> list[Runner]:
+    """Every registered runner: one page proves that a runner is there, never that one is missing."""
     first = f"repos/{ctx.repo}/actions/runners?per_page={PAGE}"
     found: list[Runner] = []
     for page in range(1, MAX_PAGES + 1):
@@ -65,11 +66,11 @@ def _runners(ctx: Context) -> list[Runner]:
             return found
         if not rows:
             break
-    raise MeasureError(f"gh api {first}", f"{len(found)} runner(s) read, not the total GitHub gives; whether another "
-                                          "one carries the box's label is not known")
+    raise MeasureError(f"gh api {first}", f"{len(found)} runner(s) read, not the total GitHub gives; what the "
+                                          "others are is not known")
 
 
-def _labels(runner: Runner) -> set[str]:
+def carried(runner: Runner) -> set[str]:
     labels = runner.get("labels")
     return {str(label).casefold() for label in labels} if isinstance(labels, list) else set()
 
@@ -85,11 +86,11 @@ def problems(box: SecretsBox, runners: list[Runner]) -> list[tuple[str, str]]:
         if runner.get("status") != "online":
             found.append((f"{box.runner} is {runner.get('status')}",
                           "bring its runner service back: its jobs queue, and GitHub drops them after 24 h"))
-        if (have := _labels(runner)) != box.folded:
+        if (have := carried(runner)) != box.folded:
             found.append((f"{box.runner} carries {sorted(have)}, not exactly {sorted(box.folded)}",
                           "give it exactly the declared labels: one more lets other jobs in"))
     others = sorted(str(runner.get("name")) for runner in runners
-                    if runner not in named and box.label.casefold() in _labels(runner))
+                    if runner not in named and box.label.casefold() in carried(runner))
     if others:
         found.append((f"{', '.join(others)} also carry {box.label!r}",
                       f"remove {box.label!r} from {', '.join(others)}: they can take a job that holds secrets"))
@@ -100,7 +101,7 @@ def _row(ctx: Context) -> Row:
     box = _declared(ctx)
     if box is None:
         return Row(ROW, SECTION, Status.NA, f"{CONFIG_NAME} declares no `{BLOCK}` block: nothing was read", TARGET)
-    runners = _runners(ctx)
+    runners = registered(ctx)
     jobs = tuple(f"{workflow}:{job}" for workflow, job in sorted(box.jobs))
     found = problems(box, runners)
     if not found:

@@ -3,9 +3,9 @@
 Split out so the entry-point script stays well under the 400-line file
 budget. Where a validated body then LANDS in the document is the subject
 of ``_ci_audit_folding``, split off when this file crossed that same
-budget (review of hstack#1604); it imports from here and nothing here
+budget (hstack#1604); it imports from here and nothing here
 imports back. Whether a body has a foldable markdown SHAPE is
-``_ci_audit_body_shape``, split off the same way in round 26, and
+``_ci_audit_body_shape``, split off the same way, and
 re-exported below so no caller has to know there are two files.
 
 These helpers are NOT a public API: the only supported call site is
@@ -81,7 +81,7 @@ FRAGMENT_NAME_RE = re.compile(
 # while folding read it the old way, so a ``##<TAB>Dropped during review``
 # heading bounded the section for --check and not for --collect: a
 # ``tried`` body was appended past that heading, into the landmine table,
-# and its source fragment deleted (round-29 review). One definition, in one
+# and its source fragment deleted. One definition, in one
 # module, is what keeps the two halves reading the same document.
 
 
@@ -102,8 +102,7 @@ def repo_root_default() -> Path:
 # Everything ELSE hidden is reported rather than skipped: excluding every
 # dotfile before validation meant a misplaced ``.123-example.dropped.md``
 # made ``--check`` report clean while remaining invisible to listing and
-# collection -- a fragment nobody would ever see again (review of
-# hstack#1604).
+# collection -- a fragment nobody would ever see again (hstack#1604).
 _TOOL_ARTEFACTS = (".collect.lock", ".DS_Store")
 
 
@@ -123,7 +122,7 @@ def fragment_paths(fragments_dir: Path) -> list[Path]:
     immediate children meant a nested ``*.dropped.md`` passed ``--check`` as
     clean, was omitted from ``--list``, and was never collected -- the entry
     sat in the repo looking filed while nothing would ever read it, which is
-    the silent loss this whole tool exists to prevent (review of hstack#1604).
+    the silent loss this whole tool exists to prevent (hstack#1604).
     Seen, not accepted: ``classify_fragment`` rejects it by name, so it
     surfaces as a malformed fragment rather than disappearing.
     """
@@ -136,14 +135,13 @@ def fragment_paths(fragments_dir: Path) -> list[Path]:
         # `<slug>.<section>.md` that is a directory (or a link to one) appeared
         # in neither list this loop read: --check said clean, --list showed
         # nothing, --collect folded nothing, and the malformed entry sat in the
-        # repo looking filed (round-26 review). Only `.md` names are taken, so
+        # repo looking filed. Only `.md` names are taken, so
         # an ordinary subdirectory is still just walked into rather than
-        # reported as a broken fragment.
-        # A symlinked SUBDIRECTORY is reported whatever it is called. os.walk
-        # does not follow one, so an ordinary `pending/` link hid every
-        # fragment beneath it from all three modes -- filed, invisible, never
-        # folded, which is this tool's whole failure mode (agent-review MEDIUM
-        # on #1604). Only `.md` directory names were surfaced before, which
+        # reported as a broken fragment. A symlinked SUBDIRECTORY is reported
+        # whatever it is called. os.walk does not follow one, so an ordinary
+        # `pending/` link hid every fragment beneath it from all three modes --
+        # filed, invisible, never folded, which is this tool's whole failure
+        # mode (#1604). Only `.md` directory names were surfaced before, which
         # caught the disguised-fragment case and missed this one.
         linked_dirs = [d for d in subdirs if (Path(parent) / d).is_symlink()]
         for name in names + [d for d in subdirs if d.endswith(".md")] + linked_dirs:
@@ -152,7 +150,7 @@ def fragment_paths(fragments_dir: Path) -> list[Path]:
             # symlink, a FIFO, or a socket named like a fragment: --check said
             # clean, --list showed nothing, --collect folded nothing, and the
             # malformed entry sat in the repo looking filed -- the silent loss
-            # this tool exists to prevent (round-6 review). Non-regular entries
+            # this tool exists to prevent. Non-regular entries
             # are SEEN here and refused by classify_fragment, which is also
             # what keeps anything here from opening a FIFO.
             if name != "README.md" and not _is_tool_artefact(
@@ -188,16 +186,14 @@ def classify_fragment(
     DIRECT child of it. The documented layout is flat, and the collector
     folds by section rather than by location, so a nested file has no defined
     destination -- but it used to be invisible rather than refused, sitting in
-    the repo looking filed while nothing would ever read it (review of
-    hstack#1604).
+    the repo looking filed while nothing would ever read it (hstack#1604).
 
     ``source``, when given, is the fragment bytes the CALLER already read,
     and the file is not read again. The collect path passes it so the body
     folded in is the SAME bytes it hashed: reading twice left an ABA window
     where a fragment could be replaced during grouping and restored before
     the second hash, so the guard compared equal while the REPLACEMENT was
-    folded and journalled under the original digest (agent-review HIGH on
-    #1604).
+    folded and journalled under the original digest (#1604).
     """
 
     if fragments_dir is not None and path.parent != fragments_dir:
@@ -262,7 +258,7 @@ def _fragment_text(path: Path, source: bytes | None = None) -> tuple[str, str | 
         # A LIVE symlink was followed, so a fragment could name any file the
         # collector can read: --list printed it in full and --collect folded it
         # into the audit, from a path nobody put in this directory
-        # (agent-review HIGH on #1604). Refused rather than followed, the same
+        # (#1604). Refused rather than followed, the same
         # rule the fragments directory, the audit and the journal already
         # apply. Checked BEFORE is_file(), which follows.
         return "", (

@@ -1,6 +1,6 @@
 """THE finding-record extraction of a verdict section, shared by the merge gate and the originals manifest.
 
-Round 6 of #4704 (hstack#4702): the deferral tracker's originals manifest
+#4704, hstack#4702: the deferral tracker's originals manifest
 (``_own_pr_review_state_manifest``) used its own row pattern and silently
 dropped a MEDIUM whose path holds a ``]`` (``app/[id]/page.tsx:2``), while the
 merge gate's verbatim filing check read both records. So the record boundaries

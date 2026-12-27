@@ -12,22 +12,23 @@ whose newest verdict is stale; these rows grade the result, with no new knob.
   (``scripts/schedule_catchup.json``), a dispatch by the Actions bot on main. Where the repository carries the tick's
   launchd backstop, a dispatch of a target by the account that backstop signs in as counts too (:func:`backstop_login`:
   ``repo.github_login``, else the repository owner's mapped account); GitHub cannot tell its dispatch from one that
-  account made by hand. Any other human dispatch, a push run or a cancelled run never counts. A target's bound is
-  never under what the catch-up promises, its ``max_age_hours`` plus one backstop tick (:data:`BACKSTOP_REACH`).
-  Without that backstop only GitHub activity ticks, so while no PR is open and no tick ran since a target fell due,
-  its bound is the tick's own, :data:`TICK_BOUND`. FAIL names the action.
-  NA for a workflow GitHub reports disabled, and for a workflow registered less than one bound ago, whether or not it
-  ran. UNKNOWN, never PASS or FAIL, when no listed run served in time and a listing that was cut (``schedule`` runs,
-  and ``workflow_dispatch`` runs for a target) may hide one that did (:func:`_hidden`); UNKNOWN too when the cron
-  cannot be read, or when GitHub lists no such workflow.
+  account made by hand. Any other human dispatch, a push run or a cancelled run never counts. A target's bound is never
+  under what the catch-up promises, its ``max_age_hours`` plus one backstop tick (:data:`BACKSTOP_REACH`). Without that
+  backstop only GitHub activity ticks, so while no PR is open and no tick ran since a target fell due, its bound is the
+  tick's own, :data:`TICK_BOUND`. FAIL names the action. NA for a workflow GitHub reports disabled, and for a workflow
+  registered less than one bound ago, whether or not it ran. No row is late on the shared listing alone: the workflow's
+  own newest runs are read first, since GitHub once answered that listing from a state two days old (hstack 2026-12-26,
+  one of about 60 readings: three false rows). UNKNOWN, never PASS or FAIL, when no listed run served in time and a
+  listing that was cut (``schedule`` runs, and ``workflow_dispatch`` runs for a target) may hide one that did
+  (:func:`_hidden`); UNKNOWN too when the cron cannot be read, or when GitHub lists no such workflow.
 * ``ci_schedule_tick_kick``: the catch-up tick itself. NA without ``schedule-catchup.yml``. FAIL when its newest run
   (any event) is older than :data:`TICK_BOUND`, or the workflow is disabled: the action is the one command that
   kicks it by hand. UNKNOWN when no run is readable.
 
 Budget: ONE workflows listing, up to :data:`RUN_PAGES` pages of the repository-wide ``schedule`` runs on main, one
 page of ``workflow_dispatch`` runs when a catch-up tick exists, and one run listing of the tick: at most 7 calls for
-any number of workflows, never one per workflow. One GraphQL count of the open PRs joins them only when a target of a
-repository without the backstop is late.
+any number of workflows. Only a late workflow costs one more, its own newest runs, and one GraphQL count of the open
+PRs joins them only when a target of a repository without the backstop is late.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -47,6 +48,7 @@ from check_platform.rows import MeasureError, Row, Status, unknown_row
 from check_platform.schedule_cron import max_gap
 
 SECTION = "ci"
+PLACE: Final = 20
 CADENCE_PREFIX = "ci_schedule_cadence/"
 TICK_ROW = "ci_schedule_tick_kick"
 TICK_WORKFLOW = "schedule-catchup.yml"
@@ -65,6 +67,7 @@ BACKSTOP_REACH: Final = 4 / 3
 TICK_BOUND: Final = timedelta(hours=6)
 RUN_PAGE: Final = 100
 RUN_PAGES: Final = 3
+OWN_RUNS: Final = 20
 WORKFLOW_PAGE: Final = 100
 WORKFLOWS_JQ = "{total_count, workflows: [.workflows[] | {path, state, created_at}]}"
 RUNS_JQ = ("{workflow_runs: [.workflow_runs[] | {id, path, event, status, conclusion, created_at, "
@@ -197,6 +200,8 @@ class Listing:
     complete: bool
     #: The same for the one page of ``workflow_dispatch`` runs; read only when a catch-up tick has targets.
     dispatch_complete: bool = True
+    #: The newest runs of ONE workflow, whatever their event (:func:`with_own_runs`): none it had since is missing.
+    own: tuple[Run, ...] = ()
 
     def cuts(self, target: bool) -> dict[str, list[datetime]]:
         """The creation times each cut event listing holds, among those that can serve the workflow (dispatches serve
@@ -234,6 +239,13 @@ def read_listing(ctx: Context, with_dispatch: bool) -> Listing:
     runs, complete = _read_runs(ctx, "schedule", RUN_PAGES)
     dispatched, dispatch_complete = _read_runs(ctx, "workflow_dispatch", 1) if with_dispatch else ([], True)
     return Listing(states, (*runs, *dispatched), complete, dispatch_complete)
+
+
+def with_own_runs(ctx: Context, file: str, listing: Listing) -> Listing:
+    """``listing`` and the newest runs of ``file``, whatever their event, from that workflow's own listing."""
+    path = f"repos/{ctx.repo}/actions/workflows/{file}/runs?branch={ctx.evidence.branch}&per_page={OWN_RUNS}"
+    own = parse_runs(ctx.gh.json(path, jq=RUNS_JQ), f"gh api {path}")
+    return replace(listing, runs=tuple(dict.fromkeys((*listing.runs, *own))), own=tuple(own))
 
 
 def read_open_prs(ctx: Context) -> int:
@@ -276,13 +288,13 @@ def _hidden(ctx: Context, file: str, listing: Listing, bound: timedelta, catchup
     as old as its oldest listed one, and is owed the bound that run would get, a quiet repository's included. Past every
     bound a run can be owed it hides nothing, whatever the repository's activity, so that is not read."""
     for event, listed in listing.cuts(file in catchup.max_age).items():
-        oldest = min(listed, default=ctx.now)
+        oldest = min((*listed, *(run.created_at for run in listing.own)), default=ctx.now)
         if ctx.now - oldest > max(bound, TICK_BOUND):
             continue
         allowed, _ = _quiet_bound(ctx, file, oldest, bound, catchup)
         if ctx.now - oldest <= allowed:
             return (f"the newest {len(listed)} {event} runs reach back only {_span(ctx.now - oldest)}, "
-                    f"not past the bound {_span(allowed)}")
+                    f"its own included, not past the bound {_span(allowed)}")
     return ""
 
 
@@ -299,6 +311,18 @@ def _cadence_row(ctx: Context, file: str, crons: tuple[str, ...], listing: Listi
     if ctx.now <= state[1] + bound:
         return Row(row_id, SECTION, Status.NA, f"registered {ctx.when(state[1])}: nothing owed before "
                    f"{ctx.when(state[1] + bound)} (registration + bound {_span(bound)})", TARGET_CADENCE, evidence)
+    row = _judged(ctx, file, evidence, listing, catchup, bound)
+    if row.status is Status.PASS:
+        return row
+    again = _judged(ctx, file, evidence, with_own_runs(ctx, file, listing), catchup, bound)
+    return again if again.status is not Status.PASS else replace(again, value=f"{again.value}; the shared listing "
+                                                                 "missed it, the workflow's own names it")
+
+
+def _judged(ctx: Context, file: str, evidence: tuple[str, ...], listing: Listing, catchup: Catchup,
+            bound: timedelta) -> Row:
+    """PASS when a listed run served the cron in time, else late or, behind a cut listing, unknown."""
+    row_id = CADENCE_PREFIX + file
     served = [(run, how) for run in listing.runs if (how := serves(run, file, catchup))]
     if not served:
         value = f"no run served the cron since {ctx.when(ctx.now - bound)}"

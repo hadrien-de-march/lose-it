@@ -79,7 +79,7 @@ jobs:
       # sparse checkout cheaper -- it silently DISABLED it, and the watchdog
       # materialised the whole worktree on every tick. On a large consuming repo
       # that is the tick itself timing out, from the line added to keep it fast
-      # (agent-review MEDIUM on hstack#1771). `fetch-depth: 1` still holds it to
+      # (hstack#1771). `fetch-depth: 1` still holds it to
       # one commit, which is where the saving actually was. A consumer with no ``host_ci.duty`` block still checks
       # out -- the classifier then reports every offline runner as UNKNOWN, which
       # the step below treats exactly as the old code treated every offline
@@ -313,10 +313,9 @@ jobs:
             cores_err1="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-1.XXXXXX")"
             cores_err2="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-2.XXXXXX")"
             cores_err3="$(mktemp "${TMPDIR:-/tmp}/hstack-runner-cores-3.XXXXXX")"
-            # Each probe's OUTPUT is trusted only on a ZERO exit (round-5
-            # MEDIUM): a probe that prints garbage, writes an error, and exits
-            # non-zero must fall through to the next probe, never feed the
-            # thresholds.
+            # Each probe's OUTPUT is trusted only on a ZERO exit: a probe that
+            # prints garbage, writes an error, and exits non-zero must fall
+            # through to the next probe, never feed the thresholds.
             cores=""
             cores_probe1="sysctl unavailable (exit 127; no sysctl binary on PATH)"
             if command -v sysctl >/dev/null 2>&1; then
@@ -528,7 +527,7 @@ jobs:
             # failed CPU probe suppressed a problem the run already knew
             # about: cores=0, 9 workers, cap 4 reported only the probe failure
             # and stayed silent on the overcommit, defeating the one-pass
-            # diagnostic this check exists to give (review of hstack#1567).
+            # diagnostic this check exists to give (hstack#1567).
             max_workers=""
             worker_basis=""
             if _is_positive_int "${max_workers_override}"; then
@@ -642,7 +641,7 @@ jobs:
                   # That crash lands in the "classification FAILED" branch below,
                   # so the FIRST parked runner turned the watchdog red every
                   # night -- recreating exactly the false alarm this workflow
-                  # exists to remove (agent-review HIGH on hstack#1771).
+                  # exists to remove (hstack#1771).
                   #
                   # Degrading to ``unknown`` is NOT available as a fallback here,
                   # which is why this resolves instead: ``unknown`` counts as a
@@ -661,8 +660,8 @@ jobs:
                   # be told apart from "python3.12 is not installed", "the
                   # interpreter is 3.9" and "hstack is not installed for it" --
                   # three different operator actions behind one message
-                  # (agent-review MEDIUM on hstack#1771). The refusal below
-                  # quotes them, so the log says which fix applies.
+                  # (hstack#1771). The refusal below quotes them, so the log
+                  # says which fix applies.
                   duty_why=""
                   for candidate in "${HSTACK_DUTY_PYTHON:-}" python3.12 python3; do
                     [[ -n "${candidate}" ]] || continue
@@ -681,7 +680,7 @@ jobs:
                     # rejects every candidate. The watchdog then exits red the
                     # first time a runner is legitimately parked, recreating the
                     # exact false alarm this workflow exists to remove
-                    # (agent-review HIGH on hstack#1771).
+                    # (hstack#1771).
                     #
                     # The version check keeps its own branch so its cause stays
                     # distinguishable: SystemExit(1) prints nothing, so an empty
@@ -731,7 +730,7 @@ jobs:
                 # any of those BOTH selections came back empty, so the watchdog
                 # reported every offline runner as parked and said nothing. That
                 # is the one outcome that silences the alarm this job exists to
-                # raise (agent-review MEDIUM on hstack#1771).
+                # raise (hstack#1771).
                 #
                 # Status 1 stays "no match"; anything above it is refused. Not
                 # written as a helper returning the value: `exit` inside a `$( )`
@@ -970,7 +969,7 @@ jobs:
           # So after a PERFECTLY HEALTHY restore -- full tree, zero skip-worktree
           # bits, effective flag ``false`` -- the LOCAL flag still reads ``true``.
           # Re-reading that one scope was this step's own verdict, so it failed
-          # on every tick (agent-review HIGH, hstack#1825 round 1).
+          # on every tick (hstack#1825).
           #
           # The operator-facing half of the same trap: a BY-HAND repair that runs
           # ``sparse-checkout disable`` ALONE leaves ``core.sparseCheckout=true``

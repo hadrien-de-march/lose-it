@@ -91,7 +91,7 @@
 #       processes and verify the sweeper kills exactly those decoys
 #       without touching same-user codex/claude workers from another
 #       agent's PR running concurrently on the shared self-hosted pool.
-#       Origin: agent-review HIGH on PR #645 — the test harness was
+#       Origin: PR #645 — the test harness was
 #       previously running ``threshold=0`` against the whole table.
 #
 #   CI_PREFLIGHT_JOB_TMPDIR_ROOT  (default: ``$RUNNER_TEMP``)
@@ -151,7 +151,7 @@ set -euo pipefail
 # a syntax error AFTER ``set -e`` had armed but BEFORE any process was
 # scanned, and the workflow's ``|| true`` (now removed) would silently
 # turn that into a green step. Fail loudly with exit 2 so the workflow
-# misconfiguration is visible. Origin: agent-review MEDIUM on PR #645.
+# misconfiguration is visible. Origin: PR #645.
 if (( BASH_VERSINFO[0] < 4 )); then
   echo "ci-preflight-sweep: error: bash 4+ required (current: ${BASH_VERSION}); on macOS install Homebrew bash and ensure /opt/homebrew/bin (or /usr/local/bin on Intel) precedes /bin in PATH" >&2
   exit 2
@@ -356,8 +356,7 @@ _classify_claude_argv() {
   # newline after ``merge.`` as the literal token suffix
   # ``\012...``, so argv[9] is either exactly ``merge.`` (single
   # line) OR starts ``merge.\012`` (multi-line prompt body). Origin:
-  # agent-review MEDIUM on PR #645, PR #648 round-3, PR #648 head
-  # 99417c2, and PR #648 head 4e02b48.
+  # PR #645, PR #648 head 99417c2, and PR #648 head 4e02b48.
   local _arg1="${2:-}" _arg2="${3:-}" _arg3="${4:-}" _arg4="${5:-}" _arg5="${6:-}"
   local _arg6="${7:-}" _arg7="${8:-}" _arg8="${9:-}" _arg9="${10:-}"
   if [[ "$_arg1" == "--dangerously-skip-permissions" ]] \
@@ -403,9 +402,9 @@ _skipped_not_in_allowlist=0
 # BEFORE the loop runs, so a non-zero ps exit code propagates as a
 # fatal preflight error instead of being silently swallowed by the
 # now-removed ``2>/dev/null || true`` on the process substitution.
-# Origin: agent-review MEDIUM on PR #648 — if ``ps`` was option-
-# incompatible (e.g. a runner whose ``ps`` is procps-style instead of
-# BSD-style) or transiently failed (e.g. /proc unmounted), the sweep
+# Origin: PR #648 — if ``ps`` was option-incompatible (e.g. a runner
+# whose ``ps`` is procps-style instead of BSD-style) or transiently
+# failed (e.g. /proc unmounted), the sweep
 # emitted a happy-path ``swept=0`` summary and the workflow stayed
 # green without ever scanning the process table.
 _ps_stderr_tmp="$(mktemp)" || {
@@ -420,8 +419,7 @@ _t_ps=$(( SECONDS - _t_ps_start ))
 # we cannot tell the operator what ps actually said, which defeats the
 # whole "fail-loud on ps trouble" guarantee. Capture cat's own rc and
 # diagnostic stderr into a sibling tempfile, then surface explicitly
-# instead of swallowing via ``2>/dev/null || true`` (round-2 MEDIUM on
-# PR #648).
+# instead of swallowing via ``2>/dev/null || true`` (PR #648).
 _ps_stderr_err_tmp="$(mktemp)" || {
   echo "ci-preflight-sweep: error: mktemp failed; cannot capture ps stderr-read diagnostics" >&2
   exit 2
@@ -449,7 +447,7 @@ fi
 # in the table. An empty stdout with rc=0 means ps was shadowed by a
 # stub, the runner has a /proc-style filter inverted, or some other
 # misconfiguration that defeats the whole "fail-loud on ps trouble"
-# guarantee. Exit 2 so CI fails loud (round-3 MEDIUM on PR #648).
+# guarantee. Exit 2 so CI fails loud (PR #648).
 if [[ -z "$_ps_output" ]]; then
   echo "ci-preflight-sweep: error: ps returned 0 lines (rc=0 but empty stdout). A valid process table MUST contain at least the sweep's own bash/ps/python subprocesses; an empty result means ps is shadowed, broken, or filtered. Refusing to emit a happy-path swept=0 summary." >&2
   exit 2
@@ -620,7 +618,7 @@ _job_tmp_root="${CI_PREFLIGHT_JOB_TMPDIR_ROOT:-${RUNNER_TEMP:-}}"
 while [[ "$_job_tmp_root" == */ && "$_job_tmp_root" != "/" ]]; do
   _job_tmp_root="${_job_tmp_root%/}"
 done
-# The hard floor UNDER the configurable floor (hstack#1570 review HIGH). The
+# The hard floor UNDER the configurable floor (hstack#1570). The
 # knob may only RAISE the age floor. An integer check alone accepts 0, and
 # ``find -mmin +0`` selects everything older than roughly one minute — which on
 # this shared host is the LIVE scratch directory of every job that started more
@@ -638,7 +636,7 @@ fi
 # -- and inside an `if` condition `set -e` does NOT abort, so the script sails
 # on with the cutoff unset. `find -mmin +` then used an EIGHT minute age and
 # could delete the scratch of jobs running right now, which is the precise
-# outcome the safe floor exists to prevent (review of hstack#1570).
+# outcome the safe floor exists to prevent (hstack#1570).
 #
 # A length bound first, because arithmetic WRAPS: a digit string past 2^63
 # evaluates to some small number and would slip under the floor the same way.
@@ -945,7 +943,7 @@ PY
       # above refuse a symlinked ``$_leaked``, but that check and this chmod
       # are separated by a failed ``rm``, and another process can swap the
       # directory for a symlink in between -- a TOCTOU the guard cannot close
-      # by checking harder (agent-review HIGH on #1705). Measured on both
+      # by checking harder (#1705). Measured on both
       # implementations, because the default differs and this template ships to
       # Linux consumers as well as the macOS fleet:
       #
@@ -1050,7 +1048,7 @@ _sweep_stale_pack_temporaries() {
   local pack_dir="${GITHUB_WORKSPACE:-}/.git/objects/pack" listing="" errors="" count=0
   # Canonical decimal only: a leading zero (`09`) is octal to (( )), where an
   # arithmetic ERROR fell through to acceptance while find read `+09` as nine
-  # minutes (agent-review HIGH on #2715). At most six digits, so nothing overflows.
+  # minutes (#2715). At most six digits, so nothing overflows.
   if [[ ! "$_tmp_pack_min_age" =~ ^[1-9][0-9]{0,5}$ ]] || (( 10#$_tmp_pack_min_age < _TMP_PACK_SAFE_MIN_AGE_MINUTES )); then
     echo "ci-preflight-sweep: error: CI_PREFLIGHT_TMP_PACK_MIN_AGE_MINUTES='${_tmp_pack_min_age}' is not a whole number of minutes at or above the safe floor of ${_TMP_PACK_SAFE_MIN_AGE_MINUTES}; a lower age could delete the pack a live fetch is still writing" >&2
     _tmp_pack_failed=1

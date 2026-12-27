@@ -27,7 +27,7 @@ set -uo pipefail
 
 # git can exit 0 and STILL write to stderr, so `2>&1` would put an xcrun or
 # safe.directory warning INSIDE a value read as a path -- the repo root became
-# "warning: ... /path" and every run exited 2 at `cd` (round-3). The streams
+# "warning: ... /path" and every run exited 2 at `cd`. The streams
 # are captured separately. The site cap below keeps one stray token from
 # burying the report; saying what it hid keeps the report honest.
 MAX_REPORTED_SITES=3
@@ -40,8 +40,8 @@ capture() {
   # for a path. REFUSAL, not a degraded run: CAPTURE_RC=0 plus a command that
   # SUCCEEDED erased the failure, the guard reported OK and exited zero over a
   # scan already degraded, and the explanation parked in CAPTURE_ERR is emitted
-  # only by FAILING callers, so nobody ever read it (agent-review MEDIUM on
-  # hstack#1667). The `.safety-hooks/bin/pre-push` sibling refuses likewise.
+  # only by FAILING callers, so nobody ever read it (hstack#1667). The
+  # `.safety-hooks/bin/pre-push` sibling refuses likewise.
   local err_file="" alloc_rc=0
   err_file="$(mktemp "${TMPDIR:-/tmp}/hstack-isolation-capture.XXXXXX" 2>&1)" || alloc_rc=$?
   if [ "$alloc_rc" -ne 0 ] || [ ! -f "$err_file" ]; then
@@ -66,8 +66,7 @@ capture() {
 
 # Resolved BEFORE the `cd` to the root below: a relative BASH_SOURCE is relative
 # to the INVOCATION directory, so `bash ../scripts/check-isolation.sh` from a
-# subdirectory looked for its halves in the wrong place (agent-review HIGH on
-# hstack#1667).
+# subdirectory looked for its halves in the wrong place (hstack#1667).
 _ISOLATION_GUARD_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || {
   printf '\nISOLATION GUARD BLOCKED: cannot resolve the directory of this script, so its locating half cannot be found.\n' >&2
   exit 2
@@ -144,11 +143,11 @@ MANAGED_SURFACE=(
   # left the one file that names repos for a living unscanned. Isolated scope is
   # already `.`; this closes the fleet case.
   "scripts/check-isolation.sh"
-  # ...and its locating half, for the same reason. Round 2 split the guard and
-  # left the new file tracked but OUTSIDE the scanned surface, so a fleet
-  # consumer could add a foreign reference to a module that RUNS when sourced
-  # and the guard would still exit 0 (agent-review HIGH on hstack#1667
-  # round 2). Both halves are code this guard ships; both are scanned.
+  # ...and its locating half, for the same reason. Splitting the guard left
+  # the new file tracked but OUTSIDE the scanned surface, so a fleet consumer
+  # could add a foreign reference to a module that RUNS when sourced and the
+  # guard would still exit 0 (hstack#1667). Both halves are code this guard
+  # ships; both are scanned.
   "scripts/check-isolation-report.sh"
   # ...and the EXTRACTING half, for the same reason again.
   "scripts/check-isolation-tokens.sh"
@@ -191,7 +190,7 @@ fi
 # leaves this file byte-for-byte intact, sources without error, and makes every
 # pushed foreign token produce no findings -- pre-push then reports the commit
 # clean, which is the single outcome this guard exists to prevent
-# (agent-review HIGH on hstack#1667).
+# (hstack#1667).
 #
 # `-f` cannot see it: it FOLLOWS the link and answers yes for a link to any
 # regular file. `-L` is the test that sees the link itself, and it has to come
@@ -255,7 +254,7 @@ _env_tokens_in_file() {  # <git-reported path> <allow-alternation>
   # A C-QUOTED name is REFUSED, never skipped. `git grep -l` prints such paths in
   # DISPLAY form, which is not a pathspec, so feeding it back matched nothing and
   # the loop CONTINUED -- a tracked file carrying a foreign token went unscanned
-  # and the guard reported clean (round 4). `core.quotePath=false` is not the fix
+  # and the guard reported clean. `core.quotePath=false` is not the fix
   # (control characters are quoted regardless), and refusing beats decoding, per
   # this file's bias: a false REPORT is investigated, a missed file is a silent
   # pass.
@@ -328,7 +327,7 @@ run_local_extension() {
       # Name the link target, and the CAUSE: "not runnable" alone sends the
       # operator hunting through a script they did not write, and a permission
       # or filesystem failure reads exactly like a link with no target unless
-      # readlink's own words survive (round-3).
+      # readlink's own words survive.
       if [ -L "$ext" ]; then
         capture readlink "$ext"
         if [ "$CAPTURE_RC" -eq 0 ]; then
@@ -342,8 +341,7 @@ run_local_extension() {
       emit "  it is NOT skipped: fix it or remove it, but this guard will not report OK without it."
       # 2, not 1: an extension that cannot RUN has established nothing, and the
       # hook reads 1 as "this commit references a foreign project". The other
-      # branch of this function was corrected in round 3 and this one was not
-      # (agent-review MEDIUM on hstack#1667 round 3).
+      # branch of this function was corrected before this one (hstack#1667).
       return 2
     fi
     return 0
@@ -360,20 +358,20 @@ run_local_extension() {
   # reads 1 as "this commit references a foreign project" and anything greater
   # as a failure to establish anything, so flattening every non-zero result to
   # 1 reported a definite finding for an extension that had merely failed to
-  # run (agent-review MEDIUM on hstack#1667 round 2). Mapped rather than
-  # propagated: this guard answers 0, 1 or 2 -- the same vocabulary
-  # `check_env_tokens` speaks -- and returning a consumer script's arbitrary
-  # exit code would make the guard's own contract depend on whatever that
-  # script happens to use. The real number is in the diagnostic above.
+  # run (hstack#1667). Mapped rather than propagated: this guard answers 0, 1
+  # or 2 -- the same vocabulary `check_env_tokens` speaks -- and returning a
+  # consumer script's arbitrary exit code would make the guard's own contract
+  # depend on whatever that script happens to use. The real number is in the
+  # diagnostic above.
   [ "$rc" -eq 1 ] && return 1
   return 2
 }
 
 # The pre-push hook reads 1 as an ESTABLISHED finding and anything greater as
 # an operational failure it renders very differently. Collapsing every non-zero
-# result to 1 printed the definite claim for a scan that had FAILED to run
-# (round-1 MEDIUM). 1 outranks the rest: a real finding must not be downgraded
-# by a later operational failure in a different check.
+# result to 1 printed the definite claim for a scan that had FAILED to run. 1
+# outranks the rest: a real finding must not be downgraded by a later
+# operational failure in a different check.
 check_rc=0
 check_env_tokens || check_rc=$?
 if [ "$check_rc" -eq 1 ]; then

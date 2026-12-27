@@ -45,6 +45,7 @@ RUFF = re.compile(r"^([A-Z]+\d+) (?:\[\*\] )?(.+)$")
 RUFF_AT = re.compile(r"^\s*--> ([^:\s]+):\d+:\d+")
 MYPY = re.compile(r"^(\S+\.pyi?):\d+(?::\d+)?: error: (.+)$")
 SIZE = re.compile(r"^\s+(\S+) has \d+ lines \(must be < (\d+)\)")
+OPEN_SIZE = re.compile(r"^\s+(?:open size violation|size not judged): (.+? too many|.+)")
 ERRORISH = re.compile(r"error|stale|fail|refused|violation|malformed|unreadable", re.IGNORECASE)
 JOB_FAILED = re.compile(r"^##\[error\](?:Process completed with exit code|The operation was canceled)")
 #: How a shard names the files it is given, one line each (hstack's ``scripts/ci-shard-pytest.sh``).
@@ -286,6 +287,8 @@ def _named(lines: Sequence[str]) -> Iterable[str]:
             yield f"mypy: {mypy.group(1)}: {mypy.group(2)}"
         elif size := SIZE.match(line):
             yield f"code size: {size.group(1)} is over {size.group(2)} lines"
+        elif still_open := OPEN_SIZE.match(line):
+            yield f"code size: {still_open.group(1)}"
         elif (ruff := RUFF.match(line)) and index + 1 < len(lines) and (at := RUFF_AT.match(lines[index + 1])):
             yield f"ruff {ruff.group(1)}: {at.group(1)}: {ruff.group(2)}"
 

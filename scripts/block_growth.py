@@ -16,12 +16,23 @@ import block_size  # noqa: E402
 from function_size_cap import is_exempt_path  # noqa: E402
 from regrowth_changes import Change  # noqa: E402
 from regrowth_config import RegrowthPolicy  # noqa: E402
+from size_refusal import Unmeasured, advice, longest_parts  # noqa: E402
+
+WHERE = {"class": "a class of its own", "object": "a table of its own", "function": "a function of its own"}
 
 
 def judged(path: str, policy: RegrowthPolicy) -> bool:
     """Research folders are those of ``quality.file_growth``."""
     return (policy.block_size_cap and path.endswith(block_size.SUFFIXES)
             and not is_exempt_path(path, policy.file_growth.exempt_paths))
+
+
+def _worded(refusal: block_size.Refusal, text: str) -> str:
+    """The refusal with how many lines are too many and which parts of the block could move."""
+    block = refusal.block
+    return refusal.render().strip() + advice(
+        block.lines - max(refusal.limit, refusal.before), WHERE[block.kind],
+        longest_parts(block_size.inside(refusal.path, text, block)), numbered=False)
 
 
 def refusals(changes: Iterable[Change]) -> list[str]:
@@ -32,8 +43,8 @@ def refusals(changes: Iterable[Change]) -> list[str]:
     unread: list[str] = []
     while True:
         try:
-            return unread + [refusal.render().strip() for refusal in block_size.refusals(before, after)]
+            return unread + [_worded(refusal, after[refusal.path]) for refusal in block_size.refusals(before, after)]
         except SyntaxError as error:  # refused by name, and the other files are still judged
-            unread.append(f"{error}; its classes, tables and functions are not measured")
+            unread.append(Unmeasured(f"{error}; its classes, tables and functions are not measured"))
             before.pop(str(error.filename), None)
             del after[str(error.filename)]

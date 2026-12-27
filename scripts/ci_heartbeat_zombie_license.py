@@ -81,7 +81,7 @@ def _run_moved_on(jobs: list[object]) -> str | None:
     """Why the FRESH jobs payload shows this run is no longer a queued zombie, or ``None``.
 
     The janitor's ANY-job match reads only the QUEUED jobs, so it cannot see a
-    job already running (agent-review HIGH). Any job that is not ``queued``,
+    job already running. Any job that is not ``queued``,
     has a runner assigned, or has completed refuses the cancel. ``started_at``
     is deliberately NOT a signal: GitHub stamps it on jobs that are still
     queued, so it would refuse every cancel.

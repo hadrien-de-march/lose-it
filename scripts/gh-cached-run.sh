@@ -12,7 +12,7 @@
 # regardless of whether they appear before, between, or after the
 # verb words. ``gh`` accepts global flags anywhere in argv, so a
 # parser that only checks the leading position misses
-# ``gh pr --repo x/y comment 1`` (#649 round-3 HIGH).
+# ``gh pr --repo x/y comment 1`` (#649).
 _trim_leading_whitespace_shell() {
   local s="$1"
   s="${s#"${s%%[![:space:]]*}"}"
@@ -88,8 +88,8 @@ _skip_flag_and_its_value() {
   # Known boolean flags: skip one token (no value). Mirrors
   # ``_GH_BOOLEAN_FLAGS`` in the daemon module — kept in sync so
   # ``gh api --paginate graphql -f query=...`` resolves to
-  # ``api graphql`` (round-6 follow-up MEDIUM). Unknown flags
-  # fall through to the consume-next-token heuristic below.
+  # ``api graphql``. Unknown flags fall through to the
+  # consume-next-token heuristic below.
   case "$tok" in
     --paginate|--include|-i|--silent|--help|-h|--version|--web| \
     --draft|--exit-status| \

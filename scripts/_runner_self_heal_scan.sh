@@ -18,14 +18,14 @@
 # The Label is EMITTED, not just used to filter, because every consumer has to
 # answer "is this one ours?" and a path cannot answer it: a plist sitting at our
 # own canonical filename may declare a DIFFERENT healer Label, and exempting it
-# by path let it through the one-healer guard to be overwritten (hstack#1508
-# review round 13). Callers read the same pair this function verified.
+# by path let it through the one-healer guard to be overwritten (hstack#1508).
+# Callers read the same pair this function verified.
 #
 # A filename glob assumed the two always agree. They need not: a dormant healer
 # plist renamed to `custom.plist` still declares our Label, so the glob missed it,
-# install succeeded, and the next login loaded both healers (hstack#1508 review
-# round 11). Reading the Label is the same mechanism the pre-existing-plist check
-# already used, applied one level earlier.
+# install succeeded, and the next login loaded both healers (hstack#1508). Reading
+# the Label is the same mechanism the pre-existing-plist check already used,
+# applied one level earlier.
 #
 # Returns NON-ZERO when any plist in the directory could not be read. That is not
 # pedantry: an unreadable file may declare our Label, so "is another healer
@@ -73,8 +73,7 @@ _healer_plist_root() {
 
 # Name every OTHER healer job on this host. A job under the historical fixed label
 # is otherwise invisible to a pool-scoped `status`/`uninstall`, so an operator
-# could remove "the" healer and leave a second one running (hstack#1508 review
-# MEDIUM).
+# could remove "the" healer and leave a second one running (hstack#1508).
 # The Labels the disk scan read, published by the installed-plist pass for the
 # loaded-job pass that follows it. A pass that PRINTS notes cannot also return
 # them on stdout.
@@ -110,7 +109,7 @@ _report_installed_healers() {
       echo "note: another runner-self-heal job (${other_label}) is installed at ${other} (pool root unreadable); this command did not touch it"
       # A healer whose pool cannot be read is not a note to exit 0 on: which
       # pool it heals is exactly what an operator needs before deciding whether
-      # it collides with this one (hstack#1508 review round 13 MEDIUM).
+      # it collides with this one (hstack#1508).
       degraded=1
     fi
   done <<<"${plist_scan}"
@@ -125,7 +124,7 @@ _HEALER_LOADED_COUNT=0
 # Pass 2: every OTHER healer launchd is RUNNING. Plists alone are not the whole
 # picture — a launchd job outlives the file it was loaded from, so `status` could
 # report OUR label not loaded while an orphaned healer was still relaunching
-# runners, and say nothing about it (hstack#1508 review round 10).
+# runners, and say nothing about it (hstack#1508).
 #
 # BACKED loaded healers are reported too, not just orphans. Whether a plist
 # happens to describe a second RUNNING healer changes nothing about the hazard:
@@ -137,7 +136,7 @@ _HEALER_LOADED_COUNT=0
 #
 # Returns 1 when a running healer has no plist that declares it, and 2 when the
 # enumeration itself failed — a DETECTED inability to see what is running is not
-# a note to print on the way to exit 0 (round 11), and the caller must tell the
+# a note to print on the way to exit 0, and the caller must tell the
 # two apart to say which one it is reporting. The count of loaded healers is a
 # SEPARATE signal, published rather than folded into this status, because "two are
 # loaded" and "one cannot be reconciled" need different messages and can co-occur.
@@ -154,14 +153,14 @@ _report_orphan_loaded_healers() {
     # OUR label is reconciled too. Skipping it meant that deleting the active
     # healer's plist left `status` printing "loaded" and exiting 0, while the job
     # had no backing file: it cannot be cleanly uninstalled and disappears at the
-    # next logout (hstack#1508 review round 14 MEDIUM). Whether the job is ours
+    # next logout (hstack#1508). Whether the job is ours
     # changes the WORDING, never whether it is reported.
     # Whether a plist still DESCRIBES this loaded job is decided by the LABELS
     # the scan above read out of the files, never by the existence of a
     # canonically-named file. A plist replaced or edited to declare some other
     # Label leaves the filename in place while no longer backing the job, and
     # testing `-f` on it suppressed the running healer from the report entirely
-    # (hstack#1508 review round 12). Reconstructing `<label>.plist` and matching
+    # (hstack#1508). Reconstructing `<label>.plist` and matching
     # that PATH repeated the same assumption one step along: a job whose plist
     # was renamed is backed, and would have been reported as unbacked.
     if ! grep -qxF "${loaded}" <<<"${_HEALER_PLIST_LABELS}"; then
@@ -173,7 +172,7 @@ _report_orphan_loaded_healers() {
       # An orphan healer is relaunching runners under a pool NOBODY can read,
       # and it cannot be unloaded by any file on this host. Reporting that as
       # success let `status` and the post-uninstall report exit 0 on a host that
-      # needs hands (hstack#1508 review round 13 MEDIUM).
+      # needs hands (hstack#1508).
       degraded=1
     elif [[ "${loaded}" != "${LABEL}" ]]; then
       # BACKED and RUNNING. Pass 1 already said its plist is on disk; what only
@@ -189,13 +188,13 @@ _report_orphan_loaded_healers() {
 # when either is present in a shape that cannot be reconciled with this install.
 # A job under the historical fixed label is otherwise invisible to a pool-scoped
 # `status`/`uninstall`, so an operator could remove "the" healer and leave a
-# second one running (hstack#1508 review MEDIUM).
+# second one running (hstack#1508).
 _report_other_healers() {
   local plist_scan plist_scan_rc=0 degraded=0 loaded_rc=0 duplicate=0
   # The scan's non-zero is DELIBERATE — it means a plist could not be read, so
   # "is another healer installed?" is unanswered. `|| true` turned that into
-  # success and let the report exit 0 after a partial scan (hstack#1508 review
-  # round 12). Captured, remembered, and propagated at the end.
+  # success and let the report exit 0 after a partial scan (hstack#1508).
+  # Captured, remembered, and propagated at the end.
   plist_scan="$(_healer_plists)" || plist_scan_rc=$?
   _report_installed_healers "${plist_scan}" || degraded=1
   _report_orphan_loaded_healers || loaded_rc=$?
@@ -204,7 +203,7 @@ _report_other_healers() {
   # exited 0 on a host carrying two healers whenever fewer than two happened to
   # be loaded right now — and an installed healer comes back at the next login or
   # `launchctl load`, so "not loaded yet" is a delay, not a healthy host
-  # (hstack#1508 review round 17 MEDIUM).
+  # (hstack#1508).
   #
   # Its OWN message, not folded into the loaded-duplicate one below: an extra
   # PLIST is removed with `rm`, an extra LOADED job needs `launchctl remove`
@@ -250,24 +249,24 @@ _report_other_healers() {
 # Every self-heal label launchd currently has loaded, ours included. The plist
 # scan alone is not a complete picture: a job stays loaded after its plist is
 # deleted or replaced, so an orphaned healer is invisible on disk while it is
-# still relaunching runners (hstack#1508 review HIGH).
+# still relaunching runners (hstack#1508).
 _loaded_healer_labels() {
   local listing labels matches grep_rc
   # The enumeration itself must be able to FAIL. Hiding it behind `2>/dev/null`
   # and `|| true` made an unreachable launchd indistinguishable from an empty
   # one, so a healer that could not be listed read as no healer at all — the
-  # direction that loads a second one (hstack#1508 review round 9). Stderr is
+  # direction that loads a second one (hstack#1508). Stderr is
   # deliberately not redirected here; the caller captures and quotes it.
   listing="$(launchctl list)" || return 1
   # `awk` and `grep` run as SEPARATE commands, each with its own status.
   #
-  # Round 9 hid both behind `|| true` on the pipeline. Round 10 kept the pipeline
-  # and read `$?` from it, which under `pipefail` is indistinguishable between
-  # "awk failed (rc 2) and grep found nothing (rc 1)" and "grep found nothing" —
-  # `pipefail` reports the LAST non-zero, so both surface as 1 and the failure was
-  # still read as an empty result (hstack#1508 review round 11). Two rounds of
-  # trying to recover one command's status out of a pipeline; splitting them is
-  # what makes the question answerable at all.
+  # An earlier form hid both behind `|| true` on the pipeline. Another kept the
+  # pipeline and read `$?` from it, which under `pipefail` is indistinguishable
+  # between "awk failed (rc 2) and grep found nothing (rc 1)" and "grep found
+  # nothing" — `pipefail` reports the LAST non-zero, so both surface as 1 and the
+  # failure was still read as an empty result (hstack#1508). Two rounds of trying
+  # to recover one command's status out of a pipeline; splitting them is what
+  # makes the question answerable at all.
   #
   # `grep` rc 1 is genuinely "no match" and the ONLY tolerated non-zero.
   if ! labels="$(printf '%s\n' "${listing}" | awk '{ print $3 }')"; then
@@ -285,8 +284,8 @@ _loaded_healer_labels() {
 
 # ONE healer per host, full stop.
 #
-# Rounds 3-9 all asked the same question -- "is that OTHER healer already
-# covering MY root?" -- and every round found one more way the answer could
+# Earlier forms all asked the same question -- "is that OTHER healer already
+# covering MY root?" -- and there was always one more way the answer could
 # not be trusted: an unreadable sibling plist, two spellings of one
 # directory, a plist that predates the namespace key, a job whose plist was
 # deleted, replaced or edited after launchd loaded it, a `launchctl list`
@@ -317,13 +316,13 @@ _refuse_if_other_healer_loaded() {
     [[ -n "${_loaded}" ]] || continue
     # Our own label is not a duplicate of itself: a reinstall unloads it below.
     [[ "${_loaded}" != "${LABEL}" ]] || continue
-    # NO exemption for the historical label. Round 9 skipped it on a positive
-    # ownership proof, but that proof reads a DISK plist to decide about a
-    # LOADED job, and launchd keeps the configuration it loaded even after the
-    # file is replaced or edited. So the exemption could unload another pool's
-    # healer without the explicit uninstall this design promises -- the last
-    # place the guard still tried to answer "whose job is that?" from state
-    # that cannot answer it (hstack#1508 review round 10).
+    # NO exemption for the historical label. An earlier form skipped it on a
+    # positive ownership proof, but that proof reads a DISK plist to decide
+    # about a LOADED job, and launchd keeps the configuration it loaded even
+    # after the file is replaced or edited. So the exemption could unload
+    # another pool's healer without the explicit uninstall this design
+    # promises -- the last place the guard still tried to answer "whose job is
+    # that?" from state that cannot answer it (hstack#1508).
     #
     # A DEFAULT-pool reinstall is unaffected: its LABEL *is* the legacy label,
     # so the check above already skipped it as our own. What this refuses is a
@@ -352,9 +351,9 @@ _refuse_if_other_healer_plist() {
     # it, `write_plist` then overwrote it, and the healer it described was
     # stranded with no file left to identify it by. Classifying every OTHER
     # plist by its internal Label and then exempting this one by name was the
-    # single remaining place identity came from a filename (hstack#1508 review
-    # round 13). A foreign NON-healer label at that path is still handled below
-    # by the pre-existing-plist case analysis, which unloads it first.
+    # single remaining place identity came from a filename (hstack#1508). A
+    # foreign NON-healer label at that path is still handled below by the
+    # pre-existing-plist case analysis, which unloads it first.
     if [[ "${_other}" == "${PLIST_PATH}" && "${_other_label}" == "${LABEL}" ]]; then
       continue
     fi

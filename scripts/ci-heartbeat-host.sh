@@ -72,7 +72,7 @@ if "credsStore" in cfg:
     # heartbeat runs under the launchd RESTRICTED PATH, so probing
     # os.environ["PATH"] alone would misread a helper installed in a login-only
     # dir (~/.local/bin, homebrew, the Docker Desktop bundle) as ABSENT and strip
-    # credsStore from the GLOBAL docker config (round-10 finding 6). Require
+    # credsStore from the GLOBAL docker config. Require
     # STRONGER evidence: the helper must be absent from a SUPERSET — the process
     # PATH, the common user/system bin dirs, AND (only when the fixed superset
     # already missed, to keep the login-shell cost off the hot path) the
@@ -92,16 +92,16 @@ if "credsStore" in cfg:
         if _d and _d not in search_dirs:
             search_dirs.append(_d)
     found = shutil.which(helper, path=os.pathsep.join(search_dirs))
-    # Tri-state removal decision (round-11 finding 1). remove_ok is True ONLY when
+    # Tri-state removal decision. remove_ok is True ONLY when
     # the helper is CONCLUSIVELY absent from every reachable PATH, False when it is
     # present, and None (INDETERMINATE) when the login-shell reachability probe
     # could not be run to a conclusion. Stripping credsStore on an INDETERMINATE
     # result would break authenticated image pulls, so a probe that cannot run
     # (SHELL unset, exec error, timeout, nonzero exit) must PRESERVE the key and
     # surface loud rather than fall back to a destructive removal. Only a probe
-    # that RAN and still missed proves absence; the round-10 login-shell
-    # reachability intent (a helper reachable only via login shell is present) is
-    # preserved by the returncode-0 branch below.
+    # that RAN and still missed proves absence; the login-shell reachability intent
+    # (a helper reachable only via login shell is present) is preserved by the
+    # returncode-0 branch below.
     remove_ok = None
     reason = ""
     if found is not None:
@@ -127,7 +127,7 @@ if "credsStore" in cfg:
                         f"({out.returncode}): {out.stderr.strip()!r}"
                     )
                 else:
-                    # Banner-proof extraction (round-12 finding 2). A zero-exit login
+                    # Banner-proof extraction. A zero-exit login
                     # shell can print an MOTD/banner from startup files BEFORE the
                     # PATH; splitting the WHOLE stdout on os.pathsep would glue that
                     # banner to the first PATH dir (so it no longer starts with a
@@ -193,7 +193,7 @@ PY
 fi
 
 # ── 4. Host disk ────────────────────────────────────────────────────
-# capture_cmd runs df through a FRESH mktemp stderr sink (round-20 MEDIUM). The old
+# capture_cmd runs df through a FRESH mktemp stderr sink. The old
 # `df 2>"$HB_DIR/.disk-probe.err" | awk` (a) IGNORED the pipeline exit status — the
 # assignment rc is awk's, so a failed df read as a benign empty result — and (b)
 # reused a FIXED sink whose OPEN failure (HB_DIR write-blocked) made the redirect
@@ -214,8 +214,8 @@ fi
 
 # ── 5. Colima VM docker disk (only meaningful when the daemon answers) ──
 if [[ "$docker_ok" -eq 1 ]]; then
-  # Same fresh-sink capture as §4 (round-20 MEDIUM): a fixed
-  # `2>"$HB_DIR/.vm-disk-probe.err"` sink masked a redirect-OPEN failure as an empty
+  # Same fresh-sink capture as §4: a fixed `2>"$HB_DIR/.vm-disk-probe.err"` sink
+  # masked a redirect-OPEN failure as an empty
   # `df` result while the trailing awk hid the real pipeline rc. capture_cmd
   # surfaces colima ssh's OWN rc (142 = the 20s with_timeout alarm fired) and its
   # real stderr instead of a stale/empty "could not read".
@@ -235,7 +235,7 @@ fi
 # ── 6. Host load ────────────────────────────────────────────────────
 ncpu="$(sysctl -n hw.ncpu)"
 load1="$(sysctl -n vm.loadavg | awk '{print $2}')"
-# Numeric-validate the load probe BEFORE the awk comparison (round-20 MEDIUM). awk
+# Numeric-validate the load probe BEFORE the awk comparison. awk
 # compares a non-numeric load1 (an empty/garbage `sysctl -n vm.loadavg` result) as
 # a STRING, so "bogus" > 64 is lexically TRUE and this gate would falsely report
 # host-load THRASHING instead of a failed probe. A non-numeric/zero ncpu collapses

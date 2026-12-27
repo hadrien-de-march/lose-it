@@ -104,7 +104,7 @@ def _pool_prefix_for_resume(
     release that resolved, then failed to start a runner, retained a lease whose
     NEXT release paid the same fallible call again, so a resolver that had since
     become unavailable left the remaining runner stopped although the required
-    value had already been produced once (hstack#1508 review round 17 HIGH).
+    value had already been produced once (hstack#1508).
     Backfilling it makes the derivation happen at most once per action for the
     lifetime of the lease -- the same shape as the v1 dir/bin migrations above,
     recorded by the same single write.

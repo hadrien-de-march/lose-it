@@ -169,7 +169,7 @@ def _record_created_tracker(
 
     The page's ``saturated`` state is carried over untouched: it describes what
     the FETCH saw, and a row this process appended says nothing about whether
-    GitHub filled the window (hstack#1517 review HIGH).
+    GitHub filled the window (hstack#1517).
     """
     row: dict[str, object] = {
         "number": number,

@@ -312,7 +312,7 @@ jobs:
           # 404 (race with another purge / manual deletion) from 500
           # (API outage). Discarding stderr made the final "see
           # per-id stderr above" message point to evidence that did
-          # not exist — hstack#964 LOW finding follow-up.
+          # not exist — hstack#964.
           failed=0
           already_gone=0
           skipped_live=0
@@ -436,8 +436,7 @@ jobs:
           # the only reason to stay quiet about the rest: a 403 is a token
           # scope problem and a 5xx is an API outage, and neither fixes itself.
           # Leaving those green hid an undeletable artifact across scheduled
-          # runs with the evidence only in stderr (review round 3 on
-          # hstack#1581).
+          # runs with the evidence only in stderr (hstack#1581).
           if [ "${failed}" -gt "0" ]; then
             if [ "${deleted}" = "0" ] && [ "${already_gone}" = "0" ] && [ "${skipped_live}" = "0" ]; then
               echo "::error::artifact-purge: every candidate failed (${failed} of ${candidate_count}: DELETE or owning-run status read) — token scope or API outage?"

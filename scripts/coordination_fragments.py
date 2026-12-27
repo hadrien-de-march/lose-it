@@ -79,7 +79,7 @@ from pathlib import Path
 # from the relative form — including symbol-level errors INSIDE
 # ``_coordination_helpers`` — and replaced them with a misleading
 # fallback ModuleNotFoundError from the bare-name retry, hiding the
-# true cause from the operator (#363 round-1 review MEDIUM, deferred
+# true cause from the operator (#363, deferred
 # to #378). An explicit sys.path bootstrap removes the dual-import
 # branch entirely so any real import error surfaces with its original
 # traceback.

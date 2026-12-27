@@ -150,7 +150,7 @@ def record_preflight_refusal(
     is hiccuping) and the workflow hasn't even attempted to run
     yet. Bumping ``launch_failure_count`` would retire healthy
     PRs after just 2 polls (``_LAUNCH_FAILURE_CAP=2``) — exactly
-    the regression QTP #1693 round-7 flagged.
+    the regression QTP #1693 flagged.
 
     Increments:
       - ``failure_count`` — feeds ``compute_backoff`` so retries

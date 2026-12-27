@@ -20,14 +20,14 @@ def _labels(entry: dict[str, Any]) -> frozenset[str] | None:
     ``labels`` field itself, or one of its elements, cannot be read.
 
     LOWERCASED because GitHub matches self-hosted runner labels
-    case-insensitively (agent-review HIGH): a job requesting ``macos``
+    case-insensitively: a job requesting ``macos``
     against a runner carrying ``macOS`` is a genuine match on GitHub, and
     comparing the raw casing reported this as SATURATED capacity that was
     actually available.
 
     A malformed element does not shrink the requirement to whatever WAS
     readable — it makes the WHOLE requirement unreadable. Silently dropping
-    it (agent-review MEDIUM) turned a job wanting ``["self-hosted", 42]``
+    it turned a job wanting ``["self-hosted", 42]``
     into the strictly WEAKER requirement ``{"self-hosted"}``, so a runner
     satisfying only the readable half looked proven-schedulable when the
     job's real (unreadable) requirement never actually was. ``None`` is
@@ -35,8 +35,8 @@ def _labels(entry: dict[str, Any]) -> frozenset[str] | None:
     caller can tell "no requirement" from "an unreadable one" apart.
 
     A MISSING ``labels`` key and an EXPLICIT ``"labels": null`` are NOT the
-    same thing (agent-review MEDIUM, round 6): the first is an entry that
-    genuinely states no labels; the second is a value a well-formed response
+    same thing: the first is an entry that genuinely states no labels; the
+    second is a value a well-formed response
     never sends for an array field, and is far more likely corrupt/truncated
     data. Only the missing-key case reads as genuinely empty.
     """
@@ -94,27 +94,27 @@ def _has_idle_runner_for(
     self-hosted runner — a PROVEN non-match, ``False`` — which is different
     from an UNREADABLE label list, which proves nothing at all and must
     propagate as ``None`` rather than collapse into the same ``False``
-    (agent-review MEDIUM: the caller could not tell "saturated" from
+    (the caller could not tell "saturated" from
     "unmeasurable" apart).
 
-    THE SAME HOLDS for an unreadable RUNNER (agent-review MEDIUM, round 2): a
+    THE SAME HOLDS for an unreadable RUNNER: a
     job wanting ``["self-hosted"]`` against the pool's only online, idle
     runner carrying ``["self-hosted", 42]`` returned ``False`` — an
     unreadable runner is not proof that runner does NOT match, only that it
     cannot be checked. ``None`` wins over a plain ``False`` here too, but
     loses to a PROVEN ``True`` from any OTHER runner in the same pool.
 
-    ``busy`` MUST BE AN EXPLICIT BOOLEAN (agent-review HIGH, round 4):
-    ``runner.get("status") != "online" or runner.get("busy")`` treats a
+    ``busy`` MUST BE AN EXPLICIT BOOLEAN: ``runner.get("status") !=
+    "online" or runner.get("busy")`` treats a
     MISSING or ``null`` ``busy`` field as ``False`` (idle) via ordinary
     Python falsiness — an unmeasured field is not a measured negative, the
     exact class of bug already fixed above for labels. A runner whose
     ``busy`` state cannot be read the same way: it neither proves nor
     disproves a match, so it counts as unreadable rather than idle.
 
-    ``status`` gets the SAME treatment (agent-review MEDIUM, round 5): a
-    MISSING or ``null`` ``status`` was read as "proven not online" (a
-    string compared unequal to ``"online"``), so a runner GitHub simply
+    ``status`` gets the SAME treatment: a MISSING or ``null`` ``status``
+    was read as "proven not online" (a string compared unequal to
+    ``"online"``), so a runner GitHub simply
     hasn't reported a status for yet was silently counted as definitely
     unavailable rather than unmeasurable. A ``null`` or non-object RUNNER
     entry is unreadable the same way, instead of crashing on ``.get``.
@@ -146,7 +146,7 @@ def _queued_jobs(jobs: list[object]) -> tuple[list[dict[str, Any]], bool]:
     """The QUEUED jobs, plus whether any entry was too malformed to classify.
 
     A ``null`` (or otherwise non-object) entry in the jobs array crashed
-    ``job.get`` with an uncaught AttributeError (agent-review MEDIUM, the
+    ``job.get`` with an uncaught AttributeError (the
     defect already fixed in ``ci_janitor_attempt.live_job_statuses``), and an
     entry whose ``status`` is missing or not a string silently read as "not
     queued". Neither proves the entry is NOT a queued job, so both are
@@ -188,7 +188,7 @@ def _capacity_is_available(
 ) -> bool | None:
     """Is at least one QUEUED job schedulable right now? None = unprovable.
 
-    THE discriminator the wedge argument was missing (agent-review HIGH). A
+    THE discriminator the wedge argument was missing. A
     cancelled sibling is not proof that a queued job depends on it — the jobs
     response carries no dependency graph at all — so "cancelled sibling +
     queued job" also describes a run with one cancelled independent lane and
@@ -201,12 +201,12 @@ def _capacity_is_available(
     started 75 minutes later, capacity is not what is holding it.
 
     A PROVEN match on any job wins outright. Absent one, an UNREADABLE job
-    (agent-review MEDIUM) keeps the whole verdict unprovable rather than
-    letting it read as measured saturation — only when every job's labels
-    were actually readable, and none matched, is ``False`` (genuine
-    saturation) returned. ``None`` also covers no runner listing at all, or
-    no queued job to reason about. A job ENTRY that cannot be read (see
-    ``_queued_jobs``) counts as one more unprovable job.
+    keeps the whole verdict unprovable rather than letting it read as
+    measured saturation — only when every job's labels were actually
+    readable, and none matched, is ``False`` (genuine saturation) returned.
+    ``None`` also covers no runner listing at all, or no queued job to
+    reason about. A job ENTRY that cannot be read (see ``_queued_jobs``)
+    counts as one more unprovable job.
     """
     if runners is None:
         return None
