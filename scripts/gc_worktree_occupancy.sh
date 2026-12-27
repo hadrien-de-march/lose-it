@@ -106,7 +106,7 @@ occupancy_claim_reason() {
 # The recorded claim pid alone: prints claimed when it names a live process,
 # occupancy-unprovable when that cannot be decided, and returns 0 in both cases.
 occupancy_claim_pid_reason() {
-  local path="$1" file pid err
+  local path="$1" file pid
   file="$path/$GC_CLAIM_PID_FILE"
   [ -e "$file" ] || return 1
   if ! pid="$(tr -d '[:space:]' <"$file" 2>&1)"; then
@@ -114,6 +114,15 @@ occupancy_claim_pid_reason() {
     printf 'occupancy-unprovable'; return 0
   fi
   [ "$pid" = "0" ] && return 1
+  occupancy_pid_verdict "$path" "$file" "$pid"
+}
+
+# The verdict on pid $3, read from $2 for the tree $1; prints and returns as the function above.
+occupancy_pid_verdict() {
+  local path="$1" file="$2" pid="$3" err
+  # Process 1 is no holder: a claim whose caller had already ended recorded it. Who holds the tree is not known, so
+  # it is kept; that is a verdict, not a failed probe.
+  if [ "$pid" = "1" ]; then printf 'claimed'; return 0; fi
   if ! [[ "$pid" =~ ^[0-9]+$ ]] || [ "$pid" -le 1 ]; then
     warn claim-pid-malformed "$path" "$file holds '$pid', not a process id; kept"
     printf 'occupancy-unprovable'; return 0

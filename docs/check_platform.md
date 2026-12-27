@@ -55,13 +55,17 @@ from `repo.slug` when the group is off.
   `FAIL | UNKNOWN | WARN | UNMEASURED | PASS | NA | total`. The "kpi" trigger
   reports these counts.
 - **Tiers**: the default run reads local files and GitHub; `--live` adds the
-  rows that reach production; `--offline` reads the cache only, whatever its
+  rows that reach production, and a run without it shows the newest archived
+  live answer of such a row for 30 hours, with its time (`live_reading.py`);
+  `--offline` reads the cache only, whatever its
   age, and a read with no cached answer is UNKNOWN.
 - **GitHub budget**: every call goes through one counted reader
   (`scripts/check_platform/context.py`) and is cached in
   `<state_dir>/cache.json` (5 minutes for live listings, 1 hour for finished
   runs and merged heads). A cold default run is about 20 calls; the footer
   prints the count.
+- **A large answer** (over 1 MB) serves the run that read it and is not saved;
+  stderr names it. Its reader should keep only what its row needs.
 - **Saving the cache** is tried once before anything is measured: a run that
   cannot save (a full disk, an unreadable file) does not start, says why and
   exits non-zero. An `--offline` run saves nothing, so it always starts. When
@@ -451,11 +455,12 @@ The "kpi" answer is ONE deterministic read of the board's archive, never a live 
   `scripts/check-platform --archive`; an unreadable config or a damaged index (totals that disagree with the row
   statuses, a duplicate identity, a snapshot that disagrees with its summary) is exit 2.
 - `scripts/check-platform --archive-tick` is the scheduled archiver (module `kpi_schedule.py`, row a30b): a full
-  board without `--live`, archived. It defers with exit 75, naming why on stderr, when another tick holds its kernel
+  board without `--live`, archived; where `live_from` is set, the first tick of the day from that time on runs with
+  `--live`. It defers with exit 75, naming why on stderr, when another tick holds its kernel
   lock (`kpi-archive.lock` in the archive directory), inside a declared `quiet_windows` window, when the board's
   GitHub account pin does not resolve, or when the token's REST (`core`) or GraphQL quota keeps less than
   `quota_floor_percent` of its hourly limit (`gh api rate_limit`, which costs no quota). A tick that ran must add
-  exactly one completed, full, online, non-live archive; anything else exits 2 naming it. It logs one line with the
+  exactly one completed, full, online archive of the kind it asked for, live or not; anything else exits 2 naming it. It logs one line with the
   board's counted calls and the quota spent between its two readings (`unmeasured` when the hourly reset fell inside
   the run).
 - After the archive, the same tick runs the programme-stall ping (module `programme_ping.py`, row a4): it fetches
@@ -541,6 +546,7 @@ The `kpi` knob of the `check_platform:` block (`hstack.check_platform_kpi`), eve
 | `quiet_windows` | `[]` | Distinct `HH:MM-HH:MM` windows of the board's time zone in which no tick starts; one may cross midnight. |
 | `schedule_label` | `<prefix>.check-platform-kpi` | The launchd label `--print-schedule` writes. |
 | `weekly_max_age_days` | `8` | The `archive_full_board_ran` row FAILs past this age, and `archive_changes` WARNs. |
+| `live_from` | none | `"HH:MM"` (quoted) of the board's time zone: the first tick of the day from then on runs with `--live`, so it reaches production. |
 
 At the defaults the rendered `config.json` carries no `kpi` key, so a render written before this knob is unchanged.
 
@@ -583,7 +589,7 @@ Inside the module, build each row behind `guarded(...)`, reuse an existing
 measurer, read every per-consumer value from `ctx.board` or `ctx.evidence`,
 and add a fixture test (no network, no SSH, no real `gh`). Say what its
 rows grade in `scripts/check_platform/guide/<section>/<module>.md`, one line of
-at most 400 characters each (hstack's `tests/test_check_platform_guide_limit.py`
+at most 400 characters each (hstack's `tests/test_check_platform/test_check_platform_guide_limit.py`
 checks it); the module's docstring holds the detail.
 
 ### A section of your own
@@ -610,7 +616,12 @@ check_platform:
 - The module is imported when its section runs. One that is missing, fails, calls `sys.exit`, or returns
   anything but a non-empty list of rows is ONE UNKNOWN row, `<name>_section`, naming the module and the cause;
   the other sections still run.
-- A row id names one row of the whole board. Declared rows that repeat an id are replaced by one UNKNOWN row,
+- A row that needs `--live` reads NA or UNMEASURED without it and names `--live` in its value: the board then shows its
+  newest live answer for 30 hours. `scripts/check-platform --live --archive --section <name>` renews one section. Leave
+  `--live` out of the value of a row whose old answer says nothing, such as the age of a capture.
+- A row id names one row of the whole board. A built-in row that reads NA here gives way to a declared row of the
+  same id: it says that the board does not measure this in this repository, and the section does.
+- Any other declared rows that repeat an id are replaced by one UNKNOWN row,
   `<name>_section` (`<name>_section_2` when a row that stays has that id), naming the ids and their grades: the
   archive refuses a run that holds an id twice.
 - A name the board already has, an unknown `before`, a repeated name and an unknown key are refused when

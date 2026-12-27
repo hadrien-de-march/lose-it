@@ -37,7 +37,7 @@ DEFAULT_FOLDERS = "*/scratchpad"
 COUNTED_READS = 500
 WINDOW_SECONDS = 3600
 #: The answers that cost nothing: from the wrapper's cache, or GitHub's 304 to a conditional request.
-FREE_OUTCOMES = frozenset({"hit-floor", "hit-304", "hit-porcelain"})
+FREE_OUTCOMES = frozenset({"hit-floor", "hit-304"})
 NOT_MODIFIED = 304
 
 

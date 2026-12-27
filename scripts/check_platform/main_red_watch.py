@@ -15,7 +15,7 @@ unreadable issue exits 2 and changes nothing; an unreadable state file stops the
 would post every red again). Without a ``room_listeners`` entry or the workflow the watch is off, said on stderr. A
 tick another tick holds the lock of defers with exit 75.
 
-Guard tests: tests/test_check_platform_main_red.py
+Guard tests: tests/test_check_platform/test_check_platform_main_red.py
 """
 
 from __future__ import annotations

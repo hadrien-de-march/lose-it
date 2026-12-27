@@ -255,7 +255,7 @@ def private_base_fetch_args(branch: str, tool: str) -> list[str]:
     side effect, and that is the ref whose lock a sibling worktree's fetch races on (hstack#5742). With it the
     fetch writes nothing another worktree writes, so it needs neither the host lock nor the race retry.
     ``--no-write-fetch-head``: the caller reads the returned ref, and a reader of ``FETCH_HEAD`` in the same
-    worktree (``main_ci_slot_git.fetched_tip``) must not find this base there instead of the branch it fetched."""
+    worktree must not find this base there instead of the branch it fetched."""
     return ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
             f"+refs/heads/{branch}:{private_base_ref(branch, tool)}"]
 

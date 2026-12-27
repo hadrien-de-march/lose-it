@@ -14,7 +14,8 @@ Two rows per repository graded, ``consumer_up_to_date/<name>`` and ``consumer_in
   ``$HSTACK_MANAGED_ROOT``, else the same under ``~/.hstack``. With no trusted source both rows are UNKNOWN (exit 2)
   and name every path tried. A working-tree pin behind the newest tag also reads the pin at the checkout's own
   ``origin/main`` (git, no GitHub call): a newer one means the sync landed and the action is a pull, never a second
-  sync (:func:`landed_pin`).
+  sync (:func:`landed_pin`). The innovations are counted there and never graded (NA): the WARN is hstack's own
+  board's, whose maintainers can centralize them (operator, 2026-11-24, on the reference consumer's board).
 
 OPERATOR ruling 2026-11-15 on hstack#4381 (UNKNOWN exits 2): a failed read never looks green. Every read failure
 here is UNKNOWN (hstack#4393, #4401): no trusted source, no ``origin/main`` in it (no silent fall back to the newest
@@ -62,6 +63,7 @@ UP_ROW = "consumer_up_to_date"
 INNOVATION_ROW = "consumer_innovations"
 UP_TARGET = "the pin equals hstack's newest release tag"
 INNOVATION_TARGET = "0 functions in owned files whose name hstack lacks (centralized in hstack)"
+OWN_INNOVATION_TARGET = "no grade here: functions in owned files whose name hstack lacks, graded on hstack's own board"
 TTL_CENSUS_SECONDS = 24 * 3600
 RETIRED_NAMED = 10
 #: A ``checkout`` naming an environment variable, not a path; --print-schedule carries it into the launchd agent.
@@ -373,7 +375,8 @@ def _self(ctx: Context) -> list[Row]:
 
     def innovations() -> Row:
         found, source, newest = load()
-        return staled(innovation_row(name, found, source, newest, "its own HEAD"), newest)
+        row = innovation_row(name, found, source, newest, "its own HEAD")
+        return staled(replace(row, status=Status.NA, target=OWN_INNOVATION_TARGET), newest)
 
     return _pair(name, up, innovations)
 

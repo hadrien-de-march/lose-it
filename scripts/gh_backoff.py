@@ -4,7 +4,7 @@
 
 BEFORE: on 2026-12-14 the push hooks refused pushes for minutes on ``GraphQL: API rate limit already exceeded`` while
 ``gh api rate_limit`` read 3,891 of 5,000 points left: GitHub's SECONDARY limit, in the primary limit's words. On
-2026-12-17 one ``gh issue view`` timed out in a GitHub slowdown and stopped a consumer sync; 10 min later it took 2.6 s.
+2026-12-17 one ``gh issue view`` that timed out in a GitHub slowdown stopped a consumer sync.
 
 NOW one decision table, shared by the push hooks, the writer lease, the REST readers and the merge gate. It reads
 the answer's STDERR and, for a ``gh api --include`` answer, the HTTP header block at the head of its stdout; never the
@@ -21,10 +21,10 @@ copy of :data:`SECONDARY_MARKERS` and :data:`TRANSIENT_MARKERS`; a test holds th
   limit's own words ``API rate limit exceeded`` on stderr: a call without ``--include`` shows no header): NEVER
   retried. The refusal names the reset time (Paris) when known. ``gh api rate_limit`` is not read: it lied (#6502).
 * ``transient`` (a timeout of the call itself, a transport failure before GitHub answered: TLS handshake timeout,
-  connection reset or refused, EOF; or HTTP 502/503/504): retried after :data:`TRANSIENT_BACKOFF_SECONDS` (2 s, 5 s,
-  15 s), then a loud failure naming the call and the attempts (hstack#6720). A GraphQL error (a ``GraphQL:`` line) or
-  a 4xx is NEVER transient, whatever else its text says; a 5xx with ``Retry-After`` is never ``secondary``.
-* anything else (404, auth, a GraphQL error, any other 5xx, success) is returned untouched, at once.
+  connection reset or refused, EOF, a broken stream; or HTTP 502/503/504): retried after 2 s, 5 s and 15 s, then a
+  loud failure naming the call and the attempts (hstack#6720). Never transient, whatever else its text says: a GraphQL
+  error (a ``GraphQL:`` line) or a 4xx. Never ``secondary``: a 5xx with ``Retry-After``.
+* anything else (404, auth, any other 5xx, success) is returned untouched, at once.
 
 Every refused attempt is appended, with its time, to ``refusals.jsonl`` in ``$HSTACK_GH_BACKOFF_LOG_DIR`` (default
 ``~/.hstack/gh-backoff``) for the board; a failed log write is named on stderr and never changes the answer.
@@ -32,8 +32,7 @@ Every refused attempt is appended, with its time, to ``refusals.jsonl`` in ``$HS
 
 CLI: ``python3 gh_backoff.py [--what TEXT] [--timeout S] -- gh <args>`` runs ``gh`` with that retry, passing its
 stdout byte for byte, its stderr (plus this helper's own lines) and its exit status through (a signal death reads
-``128 + signal``, as in a shell); stdin is not forwarded: a retry could not replay it. Kept Python 3.8
-compatible: the pre-push hook runs whatever ``python3`` is first on PATH.
+``128 + signal``, as in a shell); stdin is not forwarded: a retry could not replay it.
 """
 
 # ruff: noqa: UP006, UP017, UP037, UP045 -- Python 3.8 compatible on purpose (the pre-push hook runs whatever python3 is
@@ -59,7 +58,8 @@ SECONDARY_MARKERS = ("secondary rate limit", "http 429")
 AMBIGUOUS_MARKERS = ("api rate limit already exceeded",)
 PRIMARY_MARKERS = ("api rate limit exceeded",)
 #: What a call that failed before GitHub answered carries (gh's Go HTTP client).
-TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
+TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof",
+                     "stream error: stream id")
 #: Waits before each retry of a secondary-limited call (issue #6433), about four minutes in all.
 SECONDARY_BACKOFF_SECONDS = (20.0, 60.0, 120.0)
 #: Transport failures past :data:`TRANSIENT_MARKERS` (hstack#6720): a refused or timed-out call, a bare EOF, 502-504.

@@ -3,9 +3,8 @@
 
 The canonical Main CI scripts need consumer policy at run time and may carry
 none: the mode selector's ``main_ci.mode_select``, the docs-only gate's
-``main_ci.docs_inert_paths``, a lane gate's ``ci_lanes[].paths``, the slot's
-``main_ci.slot_lock_dir`` and ``test_job_prefixes``. The donor wrote those INTO
-its scripts, and a canonical asset hardcodes no user, project or host.
+``main_ci.docs_inert_paths``, a lane gate's ``ci_lanes[].paths``. The donor wrote
+those INTO its scripts, and a canonical asset hardcodes no user, project or host.
 
 It runs inside a consumer's CI job, where the ``hstack`` package is usually NOT
 installed, so it re-reads the few keys it needs rather than importing
@@ -70,20 +69,6 @@ class MainCIPolicy:
     docs_inert_paths: tuple[str, ...]
     #: ``None`` when ``ci_lanes`` is absent: no lane was declared.
     lanes: dict[str, tuple[str, ...]] | None
-    #: ``main_ci.slot_lock_dir`` as written (``~`` unexpanded); ``None`` when unset.
-    slot_lock_dir: str | None = None
-    #: ``main_ci.test_job_prefixes``; empty declares no test job.
-    test_job_prefixes: tuple[str, ...] = ()
-
-
-def default_config_path() -> Path:
-    """``$MAIN_CI_HSTACK_CONFIG``, else the ``.hstack.yaml`` of the checkout: ``<checkout>/scripts/``
-    when synced, ``<checkout>/templates/scripts/`` in hstack's own tree (its ``scripts/`` symlink here)."""
-    raw, here = os.environ.get(CONFIG_ENV, ""), Path(__file__).resolve().parent
-    synced, source = here.parent / ".hstack.yaml", here.parent.parent / ".hstack.yaml"
-    if raw:
-        return Path(raw).expanduser()
-    return source if here.parent.name == "templates" and not synced.is_file() and source.is_file() else synced
 
 
 def load_policy(config_path: Path) -> MainCIPolicy:
@@ -95,39 +80,7 @@ def load_policy(config_path: Path) -> MainCIPolicy:
         mode_select=_mode_select(config_path, block),
         docs_inert_paths=_docs_inert_paths(config_path, block),
         lanes=_lanes(config_path, raw),
-        slot_lock_dir=_slot_lock_dir(config_path, block),
-        test_job_prefixes=_test_job_prefixes(config_path, block),
     )
-
-
-_DIR_CHARSET = re.compile(r"[A-Za-z0-9_~./-]+")  # as hstack.config_values.require_directory
-_JOB_PREFIX_CHARSET = re.compile(r"[^\x00-\x1f\x7f]+")
-
-
-def _slot_lock_dir(config_path: Path, block: dict[object, object]) -> str | None:
-    value = block.get("slot_lock_dir")
-    if value is None:
-        return None
-    directory = value.strip() if isinstance(value, str) else ""
-    if not _DIR_CHARSET.fullmatch(directory) or not directory.startswith(("/", "~/")) or ".." in directory.split("/"):
-        raise PolicyError(
-            f"{config_path}: `main_ci.slot_lock_dir` must be an absolute or ~/ directory with no "
-            f"'..' segment (letters, digits and _ ~ . / -); got {value!r}."
-        )
-    return directory
-
-
-def _test_job_prefixes(config_path: Path, block: dict[object, object]) -> tuple[str, ...]:
-    value = block.get("test_job_prefixes", [])
-    if not isinstance(value, list):
-        raise PolicyError(f"{config_path}: `main_ci.test_job_prefixes` must be a list; got {value!r}.")
-    bad = [item for item in value if not isinstance(item, str) or not _JOB_PREFIX_CHARSET.fullmatch(item.strip())]
-    if bad:
-        raise PolicyError(
-            f"{config_path}: `main_ci.test_job_prefixes` entries must be non-empty job-name prefixes "
-            f"with no control characters; offending: {bad!r}."
-        )
-    return tuple(str(item).strip() for item in value)
 
 
 def _read_mapping(config_path: Path) -> dict[object, object]:

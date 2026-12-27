@@ -5,7 +5,8 @@ Target: ``deploy_evidence.phase0_budget_seconds`` (the fleet's directive is
 duration is read from the sealed attestation ledger the evidence gate writes
 (``scripts/deploy_evidence_gate.py`` through ``deploy_evidence_attest.py``),
 never guessed: until a check has been SATISFIED on this host the row is
-UNMEASURED.
+UNMEASURED. A repository without that gate script writes no ledger, so there the
+row is NA (hstack#8562).
 
 The fleet row runs ``check_platform.fleet_command`` ONLY under ``--live``,
 because such a reader reaches production. A consumer that configures none (the
@@ -29,7 +30,8 @@ SECTION = "deploy"
 PLACE = 10
 LEDGER_NAME = "attestations.jsonl"
 SATISFIED = "SATISFIED"
-GATE_COMMAND = "python3 scripts/deploy_evidence_gate.py --sha <sha>"
+GATE = Path("scripts") / "deploy_evidence_gate.py"
+GATE_COMMAND = f"python3 {GATE} --sha <sha>"
 REPORT_COMMAND = "python3 scripts/deploy_evidence_attest.py --report"
 PHASE0_ROW = "deploy_phase0_duration"
 WINDOW_ROW = "deploy_fast_platform_window"
@@ -75,6 +77,8 @@ def _finished(record: Record) -> datetime:
 
 def _phase0_row(ctx: Context) -> Row:
     path, target = ctx.evidence_dir / LEDGER_NAME, target_phase0(ctx)
+    if not path.exists() and not (ctx.repo_root / GATE).is_file():
+        return Row(PHASE0_ROW, SECTION, Status.NA, f"no {GATE} here: no deploy waits for an evidence check", target)
     if not path.exists():
         return Row(PHASE0_ROW, SECTION, Status.UNMEASURED, f"no attestation ledger at {path}", target, (str(path),),
                    f"nothing to read until an evidence check runs on this host: `{GATE_COMMAND}` writes it")

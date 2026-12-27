@@ -41,7 +41,7 @@ note_kept_explain() {
     locked) log "      git reports an operator LOCK on it ($LOCK_INFO); a lock is an explicit human decision and outranks every verdict here" ;;
     keep-marker) log "      a .<name>-keep marker still protects this tree (no expired deadline or finished named PR)" ;;
     keep-marker-stale) log "      an empty marker (no until=, no pr=) past ${KEEP_MARKER_STALE_DAYS} d; it expires at ${KEEP_MARKER_EXPIRE_DAYS:-0} d (0 = never) unless it gains until=<instant> or pr=<n>" ;;
-    claimed) log "      $GC_CLAIM_PID_FILE names a live process: a session still holds this slot" ;;
+    claimed) log "      $GC_CLAIM_PID_FILE names a live process, or process 1 where the holder is not known: a session may still hold this slot" ;;
     merged-recently) log "      the PR finished less than ${FREE_AFTER_MERGE_HOURS} h ago; it is freed once it has been merged or closed that long" ;;
     branch-elsewhere) log "      another worktree has this branch checked out" ;;
     commit-unverified) log "      the PR verdict is about the branch NAME; this checkout holds a commit that PR never contained" ;;

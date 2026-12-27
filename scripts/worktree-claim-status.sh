@@ -179,10 +179,7 @@ cmd_touch_heartbeat() {
     # leave the marker on the dead starter PID while the caller believes the
     # claim was refreshed, letting ``hstack worktree gc --commit`` reclaim the
     # live slot as DEAD_CLAIM (hstack#1040).
-    if ! echo "${HSTACK_WORKTREE_MUTATION_CALLER_PID:-${PPID:-0}}" > "$wt_path/.hstack-claim-pid"; then
-      echo "ERROR: failed to refresh GC holder marker at $wt_path/.hstack-claim-pid" >&2
-      return 1
-    fi
+    _claim_refresh_holder "$wt_path" || return 1
   fi
 }
 

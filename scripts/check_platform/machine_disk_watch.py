@@ -20,7 +20,7 @@ that is off removes its own file: nobody saw how its episodes ended, and an old 
 failed post is not recorded (the next tick retries it) and the tick exits 1 naming the machine; a refused config or an
 unreadable state file exits 2 before any post. A tick another tick holds the lock of defers with 75.
 
-Guard tests: tests/test_check_platform_machine_disk_watch.py
+Guard tests: tests/test_check_platform/test_check_platform_machine_disk_watch.py
 """
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ rungs are found. A kept verdict counts only when:
 * its ENGINE has not answered already: two models of one engine share one login, so they fail together.
 
 It proves the rung, not that this repository's own cascade lists it (AGENT_REVIEW_REVIEWERS).
-Guard tests: tests/test_check_platform_reviews_pool.py
+Guard tests: tests/test_check_platform/test_check_platform_reviews_pool.py
 """
 
 from __future__ import annotations

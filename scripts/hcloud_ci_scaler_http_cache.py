@@ -9,13 +9,55 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 MAX_CACHE_ENTRIES = 1024
 ETAG = re.compile(r'(?:W/)?"[^"\r\n]*"')
 Transport = Callable[..., str]
+
+
+@dataclass(frozen=True)
+class ListingCost:
+    """The conditional pages GitHub answered over some time; a 304 spends none of the login's hourly quota."""
+
+    answered: int = 0
+    not_modified: int = 0
+
+    def text(self) -> str:
+        return f"{self.answered} GitHub page(s) read, {self.not_modified} unchanged (304, no quota)"
+
+    def as_json_dict(self) -> dict[str, int]:
+        return {"answered": self.answered, "not_modified": self.not_modified}
+
+
+class _Meter:
+    """The :class:`ListingCost` since it was last taken: several threads read pages, the feeding loop's among them."""
+
+    def __init__(self) -> None:
+        self._lock, self._cost = threading.Lock(), ListingCost()
+
+    def count(self, status: int) -> None:
+        with self._lock:
+            self._cost = ListingCost(self._cost.answered + 1, self._cost.not_modified + (status == 304))
+
+    def take(self) -> ListingCost:
+        with self._lock:
+            cost, self._cost = self._cost, ListingCost()
+        return cost
+
+
+_METER = _Meter()
+
+
+def take_listing_cost() -> ListingCost:
+    """The pages this process read since the last call. A process runs several ticks, and its loop reads between them:
+    each page is counted once, in the summary of the tick that ends next."""
+    return _METER.take()
 
 
 class CacheError(RuntimeError):
@@ -53,6 +95,14 @@ class ConditionalCache:
         parsed(document["body"], f"GitHub conditional cache {path}")
         return document["etag"], document["body"]
 
+    def _saved(self, path: Path, endpoint: str) -> tuple[str, str] | None:
+        """The kept validator and body. A damaged entry is a miss named on stderr: the page is read in full instead."""
+        try:
+            return self.read(path)
+        except CacheError as exc:
+            print(f"WARN {exc}; reading {endpoint} in full instead", file=sys.stderr)
+            return None
+
     def save(self, path: Path, etag: str | None, body: str) -> None:
         if self.read_only:
             return
@@ -88,12 +138,13 @@ class ConditionalCache:
 
     def get(self, argv: list[str], endpoint: str, run: Transport, env: Mapping[str, str]) -> str:
         path = self.path(endpoint, env)
-        saved = self.read(path)
+        saved = self._saved(path, endpoint)
         request = [*argv, "--include"]
         if saved is not None:
             request.extend(["--header", f"If-None-Match: {saved[0]}"])
         output = run(request, env=env, stdin=None, allow_not_modified=True)
         status, etag, body = response(output, endpoint=endpoint)
+        _METER.count(status)
         if status == 304:
             if saved is None:
                 raise CacheError(f"GitHub returned 304 without a cached representation for {endpoint}")

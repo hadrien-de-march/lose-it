@@ -14,11 +14,14 @@ _claim_stamp_session() {
   # process is short-lived (callers run ``eval "$(bash ... claim)"``),
   # so ``$$`` would be dead as soon as the export lines return and GC
   # would misclassify every active claim as DEAD_CLAIM. ``PPID`` is the
-  # long-lived caller process that continues holding the slot.
-  echo "$token" > "$wt_path/.hstack-session-token" 2>/dev/null || true
-  echo "${HSTACK_WORKTREE_MUTATION_CALLER_PID:-${PPID:-0}}" > "$wt_path/.hstack-claim-pid" 2>/dev/null || true
-  # hstack#6441: keep both markers out of `git add -A` in a consumer, whose .gitignore does not list them.
+  # long-lived caller that continues holding the slot, 0 once it has ended.
+  # hstack#6441: keep both markers out of `git add -A` in a consumer, whose .gitignore does not list them. First, so a
+  # claim that fails between the two leaves no token that git would add.
   _claim_exclude_markers "$wt_path"
+  if ! echo "$token" > "$wt_path/.hstack-session-token" || ! _claim_holder_pid > "$wt_path/.hstack-claim-pid"; then
+    echo "ERROR: worktree-claim: cannot write ${_CLAIM_MARKER_FILES} in '${wt_path}'; claim not exported." >&2
+    return 1
+  fi
   # The claim pid above is usually a short-lived shell; record the
   # long-lived agent session so clean --auto-safe / gc can see it alive.
   _record_claim_session "$ld"

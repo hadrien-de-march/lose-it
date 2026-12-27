@@ -10,12 +10,13 @@ one throttled account can never stretch a board past its interval. Every retry, 
 bound, is named on stderr. A retry is a second request of the same read: it is not counted as another board call. The
 section deadline (``section_clock``) still bounds every wait: a backoff sleep is interrupted by it.
 
-A read whose transport failed before GitHub answered (:data:`TRANSIENT_MARKERS`: a TLS handshake or dial timeout, a
-reset connection, an unexpected EOF) is retried the same way, on the same bounds: on 2026-12-15 one
-``net/http: TLS handshake timeout`` turned all three rows of the reviews section UNKNOWN for an hour. So is a read
+A read whose transport failed before GitHub answered in full (:data:`TRANSIENT_MARKERS`: a TLS handshake or dial
+timeout, a reset connection, an unexpected EOF, a broken HTTP/2 stream) is retried the same way, on the same bounds:
+on 2026-12-15 one ``net/http: TLS handshake timeout`` turned all three rows of the reviews section UNKNOWN for an
+hour, on 2026-12-27 one ``stream error: stream ID 1; CANCEL`` all five ``ci_pool_tier_wait_*`` rows. So is a read
 GitHub answered with a server error (HTTP 5xx), except the job pages of ``pool_tier_jobs``: it reads those again itself,
 at a smaller page size, because a heavy page fails at the same size every time. Any other failure (a 404, the REST
-quota floor's own refusal) is never retried here.
+quota floor's own refusal) is never retried here: a GraphQL error or a 4xx is GitHub's answer, whatever it quotes.
 """
 
 from __future__ import annotations
@@ -31,7 +32,10 @@ from weakref import WeakKeyDictionary
 #: What a throttled answer's stderr carries, matched case-insensitively.
 THROTTLE_MARKERS = ("secondary rate limit", "http 429")
 #: What a read whose transport failed before any GitHub answer carries (gh's Go HTTP client), matched the same way.
-TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof")
+TRANSIENT_MARKERS = ("tls handshake timeout", "connection reset by peer", "i/o timeout", "unexpected eof",
+                     "stream error: stream id")
+#: A GraphQL error or a 4xx is GitHub's answer, never a transport failure: it vetoes every transient match.
+NOT_TRANSPORT_RE = re.compile(r"^\s*(?:gh:\s*)?graphql:|\bhttp(?:/[\d.]+)? 4\d\d\b", re.M)
 #: GitHub's own failure, in gh's words, and the pages ``pool_tier_jobs`` reads again itself.
 _SERVER_ERROR_RE = re.compile(r"\bhttp(?:/[\d.]+)? 5\d\d\b")
 _JOB_PAGES_RE = re.compile(r"/attempts/\d+/jobs\?per_page=\d+&page=")  # ``pool_tier_jobs.jobs_path``
@@ -73,7 +77,9 @@ def is_throttled(proc: Proc) -> bool:
 def transient_cause(proc: Proc) -> str | None:
     """The transport failure a failed read names (a :data:`TRANSIENT_MARKERS` entry), else ``None``."""
     text = (proc.stderr or "").lower()
-    return next((marker for marker in TRANSIENT_MARKERS if marker in text), None) if proc.returncode != 0 else None
+    if proc.returncode == 0 or NOT_TRANSPORT_RE.search(text):
+        return None
+    return next((marker for marker in TRANSIENT_MARKERS if marker in text), None)
 
 
 def server_error(proc: Proc, what: str) -> str | None:

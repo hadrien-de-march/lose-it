@@ -50,9 +50,11 @@ the deferral as ``round_unknown`` (fails closed).
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Mapping
 from typing import NamedTuple
 
+from _deferral_theme_sections import ThemeSectionError
 from _own_pr_review_state_followup import (
     DEPTH_DEFER_ROUND,
     DEPTH_LIMIT,
@@ -66,6 +68,7 @@ from _own_pr_review_state_followup import (
 )
 from _own_pr_review_state_locate import _bounded_sha_matches
 from _own_pr_review_state_parse import JsonObject
+from _theme_inventory_scope import pr_body_sections
 
 #: The review round from which a ``tracker_unmanifested`` follow-up may defer
 #: (hstack#4891). The operator's 2026-11-26 ruling lifted ``depth_limit`` from
@@ -272,3 +275,17 @@ def depth_needed(
         return False
     as_round = UNMANIFESTED_DEFER_ROUND if round_no is None else round_no
     return bounded_block(grades, context._replace(depth=1), as_round) is None
+
+
+def named_sections(pr_data: JsonObject) -> frozenset[int] | None:
+    """The parents on the PR body's ``Sections:`` line, whose sections alone the chain depth is read from.
+
+    ``None`` reads every counted section of the list: the body has no such line, or one that does not parse,
+    which is said on stderr.
+    """
+    try:
+        return pr_body_sections(pr_data.get("body"))
+    except ThemeSectionError as exc:
+        print(f"own_pr_review_state: PR {pr_data.get('url') or '(no url)'}: its chain depth counts every section of "
+              f"its theme tracker, because its `Sections:` declaration does not parse: {exc}", file=sys.stderr)
+        return None

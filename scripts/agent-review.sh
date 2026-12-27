@@ -898,6 +898,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 
 
@@ -1068,15 +1069,73 @@ def render_text_diff(old: bytes, new: bytes, old_name: str, new_name: str) -> st
     return "".join(rendered)
 
 
+def alike_percent(old: bytes, new: bytes) -> int:
+    """The bytes of whole lines both files hold, in percent of the larger one."""
+    shared = Counter(old.splitlines(keepends=True)) & Counter(new.splitlines(keepends=True))
+    return sum(len(line) * count for line, count in shared.items()) * 100 // max(len(old), len(new))
+
+
+# git's own threshold for a rename.
+MOVED_PERCENT = 50
+
+
+def moved_files(base: dict[str, Entry], head: dict[str, Entry]) -> dict[str, tuple[str, int]]:
+    """``{new path: (old path, percent alike)}`` of the regular files that changed their place, as git -M pairs them.
+
+    As a deletion plus an addition, every moved file is in the request twice in full: 329 moved test files made
+    9.8 MB, which no reviewer takes, and 0.3 MB as moves. A move hides nothing. At 100 % both names hold the
+    SAME object in two trees whose hashes were checked; below that, each differing line is in the section.
+    """
+    empty = hash_factory(b"blob 0\0").hexdigest()
+
+    def only_in(files: dict[str, Entry], other: dict[str, Entry]) -> list[str]:
+        return sorted(path for path, entry in files.items()
+                      if path not in other and entry.mode in ("100644", "100755") and entry.oid != empty)
+
+    def name(path: str) -> str:
+        return path.rsplit("/", 1)[-1]
+
+    gone, came = only_in(base, head), only_in(head, base)
+    moves: dict[str, tuple[str, int]] = {}
+    for same_name in (True, False):
+        for path in [path for path in came if path not in moves]:
+            taken = {old for old, _ in moves.values()}
+            source = next((old for old in gone if old not in taken and base[old].oid == head[path].oid
+                           and (name(old) == name(path) or not same_name)), None)
+            if source is not None:
+                moves[path] = (source, 100)
+    taken = {old for old, _ in moves.values()}
+    gone, came = [old for old in gone if old not in taken], [path for path in came if path not in moves]
+    gone_names, came_names = Counter(map(name, gone)), Counter(map(name, came))
+    for old in gone:
+        # One file of this name left on each side, or nothing says which became which.
+        if gone_names[name(old)] != 1 or came_names[name(old)] != 1:
+            continue
+        path = next(path for path in came if name(path) == name(old))
+        percent = alike_percent(read_verified("blob", base[old].oid), read_verified("blob", head[path].oid))
+        if percent >= MOVED_PERCENT:
+            moves[path] = (old, min(percent, 99))
+    return moves
+
+
+def move_header(old: str, new: str, percent: int) -> str:
+    # ``rename from`` and ``rename to`` carry the path without a/ or b/, quoted as in the other headers.
+    shown = [re.sub(r'^("?)[ab]/', r"\1", display_path("a", path)) for path in (old, new)]
+    return f"similarity index {percent}%\nrename from {shown[0]}\nrename to {shown[1]}\n"
+
+
 base_files = flatten(commit_tree(base_commit))
 head_files = flatten(commit_tree(head_commit))
+moves = moved_files(base_files, head_files)
+moved_away = {old for old, _ in moves.values()}
 chunks: list[str] = []
-for path in sorted(base_files.keys() | head_files.keys()):
-    old_entry = base_files.get(path)
+for path in sorted((base_files.keys() | head_files.keys()) - moved_away):
+    old_path, percent = moves.get(path, (path, 0))
+    old_entry = base_files.get(old_path)
     new_entry = head_files.get(path)
-    if old_entry == new_entry:
+    if old_entry == new_entry and path not in moves:
         continue
-    old_name = display_path("a", path)
+    old_name = display_path("a", old_path)
     new_name = display_path("b", path)
     chunk = [f"diff --git {old_name} {new_name}\n"]
     if old_entry is None and new_entry is not None:
@@ -1087,7 +1146,10 @@ for path in sorted(base_files.keys() | head_files.keys()):
         chunk.extend(
             [f"old mode {old_entry.mode}\n", f"new mode {new_entry.mode}\n"]
         )
-    if old_entry is None or new_entry is None or old_entry.oid != new_entry.oid:
+    if path in moves:
+        chunk.append(move_header(old_path, path, percent))
+    same_object = old_entry is not None and new_entry is not None and old_entry.oid == new_entry.oid
+    if not same_object:
         # git diff --full-index's binding line. The hstack#3325 manifest verifier proves a generated
         # section only when its index line names the PR-head blob, so this fallback must carry it too.
         null_oid = "0" * len((new_entry or old_entry).oid)
@@ -1111,7 +1173,8 @@ for path in sorted(base_files.keys() | head_files.keys()):
         )
     from_name = "/dev/null" if old_entry is None else old_name
     to_name = "/dev/null" if new_entry is None else new_name
-    chunk.append(render_text_diff(old_bytes, new_bytes, from_name, to_name))
+    if not same_object:
+        chunk.append(render_text_diff(old_bytes, new_bytes, from_name, to_name))
     chunks.append("".join(chunk))
 
 sys.stdout.write("".join(chunks))
@@ -11722,12 +11785,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   ".safety-hooks/bin/gh",
   ".safety-hooks/bin/gh_app_token.py",
   ".safety-hooks/bin/gh_cache_heal.py",
+  ".safety-hooks/bin/gh_call_repo.py",
   ".safety-hooks/bin/gh_etag_cache.py",
   ".safety-hooks/bin/gh_etag_response.py",
   ".safety-hooks/bin/gh_etag_store.py",
-  ".safety-hooks/bin/gh_porcelain_cache.py",
-  ".safety-hooks/bin/gh_porcelain_push.py",
-  ".safety-hooks/bin/gh_porcelain_repo.py",
   ".safety-hooks/bin/gh_quota_argv.py",
   ".safety-hooks/bin/gh_quota_caller.py",
   ".safety-hooks/bin/gh_quota_credential.py",
@@ -12247,6 +12308,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/kpi_schedule.py",
   "scripts/check_platform/lane_machine.py",
   "scripts/check_platform/launchd_background.py",
+  "scripts/check_platform/live_reading.py",
   "scripts/check_platform/looked_after.py",
   "scripts/check_platform/looked_after_fleet.py",
   "scripts/check_platform/looked_after_reads.py",
@@ -12305,6 +12367,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/render.py",
   "scripts/check_platform/retro_weekly.py",
   "scripts/check_platform/revert_proof_rows.py",
+  "scripts/check_platform/revert_proof_settled.py",
   "scripts/check_platform/review_audits_config.py",
   "scripts/check_platform/review_delivery.py",
   "scripts/check_platform/review_listeners.py",
@@ -12343,6 +12406,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/salvage_owner.py",
   "scripts/check_platform/schedule_cadence.py",
   "scripts/check_platform/schedule_cron.py",
+  "scripts/check_platform/schedule_quiet.py",
   "scripts/check_platform/scheduled_jobs.py",
   "scripts/check_platform/scheduled_jobs_config.py",
   "scripts/check_platform/scheduled_jobs_found.py",
@@ -13103,6 +13167,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hcloud_ci_scaler_bootstrap.py",
   "scripts/hcloud_ci_scaler_box_jit.py",
   "scripts/hcloud_ci_scaler_budget.py",
+  "scripts/hcloud_ci_scaler_ceiling_lock.py",
   "scripts/hcloud_ci_scaler_charge_ports.py",
   "scripts/hcloud_ci_scaler_charges.py",
   "scripts/hcloud_ci_scaler_cli_args.py",
@@ -13274,6 +13339,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/issue_flow/steps.py",
   "scripts/issue_flow/theme_seals.py",
   "scripts/issue_flow/verdict.py",
+  "scripts/keep_claim_locks.sh",
   "scripts/kpi_evolution.py",
   "scripts/lane-run-liveness.sh",
   "scripts/launchd/retrospective-weekly.plist.template",
@@ -13315,48 +13381,18 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/load-runner-tokens.sh",
   "scripts/mac-fseventsd-watchdog.sh",
   "scripts/main-ci-alembic-graph.sh",
-  "scripts/main-ci-batch-converge.sh",
-  "scripts/main-ci-batch-flush.sh",
   "scripts/main-ci-docs-only-gate.sh",
   "scripts/main-ci-frontend-gate.sh",
   "scripts/main-ci-prepare-env.sh",
   "scripts/main-ci-python.sh",
   "scripts/main-ci-verify-head.sh",
-  "scripts/main_ci_batch.py",
-  "scripts/main_ci_batch_cli.py",
-  "scripts/main_ci_batch_flush.py",
-  "scripts/main_ci_batch_reconcile.py",
   "scripts/main_ci_cached_pages.py",
   "scripts/main_ci_cancel_run.sh",
-  "scripts/main_ci_converge.py",
-  "scripts/main_ci_converge_commands.py",
-  "scripts/main_ci_converge_loop.py",
-  "scripts/main_ci_converge_outcomes.py",
-  "scripts/main_ci_converge_paths.py",
-  "scripts/main_ci_converge_report.py",
-  "scripts/main_ci_converge_resolve.py",
-  "scripts/main_ci_converge_review.py",
-  "scripts/main_ci_converge_state.py",
-  "scripts/main_ci_converge_supersede.py",
   "scripts/main_ci_delta_plan.py",
   "scripts/main_ci_delta_tests.py",
   "scripts/main_ci_dispatch_supersede.py",
-  "scripts/main_ci_gh.py",
-  "scripts/main_ci_job_shape.py",
-  "scripts/main_ci_ledger.py",
-  "scripts/main_ci_ledger_resolve.py",
-  "scripts/main_ci_lock.py",
-  "scripts/main_ci_merge_coverage.py",
-  "scripts/main_ci_merge_hwm.py",
-  "scripts/main_ci_merge_listing.py",
-  "scripts/main_ci_merge_reconcile.py",
   "scripts/main_ci_mode_select.py",
   "scripts/main_ci_policy.py",
-  "scripts/main_ci_report.py",
-  "scripts/main_ci_slot.py",
-  "scripts/main_ci_slot_git.py",
-  "scripts/main_ci_slot_run.py",
-  "scripts/main_ci_slot_wait.py",
   "scripts/main_ci_supersede.py",
   "scripts/main_ci_supersede_decide.py",
   "scripts/main_ci_supersede_parse.py",

@@ -160,7 +160,7 @@ after_merge_live_pid() {
     warn claim-pid-unreadable "$1" "cannot read $file for the release report: $pid"
     return 0
   fi
-  [ -z "$pid" ] || [ "$pid" = 0 ] && return 0
+  [ -z "$pid" ] || [ "$pid" = 0 ] || [ "$pid" = 1 ] && return 0  # 0 and process 1 name no holder
   if ! [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || [ "$pid" -le 1 ]; then
     warn claim-pid-malformed "$1" "$file holds '$pid', so the released claim pid could not be established"
   elif err="$(kill -0 "$pid" 2>&1)"; then

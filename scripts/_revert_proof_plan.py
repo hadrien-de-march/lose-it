@@ -229,6 +229,23 @@ def changed_tests(path: str, text: str, touched: set[int], rel: str = "",
     return found
 
 
+@dataclass(frozen=True)
+class StandingTest:
+    """What one test function does (:func:`_code`) and the reason of its exempt marker, "" without one."""
+
+    code: str
+    exempt_reason: str
+
+
+def standing_tests(path: str, text: str) -> dict[str, StandingTest]:
+    """Every test of ``text`` by its id suffix; the platform board compares two versions of one file with it."""
+    try:
+        located, comments = list(_located(path, text)), _comments(text)
+    except (SyntaxError, tokenize.TokenError) as exc:
+        raise RevertProofError(f"{path} does not parse: {exc}") from exc
+    return {suffix: StandingTest(code, _marker(comments, first, last)[0]) for suffix, first, last, code in located}
+
+
 def build(repo: Path, layout: Layout, base_ref: str, head_ref: str = "HEAD") -> Plan:
     """The plan for ``head_ref`` against its merge base with ``base_ref``."""
     head = git(repo, "rev-parse", "--verify", f"{head_ref}^{{commit}}").strip()
