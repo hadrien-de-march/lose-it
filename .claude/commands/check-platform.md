@@ -63,7 +63,8 @@ Two rows per repository graded: `consumer_up_to_date/<name>` (its `hstack_versio
 against hstack's newest release tag) and `consumer_innovations/<name>` (its own
 functions whose names hstack lacks). Hstack's board grades each consumer it lists
 (`check_platform.consumers`); every other board grades itself against the trusted
-hstack source. A WARN names the sync to run or the files to centralize in hstack
+hstack source, and counts its innovations without a grade (NA): their WARN is on
+hstack's board. A WARN names the sync to run or the files to centralize in hstack
 (or to list in `innovation_exclude` when they are domain code).
 Files hstack once shipped and retired are not innovations: the pin row names them ("N retired
 hstack files still present") and is a WARN until they are removed.

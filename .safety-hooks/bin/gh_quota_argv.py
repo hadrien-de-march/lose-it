@@ -76,11 +76,10 @@ BYPASS_FLAGS = {"-i": "--include", "-t": "--template", "-p": "--preview", **{fla
 #: Why the ETag cache let a call by, the call ledger's ``bypass_cause`` (2026-12-08): fixed words only, so no
 #: caller text reaches the ledger. ``header:if-none-match`` is a caller's own conditional request (a 304 it gets is
 #: already free); ``field`` a ``-f``/``-F`` the key cannot hold (``@file``, stdin, a ``{repo}`` placeholder).
-PORCELAIN_WHY = "never critical merge-path caller-unknown flag option arguments repo terminal".split()
 BYPASS_CAUSES = frozenset({
     "not-api", "disabled", "terminal", "method", "endpoint", "endpoint-count", "host", "url", "free-endpoint",
     "header", "header:if-none-match", "jq", "field", "flag-value", "flag:other", "quota-refused",
-    *(f"flag:{flag}" for flag in BYPASS_FLAGS.values()), *(f"porcelain:{why}" for why in PORCELAIN_WHY)})
+    *(f"flag:{flag}" for flag in BYPASS_FLAGS.values())})
 #: Flags that never take a value wherever they sit before the command words.
 _BOOL_FLAGS = {"-h", "--help", "--version"}
 _HOST_FLAGS = {"-R", "--repo", "--hostname"}  # the flags that name the host a call reaches

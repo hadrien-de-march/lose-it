@@ -23,8 +23,9 @@ DEFAULT_GOAL_ROWS: tuple[tuple[str, str], ...] = (
 )
 _NUMBERS = ("interval_minutes", "run_allowance_minutes", "readings")
 #: Keys a render written before the scheduled archiver lacks; absent, each keeps its default.
-_LATER = ("quota_floor_percent", "quiet_windows", "schedule_label", "weekly_max_age_days")
+_LATER = ("quota_floor_percent", "quiet_windows", "schedule_label", "weekly_max_age_days", "live_from")
 _WINDOW_RE = re.compile(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)")
+_CLOCK_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 #: The texts ``hstack sync`` accepts (``hstack.check_platform_kpi``; a test pins each pair equal): this reader may run
 #: where the hstack package is not installed, so it carries its own copy.
 _SCHEDULE_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}")
@@ -48,6 +49,8 @@ class KpiSettings:
     schedule_label: str | None = None
     #: The ``archive_full_board_ran`` row FAILs past this age of the newest full online archive.
     weekly_max_age_days: int = 8
+    #: ``HH:MM`` of the board's zone from which one scheduled run a day reads live; ``None``: none does.
+    live_from: str | None = None
 
 
 def _number(block: dict[str, object], key: str, path: Path) -> int:
@@ -94,7 +97,11 @@ def _with_later_knobs(base: KpiSettings, block: dict[str, object], path: Path) -
     if label is not None and (not isinstance(label, str) or not _SCHEDULE_LABEL_RE.fullmatch(label)):
         raise BoardConfigError(f"{path}: {KEY}.schedule_label must be a launchd label matching "
                                f"{_SCHEDULE_LABEL_RE.pattern!r} or null, got {label!r}")
+    live_from = block.get("live_from")
+    if live_from is not None and (not isinstance(live_from, str) or not _CLOCK_RE.fullmatch(live_from)):
+        raise BoardConfigError(f"{path}: {KEY}.live_from must be an HH:MM text or null, got {live_from!r}")
     return replace(base, quota_floor_percent=floor, weekly_max_age_days=days,
+                   live_from=live_from if isinstance(live_from, str) else None,
                    quiet_windows=_quiet_windows(block, path),
                    schedule_label=label if isinstance(label, str) else None)
 

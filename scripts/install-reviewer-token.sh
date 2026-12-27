@@ -299,7 +299,7 @@ local_cleanup() {
 }
 
 ssh_options() {
-  SSH_OPTIONS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20)
+  SSH_OPTIONS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
   [ -z "$KNOWN_HOSTS" ] || SSH_OPTIONS+=(-o "UserKnownHostsFile=$(expand_home "$KNOWN_HOSTS")")
 }
 

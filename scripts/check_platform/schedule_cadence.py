@@ -15,7 +15,7 @@ whose newest verdict is stale; these rows grade the result, with no new knob.
   account made by hand. Any other human dispatch, a push run or a cancelled run never counts. A target's bound is never
   under what the catch-up promises, its ``max_age_hours`` plus one backstop tick (:data:`BACKSTOP_REACH`). Without that
   backstop only GitHub activity ticks, so while no PR is open and no tick ran since a target fell due, its bound is the
-  tick's own, :data:`TICK_BOUND`. FAIL names the action. NA for a workflow GitHub reports disabled, and for a workflow
+  tick's own, :data:`TICK_BOUND` (``schedule_quiet``). FAIL names the action. NA for a workflow GitHub reports disabled, and for a workflow
   registered less than one bound ago, whether or not it ran. No row is late on the shared listing alone: the workflow's
   own newest runs are read first, since GitHub once answered that listing from a state two days old (hstack 2026-12-26,
   one of about 60 readings: three false rows). UNKNOWN, never PASS or FAIL, when no listed run served in time and a
@@ -27,8 +27,8 @@ whose newest verdict is stale; these rows grade the result, with no new knob.
 
 Budget: ONE workflows listing, up to :data:`RUN_PAGES` pages of the repository-wide ``schedule`` runs on main, one
 page of ``workflow_dispatch`` runs when a catch-up tick exists, and one run listing of the tick: at most 7 calls for
-any number of workflows. Only a late workflow costs one more, its own newest runs, and one GraphQL count of the open
-PRs joins them only when a target of a repository without the backstop is late.
+any number of workflows. Only a late workflow costs one more, its own newest runs, and one GraphQL read of the oldest
+open PR joins them only when a target of a repository without the backstop is late.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from typing import Final
 from check_platform.context import Context, guarded, parse_instant
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 from check_platform.schedule_cron import max_gap
+from check_platform.schedule_quiet import missed_by_a_tick, quiet_bound
 
 SECTION = "ci"
 PLACE: Final = 20
@@ -68,12 +69,11 @@ TICK_BOUND: Final = timedelta(hours=6)
 RUN_PAGE: Final = 100
 RUN_PAGES: Final = 3
 OWN_RUNS: Final = 20
+TICK_RUNS: Final = 10
 WORKFLOW_PAGE: Final = 100
 WORKFLOWS_JQ = "{total_count, workflows: [.workflows[] | {path, state, created_at}]}"
 RUNS_JQ = ("{workflow_runs: [.workflow_runs[] | {id, path, event, status, conclusion, created_at, "
            "updated_at, actor: {login: .actor.login}}]}")
-OPEN_PRS_QUERY = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
-                  "pullRequests(states:OPEN){totalCount}}}")
 TARGET_CADENCE = (f"every scheduled workflow ran for its cron (a schedule run, or a catch-up tick dispatch for a "
                   f"target) within {MISSED_INTERVALS} of its worst cron intervals, or a target's max_age_hours plus "
                   f"one tick when that is longer, or the tick's {TICK_BOUND.total_seconds() / 3600:.0f} h in a quiet "
@@ -248,21 +248,10 @@ def with_own_runs(ctx: Context, file: str, listing: Listing) -> Listing:
     return replace(listing, runs=tuple(dict.fromkeys((*listing.runs, *own))), own=tuple(own))
 
 
-def read_open_prs(ctx: Context) -> int:
-    """How many PRs the repository has open, in one read the board's cache shares between rows."""
-    owner, _, name = ctx.repo.partition("/")
-    answer = ctx.gh.graphql(OPEN_PRS_QUERY, {"owner": owner, "name": name})
-    try:
-        return int(answer["data"]["repository"]["pullRequests"]["totalCount"])  # type: ignore[index]
-    except (KeyError, TypeError, ValueError) as exc:
-        raise MeasureError("gh api graphql", f"expected the open PR count, got {answer!r:.200}") from exc
-
-
-def read_newest_tick(ctx: Context) -> Run | None:
-    """The newest run of the catch-up tick on the branch, whatever its event; ``None`` without a readable history."""
-    path = f"repos/{ctx.repo}/actions/workflows/{TICK_WORKFLOW}/runs?branch={ctx.evidence.branch}&per_page=1"
-    runs = parse_runs(ctx.gh.json(path, jq=RUNS_JQ), f"gh api {path}")
-    return runs[0] if runs else None
+def read_ticks(ctx: Context) -> list[Run]:
+    """The newest runs of the catch-up tick on the branch, whatever their event; none without a readable history."""
+    path = f"repos/{ctx.repo}/actions/workflows/{TICK_WORKFLOW}/runs?branch={ctx.evidence.branch}&per_page={TICK_RUNS}"
+    return parse_runs(ctx.gh.json(path, jq=RUNS_JQ), f"gh api {path}")
 
 
 def _quiet_bound(ctx: Context, file: str, created: datetime, bound: timedelta,
@@ -270,17 +259,16 @@ def _quiet_bound(ctx: Context, file: str, created: datetime, bound: timedelta,
     """The bound a late target really owes when its newest serving run was ``created`` then, and why. Without a
     backstop the tick rides on pushes and watchdog completions, so in a quiet repository no tick comes to refresh a
     watchdog that has nothing to watch (2026-12-22: four rows FAILed every quiet night while ``ci_schedule_tick_kick``
-    allowed the tick 6 h). A tick still at work AFTER the target fell due (however long it had queued) should have
-    dispatched it: that stays late, as it does with no tick history."""
+    allowed the tick 6 h). From the first PR or tick after that quiet stretch its own bound counts again (2026-12-27:
+    two rows FAILed 8 min after a PR opened, while the tick waited for a runner). A target that an ended tick left
+    undispatched stays late, as it does with no tick history."""
     max_age = catchup.max_age.get(file)
     if max_age is None or catchup.clocked or bound >= TICK_BOUND or ctx.now - created <= bound:
         return bound, ""
-    if read_open_prs(ctx):
+    ticks, due = read_ticks(ctx), created + max_age
+    if not ticks or missed_by_a_tick(ticks, due):
         return bound, ""
-    tick = read_newest_tick(ctx)
-    if tick is None or tick.updated_at > created + max_age:
-        return bound, ""
-    return TICK_BOUND, "quiet: no PR open and no tick since it fell due, so the tick's own bound holds"
+    return quiet_bound(ctx, ticks, created, due, (bound, TICK_BOUND))
 
 
 def _hidden(ctx: Context, file: str, listing: Listing, bound: timedelta, catchup: Catchup) -> str:
@@ -364,7 +352,7 @@ def tick_row(ctx: Context, listing: Listing, exists: bool) -> Row:
         seen = state[0] if state else "not listed by GitHub"
         return Row(TICK_ROW, SECTION, Status.FAIL, f"{TICK_WORKFLOW} is {seen}",
                    TARGET_TICK, (), f"enable it and kick it now: `gh workflow enable {TICK_WORKFLOW}` then `{kick}`")
-    newest = read_newest_tick(ctx)
+    newest = next(iter(read_ticks(ctx)), None)
     if newest is None:
         return Row(TICK_ROW, SECTION, Status.UNKNOWN, f"{TICK_WORKFLOW} has no readable run history", TARGET_TICK, (),
                    f"kick it once and read its first run: `{kick}`")

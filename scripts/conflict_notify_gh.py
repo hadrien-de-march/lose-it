@@ -32,7 +32,7 @@ GH_TIMEOUT_SECONDS: Final = 120
 #: How the gh wrapper's quota floor words a refusal (exit 75), also when a helper quotes it in its own failure.
 REFUSED: Final = re.compile(r"hstack/gh: QUOTA (FLOOR|UNKNOWN) - ")
 RESET_IN: Final = re.compile(r"\(in (\d+) s\)")
-#: ``gh_quota_deferral.GITHUB_SPENT``, which ships only with the merge janitor; a test holds the two equal.
+#: The same words as ``gh_quota_deferral.GITHUB_SPENT``; a test holds the two equal.
 GITHUB_SPENT: Final = (*SECONDARY_MARKERS, *AMBIGUOUS_MARKERS, *PRIMARY_MARKERS, "rate_limited")
 
 

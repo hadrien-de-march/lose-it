@@ -87,7 +87,7 @@ platform_cost:
   cloud_projects: []                # - {provider: hetzner, token_file: ~/.other-consumer/hcloud-token}
   mac_required_jobs: []             # - "main-ci.yml/pytest (mac*"  (or "owner/repo/<workflow>/<job>")
   idle_days: 3                      # a CI box with no job for this long is a WARN idle row
-  weekly_snapshot: {enabled: false, weekday: sun, hour: 4, publish: issue}   # opt-in timer; see "Weekly snapshot"
+  weekly_snapshot: {enabled: false, weekday: sun, hour: 4, publish: issue, daily_ci_calls: 0}   # opt-in timer; see "Weekly snapshot"
   throwaway_scaler_logs: []         # - {slug: other-consumer, path: ~/.other-consumer/scaler.log}
   # pool_guest_record: ~/.hstack/hcloud-ci-scaler.pool-guest-record.json   # default: the pool scaler's own state path
   mac_wall_max_probes: 20           # cancelled Mac jobs read per repository for the mac-wall row
@@ -108,14 +108,14 @@ platform_cost:
 | `ssh.user` | `root` | The login the probe uses. |
 | `ssh.connect_timeout_s` | `8` | Seconds ssh waits for a connection. |
 | `ssh.runner_dir_glob` | `/opt/actions-runner*` | An absolute glob over the runner directories of a CI box, which the probe lists. |
-| `snapshot_dir` | `~/.hstack/platform-cost` | Absolute or `~/`-rooted. `--snapshot` appends `snapshots.json` there. |
+| `snapshot_dir` | `~/.hstack/platform-cost` | Absolute or `~/`-rooted. `--snapshot` appends `snapshots.json` there. The CI jobs a report read are kept in `ci-jobs/` there (see "Sampling"). |
 | `stale_price_days` | `120` | A price table whose oldest `as_of` is older than this is a WARN row. |
 | `cloud_projects` | `[]` | `{provider, token_file}`: extra cloud projects to measure beside this repository's own `linux_runners` one, such as another consumer's, for a fleet-wide run. `provider` is `hetzner`; `token_file` is absolute or `~/`-rooted and must be mode 0600. Projects are counted once per token fingerprint. |
 | `mac_required_jobs` | `[]` | Globs over `<workflow file>/<job name>` (fleet-wide) or `<owner>/<repo>/<workflow file>/<job name>` (one repository), naming the jobs that need a Mac. A matrix job's ` (<values>)` suffix matches too. Every other job that ran on a Mac is portable in the hosted scenarios. |
 | `mac_wall_max_probes` | `20` | The most cancelled Mac jobs whose annotations one repository's `ci/mac-wall` row reads, longest first, one gh call each (charged to `api_budget_per_account`). Candidates over it are not read, and with no hit found the row is `UNMEASURED` naming how many: a shorter job can have a shorter `timeout-minutes`, so the ones read do not clear the rest. An integer of 1 or more. Before the job samples are sized, the reads of every repository together hold back at most a third of the calls left. |
 | `throwaway_scaler_logs` | `[]` | `{slug, path}`: the tick log of the CI scaler of consumer `slug`, when that scaler does not write to its installer's default file (`~/Library/Logs/<slug>-hcloud-ci-scaler-launchd.log`), for instance one started by its own launchd job or wrapper loop. `path` is absolute or `~/`-rooted; a slug may be named once. The file is read by the same parser. A named slug gets its spend row even with no box of it live, since a scaler can spend all week and have none up when the snapshot runs. An entry never makes an absent file a measurement: the spend row stays `UNMEASURED` and names the configured path. |
 | `pool_guest_record` | unset | The universal pool scaler's guest record, absolute or `~/`-rooted. Unset: `hcloud-ci-scaler.pool-guest-record.json` in `~/.<repo.slug>` when this repository declares `linux_runners.pool`, else in `~/.hstack`, the state directory of hstack's own scaler. The served ledger is read beside it. |
-| `weekly_snapshot` | `{enabled: false, weekday: sun, hour: 4, publish: issue}` | The opt-in weekly `--snapshot` timer and its rolling issue; `hour` is host local time. Enable it on the fleet-cost owner only. See "Weekly snapshot" below. |
+| `weekly_snapshot` | `{enabled: false, weekday: sun, hour: 4, publish: issue, daily_ci_calls: 0}` | The opt-in weekly `--snapshot` timer and its rolling issue; `hour` is host local time. `daily_ci_calls` above 0 adds a CI read on the other nights. Enable it on the fleet-cost owner only. See "Weekly snapshot" below. |
 
 ### The `cloud` source
 
@@ -264,7 +264,7 @@ Statuses are those of the KPI contract: `FAIL`, `UNKNOWN`, `WARN`, `UNMEASURED`,
 | `cloud/box/<fp>/<name>/registered-but-offline` | Permanent boxes with a registration. `WARN` when a registration is offline on a box older than 24 hours. The API has no offline-since time, so the duration comes from the listener's `_diag` log. |
 | `prices/<provider>_price_changes/fresh` | `PASS`, `WARN` on a stale entry, or `UNMEASURED` when the provider lists no change. |
 | `ci/discovery/<owner>` | `PASS` with the repositories scanned and the account used. `WARN` when discovery reached its 100-repository limit. `UNMEASURED` when the listing failed. |
-| `ci/minutes/<owner>/<repo>` | `PASS` with billed and raw minutes per class, the 95% error bar and the sample. `WARN` when the budget shrank the sample (the row names the calls spent before it and kept back), a sampled run was unreadable, or a stratum went unsampled. `UNMEASURED` when the runs could not be listed or no sampled run could be read. |
+| `ci/minutes/<owner>/<repo>` | `PASS` with billed and raw minutes per class, the 95% error bar and the sample, with how many of its runs an earlier report read. `WARN` when the budget shrank the sample (the row names the calls spent before it and kept back), a sampled run was unreadable, or a stratum went unsampled. `UNMEASURED` when the runs could not be listed or no sampled run could be read. |
 | `ci/minutes/fleet` | Fleet totals, the Mac share and the sample. `NA` when no repository ran CI. |
 | `ci/rounding-waste/<owner>/<repo>`, `ci/rounding-waste/fleet` | Above billed/raw 1.25 the detail names the share carried by sub-minute jobs and the rounded minutes per 7 days on GitHub-hosted runners. `PASS` while the price data marks GitHub's self-hosted fee `postponed` and every rounded minute on GitHub-hosted runners belongs to a public repository or to an owner whose CI minutes were read in full (no coverage gap) and whose included plan minutes cover its whole current GitHub-hosted use, all of it Linux x64 (operator ruling 2026-11-02, hstack#3833, amended 2026-11-03: green while free): the detail keeps billed/raw, the rounded minutes per 7 days and what they would cost per month if the fee resumed. `WARN` when the fee is in force (`active`) or some rounded minutes ran on billed GitHub-hosted minutes; an owner whose plan is not read gets no credit, so its GitHub-hosted rounding is billed. `UNMEASURED` when the fee entry is missing, unpriced or has another status: it is never assumed postponed. `NA` without minutes. Facts: `ratio`, `rounded_week`, `rounded_hosted_week`, `rounded_hosted_free_week`, `fee_state`, `fee_if_resumed_monthly`, `fee_currency`, and `waiver` when the postponement made it `PASS`. |
 | `ci/runner-class/<owner>/<repo>` | `PASS` stating how each class was decided, and naming each Linux runner on no known permanent box (`linux-unplaced`: priced as Linux). `WARN` naming the unclassified runners (OS unknown: priced nowhere). |
@@ -273,14 +273,14 @@ Statuses are those of the KPI contract: `FAIL`, `UNKNOWN`, `WARN`, `UNMEASURED`,
 | `ci/agent-review/fleet` | Agent Review minutes and their share. `NA` when none was sampled. |
 | `ci/included-minutes/<owner>` | `PASS` with the plan's included minutes. `UNMEASURED` when the plan is unreadable or unpriced. |
 | `ci/github-hosted/current` | The current GitHub-hosted use. `UNMEASURED` for an image with no SKU. `NA` when there is none. |
-| `ci/hosted/<scenario>` | `PASS` with the net and gross amounts. `UNMEASURED` naming a missing SKU. |
+| `ci/hosted/<scenario>` | `PASS` with the net and gross amounts, and what the 95% sampling error of the minutes costs at the same prices (fact `sampling_error_monthly`). `UNMEASURED` naming a missing SKU. |
 | `ci/mac-wall/<owner>/<repo>` | Repositories with sampled Mac jobs. `WARN` naming the workflows whose Mac jobs were stopped at their maximum execution time with nothing failed; `PASS` when none was; `UNMEASURED` when no hit was found and a candidate was not read: an annotation read failed, or the repository has more candidates than `mac_wall_max_probes` (the row names the count; raise the key). |
 | `util/fleet` | `PASS` naming the CI boxes measured and the evidence used. `NA` with no cloud project. `UNMEASURED` when a project or a registration scan could not be read. |
 | `cloud/box/<fp>/<name>/utilisation` | Permanent `ci` boxes. The busy share of the box (any listener) and of each listener, with its unit state. `PARTIAL` in the detail when the logs cover less than the window. `UNMEASURED` naming why. Its facts state the measured span and the window in days (`span_days`, `window_days`). On a box that lent universal-pool guest slots the share is `at most`: the time a guest held a slot, its wait for a job included (fact `busy_share_upper_bound`). |
 | `cloud/box/<fp>/<name>/idle` | `WARN` when the box ran no job for `idle_days` and no other role is declared, with the saving per month. `UNKNOWN` when the evidence cannot decide (a sample, logs that begin inside the threshold, or a pool guest slot held with no job served to it). |
 | `ci/pool/<owner>/<repo>/concurrency` | Busy listeners and busy boxes per minute (p50, p90, p99, max) and the mean per hour of the day. `UNMEASURED` without the ssh probe. |
 | `ci/label/<owner>/<repo>/<label>/capacity` | `WARN` when the label is carried only by permanent boxes and its p99 concurrency reaches their running listeners. `PASS` when it is also served elsewhere or stays below over the whole window; `UNKNOWN` when it stays below on a shorter span. |
-| `cloud/throwaway/<slug>/spend` | Read from the scaler's log and its rotated files (`<log>.<stamp>.gz`) back to one day before the window. A box whose server type none of them states is not priced: the row is `UNMEASURED` and names it. Boxes per day, box-hours, billed hours, the amount, cap hits, never-registered boxes and failed creates (provider-ladder refusals, a proven creation-path JIT failure, or a name minted and then reported with no box behind it, or never named again although two ticks finish within the next hour: no box existed, named, not billed). `PARTIAL` in the detail when the log begins inside the window. Fact `monthly_upper`: the same rate with every box that ended at an unconfirmed time billed to the span's end (an end is confirmed by a ledger row, a `deleting server` line, or the reuse path's `NOT reusing box … deleting it at the billing edge`; a `FATAL handoff failure`/`FATAL usage archive` line, printed after the tick, re-reports and is no sighting), absent when the log stopped before the window's end. `UNMEASURED` without a log or a price. |
+| `cloud/throwaway/<slug>/spend` | Read from the scaler's log and its rotated files (`<log>.<stamp>.gz`) back to one day before the window. A box whose server type none of them states is not priced: the row is `UNMEASURED` and names it. Boxes per day, box-hours, billed hours, the amount, cap hits, never-registered boxes and failed creates (provider-ladder refusals, a proven creation-path JIT failure, or a name minted and then reported with no box behind it, or never named again although two ticks finish within the next hour: no box existed, named, not billed). `PARTIAL` in the detail when the log begins inside the window. Fact `monthly_upper`: the same rate with every box that ended at an unconfirmed time billed until two more ticks finished without naming it, or to the span's end (an end is confirmed by a ledger row, a `deleting server` line that no later tick contradicts by naming the box, or the reuse path's `NOT reusing box … deleting it at the billing edge`; a `FATAL handoff failure`/`FATAL usage archive` line, printed after the tick, re-reports and is no sighting), absent when the log stopped before the window's end. `UNMEASURED` without a log or a price. |
 | `cloud/warm-pool/<slug>` | `WARN` when the warm floor was idle more than 70% of the scaler's ticks over the whole window, with both monthly costs. `UNKNOWN` when the ticks cover less than the window. |
 | `ai/<provider>/usage` | `PASS` with the files read, the tokens per kind and the API-equivalent. `FAIL` naming the records that could not be read (the totals are incomplete). `NA` when the provider's home directory is absent. `UNMEASURED` when it exists but holds no usage records at all (the row says what was looked for). |
 | `ai/<provider>/model/<model>/priced` | `PASS`, or `UNMEASURED` naming the SKUs the price data lacks (their tokens are left out of every total). |
@@ -314,8 +314,8 @@ attempts count). They are read for a stratified sample:
   before any job is read. A CI workflow whose runs vary gets most of the share; a watchdog
   whose runs all take seconds gets the minimum. Within a stratum the runs are drawn at random.
 - When the plan does not fit the calls left in the account's budget, the shared sample
-  shrinks first. Next, the take-all strata fold back into their workflows. Last, the
-  heaviest strata get one run each.
+  shrinks first. Next, the take-all strata fold back into their workflows. Last, each
+  stratum gets one run, the heaviest first, and the calls left over buy more runs.
 - Small repositories get their full plan first (max-min fair shares).
 - A run whose jobs cannot be read drops out of the sample; it is never read as zero.
 
@@ -323,6 +323,16 @@ The totals are scaled up per stratum. The error bar is a 95% interval, built fro
 t at the Welch-Satterthwaite degrees of freedom. A stratum's variance never drops below
 `mean^2 / n`, so a small sample of alike runs never claims an exact total. The selection is
 seeded by the repository and the window end, so an `--offline` replay reads the same runs.
+
+**A run is read once.** A live report keeps the jobs it read in `<snapshot_dir>/ci-jobs/`, one
+file per repository, readable by the operator alone. The next report takes them from there at
+no call while GitHub lists the run with the same `updated_at` (a re-run changes it), and spends
+its budget on runs it has not seen. So a report made every day or two completes a sample that
+no single budget covers, and the row stops being `WARN` for that reason. Each run has one fixed
+place in a random order, and a sample is always the first runs of that order. A kept run does
+not enter the sample out of turn, which would favour the older runs. Such a report never folds the
+long runs back: what it can pay is a part of the complete sample. Runs created more than 14
+days ago leave the files. Deleting the folder is safe: the next report reads the runs again.
 
 **Minutes.** A job's raw minutes are its wall time on the runner. Its billed minutes are
 that time rounded UP to a whole minute (GitHub's rule). A job that no runner picked up is
@@ -579,8 +589,8 @@ It never acts: a deletion or a knob change names the command for the operator.
 | `idle-box` | `cloud/box/<fp>/<name>/idle` | `WARN`: delete the box, with its monthly saving, after repointing its runner registrations and every reference `git grep -n -w <box>` finds in the consumer repositories. `UNKNOWN` when idleness is not established. |
 | `warm-pool` | `cloud/warm-pool/<slug>` and the MEASURED `cloud/throwaway/<slug>/spend` | `WARN`: lower `min_warm` to the mean busy part of the floor, rounded up. The saving is at most the slug's measured spend; with no measured spend it is `not measured` (the two monthly bounds of the warm-pool row are never used as a saving). |
 | `mac-wall` | `ci/mac-wall/<owner>/<repo>` | `WARN`: shard the named workflows onto Linux boxes. |
-| `break-even` | `cloud/box/<fp>/<name>/utilisation`, `ci/label/.../capacity` | Busy hours x the type's hourly price (a lower bound: no boot wait, hour rounding or IPv4) vs the monthly price. A box serving a label that only permanent boxes carry at its p99 stays permanent (scale-up latency is not measured). A box serving a label whose capacity row is `UNMEASURED` or `UNKNOWN` is `UNKNOWN`, never "delete it": that label's p99 was never counted. A busy share measured over less than the window (the listener logs begin inside it) is still used: the row says `PARTIAL` with the span in days, and its falsifier names the days no log covers. A share that is an upper bound (pool guest slots) can show on-demand cheaper, never permanent: `UNKNOWN` then. `UNKNOWN` when that span is under one day, or when an input is missing: the row names which one (the busy share, the hourly price of the server type, or the monthly price of the box). |
-| `hosted` | the `ci-<scenario>` lines, self-hosted cloud and declared hardware costs, and `ci-agent-review` AI lines | Compare floors and ceilings in the self-hosted currency using sourced exchange rates. Unread plan allowances lower a scenario's floor; unclassified minutes, coverage gaps or unpriced review costs leave its ceiling open. PASS requires every hosted floor at or above the self-hosted CEILING: the floor plus each partial throwaway spend's `monthly_upper` above its `monthly`. A legacy-risk WARN with `upper_bound` 1 is not a ceiling gap; a partial spend with no `monthly_upper` is; WARN requires a hosted ceiling below the self-hosted floor. Otherwise UNKNOWN. Undeclared hardware names `self_hosted_hardware` and a break-even threshold. Old reports without bound facts require remeasurement. |
+| `break-even` | `cloud/box/<fp>/<name>/utilisation`, `ci/label/.../capacity` | Busy hours x the type's hourly price (a lower bound: no boot wait, hour rounding or IPv4) vs the monthly price. A box serving a label that only permanent boxes carry at its p99 stays permanent, however busy it is (scale-up latency is not measured), and so does a box whose guests served a pool tier of which no throwaway box served a job in the window. A box serving a label whose capacity row is `UNMEASURED` or `UNKNOWN` is `UNKNOWN`, never "delete it": that label's p99 was never counted. A busy share measured over less than the window (the listener logs begin inside it) is still used: the row says `PARTIAL` with the span in days, and its falsifier names the days no log covers. A share that is an upper bound (pool guest slots) can show on-demand cheaper, never permanent: `UNKNOWN` then, unless the box stays for what only permanent boxes serve. `UNKNOWN` when that span is under one day, or when an input is missing: the row names which one (the busy share, the hourly price of the server type, or the monthly price of the box). |
+| `hosted` | the `ci-<scenario>` lines, self-hosted cloud and declared hardware costs, and `ci-agent-review` AI lines | Compare floors and ceilings in the self-hosted currency using sourced exchange rates. Unread plan allowances and the sampling error of the minutes lower a scenario's floor, and the error raises its ceiling; unclassified minutes, coverage gaps or unpriced review costs leave its ceiling open. PASS requires every hosted floor at or above the self-hosted CEILING: the floor plus each partial throwaway spend's `monthly_upper` above its `monthly`. A legacy-risk WARN with `upper_bound` 1 is not a ceiling gap; a partial spend with no `monthly_upper` is; WARN requires a hosted ceiling below the self-hosted floor. Otherwise UNKNOWN. Undeclared hardware names `self_hosted_hardware` and a break-even threshold. Old reports without bound facts require remeasurement. |
 | `rounding-waste` | `ci/rounding-waste/fleet` | `PASS` "No action while the self-hosted fee is postponed" when the row carries the `postponed-fee` waiver (wrong if GitHub resumes the fee or the rounded minutes run on GitHub-hosted runners beyond the included plan minutes); `WARN`: merge seconds-long control jobs when the row is `WARN`; `UNMEASURED` when the row is. |
 | `self-hosted-fee` | `ci/hosted/self-hosted-fee` | `PASS`: the exposure if GitHub's postponed fee resumes. |
 | `ai-subscription` | `ai/<provider>/subscription-utilisation` | The row's verdict, as a recommendation. |
@@ -643,6 +653,33 @@ platform_cost:
   2; 75 after all 6 attempts were refused, and nothing is filed, so the next week retries),
   and 3 when the issue could not be written. The rolling-issue writes live in
   `hstack.platform_cost_weekly`, outside the read-only `hstack.platform_cost` package.
+
+### Nightly CI read (`daily_ci_calls`)
+
+The CI rows are estimates from a sample of runs, and a week of a busy fleet wants more job reads
+than one report may make: 9,283 on 27 December 2026, of which a report with 1,500 calls paid 452
+after its listings. The jobs a report reads are kept (see "Sampling"), so reads on the other
+nights complete the sample that the weekly report then finds.
+
+```yaml
+platform_cost:
+  weekly_snapshot: {enabled: true, weekday: sun, hour: 4, daily_ci_calls: 3000}
+```
+
+- The timer then runs `run --nightly` every night at `hour`. **Run `hstack platform-cost-weekly install`
+  again after setting it or removing it:** the installed unit decides which nights run and whether they
+  are nightly runs. Until then a weekly unit makes its weekly report and nothing more. A nightly unit
+  whose setting was removed makes the report when it is due; on the other nights it reads and publishes
+  nothing, names the command to run and exits 2.
+- On `weekday` it makes the full report as before. A host that slept through its weekday, or was
+  refused on it, reports on the next night: the report is due until one was made since that weekday.
+- On every other night it runs `hstack platform-cost --sources ci --api-budget <daily_ci_calls>`.
+  That appends no snapshot and writes no issue and no page; its report is `latest-ci-read.md`
+  beside `snapshots.json`.
+- The number is gh calls per account. A night starts only with `daily_ci_calls` plus `api_reserve`
+  calls left in the hour, and a refusal is retried the same night like the weekly one, in the timer
+  log only. A seventh of the week's runs leaves the window each day, so a number that pays the
+  listings and a seventh of the wanted reads keeps a complete sample complete.
 
 ### Weekly board page destination
 

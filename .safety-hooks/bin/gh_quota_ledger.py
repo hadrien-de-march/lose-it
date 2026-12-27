@@ -69,8 +69,8 @@ from gh_quota_credential import credential_class, ledger_fields, login_tag  # no
 
 KEEP_HOURS = 48
 PAGINATED_CALLS = 2  # a paginated line without ``requests``, like the board's ``gh_callers.PAGINATED_CALLS``
-CACHE_OUTCOMES = {*"hit-304 hit-floor miss bypass damaged store-error credential-unresolved unavailable hit-porcelain "
-                   "shadow-same shadow-differ shadow-miss shadow-old shadow-voided shadow-unkept".split()}
+CACHE_OUTCOMES = frozenset(
+    "hit-304 hit-floor miss bypass damaged store-error credential-unresolved unavailable".split())
 CACHE_CAUSES = {"corrupt-json", "schema", "base64", "checksum", "permission", "oserror", "timeout",
                 "exit-nonzero", "empty-credential", "execution", "oversize", "future-mtime", "import-error"}
 MAX_FIELD_CHARS = 300

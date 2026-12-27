@@ -26,7 +26,7 @@ from functools import lru_cache
 
 from _deferral_theme_sections import THEME_TITLE_RE, ThemeSectionError
 from _deferral_theme_sections import repo_permission as theme_repo_permission
-from _own_pr_review_state_bound import depth_needed, read_review_round
+from _own_pr_review_state_bound import depth_needed, named_sections, read_review_round
 from _own_pr_review_state_fetch import (
     _closing_issue_targets,
     _fetch_closing_issue_title,
@@ -258,21 +258,22 @@ def is_theme_title(title: str) -> bool:
 
 
 def followup_parents(
-    own_repo: str | None, title: str, trackers: list[Tracker], bodies: Mapping[TrackerRef, str]
+    pr_data: JsonObject, repo: str | None, trackers: list[Tracker], bodies: Mapping[TrackerRef, str]
 ) -> list[TrackerRef]:
     """The parents a follow-up names: a per-parent tracker's ``from #<p>``, and a theme tracker's section parents.
 
-    With no theme tracker this is :func:`parent_refs` unchanged (the per-parent path). A theme tracker's
-    parents are its counted sections' (read from its :func:`theme_tracker_body`, in its own repository).
-    With a theme tracker the PR title is never read: a theme follow-up is titled after its TRACKER
-    (``Follow-up MEDIUMs from #<tracker>``), so its ``#<n>`` is an issue, not a parent. A theme tracker
-    with no counted section makes the whole result empty, so the depth is unknown and fails closed, even
-    beside a tracker that names a parent.
+    With no theme tracker this is :func:`parent_refs` unchanged. A theme tracker's parents are its counted sections'
+    (:func:`theme_tracker_body`); when it holds any section of :func:`named_sections`, only those: a section this
+    follow-up does not cover says nothing of its depth. The PR title is then never read (it names the TRACKER, no
+    parent). A theme tracker with no counted section empties the result: an unknown depth fails closed.
     """
+    own_repo = _pr_repo(pr_data, repo)
     themed = [(ref, t) for ref, t in trackers if is_theme_title(t)]
     if not themed:
-        return parent_refs(own_repo, title, trackers)
-    sections = [theme_body_parents(bodies[ref]) for ref, _ in themed]
+        return parent_refs(own_repo, str(pr_data.get("title") or ""), trackers)
+    named = named_sections(pr_data) or frozenset()
+    counted = [theme_body_parents(bodies[ref]) for ref, _ in themed]
+    sections = [[p for p in parents if p in named] or parents for parents in counted]
     if not all(sections):  # a theme tracker that names no parent makes the depth unknown, whatever its siblings name
         return []
     legacy = [(ref, t) for ref, t in trackers if not is_theme_title(t)]
@@ -375,8 +376,7 @@ def annotate_followup(
 
     The inventory is read for every verdict of a follow-up (clean PASS and section-less verdicts included); the depth
     only for a deferrable MEDIUM-only verdict. The parent is resolved by the SAME resolver, in its tracker's repository.
-    A failed ``gh`` read is a loud ``SystemExit``, never a silent depth of 1; a theme tracker is read via
-    *fetch_theme_body*, by default :func:`fetch_theme_tracker_body` asking each author's permission once per run.
+    A failed ``gh`` read is a loud ``SystemExit``, never a silent depth of 1. *fetch_theme_body* reads theme trackers.
     """
     permissions = lru_cache(maxsize=None)(repo_permission)
     theme_body = fetch_theme_body or (lambda ref: fetch_theme_tracker_body(ref, permissions=permissions))
@@ -394,6 +394,6 @@ def annotate_followup(
     round_no = read_review_round(publications, head).number
     if not depth_needed(grades, _review_counts(body), followup_context(pr_data), round_no):
         return
-    parents = followup_parents(_pr_repo(pr_data, repo), str(pr_data.get("title") or ""), trackers, bodies)
+    parents = followup_parents(pr_data, repo, trackers, bodies)
     probe = _parent_is_followup(parents, titles_key, is_tracker, is_followup, fetch_title)
     pr_data[CHAIN_DEPTH_KEY] = chain_depth(parents, probe)

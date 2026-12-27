@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,7 +30,7 @@ import deploy_evidence_config
 from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, archive_changes, archive_readers, gate_starvation
-from check_platform import gate_starvation_watch, gh_floor_stop, gh_throttle, kpi_config, kpi_schedule
+from check_platform import gate_starvation_watch, gh_floor_stop, gh_throttle, kpi_config, kpi_schedule, live_reading
 from check_platform import machine_watch, main_red_watch, open_rows_ping, programme_ping
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
@@ -72,7 +73,7 @@ def _parse_args(argv: list[str] | None, names: list[str] | None = None) -> argpa
     parser.add_argument("--archive", action="store_true", help="also publish this run as a completed archive reading")
     archive_readers.add_options(parser)
     parser.add_argument("--archive-tick", action="store_true", help="the scheduled archiver: a guarded full "
-                        "non-live board, archived; exit 75 when deferred")
+                        "board, archived, live once a day when kpi.live_from is set; exit 75 when deferred")
     parser.add_argument("--print-schedule", action="store_true", help="print the launchd agent of --archive-tick")
     args = parser.parse_args(argv)
     _refuse_mode_options(parser, args)
@@ -114,7 +115,7 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
         api_budget.note_rows(ctx.gh, name, rows)
         out[name] = rows
     # Last: it compares every section's rows, as the board shows and archives them.
-    return archive_changes.added(ctx, {name: out[name] for name in names})
+    return archive_changes.added(ctx, live_reading.carried(ctx, {name: out[name] for name in names}))
 
 
 def not_ready(ctx: Context) -> str:
@@ -246,6 +247,21 @@ def _machine_watches(evidence: EvidenceConfig, board: board_config.BoardConfig, 
     return used, disk_tick(folder, stored, board.room_listeners), share_tick(folder, ctx, board.room_listeners)
 
 
+def archive_tick(now: datetime, evidence: EvidenceConfig, board: board_config.BoardConfig,
+                 settings: kpi_config.KpiSettings, runner: GhRunner) -> int:
+    """The scheduled reading itself, live once a day where ``live_from`` is set."""
+    folder, names = archive.directory(state_dir(board, Path.home())), list(board_registry(SECTIONS, board.sections))
+
+    def live_run() -> Callable[[], int] | None:
+        readings = archive.readings_of(folder, evidence.repo)
+        due = live_reading.due(readings, settings.live_from, board.timezone, now, names)
+        return (lambda: main(["--archive", "--live"])) if due else None
+
+    return kpi_schedule.locked_tick(
+        folder, now, settings, board.timezone, account_refusal(evidence, offline=False),
+        lambda: kpi_schedule.read_quota(runner), lambda: main(["--archive"]), names, live_run=live_run)
+
+
 def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
     the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
@@ -256,10 +272,7 @@ def tick_main(now: datetime, repo_root: Path) -> int:
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
         runner = pinned_gh(evidence.github_login)
-        code = kpi_schedule.locked_tick(
-            archive.directory(state_dir(board, Path.home())), now, settings, board.timezone,
-            account_refusal(evidence, offline=False), lambda: kpi_schedule.read_quota(runner),
-            lambda: main(["--archive"]), list(board_registry(SECTIONS, board.sections)))
+        code = archive_tick(now, evidence, board, settings, runner)
     except (deploy_evidence_config.EvidenceConfigError, board_config.BoardConfigError, OSError, ValueError,
             KeyError, TypeError) as exc:
         print(f"check-platform --archive-tick: FAILED: {exc}", file=sys.stderr)

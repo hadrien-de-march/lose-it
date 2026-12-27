@@ -11,6 +11,10 @@ wrote 66 GB, and on a loaded host one save took 20 s. Two rules bound that cost:
   key), so the entries of another configuration are kept one day, for a second checkout on the same host, and this
   configuration's seven. Before, each configuration change left a full copy behind for a week: 120 of those 132 MB.
 
+- **Size.** Each save leaves out the answers over :data:`ANSWER_MAX_BYTES`, those it found in the file too, and names
+  them on stderr; the run keeps them in memory. On 2026-12-27 a
+  few such answers, 14 MB each, had made another repository's file 1.58 GB, and each run that opened it took 6 GB.
+
 Two boards of one host may run at once. A save first takes in what another board saved since this one read the file (the
 newer of two answers to one key wins), so neither erases what the other paid GitHub calls for, and leaves out what that
 board dropped. A file that broke meanwhile is refused at every save until it is repaired, never written over.
@@ -21,6 +25,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -35,6 +40,8 @@ CACHE_RETENTION_SECONDS: Final = 7 * 86400
 OTHER_SCOPE_RETENTION_SECONDS: Final = 86400
 #: The board run's spacing: after a save, fifty times its cost before the next one.
 RUN_SAVE_GAP: Final = 50.0
+#: UNVALIDATED: judged. The largest answer of hstack's own board was 0.42 MB on 2026-12-27, over 7,644 of them.
+ANSWER_MAX_BYTES: Final = 1_000_000
 
 Entry = dict[str, object]
 
@@ -60,6 +67,17 @@ def cache_entries(raw: object, path: Path) -> dict[str, Entry]:
     return entries
 
 
+def too_large(texts: dict[str, str], known: set[str]) -> set[str]:
+    """The keys whose entry, as JSON, is over what the file takes; those not in ``known`` are said on stderr."""
+    found = {key for key, text in texts.items() if len(text) > ANSWER_MAX_BYTES}
+    for key in sorted(found - known):
+        print(f"check-platform: the answer {key[:200]} is {len(texts[key])} bytes, over the {ANSWER_MAX_BYTES} the "
+              "cache file takes: this run uses it, the next one reads it again. Let its reader keep only what "
+              "the row needs",
+              file=sys.stderr)
+    return found
+
+
 class AnswerCache:
     """The entries of ``path``, read once; ``now`` stamps and ages them. A ``read_only`` one, an offline run's, drops
     and saves nothing: it measures no answer, and a save would lose the old ones the run is asked to show."""
@@ -81,6 +99,8 @@ class AnswerCache:
         self._seen: tuple[int, int, int] | None = None
         self._dropped: dict[str, float] = {}
         self._written: set[str] = set()
+        #: The answers the last save left out as too large: in memory only, so no other board dropped them.
+        self._too_large: set[str] = set()
 
     def _stamp(self) -> tuple[int, int, int] | None:
         try:
@@ -113,7 +133,7 @@ class AnswerCache:
         if self._stamp() == self._seen:
             return
         disk = self._read()
-        for key in mine.keys() - disk.keys() - self._written:
+        for key in mine.keys() - disk.keys() - self._written - self._too_large:
             del mine[key]
         for key, entry in disk.items():
             held, at = mine.get(key), float(str(entry["at"]))
@@ -170,11 +190,14 @@ class AnswerCache:
     def _replace(self, kept: dict[str, Entry]) -> None:
         # One temporary file per process: a board that died while saving leaves nothing another one writes into.
         tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
+        texts = {key: json.dumps(entry) for key, entry in kept.items()}
+        left_out = too_large(texts, self._too_large)
+        lines = (f"{json.dumps(key)}: {text}" for key, text in texts.items() if key not in left_out)
         try:
-            tmp.write_text(json.dumps(kept), encoding="utf-8")
+            tmp.write_text("{" + ", ".join(lines) + "}", encoding="utf-8")
             os.replace(tmp, self._path)
         finally:
             tmp.unlink(missing_ok=True)
-        self._seen = self._stamp()
+        self._seen, self._too_large = self._stamp(), left_out
         self._dropped.clear()
         self._written.clear()

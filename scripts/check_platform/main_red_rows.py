@@ -12,7 +12,7 @@ before. These rows only read that record, so the board, the issue and the room p
   in that time and no run of it names that one in its title (it was never started on it). UNKNOWN when one has waited
   over 3 h, UNMEASURED while no run has succeeded, NA when the workflow is not installed.
 
-Guard tests: tests/test_check_platform_main_red.py
+Guard tests: tests/test_check_platform/test_check_platform_main_red.py
 """
 
 from __future__ import annotations

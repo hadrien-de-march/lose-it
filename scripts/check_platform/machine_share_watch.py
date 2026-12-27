@@ -25,7 +25,7 @@ The watch is off without a room, said on stderr, and where no actor budget is de
 removes the state file, unread: nobody sees how the open episodes end, and an old ``told`` would silence the next one.
 So a project still over its share when the watch is on again is posted once more, at the second measure it then reads.
 
-Guard tests: tests/test_check_platform_machine_share_watch.py
+Guard tests: tests/test_check_platform/test_check_platform_machine_share_watch.py
 """
 
 from __future__ import annotations

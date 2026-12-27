@@ -171,6 +171,10 @@ decision derives from live listings, so two ticks converge.
    (`~/.<slug>/`, override `<PREFIX>_HCLOUD_LOCK_FILE`). Every bound is computed
    from a listing read at the top of a tick, so two overlapping ticks would each
    provision up to the full headroom: the caps would double instead of compose.
+   Under the lock the hourly ceiling is read again from the installed tick
+   script, or from its settings (`hcloud_ci_scaler_ceiling_lock.py`): a tick
+   started with another value, or one that cannot read it, exits 1 and says
+   why, before it touches a box. The next tick uses the new value.
    A tick that finds the lock held does nothing and exits 0. `flock`, not a pid
    file, so a crashed tick cannot wedge the timer. `--dry-run` takes no lock.
 2. **Token.** `HCLOUD_TOKEN`, else the file named by `<PREFIX>_HCLOUD_TOKEN_FILE`,
@@ -943,8 +947,9 @@ that path, and starts the script there as `runner`, in a transient systemd unit 
 `RUNNER_WORKSPACE` and `RUNNER_TOOL_CACHE` set as in a job. The unit ends after 10 min at most, with every process
 the script left behind, and the checkout is removed. A warm-up only saves time, so it never fails a build: its exit
 status is `warm_caches` in the build's record, and a failure is a `WARNING` line with its whole output in the build's
-log. The script comes from hstack's tag, so the setting serves a pool that runs hstack's own jobs. It should empty its
-stores first: each image is built from the previous one. Without the setting the builder runs nothing, and the rendered
+log. The script comes from hstack's tag, so the setting serves a pool that runs hstack's own jobs. hstack's script also
+puts one Node 20 build into the runner's tool cache, where `actions/setup-node` finds it, for the repositories of the
+pool with a frontend. A script should empty its stores first: each image is built from the previous one. Without the setting the builder runs nothing, and the rendered
 configuration does not change; the file `hstack_pool_mirror_image_warm.py` is rendered in any case, because the builder
 imports it.
 
@@ -1301,6 +1306,11 @@ python3 scripts/hcloud_ci_scaler.py --json      # one machine-readable tick summ
 journalctl -u <slug>-hcloud-ci-scaler.service -f
 ```
 
+The last line ends with the GitHub listing pages read since the tick before, the
+re-feed loop's included, and how many answered 304: an unchanged page spends
+none of the login's hourly quota. `--json` carries both under `listing_cost`
+(`answered`, `not_modified`).
+
 Every log line names the server, runner or job it is about, and each probed
 box's phase and jobs served. Exit codes: `0` a clean tick (including "lock
 held", and a tick whose only failures were one box's own, its `BOX FAILURE`
@@ -1314,6 +1324,7 @@ failure (the reason is on stderr), `2` a usage error, `3` a BLIND tick: the GitH
 | --- | --- |
 | `--max-ephemeral` | `max_ephemeral` |
 | `--max-hourly-eur` | `spend_ceiling_eur_per_day / 24` |
+| `--ceiling-source` | the installed tick script passes itself, unless `--max-hourly-eur` is given to it by hand; without both flags the `--settings` file is read again under the lock |
 | `--grace-minutes` | 10 |
 | `--billing-retain-minute` | 55 |
 | `--follow-seconds` | 45 (0 = no follow loop; hstack#5753) |
@@ -1334,6 +1345,8 @@ not a ceiling.
 | Symptom | Cause | What to do |
 | --- | --- | --- |
 | lock held, tick exits 0 | the previous tick is still working | nothing; a holder pid that never changes is a wedged process, not a wedged lock |
+| `the spend ceiling changed before this tick held its lock`, exit 1 | the installed ceiling moved while the tick was starting | nothing: the next tick uses the declared value |
+| `WARN ... conditional cache ...; reading ... in full instead` | a saved listing page was damaged | nothing: the page is read in full, and the saved copy is replaced |
 | `BLIND since ...`, exit 3 | the scaler's GitHub login is out of quota | nothing on the scaler, which resumes at the reset; find what spends the login's quota (`gh api rate_limit`), see [When the GitHub quota runs out](#when-the-github-quota-runs-out) |
 | `no provider token` | token unset and the token file absent | step 2 above |
 | token file mode refused | the file is readable by others | `chmod 600` it |

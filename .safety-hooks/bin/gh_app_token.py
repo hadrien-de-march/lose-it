@@ -346,8 +346,8 @@ def path_owner(named: Sequence[str], gh_args: Sequence[str], env: Mapping[str, s
     """The owner a path names, ``{owner}/{repo}`` and ``:owner/:repo`` filled as gh fills them; ``""`` in doubt."""
     if not any(sign in part for part in named for sign in "{:"):
         return named[0].lower()
-    from gh_porcelain_repo import _PLACEHOLDER_PAIRS, resolved_repo
-    repo = resolved_repo(gh_args, env) if list(named) in _PLACEHOLDER_PAIRS else None
+    from gh_call_repo import PLACEHOLDER_PAIRS, resolved_repo
+    repo = resolved_repo(gh_args, env) if list(named) in PLACEHOLDER_PAIRS else None
     return repo[1].split("/")[0] if repo is not None and repo[0] == "github.com" else ""
 
 

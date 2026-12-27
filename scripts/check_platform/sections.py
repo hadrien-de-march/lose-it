@@ -6,7 +6,8 @@ finds the modules by their ``PLACE = <number>`` line, so a new one edits no file
 the places.
 
 A module without the line is not on the board by itself: another one calls it, or it is a part of one.
-``tests/test_check_platform_board_modules.py`` refuses a module that has ``collect`` and neither the line nor a caller.
+``tests/test_check_platform/test_check_platform_board_modules.py`` refuses a module that has ``collect`` and neither
+the line nor a caller.
 
 A new section is one name in :data:`ORDER`. ``cli.py``, ``render.py``, ``rows.py`` and ``context.py`` read
 :data:`SECTIONS` and never name a section. A section only ONE repository needs is not added here: that repository

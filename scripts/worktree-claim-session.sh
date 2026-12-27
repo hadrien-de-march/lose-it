@@ -192,6 +192,37 @@ _wc_few_files() (
   "$@"
 )
 
+# The process number a claim records as the holder of its slot: the caller, or 0, the readers' "no caller pid", when
+# that caller has already ended. A process whose parent ended is handed to process 1, which never holds a slot: a
+# recorded 1 kept the slot for ever and left every clean-up sweep that met it INCOMPLETE.
+_claim_holder_pid() {
+  local pid="${HSTACK_WORKTREE_MUTATION_CALLER_PID:-${PPID:-0}}"
+  [[ "$pid" != 1 ]] || pid=0
+  echo "$pid"
+}
+
+# Record the caller of a heartbeat as the holder of the slot at $1. A caller that has already ended names nobody, so a
+# recorded holder stays recorded unless it is proven gone: one whose probe fails (status 2, with its cause as a
+# warning) may still run. A marker with no process number above 1 names no holder.
+_claim_refresh_holder() {
+  local file="$1/.hstack-claim-pid" pid recorded alive=0
+  pid="$(_claim_holder_pid)"
+  if [[ "$pid" == 0 && -f "$file" ]]; then
+    if ! recorded="$(tr -d '[:space:]' < "$file")"; then
+      echo "ERROR: cannot read GC holder marker at $file" >&2
+      return 1
+    fi
+    if [[ "$recorded" =~ ^[0-9]+$ && "$recorded" -gt 1 ]]; then
+      _pid_alive_with_start "$recorded" "" || alive=$?
+      if [[ "$alive" -ne 1 ]]; then return 0; fi
+    fi
+  fi
+  if ! echo "$pid" > "$file"; then
+    echo "ERROR: failed to refresh GC holder marker at $file" >&2
+    return 1
+  fi
+}
+
 # The marker files a claim writes into every slot (worktree-claim-prepare.sh, _claim_stamp_session).
 # src/hstack/claim_marker_exclude.py CLAIM_MARKER_FILES mirrors this list for `hstack sync` (hstack#6564); a test pins it.
 _CLAIM_MARKER_FILES=".hstack-session-token .hstack-claim-pid"

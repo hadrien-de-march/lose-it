@@ -120,11 +120,23 @@ def _records(snapshot: dict[str, object], number: int) -> list[dict[str, object]
     ]
 
 
+def digest_tool(*copies: Path) -> Path:
+    """The first copy of the review script whose parser has the digest mode; a repository's own copy may lack it.
+
+    The merge gates choose it the same way (``disposition_digest_tool_path``).
+    """
+    mode = re.compile(r"^[ \t]*--disposition-issue-digest\)", re.MULTILINE)
+    for copy in copies:
+        if copy.is_file() and mode.search(copy.read_text(encoding="utf-8")):
+            return copy
+    named = ", ".join(str(copy) for copy in copies)
+    raise DispositionError(f"no copy of the review script has --disposition-issue-digest: {named}")
+
+
 def _issue_digests(issue: dict[str, object]) -> set[str]:
     """Use the review publisher's canonical digest, including its state field."""
-    script = Path(__file__).with_name("agent-review.sh")
-    if not script.is_file():
-        script = Path(__file__).resolve().parents[1] / ".github" / "agent-review.sh"
+    here = Path(__file__)
+    script = digest_tool(here.with_name("agent-review.sh"), here.resolve().parents[1] / ".github" / "agent-review.sh")
     digests: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="disposition-evidence-") as directory:
         payload = Path(directory) / "issue.json"

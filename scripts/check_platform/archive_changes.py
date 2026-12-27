@@ -121,10 +121,11 @@ def build(ctx: Context, sections: Mapping[str, Sequence[Row]]) -> Row:
 def added(ctx: Context, sections: dict[str, list[Row]]) -> dict[str, list[Row]]:
     """The board of ``sections``: repeated row ids replaced (``without_repeated_ids``) and, when the run has the
     ``archive`` section, this row at its end. The row's place is held while the ids are checked, so a declared section
-    that uses its id is replaced BEFORE the comparison, which then sees the rows the board shows and archives."""
+    that uses its id is replaced BEFORE the comparison, which then sees the rows the board shows and archives. It is
+    held as PASS: an NA row would give way to the declared one."""
     if SECTION not in sections:
         return without_repeated_ids(sections, ctx.board.sections)
-    held = Row(ROW, SECTION, Status.NA, "not compared yet", TARGET)
+    held = Row(ROW, SECTION, Status.PASS, "not compared yet", TARGET)
     board = without_repeated_ids({**sections, SECTION: [*sections[SECTION], held]}, ctx.board.sections)
     others = {**board, SECTION: [row for row in board[SECTION] if row is not held]}
     return {**others, SECTION: [*others[SECTION], build(ctx, others)]}

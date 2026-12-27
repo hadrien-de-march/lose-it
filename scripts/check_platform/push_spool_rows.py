@@ -13,12 +13,13 @@ otherwise, with the count per final state.
 that no worker started yet counts at its age, so a jammed spool never reads fast. WARN when the 90th percentile is over
 ``push_spool.queue_p90_minutes``; NA when the window holds no request.
 
-Both are NA when the repository has no spool, turned it off (``push_spool.enabled: false``) or never used it here;
-UNKNOWN, naming the cause, when the configuration cannot be read.
+Both are NA when the repository has no spool or a ``scripts/push_spool.py`` of its own, turned it off
+(``push_spool.enabled: false``) or never used it here; UNKNOWN, naming the cause, when the configuration cannot be read.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import math
 from collections import Counter
 from collections.abc import Sequence
@@ -73,13 +74,14 @@ def _read(ctx: Context) -> Read | str:
     config = ctx.repo_root / ".hstack.yaml"
     if not config.is_file():
         return f"{config.name} is absent: this repository has no push spool"
-    try:
-        from push_spool.config import load  # scripts/, only where the board runs
-        from push_spool.store import Spool, entries
-    except ModuleNotFoundError as exc:
-        if exc.name != "push_spool":
-            raise
+    found = importlib.util.find_spec("push_spool")
+    if found is None:
         return "scripts/push_spool is absent: this repository has no push spool"
+    if found.submodule_search_locations is None:
+        return f"{found.origin} is a script of this repository's own, not the package scripts/push_spool"
+    from push_spool.config import load  # scripts/, only where the board runs
+    from push_spool.store import Spool, entries
+
     settings, repo = load(config)
     spool = Spool(repo.folder(ctx.home))
     if not settings.enabled:

@@ -57,7 +57,7 @@ WARN_SHARE = 0.5
 #: Up to this part of its hourly allowance a login has room, whoever made its calls.
 WARN_USE = 0.5
 #: Cache outcomes that sent nothing GitHub counts (``hit-floor``: no request; ``hit-304``: a free revalidation).
-FREE_OUTCOMES = frozenset({"hit-floor", "hit-304", "hit-porcelain"})
+FREE_OUTCOMES = frozenset({"hit-floor", "hit-304"})
 #: Endpoints outside the REST core bucket: GraphQL has its own, and ``rate_limit`` is free (hstack#4879).
 FREE_ENDPOINTS = frozenset({"graphql", "rate_limit"})
 #: The ONE table of how gh reaches GitHub per metered command (hstack#4879). ``gh api`` is judged by its endpoint

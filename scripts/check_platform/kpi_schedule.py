@@ -1,8 +1,9 @@
 """``scripts/check-platform --archive-tick``: the scheduled archived reading that ``--kpi`` answers from.
 
 Ported from a consumer's reference implementation (the reference-port programme, row a30b). A tick runs the full
-board WITHOUT ``--live`` (no production read) and archives it, under guards of its own; every deferral exits
-:data:`EXIT_DEFERRED` (75) naming its reason on stderr, so the scheduler simply tries again at the next tick:
+board WITHOUT ``--live`` (no production read; where ``live_from`` is set, the first tick of the day from then on reads
+live: ``live_reading.py``) and archives it, under guards of its own; every deferral exits :data:`EXIT_DEFERRED` (75)
+naming its reason on stderr, so the scheduler simply tries again at the next tick:
 
 * **single instance**: a kernel lock (``kpi-archive.lock`` in the archive directory), taken without waiting;
 * **quiet windows**: no tick starts inside a declared ``check_platform.kpi.quiet_windows`` window (none by default);
@@ -103,8 +104,9 @@ def _admission(now: datetime, settings: KpiSettings, timezone: str, refusal: str
     return floor_admission(quota, settings.quota_floor_percent), quota
 
 
-def archive_once(archive_dir: Path, run_board: Callable[[], int], sections: list[str]) -> dict[str, object]:
-    """One full non-live board, archived; the one new completed snapshot, or a named :class:`ValueError`."""
+def archive_once(archive_dir: Path, run_board: Callable[[], int], sections: list[str], *,
+                 live: bool = False) -> dict[str, object]:
+    """One full board, ``live`` or not, archived; the one new completed snapshot, or a named :class:`ValueError`."""
     known = {row["archive"] for row in archive.read_history(archive_dir)}
     # The board's own table is the archive's content; printing it every tick would only grow the log.
     with open(os.devnull, "w", encoding="utf-8") as sink, contextlib.redirect_stdout(sink):
@@ -114,14 +116,16 @@ def archive_once(archive_dir: Path, run_board: Callable[[], int], sections: list
         raise ValueError(f"the board (exit {code}) added {len(added)} completed archives, not exactly one; "
                          "read the error above")
     payload = archive.read_snapshot(archive_dir, added[0])
-    if payload["live"] is not False or payload["offline"] is not False or payload["sections"] != sections:
-        raise ValueError(f"archive {added[0]['archive']} is not a full online non-live board")
+    if payload["live"] is not live or payload["offline"] is not False or payload["sections"] != sections:
+        raise ValueError(f"archive {added[0]['archive']} is not a full online {'live' if live else 'non-live'} board")
     return payload
 
 
 def locked_tick(archive_dir: Path, now: datetime, settings: KpiSettings, timezone: str, refusal: str,
-                read_quota: Callable[[], Quota], run_board: Callable[[], int], sections: list[str]) -> int:
-    """The tick under its kernel lock: 75 when deferred, 0 when exactly one reading was archived."""
+                read_quota: Callable[[], Quota], run_board: Callable[[], int], sections: list[str], *,
+                live_run: Callable[[], Callable[[], int] | None] = lambda: None) -> int:
+    """The tick under its kernel lock: 75 when deferred, 0 when exactly one reading was archived. ``live_run`` is asked
+    under the lock, so of two ticks only one runs the day's live board: it returns that run when it is due."""
     archive_dir.mkdir(parents=True, exist_ok=True)
     with (archive_dir / LOCK_NAME).open("a") as lock:
         try:
@@ -133,7 +137,8 @@ def locked_tick(archive_dir: Path, now: datetime, settings: KpiSettings, timezon
         if reason:
             print(f"kpi archive deferred: {reason}", file=sys.stderr)
             return EXIT_DEFERRED
-        payload = archive_once(archive_dir, run_board, sections)
+        live = live_run()
+        payload = archive_once(archive_dir, live or run_board, sections, live=live is not None)
         calls = payload.get("github_calls")
         counted = calls.get("counted", "?") if isinstance(calls, dict) else "?"
         published = f"kpi archive {payload['archive_name']}: {counted} counted GitHub calls"

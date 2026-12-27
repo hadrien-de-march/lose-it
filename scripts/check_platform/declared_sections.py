@@ -24,7 +24,7 @@ from itertools import chain, count
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from check_platform.rows import BOARD_COMMAND, MeasureError, Row, unknown_row
+from check_platform.rows import BOARD_COMMAND, MeasureError, Row, Status, unknown_row
 
 if TYPE_CHECKING:
     from check_platform.context import Context
@@ -121,10 +121,15 @@ def _collector(section: DeclaredSection) -> Collector:
 
 def without_repeated_ids(board: dict[str, list[Row]], declared: Iterable[DeclaredSection]) -> dict[str, list[Row]]:
     """``board`` with the declared rows whose id another row also has replaced by one UNKNOWN row naming them: the
-    archive refuses a whole run that holds an id twice. That row's own id is numbered when a row that stays has it."""
+    archive refuses a whole run that holds an id twice. That row's own id is numbered when a row that stays has it.
+    A built-in NA row has no grade here to lose: it gives way to the one declared row of its id."""
     declared = tuple(declared)
     names = {section.name for section in declared}
-    seen, out = Counter(row.id for rows in board.values() for row in rows), dict(board)
+    own = Counter(row.id for name in names for row in board.get(name, []))
+    out = {name: [row for row in rows if name in names or row.status is not Status.NA or own[row.id] != 1]
+           for name, rows in board.items()}
+    board = dict(out)
+    seen = Counter(row.id for rows in board.values() for row in rows)
     taken = {row.id for name, rows in board.items() for row in rows if name not in names or seen[row.id] == 1}
     for section in declared:
         twice = [row for row in board.get(section.name, []) if seen[row.id] > 1]
