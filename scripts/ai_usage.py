@@ -36,7 +36,7 @@ PROVIDERS = {"codex": ai_usage_codex.read, "claude": ai_usage_claude.read, "grok
 def _one(name: str, options: Options) -> list[dict]:
     try:
         return PROVIDERS[name](options)
-    except Exception as exc:  # noqa: BLE001  one provider's crash must not hide the others; it becomes an UNKNOWN row
+    except Exception as exc:  # one provider's crash must not hide the others; it becomes an UNKNOWN row
         return [unknown_row(name, "-", time.time(), f"{type(exc).__name__}: {exc}")]
 
 

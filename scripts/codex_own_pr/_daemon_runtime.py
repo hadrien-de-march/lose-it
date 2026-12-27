@@ -59,7 +59,7 @@ def run_cleanup_steps(
     for step_name, step in steps:
         try:
             step()
-        except BaseException as exc:  # noqa: BLE001 — intentional
+        except BaseException as exc:
             logger.exception(
                 "Daemon shutdown step %s failed; continuing with "
                 "remaining cleanup steps so nothing leaks",

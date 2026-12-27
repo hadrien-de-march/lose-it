@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import (  # noqa: E402
+from function_size_cap import (
     Definition,
     function_cap_for,
     is_exempt_path,
@@ -20,9 +20,9 @@ from function_size_cap import (  # noqa: E402
     paired_definitions,
     violates_function_cap,
 )
-from regrowth_changes import Change  # noqa: E402
-from regrowth_config import RegrowthPolicy  # noqa: E402
-from size_refusal import Unmeasured, advice, longest_parts, python_body  # noqa: E402
+from regrowth_changes import Change
+from regrowth_config import RegrowthPolicy
+from size_refusal import Unmeasured, advice, longest_parts, python_body
 
 A_NEW_FUNCTION = "a function of its own"
 

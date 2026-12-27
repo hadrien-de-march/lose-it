@@ -28,7 +28,7 @@ from pathlib import Path
 # wrong place.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_actors import (  # noqa: E402
+from db_lease_actors import (
     chains_disagree,
     continuation_verified,
     foreign_peer,
@@ -36,7 +36,7 @@ from db_lease_actors import (  # noqa: E402
     local_holds,
     peer_minted_over_local_release,
 )
-from db_lease_state import (  # noqa: E402
+from db_lease_state import (
     DEFAULT_TTL_SECONDS,
     PEER_OBSERVATION_FIELDS,
     Lease,

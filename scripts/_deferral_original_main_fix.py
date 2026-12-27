@@ -73,7 +73,7 @@ class GitHub(NamedTuple):
     compare: Callable[[str, str], str]
     head_line: Callable[[str, int], Optional[str]]  # noqa: UP045 -- None: the file or line is absent at the head
     head: str = ""  # the PR head, which a `gone` line reads through file_at
-    file_at: FileAt = lambda path, ref: _raw(path, ref)  # noqa: E731
+    file_at: FileAt = lambda path, ref: _raw(path, ref)
 
 
 def section_digest(body: str) -> str:
@@ -98,8 +98,8 @@ def ticks_by_ledger_alone(verdict: str, proven: Mapping[str, str]) -> bool:
     """Whether a merged follow-up's *verdict* is read for its ledger rows only: it has no ``### Deferred originals``
     section, and it has a *proven* row or carries the line by which a reviewer declares that it grades no original
     (``reviewer_grades_none``). A verdict that only lacks the section is unmappable, so the tick step still fails."""
-    from _deferral_theme_tick_bound import grades_originals  # noqa: PLC0415 -- the watchdog's module
-    from _own_pr_review_state_followup import reviewer_grades_none  # noqa: PLC0415 -- the classifier's reader
+    from _deferral_theme_tick_bound import grades_originals  # the watchdog's module
+    from _own_pr_review_state_followup import reviewer_grades_none  # the classifier's reader
 
     return not grades_originals(verdict) and (bool(proven) or reviewer_grades_none(verdict))
 
@@ -294,7 +294,7 @@ def tracker_originals(identity: str, comments: List[Dict[str, object]], permissi
                       run_gh: Callable[[List[str]], str] = gh_cli) -> Dict[str, Original]:  # noqa: UP006
     """Every original of tracker *identity* (``owner/repo#N``) by its id ``<identity>.<ordinal>.<k>``, read from its
     writer-checked sections past a partial's void seal (the watchdog's own reader, so both number them alike)."""
-    from _own_pr_review_state_manifest import ManifestError, section_originals  # noqa: PLC0415
+    from _own_pr_review_state_manifest import ManifestError, section_originals
 
     repo, number = identity.rsplit("#", 1)  # a sealer is read through *run_gh* (QuantTradingPoule#26798)
     state = void_checked_section_state(comments, permission_for, run_gh=run_gh, repo=repo, tracker=int(number))

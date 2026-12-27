@@ -13,13 +13,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_dispatch_supersede import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_dispatch_supersede import (
     Ancestry,
     ancestry_pairs,
     fans_out,
     verified_sha,
 )
-from main_ci_supersede_decide import (  # noqa: E402 -- sibling split of main_ci_supersede (#1489)
+from main_ci_supersede_decide import (  # sibling split of main_ci_supersede (#1489)
     _DEFAULT_MAX_CANCELS,
     _DEFAULT_PROTECT_AGE_MIN,
     _SHA_RE,
@@ -31,7 +31,7 @@ from main_ci_supersede_decide import (  # noqa: E402 -- sibling split of main_ci
 )
 
 # Re-exported so callers and tests reach the breaker through this module.
-from main_ci_verdict_starvation import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_verdict_starvation import (
     DEFAULT_VERDICT_STARVATION_RUNS,
 )
 

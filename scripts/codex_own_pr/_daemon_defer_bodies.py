@@ -208,7 +208,7 @@ def _deferral_claim() -> ModuleType:
     # what produced #7073/#7074.
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:  # noqa: BLE001 - see the note above
+    except Exception as exc:  # see the note above
         sys.modules.pop(spec.name, None)
         raise OrchestrateDeferError(
             f"the deferral pickup mutex at {path} could not be loaded "
@@ -238,7 +238,7 @@ def _theme_tracker_module() -> ModuleType:
         sys.path.insert(0, scripts_dir)
     try:
         return importlib.import_module("codex_own_pr.deferral_theme_tracker")
-    except Exception as exc:  # noqa: BLE001 - any import failure is the same refusal, its cause in the message
+    except Exception as exc:  # any import failure is the same refusal, its cause in the message
         raise OrchestrateDeferError(
             f"review.medium_trackers.mode is theme but codex_own_pr/deferral_theme_tracker.py under {scripts_dir} "
             f"cannot be imported ({type(exc).__name__}: {exc}); re-run hstack sync, the theme files ship together"

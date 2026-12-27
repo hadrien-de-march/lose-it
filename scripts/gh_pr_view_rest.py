@@ -40,7 +40,7 @@ from typing import Callable, Dict  # noqa: UP035 -- the gates may run Python 3.8
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _gh_rest_etag_cache import (  # noqa: E402
+from _gh_rest_etag_cache import (
     RestRateLimited,
     RestUnavailable,
     Runner,
@@ -49,8 +49,8 @@ from _gh_rest_etag_cache import (  # noqa: E402
     get_page,
     run_gh,
 )
-from _own_pr_review_state_parse import JsonObject  # noqa: E402
-from _own_pr_review_state_rest import (  # noqa: E402
+from _own_pr_review_state_parse import JsonObject
+from _own_pr_review_state_rest import (
     _dict_at,
     _dicts,
     _pull_fields,
@@ -60,7 +60,7 @@ from _own_pr_review_state_rest import (  # noqa: E402
     comment_row,
     status_row,
 )
-from gh_backoff import refusal_line, run_with_backoff  # noqa: E402
+from gh_backoff import refusal_line, run_with_backoff
 
 TRANSPORT_ENV = "HSTACK_PR_VIEW_TRANSPORT"
 USAGE_EXIT = 2

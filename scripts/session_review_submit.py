@@ -129,7 +129,7 @@ def on_stop(payload: Mapping[str, object], api_for: Callable[[str], Api] = pinne
             raise ValueError(f"{log} is no reviewer's log")
         run = load(run_id)
         submit_when_written(run, log, api_for(run.repo), said if isinstance(said, str) else None, sleep=sleep)
-    except Exception as error:  # noqa: BLE001 -- reported: the run stays open and push-ready names the way out
+    except Exception as error:  # reported: the run stays open and push-ready names the way out
         why = f"{type(error).__name__}: {error}"
         told = f"the evidence of session review {run_id or '(unknown)'} was not sent: {why}"
         if run_id:

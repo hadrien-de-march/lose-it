@@ -49,14 +49,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_config import (  # noqa: E402 — same bootstrap
+from function_size_cap import is_exempt_path, is_test_path
+from function_size_cap_config import (
     CONFIG_PATH,
     KnobError,
     PatchRatchetPolicy,
     patch_policy_from_config_text,
 )
-from function_size_cap_git import (  # noqa: E402 — same bootstrap
+from function_size_cap_git import (
     GitError,
     _git,
     changed_paths,
@@ -67,7 +67,7 @@ from function_size_cap_git import (  # noqa: E402 — same bootstrap
     symlinks_in_revision,
     z_fields,
 )
-from private_patch_scan import PrivatePatch, private_patches  # noqa: E402 — same bootstrap
+from private_patch_scan import PrivatePatch, private_patches
 
 GUIDANCE = (
     "Pass the dependency in as a parameter and give the test a fake instead "

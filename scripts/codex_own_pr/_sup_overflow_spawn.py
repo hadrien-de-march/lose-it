@@ -231,7 +231,7 @@ def _seed_cross_agent_override(child_meta: dict[str, Any], *, agent: str, pr: in
     try:
         os.makedirs(instance_state_dir, exist_ok=True)
         _seam().add_supervisor_watch_override_refs(instance_state_dir, [pr])
-    except Exception as exc:  # noqa: BLE001 — seed must succeed or we must not spawn
+    except Exception as exc:  # seed must succeed or we must not spawn
         # add_supervisor_watch_override_refs acquires a lock, reads the existing
         # override (JSON -> ValueError on a malformed file) and writes it
         # (OSError); the lock may raise other types. ANY failure means the

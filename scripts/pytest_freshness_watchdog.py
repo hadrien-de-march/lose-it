@@ -33,10 +33,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ci_alert_labels  # noqa: E402
-import pytest_freshness_supersede as supersede  # noqa: E402
-from pytest_freshness_gh import JOBS_PAGE_SIZE as JOBS_PAGE_SIZE  # noqa: E402
-from pytest_freshness_gh import (  # noqa: E402
+import ci_alert_labels
+import pytest_freshness_supersede as supersede
+from pytest_freshness_gh import JOBS_PAGE_SIZE as JOBS_PAGE_SIZE
+from pytest_freshness_gh import (
     VERDICT_JOB_NAME,
     GhRunner,
     WatchdogInputError,
@@ -46,7 +46,7 @@ from pytest_freshness_gh import (  # noqa: E402
     each_read_once,
     job_conclusion,
 )
-from pytest_freshness_gh import read_json as _json  # noqa: E402
+from pytest_freshness_gh import read_json as _json
 
 WORKFLOW_FILE = "main-ci.yml"
 BRANCH = "main"

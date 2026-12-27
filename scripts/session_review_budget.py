@@ -138,7 +138,7 @@ def week_left(now: float, figure: Callable[[float], Figure] = _counted) -> float
         return 100.0 - used
     except MeterError:
         raise
-    except Exception as error:  # noqa: BLE001 -- whatever stops the reading, the caller says why
+    except Exception as error:  # whatever stops the reading, the caller says why
         raise MeterError(f"{type(error).__name__}: {error}") from error
 
 

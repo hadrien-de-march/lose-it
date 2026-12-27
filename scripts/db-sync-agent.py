@@ -366,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    import yaml  # noqa: PLC0415 — only the entrypoint needs it; the loop is import-free.
+    import yaml  # only the entrypoint needs it; the loop is import-free.
 
     raw = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     config = load_config(raw.get("db_sync") if isinstance(raw, dict) else None)

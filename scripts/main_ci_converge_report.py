@@ -23,8 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_gh import ProbeError  # noqa: E402 — bootstrap first
-from main_ci_slot import live_runs, log  # noqa: E402 — same bootstrap
+from main_ci_gh import ProbeError
+from main_ci_slot import live_runs, log
 
 #: One reading of the one-slot ``-full`` group, or the reason it was unreadable.
 SlotReading = list[dict[str, object]] | str

@@ -29,9 +29,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import _gh_rest_etag_cache as rest_cache  # noqa: E402 -- sys.path bootstrap must precede the import
-from _deferral_theme_sections import ThemeSectionError  # noqa: E402
-from _own_pr_review_state_rest import comment_row  # noqa: E402
+import _gh_rest_etag_cache as rest_cache
+from _deferral_theme_sections import ThemeSectionError
+from _own_pr_review_state_rest import comment_row
+from gh_quota_deferral import SpentBucketError
 
 #: ``rest`` (the default) or ``graphql``: which transport :func:`comment_rows` reads first.
 TRANSPORT_ENV = "HSTACK_TRACKER_COMMENTS_TRANSPORT"
@@ -78,7 +79,8 @@ def comment_rows(
         return rest_comment_rows(repo, number)
     except rest_cache.RestRateLimited as exc:
         raise ThemeSectionError(f"the REST read of {repo}#{number}'s comments was refused by GitHub's rate limit "
-                                f"({exc}); not falling back to GraphQL, the same account's quota") from exc
+                                f"({exc}); not falling back to GraphQL, the same account's quota"
+                                ) from SpentBucketError(str(exc))
     except rest_cache.RestUnavailable as exc:
         print(f"deferral tracker reader: REST read of {repo}#{number}'s comments unavailable ({exc}); reading them "
               "over GraphQL instead", file=sys.stderr)

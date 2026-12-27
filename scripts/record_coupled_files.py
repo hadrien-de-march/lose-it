@@ -27,8 +27,8 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_config import KnobError  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_git import GitError, _git, z_fields  # noqa: E402 — same bootstrap
+from function_size_cap_config import KnobError
+from function_size_cap_git import GitError, _git, z_fields
 
 NAME = "record_coupled_tests"
 #: A file pytest collects by default, under a ``tests/`` directory.

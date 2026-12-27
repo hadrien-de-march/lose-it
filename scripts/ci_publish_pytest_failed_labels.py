@@ -60,7 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pytest_node_id import fields  # noqa: E402
+from pytest_node_id import fields
 
 LABEL_FILE = "ci-failed-labels"
 FULL_IDS_FILE = "ci-failed-ids-full"

@@ -24,15 +24,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_actors import (  # noqa: E402
+from db_lease_actors import (
     foreign_holder,
     foreign_peer,
     format_lineage,
     local_holds,
     release_minted_over,
 )
-from db_lease_authz import local_sighting, peer_chain_phrase  # noqa: E402
-from db_lease_predicates import (  # noqa: E402
+from db_lease_authz import local_sighting, peer_chain_phrase
+from db_lease_predicates import (
     epoch_of,
     is_expired,
     is_forked,
@@ -40,8 +40,8 @@ from db_lease_predicates import (  # noqa: E402
     known_holder,
     peer_epoch_of,
 )
-from db_lease_shape import read_lease  # noqa: E402
-from db_lease_state import (  # noqa: E402
+from db_lease_shape import read_lease
+from db_lease_state import (
     EXIT_STALE_EPOCH,
     Lease,
     dataset_of_path,

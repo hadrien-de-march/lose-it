@@ -65,22 +65,22 @@ def _settings(ctx: Context) -> Settings | None:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    from followup_drain import config  # noqa: PLC0415 - scripts/
+    from followup_drain import config  # scripts/
 
     if BLOCK not in text:
         return config.Settings()
-    from issue_flow.config import read  # noqa: PLC0415
+    from issue_flow.config import read
 
     return config.parse(str(path), read(path))
 
 
 def read_sections(ctx: Context, settings: Settings) -> Reading:
     """Every open section, by the board's counted and cached GitHub reader; nobody is asked who builds."""
-    from followup_drain import reading  # noqa: PLC0415
-    from followup_drain.trackers import Access  # noqa: PLC0415
+    from followup_drain import reading
+    from followup_drain.trackers import Access
 
     access = Access(ctx.repo, _listing_reader(ctx), _permission_reader(ctx),
-                    lambda args: ctx.gh._call(list(args)))  # noqa: SLF001 - the board's counted runner
+                    lambda args: ctx.gh._call(list(args)))  # the board's counted runner
     budget = budget_of(ctx.gh)
     with budget.allowance("core", REST_CALLS, "follow-up drain rows") if budget else nullcontext():
         return reading.measure(access, settings)
@@ -93,7 +93,7 @@ def _named(exc: Exception) -> Exception:
 def _guarded(row_id: str, target: str, build: Callable[[], Row]) -> Row:
     try:
         return build()
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never PASS
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never PASS
         return unknown_row(row_id, SECTION, target, _named(exc))
 
 
@@ -113,7 +113,7 @@ def _graded(row_id: str, reading: Reading, bad: bool, value: str, target: str, e
 
 
 def _no_baseline(row_id: str, ctx: Context, first: datetime | None, stock: str, target: str) -> Row:
-    from followup_drain.history import WINDOW  # noqa: PLC0415
+    from followup_drain.history import WINDOW
 
     ready = ctx.when((first or ctx.now) + WINDOW)
     return Row(row_id, SECTION, Status.UNMEASURED, f"{stock}; no snapshot is a week old yet", target, (),
@@ -132,7 +132,7 @@ def _flow_row(ctx: Context, settings: Settings, reading: Reading, flow: Flow | N
 
 
 def _pickup_row(ctx: Context, settings: Settings, reading: Reading) -> Row:
-    from followup_drain.history import ages_by_theme, percentile  # noqa: PLC0415
+    from followup_drain.history import ages_by_theme, percentile
 
     target = f"the p90 age of a theme's open sections is at most its `{BLOCK}.targets` days"
     lines, over = [], []
@@ -148,9 +148,9 @@ def _pickup_row(ctx: Context, settings: Settings, reading: Reading) -> Row:
 
 def _merged_followups(ctx: Context, since: datetime) -> int:
     """The pull requests merged since then whose body declares the sections they fix."""
-    from _deferral_theme_close import declared_sections  # noqa: PLC0415
-    from _deferral_theme_sections import ThemeSectionError  # noqa: PLC0415
-    from issue_flow.gh_read import as_list, pages  # noqa: PLC0415
+    from _deferral_theme_close import declared_sections
+    from _deferral_theme_sections import ThemeSectionError
+    from issue_flow.gh_read import as_list, pages
 
     graphql, found = _listing_reader(ctx), 0
     words = f'repo:{ctx.repo} is:pr is:merged merged:>={since:%Y-%m-%dT%H:%M:%SZ} "Sections:" in:body'
@@ -191,7 +191,7 @@ def _sha_row(reading: Reading) -> Row:
 
 def _queue_state(ctx: Context, settings: Settings, state: Path) -> tuple[str, list[str]]:
     """The queue in one line, and what is wrong with it."""
-    from followup_drain import decide, store  # noqa: PLC0415
+    from followup_drain import decide, store
 
     last = json.loads((state / store.STATE).read_text(encoding="utf-8"))
     at, problems = datetime.fromisoformat(last["at"]), []
@@ -207,7 +207,7 @@ def _queue_state(ctx: Context, settings: Settings, state: Path) -> tuple[str, li
 
 
 def _queue_row(ctx: Context, settings: Settings) -> Row:
-    from followup_drain import store  # noqa: PLC0415
+    from followup_drain import store
 
     job = f"com.hstack.followup-tick.{ctx.repo.rpartition('/')[2]}.plist"
     if not (ctx.home / "Library" / "LaunchAgents" / job).exists():
@@ -226,7 +226,7 @@ def _queue_row(ctx: Context, settings: Settings) -> Row:
 
 def _snapshot(ctx: Context, path: Path, past: Sequence[Snapshot], reading: Reading) -> list[Row]:
     """Keep this reading; a write that fails is a row of its own, for next week's figures depend on it."""
-    from followup_drain.history import record  # noqa: PLC0415
+    from followup_drain.history import record
 
     try:
         record(path, past, reading, ctx.now)
@@ -241,7 +241,7 @@ def _unowned_row(ctx: Context, settings: Settings, reading: Reading) -> Row:
 
 
 def _section_rows(ctx: Context, settings: Settings, read: Reader) -> list[Row]:
-    from followup_drain import history  # noqa: PLC0415
+    from followup_drain import history
 
     reading = read(ctx, settings)
     path = state_dir(ctx.board, ctx.home) / SNAPSHOTS
@@ -262,13 +262,13 @@ def collect(ctx: Context, read: Reader = read_sections) -> list[Row]:
     ``read``."""
     try:
         settings = _settings(ctx)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never as "off"
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never as "off"
         return [unknown_row(DRAIN_ROW, SECTION, TARGET_DRAIN, _named(exc))]
     if settings is None or not settings.enabled:
         why = f"no {CONFIG_NAME}" if settings is None else f"{CONFIG_NAME} says `{BLOCK}.enabled: false`"
         return [Row(DRAIN_ROW, SECTION, Status.NA, f"{why}: nothing was read", TARGET_DRAIN)]
     try:
         rows = _section_rows(ctx, settings, read)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never PASS
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never PASS
         rows = [unknown_row(DRAIN_ROW, SECTION, TARGET_DRAIN, _named(exc))]
     return [*rows, _guarded(QUEUE_ROW, TARGET_QUEUE, lambda: _queue_row(ctx, settings))]

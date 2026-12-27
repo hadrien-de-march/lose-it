@@ -156,7 +156,7 @@ def _tell(spool: Spool, entry: Entry, settings: Notify, room: Room, now: datetim
             continue
         try:
             room.post(member, message(entry, to, now, zone))
-        except Exception as exc:  # noqa: BLE001 - whatever stopped the post: said here, and tried at the next pass
+        except Exception as exc:  # whatever stopped the post: said here, and tried at the next pass
             print(f"push-spool notice: {entry.id} {entry.state} did not reach {member}, tried again at the next "
                   f"tick: {type(exc).__name__}: {exc}", file=sys.stderr)
             failed += 1
@@ -179,7 +179,7 @@ def notify_pass(spool: Spool, settings: Notify, room: Room, now: datetime, zone:
 def board_room() -> Room | None:
     """The room of the board's first listener; None when the repository declares none (``submit`` says so)."""
     try:
-        from conflict_notify_cli import board_room as declared  # noqa: PLC0415 - scripts/, only for a real post
+        from conflict_notify_cli import board_room as declared  # scripts/, only for a real post
 
         post, sender = declared()
     except Exception as exc:  # a script missing from a partial sync, or a board config nobody can read

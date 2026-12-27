@@ -214,7 +214,7 @@ def check_origin(request: Request, held: str, run: Runner) -> None:
 def _base_in_environment(request: Request) -> list[str]:
     """The request's base as this command's own git setting: ``pr-push.sh`` judges a branch without a pull request
     against it, whatever the worktree declares by then. No git config file is written."""
-    from pr_push_base_ref import DECLARED_BASE_KEY  # noqa: PLC0415 - scripts/, on the path of a real push only
+    from pr_push_base_ref import DECLARED_BASE_KEY  # scripts/, on the path of a real push only
 
     count = int(os.environ.get("GIT_CONFIG_COUNT") or "0")
     key = f"branch.{request.branch}.{DECLARED_BASE_KEY}"

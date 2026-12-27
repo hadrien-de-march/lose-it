@@ -9,7 +9,7 @@ import importlib
 import json
 import os
 import signal
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 import time
 from pathlib import Path
 from types import ModuleType
@@ -327,7 +327,7 @@ def _startup_reap(self: PRDaemon) -> None:
                 "Startup reaper killed %d orphan codex_own_pr child(ren)",
                 startup_reaped,
             )
-    except Exception as exc:  # noqa: BLE001 — reaper must not crash daemon startup
+    except Exception as exc:  # reaper must not crash daemon startup
         _seam().logger.warning("Startup reaper failed (continuing): %s", exc)
 
 

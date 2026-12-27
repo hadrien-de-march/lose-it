@@ -34,8 +34,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent))
 
-from size_check_answer import ON_MAIN, Answer, NoAnswer, answer_for, git  # noqa: E402
-from size_refusal import NO_SIZE  # noqa: E402
+from size_check_answer import ON_MAIN, Answer, NoAnswer, answer_for, git
+from size_refusal import NO_SIZE
 
 WORKFLOW = "main-size-limits.yml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"

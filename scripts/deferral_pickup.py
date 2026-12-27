@@ -5,25 +5,16 @@ Ported from the reference consumer repository; ``#NNNN`` numbers here are that
 repository's issues and PRs. The ``gh`` payload readers live in
 ``deferral_pickup_payload.py``.
 
-``check_deferral_duplicate`` answers a DIFFERENT question: "may I FILE a
-tracker for this deferral?" Exit 2 there means an OPEN tracker already cites
-this ``(parent PR, Source SHA)``, so filing a second one would repeat the
-#6007/#6009 double-pickup. That behaviour is correct and is untouched.
+``check_deferral_duplicate`` answers a DIFFERENT question by default: "may I FILE a
+tracker for this deferral?" Its exit 2 means an OPEN tracker already cites this
+``(parent PR, Source SHA)``. Asked before WORKING a filed finding, it named the
+caller's own assignment as the duplicate (measured 2026-08-20 on #7047 and #7058),
+and a guard whose correct usage is "override it" teaches that refusals are advisory.
 
-The all-open-issues MPP's start-of-run rule pointed the SAME command at the
-pickup question — run it before RESOLVING an already-filed deferred finding. At
-that moment the tracker necessarily exists: it IS the assignment. So the filing
-check self-matched and named the agent's own issue back at it. Measured on
-2026-08-20, on two units, by two sessions independently::
+So the pickup question gets its own answer here, by ``check_deferral_duplicate.py
+--resolving`` or by this file's own command line (:func:`main`)::
 
-    --pr 7046 --head af007c5e…  ->  exit 2, duplicate: #7047   (#7047 IS the assignment)
-    --pr 7057 --head 379da633…  ->  exit 2, duplicate: #7058   (#7058 IS the assignment)
-
-Both agents reasoned past the refusal, and both were right to. The damage is
-not the wasted minute — a guard whose correct usage is "override it" has a 100%
-override rate and teaches agents that refusals are advisory.
-
-So the pickup question gets its own answer here:
+    python3 scripts/deferral_pickup.py --resolving <tracker> --pr <parent> --head <sha> [--seal-pr <follow-up PR>]
 
 * the NAMED tracker is excluded from the duplicate set — an issue is not a
   duplicate of itself;
@@ -34,15 +25,10 @@ So the pickup question gets its own answer here:
   from ownership signals: a GitHub assignee, an OPEN PR referencing the issue,
   or an unexpired local pickup claim.
 
-**Scope, stated rather than implied: this is a DETECTOR, not a mutex.**
-``deferral_claim`` is keyed on ``(repo, parent PR, Source SHA)`` with a 6h TTL
-and an ownership token the holder must present to release. A pickup session
-outlives that TTL and cannot thread the token through an entire PR-authoring
-workflow, so pickup READS the claim and never takes it. The upside of that
-choice is exact: running the pickup check can never perturb the filing mutex,
-whereas an acquire-and-forget here would block the next legitimate FILING for
-six hours. Mutual exclusion between two pickers rests on the durable GitHub
-signals (assignee, open PR), which is what CLAUDE.md already prescribes.
+**This is a DETECTOR, not a mutex.** ``deferral_claim`` has a 6h TTL and a token its
+holder must present, and a pickup session outlives both, so pickup READS the claim and
+never takes it: running this check can never block the next legitimate FILING. Mutual
+exclusion between two pickers rests on the durable GitHub signals (assignee, open PR).
 
 **Theme trackers (theme-medium-trackers PR 3).** A theme tracker holds one section per parent, so the
 pickup keys on the SECTION: the named tracker must hold a COUNTED section (before its seal) for this
@@ -62,27 +48,29 @@ Exit codes match the filing mode so a caller cannot confuse them:
   OPEN, or a second tracker covers the same deferral. Stand down.
 * ``1`` — the question could not be answered (``gh`` failed, unparseable JSON,
   the named issue is not the tracker for this ``(parent, SHA)``). Fail CLOSED.
+* ``75`` — the same, and the cause is a spent GitHub quota: ask again later.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import deferral_claim  # noqa: E402 — sibling module
-import deferral_tracker_listing as listing  # noqa: E402 — the ONE gh boundary
-import deferral_tracker_match as match  # noqa: E402 — the shared tracker model
-from _deferral_pickup_partial import (  # noqa: E402 — sibling module
+import deferral_claim
+import deferral_tracker_listing as listing  # the ONE gh boundary
+import deferral_tracker_match as match  # the shared tracker model
+from _deferral_pickup_partial import (
     fold_destinations,
     partial_follow_up,
     report_unsealed,
 )
-from _deferral_theme_close import declared_sections, render_seal  # noqa: E402 — sibling module
-from _deferral_theme_sections import ThemeSectionError  # noqa: E402 — sibling module
-from deferral_pickup_payload import (  # noqa: E402,F401 — re-exported API
+from _deferral_theme_close import declared_sections, render_seal
+from _deferral_theme_sections import ThemeSectionError
+from deferral_pickup_payload import (  # noqa: F401 — re-exported API
     _OPEN_PR_LIMIT,
     PickupCheckError,
     _assignee_logins,
@@ -171,16 +159,11 @@ def assignee_signal(
     tracker: dict[str, object], issue_number: int
 ) -> OwnershipSignal | None:
     """An assigned tracker has a named owner — that IS the stand-down signal."""
-    # NOT ``or []``: a FALSY malformed container ({}, "", 0, false) would be
-    # converted into a valid empty list BEFORE the shape check could see it, so
-    # ``assignees: {}`` still produced "OK — yours to work". The fallback was
-    # doing the very filtering this change removes (#7183).
-    # OPERATOR RULING 2026-08-21 (#7183, Option A): a present-but-``null`` field
-    # REFUSES, exactly like an absent one. ``gh`` returns ``[]`` for an empty
-    # list and never ``null``, so ``null`` is a schema shift — and the
-    # asymmetry decides it: a false OK costs a DUPLICATED PR (the
-    # #6005 -> #6007/#6009 waste this checker exists to prevent), a false
-    # refusal costs one manual re-check.
+    # NOT ``or []``: a FALSY malformed container ({}, "", 0, false) would become a valid empty list BEFORE the shape
+    # check could see it, and still answer "OK — yours to work" (#7183).
+    # OPERATOR RULING 2026-08-21 (#7183, Option A): a present-but-``null`` field REFUSES, exactly like an absent one.
+    # ``gh`` returns ``[]`` for an empty list and never ``null``, so ``null`` is a schema shift: a false OK costs a
+    # DUPLICATED PR (the #6005 -> #6007/#6009 waste), a false refusal one manual re-check.
     named = _assignee_logins(tracker, issue_number)
     if not named:
         return None
@@ -386,3 +369,30 @@ def _report_theme_ok(repo: str, issue_number: int, parent_pr: int, head: str, se
     print(f"deferral_pickup: OK — {where} is yours to work; the tracker is sealed by #{sealed}. Name the parents "
           "you fix on a `Sections: #<parent>, ...` line of your PR body.")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """This file's command line: the pickup mode of ``check_deferral_duplicate.py``, which owns checks and exits.
+
+    ``--issue`` is ``--resolving``. A tracker number of 0 is refused here: the check would read it as "may I FILE?".
+    """
+    import check_deferral_duplicate as check  # here, because the check imports this module for ``--resolving``
+
+    parser = argparse.ArgumentParser(description="May I WORK this deferred-MEDIUM tracker (and seal a theme one)?")
+    parser.add_argument("--resolving", "--issue", type=int, required=True, help="the tracker's issue number")
+    parser.add_argument("--pr", type=int, required=True, help="the parent PR the deferral came from")
+    parser.add_argument("--head", required=True, help="the parent's head; with --seal-pr, the section's Source SHA")
+    parser.add_argument("--seal-pr", type=int, default=0, help="your follow-up PR: seals a theme tracker it closes")
+    parser.add_argument("--repo", default="", help="owner/name (default: current)")
+    args = parser.parse_args(argv)
+    if args.resolving <= 0:
+        print(f"deferral_pickup: FAILED — --resolving {args.resolving} is no issue number", file=sys.stderr)
+        return 1
+    return check.main([f"--resolving={args.resolving}", f"--pr={args.pr}", f"--head={args.head}",
+                       f"--seal-pr={args.seal_pr}", f"--repo={args.repo}"])
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry point
+    import deferral_pickup  # by its real name: the check imports it, and one copy keeps one set of error classes
+
+    raise SystemExit(deferral_pickup.main())

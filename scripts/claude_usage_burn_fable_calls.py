@@ -196,11 +196,11 @@ def _current(root: Path, at: tuple[Path, os.stat_result], entries: tuple[dict[st
     """The entry of one transcript as it is now: the kept one when nothing changed, else one brought up to its end and
     put in ``changed``. ``Late`` when the deadline comes first."""
     (path, info), (kept, changed) = at, entries
+    if time.monotonic() >= deadline:  # a kept entry too: its calls are still to be restored and joined
+        raise Late
     entry = kept.get(str(path))
     if entry is not None and entry.identity == [info.st_ino, info.st_size, info.st_mtime_ns]:
         return entry
-    if time.monotonic() >= deadline:
-        raise Late
     entry, ended = search(root, path, entry, deadline)
     changed[str(path)] = entry
     if not ended:

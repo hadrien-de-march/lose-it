@@ -53,7 +53,7 @@ def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
     if owner == own_owner:
         return None
     try:
-        from codex_own_pr._gh_account import expected_account  # noqa: PLC0415 - optional scripts group
+        from codex_own_pr._gh_account import expected_account  # optional scripts group
     except ModuleNotFoundError as exc:
         if exc.name not in ("codex_own_pr", "codex_own_pr._gh_account"):
             raise

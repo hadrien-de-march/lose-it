@@ -27,8 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from added_line_config import PARTIAL_WRITE  # noqa: E402 — sys.path bootstrap must precede the import
-from added_line_diff import Finding  # noqa: E402 — same bootstrap
+from added_line_config import PARTIAL_WRITE
+from added_line_diff import Finding
 
 SHARED_TOKENS = frozenset({"state", "states", "statedir", "statefile", "cache", "caches", "cached", "spool", "spools"})
 TEMPORARY_TOKENS = frozenset({"tmp", "temp", "temporary", "tempfile", "partial"})

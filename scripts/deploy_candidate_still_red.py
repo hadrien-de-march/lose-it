@@ -28,9 +28,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import deploy_evidence_shards as shards  # noqa: E402
-from deploy_evidence_api import EvidenceUnavailableError, configure_reads_from  # noqa: E402
-from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
+import deploy_evidence_shards as shards
+from deploy_evidence_api import EvidenceUnavailableError, configure_reads_from
+from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load
 
 RED = frozenset({"failure", "timed_out"})
 MATRIX_SCRIPT = Path(__file__).resolve().parent / "deploy_candidate_matrix.py"
@@ -106,7 +106,7 @@ def shard_numbers(names: tuple[str, ...], matrix_script: Path = MATRIX_SCRIPT) -
 
 def check(config: EvidenceConfig, wanted: tuple[str, ...], now: datetime) -> tuple[StillRed, ...]:
     """The wanted shards still red on ``config.branch``'s tip; an unreadable history raises."""
-    from deploy_proof_refresher import branch_tip  # noqa: PLC0415 - the refresher imports this module
+    from deploy_proof_refresher import branch_tip  # the refresher imports this module
 
     return still_red(shards.read_newest_per_shard(config, branch_tip(config), now), wanted)
 

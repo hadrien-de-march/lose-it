@@ -76,20 +76,17 @@ Exit codes (both modes share them, so a caller cannot misread one for the other)
   the ``gh issue edit`` / ``gh pr comment`` steps ``own-pr.md`` documents.
 * ``1`` — the check could not be completed (``gh`` failed, unparseable JSON,
   bad arguments). Fail CLOSED: an unanswered question is not a green light.
+* ``75`` — the same, and the cause is a spent GitHub quota: ask again later.
 
 Why ``3`` is a code of its own and not ``2``: they prescribe OPPOSITE actions.
 ``2`` means "stand down — this exact (parent, Source SHA) is already someone's
 work item". ``3`` means "ACT, on the tracker that already exists" — the work
 is yours, only its bookkeeping has to move rather than be re-created. Before
-this code existed the earlier-round tracker matched neither branch and the
-check returned ``0`` — "safe to file" — sending the caller to open a SECOND
-tracker on a parent that already had one, which is exactly the duplicate class
-this module exists to prevent.
+this code existed the check answered ``0`` for an earlier-round tracker, and the
+caller opened a SECOND one: the duplicate this module exists to prevent.
 
-The sibling ``scripts/deferral_restamp.py`` (where present) also exits ``3``,
-for the MIRROR-IMAGE reason: "this tracker is unusable, file fresh". One tool says
-"do not file, re-stamp"; the other says "do not re-stamp, file". A reader of
-one should not be surprised by the other.
+The sibling ``scripts/deferral_restamp.py`` also exits ``3``, for the MIRROR-IMAGE
+reason: "this tracker is unusable, file fresh".
 """
 
 from __future__ import annotations
@@ -102,11 +99,12 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import deferral_claim  # noqa: E402 — sibling module, resolved via the line above
-import deferral_claim_owner_cli as owner_cli  # noqa: E402 — the owner flags (hstack#6745)
-import deferral_duplicate_report as report  # noqa: E402,F401 — re-exported for callers and tests
-import deferral_tracker_listing as listing  # noqa: E402 — the ONE gh boundary; tests patch it here
-from deferral_duplicate_report import (  # noqa: E402
+import deferral_claim
+import deferral_claim_owner_cli as owner_cli  # the owner flags (hstack#6745)
+import deferral_duplicate_report as report  # noqa: F401 — re-exported for callers and tests
+import deferral_tracker_listing as listing  # the ONE gh boundary; tests patch it here
+import gh_read_route
+from deferral_duplicate_report import (
     report_claimed,
     report_closed_duplicates,
     report_duplicates,
@@ -114,12 +112,12 @@ from deferral_duplicate_report import (  # noqa: E402
     report_ok,
     report_restamp_candidates,
 )
-from deferral_tracker_listing import (  # noqa: E402,F401 — re-exported API
+from deferral_tracker_listing import (  # noqa: F401 — re-exported API
     require_head_is_the_pr_head,
     resolve_repo,
     run_gh,
 )
-from deferral_tracker_match import (  # noqa: E402,F401 — re-exported API
+from deferral_tracker_match import (  # noqa: F401 — re-exported API
     _TRACKER_LABEL,
     DuplicateCheckError,
     TrackerIssue,
@@ -131,6 +129,7 @@ from deferral_tracker_match import (  # noqa: E402,F401 — re-exported API
     references_parent,
     shas_match,
 )
+from gh_quota_deferral import SPENT_EXIT, is_spent
 
 _SHA_RE = re.compile(r"\A[0-9a-fA-F]{40}\Z")
 
@@ -177,6 +176,7 @@ _EPILOG = (
     "or nobody else owns the named tracker (--resolving).\n"
     "  1  the check could not be completed (gh failed, unparseable "
     "JSON, bad arguments). Fail CLOSED.\n"
+    "  75 the same, because a GitHub quota is spent: ask again later.\n"
     "  2  STAND DOWN — a tracker already cites this exact "
     "(parent, Source SHA), or another session owns it. If that "
     "tracker is CLOSED the deferral was already RESOLVED: read its "
@@ -300,7 +300,7 @@ def _check_pickup(repo: str, parent_pr: int, head: str, issue_number: int, seal_
     the filing path; ``deferral_pickup`` depends on the match and listing
     modules, not on this one, so there is no cycle either way.
     """
-    import deferral_pickup  # noqa: PLC0415 — only the --resolving path needs it
+    import deferral_pickup  # only the --resolving path needs it
 
     return deferral_pickup.check_pickup(
         repo=repo, issue_number=issue_number, parent_pr=parent_pr, head=head, seal_pr=seal_pr
@@ -369,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # ONE block, and nothing below it may validate the command line.
         head = validate_arguments(args)
+        gh_read_route.enable("check_deferral_duplicate")  # before the first GitHub call
         repo = args.repo.strip() or listing.resolve_repo()
         # A release answers for the head the claim was TAKEN at, which the
         # parent may since have left; `_release` refuses a key holding no claim.
@@ -383,15 +384,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.resolving:
             return _check_pickup(repo, args.pr, head, args.resolving, *((args.seal_pr,) if args.seal_pr else ()))
         return _check(repo, args.pr, head, owner=owner_cli.filing_owner(args, deferral_claim))
-    except (DuplicateCheckError, deferral_claim.ClaimStoreError) as exc:
+    except (DuplicateCheckError, deferral_claim.ClaimStoreError, gh_read_route.GhRouteError) as exc:
         print(f"check_deferral_duplicate: FAILED — {exc}", file=sys.stderr)
-        return 1
+        return SPENT_EXIT if is_spent(exc) else 1
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry point
     # Re-enter through the module's REAL name: running this file binds it as ``__main__``, and a sibling
     # importing ``check_deferral_duplicate`` would load a SECOND copy whose exception class slips past
     # ``main``'s ``except`` (#7124). The real-name ``main`` keeps every raise and catch on one class object.
-    import check_deferral_duplicate  # noqa: PLC0415,PLW0406 — see above
+    import check_deferral_duplicate  # see above
 
     raise SystemExit(check_deferral_duplicate.main())

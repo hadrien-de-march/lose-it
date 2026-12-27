@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
-    from codex_own_pr._gh_account import (  # noqa: E402
+    from codex_own_pr._gh_account import (
         GhAccountPinError,
         expected_account,
         pin_gh_token,
     )
-except ModuleNotFoundError as _exc:  # noqa: E402
+except ModuleNotFoundError as _exc:
     if _exc.name not in ("codex_own_pr", "codex_own_pr._gh_account"):
         raise
     raise SystemExit(

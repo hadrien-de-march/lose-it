@@ -63,7 +63,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ruling_search_core import (  # noqa: E402 — sys.path bootstrap must precede the import
+from ruling_search_core import (
     MARKER_PATTERN,
     Hit,
     RulingSearchError,
@@ -72,7 +72,7 @@ from ruling_search_core import (  # noqa: E402 — sys.path bootstrap must prece
     search_tree,
     topic_terms,
 )
-from ruling_search_github import (  # noqa: E402 — same bootstrap
+from ruling_search_github import (
     GH_TERM_CAP,
     gh_terms,
     resolve_repo,

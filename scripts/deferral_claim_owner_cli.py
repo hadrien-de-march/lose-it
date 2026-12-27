@@ -30,7 +30,7 @@ from types import ModuleType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deferral_tracker_match import DuplicateCheckError  # noqa: E402
+from deferral_tracker_match import DuplicateCheckError
 
 #: (flag, argparse keyword arguments), appended to the CLI's own options.
 OWNER_OPTIONS: tuple[tuple[str, dict[str, object]], ...] = (

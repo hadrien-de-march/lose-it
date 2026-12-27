@@ -202,7 +202,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "hstack-frontend/1.0"
 
     # Mypy strict requires the override signature to match BaseHTTPRequestHandler.log_message.
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 — base class API
+    def log_message(self, format: str, *args: object) -> None:  # base class API
         # Stdout logging would flood the operator's tail. Drop to stderr
         # only at WARN-equivalent (skip 200s; surface 4xx/5xx).
         if not args or "200" in str(args[0]):
@@ -220,7 +220,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:  # noqa: N802 — http.server API
+    def do_GET(self) -> None:  # http.server API
         path = (self.path or "/").split("?", 1)[0]
         if path == "/" or path == "/index.html":
             self._write(200, _render_index_html(), "text/html; charset=utf-8")

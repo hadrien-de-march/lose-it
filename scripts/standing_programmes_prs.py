@@ -100,7 +100,7 @@ def yaml_load(text: str, source: str) -> object:
 
     LenientTimestampLoader.add_constructor("tag:yaml.org,2002:timestamp", _lenient_timestamp)
     try:
-        return yaml.load(text, Loader=LenientTimestampLoader)  # noqa: S506 - a SafeLoader subclass
+        return yaml.load(text, Loader=LenientTimestampLoader)  # a SafeLoader subclass
     except yaml.YAMLError as exc:
         raise Unreadable(f"{source}: invalid YAML: {exc}") from exc
 

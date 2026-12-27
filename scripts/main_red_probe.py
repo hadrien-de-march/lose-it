@@ -17,14 +17,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_attribution import (  # noqa: E402
+from main_red_attribution import (
     LandedChange,
     ProbeDiagnostic,
     ProbeResult,
     parse_first_parent_log,
     tail,
 )
-from main_red_junit import junit_verdict  # noqa: E402
+from main_red_junit import junit_verdict
 
 
 def _git(args: list[str], *, cwd: Path, check: bool = True) -> subprocess.CompletedProcess[str]:

@@ -33,8 +33,8 @@ from _deferral_ledger_lines import MIN_CODE, quoted_pieces, squash
 
 #: A body line needs this many non-blank characters to count in check 5.
 MIN_BODY_CHARS = 20
-#: Names many files define: check 4 prefers the class or function around one of them, whose own name says more. With
-#: none around it, any definition of the common name on main keeps the finding open.
+#: Names many files define: check 4 leaves one of them out where a class or function with a name of its own is around
+#: it. With none around it, any definition of the common name on main keeps the finding open.
 COMMON_NAMES = frozenset({
     "main", "run", "_main", "__init__", "__call__", "__post_init__", "setUp", "tearDown", "build_parser",
     "parse_args", "wrapper", "inner", "decorator", "cli", "usage", "die", "log", "fail",
@@ -172,12 +172,13 @@ def _dedent(text: str, indent: int) -> int:
     return indent if not bare or bare[0] in "#)]}{" else min(indent, len(text) - len(text.lstrip()))
 
 
-def enclosing(path: str, source: str, line: int) -> tuple[int, str] | None:
-    """The ``(line index, name)`` of the innermost function or class around *line*, a common name only when no other
-    encloses it. A line at the margin ends the search: what stands above it does not hold what is under it."""
+def enclosing(path: str, source: str, line: int) -> list[tuple[int, str]]:
+    """The ``(line index, name)`` of every function and class around *line*, the innermost first; the common names are
+    left out unless all are common. A line at the margin ends the search: what stands above it does not hold what is
+    under it."""
     lines = source.splitlines()
     if not 1 <= line <= len(lines):
-        return None
+        return []
     current = lines[line - 1]
     indent = len(current) - len(current.lstrip()) if current.strip() else len(source)
     chain: list[tuple[int, str]] = []
@@ -190,7 +191,7 @@ def enclosing(path: str, source: str, line: int) -> tuple[int, str] | None:
             indent = _dedent(lines[index], indent)
         if indent == 0:
             break
-    return next((item for item in chain if item[1] not in COMMON_NAMES), chain[0] if chain else None)
+    return [item for item in chain if item[1] not in COMMON_NAMES] or chain
 
 
 def _python_body(source: str, start: int) -> list[str]:
@@ -282,8 +283,8 @@ def still_live(corpus: Corpus, path: str, source: str, evidence: Sequence[Eviden
         holder = corpus.holder(item.norm, path) or corpus.holder(item.norm)
         if holder is not None:
             return f"its code `{one_line(item.raw)}` is still in `{holder}`"
-    openers = {opener for item in evidence if (opener := enclosing(path, source, item.line)) is not None}
-    reasons = (_still_stands(corpus, path, source, opener) for opener in sorted(openers))
+    openers = {opener for item in evidence for opener in enclosing(path, source, item.line)}
+    reasons = (_still_stands(corpus, path, source, opener) for opener in sorted(openers, reverse=True))
     return next((reason for reason in reasons if reason is not None), None)
 
 
@@ -298,7 +299,7 @@ def _unsearched(corpus: Corpus, path: str) -> str | None:
 
 def _unrecognised(path: str, source: str, evidence: Sequence[Evidence]) -> str | None:
     """Check 6: why code that is not found may only have been edited, or ``None``."""
-    openers = [enclosing(path, source, item.line) for item in evidence]
+    openers = [next(iter(enclosing(path, source, item.line)), None) for item in evidence]
     if None in openers:
         return f"its code in `{path}` was in no function or class the sweep reads, so it may only have been edited"
     short = next((opener for opener in openers if opener is not None and not _body(path, source, opener[0])), None)

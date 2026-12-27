@@ -10,6 +10,7 @@ QTP DECIDED #18222 c7273961784 + c7273970531. Shape (``docs/plans/theme-medium-t
         default_theme: other   # optional
         themes:                # optional, ordered: name -> path globs
           ci: [".github/**", "scripts/ci/**"]
+        gh_route: my_route     # optional: how the deferral tools read GitHub (gh_read_route.py)
 
 A parent's theme is the theme whose globs match the most of its changed files; a tie goes to the theme
 listed first; no match goes to ``default_theme``. ``**`` crosses ``/``; ``*`` and ``?`` stay inside one
@@ -27,7 +28,9 @@ from _deferral_theme_sections import THEME_NAME_PATTERN
 
 KEY = "review.medium_trackers"
 MODES = ("per_parent", "theme")
-_KEYS = ("mode", "default_theme", "themes")
+_KEYS = ("mode", "default_theme", "themes", "gh_route")
+#: A script of ``scripts/``, named without its ``.py``: a module name, never a path.
+ROUTE_NAME_PATTERN = r"[a-z_][a-z0-9_]*"
 
 
 class ThemeMapError(ValueError):
@@ -41,6 +44,7 @@ class TrackerPolicy:
     mode: str = "per_parent"
     default_theme: str = "other"
     themes: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    gh_route: str = ""
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -78,6 +82,14 @@ def _globs(theme: str, value: object, where: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _route(block: Mapping[object, object], where: str) -> str:
+    value = block.get("gh_route", "")
+    if "gh_route" in block and (not isinstance(value, str) or re.fullmatch(ROUTE_NAME_PATTERN, value) is None):
+        raise ThemeMapError(f"{where}.gh_route must name a script of scripts/ without its .py, matching "
+                            f"{ROUTE_NAME_PATTERN}; got {value!r}")
+    return str(value)
+
+
 def parse_policy(review: Mapping[object, object], where: str = KEY) -> TrackerPolicy:
     """The policy from the base ``review`` mapping; absent means per-parent trackers. A key written with no value
     (an explicit null) is refused, never read as absent: it would file every parent where nobody looks (#5475)."""
@@ -99,7 +111,7 @@ def parse_policy(review: Mapping[object, object], where: str = KEY) -> TrackerPo
     themes = tuple(
         (_name(name, f"{where}.themes key"), _globs(str(name), globs, where)) for name, globs in raw_themes.items()
     )
-    return TrackerPolicy(mode=str(mode), default_theme=default_theme, themes=themes)
+    return TrackerPolicy(mode=str(mode), default_theme=default_theme, themes=themes, gh_route=_route(block, where))
 
 
 def theme_of(paths: Sequence[str], policy: TrackerPolicy) -> str:

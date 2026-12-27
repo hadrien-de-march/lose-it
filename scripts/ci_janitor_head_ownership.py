@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
         from impact_map_store import load_effective
 
         coverage_map = load_effective(Path(args.repo_root))
-    except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+    except Exception as exc:  # reported, never swallowed
         _emit(f"indeterminate|the coverage-impact map could not be read: {exc}")
         return 0
     _emit(decide(coverage_map, args.evidence, changed, args.test_root_prefix))

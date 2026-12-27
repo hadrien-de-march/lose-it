@@ -143,8 +143,8 @@ def _refuse_bad_flags(parser: argparse.ArgumentParser, args: argparse.Namespace)
 def _close_done_trackers(run_gh: GhRunner, *, repo: str, apply: bool) -> int:
     """``--close-done-theme-trackers``: close what is done, then (never in a dry run) make the lost ticks again on what
     stays open, unless a rate limit ended the first part; 1 when either part was refused."""
-    from codex_own_pr._mdw_theme_catch_up import run_catch_up  # noqa: PLC0415 — only this mode needs them
-    from codex_own_pr._mdw_theme_close import run_pass  # noqa: PLC0415
+    from codex_own_pr._mdw_theme_catch_up import run_catch_up  # only this mode needs them
+    from codex_own_pr._mdw_theme_close import run_pass
 
     left_open: dict[int, frozenset[int] | None] = {}
     closed = run_pass(run_gh, repo=repo, apply=apply, open_parents=left_open)
@@ -156,7 +156,7 @@ def _tick_theme_sections(run_gh: GhRunner, *, repo: str, pr_number: int | None) 
     if pr_number is None:
         print("medium-defer-watchdog: ERROR --tick-theme-sections needs --pr", file=sys.stderr)
         return 1
-    from codex_own_pr._mdw_theme import tick_theme_sections  # noqa: PLC0415 — only this mode needs it
+    from codex_own_pr._mdw_theme import tick_theme_sections  # only this mode needs it
 
     result = tick_theme_sections(run_gh, repo=repo, pr_number=pr_number)
     print(f"medium-defer-watchdog: PR #{result.pr_number} {result.status}: {result.detail}")

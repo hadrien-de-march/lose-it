@@ -23,14 +23,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ruling_search_core import (  # noqa: E402 — sys.path bootstrap must precede the import
+from ruling_search_core import (
     Hit,
     RulingSearchError,
     SearchReport,
     _run,
     scan_text,
 )
-from ruling_search_gh_payload import _gh_rows, _iso_date  # noqa: E402 — same bootstrap
+from ruling_search_gh_payload import _gh_rows, _iso_date
 
 # How many DISTINCT comment-scope threads have their comment bodies fetched.
 # Each is one more `gh` round trip against the same rate limit the searches

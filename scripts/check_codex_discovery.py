@@ -20,7 +20,7 @@ from pathlib import Path
 
 # An isolated interpreter (`python3 -I`) leaves out the script's folder: load the routing module from beside this file.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import codex_prompt_workflow as routing  # noqa: E402
+import codex_prompt_workflow as routing
 
 ROOT = Path(__file__).resolve().parents[1]
 DEADLINE_S = 45

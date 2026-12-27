@@ -50,7 +50,7 @@ def _collect_child_runtime_refs(state_dir: str) -> list[int]:
     """Return PR numbers with persisted child-runtime directories."""
     try:
         return sorted(set(int(ref) for ref in _cli().list_child_runtime_prs(state_dir)))
-    except Exception as exc:  # noqa: BLE001 - status must stay best-effort
+    except Exception as exc:  # status must stay best-effort
         logger.warning("Failed to list own-pr child runtimes for status: %s", exc)
         return []
 

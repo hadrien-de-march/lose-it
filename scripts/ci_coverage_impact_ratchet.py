@@ -15,9 +15,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ci_coverage_impact_map as covmap  # noqa: E402
-import ci_coverage_impact_roots as roots  # noqa: E402
-import main_ci_policy  # noqa: E402
+import ci_coverage_impact_map as covmap
+import ci_coverage_impact_roots as roots
+import main_ci_policy
 
 
 def unmapped_tests(

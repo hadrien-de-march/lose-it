@@ -180,7 +180,7 @@ def _poll_housekeeping(self: PRDaemon) -> None:
     # per-pid ps check. hstack#301.
     try:
         self._reap_orphan_codex_children()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _seam().logger.warning("Per-cycle reaper failed: %s", exc)
     self._refresh_children()
     self._check_head_changes()

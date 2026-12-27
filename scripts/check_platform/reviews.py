@@ -376,7 +376,7 @@ def collect(ctx: Context) -> list[Row]:
         rules = reviews_rates.policy(ctx.board.review_rates, ctx.board.timezone)
         reviews = reviews_read.read(ctx)
         pool = _pool(ctx, reviews)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never swallowed
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never swallowed
         targets = ((ROW_ROUNDS, TARGET_ROUNDS), (ROW_WAIT, TARGET_WAIT), (ROW_RUNGS, target_high(large_lines)),
                    (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT),
                    (reviews_medium.ROW_INFLOW, reviews_medium.TARGET_INFLOW),

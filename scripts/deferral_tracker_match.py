@@ -25,9 +25,9 @@ from types import ModuleType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _deferral_theme_close import SectionState  # noqa: E402 — sys.path bootstrap must precede the import
-from _deferral_theme_sections import is_theme_tracker  # noqa: E402 — same bootstrap
-from deferral_tracker_probe import (  # noqa: E402 — sys.path bootstrap must precede the import
+from _deferral_theme_close import SectionState
+from _deferral_theme_sections import is_theme_tracker
+from deferral_tracker_probe import (
     TRACKER_LABEL_CANONICAL,
     TRACKER_LABELS,
 )

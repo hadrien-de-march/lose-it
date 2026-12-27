@@ -67,11 +67,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_converge_outcomes import _sha_names  # noqa: E402 — sys.path bootstrap
-from main_ci_gh import ProbeError  # noqa: E402 — same bootstrap
-from main_ci_ledger import verdict_run_of  # noqa: E402 — same bootstrap
-from main_ci_slot import VERDICT_CONCLUSIONS, completed_rows  # noqa: E402 — same bootstrap
-from main_ci_slot_git import GitProbeError, covers  # noqa: E402 — same bootstrap
+from main_ci_converge_outcomes import _sha_names
+from main_ci_gh import ProbeError
+from main_ci_ledger import verdict_run_of
+from main_ci_slot import VERDICT_CONCLUSIONS, completed_rows
+from main_ci_slot_git import GitProbeError, covers
 
 #: The ``outcome`` name a supersession-BY-FAILURE records. A distinct name
 #: rather than a re-recorded ``converged``: this entry's whole point is that it

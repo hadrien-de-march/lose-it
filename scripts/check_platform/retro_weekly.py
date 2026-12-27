@@ -145,7 +145,7 @@ def _own(ctx: Context, roots: set[Path]) -> set[Path]:
 def weekly_run(ctx: Context, config: RetroConfig) -> tuple[Retro | None, int]:
     """This repository's newest completed weekly run on this host, and how many lines are not its own. Only the newest
     run's report is opened: an older one may have been cleaned away."""
-    from retro.weekly import RUNS_NAME, weekly_dir  # noqa: PLC0415 - the optional retro group
+    from retro.weekly import RUNS_NAME, weekly_dir  # the optional retro group
 
     runs = weekly_dir(ctx.home, config) / RUNS_NAME
     if not runs.exists():
@@ -185,7 +185,7 @@ def owed(findings: list[Finding], today: date, period: timedelta) -> list[str]:
 
 def _findings(ctx: Context, config: RetroConfig) -> list[Finding]:
     """The ledger; none where neither the checkout nor its HEAD has the folder (``findings add`` creates it)."""
-    from retro import store  # noqa: PLC0415 - the optional retro group
+    from retro import store  # the optional retro group
 
     folder = ctx.repo_root / config.ledger_dir
     if not folder.exists() and not _names(ctx.repo_root, "HEAD", config.ledger_dir):
@@ -228,7 +228,7 @@ def row(ctx: Context, config: RetroConfig) -> Row:
 
 def _graded(ctx: Context) -> Row:
     try:
-        from retro import config as retro_config  # noqa: PLC0415 - the optional retro group
+        from retro import config as retro_config  # the optional retro group
     except ImportError as exc:  # also a folder that only kept its __pycache__
         if exc.name != "retro":
             raise

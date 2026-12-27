@@ -49,7 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent_pytest_argv import FRONTEND_SETTING, from_repo_relative, frontend_sources  # noqa: E402
+from agent_pytest_argv import FRONTEND_SETTING, from_repo_relative, frontend_sources
 
 EXIT_USAGE = 2
 EXIT_NO_RESULT = 70

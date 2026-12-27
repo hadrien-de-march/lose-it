@@ -12,11 +12,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import block_size  # noqa: E402
-from function_size_cap import is_exempt_path  # noqa: E402
-from regrowth_changes import Change  # noqa: E402
-from regrowth_config import RegrowthPolicy  # noqa: E402
-from size_refusal import Unmeasured, advice, longest_parts  # noqa: E402
+import block_size
+from function_size_cap import is_exempt_path
+from regrowth_changes import Change
+from regrowth_config import RegrowthPolicy
+from size_refusal import Unmeasured, advice, longest_parts
 
 WHERE = {"class": "a class of its own", "object": "a table of its own", "function": "a function of its own"}
 

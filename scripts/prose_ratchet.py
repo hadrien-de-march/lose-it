@@ -21,9 +21,9 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path  # noqa: E402
-from regrowth_changes import Change  # noqa: E402
-from regrowth_config import AddedProsePolicy  # noqa: E402
+from function_size_cap import is_exempt_path, is_test_path
+from regrowth_changes import Change
+from regrowth_config import AddedProsePolicy
 
 DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 UNREADABLE = (SyntaxError, ValueError, tokenize.TokenError)

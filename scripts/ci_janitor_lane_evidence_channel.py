@@ -37,8 +37,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import pytest_node_id  # noqa: E402 — sys.path bootstrap must precede the import
-from ci_janitor_lane_attempt_identity import attempt_key_from_url  # noqa: E402
+import pytest_node_id
+from ci_janitor_lane_attempt_identity import attempt_key_from_url
 
 #: Name of the check run carrying the UNCAPPED failing-id list. Producer and
 #: consumer must agree on it byte for byte, or the channel goes silently dark.

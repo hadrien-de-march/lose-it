@@ -294,7 +294,7 @@ def main(argv: list[str]) -> int:
     home, api = Path(argv[0]), records.gh_api()
     try:
         check(home, read_scene(home, api, os.environ, time.time()))
-    except Exception as error:  # noqa: BLE001 - any failure leaves the review to the server, and is said
+    except Exception as error:  # any failure leaves the review to the server, and is said
         forget(home)
         why = "no brief" if isinstance(error, briefs.BriefError) else f"checker crashed: {type(error).__name__}"
         reason = f"{why}: {error}"

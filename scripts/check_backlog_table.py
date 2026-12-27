@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import backlog_eta_cells as eta  # noqa: E402
+import backlog_eta_cells as eta
 
 BASES = ("confirmed_already", "measured_no_gain")
 COST_COLUMNS = ("CPU-h", "AI %", "Cost")

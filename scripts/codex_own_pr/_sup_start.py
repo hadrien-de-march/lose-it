@@ -177,7 +177,7 @@ def _gc_orphan_children_before_start(repo_root: str) -> None:
         orphans = find_orphan_children(repo_state_root)
         if orphans:
             _terminate_startup_orphans(orphans, repo_state_root)
-    except Exception as exc:  # noqa: BLE001 — log GC runtime failure before aborting start
+    except Exception as exc:  # log GC runtime failure before aborting start
         print(
             "supervisor: orphan-gc runtime step raised "
             f"{type(exc).__name__}: {exc} (repo_root={repo_root}); "

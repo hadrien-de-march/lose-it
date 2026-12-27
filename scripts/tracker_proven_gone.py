@@ -29,14 +29,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _deferral_original_main_fix import ledger_dir  # noqa: E402 -- sys.path bootstrap must precede the import
-from _deferral_theme_close import SectionState  # noqa: E402
-from _deferral_theme_sections import Section, ThemeSectionError, repo_permission  # noqa: E402
-from _own_pr_review_state_manifest import section_originals  # noqa: E402
-from _tracker_proven_gone_evidence import UNPROVEN, Corpus, Grade, grade  # noqa: E402
-from _tracker_proven_gone_git import GitReadError, GitRepo  # noqa: E402
-from _tracker_proven_gone_lane import lane_roots, removed_lane  # noqa: E402
-from _tracker_proven_gone_ledger import (  # noqa: E402
+from _deferral_original_main_fix import ledger_dir
+from _deferral_theme_close import SectionState
+from _deferral_theme_sections import Section, ThemeSectionError, repo_permission
+from _own_pr_review_state_manifest import section_originals
+from _tracker_proven_gone_evidence import UNPROVEN, Corpus, Grade, grade
+from _tracker_proven_gone_git import GitReadError, GitRepo
+from _tracker_proven_gone_lane import lane_roots, removed_lane
+from _tracker_proven_gone_ledger import (
     Finding,
     SectionRow,
     TrackerRow,
@@ -45,9 +45,9 @@ from _tracker_proven_gone_ledger import (  # noqa: E402
     render_body,
     render_ledger,
 )
-from codex_own_pr._mdw_theme_close import open_theme_trackers  # noqa: E402
-from deferral_tracker_listing import resolve_repo, run_gh, theme_state  # noqa: E402
-from deferral_tracker_match import DuplicateCheckError  # noqa: E402
+from codex_own_pr._mdw_theme_close import open_theme_trackers
+from deferral_tracker_listing import resolve_repo, run_gh, theme_state
+from deferral_tracker_match import DuplicateCheckError
 
 MAX_SECTIONS = 40
 _RATE_LIMIT_RE = re.compile(r"rate limit|\bHTTP 429\b", re.IGNORECASE)

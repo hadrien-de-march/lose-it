@@ -23,14 +23,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_config import CONFIG_PATH, KnobError, SizeCapPolicy, policy_from_config_text  # noqa: E402
-from function_size_cap_git import GitError, _git, read_revision_if_present  # noqa: E402
-from function_size_cap_tree import generated_marker, read_blobs, tree_entries  # noqa: E402
-from regrowth import not_ours  # noqa: E402
-from regrowth_changes import written_here  # noqa: E402
-from source_hygiene import Reading, is_test, judged, left_out, read  # noqa: E402
-from source_hygiene_patterns import CATEGORIES  # noqa: E402
-from source_hygiene_text import DOC_SUFFIXES, has_language, suffix  # noqa: E402
+from function_size_cap_config import CONFIG_PATH, KnobError, SizeCapPolicy, policy_from_config_text
+from function_size_cap_git import GitError, _git, read_revision_if_present
+from function_size_cap_tree import generated_marker, read_blobs, tree_entries
+from regrowth import not_ours
+from regrowth_changes import written_here
+from source_hygiene import Reading, is_test, judged, left_out, read
+from source_hygiene_patterns import CATEGORIES
+from source_hygiene_text import DOC_SUFFIXES, has_language, suffix
 
 SCOPES = ("code", "docs", "tests")
 TYPES_SHOWN = 12

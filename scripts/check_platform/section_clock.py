@@ -32,7 +32,7 @@ from check_platform.rows import BOARD_COMMAND, Row, Status
 _HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
-class SectionDeadline(BaseException):  # noqa: N818 - an interruption, not an error a row guard may catch
+class SectionDeadline(BaseException):  # an interruption, not an error a row guard may catch
     """A section ran past its deadline; raised by the ``SIGALRM`` handler inside it."""
 
     def __init__(self, section: str, seconds: float) -> None:

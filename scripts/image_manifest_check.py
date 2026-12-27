@@ -32,11 +32,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_runner_targets import CheckError, config_mapping  # noqa: E402 - sys.path bootstrap must precede the import
-from conflict_autoresolve_git import GitUnreadableError, file_at, git, read_merge  # noqa: E402 - same bootstrap
-from image_manifest_config import SECTION, ImageManifest, ImageManifestConfigError  # noqa: E402 - same bootstrap
-from image_manifest_contract import ContractUnreadableError, Finding, findings  # noqa: E402 - same bootstrap
-from image_manifest_git import (  # noqa: E402 - same bootstrap
+from check_runner_targets import CheckError, config_mapping
+from conflict_autoresolve_git import GitUnreadableError, file_at, git, read_merge
+from image_manifest_config import SECTION, ImageManifest, ImageManifestConfigError
+from image_manifest_contract import ContractUnreadableError, Finding, findings
+from image_manifest_git import (
     CONFIG_PATH,
     declared_images,
     fetch_union,

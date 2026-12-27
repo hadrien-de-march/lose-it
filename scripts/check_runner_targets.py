@@ -49,14 +49,14 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_runner_targets_expr import (  # noqa: E402
+from check_runner_targets_expr import (
     UnreadableLiteral,
     prefixed,
     select_runner_labels,
     select_runner_problem,
     static_labels,
 )
-from function_size_cap_git import GitError, paths_in_revision, read_revision  # noqa: E402
+from function_size_cap_git import GitError, paths_in_revision, read_revision
 
 CONFIG_PATH = ".hstack.yaml"
 BLOCK = "runner_targets"

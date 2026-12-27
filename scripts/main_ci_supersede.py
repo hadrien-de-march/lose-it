@@ -87,14 +87,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_dispatch_supersede import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_dispatch_supersede import (
     Ancestry,
     verified_sha,  # noqa: F401 — re-exported for callers and tests
 )
 
 # The decision and the run-list parsing live in two sibling modules (#1489 size cap). Every name a caller or
 # test reads through this module is re-exported here, alongside the breaker below.
-from main_ci_supersede_decide import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_supersede_decide import (
     CancelAction,
     MainCiRun,
     _cancels_since_last_completion,  # noqa: F401 — re-exported for callers and tests
@@ -102,7 +102,7 @@ from main_ci_supersede_decide import (  # noqa: E402 — sys.path bootstrap must
     _parse_iso_epoch,  # noqa: F401 — re-exported for callers and tests
     decide,
 )
-from main_ci_supersede_parse import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_supersede_parse import (
     _decision_knobs,
     _parse_cli,
     _parse_runs,  # noqa: F401 — re-exported for callers and tests
@@ -116,7 +116,7 @@ from main_ci_supersede_parse import (  # noqa: E402 — sys.path bootstrap must 
 )
 
 # Re-exported so callers and tests reach the breaker through this module.
-from main_ci_verdict_starvation import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_verdict_starvation import (
     DEFAULT_VERDICT_STARVATION_RUNS,
     StarvationAttribution,
     attribute_starvation,

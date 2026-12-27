@@ -85,7 +85,7 @@ def _settings(ctx: Context) -> Settings | None:
         return None
     if BLOCK not in text:
         return None
-    from issue_flow import config  # noqa: PLC0415 - scripts/, only in a repository that declares the block
+    from issue_flow import config  # scripts/, only in a repository that declares the block
 
     return config.parse(str(path), config.read(path))
 
@@ -95,8 +95,8 @@ def _named(exc: Exception) -> Exception:
     if isinstance(exc, ImportError):
         return MeasureError(COMMAND, f"{exc}: `{BLOCK}` is declared, but scripts/issue_flow is not usable here")
     try:
-        from issue_flow.config import IssueFlowConfigError  # noqa: PLC0415
-        from issue_flow.model import IssueReadError  # noqa: PLC0415
+        from issue_flow.config import IssueFlowConfigError
+        from issue_flow.model import IssueReadError
     except ImportError:  # the config file itself could not be read, in a repository without the package
         return exc
     return MeasureError(COMMAND, str(exc)) if isinstance(exc, (IssueReadError, IssueFlowConfigError)) else exc
@@ -106,7 +106,7 @@ def _rows(targets: Sequence[Target], build: Callable[[], list[Row]]) -> list[Row
     """What ``build`` graded; on ANY failure each of ``targets`` is UNKNOWN naming the cause."""
     try:
         return build()
-    except Exception as exc:  # noqa: BLE001 - reported loudly: one UNKNOWN row per target, never PASS
+    except Exception as exc:  # reported loudly: one UNKNOWN row per target, never PASS
         cause = _named(exc)
         return [unknown_row(row_id, SECTION, target, cause) for row_id, target in targets]
 
@@ -116,7 +116,7 @@ def _listing_reader(ctx: Context) -> GraphQL:
     again because it came back short: the cache would repeat the short answer, so no cached answer is fresh enough
     for it, and GitHub's new answer takes the short one's place for the next run. An answer is checked BEFORE it is
     kept: one that carries errors is never cached, so the run after it asks again."""
-    from issue_flow.gh_read import as_object, data_of  # noqa: PLC0415
+    from issue_flow.gh_read import as_object, data_of
 
     asked: set[str] = set()
 
@@ -132,7 +132,7 @@ def _listing_reader(ctx: Context) -> GraphQL:
 
 def _uncached_reader(ctx: Context) -> GraphQL:
     """For comment threads: the caller caches what it concluded from them, not the threads."""
-    from issue_flow.gh_read import data_of  # noqa: PLC0415
+    from issue_flow.gh_read import data_of
 
     return lambda query, variables: data_of(ctx.gh.graphql_uncached(query, variables))
 
@@ -148,7 +148,7 @@ def _permission_reader(ctx: Context) -> Callable[[str], str]:
 
 def _sealed(ctx: Context, sources: tuple[Source, ...], open_now: list[Issue]) -> frozenset[int]:
     """The sealed theme trackers among the duplicated keys; no duplicated key, no read."""
-    from issue_flow import flow, theme_seals  # noqa: PLC0415
+    from issue_flow import flow, theme_seals
 
     twins = flow.board_twins(open_now, sources)
     if not twins:
@@ -159,7 +159,7 @@ def _sealed(ctx: Context, sources: tuple[Source, ...], open_now: list[Issue]) ->
         with budget.allowance("core", SEAL_REST_CALLS, "issues section") if budget else nullcontext():
             return sorted(theme_seals.sealed_trackers(
                 ctx.repo, open_now, sources, _uncached_reader(ctx), permission_for=_permission_reader(ctx),
-                run_gh=lambda args: ctx.gh._call(list(args))))  # noqa: SLF001 - the board's counted runner
+                run_gh=lambda args: ctx.gh._call(list(args))))  # the board's counted runner
 
     # Any change of the open issues, a new comment included, is another question.
     facts = [(issue.number, issue.comment_count) for issue in open_now]
@@ -192,7 +192,7 @@ def _source_row(row: BoardRow) -> Row:
 
 
 def _source_rows(ctx: Context, sources: tuple[Source, ...], open_now: list[Issue]) -> list[Row]:
-    from issue_flow import flow  # noqa: PLC0415
+    from issue_flow import flow
 
     return [_source_row(row) for row in flow.board_rows(open_now, sources, ctx.now, _sealed(ctx, sources, open_now))]
 
@@ -207,7 +207,7 @@ def _unregistered_row(strays: Sequence[Issue]) -> Row:
 
 def _scope_problems(ctx: Context, settings: Settings, open_now: list[Issue]) -> tuple[int, list[Mapping[str, object]]]:
     """How many issues the rule binds, and the ones that do not state their scope (the comments are not cached)."""
-    from issue_flow import scope  # noqa: PLC0415
+    from issue_flow import scope
 
     bound = scope.bound(open_now, settings.sources, ctx.now, settings.remaining_scope_days)
     if not bound:
@@ -234,7 +234,7 @@ def _scope_row(ctx: Context, settings: Settings, open_now: list[Issue]) -> Row:
 
 def _graded(ctx: Context, settings: Settings, source_targets: Sequence[Target]) -> list[Row]:
     """The rows of one listing; a later read that fails takes down only the rows that need it."""
-    from issue_flow import flow, gh_read  # noqa: PLC0415
+    from issue_flow import flow, gh_read
 
     open_now = gh_read.open_issues(ctx.repo, _listing_reader(ctx))
     return [*_rows(source_targets, partial(_source_rows, ctx, settings.sources, open_now)),
@@ -246,7 +246,7 @@ def collect(ctx: Context) -> list[Row]:
     """The section's rows; see the module docstring for what each failure does."""
     try:
         settings = _settings(ctx)
-    except Exception as exc:  # noqa: BLE001 - reported loudly as an UNKNOWN row, never as "not declared"
+    except Exception as exc:  # reported loudly as an UNKNOWN row, never as "not declared"
         return [unknown_row(REGISTRY_ROW, SECTION, TARGET_REGISTRY, _named(exc))]
     if settings is None:
         return [Row(REGISTRY_ROW, SECTION, Status.NA, f"{CONFIG_NAME} declares no `{BLOCK}` block: nothing was read",

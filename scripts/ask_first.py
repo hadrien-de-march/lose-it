@@ -132,7 +132,7 @@ def answer(payload: Json, folder: Path = FOLDER) -> Json | None:
         return None
     try:
         found, note = question(payload, folder)
-    except Exception as exc:  # noqa: BLE001 -- a fault asks about the first two kinds and never blocks another call
+    except Exception as exc:  # a fault asks about the first two kinds and never blocks another call
         found, note = _on_fault(payload, exc)
     if found is None:
         return {"systemMessage": f"{PREFIX}: {note}"} if note else None

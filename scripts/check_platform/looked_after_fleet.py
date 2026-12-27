@@ -54,7 +54,7 @@ def newest_session(projects: Path, checkout: Path) -> float | None:
 
 def declared_by(text: str, what: str) -> frozenset[str]:
     """The repositories ``check_platform.responsible_for`` of a ``.hstack.yaml`` text names."""
-    import yaml  # noqa: PLC0415 - only the board that lists the fleet reads another repository's YAML
+    import yaml  # only the board that lists the fleet reads another repository's YAML
 
     try:
         doc = yaml.safe_load(text)

@@ -21,16 +21,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_batch import (  # noqa: E402 — sys.path bootstrap must precede the import
+from main_ci_batch import (
     RC_CONVERGED,
     RC_UNACCOUNTED,
     RC_UNCONVERGED,
     RC_VERIFIED_RED,
 )
-from main_ci_converge_outcomes import (  # noqa: E402 — same bootstrap
+from main_ci_converge_outcomes import (
     describe_outcome,
 )
-from main_ci_converge_review import (  # noqa: E402 — same bootstrap
+from main_ci_converge_review import (
     Peeked,
     StaleReview,
     acknowledge,
@@ -38,13 +38,13 @@ from main_ci_converge_review import (  # noqa: E402 — same bootstrap
     peek_outstanding,
     review_outstanding,
 )
-from main_ci_converge_state import (  # noqa: E402 — same bootstrap
+from main_ci_converge_state import (
     UnreadableState,
     converger_is_live,
     read_state,
 )
-from main_ci_ledger import read_ledger  # noqa: E402 — same bootstrap
-from main_ci_slot import log  # noqa: E402 — same bootstrap
+from main_ci_ledger import read_ledger
+from main_ci_slot import log
 
 
 def cmd_status(args: argparse.Namespace) -> int:

@@ -53,8 +53,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import gh_backoff  # noqa: E402 — the shared bounded retry (hstack#6720)
-from _deferral_theme_close import (  # noqa: E402 — same bootstrap
+import gh_backoff  # the shared bounded retry (hstack#6720)
+from _deferral_theme_close import (
     PARTIAL_LINE_RE,
     REFS_RE,
     PermissionFor,
@@ -63,20 +63,20 @@ from _deferral_theme_close import (  # noqa: E402 — same bootstrap
     has_sections_line,
     titled_partial_declared,
 )
-from _deferral_theme_fold_destination import PLACE_QUERY, Place, destination_problems, parse_place  # noqa: E402
-from _deferral_theme_fold_lines import per_parent_number  # noqa: E402 — same bootstrap
-from _deferral_theme_map import ThemeMapError, read_policy  # noqa: E402 — same bootstrap
-from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission  # noqa: E402
-from _followup_closing import superseded_refusal, unclosed_refusal  # noqa: E402 — same bootstrap
-from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # noqa: E402 — the classifier's grammar
-from _theme_void_bodies import gh_cli, void_trusted_bodies  # noqa: E402 — a partial's seal is void
-from function_size_cap_config import (  # noqa: E402 — sys.path bootstrap must precede the import
+from _deferral_theme_fold_destination import PLACE_QUERY, Place, destination_problems, parse_place
+from _deferral_theme_fold_lines import per_parent_number
+from _deferral_theme_map import ThemeMapError, read_policy
+from _deferral_theme_sections import ThemeSectionError, is_theme_tracker, repo_permission
+from _followup_closing import superseded_refusal, unclosed_refusal
+from _theme_inventory_scope import declared_partials, partial_tracker_numbers  # the classifier's grammar
+from _theme_void_bodies import gh_cli, void_trusted_bodies  # a partial's seal is void
+from function_size_cap_config import (
     CONFIG_PATH,
     KnobError,
     followup_enabled_from_config_text,
 )
-from function_size_cap_git import GitError, read_revision_if_present  # noqa: E402 — same bootstrap
-from own_pr_review_state import _FOLLOWUP_TITLE_RE as FOLLOWUP_TITLE_RE  # noqa: E402 — the one shared matcher
+from function_size_cap_git import GitError, read_revision_if_present
+from own_pr_review_state import _FOLLOWUP_TITLE_RE as FOLLOWUP_TITLE_RE  # the one shared matcher
 
 _FIX_TITLE = re.compile(r"^Fix #(\d+):", re.IGNORECASE)
 _TITLE_NUMBER = re.compile(r"#(\d+)")

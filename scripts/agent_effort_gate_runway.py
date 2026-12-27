@@ -23,6 +23,7 @@ run at each launch, and either one refuses.
   An unknown limit never hides the other one's answer.
 * The refusal, the warning and the logged override name the reading used and its age, and why the status line file was
   not used when there is one.
+* A runway that stands on less than the server's own figures passes too, and the note says what could not be used.
 * A non-Fable launch is never refused or warned here: the guard is about the Fable pool's burn, and a warning on every
   launch would be noise that the long-term gate already covers.
 """
@@ -51,13 +52,15 @@ ALTERNATIVE = ("Run the same task on opus (medium; hard rows high); for a Fable 
 
 
 class Measured(NamedTuple):
-    """One limit's runway: ``hours_left`` and ``to_reset`` in hours (both None when unknown, with ``why``)."""
+    """One limit's runway: ``hours_left`` and ``to_reset`` in hours (both None when unknown, with ``why``); ``weaker``
+    is what of the server's figures it could not use."""
 
     hours_left: float | None
     to_reset: float | None
     per_hour: float
     why: str
     source: str = ""
+    weaker: str = ""
 
     def short(self) -> bool:
         """True when the limit ends before its reset; an unknown runway never does."""
@@ -77,7 +80,8 @@ def measure(now: float) -> Measured:
     rate = general_fit(state, now).rate
     runway = account_runway(root, load_readings(state), weights, rate,
                             lambda: scanned_burn(root, weights, rate, WINDOW_HOURS, end), WINDOW_HOURS, end)
-    return Measured(runway.hours_left, runway.to_reset, runway.per_hour or 0.0, runway.why, runway.source)
+    return Measured(runway.hours_left, runway.to_reset, runway.per_hour or 0.0, runway.why, runway.source,
+                    runway.weaker)
 
 
 def measure_fable(now: float) -> Measured:
@@ -131,6 +135,16 @@ def _unknown(limit: str, runway: Measured) -> str:
     return f"{whose} weekly-limit runway is unknown ({runway.why})"
 
 
+def _warning(what: str, limits: list[tuple[str, Measured]], unknown: list[str]) -> str:
+    """What the guard could not check, and what a runway it did check could not use; "" when nothing is missing."""
+    said = []
+    if unknown:
+        said.append(f"{'; '.join(unknown)}, so the runway guard did not check {'them' if len(unknown) > 1 else 'it'}.")
+    said += [f"{name} weekly limit checked on a weaker reading: {runway.weaker}." for name, runway in limits
+             if runway.weaker and None not in (runway.hours_left, runway.to_reset)]
+    return f"{PREFIX}: WARNING, {what} allowed: {' '.join(said)}" if said else ""
+
+
 def _override_logged(what: str, short: list[tuple[str, Measured]], reason: str, audit: Path, session: object) -> str:
     """The note of an override that passed; an ``OSError`` writing its log refuses, as the tier override does. The
     figures logged are those of the limit that ends first; ``limits`` names every short one, that one first."""
@@ -153,8 +167,7 @@ def decide(what: str, reason: str | None, audit: Path, session: object, now: flo
     limits = [(FABLE, _measured(measure_fable, at)), (GENERAL, _measured(measure, at))]
     unknown = [_unknown(name, runway) for name, runway in limits if None in (runway.hours_left, runway.to_reset)]
     short = sorted((one for one in limits if one[1].short()), key=lambda one: one[1].hours_left or 0.0)
-    warning = (f"{PREFIX}: WARNING, {what} allowed: {'; '.join(unknown)}, so the runway guard did not check "
-               f"{'them' if len(unknown) > 1 else 'it'}." if unknown else "")
+    warning = _warning(what, limits, unknown)
     if not short:
         return None, warning
     if reason:

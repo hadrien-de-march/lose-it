@@ -16,20 +16,20 @@ from __future__ import annotations
 
 import os
 import signal
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 import time  # noqa: F401 -- tests patch time.* through this module's attribute
 
 from codex_own_pr import (
-    _prd_init,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m1,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m2,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m3,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m4,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m5,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m6,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m7,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m8,  # noqa: E402 -- PRDaemon methods (#1489)
-    _prd_m9,  # noqa: E402 -- PRDaemon methods (#1489)
+    _prd_init,  # PRDaemon methods (#1489)
+    _prd_m1,  # PRDaemon methods (#1489)
+    _prd_m2,  # PRDaemon methods (#1489)
+    _prd_m3,  # PRDaemon methods (#1489)
+    _prd_m4,  # PRDaemon methods (#1489)
+    _prd_m5,  # PRDaemon methods (#1489)
+    _prd_m6,  # PRDaemon methods (#1489)
+    _prd_m7,  # PRDaemon methods (#1489)
+    _prd_m8,  # PRDaemon methods (#1489)
+    _prd_m9,  # PRDaemon methods (#1489)
 )
 from codex_own_pr._child_runtime import _read_runtime_pid_pgid as _read_runtime_pid_pgid
 from codex_own_pr._child_runtime import _reassign_pr_writer_lease_to_pid as _reassign_pr_writer_lease_to_pid

@@ -38,10 +38,10 @@ from typing import Final, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conflict_autoresolve_apply import ApplyRefusedError, owner_refusal, push_merge  # noqa: E402
-from conflict_autoresolve_git import GitUnreadableError, git  # noqa: E402
-from conflict_autoresolve_plan import Plan, build_plan, render_plan  # noqa: E402
-from conflict_autoresolve_registry import RegistryError  # noqa: E402
+from conflict_autoresolve_apply import ApplyRefusedError, owner_refusal, push_merge
+from conflict_autoresolve_git import GitUnreadableError, git
+from conflict_autoresolve_plan import Plan, build_plan, render_plan
+from conflict_autoresolve_registry import RegistryError
 
 EXIT_OK: Final = 0
 EXIT_UNREADABLE: Final = 2

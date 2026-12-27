@@ -33,7 +33,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent))
 
-from size_check_answer import CHECK, Answer, NoAnswer, answer_for, git  # noqa: E402
+from size_check_answer import CHECK, Answer, NoAnswer, answer_for, git
 
 GOES_ON, REFUSED = 0, 17
 #: A slow machine makes nobody wait longer than this for one push.

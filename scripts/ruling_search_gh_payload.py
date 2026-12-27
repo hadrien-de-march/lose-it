@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ruling_search_core import RulingSearchError  # noqa: E402 — sys.path bootstrap must precede the import
+from ruling_search_core import RulingSearchError
 
 
 def _parse_json(raw: str, what: str, context: str) -> object:

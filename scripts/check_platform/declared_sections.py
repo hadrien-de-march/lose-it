@@ -106,7 +106,7 @@ def _collector(section: DeclaredSection) -> Collector:
             rows = found(ctx)
         except MeasureError as exc:  # its own command stays the one to rerun
             raise MeasureError(exc.command, f"{section.reference} {failed} {type(exc).__name__}: {exc.detail}") from exc
-        except (Exception, SystemExit) as exc:  # noqa: BLE001 - becomes the section's one UNKNOWN row
+        except (Exception, SystemExit) as exc:  # becomes the section's one UNKNOWN row
             if isinstance(exc, SystemExit) and exc.code in _STOPPED:
                 raise
             raise MeasureError(section.command,

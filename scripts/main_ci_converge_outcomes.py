@@ -54,8 +54,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_lock import write_lines_atomically  # noqa: E402 — sys.path bootstrap
-from main_ci_slot import log  # noqa: E402 — same bootstrap
+from main_ci_lock import write_lines_atomically
+from main_ci_slot import log
 
 
 def now_iso() -> str:

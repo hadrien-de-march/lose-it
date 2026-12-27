@@ -21,29 +21,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_actors import (  # noqa: E402
+from db_lease_actors import (
     foreign_holder,
     handed_away_to,
     parse_lineage,
     peer_actor,
     peer_minted_over_local_release,
 )
-from db_lease_authz import (  # noqa: E402
+from db_lease_authz import (
     local_sighting,
     observation_is_a_fork,
     observation_refusal,
 )
-from db_lease_lock import Lock  # noqa: E402
-from db_lease_predicates import (  # noqa: E402
+from db_lease_lock import Lock
+from db_lease_predicates import (
     epoch_of,
     is_forked,
     is_stale_primary,
     local_actor,
     peer_epoch_of,
 )
-from db_lease_report import report_divergence  # noqa: E402
-from db_lease_shape import read_lease  # noqa: E402
-from db_lease_state import (  # noqa: E402
+from db_lease_report import report_divergence
+from db_lease_shape import read_lease
+from db_lease_state import (
     EPOCH_MAX,
     EXIT_NO_HOST_ID,
     EXIT_STALE_EPOCH,

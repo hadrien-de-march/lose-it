@@ -22,11 +22,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from added_line_config import policy_from_config_text  # noqa: E402 — sys.path bootstrap must precede the import
-from added_line_diff import Finding, judged_paths, merge_base  # noqa: E402 — same bootstrap
-from check_added_lines import Span, UnreadableSource, scan  # noqa: E402 — same bootstrap
-from function_size_cap_config import CONFIG_PATH, KnobError  # noqa: E402 — same bootstrap
-from function_size_cap_git import GitError, read_revision_if_present  # noqa: E402 — same bootstrap
+from added_line_config import policy_from_config_text
+from added_line_diff import Finding, judged_paths, merge_base
+from check_added_lines import Span, UnreadableSource, scan
+from function_size_cap_config import CONFIG_PATH, KnobError
+from function_size_cap_git import GitError, read_revision_if_present
 
 
 @dataclass(frozen=True)

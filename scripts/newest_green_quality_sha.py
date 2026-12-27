@@ -39,8 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import ensure_exact_quality as quality  # noqa: E402
-from deploy_evidence_api import (  # noqa: E402
+import ensure_exact_quality as quality
+from deploy_evidence_api import (
     EvidenceUnavailableError,
     as_list,
     as_mapping,
@@ -48,9 +48,9 @@ from deploy_evidence_api import (  # noqa: E402
     field_text,
     gh_api,
 )
-from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, EvidenceConfigError, load  # noqa: E402
-from deploy_evidence_gh import GhCredentialError  # noqa: E402
-from ensure_exact_quality_decide import Action, QualityRun, decide  # noqa: E402
+from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, EvidenceConfigError, load
+from deploy_evidence_gh import GhCredentialError
+from ensure_exact_quality_decide import Action, QualityRun, decide
 
 EXIT_FOUND = 0
 EXIT_NONE = 1

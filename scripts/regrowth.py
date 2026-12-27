@@ -21,20 +21,20 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import big_file_growth  # noqa: E402
-import block_growth  # noqa: E402
-import function_growth  # noqa: E402
-import function_growth_shell  # noqa: E402
-import prose_ratchet  # noqa: E402
-import source_hygiene  # noqa: E402
-from function_size_cap_bash import BashUnavailable  # noqa: E402
-from function_size_cap_tree import generated_marker  # noqa: E402
-from regrowth_changes import Change, read_changes, text_before_parts  # noqa: E402
-from regrowth_config import AddedProsePolicy, RegrowthPolicy, SourceHygienePolicy  # noqa: E402
-from size_deferral import HOW as HOW_TO_DEFER  # noqa: E402
-from size_deferral import deferral, said_lines  # noqa: E402
-from size_refusal import Unmeasured  # noqa: E402
-from urgent_lane_facts import DANGER_LINE_RE, base_file, parse_knobs  # noqa: E402
+import big_file_growth
+import block_growth
+import function_growth
+import function_growth_shell
+import prose_ratchet
+import source_hygiene
+from function_size_cap_bash import BashUnavailable
+from function_size_cap_tree import generated_marker
+from regrowth_changes import Change, read_changes, text_before_parts
+from regrowth_config import AddedProsePolicy, RegrowthPolicy, SourceHygienePolicy
+from size_deferral import HOW as HOW_TO_DEFER
+from size_deferral import deferral, said_lines
+from size_refusal import Unmeasured
+from urgent_lane_facts import DANGER_LINE_RE, base_file, parse_knobs
 
 #: Set to 1 by the push and the merge (``size_check_answer.py``): they refuse sizes, and leave comments and residue to CI.
 SIZES_ONLY = "HSTACK_SIZE_LIMITS_ONLY"

@@ -134,7 +134,7 @@ def _record_and_detect(
 
     try:
         registry.record_verdict(daemon_id=registry_daemon_id, pr_number=pr_number, parsed=parsed)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("PR #%d: step_back record_verdict failed: %s: %s", pr_number, type(exc).__name__, exc)
         return None
 
@@ -153,7 +153,7 @@ def _post_user_decision_comment(
     posted = False
     try:
         posted = post_comment(pr_number, body)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "PR #%d: step_back post_comment raised %s: %s",
             pr_number,
@@ -181,7 +181,7 @@ def _mark_blocked_best_effort(registry: Registry, *, registry_daemon_id: int, pr
             reason=reason,
             on_user_decision=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "PR #%d: step_back registry mark_pr_blocked failed: %s: %s",
             pr_number,

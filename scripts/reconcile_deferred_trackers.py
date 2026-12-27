@@ -62,11 +62,11 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deferral_tracker_listing import _GH_RESULT_CAP  # noqa: E402 — the measured gh row cap
-from deferral_tracker_match import _restamp_gates  # noqa: E402 — the ONE declaration rule
-from deferral_tracker_probe import TRACKER_LABELS  # noqa: E402 — sys.path bootstrap must precede the import
-from reconcile_theme_sections import attach_theme_comments, open_section_findings  # noqa: E402 — sections
-from reconcile_tracker_classify import (  # noqa: E402,F401 — re-exported API
+from deferral_tracker_listing import _GH_RESULT_CAP  # the measured gh row cap
+from deferral_tracker_match import _restamp_gates  # the ONE declaration rule
+from deferral_tracker_probe import TRACKER_LABELS
+from reconcile_theme_sections import attach_theme_comments, open_section_findings  # sections
+from reconcile_tracker_classify import (  # noqa: F401 — re-exported API
     FindingCheck,
     Verdict,
     classify,
@@ -97,7 +97,7 @@ class PrerequisiteFailed(RuntimeError):
 
 
 def _gh_json(args: list[str], what: str) -> object:
-    proc = subprocess.run(  # noqa: S603
+    proc = subprocess.run(
         ["gh", *args], capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
@@ -279,7 +279,7 @@ def measured_tree(repo_root: Path) -> str:
     directory therefore rendered "checked nothing" as "nothing to check". It
     now RAISES.
     """
-    proc = subprocess.run(  # noqa: S603,S607
+    proc = subprocess.run(
         ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
         capture_output=True, text=True, check=False,
     )

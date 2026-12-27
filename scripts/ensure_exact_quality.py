@@ -49,8 +49,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deploy_evidence_ancestor import newest_tip  # noqa: E402
-from deploy_evidence_api import (  # noqa: E402
+from deploy_evidence_ancestor import newest_tip
+from deploy_evidence_api import (
     EvidenceUnavailableError,
     as_mapping,
     configure_reads_from,
@@ -61,10 +61,10 @@ from deploy_evidence_api import (  # noqa: E402
     run_jobs,
     workflow_runs,
 )
-from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load  # noqa: E402
-from deploy_evidence_deadline import pause as bounded_pause  # noqa: E402
-from deploy_evidence_gh import gh  # noqa: E402
-from ensure_exact_quality_decide import (  # noqa: E402
+from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load
+from deploy_evidence_deadline import pause as bounded_pause
+from deploy_evidence_gh import gh
+from ensure_exact_quality_decide import (
     Action,
     Decision,
     Exit,

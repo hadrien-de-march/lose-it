@@ -146,7 +146,8 @@ def scanned_burn(root: Path, weights: Weights, rate: float | None, hours: float,
 class Runway:
     """The account line's runway as numbers: ``hours_left`` at ``per_hour`` with ``used`` percent spent, against
     ``to_reset``, the hours to the weekly limit's next renewal. A figure nothing backs is None, with ``why`` (never a
-    guess). ``source`` says which reading it is and how old; ``server`` that the server's own figure was used."""
+    guess). ``source`` says which reading it is and how old; ``server`` that the server's own figure was used;
+    ``weaker`` what of the server's figures could not be used, though the runway stands."""
 
     hours_left: float | None
     to_reset: float | None
@@ -155,6 +156,7 @@ class Runway:
     used: float | None = None
     source: str = ""
     server: bool = False
+    weaker: str = ""
 
     def runs_out(self) -> bool:
         """True when the limit is spent BEFORE the renewal; an unknown runway never does."""
@@ -170,13 +172,15 @@ def _server_runway(direct: Direct, burn: Callable[[], Burn], hours: float, now: 
     to_reset, used, source = _hours_to(direct.now.resets_at, now), direct.now.used, direct.source(now)
     if direct.per_hour is not None:
         source += f"; rate from the server's own steps over the last {hours:g} h"
-        source += f"; a part of the history was not read ({direct.rate_why})" if direct.rate_why else ""
-        return Runway(hours_left(direct.per_hour, used), to_reset, "", direct.per_hour, used, source, True)
+        weaker = f"a part of the history was not read ({direct.rate_why})" if direct.rate_why else ""
+        return Runway(hours_left(direct.per_hour, used), to_reset, "", direct.per_hour, used,
+                      "; ".join(filter(None, (source, weaker))), True, weaker)
     burned = burn()
     if burned.per_hour is None:
         return Runway(None, None, f"{burned.why}; {direct.rate_why}", None, used, source, True)
-    source += f"; rate from this Mac's transcripts ({direct.rate_why})"
-    return Runway(hours_left(burned.per_hour, used), to_reset, "", burned.per_hour, used, source, True)
+    weaker = f"rate from this Mac's transcripts ({direct.rate_why})"
+    return Runway(hours_left(burned.per_hour, used), to_reset, "", burned.per_hour, used, f"{source}; {weaker}", True,
+                  weaker)
 
 
 def _recorded_runway(root: Path, readings: Sequence[Reading], weights: Weights, rate: float | None,
@@ -199,6 +203,10 @@ def _recorded_runway(root: Path, readings: Sequence[Reading], weights: Weights, 
     return Runway(left, _hours_to(renewal, now), "", burned.per_hour, used, source)
 
 
+#: What a runway from the last recorded reading rests on when this Mac's status line writes no file.
+NO_STATUS_LINE = "no status line file in use; the last recorded reading and this Mac's transcripts"
+
+
 def account_runway(root: Path, readings: Sequence[Reading], weights: Weights, rate: float | None,
                    burn: Callable[[], Burn], hours: float, now: datetime) -> Runway:
     """The hours of weekly limit left and the hours to the renewal: from the server's own figure when it can be used,
@@ -209,10 +217,10 @@ def account_runway(root: Path, readings: Sequence[Reading], weights: Weights, ra
         return _server_runway(direct, burn, hours, now)
     runway = _recorded_runway(root, readings, weights, rate, burn, now)
     if not unused:
-        return runway
+        return replace(runway, weaker=NO_STATUS_LINE)
     note = f"status line file not used: {unused}"
     return replace(runway, why=runway.why and f"{runway.why}; {note}",
-                   source=runway.source and f"{runway.source}; {note}")
+                   source=runway.source and f"{runway.source}; {note}", weaker=note)
 
 
 def _left_text(runway: Runway) -> str:

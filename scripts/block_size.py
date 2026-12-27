@@ -137,28 +137,37 @@ def _parts(node: ast.expr | ast.ClassDef) -> tuple[str, ...]:
 
 
 def _closing_line(lines: list[str], start: int) -> int:
-    """The line that closes the block opened on ``start``."""
-    for number in range(start + 1, len(lines)):
+    """The line that closes the block opened on ``start``, before the next declaration of the file opens. A comment
+    opens and closes nothing."""
+    number = start + 1
+    while number < len(lines):
         if lines[number][:1] in {"}", ")", "]"} and not _REOPENS.search(lines[number]):
             return number
+        if _OPENS.match(lines[number]):
+            break  # the next closing line belongs to this declaration
+        number = _comment_end(lines, number, number) + 1
     raise SyntaxError(f"line {start + 1} opens a block that no bracket at column zero closes: {lines[start].strip()!r}")
+
+
+def _declarations(lines: list[str]) -> Iterator[tuple[int, int, re.Match[str]]]:
+    """(first line, closing line, opening) of every declaration at column zero; one inside a comment is none."""
+    number = 0
+    while number < len(lines):
+        end = _comment_end(lines, number, number)
+        if opened := _OPENS.match(lines[number]):
+            end = _closing_line(lines, number)
+            yield number, end, opened
+        number = end + 1
 
 
 def _script_blocks(text: str) -> Iterator[Block]:
     lines = text.split("\n")
-    number = 0
-    while number < len(lines):
-        opened = _OPENS.match(lines[number])
-        if not opened:
-            number += 1
-            continue
-        end = _closing_line(lines, number)
+    for number, end, opened in _declarations(lines):
         code = _script_code(lines[number:end + 1])
         kind = _KINDS.get((opened["kind"] or "").rstrip("*"), "object")
         # why: a plain call opens with "(" too; an arrow, also one on that first line, or a table inside makes it a block
         if kind != "object" or not code[0].endswith("(") or _HOLDS_A_TABLE.search("\n".join(code)):
             yield Block(kind, opened["name"] or opened["bound"] or "default", len(code), _digest("\n".join(code)))
-        number = end
 
 
 def _script_code(block: list[str]) -> list[str]:
@@ -169,7 +178,7 @@ def _script_code(block: list[str]) -> list[str]:
     number = 0
     while number < len(lines):
         line = lines[number]
-        if line.startswith("/*") and (end := _comment_end(lines, number)) is not None:
+        if (end := _comment_end(lines, number, -1)) >= 0:
             number, line = end, lines[end].partition("*/")[2].strip()
         if line and not line.startswith("//"):
             code.append(line)
@@ -177,14 +186,15 @@ def _script_code(block: list[str]) -> list[str]:
     return code
 
 
-def _comment_end(lines: list[str], start: int) -> int | None:
-    """The line that closes the comment opened on ``start``; None when another one opens first, or none closes."""
+def _comment_end(lines: list[str], start: int, none: int) -> int:
+    """The line that closes the comment line ``start`` begins with; ``none`` when it begins with no comment, when
+    another one opens first, or when none closes."""
     for number in range(start, len(lines)):
-        if number > start and lines[number].startswith("/*"):
-            return None
+        if lines[number].lstrip().startswith("/*") != (number == start):
+            return none
         if "*/" in lines[number]:
             return number
-    return None
+    return none
 
 
 def blocks_of(path: str, text: str) -> Blocks:
@@ -205,9 +215,8 @@ def inside(path: str, text: str, block: Block) -> str:
         spans = [(node.lineno, (node.end_lineno or node.lineno) - (kind == "object"))
                  for kind, name, node in _python_nodes(ast.parse(text)) if (kind, name) == (block.kind, block.name)]
     else:
-        found = [(number, _OPENS.match(line)) for number, line in enumerate(lines)]
-        spans = [(number + 1, _closing_line(lines, number)) for number, opened in found
-                 if opened and (opened["name"] or opened["bound"] or "default") == block.name]
+        spans = [(number + 1, end) for number, end, opened in _declarations(lines)
+                 if (opened["name"] or opened["bound"] or "default") == block.name]
     start, end = max(spans, key=lambda span: span[1] - span[0], default=(0, 0))
     return "\n".join(lines[start:end])
 
@@ -227,22 +236,28 @@ def _cut_out(old: Mapping[str, Blocks], new: Mapping[str, Blocks]) -> dict[str, 
     return gone
 
 
-def _claim(gained: Counter[str], sources: list[Counter[str]]) -> None:
-    """Take the statements a class within its limit gained out of what left: no longer class may count them again."""
-    for rest in sources:
-        taken = gained & rest
-        rest.subtract(taken)
-        gained = gained - taken
+def _all_fit(pieces: list[Counter[str]], sources: list[Counter[str]]) -> bool:
+    """Whether every piece can be cut out of ONE source, no statement used twice. A choice that leaves a later piece
+    without a source is taken back."""
+    if not pieces:
+        return True
+    here, *later = pieces
+    return any(_all_fit(later, [*sources[:at], source - here, *sources[at + 1:]])
+               for at, source in enumerate(sources) if not here - source and source not in sources[:at])
 
 
-def _moved(block: Block, left: list[Block], gone: Mapping[str, list[Counter[str]]]) -> bool:
+def _moved(block: Block, left: list[Block], gone: Mapping[str, list[Counter[str]]], free: Mapping[str, Counter[str]],
+           cut: dict[str, list[Counter[str]]]) -> bool:
     """Whether a block new in its file left another one: with the same code or, for a class, as statements that all left
-    ONE class of the same name. One move excuses one block: a second copy is new."""
+    ONE class of the same name and that no other class took (``free``), beside the pieces already found moved (``cut``).
+    One move excuses one block: a second copy is new."""
     if here := Counter(block.parts):
-        source = next((rest for rest in gone.get(block.name, []) if not here - rest), None)
-        if source is not None:
-            source.subtract(here)
-        return source is not None
+        pieces = [*cut.get(block.name, []), here]
+        if here - free.get(block.name, Counter()) or not _all_fit(pieces, gone.get(block.name, [])):
+            return False
+        cut[block.name] = pieces
+        free[block.name].subtract(here)
+        return True
     if block in left:
         left.remove(block)
         return True
@@ -253,21 +268,27 @@ def refusals(before: Mapping[str, str], after: Mapping[str, str]) -> list[Refusa
     """Every block that ``after`` leaves over its limit and longer than ``before`` had it. Both map a path to its text;
     a file the change adds is missing from ``before``, one it deletes from ``after``, a renamed one is under its new
     path in both. A block that left one file and stands with the same code in another is moved, not new; so is a class
-    whose every statement left one class of the same name."""
+    whose every statement left one class of the same name. The order of the files in either mapping changes nothing."""
     old = {path: _old_blocks(path, text) for path, text in before.items()}
     new = {path: _new_blocks(path, text) for path, text in after.items()}
     left = [block for path, blocks in old.items() for key, block in blocks.items() if key not in new.get(path, {})]
     gone = _cut_out(old, new)
-    over: list[Refusal] = []
+    free = {name: sum(sources, Counter[str]()) for name, sources in gone.items()}
+    cut: dict[str, list[Counter[str]]] = {}
+    found: list[Refusal] = []
+    placed: list[tuple[bool, str, tuple[str, str], Refusal]] = []
     for path, blocks in new.items():
         for key, block in blocks.items():
             known = old.get(path, {}).get(key)
             item = Refusal(path, block, known.lines if known else 0, limit_of(path))
-            if block.lines > max(item.limit, item.before):
-                over.append(item)
-            else:
-                _claim(_more(block, known), gone.get(block.name, []))
-    return [item for item in over if item.before or not _moved(item.block, left, gone)]
+            placed.append((block.lines > max(item.limit, item.before), path, key, item))
+    # why: what its own file may hold uses up its move first, wherever it stands; then the paths decide
+    for over, path, key, item in sorted(placed, key=lambda one: one[:3]):
+        if item.block.parts and not over:
+            free[item.block.name] = free.get(item.block.name, Counter()) - _more(item.block, old.get(path, {}).get(key))
+        elif not (item.before == 0 and _moved(item.block, left, gone, free, cut)) and over:
+            found.append(item)
+    return found
 
 
 def _old_blocks(path: str, text: str) -> Blocks:

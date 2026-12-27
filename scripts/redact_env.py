@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     # Read by type checkers only: a runtime ``X | Y`` alias fails on the Python 3.9 a bare ``python3`` may be (macOS).
     from typing import TypeAlias
 
-    # noqa below: the ``type`` statement UP040 asks for is a syntax error on Python 3.9.
+    # UP040 is silenced below: the ``type`` statement it asks for is a syntax error on Python 3.9.
     JsonNode: TypeAlias = None | bool | int | float | str | list["JsonNode"] | dict[str, "JsonNode"]  # noqa: UP040
 
 

@@ -43,28 +43,27 @@ from typing import NoReturn
 
 # The sibling state module lives beside this file, and ``scripts/db-lease.py`` is a
 # symlink into ``templates/scripts/`` — so resolve() first, or the import looks in
-# the wrong directory. This has to run BEFORE the import below, which is why the
-# E402 on it is suppressed rather than avoided.
+# the wrong directory. This has to run BEFORE the imports below.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_authz import refusal, refuse_if_diverged, require_holder  # noqa: E402
-from db_lease_handoff import (  # noqa: E402
+from db_lease_authz import refusal, refuse_if_diverged, require_holder
+from db_lease_handoff import (
     cmd_handoff,
     cmd_release,
     cmd_revert,
 )
-from db_lease_lock import Lock  # noqa: E402
-from db_lease_observe import cmd_observe  # noqa: E402
-from db_lease_predicates import (  # noqa: E402
+from db_lease_lock import Lock
+from db_lease_observe import cmd_observe
+from db_lease_predicates import (
     displaced_chain,
     epoch_of,
     is_expired,
     known_holder,
     next_epoch,
 )
-from db_lease_report import cmd_list, cmd_status  # noqa: E402
-from db_lease_shape import read_lease  # noqa: E402
-from db_lease_state import (  # noqa: E402
+from db_lease_report import cmd_list, cmd_status
+from db_lease_shape import read_lease
+from db_lease_state import (
     DEFAULT_TTL_SECONDS,
     EXIT_CONFLICT,
     EXIT_NEEDS_FORCE,

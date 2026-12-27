@@ -47,13 +47,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import own_pr_review_state as ors  # noqa: E402
-from _deferral_original_dismissal import gh_comment_reader  # noqa: E402
-from _deferral_theme_sections import ThemeSectionError, repo_permission  # noqa: E402
-from _deferral_theme_tick_bound import gh_pr_diff, reviewed_dismissals  # noqa: E402
-from _followup_closing import superseded_refusal  # noqa: E402
-from _own_pr_review_state_fetch import _closing_issue_targets  # noqa: E402
-from _own_pr_review_state_followup import (  # noqa: E402
+import own_pr_review_state as ors
+from _deferral_original_dismissal import gh_comment_reader
+from _deferral_theme_sections import ThemeSectionError, repo_permission
+from _deferral_theme_tick_bound import gh_pr_diff, reviewed_dismissals
+from _followup_closing import superseded_refusal
+from _own_pr_review_state_fetch import _closing_issue_targets
+from _own_pr_review_state_followup import (
     ORIGINALS_STALE,
     UNRESOLVED_ORIGINAL,
     OriginalGrades,
@@ -62,7 +62,7 @@ from _own_pr_review_state_followup import (  # noqa: E402
     inventory_stale,
     parse_original_grades,
 )
-from _theme_inventory_scope import partial_tracker_numbers  # noqa: E402
+from _theme_inventory_scope import partial_tracker_numbers
 
 REFUSE_EXIT = 3
 USAGE_EXIT = 2

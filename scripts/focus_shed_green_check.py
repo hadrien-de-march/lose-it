@@ -49,8 +49,8 @@ from typing import Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import never_waived_green_check as nwg  # noqa: E402
-from fast_platform_rule import enabled as rule_enabled  # noqa: E402
+import never_waived_green_check as nwg
+from fast_platform_rule import enabled as rule_enabled
 
 EXIT_GREEN: Final = 0
 EXIT_REFUSED: Final = 1

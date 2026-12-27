@@ -260,7 +260,7 @@ def _release_pr_writer_lease(runtime_dir: str) -> None:
         )
     except LeaseNotOwned:
         return
-    except Exception as exc:  # noqa: BLE001 - cleanup must not hide child outcome
+    except Exception as exc:  # cleanup must not hide child outcome
         print(
             "codex_own_pr: failed to release PR writer lease for "
             f"pr={pr_int} repo_root={repo_root!r}: {exc}",
@@ -310,7 +310,7 @@ def _reassign_pr_writer_lease_to_pid(runtime_dir: str, new_owner_pid: int) -> st
         except OSError:
             still_present = True  # cannot prove it is gone → treat as dangerous
         return "failed" if still_present else "gone"
-    except Exception as exc:  # noqa: BLE001 - cleanup must not hide child outcome
+    except Exception as exc:  # cleanup must not hide child outcome
         print(
             "codex_own_pr: failed to re-home PR writer lease for "
             f"pr={pr_int} repo_root={repo_root!r}: {exc}",

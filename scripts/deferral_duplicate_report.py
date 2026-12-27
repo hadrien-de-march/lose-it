@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deferral_tracker_match import (  # noqa: E402 — sys.path bootstrap must precede the import
+from deferral_tracker_match import (
     _TRACKER_LABEL,
     TrackerIssue,
     parse_source_shas,

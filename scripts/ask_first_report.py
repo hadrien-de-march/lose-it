@@ -204,7 +204,7 @@ def main() -> int:
     try:
         payload = json.loads(sys.stdin.read())
         note = report(payload) if isinstance(payload, dict) else ""
-    except Exception as exc:  # noqa: BLE001 -- the command has run: a fault here is told, never raised
+    except Exception as exc:  # the command has run: a fault here is told, never raised
         note = f"a stop in production could not be looked for ({type(exc).__name__}: {hidden_text(str(exc))[:200]})"
     if note:
         print(json.dumps({"systemMessage": f"{PREFIX}: {note}"}, ensure_ascii=False))

@@ -74,7 +74,7 @@ def parse(path: Path, raw: object) -> Settings:
 def load(path: Path) -> Settings:
     """The settings of the `.hstack.yaml` at ``path``."""
     try:
-        import yaml  # noqa: PLC0415 - only the rows that read the block need PyYAML
+        import yaml  # only the rows that read the block need PyYAML
 
         config: object = yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception as exc:  # PyYAML missing, the file missing or bad YAML: one answer, with the cause named

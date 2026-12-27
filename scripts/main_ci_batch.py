@@ -122,7 +122,7 @@ RC_UNCONVERGED = 26
 def _pin_identity(repo_root: Path) -> None:
     """Freeze ``GH_TOKEN`` so a peer's ``gh auth switch`` cannot re-point this
     process mid-decision. See ``codex_own_pr._gh_account`` for why."""
-    from codex_own_pr._gh_account import GhAccountPinError, pin_gh_token  # noqa: PLC0415
+    from codex_own_pr._gh_account import GhAccountPinError, pin_gh_token
 
     try:
         pin_gh_token("dispatch or defer a Main CI batch run", repo_root=str(repo_root))
@@ -278,7 +278,7 @@ def cmd_dispatch_or_defer(args: argparse.Namespace) -> int:
     stop this merge's own SHA from being ledgered; a sweep that did not fully
     account for its window still makes the command exit non-zero once this
     merge is handled."""
-    import main_ci_batch_reconcile  # noqa: PLC0415 — it imports this module
+    import main_ci_batch_reconcile  # it imports this module
 
     _recorded, swept = main_ci_batch_reconcile.account_for_ui_merges(args.ledger, args.repo_root, args.since_hours)
     rc = _dispatch_or_defer_own(args)
@@ -353,6 +353,6 @@ def _refuse_off_mainline(sha: str, args: argparse.Namespace) -> int | None:
 
 
 if __name__ == "__main__":
-    import main_ci_batch_cli  # noqa: PLC0415
+    import main_ci_batch_cli
 
     raise SystemExit(main_ci_batch_cli.main())

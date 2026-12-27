@@ -33,8 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tracker_proven_gone as sweep  # noqa: E402 -- sys.path bootstrap must precede the import
-from _deferral_original_main_fix import ledger_dir  # noqa: E402
+import tracker_proven_gone as sweep
+from _deferral_original_main_fix import ledger_dir
 
 #: Every branch this script opens starts with it; an open pull request from one holds the next run back.
 BRANCH_PREFIX = "chore/proven-gone-ledger-"

@@ -24,9 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import claude_review_grants_ops as ops  # noqa: E402
-import claude_review_grants_rules as rules  # noqa: E402
-from claude_review_grants_ledger import CREATED, TAKEN, Api, Unprovable  # noqa: E402
+import claude_review_grants_ops as ops
+import claude_review_grants_rules as rules
+from claude_review_grants_ledger import CREATED, TAKEN, Api, Unprovable
 
 REQUEST_TITLE = "Claude review approval requested"
 

@@ -12,7 +12,7 @@ from pathlib import Path
 def refusal(title: str | None, body: Path | None) -> str:
     """Why this title or body is not posted, empty when it may be. A repository without that guard has no such rule."""
     try:
-        from agent_bash_guards import grant_refusal, ledger_word  # noqa: PLC0415 - scripts/, only for a real request
+        from agent_bash_guards import grant_refusal, ledger_word  # scripts/, only for a real request
     except ModuleNotFoundError as exc:
         if exc.name != "agent_bash_guards":
             raise

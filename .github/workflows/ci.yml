@@ -4228,6 +4228,7 @@ jobs:
             else
               echo "Trusted local hstack source $candidate lacks tag v${hstack_version}, and fetching it from its origin failed:"
               sed 's/^/[git fetch origin tag] /' "$fetch_err"
+              echo "stale=$candidate" >> "$GITHUB_OUTPUT"
             fi
             rm -f "$fetch_err"
           fi
@@ -4425,6 +4426,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_CONFIG_DIR: ${{ runner.temp }}/gh-config-isolated  # never parse the shared ~/.config/gh (hstack#1737)
           HSTACK_TRUSTED_SOURCE: ${{ steps.trusted_hstack_source.outputs.path }}
+          HSTACK_TRUSTED_SOURCE_STALE: ${{ steps.trusted_hstack_source.outputs.stale }}
           # hstack#1265: read:packages PAT for the ghcr wheel-pull fallback
           # when no local hstack source is resolved (cross-org consumer).
           # Empty when the secret is unset -> agent-review.sh keeps the

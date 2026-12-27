@@ -47,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sync_review_feedback_release import settle_release_issue, tracker_body  # noqa: E402
+from sync_review_feedback_release import settle_release_issue, tracker_body
 
 TRACKER_TITLE = "Canonical findings from consumer sync reviews"
 TRACKER_LABEL = "canonical-sync-findings"

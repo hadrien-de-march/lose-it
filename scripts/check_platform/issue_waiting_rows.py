@@ -52,19 +52,19 @@ _REPORTED: Final = frozenset({"alarm", "outage", "tracker"})
 
 
 def _open_issues(ctx: Context) -> list[Issue]:
-    from issue_flow import gh_read  # noqa: PLC0415 - scripts/
+    from issue_flow import gh_read  # scripts/
 
-    return gh_read.open_issues(ctx.repo, issue_flow_rows._listing_reader(ctx))  # noqa: SLF001 - the section's reader
+    return gh_read.open_issues(ctx.repo, issue_flow_rows._listing_reader(ctx))  # the section's reader
 
 
 def _own_text(issue: Issue, settings: Settings | None) -> bool:
     """Whether the issue's dates are its own: no tracker, alarm, outage or generated list."""
-    from deferral_tracker_probe import (  # noqa: PLC0415 - scripts/
+    from deferral_tracker_probe import (  # scripts/
         TRACKER_BODY_MARKER,
         TRACKER_LABEL_CANONICAL,
         TRACKER_TITLE_PREFIXES,
     )
-    from issue_flow.model import classify  # noqa: PLC0415
+    from issue_flow.model import classify
 
     source = classify(issue, settings.sources) if settings else None
     tracker = (issue.title.startswith(TRACKER_TITLE_PREFIXES) or TRACKER_LABEL_CANONICAL in issue.labels
@@ -108,8 +108,8 @@ def dated_row(ctx: Context, issues: Sequence[Issue], settings: Settings | None) 
 def monitors(ctx: Context, issues: Sequence[Issue],
              settings: Settings | None) -> tuple[bool, list[tuple[Issue, int, str]]]:
     """Whether any rolling issue is known here, and each open one with its hours and its producer."""
-    from issue_flow.model import classify  # noqa: PLC0415 - scripts/
-    from pytest_freshness_watchdog import MARKER  # noqa: PLC0415
+    from issue_flow.model import classify  # scripts/
+    from pytest_freshness_watchdog import MARKER
 
     declared = tuple(source for source in (settings.sources if settings else ()) if source.max_silence_hours)
     found: list[tuple[Issue, int, str]] = []
@@ -145,10 +145,10 @@ def monitor_row(ctx: Context, issues: Sequence[Issue], settings: Settings | None
 def collect(ctx: Context) -> list[Row]:
     """Both rows from one listing. A failure turns both UNKNOWN and names its cause."""
     try:
-        settings = issue_flow_rows._settings(ctx)  # noqa: SLF001 - the section's one reader of the block
+        settings = issue_flow_rows._settings(ctx)  # the section's one reader of the block
         issues = _open_issues(ctx)
         return [dated_row(ctx, issues, settings), monitor_row(ctx, issues, settings)]
-    except Exception as exc:  # noqa: BLE001 - reported loudly as UNKNOWN rows, never as "nothing is late"
-        cause = issue_flow_rows._named(exc)  # noqa: SLF001
+    except Exception as exc:  # reported loudly as UNKNOWN rows, never as "nothing is late"
+        cause = issue_flow_rows._named(exc)
         return [unknown_row(row_id, SECTION, target, cause)
                 for row_id, target in ((DATED_ROW, TARGET_DATED), (MONITOR_ROW, TARGET_MONITOR))]

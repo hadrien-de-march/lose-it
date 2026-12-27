@@ -73,6 +73,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 # so the defer producer's own ``from codex_own_pr._gh_cli`` needs this on the path.
 sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import gh_read_route  # noqa: E402 — same sys.path bootstrap
 from _deferral_theme_map import ThemeMapError, TrackerPolicy, read_policy, theme_of  # noqa: E402 — same bootstrap
 from _deferral_theme_sections import (  # noqa: E402 — same sys.path bootstrap
     ThemeSectionError,
@@ -370,12 +371,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # ONE block, and nothing below it may validate the command line.
         head = validate_arguments(args)
+        gh_read_route.enable("deferral_restamp")  # before the first GitHub call
         repo: str = str(args.repo).strip() or run_gh(
             ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
         ).strip()
         if not repo:
             raise RestampError("`gh repo view` gave no nameWithOwner — pass --repo")
-        # Network I/O starts HERE.
         return _restamp(parent_pr=args.pr, repo=repo, head=head, override=args.issue)
     except TrackerUnusableError as exc:
         print(f"deferral_restamp: FILE FRESH — {exc}", file=sys.stderr)
@@ -389,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     except NotDeferrableError as exc:
         print(f"deferral_restamp: NOT DEFERRABLE — {exc}", file=sys.stderr)
         return 6
-    except RestampError as exc:
+    except (RestampError, gh_read_route.GhRouteError) as exc:
         print(f"deferral_restamp: FAILED — {exc}", file=sys.stderr)
         return 1
 

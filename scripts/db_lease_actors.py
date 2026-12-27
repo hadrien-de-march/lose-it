@@ -33,7 +33,7 @@ from pathlib import Path
 # its LINK directory on sys.path -- not the directory the file really lives in.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_state import (  # noqa: E402
+from db_lease_state import (
     EPOCH_DIGITS,
     EXIT_CONFLICT,
     HOST_ID_RE,

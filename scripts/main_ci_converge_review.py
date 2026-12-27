@@ -52,23 +52,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_ci_converge_outcomes import (  # noqa: E402 — same bootstrap
+from main_ci_converge_outcomes import (
     _sha_names,
     describe_outcome,
     now_iso,
     outcome_lock,
     read_outcome_lines,
 )
-from main_ci_converge_resolve import (  # noqa: E402 — same bootstrap
+from main_ci_converge_resolve import (
     resolve_supersessions,
 )
-from main_ci_converge_supersede import (  # noqa: E402 — same bootstrap
+from main_ci_converge_supersede import (
     SUPERSEDED_RED,
     SupersedeProbe,
     Supersession,
 )
-from main_ci_lock import write_lines_atomically  # noqa: E402 — sys.path bootstrap
-from main_ci_slot import log  # noqa: E402 — same bootstrap
+from main_ci_lock import write_lines_atomically
+from main_ci_slot import log
 
 
 def _reported_snapshot_path(path: Path) -> Path:

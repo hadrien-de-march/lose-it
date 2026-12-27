@@ -32,8 +32,8 @@ from pathlib import Path
 # wrong place.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db_lease_actors import _require_lineage  # noqa: E402
-from db_lease_state import (  # noqa: E402
+from db_lease_actors import _require_lineage
+from db_lease_state import (
     EPOCH_MAX,
     EXIT_CONFLICT,
     HOST_ID_RE,

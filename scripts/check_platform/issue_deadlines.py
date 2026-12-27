@@ -37,7 +37,7 @@ class Deadlines:
 
 def own_words(title: str, body: str) -> str:
     """The title and the text without code, quotes and comments."""
-    from _deferral_theme_close import body_prose  # noqa: PLC0415 - scripts/, the one reader of fences and blockquotes
+    from _deferral_theme_close import body_prose  # scripts/, the one reader of fences and blockquotes
 
     return _QUOTED.sub(" ", f"{title}\n{body_prose(body)}")
 

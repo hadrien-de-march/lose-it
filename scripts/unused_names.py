@@ -39,12 +39,12 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap import is_exempt_path, is_test_path  # noqa: E402 — sys.path bootstrap comes first
-from function_size_cap_config import CONFIG_PATH, KnobError  # noqa: E402
-from function_size_cap_git import GitError, _git, read_batch, read_revision_if_present, z_fields  # noqa: E402
-from prose_ratchet import docstring  # noqa: E402
-from regrowth_changes import NO_TEXT, written_here  # noqa: E402
-from unused_names_config import FAIL, OFF, UnusedNamesPolicy, policy_from_config_text  # noqa: E402
+from function_size_cap import is_exempt_path, is_test_path
+from function_size_cap_config import CONFIG_PATH, KnobError
+from function_size_cap_git import GitError, _git, read_batch, read_revision_if_present, z_fields
+from prose_ratchet import docstring
+from regrowth_changes import NO_TEXT, written_here
+from unused_names_config import FAIL, OFF, UnusedNamesPolicy, policy_from_config_text
 
 NAME = "unused_names"
 #: The most processor time the check may use, git's included: a busy host makes it wait, not give up.

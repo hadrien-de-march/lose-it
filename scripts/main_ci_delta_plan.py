@@ -19,8 +19,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import main_ci_mode_select as selector  # noqa: E402
-import main_ci_policy  # noqa: E402
+import main_ci_mode_select as selector
+import main_ci_policy
 
 QUERY = '''query($owner:String!,$name:String!,$sha:String!){
   repository(owner:$owner,name:$name){object(expression:$sha){... on Commit{

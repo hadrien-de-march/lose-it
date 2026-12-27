@@ -44,7 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent_pytest_github import (  # noqa: E402
+from agent_pytest_github import (
     QUEUED_STATES,
     TITLE_WORD,
     WORKFLOW,
@@ -56,7 +56,7 @@ from agent_pytest_github import (  # noqa: E402
     run_cmd,
     say,
 )
-from agent_pytest_slots import (  # noqa: E402
+from agent_pytest_slots import (
     CappedRunner,
     Lane,
     epoch_of,
@@ -65,7 +65,7 @@ from agent_pytest_slots import (  # noqa: E402
     push_destination,
     push_detail,
 )
-from agent_pytest_url import scrubbed  # noqa: E402
+from agent_pytest_url import scrubbed
 
 SCRATCH_PREFIX = "refs/tags/agent-pytest/"
 #: The slots and the queue entries: each points at an owner object, whose peeled line (``^{}``) names a commit.

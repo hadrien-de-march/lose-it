@@ -200,7 +200,7 @@ def _defer_comment_possibly_posted(
     try:
         try:
             post_defer_comments = fetch_snapshot(pr_number).comments
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "PR #%d: post-orchestrate-defer snapshot re-fetch "
                 "failed (%s: %s) — treating as 'defer comment may "

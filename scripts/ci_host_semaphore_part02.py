@@ -107,7 +107,7 @@ def _report_wider_cap_holders(lock_dir: str, slots: int) -> bool:
     return True
 
 
-def _acquire_and_run(  # noqa: PLR0913 - one call site; a dataclass here would obscure more than it saves
+def _acquire_and_run(  # one call site; a dataclass here would obscure more than it saves
     cmd: list[str],
     slots: int,
     timeout: int,

@@ -367,7 +367,7 @@ class Scan:
         since = self._now - max(LOOKBACK_DAYS * 86400, self._hours * 3600)
         try:
             meter = build(name, reader(since), self._now, self._hours, self._roots, self._other)
-        except Exception as exc:  # noqa: BLE001  handed to result(), which raises it naming the meter
+        except Exception as exc:  # handed to result(), which raises it naming the meter
             if time.monotonic() <= self._deadline:
                 self._errors[name] = exc
             else:  # timed out all the same; the cause is still logged, never lost

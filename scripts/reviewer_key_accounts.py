@@ -109,7 +109,7 @@ def build_request(token: str, model: str) -> urllib.request.Request:
 def default_open(request: urllib.request.Request, timeout: float) -> tuple[int, Mapping[str, str]]:
     """POST and return the status and headers. The body is never read, success or error."""
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https URL
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), dict(response.headers.items())
     except urllib.error.HTTPError as error:
         headers = dict(error.headers.items()) if error.headers is not None else {}

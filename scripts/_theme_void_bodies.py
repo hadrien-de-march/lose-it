@@ -90,7 +90,7 @@ def void_checked_theme_body(
     reviewer's render step (``agent-review.sh``). BEFORE both stopped at a partial's void seal (QTP #26793,
     2026-12-21: 6 of tracker #26625's 17 sections read, so the review found no original of the section it graded).
     An unreadable sealer refuses (``ThemeSectionError``, naming the PR), never read as void or as a seal."""
-    from _own_pr_review_state_manifest import theme_comments_body  # noqa: PLC0415 -- the chain, only when read
+    from _own_pr_review_state_manifest import theme_comments_body  # the chain, only when read
 
     void = tracker_void(comments, permission_for, run_gh=run_gh, repo=repo, tracker=tracker)
     return theme_comments_body(comments, permission_for, void)

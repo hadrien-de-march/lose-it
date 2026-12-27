@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import importlib
 import os
-import subprocess  # noqa: F401  # exposed as ``daemon_module.subprocess`` for test monkeypatches
+import subprocess  # exposed as ``daemon_module.subprocess`` for test monkeypatches
 from types import ModuleType
 from typing import TYPE_CHECKING
 
@@ -98,7 +98,7 @@ def _maybe_run_gc_step(self: PRDaemon) -> None:
     self._gc.daemon_id = self._registry_daemon_id
     try:
         result = self._execute_gc_step()
-    except Exception as exc:  # noqa: BLE001 — GC must not crash the daemon
+    except Exception as exc:  # GC must not crash the daemon
         _seam().logger.warning("InfrastructureGC.step crashed: %s", exc)
         return
     self._log_gc_docker_result(result)

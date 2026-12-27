@@ -20,7 +20,7 @@ def _collect_excluded_pr_statuses(
     for pr_number in excluded_refs:
         try:
             snapshot = _cli().fetch_snapshot(pr_number)
-        except Exception as exc:  # noqa: BLE001 - status must stay best-effort
+        except Exception as exc:  # status must stay best-effort
             unreachable_entries.append((pr_number, str(exc)))
             continue
         if snapshot is None:
@@ -122,7 +122,7 @@ def _canonical_daemon_agent(
                 or normalize(daemon_agent)
                 or ""
             )
-        except Exception as exc:  # noqa: BLE001 — keep status alive
+        except Exception as exc:  # keep status alive
             print(
                 f"NOTE: status could not canonicalize daemon_agent "
                 f"{daemon_agent!r} for stranded comparison "
@@ -143,7 +143,7 @@ def _excluded_owner_labels(
         return "", ""
     try:
         owner = resolver(head_ref, repo_root=repo_root) or ""
-    except Exception as exc:  # noqa: BLE001 — keep status alive
+    except Exception as exc:  # keep status alive
             # Surface the diagnostic so a permission/parse error
             # while reading repo identity does not silently
             # suppress STRANDED markers (#448).

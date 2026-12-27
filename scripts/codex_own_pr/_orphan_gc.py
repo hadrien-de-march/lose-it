@@ -64,7 +64,7 @@ from codex_own_pr._orphan_gc_parse import (  # noqa: F401 - re-exported names
 )
 from codex_own_pr._orphan_gc_ps import probe_pid_cmdline as _probe_pid_cmdline_with_timeout
 from codex_own_pr._orphan_gc_ps import probe_pid_started_at as _probe_pid_started_at_with_timeout
-from codex_own_pr._orphan_gc_records import (  # noqa: F401 - re-exported names
+from codex_own_pr._orphan_gc_records import (  # re-exported names
     OrphanChild,
     PidCmdlineProbe,
     PidStartedAtProbe,

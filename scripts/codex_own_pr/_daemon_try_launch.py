@@ -274,7 +274,7 @@ def _step_back_intercepted(
         step_back_reason = maybe_intercept_step_back(
             pr_number, snapshot, state
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning(
             "PR #%d: step-back interception raised %s: %s — falling "
             "through to dispatch / launch",

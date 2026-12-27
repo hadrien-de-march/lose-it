@@ -18,13 +18,13 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_growth import A_NEW_FUNCTION  # noqa: E402
-from function_size_cap import function_cap_for, is_exempt_path  # noqa: E402
-from function_size_cap_shell import ShellFunction, ShellMeasurement, measure_shell_texts  # noqa: E402
-from function_size_cap_tree import SHELL, ShebangError, candidate_kind, shebang_kind  # noqa: E402
-from regrowth_changes import Change  # noqa: E402
-from regrowth_config import RegrowthPolicy  # noqa: E402
-from size_refusal import Unmeasured, advice, longest_parts  # noqa: E402
+from function_growth import A_NEW_FUNCTION
+from function_size_cap import function_cap_for, is_exempt_path
+from function_size_cap_shell import ShellFunction, ShellMeasurement, measure_shell_texts
+from function_size_cap_tree import SHELL, ShebangError, candidate_kind, shebang_kind
+from regrowth_changes import Change
+from regrowth_config import RegrowthPolicy
+from size_refusal import Unmeasured, advice, longest_parts
 
 
 class _Measured(NamedTuple):

@@ -35,6 +35,8 @@ code file run in the same way for at most SECONDS, inside the same ``TIMEOUT_SEC
 has the choice, the order and the time. The choice starts when the guards have run; one that takes over SECONDS is
 given up and said.
 ``--durations`` names the duration table of the suite shards, when there is one.
+``--optional-until EPOCH`` ends both optional parts at that time when it comes before the step's: a job on a slow box
+has then spent its time on its other steps. The guards keep all of ``TIMEOUT_SECONDS``.
 
 Usage
 =====
@@ -63,22 +65,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from function_size_cap_config import CONFIG_PATH, KnobError  # noqa: E402 — sys.path bootstrap must precede the import
-from function_size_cap_git import (  # noqa: E402 — same bootstrap
+from function_size_cap_config import CONFIG_PATH, KnobError
+from function_size_cap_git import (
     GitError,
     _git,
     paths_in_revision,
     read_revision,
     z_fields,
 )
-from record_coupled_config import (  # noqa: E402 — same bootstrap
+from record_coupled_config import (
     KEY,
     MAX_GUARD_FILES,
     Coupling,
     RecordCoupledPolicy,
     policy_from_config_text,
 )
-from record_coupled_files import (  # noqa: E402 — same bootstrap
+from record_coupled_files import (
     NAME,
     UNMEASURED_PART,
     Batch,
@@ -282,6 +284,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="also run the test files the change adds or edits")
     parser.add_argument("--source-tests", type=int, default=0, metavar="SECONDS",
                         help="with --changed-tests: then run the tests that name the changed code, for at most SECONDS")
+    parser.add_argument("--optional-until", type=float, default=float("inf"), metavar="EPOCH",
+                        help="no optional test (--changed-tests, --source-tests) runs after this epoch time")
     parser.add_argument("--durations", type=Path, help="the duration table of the suite shards, to order those tests")
     parser.add_argument("--list", action="store_true", help="print the selected tests and run nothing")
     return parser
@@ -306,13 +310,14 @@ def _selection_limit(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _batches(own: list[str], code_tests: SourceTests, args: argparse.Namespace, deadline: float) -> Iterator[Batch]:
+def _batches(own: list[str], code_tests: SourceTests, args: argparse.Namespace, deadline: float,
+             bound: str) -> Iterator[Batch]:
     """The change's own files until the time kept for the tests of its code, then those tests for their share.
     The second share starts when it is asked for, after the first batch has run."""
     kept = code_tests.reserve(args.source_tests)
     less = f" less the {kept:.0f} s kept for the tests of the changed code" if kept else ""
     yield Batch("changed test files", "Changed tests", tuple(own), deadline - kept,
-                f"the step's {args.timeout} s{less}", "the change adds or edits no test file outside its guards",
+                f"{bound}{less}", "the change adds or edits no test file outside its guards",
                 limit=MAX_CHANGED_FILES)
     if args.source_tests:
         now = time.monotonic()
@@ -324,13 +329,13 @@ def _batches(own: list[str], code_tests: SourceTests, args: argparse.Namespace, 
 
 
 def _code_tests(repo_root: Path, base: str, head: str, running: list[str], args: argparse.Namespace,
-                deadline: float) -> SourceTests:
+                deadline: float, bound: str) -> SourceTests:
     """The tests of the changed code; none when no time is left to choose them, or choosing takes over their share."""
     if not args.source_tests:
         return SourceTests()
     limit = min(deadline - time.monotonic(), args.source_tests)
     if limit <= 0:
-        return SourceTests(why_empty="the step's time was spent before they could be chosen")
+        return SourceTests(why_empty=f"{bound} were spent before they could be chosen")
     try:
         with _selection_limit(limit):
             return source_tests(repo_root, base, head, running, args.durations)
@@ -348,7 +353,9 @@ def _run_guards(repo_root: Path, policy: RecordCoupledPolicy, guards: list[str],
 
 def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) -> int:
     """Select, then list or run: the guards, the change's own test files, then the tests of its code."""
-    deadline = time.monotonic() + args.timeout
+    deadline, left = time.monotonic() + args.timeout, args.optional_until - time.time()
+    optional, bound = min((deadline, f"the step's {args.timeout} s"),
+                          (time.monotonic() + left, f"the {max(0.0, left):.0f} s the job had left"))
     try:
         with _selection_limit(args.timeout):
             policy, selected = select(repo_root, base, head)
@@ -361,11 +368,11 @@ def _run_all(repo_root: Path, base: str, head: str, args: argparse.Namespace) ->
         print(f"{NAME}: {test} selected by {', '.join(hits[:5])}{more}", file=sys.stderr, flush=True)
     code = 0 if args.list else _run_guards(repo_root, policy, list(selected), args, deadline)
     # Chosen after the guards ran: the choice may take its whole share, and that time is not the guards'.
-    code_tests = _code_tests(repo_root, base, head, [*selected, *own], args, deadline)
+    code_tests = _code_tests(repo_root, base, head, [*selected, *own], args, optional, bound)
     if args.list:
         print("\n".join([*selected, *own[:MAX_CHANGED_FILES], *code_tests.files]))
         return 0
-    for batch in _batches(own, code_tests, args, deadline) if args.changed_tests else ():
+    for batch in _batches(own, code_tests, args, optional, bound) if args.changed_tests else ():
         code = max(code, run_batch(
             batch, lambda name, seconds: _pytest(repo_root, policy, [name], args, seconds, maxfail=1)))
     return code

@@ -66,8 +66,8 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import pytest_node_id  # noqa: E402 — sys.path bootstrap must precede the import
-from ci_janitor_lane_attempt_identity import (  # noqa: E402
+import pytest_node_id
+from ci_janitor_lane_attempt_identity import (
     DROPPED_UNPARSEABLE,
     MIN_OBSERVATIONS,
     group_by_attempt,
@@ -75,7 +75,7 @@ from ci_janitor_lane_attempt_identity import (  # noqa: E402
     run_identity,
     signatures,
 )
-from ci_janitor_lane_evidence_channel import (  # noqa: E402
+from ci_janitor_lane_evidence_channel import (
     UNCAPPED_ID_CHANNEL_CHECK_RUN_NAME,
     Channel,
     build_full_id_channel,
@@ -89,7 +89,7 @@ from ci_janitor_lane_evidence_channel import (  # noqa: E402
     status_coverage_key,
     uncapped_view,
 )
-from ci_janitor_lane_payload_shape import (  # noqa: E402
+from ci_janitor_lane_payload_shape import (
     first_malformed_entry,
     first_unreadable_item,
     flatten_pages,
