@@ -231,11 +231,8 @@ _hstack_gh() {
 # checkout has a baked prefix, ONLY that prefix's flag counts. When it does not
 # (an unbaked install, or a repo this hook was never activated for) the only
 # flag honoured is the INSTALLER's -- the single variable this hook read before
-# attribution existed. A peer's flag is never accepted: a per-prefix opt-in
-# must not escape its prefix (CLAUDE.md "Per-prefix escape hatch"), and an
-# earlier revision that looped over every peer prefix here let
-# a peer prefix's flag waive a push the hook could not even attribute
-# (hstack#1650).
+# attribution existed. A peer's flag is never accepted: it would waive a push
+# the hook cannot even attribute (hstack#1650).
 _attribution_rc=0
 _push_prefix="$(_prefix_for_checkout "$repo_root")" || _attribution_rc=$?
 [ "$_attribution_rc" = "0" ] || _push_prefix=""
@@ -2291,8 +2288,7 @@ def _decode_pages(raw):
                 # probe, not "this PR has no comments" - the endpoint always
                 # returns at least ``[]``. Returning an empty list here reported
                 # a clean ``escalation=absent`` with no cause, masking exactly
-                # the failure the caller promises to surface (hstack#1577
-                # round-8 review MEDIUM).
+                # the failure the caller promises to surface (hstack#1577).
                 raise ValueError("no JSON document in the comments response")
             return items
         page, index = decoder.raw_decode(raw, index)
@@ -2403,17 +2399,16 @@ class _Reading(HTMLParser):
         # inside a collapsed block with an empty <summary> parsed as present
         # while the default PR view shows the operator nothing -- opening the
         # repeat-defer exemption with the brake it requires invisible
-        # (hstack#1577 round-7 review HIGH).
+        # (hstack#1577).
         #
         # The <summary> itself IS visible: it is the clickable label, and it is
         # the one part of a collapsed block an operator reads without acting.
         self.hidden = []
         # Which <details> each currently-open <summary> belongs to, by its index
-        # in ``hidden``. A bare DEPTH could not say that, and a depth was what
-        # the round-7 fix used: any open summary anywhere disabled suppression
-        # for every collapsed ancestor at once, so an empty collapsed outer
-        # block could hide an inner summary carrying the headline and the pin
-        # while the parser reported both present (round-8 review HIGH).
+        # in ``hidden``. A bare DEPTH cannot say that: any open summary anywhere
+        # would lift the suppression for every collapsed ancestor at once, so an
+        # empty collapsed outer block could hide an inner summary carrying the
+        # headline and the pin while the parser reports both present.
         self.summaries = []
         self.in_header_cell = False
 
@@ -2443,7 +2438,7 @@ class _Reading(HTMLParser):
             # accepted any visible table with a header and a datum, so a repeat
             # -defer comment could name the reviewed SHA, paste an unrelated
             # table, and open the exemption without the round history the brake
-            # is entirely about (round-9 review HIGH).
+            # is entirely about.
             self.tables.append([0, 0, ""])
         elif tag in ("th", "td") and self.tables and not self._suppressed():
             self.tables[-1][0 if tag == "th" else 1] += 1
@@ -2495,11 +2490,11 @@ class _Reading(HTMLParser):
 def _visible(rendered):
     """(visible non-empty text lines, whether a real cycle table renders).
 
-    ONE table must carry BOTH a header cell and a data cell, which is the same
-    "shows the operator something" rule as before (hstack#1577 round-6 review
-    MEDIUM) - now read off the elements GitHub emitted rather than guessed from
-    pipes: a header-only table has no ``td`` and the degenerate pipe line GFM
-    refuses to make a table of produces no ``table`` element at all.
+    ONE table must carry BOTH a header cell and a data cell, so that it shows
+    the operator something (hstack#1577). That is read off the elements GitHub
+    emitted, never guessed from pipes: a header-only table has no ``td`` and the
+    degenerate pipe line GFM refuses to make a table of produces no ``table``
+    element at all.
     """
     reading = _Reading()
     reading.feed(rendered)

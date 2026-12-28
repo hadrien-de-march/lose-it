@@ -46,7 +46,7 @@ the mode was chosen, on STDERR. A policy that cannot be read exits
 docs reason that names a changed file arriving with an EMPTY changed-file list:
 that is a caller that lost its diff, not a range with nothing in it.
 
-Guard test: tests/test_main_ci_mode_select.py
+Guard test: tests/test_main_ci/test_main_ci_mode_select.py
 """
 
 from __future__ import annotations

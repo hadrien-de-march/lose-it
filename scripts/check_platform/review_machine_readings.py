@@ -2,8 +2,8 @@
 
 Nothing is asked of a machine here, and no login or credential file is opened. Two sources:
 
-* the STORED RESULT of a machine, ``~/.hstack/review-logins/<machine>.json`` on the board's host. hstack ships no job
-  that writes it; ``docs/check_platform.md``, section ``reviewer_auth``, gives its format to the machine's owner;
+* the STORED RESULT of a machine, ``~/.hstack/review-logins/<machine>.json`` on the board's host, which
+  ``scripts/review_pool_failover_logins.py`` writes; its format: ``docs/check_platform.md``, section ``reviewer_auth``;
 * the open ``reviewer-auth`` ALERT ISSUES that ``scripts/review-rung-auth.py`` keeps, one per reviewer and runner. The
   last state it wrote on an issue counts, and only from an account with a role in the repository.
 
@@ -19,10 +19,11 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+from check_platform.actor_budget_rows import BOARD_RUN
 from check_platform.context import Context, as_list, parse_instant
 from check_platform.reviewer_auth import CONFIG_NAME
 from check_platform.rows import MeasureError
@@ -33,8 +34,6 @@ OK: Final = "ok"
 REFUSED: Final = "refused"
 UNKNOWN: Final = "unknown"
 STATES: Final = (OK, REFUSED, UNKNOWN)
-#: A machine's clock may run a little ahead of the board's.
-AHEAD: Final = timedelta(minutes=5)
 #: ``review_rung_auth_alert.LABEL``.
 LABEL: Final = "reviewer-auth"
 PAGE: Final = 100
@@ -181,7 +180,7 @@ def stored(ctx: Context, machine: str) -> Stored | None:
     if not isinstance(entries, dict) or not entries:
         raise MeasureError(where, f"it is no result of schema {SCHEMA} that names a reviewer")
     taken = _instant(raw.get("taken_at"), where, "taken_at")
-    if taken > ctx.now + AHEAD:
+    if taken > ctx.now + BOARD_RUN:  # the job writes it again while a board runs
         raise MeasureError(where, f"it is dated {ctx.when(taken)}, after now")
     said: dict[str, Said] = {}
     for number, (name, entry) in enumerate(entries.items(), start=1):
@@ -217,7 +216,7 @@ def _last_state(ctx: Context, issue: Mapping[str, object]) -> Said | None:
     state, at = marks[-1]
     where = f"read issue #{issue['number']}"
     instant = datetime.min.replace(tzinfo=UTC) if at == "unknown" else _instant(at, where, "its last state")
-    if instant > ctx.now + AHEAD:
+    if instant > ctx.now + BOARD_RUN:
         raise MeasureError(where, f"its last state is dated {ctx.when(instant)}, after now")
     return Said(state, instant)
 

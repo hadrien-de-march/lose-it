@@ -25,6 +25,7 @@ from check_platform.consumer_config import LookedAfter, read_consumers, read_res
 from check_platform.daemon_config import Daemon as Daemon
 from check_platform.daemon_config import read_daemons
 from check_platform.declared_sections import DeclaredSection, read_sections
+from check_platform.fail_rows import read_fail_rows
 from check_platform.gate_starvation_config import GateStarvation, read_gate_starvation
 from check_platform.open_rows_config import read_open_row_owners
 from check_platform.review_audits_config import AuditSettings, read_review_audits
@@ -138,6 +139,7 @@ class BoardConfig:
     room_listeners: tuple[RoomListener, ...] = ()  #: the agent-room listeners the host section grades; empty: NA
     programme_ping_owners: tuple[tuple[str, str], ...] = ()  #: the stall ping's (plan owner, room member) pairs
     open_row_owners: tuple[tuple[str, str], ...] = ()  #: (row id or its start, owner) pairs of ``--open``
+    fail_rows: tuple[str, ...] = ()  #: the row ids, or how they start, whose WARN reads FAIL here
     gate_starvation: GateStarvation | None = None  #: the scaler log and gate kinds of the starvation rows; None: NA
     sections: tuple[DeclaredSection, ...] = ()  #: the repository's own sections; empty: the built-in ones only
 
@@ -268,6 +270,7 @@ def _pool_and_consumer_knobs(payload: dict[str, object], path: Path) -> dict[str
         "review_audits": read_review_audits(payload, path, BoardConfigError),
         "sections": read_sections(payload, path, BoardConfigError),
         "open_row_owners": read_open_row_owners(payload, path, BoardConfigError),
+        "fail_rows": read_fail_rows(payload, path, BoardConfigError),
         "pr_ci_workflow": _pr_ci_workflow(payload, path), **_disk_runway_knobs(payload, path),
     }
 

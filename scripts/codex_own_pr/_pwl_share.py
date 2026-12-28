@@ -72,8 +72,8 @@ def _now() -> float:
 def _warn(text: str) -> None:
     try:
         print(f"hstack/pr-writer-lease: WARNING - {text}", file=sys.stderr, flush=True)
-    except OSError:
-        return  # a closed stderr costs the message, never the lease
+    except OSError:  # why: a closed stderr costs the message, never the lease
+        return
 
 
 def _own_folder(repo_root: str, pr_number: int, token: str) -> str | None:
@@ -111,7 +111,7 @@ def _give_back(lease: PRWriterLease) -> str:
     release = importlib.import_module("codex_own_pr.pr_writer_lease").release_lease.__wrapped__
     try:
         release(repo_root=lease.repo_root, pr_number=lease.pr_number, token=lease.token)
-    except LeaseNotOwned:
+    except LeaseNotOwned:  # why: nothing of ours is left to give back, which is what the caller wants
         return ""
     except (OSError, TimeoutError) as exc:
         return f" It could NOT be given back ({exc}): delete {lease.path}."

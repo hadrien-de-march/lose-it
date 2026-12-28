@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -45,6 +46,15 @@ def bucket_of(ctx: Context, path: str, runner: GhRunner) -> str:
     return BOARD_BUCKET if login == ctx.evidence.github_login.casefold() else f"login:{login}"
 
 
+def account_token(account: str) -> str:
+    """That account's token on this machine, whichever account (or ``GH_TOKEN``) is active; without one it raises."""
+    env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    proc = run(["gh", "auth", "token", "--user", account], env=env)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise MeasureError(f"gh auth token --user {account}", (proc.stderr or "no token").strip()[-300:])
+    return proc.stdout.strip()
+
+
 def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
     """A ``gh`` runner for ``repo`` under ANOTHER owner, as that owner's mapped account; ``None``: the board's own
     reader answers. A private repository of another organization is never read, and never 404s, as the board's
@@ -61,14 +71,9 @@ def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
     account = expected_account(owner=owner)
     if not account:
         return None
-    token_env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
 
     def runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        # `gh auth token --user` answers that account's token whichever account (or GH_TOKEN) is active.
-        proc = run(["gh", "auth", "token", "--user", account], env=token_env)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            raise MeasureError(f"gh auth token --user {account}", (proc.stderr or "no token").strip()[-300:])
-        return run(["gh", *argv], env={**os.environ, "GH_TOKEN": proc.stdout.strip()})
+        return run(["gh", *argv], env={**os.environ, "GH_TOKEN": account_token(account)})
 
     return AccountRunner(account, runner)
 
@@ -123,3 +128,28 @@ def owner_json_uncached(ctx: Context, path: str, *, jq: str, runner: GhRunner | 
         return ctx.gh.json_uncached(path, jq=jq)
     ctx.gh.may_read_uncached("REST")
     return _owned_read(ctx, path, jq, runner)
+
+
+def owner_asker(ctx: Context, jq: str) -> Callable[[str], object]:
+    """An uncached read of ``repos/<owner>/<name>/...`` paths, each as its owner's account. Where this machine has no
+    login of that account, the board's own login asks for that owner's paths, and stderr says so once. The login is
+    looked up before the owner's first read, so a missing one costs no counted call."""
+    own, runners = ctx.repo.split("/", 1)[0].casefold(), dict[str, GhRunner | None]()
+
+    def reader_of(owner: str, name: str) -> GhRunner | None:
+        runner = owner_runner(own, f"{owner}/{name}")
+        if isinstance(runner, AccountRunner):
+            try:
+                account_token(runner.account)
+            except MeasureError as exc:
+                print(f"check-platform: {owner} is read with the board's own login: {exc}", file=sys.stderr)
+                return None
+        return runner
+
+    def ask(path: str) -> object:
+        owner, name = path.casefold().split("/")[1:3]
+        if owner not in runners:
+            runners[owner] = reader_of(owner, name)
+        return owner_json_uncached(ctx, path, jq=jq, runner=runners[owner])
+
+    return ask

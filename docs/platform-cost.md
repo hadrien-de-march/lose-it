@@ -375,7 +375,7 @@ box the CI scaler did not label as its throwaway). A runner is on a box when it 
 could not be read) the elimination rule stays, and `ci/runner-class/...` says `fallback`.
 
 **Mac lanes at their wall.** A sampled Mac job that GitHub cancelled at its maximum execution
-time (its check-run annotation says `exceeded the maximum execution time of N minutes`), in a
+time (its check-run annotation says `exceeded the maximum execution time of 45m0s`), in a
 run where no job failed, is a wall hit: the lane is out of time, not failing. Each candidate
 costs one `gh api repos/{o}/{r}/check-runs/{job}/annotations` read, at most 20 per
 repository. A cancel without that annotation (a superseded push, a manual cancel) is not a

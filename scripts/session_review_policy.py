@@ -1,7 +1,7 @@
 """``review.session`` of ``.hstack.yaml``: whether session reviews run, and which files they may decide.
 
 Read from the base branch, never from the change under review. Absent means off. ``hstack sync`` validates the same
-block with ``src/hstack/review_session_knobs.py``; tests/test_session_review_policy.py keeps the two equal.
+block with ``src/hstack/review_session_knobs.py``; tests/test_session_review/test_session_review_policy.py keeps the two equal.
 Python 3.8 and the standard library, but for PyYAML in ``load_settings``.
 """
 

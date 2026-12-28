@@ -83,8 +83,9 @@ def route(session: str, branch: str, named: str | None, settings: Notify, sender
     for prefix, member in settings.sessions:
         if session.startswith(prefix):
             return Route(member)
-    for member in sorted(known, key=lambda name: (-len(name), name)):
-        if session == member or session.startswith(f"{member}-"):
+    asked = session.casefold()  # a room writes its members in one case, a session its own name in another
+    for member in sorted(known, key=lambda name: (-len(name), not session.startswith(name), name)):
+        if asked == member.casefold() or asked.startswith(f"{member.casefold()}-"):
             return Route(member)
     for prefix, member in settings.branch_prefixes:
         if branch.startswith(prefix):

@@ -37,6 +37,7 @@ from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.api_ledger import run_order
 from check_platform.context import CACHE_NAME, Context, GhReader, GhRunner, pinned_gh, state_dir
 from check_platform.declared_sections import SectionError, board_registry
+from check_platform.fail_rows import raised
 from check_platform.gh_callers import declare_board_caller
 from check_platform.machine_readings import Inputs
 from check_platform.machine_disk_watch import board_tick as disk_tick
@@ -114,8 +115,9 @@ def collect_sections(ctx: Context, names: list[str], registry: dict[str, Collect
             rows = [unknown_row(f"{name}_section", name, "the section runs", exc)]
         api_budget.note_rows(ctx.gh, name, rows)
         out[name] = rows
+    shown = raised(ctx.board.fail_rows, live_reading.carried(ctx, {name: out[name] for name in names}))
     # Last: it compares every section's rows, as the board shows and archives them.
-    return archive_changes.added(ctx, live_reading.carried(ctx, {name: out[name] for name in names}))
+    return archive_changes.added(ctx, shown)
 
 
 def not_ready(ctx: Context) -> str:
@@ -249,7 +251,8 @@ def _machine_watches(evidence: EvidenceConfig, board: board_config.BoardConfig, 
 
 def archive_tick(now: datetime, evidence: EvidenceConfig, board: board_config.BoardConfig,
                  settings: kpi_config.KpiSettings, runner: GhRunner) -> int:
-    """The scheduled reading itself, live once a day where ``live_from`` is set."""
+    """The scheduled reading itself, live once a day where ``live_from`` is set; then, there only, the sections whose
+    live reading failed once more."""
     folder, names = archive.directory(state_dir(board, Path.home())), list(board_registry(SECTIONS, board.sections))
 
     def live_run() -> Callable[[], int] | None:
@@ -257,9 +260,14 @@ def archive_tick(now: datetime, evidence: EvidenceConfig, board: board_config.Bo
         due = live_reading.due(readings, settings.live_from, board.timezone, now, names)
         return (lambda: main(["--archive", "--live"])) if due else None
 
+    def then() -> int:
+        asked = settings.live_from is not None
+        return live_reading.read_again(folder, evidence.repo, board.timezone, now, names, main) if asked else 0
+
     return kpi_schedule.locked_tick(
         folder, now, settings, board.timezone, account_refusal(evidence, offline=False),
-        lambda: kpi_schedule.read_quota(runner), lambda: main(["--archive"]), names, live_run=live_run)
+        lambda: kpi_schedule.read_quota(runner), lambda: main(["--archive"]), names, live_run=live_run,
+        then=then)
 
 
 def tick_main(now: datetime, repo_root: Path) -> int:

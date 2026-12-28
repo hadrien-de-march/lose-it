@@ -5,7 +5,8 @@ turns an unreadable answer into "green". One exception, by design: a job LOG tha
 red, so :meth:`Reader.failures` returns that as a named failure, and :meth:`Reader.blind` names the job.
 
 A JUDGED job is one whose name starts with a judged prefix; its red says something about the code on ``main``. In a
-called workflow GitHub names a job ``<caller> / <job>``; only the last part is the job's name here.
+called workflow GitHub names a job ``<caller> / <job>``; only the last part is the job's name here. A job that reached
+its own ``timeout-minutes`` is red too: GitHub lists it as ``cancelled``, and only its annotation says why.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import argparse
 import re
 import sys
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
@@ -25,6 +26,12 @@ from pytest_freshness_gh import GhRunner, WatchdogInputError, all_jobs, read_jso
 
 RED = frozenset({"failure", "timed_out", "startup_failure"})
 DECISIVE = RED | {"success"}
+CANCELLED = "cancelled"
+#: What GitHub annotates on a job it stopped at the job's own limit ("20m0s"; "45 minutes" in older ones). One that
+#: only waited too long for a machine reads "... execution time while awaiting a runner for 24h0m0s": it judged nothing.
+TIME_LIMIT = re.compile(r"exceeded the maximum execution time of (\d\w*(?: minutes)?)")
+#: The whole run was stopped, by a person, a workflow or a newer run: so were its jobs that end after this one.
+RUN_STOPPED = re.compile(r"^(?:The run was canceled|Canceling since)")
 #: Main CI's last job names its own run, which ends seconds after it: read again, this often and this far apart.
 RUN_END_READS = 13
 RUN_END_SECONDS = 10.0
@@ -83,6 +90,8 @@ class Job:
     name: str
     conclusion: str
     red_step: str
+    #: The limit it was stopped at, ``""`` for a job that ended by itself.
+    limit: str = ""
 
 
 @dataclass(frozen=True)
@@ -172,17 +181,10 @@ class Reader:
                                  "expected 'completed'; re-run this job once it has ended")
 
     def jobs(self, run_id: int) -> list[Job]:
-        """The run's judged jobs that finished green or red."""
-        found = []
-        for row in all_jobs(self.repo, run_id, self.gh):
-            if not isinstance(row, dict):
-                raise WatchdogInputError(f"run {run_id}: {row!r:.200} is not a job")
-            name = str(row.get("name") or "").rsplit(" / ", 1)[-1]
-            conclusion = str(row.get("conclusion") or "")
-            if name.startswith(self.judged) and conclusion in DECISIVE:
-                found.append(Job(int(row["id"]), name, conclusion, _red_step(row.get("steps"))))
-            elif name.startswith(self.judged):
-                self.cut.add(run_id)
+        """The run's judged jobs that finished green or red, or were stopped at their own time limit."""
+        found, whole = judged_jobs(all_jobs(self.repo, run_id, self.gh), run_id, self.judged, self._get)
+        if not whole:
+            self.cut.add(run_id)
         self.listed.setdefault(run_id, {}).update({job.job_id: job.name for job in found})
         return found
 
@@ -242,9 +244,10 @@ class Reader:
             except WatchdogInputError as exc:
                 print(f"main-red-issue: log of job {job.job_id} ({job.name}) unreadable: {exc}", file=sys.stderr)
                 self.unread.add(job.job_id)
-                self.said[job.job_id] = Found((UNREADABLE,), precise=False), Tested()
+                found, tested = Found((UNREADABLE,), precise=False), Tested()
             else:
-                self.said[job.job_id] = parse_log(log, job.red_step), files_of(log, job.conclusion)
+                found, tested = parse_log(log, job.red_step), files_of(log, job.conclusion)
+            self.said[job.job_id] = at_limit(found, job) if job.limit else found, tested
         return self.said[job.job_id]
 
     def _log(self, path: str) -> str:
@@ -266,9 +269,65 @@ class Reader:
         return ", ".join(name for job_id, name in self.listed.get(run_id, {}).items() if job_id in self.unread)
 
 
-def _red_step(steps: object) -> str:
+def _step(steps: object, ended: Collection[str]) -> str:
+    """The name of the first step with one of these conclusions, ``""`` when there is none."""
     rows = [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
-    return next((str(step.get("name") or "") for step in rows if step.get("conclusion") in RED), "")
+    return next((str(step.get("name") or "") for step in rows if step.get("conclusion") in ended), "")
+
+
+def judged_jobs(rows: Iterable[object], run_id: int, judged: tuple[str, ...],
+                read: Callable[[str], object]) -> tuple[list[Job], bool]:
+    """The judged jobs that decide, and whether each judged job of the run does. ``read`` answers a repository path."""
+    named = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), int):
+            raise WatchdogInputError(f"run {run_id}: {row!r:.200} is not a job")
+        if (name := str(row.get("name") or "").rsplit(" / ", 1)[-1]).startswith(judged):
+            named.append((name, row))
+    limits = stopped_at_limit([row for _, row in named], read)
+    found = []
+    for name, row in named:
+        conclusion, limit = str(row.get("conclusion") or ""), limits.get(row["id"], "")
+        if limit:
+            found.append(Job(row["id"], name, "timed_out", _step(row.get("steps"), {CANCELLED}), limit))
+        elif conclusion in DECISIVE:
+            found.append(Job(row["id"], name, conclusion, _step(row.get("steps"), RED)))
+    return found, len(found) == len(named)
+
+
+def _notes(job_id: object, read: Callable[[str], object]) -> list[str]:
+    """The texts GitHub annotated on one job."""
+    try:
+        rows = read(f"check-runs/{job_id}/annotations?per_page=100")
+    except WatchdogInputError as exc:
+        raise WatchdogInputError(f"why job {job_id} was cancelled is not known; the workflow's token needs "
+                                 f"`checks: read` for it: {exc}") from exc
+    if not isinstance(rows, list):
+        raise WatchdogInputError(f"the annotations of job {job_id} are {rows!r:.200}, not a list")
+    return [str(row.get("message") or "") for row in rows if isinstance(row, dict)]
+
+
+def stopped_at_limit(jobs: Iterable[dict[str, object]], read: Callable[[str], object]) -> dict[object, str]:
+    """The time limit each job was stopped at, by job id. Asked, one call each: the jobs cancelled inside a step, the
+    first to end first, up to one that says the whole run was stopped. A run stopped by hand costs one call."""
+    limits: dict[object, str] = {}
+    cut = [job for job in jobs if job.get("conclusion") == CANCELLED and _step(job.get("steps"), {CANCELLED})]
+    for job in sorted(cut, key=lambda job: str(job.get("completed_at") or "")):
+        said = _notes(job["id"], read)
+        limit = next((found[1] for text in said if (found := TIME_LIMIT.search(text))), "")
+        if limit:
+            limits[job["id"]] = limit
+        elif any(map(RUN_STOPPED.match, said)):
+            break
+    return limits
+
+
+def at_limit(found: Found, job: Job) -> Found:
+    """The tests a stopped job's log names, if any, and the limit, under the job's name: other jobs have the same step.
+    Never ``precise``: a test the job did not reach is not a test that is green again. Without a log the limit stands
+    alone, as GitHub's annotation gave it; that the log was not read is in the exit code and on stderr."""
+    said = f"{job.name}: stopped at its time limit of {job.limit}, in step {job.red_step}"
+    return Found((*(found.texts if found.precise else ()), said[:TEXT_LIMIT]), precise=False)
 
 
 def _prs(commits: Iterable[object]) -> Iterable[int]:

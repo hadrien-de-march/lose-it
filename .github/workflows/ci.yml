@@ -1702,36 +1702,75 @@ jobs:
             # A miss is when old keys pile up (every manifest change times every workspace): delete
             # the cached venvs no job has used for a day before building another (hstack#3992).
             python3.12 "${repo_root}/scripts/ci-venv-cache-gc.py" --root "${venv_cache_root}" --keep "${venv_dir}"
-            rm -rf "${venv_dir}"
-            python3.12 -m venv "${venv_dir}"
-            "${venv_dir}/bin/pip" install --quiet --upgrade pip
-            case "${shape}" in
-              project-with-dev)
-                echo "Installing ${project_dir} with [dev] extras."
-                "${venv_dir}/bin/pip" install --quiet -e "${project_dir}[dev]"
-                ;;
-              project-no-dev)
-                echo "No [dev] extras declared; installing base ${project_dir}."
-                "${venv_dir}/bin/pip" install --quiet -e "${project_dir}"
-                ;;
-              tool-only)
-                echo "${project_dir}/pyproject.toml is config-only (no [project]); installing canonical tool baseline."
-                "${venv_dir}/bin/pip" install --quiet ruff mypy pytest pytest-asyncio
-                # Silent skip is NOT an option per the no-hidden-failures
-                # rule: if a requirements.txt is present, a failed ``pip
-                # install -r`` must fail the step, not fall through.
-                if [[ -f "${project_dir}/requirements.txt" ]]; then
-                  echo "Installing ${project_dir}/requirements.txt."
-                  "${venv_dir}/bin/pip" install --quiet -r "${project_dir}/requirements.txt"
-                else
-                  echo "No ${project_dir}/requirements.txt found; tool baseline only."
-                fi
-                ;;
-              *)
-                echo "FATAL: unrecognized pyproject shape '${shape}'." >&2
-                exit 3
-                ;;
-            esac
+            # The pool image keeps uv in the runner's tool cache (hstack scripts/ci-uv-toolcache.sh): it installs the
+            # same packages in a third of the time. A box without it uses pip, and so does one whose pip has an
+            # index of its own or may use none: uv does not read pip's settings.
+            uv_bin=""
+            for marker in "${RUNNER_TOOL_CACHE:-}"/uv/*/x64.complete; do
+              if [[ -f "${marker}" ]]; then uv_bin="${marker%.complete}/bin/uv"; fi
+            done
+            if [[ -n "${uv_bin}" ]]; then
+              pip_config="$(python3.12 -m pip config list)"
+              if [[ "${pip_config}" =~ index-url|find-links|no-index ]]; then
+                echo "pip has a package index of its own here, or none: installing with pip, not with uv."
+                uv_bin=""
+              fi
+            fi
+            # ``|| return`` after each command: bash ignores ``set -e`` in a function that an ``if`` calls.
+            # install_tools <installer>...: the tool baseline, and the project's requirements.txt when it has one.
+            install_tools() {
+              echo "${project_dir}/pyproject.toml is config-only (no [project]); installing canonical tool baseline."
+              "$@" ruff mypy pytest pytest-asyncio || return
+              # Silent skip is NOT an option per the no-hidden-failures
+              # rule: if a requirements.txt is present, a failed install
+              # of it must fail the step, not fall through.
+              if [[ -f "${project_dir}/requirements.txt" ]]; then
+                echo "Installing ${project_dir}/requirements.txt."
+                "$@" -r "${project_dir}/requirements.txt" || return
+              else
+                echo "No ${project_dir}/requirements.txt found; tool baseline only."
+              fi
+            }
+            # build_venv uv|pip: the whole venv, from an empty folder.
+            build_venv() {
+              local -a install
+              rm -rf "${venv_dir}" || return
+              if [[ "$1" == uv ]]; then
+                # --seed: the refresh of a later hit calls the venv's own pip. The two --no-: pip reads no [tool.uv].
+                "${uv_bin}" venv --quiet --no-config --seed --python "$(command -v python3.12)" "${venv_dir}" || return
+                install=("${uv_bin}" pip install --quiet --no-config --no-sources --python "${venv_dir}/bin/python")
+              else
+                python3.12 -m venv "${venv_dir}" || return
+                "${venv_dir}/bin/pip" install --quiet --upgrade pip || return
+                install=("${venv_dir}/bin/pip" install --quiet)
+              fi
+              case "${shape}" in
+                project-with-dev)
+                  echo "Installing ${project_dir} with [dev] extras."
+                  "${install[@]}" -e "${project_dir}[dev]" || return
+                  ;;
+                project-no-dev)
+                  echo "No [dev] extras declared; installing base ${project_dir}."
+                  "${install[@]}" -e "${project_dir}" || return
+                  ;;
+                tool-only)
+                  install_tools "${install[@]}" || return
+                  ;;
+                *)
+                  echo "FATAL: unrecognized pyproject shape '${shape}'." >&2
+                  exit 3
+                  ;;
+              esac
+            }
+            if [[ -n "${uv_bin}" ]] && build_venv uv; then
+              uv_version="$("${uv_bin}" --version)"
+              echo "venv built with ${uv_version}."
+            else
+              if [[ -n "${uv_bin}" ]]; then
+                echo "::warning::uv could not build the venv (its error is above); building it again with pip."
+              fi
+              build_venv pip
+            fi
             # Every install for this hash succeeded (``set -e`` would have
             # aborted otherwise): stamp the venv complete so future runs
             # trust it. This is the LAST write into venv_dir.
@@ -2667,7 +2706,7 @@ jobs:
                 # Unicode-escaped spelling of the key) resolves to the same key,
                 # which a literal matcher misses — letting an escaped duplicate
                 # key report pin_changed=false and bypass exact-target render
-                # validation (hstack#1402 round 3). ``decode_token`` fails closed
+                # validation (hstack#1402). ``decode_token`` fails closed
                 # on escapes it cannot resolve.
                 if line[:1] in {'"', "'"}:
                     raw_key, key_end = quoted_token(line, 0)
@@ -3837,7 +3876,7 @@ jobs:
     # (hstack, 2026-11-19 to 27: in 22 of 25 cancelled PR runs the review
     # started after the cancel, running 20 s to 6 min; DatasightCatalog#390:
     # one queued on an unserved label held the lane for two hours).
-    # ``tests/test_agent_review_stops_when_cancelled.py``. On ``workflow_dispatch`` the checkout ref, PR_NUMBER
+    # ``tests/test_agent_review/test_agent_review_stops_when_cancelled.py``. On ``workflow_dispatch`` the checkout ref, PR_NUMBER
     # and REVIEW_SHA below all read ``needs.resolve-review-pr.outputs.*``, so a
     # resolve-review-pr FAILURE (e.g. its SHA-mismatch guard exit) must SKIP this
     # job — otherwise it launches with an empty ref/SHA and dies on

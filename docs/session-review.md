@@ -223,7 +223,7 @@ before such a test came to main does not hold it, so no run of its commit can sh
 names the file, and says to merge main in, push, run the named tests and prepare again.
 
 **hstack's own list** holds the rules that check a review: the workflows, the hooks, the agents' rules, `.hstack.yaml`,
-and every script that the merge gate or the review runs or imports. In hstack `tests/test_session_review_own_setting.py`
+and every script that the merge gate or the review runs or imports. In hstack `tests/test_session_review/test_session_review_own_setting.py`
 follows what those scripts name and fails when one is missing from the list. Other code, also for CI machines, deploys and
 releases, is open, and so are tests, documents and changelog fragments, whatever word their name holds. Every closed
 file is a founder's (`never_lent_paths`) or another session's, and the same test says so. Its `tests_first_paths` hold

@@ -6791,7 +6791,7 @@ _AGENT_REVIEW_POLICY_KEYS="AGENT_REVIEW_MAX_EFFORT AGENT_REVIEW_REVIEWERS AGENT_
 #: The built-in disabled set, read only when the policy file is absent. It
 #: carries the same value the shipped policy file does, so a consumer that has
 #: not synced yet and a synced one agree (pinned by
-#: tests/test_agent_review_rotation_guards.py).
+#: tests/test_agent_review/test_agent_review_rotation_guards.py).
 _DEFAULT_DISABLED_REVIEWERS=""
 #: The disabled set the POLICY layer contributes: the policy file's value when
 #: the file exists, else the built-in one above. Kept apart from the
@@ -7324,7 +7324,8 @@ codex_weekly_headroom_gate() {
     --format summary --cache-file "$cache" 2>&1)" || rc=$?
   summary="${summary//$'\n'/ }"
   case "$rc" in
-    0) return 0 ;;
+    0) [[ "$summary" != *"asked again"* ]] || log_stderr "codex weekly-headroom gate: $summary"
+       return 0 ;;
     10) printf '%s: %s %s\n' "$name" "$HEALTHCHECK_QUOTA_REFUSED_MARKER" "$summary" ;;
     11) printf '%s: %s %s\n' "$name" "$HEALTHCHECK_WEEKLY_HEADROOM_UNPROVABLE_MARKER" "$summary"
         report_reviewer_credential_health "$name" "$home" "$summary" ;;
@@ -9252,7 +9253,7 @@ medium_blocks = os.environ.get("MEDIUM_BLOCKS_MERGE", "1") != "0"
 # malformed count (``### HIGH (unreadable``, ``()``, a truncated line) read as
 # "not declared" and vanished into a count of 0 without a word. Same split as
 # PYLADDER's (hstack#1853); these two literals are pinned equal to PYLADDER's by
-# tests/test_agent_review_flipflop_guard.py because the two heredocs cannot
+# tests/test_agent_review/test_agent_review_flipflop_guard.py because the two heredocs cannot
 # share an import.
 DECLARATION_RE = re.compile(
     r"^###[ \t]+(DESIGN_CONFLICT|HIGH|MEDIUM|LOW)(?![A-Za-z0-9_])(.*)$", re.M
@@ -10053,9 +10054,9 @@ _verdict_reuse_publish() {
 # verdict is posted; when its hash differs from the one the reviewer judged, the
 # script re-executes ONCE on the current body instead of posting a verdict about
 # text that no longer exists (the re-run's own reuse step finds no verdict for
-# the new body, so it reviews). The digest is checked on EVERY pass (hstack#4743
-# round 2): a body still changing after the one re-judge, or one that cannot be
-# re-read, stops the job before it posts (rerun the job), never a stale verdict.
+# the new body, so it reviews). EVERY pass checks the digest (hstack#4743): a
+# body still changing after the one re-judge, or one that cannot be re-read,
+# stops the job before it posts (rerun the job), never a stale verdict.
 # Absolute, so a later cd cannot break the re-exec; empty when run from stdin.
 AGENT_REVIEW_SELF_PATH=""
 if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
@@ -12172,10 +12173,12 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/disk_runway_growers.py",
   "scripts/check_platform/drain_unowned.py",
   "scripts/check_platform/evolution.py",
+  "scripts/check_platform/fail_rows.py",
   "scripts/check_platform/fixed_runner_idle.py",
   "scripts/check_platform/fleet_boxes.py",
   "scripts/check_platform/fleet_claude_gate.py",
   "scripts/check_platform/fleet_claude_gate_reads.py",
+  "scripts/check_platform/fleet_mirror.py",
   "scripts/check_platform/followup_drain_rows.py",
   "scripts/check_platform/gate_starvation.py",
   "scripts/check_platform/gate_starvation_config.py",
@@ -12202,6 +12205,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/guide/ci/ci.md",
   "scripts/check_platform/guide/ci/declared_runners.md",
   "scripts/check_platform/guide/ci/fixed_runner_idle.md",
+  "scripts/check_platform/guide/ci/fleet_mirror.md",
   "scripts/check_platform/guide/ci/gate_starvation.md",
   "scripts/check_platform/guide/ci/idle_beside_queue.md",
   "scripts/check_platform/guide/ci/pool_app_coverage.md",
@@ -12230,6 +12234,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/guide/consumers/consumers.md",
   "scripts/check_platform/guide/cost/cost.md",
   "scripts/check_platform/guide/cost/fleet_boxes.md",
+  "scripts/check_platform/guide/cost/price_table.md",
   "scripts/check_platform/guide/daemons/daemons.md",
   "scripts/check_platform/guide/daemons/scheduled_jobs.md",
   "scripts/check_platform/guide/deploy/deploy.md",
@@ -12357,6 +12362,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/pool_tier_settle.py",
   "scripts/check_platform/pool_tier_wait.py",
   "scripts/check_platform/pr_runs_pending.py",
+  "scripts/check_platform/price_table.py",
   "scripts/check_platform/programme_ping.py",
   "scripts/check_platform/programme_ping_row.py",
   "scripts/check_platform/programmes.py",
@@ -13276,6 +13282,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/hstack_frontend_readers.py",
   "scripts/hstack_pool_mirror.py",
   "scripts/hstack_pool_mirror_build.py",
+  "scripts/hstack_pool_mirror_fleet.py",
+  "scripts/hstack_pool_mirror_fleet_record.py",
   "scripts/hstack_pool_mirror_fs.py",
   "scripts/hstack_pool_mirror_image.py",
   "scripts/hstack_pool_mirror_image_browser.py",
@@ -13341,6 +13349,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/issue_flow/verdict.py",
   "scripts/keep_claim_locks.sh",
   "scripts/kpi_evolution.py",
+  "scripts/land_change.py",
+  "scripts/land_change_folder.py",
+  "scripts/land_change_settings.py",
+  "scripts/land_change_tests.py",
   "scripts/lane-run-liveness.sh",
   "scripts/launchd/retrospective-weekly.plist.template",
   "scripts/launchd_backstop.py",
@@ -13399,6 +13411,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/main_ci_supersede_runs.sh",
   "scripts/main_ci_supersede_still_valid.sh",
   "scripts/main_ci_verdict_starvation.py",
+  "scripts/main_put_back.py",
+  "scripts/main_put_back_rows.py",
+  "scripts/main_put_back_words.py",
   "scripts/main_red_attribute.py",
   "scripts/main_red_attribution.py",
   "scripts/main_red_attribution_report.py",
@@ -13496,6 +13511,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/provision-linux-ci-runner.d/30-toolcache.sh",
   "scripts/provision-linux-ci-runner.d/40-register.sh",
   "scripts/provision-linux-ci-runner.d/45-box-guards.sh",
+  "scripts/provision-linux-ci-runner.d/46-update-guard.sh",
   "scripts/provision-linux-ci-runner.d/50-finish.sh",
   "scripts/provision-linux-ci-runner.d/config.sh",
   "scripts/provision-linux-ci-runner.d/github.sh",
@@ -13561,6 +13577,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/retro/adapters_delivery.py",
   "scripts/retro/adapters_grok.py",
   "scripts/retro/analyze.py",
+  "scripts/retro/chore_calls.py",
+  "scripts/retro/chore_classes.py",
   "scripts/retro/claude_facts.py",
   "scripts/retro/cli.py",
   "scripts/retro/cli_collect.py",
@@ -13580,6 +13598,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/retro/cpu_scaler.py",
   "scripts/retro/cpu_scaler_idle.py",
   "scripts/retro/cpu_shards.py",
+  "scripts/retro/entries.py",
   "scripts/retro/estimate.py",
   "scripts/retro/extension.py",
   "scripts/retro/github.py",
@@ -13609,9 +13628,11 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/retro/review_rounds.py",
   "scripts/retro/rule_types.py",
   "scripts/retro/rules_ai.py",
+  "scripts/retro/rules_chores.py",
   "scripts/retro/rules_ledger.py",
   "scripts/retro/rules_ops.py",
   "scripts/retro/schema.py",
+  "scripts/retro/session_names.py",
   "scripts/retro/sources.py",
   "scripts/retro/sources_github.py",
   "scripts/retro/sources_host.py",
@@ -13644,6 +13665,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/review_pool_failover_jobs.py",
   "scripts/review_pool_failover_load.py",
   "scripts/review_pool_failover_lock.py",
+  "scripts/review_pool_failover_logins.py",
   "scripts/review_pool_failover_model.py",
   "scripts/review_pool_failover_reads.py",
   "scripts/review_pool_failover_roles.py",
@@ -13810,6 +13832,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/wait_pr_gate.py",
   "scripts/wait_pr_gate_reads.py",
   "scripts/waiver_merge_ledger.py",
+  "scripts/weekly_test_groups_gate.py",
   "scripts/workspace-volume.sh",
   "scripts/worktree-assert.sh",
   "scripts/worktree-claim-admission.sh",
@@ -13892,7 +13915,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
 # classifier never hands one the upstream-redirect privilege and still checks
 # its ledger value (hstack#1983). The runner is overlaid from the base branch, so
 # a PR cannot edit it. Kept equal to what the decoy render detects over the
-# canonical templates by ``tests/test_agent_review_sync_pr_scoping.py``
+# canonical templates by ``tests/test_agent_review/test_agent_review_sync_pr_scoping.py``
 # (TestBakedCheckoutDependentPaths).
 HSTACK_CHECKOUT_DEPENDENT_PATHS=(
   "agent-orchestrator.yaml"
@@ -18470,7 +18493,7 @@ PY
 fi
 
 # HSTACK#3328 REVIEW COST CAP -- begin. This block is identical in every agent-review.sh copy;
-# tests/test_agent_review_cost_cap.py compares them.
+# tests/test_agent_review/test_agent_review_cost_cap.py compares them.
 # OPERATOR RULING 2026-10-22 (a budget, and data manifests; hstack#3328): ONE hard cost cap per review, across
 # EVERY reviewer rung (codex, grok, claude, claude2, ...), estimated BEFORE the first call and metered
 # DURING the run. Over the cap the review stops and publishes INFRASTRUCTURE naming the spend and the cap.
@@ -19539,7 +19562,7 @@ session_review_step merge "$VERDICT_JSON" "$USED_REVIEWER"
 # unreadable first head is said in the verdict whenever it carries a HIGH the
 # cap would have read.
 # The same block, byte for byte, is in the canonical reviewer and in hstack
-# own scripts/agent-review.sh (tests/test_agent_review_fix_added_cap.py).
+# own scripts/agent-review.sh (tests/test_agent_review/test_agent_review_fix_added_cap.py).
 #
 # argv: <comments-json-file (empty: unreadable)> <trusted-logins-csv> <head-sha>
 # <verdict-json> <pr-diff> <gh-binary> <repo> <out-verdict-json>.

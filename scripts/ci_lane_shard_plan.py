@@ -10,10 +10,10 @@ SMALLEST count in `min..max` whose LPT-packed shards each fit `target_seconds`.
 A shard may exceed the target only when it holds one file: no count splits a
 file. The executor of a planned job rebuilds the SAME partition through
 `partition()` on the same checkout, file set and weights, so the budget this
-planner checked is the one the shards run (review round 1 on #2757). The
-planner also emits a digest of the weights it used; a shard whose weights differ
-(another duration store, env or host) refuses loudly instead of running a
-partition nobody checked (review round 3 on #2757). No fitting count within `max`, an empty selection, or a non-integer or
+planner checked is the one the shards run (hstack#2757). The planner also emits
+a digest of the weights it used; a shard whose weights differ (another duration
+store, env or host) refuses loudly instead of running a partition nobody
+checked. No fitting count within `max`, an empty selection, or a non-integer or
 out-of-bounds result is a loud refusal, never a silent clamp.
 
 Guard test: tests/test_ci_lane_shard_plan.py

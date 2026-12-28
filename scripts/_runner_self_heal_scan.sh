@@ -96,9 +96,8 @@ _report_installed_healers() {
     _HEALER_PLIST_LABELS+="${other_label}"$'\n'
     _HEALER_PLIST_COUNT=$((_HEALER_PLIST_COUNT + 1))
     # Ours is the canonical path declaring OUR Label — BOTH, not either. A path
-    # test alone reported nothing about a plist at ${PLIST_PATH} that declares a
-    # different healer Label, which is precisely the file the install guard was
-    # also letting through (hstack#1508 review round 13).
+    # test alone would say nothing about a plist at ${PLIST_PATH} that declares
+    # another healer Label (hstack#1508).
     # shellcheck disable=SC2153  # LABEL is set by the installer that sources this file
     if [[ "${other}" == "${PLIST_PATH}" && "${other_label}" == "${LABEL}" ]]; then
       continue

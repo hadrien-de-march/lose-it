@@ -9,7 +9,8 @@ before. These rows only read that record, so the board, the issue and the room p
 * ``main_red/issue``: UNKNOWN, only when the issue cannot be read. A record nobody can read is never "nothing is red".
 * ``main_red/record``: whether the workflow that keeps the record works. FAIL when the latest attempt of one of its
   runs failed in the last 24 h (the run it had to read is not in the issue), or when a run of a judged workflow ended
-  in that time and no run of it names that one in its title (it was never started on it). UNKNOWN when one has waited
+  in that time and no run of it names that one in its title (it was never started on it); a workflow counts from the
+  commit that put it on the workflow's list. UNKNOWN when one has waited
   over 3 h, UNMEASURED while no run has succeeded, NA when the workflow is not installed.
 
 Guard tests: tests/test_check_platform/test_check_platform_main_red.py
@@ -20,11 +21,11 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from check_platform.context import Context, as_list, guarded, parse_instant
+from check_platform.context import Context, as_list, guarded, parse_instant, run_command
 from check_platform.rows import MeasureError, Row, Status
 from check_platform.run_links import links
 
@@ -239,6 +240,31 @@ def _reckoned_from(ctx: Context, runs: list[dict[str, object]], started: dict[in
     return parse_instant(str(answer["created_at"]))
 
 
+def _git(root: Path, *args: str) -> str:
+    done = run_command(["git", *args], cwd=root)
+    if done.returncode:
+        raise MeasureError(f"git {' '.join(args)}", f"exited {done.returncode} in {root}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def _judged_since(ctx: Context, file: str) -> datetime:
+    """When the follower's command began to name ``file``, if that was in the window, else the window's start: GitHub
+    starts no follower on a run that ended before. A commit without a parent, as at the edge of a shallow clone, shows
+    no change."""
+    start, path = ctx.now - FAILED_WINDOW, f".github/workflows/{WORKFLOW}"
+    log = ("log", "--first-parent", f"--since={start.isoformat()}", "--format=%ct %P", "--", path)
+    for commit in _git(ctx.repo_root, *log).splitlines():
+        stamp, *parents = commit.split()
+        at = datetime.fromtimestamp(int(stamp), UTC)
+        if at > ctx.now or not parents:
+            continue
+        held = _git(ctx.repo_root, "ls-tree", "--name-only", parents[0], "--", path)
+        before = _git(ctx.repo_root, "show", f"{parents[0]}:{path}") if held else ""
+        if file not in JUDGED_FILES.findall(before):
+            return at
+    return start
+
+
 def _unread(ctx: Context, runs: list[dict[str, object]]) -> list[dict[str, object]]:
     """The judged runs of the default branch that ended in the last 24 h and that no follower was started on, newest
     first. Cost: one call per judged workflow, its newest 100 ended runs."""
@@ -250,12 +276,12 @@ def _unread(ctx: Context, runs: list[dict[str, object]]) -> list[dict[str, objec
     command = (ctx.repo_root / ".github" / "workflows" / WORKFLOW).read_text(encoding="utf-8")
     unread = []
     for file in dict.fromkeys(JUDGED_FILES.findall(command)):
+        since = max(known, _judged_since(ctx, file))
         path = (f"repos/{ctx.repo}/actions/workflows/{file}/runs?branch={ctx.evidence.branch}&status=completed"
                 f"&per_page={RUNS_LISTED}")
         unread += [run for run in as_list(ctx.gh.json(path, jq=RUNS_JQ), path)
                    if run["id"] not in started and run.get("conclusion") in READABLE
-                   and max(known, ctx.now - FAILED_WINDOW) <= parse_instant(str(run["updated_at"]))
-                   <= ctx.now - START_GRACE]
+                   and since <= parse_instant(str(run["updated_at"])) <= ctx.now - START_GRACE]
     return sorted(unread, key=lambda run: str(run["updated_at"]), reverse=True)
 
 

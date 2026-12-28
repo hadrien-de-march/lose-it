@@ -37,7 +37,7 @@ TARGET = "every review box's verified hstack mirror carries the newest hstack re
 WHERE = "in the linux-runners scripts directory on the scaler host"
 
 
-def _read_regular(path: Path) -> dict[str, object]:
+def read_object(path: Path) -> dict[str, object]:
     """The JSON object at ``path``, opened without following a link or blocking on a FIFO."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
@@ -51,7 +51,7 @@ def _read_regular(path: Path) -> dict[str, object]:
 
 def newest_since(stamp: Path) -> tuple[str, datetime | None]:
     """The stamp's newest release tag, and when it was staged (``None`` while the staged tag is another)."""
-    node = _read_regular(stamp)
+    node = read_object(stamp)
     newest, staged = node.get("newest_tag"), node.get("staged")
     if not isinstance(newest, str) or not newest:
         raise ValueError(f"{stamp} names no newest_tag")
@@ -64,7 +64,7 @@ def box_entries(record: Path) -> dict[str, dict[str, object]] | None:
     """The record's per-box entries, or ``None`` when there is no record."""
     if not os.path.lexists(record):
         return None
-    node = _read_regular(record)
+    node = read_object(record)
     boxes = node.get("boxes")
     if node.get("v") != RECORD_VERSION or not isinstance(boxes, dict) \
             or not all(isinstance(entry, dict) for entry in boxes.values()):

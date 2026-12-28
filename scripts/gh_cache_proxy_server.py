@@ -91,10 +91,9 @@ class GhCacheServer:
             )
             for task in pending:
                 task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+            for ended in await asyncio.gather(*pending, return_exceptions=True):
+                if isinstance(ended, Exception):  # a cancelled task ends with CancelledError, which is not one
+                    LOG.error("gh-cache: a task failed while the server stopped", exc_info=ended)
 
     async def stop(self) -> None:
         self._shutdown_event.set()
@@ -130,14 +129,14 @@ class GhCacheServer:
             LOG.exception("gh-cache: handler crashed")
             try:
                 await self._write_response(writer, self._error_response(f"handler crashed: {exc}"))
-            except Exception:
-                pass
+            except Exception:  # why: the crash itself is logged above
+                LOG.debug("gh-cache: the client did not get the crash answer", exc_info=True)
         finally:
             try:
                 writer.close()
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception:  # why: the client has its answer or has left
+                LOG.debug("gh-cache: closing the client connection failed", exc_info=True)
 
     async def _response_for_request_line(self, line: bytes) -> JsonObj:
         if len(line) > _MAX_REQUEST_BYTES:
@@ -197,8 +196,8 @@ class GhCacheServer:
         writer.write(line)
         try:
             await writer.drain()
-        except (ConnectionResetError, BrokenPipeError):
-            pass
+        except (ConnectionResetError, BrokenPipeError):  # why: nobody waits for this answer any more
+            LOG.debug("gh-cache: the client left before its answer", exc_info=True)
 
     async def _budget_loop(self) -> None:
         # Initial probe.

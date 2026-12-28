@@ -61,6 +61,8 @@ def _parser() -> argparse.ArgumentParser:
     order.add_argument("--worktree", type=Path, required=True)
     order.add_argument("--branch", required=True)
     order.add_argument("--session", required=True, help="who submits: the outcome log and the notice follow it")
+    order.add_argument("--head", metavar="COMMIT",
+                       help="the commit you tested; refused while the worktree is on another")
     order.add_argument("--pr", type=int, help="the open pull request; without it, one is opened when none is open")
     order.add_argument("--title", help="a new pull request's title")
     order.add_argument("--body-file", type=Path, help="the pull request's body, copied now")
@@ -93,7 +95,7 @@ def _submit(service: Service, args: argparse.Namespace) -> int:
             raise SpoolError("--notify: this repository declares no room, so nobody would be told")
         notices.check_member(args.notify, service.settings.notify, room.sender)
     order = submitting.Order(args.worktree, args.branch, args.session, args.pr, args.title, args.body_file,
-                             args.review_json, args.base, ruling, args.notify)
+                             args.review_json, args.base, ruling, args.notify, args.head)
     request = submitting.submit(service.spool, order, service.repo, run_command, now)
     print(f"submitted {request.id}: {request.branch} at {request.expected_head}")
     print(f"result: {service.spool.result_path(request.id)}")

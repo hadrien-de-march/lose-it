@@ -90,6 +90,8 @@ class Reading:
     #: ``(stand-in, status)`` of the tip's clocked in-flight runs GitHub listed with no link, other than the graded
     #: one: a run losing the grace to a newer one is still named on the row (hstack#5051).
     tip_unlinked: tuple[tuple[str, str], ...] = ()
+    #: When the tip was committed, only while NO run of any status is listed for it; else ``None``.
+    unstarted_since: int | None = None
 
 
 def _decide_module() -> ModuleType:
@@ -139,12 +141,15 @@ def branch_commits(ctx: Context) -> list[dict[str, object]]:
     return _first_parent_chain(ctx, max(ctx.board.quality_commit_limit, proof_reach(ctx)))
 
 
+def _committed(commit: dict[str, object]) -> int:
+    return int(parse_instant(str(commit["date"])).timestamp())
+
+
 def hit_record(commit: dict[str, object], behind: int, run: dict[str, object]) -> dict[str, object]:
     """A commit of the chain and the run or status that answers for it, as a cached measurement keeps it."""
-    epoch = int(parse_instant(str(commit["date"])).timestamp())
     # A run GitHub listed with no link keeps a stand-in, never the text None (hstack#5048).
     link = link_or_stand_in(run.get("url"), f"the run for {str(commit['sha'])[:9]}")
-    return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": epoch, "run_url": link}
+    return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": _committed(commit), "run_url": link}
 
 
 def _runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
@@ -312,7 +317,8 @@ def _measure(ctx: Context) -> dict[str, object]:
     return {"tip": chain[0]["sha"], "examined": len(chain),
             "exact": _exact(ctx, chain, runs, decide), "tip_run": tip_run, "tip_rejected": rejected,
             "tip_unclocked": unclocked, "tip_red": _tip_red(ctx, str(chain[0]["sha"]), runs),
-            "tip_unlinked": unlinked}
+            "tip_unlinked": unlinked,
+            "unstarted_since": None if runs.get(str(chain[0]["sha"])) else _committed(chain[0])}
 
 
 def as_hit(raw: object) -> Hit | None:
@@ -362,6 +368,14 @@ def _as_in_flight(raw: object, zone: ZoneInfo, tip: str) -> tuple[InFlightRun | 
     return run, ()
 
 
+def _unstarted_since(raw: object, zone: ZoneInfo) -> int | None:
+    if readable_epoch(raw, zone):
+        return raw
+    if raw is not None:  # an older measurement has no such field, which is no fault
+        _diagnose(f"the cached unstarted_since is {raw!r}, not an epoch; the tip earns no grace")
+    return None
+
+
 def read(ctx: Context) -> Reading:
     """The measurement, cached for the run and for five minutes."""
     raw, hit = ctx.gh.recall(CACHE_KEY, TTL_LIVE_SECONDS, lambda: _measure(ctx))
@@ -378,4 +392,5 @@ def read(ctx: Context) -> Reading:
             _diagnose(f"the tip run {url} on {tip[:9]} " + words.format(why))
     return Reading(tip=tip, examined=int(str(raw.get("examined", 0))), exact=as_hit(raw.get("exact")),
                    tip_run=tip_run, tip_rejected=rejected + legacy, tip_unclocked=unclocked, tip_red=tip_red,
-                   tip_unlinked=unlinked)
+                   tip_unlinked=unlinked,
+                   unstarted_since=_unstarted_since(raw.get("unstarted_since"), ZoneInfo(ctx.board.timezone)))

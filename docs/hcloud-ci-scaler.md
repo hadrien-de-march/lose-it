@@ -32,7 +32,7 @@ defaults to that file and overrides it.
 | `pool_label` | the demand label of the default (single) kind |
 | `max_ephemeral` | hard cap on live throwaway boxes, shared by every kind. 0 pauses the scaler, whatever `min_warm`, `max_live` and `min_live_while_queued` declare: it buys no box, a busy box works on, an idle one is deleted at the end of its paid hour, and each tick logs `paused by max_ephemeral 0` with the boxes still alive. The `--max-ephemeral 0` flag does the same without a new render |
 | `spend_ceiling_eur_per_day` | rendered as the per-hour ceiling `/ 24` |
-| `price_table_eur_per_hour` | measured EUR/hour per server type; an UNPRICED type refuses to be created — there is no default price |
+| `price_table_eur_per_hour` | measured EUR/hour per server type; an UNPRICED type refuses to be created — there is no default price. The board row `cost_pool_price_table` fails when a type is priced below what the provider bills |
 | `min_warm` | optional, default 0: idle boxes kept warm 24/7. Each tick computes ONE allocation (`hcloud_ci_scaler_warm.py`) from the same demand reading creates are sized from: an awaiting box at its billing edge that will take a queued job of its own kind always stays; every other idle box at its edge is kept up to the floor, except that a kept box is swapped for a new one when queued work no box covers cannot otherwise get a slot under the cap, and only as many times as the spend ceiling affords replacements (spend reserved per replacement, as creates reserve it). A box is never swapped without its replacement being created the same tick, and broken boxes are still reaped. Kept boxes are reused past their retain minute rather than expired, and the planner tops the pool up with nothing queued. Config load refuses a floor above `max_ephemeral`, on an unpriced `server_type`, or whose `min_warm x price x 24` exceeds `spend_ceiling_eur_per_day`; the scaler re-checks both bounds at run time against the dearest server type it may create (hstack#2870) With a floor set, every clean awaiting box is also PRE-REGISTERED (`hcloud_ci_scaler_prereg.py`): it is handed a single-job JIT config of its own kind with no job queued, so its runner already listens and a queued job starts without waiting for a tick; a registered box's runner is removed before the box is deleted, and GitHub's refusal for a runner that has just taken a job keeps the box. With the floor at 0, idle boxes are pre-registered too, inside their billed hour only (hstack#4715, see "Idle boxes listen for their member"). |
 | `quota_blind_floor` | optional, default 50: with this many GitHub core calls or fewer left on the scaler's login, a tick declares itself BLIND without trying a listing (see [When the GitHub quota runs out](#when-the-github-quota-runs-out)). An integer >= 0 |
 | `degraded_memory_floor_mib` | optional, default 3072 (MiB), 0 turns it off (hstack#4682): a reused box BETWEEN jobs (its phase is `awaiting-config` and it has no online or busy registration) whose `available_mib` reading is under this floor is deleted with the reason `degraded_memory` while queued jobs of its own kind wait, at most one box per waiting job, latest in its billing hour first (`hcloud_ci_scaler_recycle.py`). Its replacement is an ordinary create under the same count cap and spend ceiling. A box mid-job is never touched, and a box with no reading (created before the reading existed, or `-`) is kept and logged as `available_mib=unread` on its fleet line. An integer >= 0, else the config load fails naming the key |
@@ -300,7 +300,7 @@ billed hour:
 
 - The box accepts only the scaler's key, and only for a forced command
   (`restrict,command="/usr/local/bin/ci-ephemeral-handoff"`).
-- That command can do five things. `state` prints `<phase> <epoch> <jobs>
+- That command can do a few things and no others. `state` prints `<phase> <epoch> <jobs>
   <available-mib>` (the box's `MemAvailable` in MiB; a box created before
   hstack#4682 prints the first three only). With no reading the fourth field is
   one token after `?` naming why: `?unreadable_meminfo`, `?no_MemAvailable`,
@@ -313,7 +313,9 @@ billed hour:
   awaiting with no config pending. `release` (hstack#4715) records the sha256
   of the config the box itself runs, and is refused (exit 4) otherwise;
   `release-cancel` withdraws it. While it is armed, `state` reports
-  `releasing`, from the instant it was armed.
+  `releasing`, from the instant it was armed. `store` takes a config for the
+  box's next job, and `tag` adds one checked release tag to its hstack mirror
+  (see "The tag for machines that already run").
 
 **Re-aiming an idle box at another pool member (hstack#4715).** A runner
 registers in ONE member and is handed that member's jobs only. When a kind is
@@ -326,7 +328,9 @@ and because the release names that config, the box wipes and awaits a config
 again instead of retiring; every other no-result exit still retires it. The box
 counts as incoming capacity of no member until then (`releasing`, then
 `cleaning`, both held through the grace), so no box is bought for the other
-member's job, and the normal reuse then hands it that job. A box that cannot
+member's job. The re-feed window of the same tick hands it that job as soon as
+it awaits a config, about 25 s after the release; if the window ends first, the
+next tick's reuse does. A box that cannot
 arm the release keeps its registration and is named in the tick's failures.
 GitHub's refusal for a runner that has just taken a job keeps the box, and the
 release is withdrawn. It reaches only boxes created from this cloud-init.
@@ -374,8 +378,9 @@ beside 65 to 90 queued ones. A kind with `next_jobs: N` has up to N configs STOR
   box starts it. It is registered as `<box>-n<8 hex>`, because GitHub refuses two registrations under one name; that is
   the runner name its job shows. The scaler and the board read it as the box.
 - **Which jobs.** After the creates, the queued jobs no box was found for: one config per busy box first, then a second
-  one each. The next pass counts each config a box says it holds, and can still start, as one claimed job, so it buys
-  no box for it. A registration alone claims nothing: one that never landed or expired leaves its job in the demand.
+  one each. The re-feed loop does the same after each look that handed a config to a box (see below). The next pass
+  counts each config a box says it holds, and can still start, as one claimed job, so it buys no box for it. A
+  registration alone claims nothing: one that never landed or expired leaves its job in the demand.
 - **Never into an unpaid hour.** A stored config expires at the box's retain minute. The box drops an expired one and
   awaits a config, and the tick decides on the next hour under the spend ceiling, as before.
 - **Clean-up.** Each pass removes the registrations whose box is gone and those a readable box does not hold. GitHub
@@ -403,7 +408,11 @@ surviving boxes every 15 s and, only when one awaits a config at least a minute 
 the queued jobs and the runners (two GitHub reads a pass, at most four a minute), runs its own allocation
 (`plan.measure`, then `reuse_candidates`: kinds apart, the per-kind reusable limit, a still-listed previous
 registration skips the box) and mints and delivers one single-job config per chosen box through the tick's own
-delivery (`hcloud_ci_scaler_refeed.py`). It buys and deletes no box and raises no cap: `max_ephemeral`, the
+delivery (`hcloud_ci_scaler_refeed.py`). Then it stores the configs of the jobs still with no box on the boxes at
+work, those it just handed one included, by the rules of `next_jobs` above; a look that handed out nothing stores
+nothing. Each stored config is one more GitHub call of that look, counted in `quota_refeed_calls_per_minute`. A box
+on which a store failed gets no stored config until the next tick. The loop buys and deletes no box and raises no
+cap: `max_ephemeral`, the
 spend ceiling and every per-kind limit stay the tick's. A busy, cleaning or exiting box and a box near its billing
 edge are never candidates. A failed read or feed
 backs off exponentially (15 s x 2^failures, capped at 120 s), a delivery that provably did not land keeps the
@@ -420,7 +429,8 @@ and an unreadable probe is that box's failure, reported once per box per tick ac
 **A box is served as often as it comes back, for as long as there is work.** Most jobs end in under a minute, so a
 box served early in the window used to stand idle until the next tick. A box handed a config, by the tick or by
 either loop, is a candidate again once that config is proven spent: the box awaits a config, its own count of jobs
-served moved since the hand-out, and its registration left GitHub's list. So a box never holds two pending configs.
+served moved since the hand-out, and its registration left GitHub's list. So a box is never handed a second config
+while one is pending, and it awaits none before its stored ones are used up.
 A box whose delivery is uncertain leaves the loop for the next tick. In a pool the window also grows, slot by slot,
 up to `--refeed-max-seconds` (default 180, `--refeed-seconds` or less = never) while the last queue read left jobs
 a box of the loop could take: the rest of a tick serves no box, so 45 s of service left the pool idle most of the
@@ -800,10 +810,39 @@ a credential. The guard already reads it through `HSTACK_TRUSTED_SOURCE`.
    On 2026-11-27 this fetch failed with `fatal: detected dubious ownership` on an image that `verify` had
    passed, before `install` wrote the `.git` entry and `verify` checked for it.
 
-A tag released after the snapshot is not in the mirror. The guard then fails loudly, naming the tag
-(`lacks exact tag v<X>`), and the mirror has no remote to fetch it from. Rebuild the snapshot at each
-release, and refresh the permanent review box's copy from the same stage (`install-review-box.sh mirror`,
+A tag released after the snapshot is not in the mirror of a machine built from it. The guard then fails loudly,
+naming the tag (`lacks exact tag v<X>`), and the mirror has no remote to fetch it from. Rebuild the snapshot at each
+release; with `linux_runners.pool_mirror.enabled` on, running machines get the tag as below. Refresh the
+permanent review box's copy from the same stage (`install-review-box.sh mirror`,
 `docs/linux-ci-runners.md`, "The trusted hstack source"; hstack#5473). No credential reaches the box: the bundle is source code only.
+
+**The tag for machines that already run (`scripts/hstack_pool_mirror_fleet.py`).** A machine keeps taking jobs for up to
+its paid hour, or longer, after a new image came into use, and it keeps the mirror of its own image: on 2026-12-27 a
+drift guard failed for v0.15.105 twelve minutes after the image with that tag came into use, on a machine made before
+it. So once an image is in use, its tag is sent to the machines of an older image, and only to them. When a machine is
+replaced does not change.
+
+- **When.** `launch` runs once per scaler process, before its first tick, and after an image build that ended well. It
+  starts `run` in a session of its own, unless the record says that nothing is left to do: no tick waits for a transfer.
+- **What is sent.** A git bundle of the new tag without what the machine's own tag holds: 1.5 MB for one release, 7.2 MB
+  for four, never the 106 MB of every tag. More than 16 MiB is not sent.
+- **What the machine checks.** The `tag` verb of its handoff command takes `<bytes> <object> <commit> <tag>`, where the
+  object and commit come from the manifest the image in use was built with. It wants the exact byte count, git's own
+  bundle check, that object and that commit, and every object the tag needs, all in a folder beside the mirror. Then the
+  objects are renamed into the mirror, and the one ref is written last: a job that reads the mirror meanwhile sees no tag
+  or the whole one, and a refused transfer leaves the mirror as it was. The verb gives the handoff lock back before the
+  transfer, so a probe or a delivery never waits for it; a second transfer at the same time is refused.
+  `hstack_pool_mirror.py verify` checks an image: it refuses a mirror that got a tag this way, which its stamp lacks.
+- **What it may cost.** Four sends at a time, 120 s each, three per machine and tag, 30 s apart. No send starts after
+  15 min, and what is left of a run 3 min later is ended with its calls. A machine made before this verb existed, one
+  whose image names no release, and one more than 16 MiB behind are left alone at once. Each failure is one line with the
+  machine and the reason in `~/.<slug>/hstack-fleet-mirror.log`; the machine works on as before.
+- **What a release can ask.** `~/.<slug>/hstack-fleet-mirror.json` says which older machine has which tag; one that is
+  gone leaves it at the next listing. `python3 scripts/hstack_pool_mirror_fleet.py check --tag v<X>` lists the machines
+  anew, changes nothing, and exits 0 when each older one has the tag, 1 when one lacks it (named, with the reason), 2
+  when it cannot tell. With `--wait-seconds <n>` it asks again every 15 s, also while that image is still being built,
+  and exits 3 when the time is over, naming what is missing, so that the caller goes on. A last provider read may add
+  60 s.
 
 **Staging each release (`linux_runners.pool_mirror`, off by default).** Step 1 runs by itself once the knob
 is on:
@@ -948,10 +987,11 @@ that path, and starts the script there as `runner`, in a transient systemd unit 
 the script left behind, and the checkout is removed. A warm-up only saves time, so it never fails a build: its exit
 status is `warm_caches` in the build's record, and a failure is a `WARNING` line with its whole output in the build's
 log. The script comes from hstack's tag, so the setting serves a pool that runs hstack's own jobs. hstack's script also
-puts one Node 20 build into the runner's tool cache, where `actions/setup-node` finds it, for the repositories of the
-pool with a frontend. A script should empty its stores first: each image is built from the previous one. Without the setting the builder runs nothing, and the rendered
-configuration does not change; the file `hstack_pool_mirror_image_warm.py` is rendered in any case, because the builder
-imports it.
+puts a Node 20 and a Node 24 build into the runner's tool cache, where `actions/setup-node` finds them (`ci_node.version`), for the repositories of the
+pool with a frontend, and one uv beside it, with which the `quality` job of the other repositories builds its virtualenv
+(`scripts/ci-uv-toolcache.sh`; a box without it uses pip). A script should empty its stores first: each image is built
+from the previous one. Without the setting the builder runs nothing, and the rendered configuration does not change; the
+file `hstack_pool_mirror_image_warm.py` is rendered in any case, because the builder imports it.
 
 **Browser libraries.** A job has no root, so it can download a headless Chromium but not the shared libraries
 it links: on 2026-12-23, 13 were missing and Playwright's browser did not start. The image carries them.
@@ -999,6 +1039,7 @@ the lock (a second run is refused at once, never queued), writes the record with
 `build` with a hard timeout of 45 min. Past it, the builder's process group gets SIGINT, so its `finally` still
 deletes both boxes, then SIGKILL 5 min later. When the builder could not write its own record (the timeout, or a
 refusal before its build started), `run` writes it as failed, with step `timeout` or `builder` and the error.
+After a build that ended well, `run` starts the send of the tag to the machines that already run.
 
 - **Where it logs.** The launch's one line goes to the scaler tick's launchd log
   (`hstack-pool-mirror-build: ...`; a failed launch adds `the hstack pool image build launch failed`, and the

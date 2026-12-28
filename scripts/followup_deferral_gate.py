@@ -15,10 +15,10 @@ the classifier's own reader fetches the PR, and:
   under either MEDIUM policy, as a HIGH does;
 * a verdict that graded a tracker inventory other than the CURRENT one (a
   tracker edited, appended to, added or removed since) refuses under either
-  MEDIUM policy, a clean PASS included: a fresh review is needed (round 5 of
-  #4704); so does a verdict with NO originals section while a current tracker
-  carries a manifest (one linked after the review, round 6); trackers without
-  a manifest keep the clean path;
+  MEDIUM policy, a clean PASS included: a fresh review is needed
+  (hstack#4704); so does a verdict with NO originals section while a current
+  tracker carries a manifest (one linked after the review); trackers without a
+  manifest keep the clean path;
 * under ``review.medium_blocks_merge: true`` the gate applies the classifier's
   WHOLE MEDIUM route (``own_pr_review_state.classify``): a follow-up the
   classifier sends to ``medium_only_fix_in_parent`` (an ungraded or incomplete
@@ -31,8 +31,8 @@ failed read or an input that is not its documented shape (an ``owner/name``
 ``--repo``; a ``--pr-json`` OBJECT whose ``closingIssuesReferences``, when
 present, is a list and whose ``title`` and ``headRefName`` are PRESENT strings):
 loud on stderr, and the callers refuse on it. A malformed input never reads as
-"this PR needs no check" (round 3 of #4704), and a missing title or branch is
-never read as an ordinary one (round 5).
+"this PR needs no check", and a missing title or branch is never read as an
+ordinary one (hstack#4704).
 """
 
 from __future__ import annotations

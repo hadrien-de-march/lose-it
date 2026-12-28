@@ -6,7 +6,7 @@
 # Daily cap per repository (AGENT_REVIEW_CLAUDE_API_DAILY_REVIEWS, `review.claude_api.daily_reviews`, default 20)
 # over today's verdicts by AGENT_REVIEW_TRUSTED_VERDICT_LOGINS naming `claude-api`, counted under the admission
 # lock CLAUDE_API_LOCK_LABEL held until the verdict is posted; anything unreadable fails closed. Staged from
-# TRUSTED MAIN. Guard tests: tests/test_agent_review_claude_api_rung.py, tests/test_agent_review_claude_api_locks.py
+# TRUSTED MAIN. Guard tests: tests/test_agent_review/test_agent_review_claude_api_rung.py, tests/test_agent_review/test_agent_review_claude_api_locks.py
 
 #: The skip line without the secret; the last refusal's "<rung>: <cause>" line (the gate's answer).
 CLAUDE_API_KEY_SKIP_LINE='claude-api: no ANTHROPIC_API_KEY secret, skipped'

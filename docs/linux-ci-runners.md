@@ -53,6 +53,7 @@ The driver calls the stages in `scripts/provision-linux-ci-runner.d/` in order:
 | `30-toolcache.sh` | the optional root-owned Python toolcache (see "The toolcache libpython trap") |
 | `40-register.sh` | registration with NO pool labels, the systemd drop-in |
 | `45-box-guards.sh` | the liveness watchdog and the disk janitor with their timers |
+| `46-update-guard.sh` | an automatic OS update never restarts a running job (see "The update guard") |
 | `50-finish.sh` | pool labels (LAST), then verification |
 
 Two invariants hold across all of them, both of them past defects in the donor
@@ -125,9 +126,22 @@ pool label, it is how the stack reaper (below) pins one job to each box.
 
 ## Box guards
 
-Both run ON the box from a systemd timer installed by `45-box-guards.sh`
+Two guards run ON the box from a systemd timer installed by `45-box-guards.sh`
 (skipped under `tenancy: guest`). The box holds no GitHub token by design, so
 both decide from box-local readings only.
+
+### The update guard — `/etc/needrestart/conf.d/<slug>-keep-running-work.conf`
+
+**The defect.** Ubuntu installs security updates by itself, and `needrestart` then restarts every service that uses
+a replaced library. An update of `libc6` stopped a runner in the middle of an Agent Review, and with `docker` it
+stops every container under the jobs.
+
+**The guard.** One file in needrestart's `conf.d` keeps `actions.runner.*`, the repository's own `<slug>-*` services,
+`docker` and `containerd` running. Updates stay on; needrestart still lists these units, and each takes the new
+library at its next start. It is no timer: a full run and `--guards-only` write the file, and they and
+`--verify-only` prove its effect with needrestart's own rule over the box's whole configuration. A box set up before
+this guard existed fails `--verify-only` until one `--guards-only` run, which touches no runner. Way back: delete
+the file. A box without needrestart needs none, and a `tenancy: guest` never writes it: it is box-wide.
 
 ### Liveness watchdog — `<slug>-runner-liveness.timer` (every 60 s)
 

@@ -7,7 +7,7 @@
 # HEAD, which can predate any script this repo ships, so its env steps must stay
 # inline. Main CI checks out a commit ON the default branch, which carries this
 # script by construction; keeping it here keeps main-ci.yml small and makes the
-# body executable by a test (tests/test_main_ci_prepare_env.py).
+# body executable by a test (tests/test_main_ci/test_main_ci_prepare_env.py).
 #
 # WHY A FRESH VENV EVERY RUN, NOT A KEYED CACHE. This run is the verification a
 # waived merge owes; testing it against a venv built for OTHER pins is how Main

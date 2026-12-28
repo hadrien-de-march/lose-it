@@ -31,7 +31,7 @@
 # hiding the source-side .py deletion — which IS pytest-visible. --no-renames
 # lists both sides, so the deletion fails closed.
 #
-# Guard test: tests/test_main_ci_docs_only_gate.py
+# Guard test: tests/test_main_ci/test_main_ci_docs_only_gate.py
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then

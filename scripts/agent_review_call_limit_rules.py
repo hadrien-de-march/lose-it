@@ -2,7 +2,7 @@
 pull request is told when a review ends without its verdict.
 
 The reading half of ``agent-review-call-limit.py``: nothing here waits or writes. Tests:
-tests/test_agent_review_call_limit.py.
+tests/test_agent_review/test_agent_review_call_limit.py.
 """
 
 from __future__ import annotations
