@@ -105,7 +105,8 @@ def _lost_claim(pr: int, root: str) -> str | None:
         return None
     import pr_writer_merge_claim
 
-    return pr_writer_merge_claim.lost(claim, pr, pr_writer_merge_claim.Holds(Path(root)))
+    why: str | None = pr_writer_merge_claim.lost(claim, pr, pr_writer_merge_claim.Holds(Path(root)))
+    return why
 
 
 def main(argv: list[str]) -> int:

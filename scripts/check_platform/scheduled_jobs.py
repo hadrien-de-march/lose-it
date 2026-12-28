@@ -7,7 +7,9 @@ this repository's checkout or names a file under it. The knobs are in :mod:`sche
 
 launchd keeps no date of a job's last success, only a run count and the last exit code. Each board run compares them
 with what the one before stored (``scheduled-jobs.json`` in the board's state folder): a count that moved with a good
-exit code is a new success, dated by the job's log when it was written since, else by this reading.
+exit code is a new success, dated by the job's log when it was written since, else by this reading. After a gap longer
+than the job's limit only the log can date it, and a run in progress is writing that log: the board then waits for the
+run to end (:func:`_let_runs_end`).
 
 * FAIL: a ``required`` job is not installed, a job is installed but not loaded, its last success is older than twice
   its period (never under two hours), none was read for that long, or its newest run failed and none ever was;
@@ -25,17 +27,18 @@ import os
 import platform
 import re
 import shutil
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from typing import Final
 
 from check_platform import scheduled_jobs_config
-from check_platform.context import Context, guarded, parse_instant, run_command
+from check_platform.context import Context, guarded, parse_instant, run_command, state_dir
 from check_platform.daemon_logs import printed_last_run
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status, unknown_row
 from check_platform.scheduled_jobs_config import Settings
 from check_platform.scheduled_jobs_found import Job, installed
-from check_platform.scheduled_jobs_state import Reading, Record, kept, limit
+from check_platform.scheduled_jobs_state import NAME, Reading, Record, kept, limit, load
 from check_platform.shared_checkout import main_root
 
 SECTION: Final = "daemons"
@@ -47,6 +50,9 @@ TARGET: Final = "every scheduled job of this repository can be read on this host
 RUNS: Final = re.compile(r"^\truns = (\d+)", re.MULTILINE)
 #: ``launchctl print``: no such service.
 NOT_LOADED: Final = (3, 113)
+#: How often, and how many seconds apart, jobs caught in the middle of a run are looked at: 30 s at most in all.
+LOOKS: Final = 10
+PAUSE: Final = 3.0
 
 
 def read_job(label: str) -> Reading:
@@ -117,17 +123,51 @@ def _dated(ctx: Context, known: list[Job], readings: Mapping[str, Reading], sett
             for job in known if readings[job.label].loaded]
 
 
-def _rows(ctx: Context, read: Callable[[str], Reading]) -> list[Row]:
+def _history(ctx: Context) -> Mapping[str, Record]:
+    """What the last board kept. A file that cannot be read is no history here: the ``STATE_ROW`` row names it."""
+    try:
+        return load(state_dir(ctx.board, ctx.home) / NAME)
+    except MeasureError:
+        return {}
+
+
+def _read_each(labels: Sequence[str], read: Callable[[str], Reading],
+               failed: dict[str, MeasureError]) -> dict[str, Reading]:
+    """What launchd says of each label now. One it fails to answer for goes to ``failed`` and is not asked again."""
+    readings: dict[str, Reading] = {}
+    for label in labels:
+        if label in failed:
+            continue
+        try:
+            readings[label] = read(label)
+        except MeasureError as exc:
+            failed[label] = exc
+    return readings
+
+
+def _let_runs_end(ctx: Context, jobs: Sequence[Job], look: Callable[[Sequence[str]], Mapping[str, Reading]],
+                  pause: Callable[[float], None]) -> None:
+    """Wait for the runs in progress that hide a last success: the last board is further back than the job's limit, and
+    the log is the present run's. It comes before the first reading that is graded, since a reading kept over a wait
+    would be paired with the log of a later run. A run that outlasts the wait is read as it is: a hung job FAILs."""
+    history = _history(ctx)
+    hidden = [job.label for job in jobs if job.label in history
+              and ctx.now - parse_instant(history[job.label].observed_at) > limit(job)]
+    for _ in range(LOOKS):
+        if not any(reading.running for reading in look(hidden).values()):
+            return
+        pause(PAUSE)
+
+
+def _rows(ctx: Context, read: Callable[[str], Reading], pause: Callable[[float], None]) -> list[Row]:
     agents = ctx.home / "Library" / "LaunchAgents"
     settings = scheduled_jobs_config.load(ctx.repo_root / ".hstack.yaml")
     jobs, labels, unread = installed(agents, {ctx.repo_root, main_root(ctx)}, settings.period)
-    rows: list[Row] = []
-    readings: dict[str, Reading] = {}
-    for job in jobs:
-        try:
-            readings[job.label] = read(job.label)
-        except MeasureError as exc:
-            rows.append(unknown_row(PREFIX + job.label, SECTION, "launchctl says how the job's last run ended", exc))
+    failed: dict[str, MeasureError] = {}
+    _let_runs_end(ctx, jobs, lambda hidden: _read_each(hidden, read, failed), pause)
+    readings = _read_each([job.label for job in jobs], read, failed)
+    rows = [unknown_row(PREFIX + label, SECTION, "launchctl says how the job's last run ended", exc)
+            for label, exc in failed.items()]
     known = [job for job in jobs if job.label in readings]
     rows += [_unloaded_row(job) for job in known if not readings[job.label].loaded]
     rows += guarded(STATE_ROW, SECTION, TARGET, lambda: _dated(ctx, known, readings, settings))
@@ -139,8 +179,8 @@ def _rows(ctx: Context, read: Callable[[str], Reading]) -> list[Row]:
 
 
 def collect(ctx: Context, *, read: Callable[[str], Reading] = read_job,
-            system: Callable[[], str] = platform.system) -> list[Row]:
+            system: Callable[[], str] = platform.system, pause: Callable[[float], None] = time.sleep) -> list[Row]:
     if ctx.offline or system() != "Darwin":
         why = "offline: launchd is not read" if ctx.offline else f"launchd is macOS only; this host is {system()}"
         return [Row(ROW, SECTION, Status.NA, why, TARGET)]
-    return guarded(ROW, SECTION, TARGET, lambda: _rows(ctx, read))
+    return guarded(ROW, SECTION, TARGET, lambda: _rows(ctx, read, pause))

@@ -110,6 +110,8 @@ jobs:
           # Calls of this token's hourly allowance left to the other jobs (`gh_quota.artifact_purge_reserve`).
           API_RESERVE: "400"
           MAX_AGE_HOURS: ${{ inputs.max_age_hours || '24' }}
+          # Bytes of revert proof verdicts kept past the cutoff, newest first: 5 % of the 500 MB account quota.
+          VERDICT_KEEP_MAX_BYTES: "25000000"
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
@@ -286,7 +288,17 @@ jobs:
             echo "::warning::artifact-purge: the artifact list of ${REPO} ended at ${listed} of ${total} artifacts; the others wait for the next run"
           fi
           LC_ALL=C awk -v cutoff="${cutoff}" \
-            '($3 "") < (cutoff "")' "${listing}" > "${candidates}"
+            '($3 "") < (cutoff "") && index($5, "revert-proof-") != 1' "${listing}" > "${candidates}"
+          # Revert proof verdicts stay for the days their own upload asks for (``retention-days`` in revert-proof.yml):
+          # the board row ``ci_revert_proof`` reads a week of them, and GitHub drops them after. Past the byte guard the
+          # oldest ones fall back to the cutoff above, so they never fill the storage quota of the account.
+          LC_ALL=C sort -k3,3r "${listing}" | LC_ALL=C awk -v cutoff="${cutoff}" -v max_bytes="${VERDICT_KEEP_MAX_BYTES}" '
+            index($5, "revert-proof-") != 1 { next }
+            { held += $4 }
+            held > max_bytes && ($3 "") < (cutoff "") { guard++; print; next }
+            { kept++ }
+            END { printf "artifact-purge: revert proof verdicts kept=%d byte_guard=%d (cap %d bytes)\n", kept, guard, max_bytes > "/dev/stderr" }
+          ' >> "${candidates}"
 
           candidate_count="$(wc -l < "${candidates}" | tr -d ' ')"
           echo "artifact-purge: candidates=${candidate_count}"

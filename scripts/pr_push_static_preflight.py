@@ -14,25 +14,22 @@ Two subcommands, both read-only; ``classify`` is network-free, ``run`` reads the
   ``HEAD`` and ``origin/main`` and prints one ``PASS``/``SKIP``/``FAIL``/``NO-ANSWER`` line per check. A FAIL carries
   the checker's output and the command to reproduce it. Exit 0 when no check failed, 1 when any did or gave no answer.
 
-WHICH CHECKS: ``pr_push.static_preflight`` in `.hstack.yaml`, a list of names from ``CHECKS`` below (default: all of
-them; ``[]`` switches the preflight off for the repository). The per-push override is
-``PR_PUSH_STATIC_PREFLIGHT=off``, read by ``pr-push.sh``, which says so loudly when it fires.
+WHICH CHECKS: ``pr_push.static_preflight`` in `.hstack.yaml`, names from ``CHECKS`` below (default: all; ``[]``: none).
+The per-push override is ``PR_PUSH_STATIC_PREFLIGHT=off``, read by ``pr-push.sh``, which says so loudly when it fires.
 
 WHAT A CHECK MAY DO, in four distinct outcomes:
 * PASS: the checker ran and exited 0; what it only warns about (its ``WARN`` lines) is shown under the PASS line.
 * SKIP: its script, or a file of ``NEEDS``, is not in this repository (consumers ship different subsets of hstack's
   scripts), or no merge check could judge the push. No failure, but named on the SKIP line and never counted as a pass.
-* FAIL: it exited non-zero, or could not be started; it refuses the push.
-* NO-ANSWER: not finished in ``CHECK_TIMEOUT_SECONDS``: never called failed, and it refuses the push too.
+* FAIL (exited non-zero, or could not start), NO-ANSWER (not finished in ``CHECK_TIMEOUT_SECONDS``): both refuse.
 
 STRICT AS CI (hstack#4356, #4357): an unreadable ``pr_push.static_preflight`` refuses the push;
 ``full_tree_size_cap`` follows ``ratchet_inherited_failures.py`` (inherited units warn, introduced ones fail).
 SPARSE (hstack#4490): ``Check.reads`` names what a check reads from disk; in a sparse worktree whose cone
 lacks one, no check runs and the refusal names the directory and the fixes (``pr_push_sparse_cone.py``).
 
-The checks run in parallel, about ten seconds in total on hstack. The size caps and the ratchets measure against
-the PR's own base, fetched into a per-worktree ref (``pr_push_base_ref.py``; ``origin/main`` with a WARNING when it
-cannot be read). The working tree must match ``HEAD`` (``tree_matches_head``). CI remains the gate.
+The checks run in parallel, about ten seconds in total on hstack, against the PR's own base (``pr_push_base_ref.py``;
+``origin/main`` with a WARNING when it cannot be read). The working tree must match ``HEAD``. CI remains the gate.
 """
 
 from __future__ import annotations
@@ -226,6 +223,9 @@ CHECKS: dict[str, Check] = dict(
         _check("canonical_paths", "generate_canonical_paths.py", ("--check",),
                "python3 scripts/generate_canonical_paths.py --write, then commit", "templates", "src/hstack"),
         _check("merge_checks", "merge_checks_before_push.py", _BASE_ARGS, "repair what each REFUSED line names, then commit"),
+        _check("main_put_back", "main_put_back.py", _BASE_ARGS, "do what the refusal above says, then push again"),
+        _check("weekly_test_groups", "weekly_test_groups_gate.py", _BASE_ARGS, "do what each line above says"),
+        _check("hot_test_modules", "check_hot_test_modules.py", ("--own-change", DEFAULT_BASE), "do what each line above says"),
     ]
 )
 DEFAULT_CHECK_NAMES = tuple(CHECKS)

@@ -38,6 +38,7 @@ on:
 
 permissions:
   actions: read
+  checks: read  # the annotation that says why a job was cancelled: its own time limit makes it red
   contents: read
   issues: write
   pull-requests: write

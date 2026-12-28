@@ -22,11 +22,14 @@ WHY NAMES, NOT A COUNT: a count is bypassed by the most natural edit there is, d
 appending one. The count stays equal and the new behaviour lands at the shared edit point anyway.
 
 WHERE IT RUNS: ``run_static_gates.py`` (the ``quality`` job's static-gates step) runs the BASE copy of this file
-on every PR whose base sets the knob, so the guard is never left to a test selector that might not pick it.
+on every PR whose base sets the knob, so the guard is never left to a test selector that might not pick it. Before a
+push, ``pr_push_static_preflight.py`` runs it with ``--own-change BASE``: only the listed modules that the branch
+changed since it left BASE, themselves or their entry, so nobody is refused for a fault of the base.
 
-CLI: ``check_hot_test_modules.py [--ledger PATH] [--base-ref REF] [--repo-root DIR]``; without ``--ledger`` the
-knob is read from ``<repo-root>/.hstack.yaml``, and unset means nothing to check. ``--write [--add-module M]...``
-seeds or refreshes the ledger from the current tree, for adoption in one PR; it never runs in CI.
+CLI: ``check_hot_test_modules.py [--ledger PATH] [--base-ref REF | --own-change BASE] [--repo-root DIR]``; without
+``--ledger`` the knob is read from ``<repo-root>/.hstack.yaml``, and unset means nothing to check.
+``--write [--add-module M]...`` seeds or refreshes the ledger from the current tree, for adoption in one PR; it never
+runs in CI.
 
 Exit: 0 clean (or no ledger declared), 1 a rule is broken (every finding named), 2 the knob, the ledger or the
 base ref cannot be read.
@@ -39,7 +42,9 @@ import ast
 import json
 import subprocess
 import sys
+from collections.abc import Collection
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -256,6 +261,49 @@ def check(root: Path, ledger_rel: str, base_ref: str | None) -> list[str]:
     return problems
 
 
+def own_change(root: Path, base: str) -> tuple[str, frozenset[str]]:
+    """The commit at which HEAD left ``base``, and every path HEAD changed since: both paths of a rename."""
+    left = _git(root, "merge-base", base, "HEAD")
+    start = left.stdout.strip()
+    shown = _git(root, "diff", "--name-only", "--no-renames", "-z", start, "HEAD") if left.returncode == 0 else left
+    if shown.returncode != 0:
+        raise LedgerError(f"git cannot say what this branch changed since it left {base} (exit {shown.returncode}): "
+                          f"{shown.stderr.strip() or 'they share no commit'}")
+    return start, frozenset(path for path in shown.stdout.split("\0") if path)
+
+
+def _write_committed(root: Path, modules: Collection[str], into: Path) -> None:
+    """HEAD's version of each of ``modules`` under ``into``; one that HEAD does not have is not written."""
+    if not modules:
+        return  # without a path ``ls-tree`` would list the whole tree
+    listed = _git(root, "--literal-pathspecs", "ls-tree", "-r", "--full-tree", "--name-only", "-z", "HEAD", "--",
+                  *modules)
+    if listed.returncode != 0:
+        raise LedgerError(f"git ls-tree HEAD failed (exit {listed.returncode}): {listed.stderr.strip()}")
+    for module in filter(None, listed.stdout.split("\0")):
+        shown = subprocess.run(["git", "-C", str(root), "show", f"HEAD:{module}"], capture_output=True, check=False)
+        if shown.returncode != 0:
+            raise LedgerError(f"git show HEAD:{module} failed: {shown.stderr.decode(errors='replace').strip()}")
+        (into / module).parent.mkdir(parents=True, exist_ok=True)
+        (into / module).write_bytes(shown.stdout)
+
+
+def check_own_change(root: Path, ledger_rel: str, base: str) -> list[str]:
+    """What the branch at HEAD brings itself. The base may owe a repair in a module this branch left alone, and its
+    ledger may have lost names since the branch left it: neither is this branch's to answer for.
+
+    Read from the commit, never from the disk: a sparse checkout holds a part of the listed modules, and one that is
+    only absent there would read as deleted."""
+    start, changed = own_change(root, base)
+    head = read_base_ledger(root, "HEAD", ledger_rel) or load_head_ledger(root, ledger_rel)
+    before = read_base_ledger(root, start, ledger_rel) or {}
+    own = {module: names for module, names in head.items() if module in changed or before.get(module) != names}
+    with TemporaryDirectory(prefix="hot-test-modules-") as folder:
+        tree = Path(folder)
+        _write_committed(root, {*own, *(before.keys() - head.keys())}, tree)
+        return tree_problems(tree, own, ledger_rel) + growth_problems(tree, before, head, ledger_rel)
+
+
 def seed_ledger(root: Path, ledger_rel: str, add_modules: list[str]) -> Ledger:
     """The ledger the current tree implies for the listed modules plus ``add_modules``."""
     path = root / ledger_rel
@@ -297,7 +345,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0] if __doc__ else None)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="the tree to judge (default: cwd)")
     parser.add_argument("--ledger", help=f"the ledger path (default: `quality.{HOT_LEDGER_KEY}`)")
-    parser.add_argument("--base-ref", help="also refuse ledger growth over this commit's ledger")
+    against = parser.add_mutually_exclusive_group()
+    against.add_argument("--base-ref", help="also refuse ledger growth over this commit's ledger")
+    against.add_argument("--own-change", metavar="BASE", help="judge only what HEAD changed since it left BASE")
     parser.add_argument("--write", action="store_true", help="seed or refresh the ledger from the tree (not CI)")
     parser.add_argument("--add-module", action="append", default=[], help="with --write: a module to list")
     return parser
@@ -311,7 +361,8 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_OK
     if args.write:
         return write_ledger(root, ledger_rel, list(args.add_module))
-    problems = check(root, ledger_rel, args.base_ref)
+    problems = (check_own_change(root, ledger_rel, args.own_change) if args.own_change
+                else check(root, ledger_rel, args.base_ref))
     for problem in problems:
         print(f"::error title=hot-test-modules::{problem}", flush=True)
     if problems:

@@ -41,7 +41,8 @@ from pathlib import Path
 
 from check_platform.context import Context, GhReader, expand, guarded, parse_instant
 from check_platform.idle_beside_queue import CAUSES, Listing, Span, parse_listing
-from check_platform.idle_beside_queue_jobs import Beside, beside, kept_store
+from check_platform.idle_beside_queue_jobs import JOBS_JQ, Ask, Beside, beside, kept_store
+from check_platform.owner_reader import owner_asker
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION = "ci"
@@ -155,12 +156,12 @@ def integrate(ticks: Sequence[Tick], *, start: datetime, now: datetime) -> Windo
 
 
 def beside_of(gh: GhReader, store: GhReader, ticks: Sequence[Tick], span: Span, *, now: datetime,
-              offline: bool) -> Beside:
+              offline: bool, ask: Ask | None = None) -> Beside:
     """The runner-hours idle beside a queue in ``span``, from every tick read (one past the span ends its last)."""
     listings = sorted((tick.listing for tick in ticks if tick.listing is not None), key=lambda listing: listing.at)
     unnamed = sum(1 for tick in ticks if span.start <= tick.at < span.end and tick.listing is None
                   and tick.idle is not None and any(tick.idle.values()))
-    return beside(gh, store, listings, span, unnamed=unnamed, now=now, offline=offline)
+    return beside(gh, store, listings, span, unnamed=unnamed, now=now, offline=offline, ask=ask)
 
 
 def describe(window: Window, label: str) -> str:
@@ -224,9 +225,10 @@ def _beside_row(ctx: Context, path: Path) -> Row:
     evidence, target = (str(path),), beside_target(ctx.board.pool_idle_beside_queue_warn_hours)
     if not recorded(path):
         return Row(BESIDE_ROW, SECTION, Status.NA, f"no scaler tick metrics at {path}", target, evidence)
-    store = kept_store(ctx.board, ctx.home, ctx.now, scope=ctx.gh.scope, offline=ctx.offline)
+    store = kept_store(ctx.board, ctx.home, ctx.now, login=ctx.evidence.github_login, offline=ctx.offline)
     span = Span(ctx.now - WINDOW, ctx.now)
-    found = beside_of(ctx.gh, store, read_ticks(path), span, now=ctx.now, offline=ctx.offline)
+    found = beside_of(ctx.gh, store, read_ticks(path), span, now=ctx.now, offline=ctx.offline,
+                      ask=owner_asker(ctx, JOBS_JQ))
     nothing = found.nothing()
     if nothing:
         value = "; ".join([nothing, *found.notes()])

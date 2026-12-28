@@ -19,7 +19,7 @@ from datetime import datetime
 from statistics import median
 
 from check_platform import (
-    fixed_runner_idle, gate_starvation, lane_machine, pool_full_disk,
+    fixed_runner_idle, fleet_mirror, gate_starvation, lane_machine, pool_full_disk,
     pool_app_coverage,
     pool_blind,
     pool_feeder,
@@ -138,9 +138,9 @@ def _job(ctx: Context, job_id: int) -> dict[str, object]:
 
 
 def _never_ran(ctx: Context, row: dict[str, object]) -> bool:
-    """A cancelled job that never reached a runner (no runner, no step): its "wall" was queue time."""
-    job = _job(ctx, int(str(row.get("id"))))
-    return not job.get("runner") or not job.get("steps")
+    """A cancelled job that never reached a runner: its "wall" was queue time. One with a runner and no step did run:
+    GitHub leaves the steps out when it copies a job into its run's next attempt."""
+    return not _job(ctx, int(str(row.get("id")))).get("runner")
 
 
 @dataclass(frozen=True)
@@ -391,6 +391,6 @@ def collect(ctx: Context) -> list[Row]:
         *pool_idle_cause.collect(ctx),
         *pool_guest_record.collect(ctx),
         *pool_spend.collect(ctx), *pool_mirror.collect(ctx),
-        *review_mirror.collect(ctx),
+        *review_mirror.collect(ctx), *fleet_mirror.collect(ctx),
         *runner_version.collect(ctx),
     ]

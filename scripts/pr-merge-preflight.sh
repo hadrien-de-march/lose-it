@@ -1395,7 +1395,7 @@ racing the same merge — silently skipping it on a config gap would
 let pr-finish-deferred-merge.sh merge while another handler still
 holds the lease. Set HSTACK_REPO, run from a worktree that contains
 scripts/pr-writer-lease.py, or pass --skip-lease-check to bypass
-deliberately. (KLLM PR #383 round-1 HIGH.)
+deliberately.
 EOF
     exit 6
   elif [[ -z "$lease_repo_root" ]]; then
@@ -1403,7 +1403,7 @@ EOF
 PRE-MERGE FAIL: not inside a git worktree and --lease-repo-root not given.
 The lease helper requires a repo root to read state. Run from inside
 a worktree, pass --lease-repo-root <path>, or pass --skip-lease-check
-to bypass deliberately. (KLLM PR #383 round-1 HIGH.)
+to bypass deliberately.
 EOF
     exit 6
   else

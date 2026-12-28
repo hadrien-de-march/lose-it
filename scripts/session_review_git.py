@@ -27,7 +27,7 @@ LINK, TEXT_BYTES = "120000", 1024 * 1024
 
 
 #: Every rule by which a brief leaves something out, with the words of its line in INDEX.txt. A new limit, skip or cut
-#: gets a rule here and reports to ``Left``; tests/test_session_review_left_out.py has one row for each. The change
+#: gets a rule here and reports to ``Left``; tests/test_session_review/test_session_review_left_out.py has one row for each. The change
 #: itself is never cut: the diff is whole, and a changed file that git shows only as binary refuses the brief.
 LEFT_OUT = {
     "copy": "changed files not shown, since a file that is shown has the identical change",

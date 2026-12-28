@@ -9,7 +9,9 @@ weekly timer writes after it published. An absent store is UNMEASURED, never a
 failure of the board.
 
 The last row, ``fleet_unused_boxes`` (:mod:`check_platform.fleet_boxes`), reads the document the last
-``hstack compute-pool fleet status`` left in the same directory, under the same rule.
+``hstack compute-pool fleet status`` left in the same directory, under the same rule. Where the repository declares
+a price table for its CI scaler, ``cost_pool_price_table`` (:mod:`check_platform.price_table`) compares it with the
+prices in the snapshot.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
-from check_platform import board_reader, fleet_boxes
+from check_platform import board_reader, fleet_boxes, price_table
 from check_platform.context import Context, guarded, parse_instant
 from check_platform.rows import MeasureError, Row, Status
 
@@ -200,6 +202,13 @@ def _spend_row(ctx: Context, snap: dict[str, object] | None) -> Row:
                (f"at={snap['at']}", f"{len(lines)} cost lines"))
 
 
+def _price_row(ctx: Context, snap: dict[str, object] | None) -> Row:
+    if snap is None:
+        return _absent(price_table.ROW, price_table.TARGET, ctx.cost_dir / SNAPSHOTS)
+    when = ctx.when(parse_instant(str(snap["at"])))
+    return price_table.row(SECTION, ctx.board.pool_prices_eur_per_hour, _objects(snap, "lines"), when)
+
+
 def _not_applicable(reason: str, evidence: str, only: tuple[str, ...] = ()) -> list[Row]:
     """The ``cost`` rows (or just ``only``) graded NA for ``reason``; nothing is read from the store."""
     targets = {"cost_snapshot_cadence": TARGET_CADENCE, "cost_monthly_spend": TARGET_SPEND}
@@ -231,6 +240,8 @@ def collect(ctx: Context) -> list[Row]:
     for status in MIRRORED:
         row_id = f"cost_snapshot_{status.value.lower()}"
         rows += guarded(row_id, SECTION, TARGET_MIRROR, lambda status=status: _mirror_row(ctx, snap(), status))
+    if ctx.board.pool_prices_eur_per_hour:  # the repository's own table, whatever ``cost_scope`` says of the fleet
+        rows += guarded(price_table.ROW, SECTION, price_table.TARGET, lambda: _price_row(ctx, snap()))
     if repo_scoped:
         return [*_fleet_owned()[:1], *rows, *_fleet_owned()[1:]]
     rows += guarded("cost_monthly_spend", SECTION, TARGET_SPEND, lambda: _spend_row(ctx, snap()))

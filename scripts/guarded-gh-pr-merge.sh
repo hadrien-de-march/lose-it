@@ -368,7 +368,7 @@ readonly OPERATOR_SIGNOFF_PYTHON
 # loaded Bash gate captures and authenticates the verifier bytes once, then
 # executes those bytes from memory. No same-UID-writable pathname remains for a
 # watcher to replace between the initial scan and the final merge boundary.
-OPERATOR_SIGNOFF_SHA256="2d54649137db189d848ac0ffedcb03147234ff236fa72d15c7665234ab24203e"
+OPERATOR_SIGNOFF_SHA256="679228315ce3412a63ab34ddae264529aa8f5ccbc3d9cd5728593cd6f810d77f"
 OPERATOR_SIGNOFF_VERIFIER_B64=""
 
 usage() {

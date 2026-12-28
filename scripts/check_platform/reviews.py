@@ -8,7 +8,9 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
 
 * ``review_rounds_median``: per merged PR, the distinct heads carrying a verdict (a reused verdict re-affirms its
   head, so it is no extra round). FAIL over :data:`ROUNDS_MAX`.
-* ``review_wait_p90``: per FRESH verdict, its time minus its start (:data:`DEFINITION`, since 2026-11-27): a head's
+* ``review_wait_p90``: over the verdicts of the last 24 h, from :data:`MIN_REVIEWS` of them on, with the whole window
+  beside it (under that: over the whole window), so an outage that is over is not read as today's wait for a week.
+  Per FRESH verdict, its time minus its start (:data:`DEFINITION`, since 2026-11-27): a head's
   FIRST verdict from the creation of the head's pull_request-event CI run, the run that dispatches Agent Review; a
   LATER verdict of the same head (a re-review after a FAIL, a body edit or a rerun) from its own Agent Review attempt.
   Until then every verdict counted from the head's earliest check suite of any event, so a re-review carried the
@@ -54,12 +56,13 @@ import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 
 from check_platform import reviews_audits, reviews_listing, reviews_medium, reviews_pool, reviews_rates, reviews_read
 from check_platform.consumer_census import MANIFEST, managed_paths
-from check_platform.context import Context, guarded
+from check_platform.context import Context, guarded, parse_instant
 from check_platform.reviews_interval import RateInterval
 from check_platform.reviews_rates import own_count
 from check_platform.reviews_read import MIN_REVIEWS, UNNAMED, Review
@@ -86,6 +89,7 @@ MIN_HEALTHY_RUNGS = 2
 #: match when their HIGH per review on the PRs BOTH reviewed differs by at most this (the band's own half-width).
 AGREEMENT_TOLERANCE = 0.05
 WINDOW = f"merged in the last {reviews_listing.WINDOW_DAYS} days"
+DAY = timedelta(hours=24)
 #: Named in the wait row's value, so a drop after 2026-11-27 reads as a metric change, not a speed gain.
 DEFINITION = ("definition of 2026-11-27: a first verdict waits from its head's pull_request CI run, a re-review from "
               "its own Agent Review attempt")
@@ -135,7 +139,11 @@ def _minutes(seconds: float) -> str:
     return f"{seconds / 60:.1f} min"
 
 
-def _wait_row(reviews: Sequence[Review]) -> Row:
+def _spread(waits: Sequence[float], rules: str = "") -> str:
+    return f"p90 {_minutes(_p90(waits))} (median {_minutes(statistics.median(waits))}, n={len(waits)}{rules})"
+
+
+def _wait_row(reviews: Sequence[Review], now: datetime) -> Row:
     fresh = [r for r in reviews if r.fresh]
     waits = [r.wait_seconds for r in fresh if r.wait_seconds is not None]
     gaps = Counter(r.unmeasured for r in fresh if r.wait_seconds is None)
@@ -144,11 +152,13 @@ def _wait_row(reviews: Sequence[Review]) -> Row:
     if not waits:
         return Row(ROW_WAIT, SECTION, Status.NA, f"no fresh verdict {WINDOW} has a measurable wait{note}; {DEFINITION}",
                    TARGET_WAIT)
-    p90 = _p90(waits)
     rules = Counter(r.rule for r in fresh if r.wait_seconds is not None)
-    value = (f"p90 {_minutes(p90)} (median {_minutes(statistics.median(waits))}, n={len(waits)}: "
-             f"{rules['first']} first, {rules['rereview']} re-review){note}; {DEFINITION}")
-    if p90 <= WAIT_P90_MAX_SECONDS:
+    split = f": {rules['first']} first, {rules['rereview']} re-review"
+    value = f"{_spread(waits, split)}{note}; {DEFINITION}"
+    today = [r.wait_seconds for r in fresh if r.wait_seconds is not None and r.at and now - parse_instant(r.at) < DAY]
+    if len(today) >= MIN_REVIEWS:
+        waits, value = today, f"{_spread(today)} in the last 24 h; {WINDOW}: {value}"
+    if _p90(waits) <= WAIT_P90_MAX_SECONDS:
         return Row(ROW_WAIT, SECTION, Status.PASS, value, TARGET_WAIT)
     return Row(ROW_WAIT, SECTION, Status.FAIL, value, TARGET_WAIT, (), "the tail is the head waiting for a review "
                "runner: read `ci_agent_review_latency` and `pool_queue_wait` for where it queued")
@@ -352,7 +362,7 @@ def _pool(ctx: Context, reviews: Sequence[Review]) -> reviews_pool.Pool:
 
 
 def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool,
-         synced: frozenset[str], rules: reviews_rates.Policy) -> list[Row]:
+         synced: frozenset[str], rules: reviews_rates.Policy, now: datetime) -> list[Row]:
     """Every row; ``large_lines`` is ``review_high_under_min_pr_lines``, the PR size the HIGH low side grades, counted
     without the files of ``synced`` (:func:`synced_paths`)."""
     by_rung: dict[str, list[Review]] = defaultdict(list)
@@ -365,7 +375,7 @@ def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool,
         rung_rows = [Row(ROW_RUNGS, SECTION, Status.NA, f"no fresh verdict on a PR {WINDOW}",
                          target_high(large_lines))]
     compared = [] if not any(r.fresh for r in reviews) else _comparison_rows(reviews, pool, rules)
-    return [_rounds_row(reviews), _wait_row(reviews), *rung_rows, *compared]
+    return [_rounds_row(reviews), _wait_row(reviews, now), *rung_rows, *compared]
 
 
 def collect(ctx: Context) -> list[Row]:
@@ -383,5 +393,5 @@ def collect(ctx: Context) -> list[Row]:
                    (reviews_medium.ROW_RECURRENCE, reviews_medium.TARGET_RECURRENCE))
         failed = [unknown_row(row_id, SECTION, target, exc) for row_id, target in targets]
         return reviews_audits.apply(ctx, failed, ROW_MEDIUM)  # a damaged audit file is named in this case too
-    graded = reviews_audits.apply(ctx, rows(reviews, large_lines, pool, synced, rules), ROW_MEDIUM)
+    graded = reviews_audits.apply(ctx, rows(reviews, large_lines, pool, synced, rules, ctx.now), ROW_MEDIUM)
     return graded + reviews_medium.rows(ctx, reviews)

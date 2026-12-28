@@ -32,14 +32,14 @@ so the helper refuses a body that does not carry every MEDIUM finding line
 exactly as the verdict printed it, before it looks up or files anything.
 
 With ``--verdict-file`` a FILED tracker also carries the originals manifest
-(hstack#4702, round 5 of #4704, ``_own_pr_review_state_manifest``): one
+(hstack#4702, hstack#4704, ``_own_pr_review_state_manifest``): one
 machine-written block listing each MEDIUM row of that verdict as round 1, which
 a follow-up's review grades instead of parsing the body's Markdown. A reused
 tracker is not rewritten here; a repeat round appends through
 ``deferral_restamp.py``. The manifest is written ONLY when the base branch
-declares the reviewer able to grade it (``review.grades_originals: true``,
-round 8 of #4704); otherwise the tracker is filed without one and its
-follow-up keeps the in-place fix. The verbatim check runs either way.
+declares the reviewer able to grade it (``review.grades_originals: true``);
+otherwise the tracker is filed without one and its follow-up keeps the in-place
+fix. The verbatim check runs either way.
 """
 
 from __future__ import annotations

@@ -254,7 +254,7 @@ jobs:
               cerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-command.XXXXXX")"
               if gh run cancel "$rid" --repo "$REPO" 2>"$cerr"; then
                 cancelled=$((cancelled + 1))
-              elif grep -qiE 'cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
+              elif grep -qiE 'run that is completed|cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
                 echo "  (run $rid already terminal — nothing to cancel)"
               else
                 failures=$((failures + 1))
@@ -484,7 +484,7 @@ jobs:
               cerr="$(mktemp "${TMPDIR:-/tmp}/hstack-cancel-command.XXXXXX")"
               if gh run cancel "$rid" --repo "$REPO" 2>"$cerr"; then
                 cancelled=$((cancelled + 1))
-              elif grep -qiE 'cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
+              elif grep -qiE 'run that is completed|cannot be cancelled|already (completed|terminal)|not.*in progress' "$cerr"; then
                 echo "  (run $rid already terminal — nothing to cancel)"
               else
                 failures=$((failures + 1))
@@ -697,6 +697,6 @@ jobs:
       - name: retain a failed closed-PR cancellation verdict
         if: ${{ always() && steps.cancel_closed_ci.outcome == 'failure' }}
         run: |
-          echo "::error::Closed-PR cancellation failed; deferral recovery still ran independently."
+          echo "::error::Closed-PR cancellation failed; the step that cancels the runs says why."
           exit 1
 

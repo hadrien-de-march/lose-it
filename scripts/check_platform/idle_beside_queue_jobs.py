@@ -3,11 +3,13 @@
 A board run reads only the runs the scaler's listings name (``idle_beside_queue.jobs_to_read``), one listing of a
 run's jobs per call, newest run first, under this reading's OWN allowance of :data:`IDLE_RUN_CORE_CALLS`: it never
 spends the board's ceiling. What it reads is kept in a file of its own beside the board's cache, which the board
-rewrites whole at each answer, for that cache's retention:
+rewrites whole at each answer, for that cache's retention. No setting of the board changes what GitHub says of a run,
+so the file outlives a changed or a new setting; only another login or question starts it anew (:func:`_scope`):
 
 * a run whose wanted jobs have all finished is never read again;
 * a run with a wanted job still running is read again after ``TTL_LIVE_SECONDS``;
-* a run GitHub answered 404 for is not asked for again, and its jobs stay unread.
+* a run GitHub answered 404 for is not asked for again, and its jobs stay unread. The board asks as the account of
+  each repository's owner (``owner_reader.owner_asker``), so another organization's private run is no 404.
 
 A run that cannot be read (offline with nothing kept, the allowance spent, a GitHub error) is absent from the answer,
 never a run whose jobs did not start: ``idle_beside_queue.measure`` leaves the listings that need it unresolved. A run
@@ -17,6 +19,8 @@ retrospective reads the same kept answers offline (:func:`kept_offline`), so it 
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -24,6 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Final, NamedTuple
@@ -36,7 +41,6 @@ from check_platform.context import (
     CACHE_RETENTION_SECONDS,
     TTL_LIVE_SECONDS,
     GhReader,
-    config_fingerprint,
     parse_instant,
     state_dir,
 )
@@ -67,12 +71,17 @@ JOBS_JQ: Final = "[.jobs[]|[.id,.runner_name,.started_at,.completed_at]]"
 #: Seven days of a busy pool's runs are some 20 MB: read once and written once per board run, never with each answer.
 KEPT_NAME: Final = "idle-beside-queue.json"
 KEPT_KEY: Final = "runs"
+#: All runs are ONE entry of the file, so the cache's bound for one answer (1 MB, some 3,000 runs) would drop them
+#: together after a day and a half. UNVALIDATED: judged, ten times the 5 MB of hstack's 2,000 runs a day over seven.
+KEPT_MAX_BYTES: Final = 50_000_000
 REASONS_SHOWN: Final = 2
 #: The runner of a config the scaler stored on a box for a later job is ``<box>-n<8 hex>`` (``labels.next_runner``).
 STORED_SUFFIX: Final = re.compile(r"-n[0-9a-f]{8}$")
 
 #: Run key (``<repo>|<run id>``) -> [the epoch it was read at, the jobs as :data:`JOBS_JQ` prints them].
 Kept = dict[str, list[object]]
+#: One live GitHub read: the path of a page of jobs -> its answer through :data:`JOBS_JQ`.
+Ask = Callable[[str], object]
 
 
 class RunsRead(NamedTuple):
@@ -89,39 +98,39 @@ def _key(run: Run) -> str:
     return f"{run.repo}|{run.id}"
 
 
-def _page(gh: GhReader, path: str) -> list[object]:
-    answer = gh.json_uncached(path, jq=JOBS_JQ)
+def _page(ask: Ask, path: str) -> list[object]:
+    answer = ask(path)
     if not isinstance(answer, list):
         raise MeasureError(f"gh api {path}", f"expected a JSON array of jobs, got {type(answer).__name__}")
     return answer
 
 
-def _pages(gh: GhReader, run: Run, size: int) -> list[object]:
+def _pages(ask: Ask, run: Run, size: int) -> list[object]:
     """Every job of ``run``, all its attempts; past :data:`MAX_JOBS` it raises, never a partial answer."""
     jobs: list[object] = []
     for page in range(1, -(-MAX_JOBS // size) + 1):
-        batch = _page(gh, f"repos/{run.repo}/actions/runs/{run.id}/jobs?filter=all&per_page={size}&page={page}")
+        batch = _page(ask, f"repos/{run.repo}/actions/runs/{run.id}/jobs?filter=all&per_page={size}&page={page}")
         jobs.extend(batch)
         if len(batch) < size:
             return jobs
     raise MeasureError(f"gh api {run.repo} run {run.id}", f"{MAX_JOBS} jobs or more")
 
 
-def _ask(gh: GhReader, run: Run, shrunk: dict[Run, str], epoch_now: Callable[[], float]) -> list[object]:
+def _ask(ask: Ask, run: Run, shrunk: dict[Run, str], epoch_now: Callable[[], float]) -> list[object]:
     """``[epoch, jobs]`` of the run, at a smaller page size when the first one is a server error of a heavy page:
     ``shrunk`` and stderr then name the run's error and the size it is read at. The epoch is the start of the attempt
     that answered, never of a failed one before it."""
     for size, smaller in zip(PAGE_SIZES, PAGE_SIZES[1:], strict=False):
         asked_at = epoch_now()
         try:
-            return [asked_at, _pages(gh, run, size)]
+            return [asked_at, _pages(ask, run, size)]
         except MeasureError as exc:
             if server_status(exc) not in SHRINK_STATUSES:
                 raise
             shrunk[run] = f"HTTP {server_status(exc)} at {size} jobs a page, read again at {smaller}"
             print(f"check-platform: {_key(run)}: {shrunk[run]} ({exc})", file=sys.stderr)
     asked_at = epoch_now()
-    return [asked_at, _pages(gh, run, PAGE_SIZES[-1])]
+    return [asked_at, _pages(ask, run, PAGE_SIZES[-1])]
 
 
 def _instant(value: object, what: str) -> datetime | None:
@@ -152,17 +161,22 @@ def _refused(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     raise MeasureError(f"gh {' '.join(argv)[:160]}", f"{KEPT_NAME} only keeps answers: it makes no GitHub call")
 
 
-def kept_store(board: board_config.BoardConfig, home: Path, now: datetime, *, scope: str, offline: bool) -> GhReader:
+def _scope(login: str) -> str:
+    """What a kept answer depends on: the question asked, and the login it was asked with (a 404 is that login's)."""
+    return "jobs-" + hashlib.sha256(json.dumps([JOBS_JQ, login]).encode()).hexdigest()[:16]
+
+
+def kept_store(board: board_config.BoardConfig, home: Path, now: datetime, *, login: str, offline: bool) -> GhReader:
     """The file of kept answers: the board's cache mechanics (scope, retention, atomic write), with no GitHub call."""
-    store = GhReader(state_dir(board, home) / KEPT_NAME, now, offline=offline, runner=_refused)
-    store.scope = scope
+    store = GhReader(state_dir(board, home) / KEPT_NAME, now, offline=offline, runner=_refused,
+                     answer_max_bytes=KEPT_MAX_BYTES)
+    store.scope = _scope(login)
     return store
 
 
 def kept_offline(board: board_config.BoardConfig, home: Path, now: datetime) -> GhReader:
-    """What the board's runs kept under the same configuration, for a reader outside the board."""
-    scope = config_fingerprint(deploy_evidence_config.load(), board)
-    return kept_store(board, home, now, scope=scope, offline=True)
+    """What the board's runs kept with the same login, for a reader outside the board."""
+    return kept_store(board, home, now, login=deploy_evidence_config.load().github_login, offline=True)
 
 
 def _kept(store: GhReader) -> Kept:
@@ -189,7 +203,7 @@ def _save(store: GhReader, kept: Kept, epoch: float) -> None:
     store.remember(KEPT_KEY, -1.0, lambda: fresh)
 
 
-def _read_new(gh: GhReader, store: GhReader, runs: Sequence[Run], kept: Kept, epoch: float,
+def _read_new(gh: GhReader, ask: Ask, store: GhReader, runs: Sequence[Run], kept: Kept, epoch: float,
               shrunk: dict[Run, str], clock: Callable[[], float]) -> dict[Run, str]:
     """Ask GitHub for ``runs`` into ``kept``; why each run that failed was not read. What was read is saved even when
     the section's deadline or a signal stops the reading, so a slow host gets further at each board run. An answer
@@ -205,7 +219,7 @@ def _read_new(gh: GhReader, store: GhReader, runs: Sequence[Run], kept: Kept, ep
         with budget.allowance("core", IDLE_RUN_CORE_CALLS, SCOPE) if budget is not None else nullcontext():
             for run in runs:
                 try:
-                    kept[_key(run)] = _ask(gh, run, shrunk, epoch_now)
+                    kept[_key(run)] = _ask(ask, run, shrunk, epoch_now)
                 except GitHubNotFound:  # kept too: a repository this login cannot read must not cost its calls again
                     kept[_key(run)] = [epoch_now(), None]
                 except MeasureError as exc:
@@ -236,15 +250,17 @@ def _still_true(entry: Sequence[object], run: Run, epoch: float) -> dict[int, Jo
 
 
 def read_runs(gh: GhReader, store: GhReader, wanted: Mapping[Run, set[int]], now: datetime, *,
-              offline: bool, clock: Callable[[], float] = monotonic) -> RunsRead:
-    """Each wanted run's job records. ``offline`` takes what is kept, whatever its age. Of an older
-    answer (offline, or a new read that failed) only what :func:`_still_true` says is used."""
+              offline: bool, clock: Callable[[], float] = monotonic, ask: Ask | None = None) -> RunsRead:
+    """Each wanted run's job records, read through ``ask`` (``None``: as ``gh``'s own login). ``offline`` takes what
+    is kept, whatever its age. Of an older answer (offline, or a new read that failed) only what :func:`_still_true`
+    says is used."""
     kept, epoch = _kept(store), now.timestamp()
     due = [run for run in sorted(wanted, key=lambda one: one.id, reverse=True)
            if _key(run) not in kept or not (offline or _reusable(kept[_key(run)], run, wanted[run], epoch))]
     shrunk: dict[Run, str] = {}
+    read = ask or partial(gh.json_uncached, jq=JOBS_JQ)
     why = (dict.fromkeys(due, "not kept by an earlier board run") if offline
-           else _read_new(gh, store, due, kept, epoch, shrunk, clock))
+           else _read_new(gh, read, store, due, kept, epoch, shrunk, clock))
     records: dict[Run, dict[int, JobRecord]] = {}
     for run in wanted:
         entry = kept.get(_key(run))
@@ -310,7 +326,7 @@ class Beside:
 
 
 def beside(gh: GhReader, store: GhReader, listings: Sequence[Listing], span: Span, *, unnamed: int, now: datetime,
-           offline: bool) -> Beside:
+           offline: bool, ask: Ask | None = None) -> Beside:
     """``span``'s runner-hours idle beside a queue, from the scaler's listings and GitHub's job records."""
-    found = read_runs(gh, store, jobs_to_read(listings, span), now, offline=offline)
+    found = read_runs(gh, store, jobs_to_read(listings, span), now, offline=offline, ask=ask)
     return Beside(measure(listings, found.records, span), unnamed, found.reasons, found.shrunk)

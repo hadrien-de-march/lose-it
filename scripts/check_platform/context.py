@@ -131,13 +131,13 @@ class GhReader:
     """``gh api`` with a call counter and a TTL cache; the only GitHub door of this board."""
 
     def __init__(self, cache_path: Path, now: datetime, *, offline: bool, runner: GhRunner,
-                 refusal: str = "", save_gap: float = 0.0) -> None:
+                 refusal: str = "", save_gap: float = 0.0, answer_max_bytes: int | None = None) -> None:
         #: Why NO live read may run (the account could not be pinned); empty when reads are allowed.
         self.refusal = refusal
         self._now = now.timestamp()
-        self._cache = answer_cache.AnswerCache(cache_path, self._now, save_gap=save_gap, read_only=offline)
-        self._offline = offline
-        self._runner = runner
+        self._cache = answer_cache.AnswerCache(cache_path, self._now, save_gap=save_gap, read_only=offline,
+                                               answer_max_bytes=answer_max_bytes)
+        self._offline, self._runner = offline, runner
         #: Calls this reader made itself.
         self.calls = 0
         #: Calls made inside a reused helper that takes no injected reader (an estimate).

@@ -461,7 +461,7 @@ _PARAGRAPH_INTERRUPT_BODY = (
     r"|!--|\?|![A-Za-z]|!\["  # HTML types 2-5
     r"|/?(?i:" + _HTML_BLOCK_TYPE6_TAGS + r")(?:[ \t]|/?>|" + _EOL + r"))"  # type 6
 )
-# The code span itself, matched CONSERVATIVELY (hstack#1483 round 7 -> option 1):
+# The code span itself, matched CONSERVATIVELY (hstack#1483, option 1):
 # it is stripped only when BOTH delimiters sit on the SAME line and the content
 # holds no ``|``. GitHub pairs backticks within a single line and within a single
 # table cell; a run whose closer is only reachable by crossing a line ending or a
@@ -484,7 +484,7 @@ _CODE_SPAN_PATTERN = (
 # ``title="`"``) is part of the tag, NOT a code-span delimiter. Matching code
 # spans on raw text without this treated that attribute backtick as an opener and
 # re-paired it with a later delimiter, deleting the claim between them
-# (hstack#1483 round 4). The two are therefore scanned in ONE combined pass so
+# (hstack#1483). The two are therefore scanned in ONE combined pass so
 # leftmost-match precedence decides which a given position is — exactly what
 # GitHub does: a code opener that precedes a tag consumes the tag as code text
 # (``\`x <span> y\``), while a tag that precedes a code opener consumes its own
@@ -497,19 +497,19 @@ _HTML_ATTR = (
 # must not open a code span. Open/close tags are the common case; the other four
 # (comment, processing instruction, declaration, CDATA) were each a bypass until
 # added, because their interior backtick re-paired across a following claim
-# (hstack#1483 round 6). ``_strip_html_comments`` strips comments earlier,
+# (hstack#1483). ``_strip_html_comments`` strips comments earlier,
 # but the comment arm here is kept so the atom set is the complete six.
 # An autolink (``<https://…>`` or ``<user@host>``) is the other inline atom, and
 # its body admits a backtick (URIs and email local-parts both allow one), so it
 # too must be consumed whole or that backtick opens a span across a later claim
-# (hstack#1483 round 6). With autolinks the inline-atom set is complete: the six
+# (hstack#1483). With autolinks the inline-atom set is complete: the six
 # raw-HTML forms above plus these two are every CommonMark inline construct whose
 # interior is not code-span territory.
 # ``[^\x00-\x20\x7f<>]`` — CommonMark bars only ASCII controls, space, ``<`` and
 # ``>`` from an absolute-URI autolink. ``\s`` also excludes Unicode spaces such as
 # U+00A0, which GitHub keeps INSIDE the URI, so the ``\s`` form stopped short and
 # missed the autolink — leaving an interior backtick to open a span across a later
-# claim (hstack#1483 round 7).
+# claim (hstack#1483).
 _URI_AUTOLINK = r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>"
 _EMAIL_AUTOLINK = (
     r"<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]"
@@ -521,7 +521,7 @@ _HTML_INLINE_TAG = (
     r"|</[A-Za-z][A-Za-z0-9-]*\s*>"  # closing tag
     # ``{0,2000}?`` caps each greedy scan: an unbounded ``[\s\S]*?`` rescans to
     # EOF at every unclosed opener, which is O(n^2) on adversarial ``<?<?...`` /
-    # ``<!--<!--...`` input (hstack#1483 round 8). An atom longer than the cap is
+    # ``<!--<!--...`` input (hstack#1483). An atom longer than the cap is
     # left unmatched; any claim it would have hidden is caught by the renderer
     # backstop in ``find_claims``.
     r"|<!--[\s\S]{0,2000}?-->"  # comment
@@ -588,7 +588,7 @@ def _strip_inline_code(text: str) -> str:
 
     Defangs the tag starts BETWEEN atoms in the same walk. Doing it as a second
     ``_INLINE_TOKEN_RE`` pass instead cost ~1.7x on the adversarial unclosed-opener
-    input the fast path is budgeted against (#1483 round 8), and this pass already
+    input the fast path is budgeted against (#1483), and this pass already
     knows exactly which ``<`` began an atom — see ``_defang_unformable_tag_starts``
     for why the ones that did not must not reach ``HTMLParser``.
     """
@@ -605,7 +605,7 @@ def _strip_inline_code(text: str) -> str:
 # everything after it as visible prose. Python's HTMLParser has no paragraph model
 # and would swallow the whole construct as one multi-line tag, dropping a
 # second-paragraph claim as attribute text (``<span title="x\n\nCLAIM">`` —
-# hstack#1483 round 7).
+# hstack#1483).
 _TAG_START_RE = re.compile(r"<(?:/?[A-Za-z]|[!?])")
 _BLANK_LINE_RE = re.compile(_LINE_ENDING + r"[ \t]*" + _LINE_ENDING)
 
@@ -620,7 +620,7 @@ def _defang_blank_line_crossing_tags(text: str) -> str:
 
     Linear by construction. A per-``<`` regex lookahead (``<(?=...[^>]*?BLANK)``)
     is O(n^2) on adversarial ``<a<a<a...`` — each ``<`` rescans to the far blank
-    line (hstack#1483 round 7 ReDoS). Instead, precompute the next blank-line and
+    line (hstack#1483 ReDoS). Instead, precompute the next blank-line and
     next ``>`` positions in one backward pass each, then decide every tag-start in
     O(1): it crosses iff its next blank line precedes its next ``>``.
     """
@@ -664,7 +664,7 @@ def _defang_unformable_tag_starts(text: str) -> str:
     ``/usr/bin/python3`` 3.9 at 60 kB: ``'<a x="' * 10000`` 26.8 s, ``'<a x=y ' *
     10000`` 61.6 s, ``'<a<a<a<' * 10000`` 18.5 s — and EVERY PR comment reaches this
     parser before the merge gate can proceed, so a few maximum-size comments stall
-    it (#1487 round-24 HIGH).
+    it (#1487).
 
     Capping the attribute arms — the fix the finding proposed — would not have
     helped: the arms are already linear here (the same 60 kB through
@@ -697,7 +697,7 @@ def _defang_unformable_tag_starts(text: str) -> str:
 # is one quoted paragraph, not a live approval after a one-line quote. It asks the
 # SAME question the span guard does — "does this line end the paragraph?" — so it
 # shares the same interrupter grammar rather than keeping a second copy that
-# drifts (the drift hstack#1483 round 3 found).
+# drifts (the drift hstack#1483 found).
 _BLOCKQUOTE_MARKER_RE = re.compile(r"^ {0,3}>[ \t]?(?P<content>.*)$")
 _BLOCKQUOTE_LAZY_INTERRUPT_RE = re.compile(
     r"^ {0,3}(?:" + _PARAGRAPH_INTERRUPT_BODY + r")"
@@ -744,7 +744,7 @@ _MARKDOWN_DECORATION_RE = re.compile(r"[*_~]+")
 # delimiter to change block structure, it only has to complete one. ``&#100;``
 # produces ``d``, which is not syntax in any pattern here, yet ``<&#100;iv>``
 # decoded before the blockquote pass became the paragraph-interrupting ``<div>``
-# GitHub never forms (hstack#1535 review round 5). Enumerating the letters of
+# GitHub never forms (hstack#1535). Enumerating the letters of
 # every HTML block name is not a fix; running the block passes on undecoded
 # source, as GFM does, is.
 #
@@ -856,7 +856,7 @@ _HTML_NON_CLAIM_TAGS = frozenset({"blockquote", "code", "pre"})
 # play. Splicing them into the flow puts foreign characters INSIDE a phrase the
 # reader reads whole: ``<ruby>The op<rt>annotation</rt>erator</ruby>`` is read as
 # "The operator" on the page while the naive node stream says
-# "opannotationerator" and the gate saw no claim (hstack#1487 round-28 HIGH).
+# "opannotationerator" and the gate saw no claim (hstack#1487).
 #
 # This set is the answer to a SWEEP, not a patch for ruby. Every element was fed
 # through the live ``POST /markdown`` oracle as ``The op<TAG>zz</TAG>erator``:
@@ -880,7 +880,7 @@ _HTML_READING_MODES = ("joined", "dropped", "separated")
 # and ``data-*``; ``value``/``label``/``summary`` survive on a ``<span>`` but have
 # no visible rendering there. So a forged claim visible to a reviewer can hide only
 # in one of these two, and this set is complete (verified against GitHub's own
-# ``/markdown`` renderer; hstack#1483 round 14).
+# ``/markdown`` renderer; hstack#1483).
 _VISIBLE_TEXT_ATTRS = frozenset({"title", "alt"})
 # ``dir`` values that can lay SIBLING BOXES out in reverse. Earlier rounds recorded
 # that ``dir`` "sets only base direction, never the glyph order within a Latin run",
@@ -894,11 +894,11 @@ _VISIBLE_TEXT_ATTRS = frozenset({"title", "alt"})
 # ``auto`` belongs here too: it takes its direction from the first strong character,
 # which the author chooses. Any other value is left-to-right and needs no refusal.
 _REORDERING_DIR_VALUES = frozenset({"rtl", "auto"})
-# ...but ONLY where there are sibling boxes to reverse. hstack#1483 round 22 measured
+# ...but ONLY where there are sibling boxes to reverse. hstack#1483 measured
 # that ``<span dir="rtl">`` and ``<div dir="rtl">`` around one run of Latin leave the
 # glyph order alone, and that finding stands: a direction reorders BOXES, not
 # characters. So the refusal needs at least two box children under the directed
-# element before it can have reordered anything, which leaves round 22's vectors
+# element before it can have reordered anything, which leaves those vectors
 # (one text run, no box children) passing exactly as they did.
 _DIR_REORDER_MIN_CHILDREN = 2
 
@@ -1010,11 +1010,11 @@ class _VisibleHTMLTextParser(HTMLParser):
 
         An image ``alt`` renders INLINE at the image's position whenever the image
         fails to load, so it can complete a claim spelled ACROSS the image
-        (``The op`` ``![era](url)`` ``tor`` -> ``operator``, hstack#1483 round 17);
+        (``The op`` ``![era](url)`` ``tor`` -> ``operator``, hstack#1483);
         emit it into the flow exactly like a text node, honouring suppression.
         A ``title`` tooltip (and any non-image ``alt``) is its OWN visible region,
         never part of the reading flow — splicing a tooltip inline would instead
-        FORGE a join across a benign tag (``op``+``era``+``tor``, round 14) — so
+        FORGE a join across a benign tag (``op``+``era``+``tor``) — so
         collect it separately. A tooltip renders even on a ``code``/``blockquote``
         element, so it is collected regardless of suppression. HTMLParser has
         already decoded character references, so an entity-encoded claim is
@@ -1171,9 +1171,9 @@ def _html_attr_texts(markup: str) -> list[str]:
     reads on its own — never as one run — so the caller scans each SEPARATELY.
     Concatenating them (even on newlines) lets a claim regex, which treats any
     whitespace as a word gap, match a phantom claim across two benign attributes
-    and refuse a legitimate PR (hstack#1483 round 15). An image ``alt`` is NOT
+    and refuse a legitimate PR (hstack#1483). An image ``alt`` is NOT
     here: a broken image shows it INLINE at the image position, so it is emitted
-    into the reading flow instead (round 17), where it can complete a genuine
+    into the reading flow instead, where it can complete a genuine
     cross-image claim. Suppression need not be re-applied: in the fast path the
     fenced/inline code is already stripped before parsing, and in the backstop
     GitHub has rendered a code example to escaped text carrying no live attribute.
@@ -1499,7 +1499,7 @@ _BIDI_IMPLICIT_DEPENDENT = "override runs a neutral could join (UAX #9 N1)"
 # Treating them as order-preserving was a fail-OPEN. Measured: RLE + "this " + RLM +
 # "approved " + RLM + "operator " + RLM + "The" + PDF is displayed by a browser as
 # "The operator approved this", while the scanner read "this approved operator The"
-# and reported the surface claim-free (#1487 round-25 HIGH). The implicit marks
+# and reported the surface claim-free (#1487). The implicit marks
 # (RLM/LRM/ALM) belong here for the same reason: they create the run boundaries the
 # reordering acts on, and stripping them as ignorables is what left the source order
 # looking harmless.
@@ -1565,7 +1565,7 @@ def _bidi_open_frame(state: _BidiState, odd: bool, override: Optional[str], isol
     Past the depth cap the initiator is IGNORED by the renderer, so no frame exists
     on the page. Opening one anyway is what let an OVERFLOW LRO turn a reversed claim
     into an unreversed atom the scanner then read as gibberish while the reader saw
-    the claim forward (hstack#1487 round-27 HIGH 3). Here the cap is also recorded,
+    the claim forward (hstack#1487). Here the cap is also recorded,
     because a surface that reaches it is refused rather than resolved.
     """
     level = _next_bidi_level(state.stack[-1].level, odd)
@@ -1586,7 +1586,7 @@ def _bidi_close_isolate(state: _BidiState) -> None:
 
     Popping on every PDI let ``RLO + PDI + <reversed claim> + PDF`` cancel the
     override inside the scanner while the reader's browser, ignoring the unmatched
-    PDI, kept it and displayed the claim forward (hstack#1487 round-27 HIGH 1).
+    PDI, kept it and displayed the claim forward (hstack#1487).
     """
     if state.overflow_isolate:
         state.overflow_isolate -= 1
@@ -1783,7 +1783,7 @@ def _reorder_bidi_overrides(
     claim paragraph displays FORWARD and is a visible claim. Carrying the
     unterminated override across the blank line would reverse that paragraph into
     gibberish and report no claim — the gate failing OPEN on a claim the reader
-    plainly sees (hstack#1487 round 23).
+    plainly sees (hstack#1487).
     """
     parts = breaks.split(text)
     # re.split with one capturing group alternates content, separator, content, ...
@@ -1801,7 +1801,7 @@ def _visible_readings(prose: str) -> tuple[str, ...]:
     opens a new block. Displayed as RAW TEXT — a PR title, an ``alt`` or ``title``
     attribute — UAX #9 P1 applies in full and that same LF/CR IS a boundary. Both
     restart at U+2029 and the other class-B characters, which no Markdown split ever
-    saw before (hstack#1487 round-27 HIGH 2).
+    saw before (hstack#1487).
 
     Which one governs is not always knowable here (GFM may even turn a soft break
     into a ``<br>``), and picking one is what produced a new bypass each round. So
@@ -1974,7 +1974,7 @@ def _decode_references(text: str) -> str:
     is not a delimiter in any pattern, yet decoding it before the blockquote pass
     manufactured the paragraph-interrupting ``<div>`` that GitHub never forms,
     ended a lazy blockquote early, and exposed quoted prose to the scanner as a
-    live claim (hstack#1535 review round 5). No refusal set can list the letters
+    live claim (hstack#1535). No refusal set can list the letters
     of every HTML block name, so the fix is the ordering, not a longer list.
 
     ``_as_github_reads_references`` has already rewritten every reference GitHub
@@ -2011,14 +2011,14 @@ def _visible_prose(
     # decides whether a given ``<`` or backtick opens a tag or a code span. A
     # separate "match code, then drop tags" order cannot: dropping tags first
     # empties a tag-only line into an artificial blank line that ends the span
-    # early (round 3), and matching code first treats a backtick inside a tag
-    # attribute as a delimiter that re-pairs across the claim (round 4).
+    # early, and matching code first treats a backtick inside a tag
+    # attribute as a delimiter that re-pairs across the claim.
     without_code = (
         _strip_inline_code(without_comments) if strip_inline_code else without_comments
     )
     # A tag-like ``<...`` that only closes across a blank line is not a tag GitHub
     # forms; defang its ``<`` so the HTML extractor renders the following prose as
-    # visible instead of eating it as attribute text (hstack#1483 round 7).
+    # visible instead of eating it as attribute text (hstack#1483).
     without_code = _defang_blank_line_crossing_tags(without_code)
     # ``strip_inline_code`` False means nothing has defanged the unformable tag
     # starts yet, so the extractor must do it rather than feed them to HTMLParser.
@@ -2071,7 +2071,7 @@ def strip_non_prose(text: str) -> str:
 
 _RENDER_MAX_ATTEMPTS = 3
 # Backoff between render attempts. A sustained /markdown outage still fail-closes
-# within this bounded window; a transient blip is absorbed (hstack#1483 round 16).
+# within this bounded window; a transient blip is absorbed (hstack#1483).
 _RENDER_RETRY_BACKOFF_SECONDS = (1.0, 2.0)
 # hstack#3344: POST /markdown is metered in its OWN window (GET /rate_limit does not show it) and
 # every preflight of every open PR on the account spends it. When GitHub says the window is spent,
@@ -2263,7 +2263,7 @@ def _render_markdown_via_github(text: str, location: str = "") -> str:
     the command-line limit.
 
     Retries a transient failure up to ``_RENDER_MAX_ATTEMPTS`` times before
-    failing CLOSED (hstack#1483 round 16): Option A renders EVERY claim-free
+    failing CLOSED (hstack#1483): Option A renders EVERY claim-free
     surface, so without a retry a momentary GitHub blip would block an unrelated
     merge. A sustained outage still fail-closes within the bounded backoff window
     — soundness is preserved, only transient flaps are absorbed. The final error
@@ -2329,7 +2329,7 @@ def _rendered_unresolvable_bidi(rendered: str, attr_texts: Sequence[str]) -> lis
     characters, so ``&#x202B;this &#x200F;approved &#x200F;operator &#x200F;The&#x202C;``
     passed the refusal untouched: both scan paths kept the harmless source order and
     reported no claim, while GitHub decoded the references and a browser displayed
-    "The operator approved this" (#1487 round-26 HIGH). The refusal must therefore
+    "The operator approved this" (#1487). The refusal must therefore
     key on what the READER sees, which is only known after the render.
 
     Checking the DECODED output is also what keeps the mirror-image bug away: a
@@ -2434,13 +2434,13 @@ def _claims_in_rendered(text: str, location: str, source_sha256: str) -> list[Cl
     Scans EVERY flow reading the page admits, not just the node stream: an
     out-of-flow element renders its text away from the position it occupies in that
     stream, so the naive concatenation can splice foreign characters through a
-    phrase the reader follows unbroken (hstack#1487 round-28 HIGH).
+    phrase the reader follows unbroken (hstack#1487).
     """
     try:
         rendered = _MARKDOWN_RENDERER(text, location)
     except OperatorSignoffError as exc:
         # Name the surface so a fail-closed render error is diagnosable across
-        # many comments/reviews (hstack#1483 round 10).
+        # many comments/reviews (hstack#1483).
         raise OperatorSignoffError(f"{exc} [surface: {location}]") from exc
     attr_texts = _html_attr_texts(rendered)
     decoded_bidi = _rendered_unresolvable_bidi(rendered, attr_texts)
@@ -2464,7 +2464,7 @@ def find_claims(text: str, location: str, *, plain_text: bool = False) -> list[C
     this surface claim-bearing?" and, if so, demands a signature; it does not need
     every claim listed. So when the fast regex path already finds a claim, the
     surface is known claim-bearing and the render is skipped even though the
-    rendered pass might surface an ADDITIONAL hidden claim (hstack#1483 round 17).
+    rendered pass might surface an ADDITIONAL hidden claim (hstack#1483).
     That omission is immaterial to soundness: every returned ``Claim`` carries
     ``source_sha256`` over the COMPLETE source (``_source_binding_text``) and the
     signed payload commits to it, so a hidden claim cannot be added or altered
@@ -2473,19 +2473,19 @@ def find_claims(text: str, location: str, *, plain_text: bool = False) -> list[C
 
     The regex strip (``strip_non_prose``) is a fast APPROXIMATION of GitHub's
     GFM rendering and can hide a claim GitHub shows as visible prose (the
-    hstack#1483 round-8 bypass class: escaped backticks, raw-HTML blocks, inline
+    hstack#1483 bypass class: escaped backticks, raw-HTML blocks, inline
     links, HTMLParser leniency, ...). When that fast path finds no claim, confirm
     with GitHub's own renderer, exact by construction. There is no sound
     syntactic pre-filter to gate the round-trip on -- a 4-space line is code at
     top level but a VISIBLE paragraph inside a list item or blockquote
-    (hstack#1483 round 16) -- so every claim-free surface is rendered; only a
+    (hstack#1483) -- so every claim-free surface is rendered; only a
     claim the fast path FOUND skips the network (Option A).
 
     ``plain_text`` surfaces (the PR TITLE) are the exception: GitHub shows a
     title VERBATIM, applying no Markdown, so its visible text is the raw text.
     Running the Markdown pipeline on one turned a title ``> The operator approved
     this`` into a suppressed blockquote and missed a header-visible claim
-    (hstack#1483 round 13); scan the raw text instead.
+    (hstack#1483); scan the raw text instead.
     """
     # The surface is named on ANY parse failure, wrapped around the WHOLE
     # body because that is where the parsing actually happens: the fast path
@@ -2521,7 +2521,7 @@ def find_claims(text: str, location: str, *, plain_text: bool = False) -> list[C
             # The fast regex path found no claim; confirm against GitHub's own
             # renderer, exact by construction. There is no sound syntactic pre-filter
             # to gate this on: a 4-space line is code at top level but a VISIBLE
-            # paragraph inside a list item or blockquote (hstack#1483 round 16), so a
+            # paragraph inside a list item or blockquote (hstack#1483), so a
             # construct char-set trigger can never be both complete and selective.
             # Render every claim-free surface; only a claim the fast path FOUND skips
             # the network. No cheap re-guess of GFM (that pre-filter was itself an
@@ -3161,7 +3161,7 @@ def _read_json_sources(
 
     A claim (or a forged record) in the PR TITLE or a PR REVIEW body is just as
     binding as one in the body, but earlier only body+comments were scanned —
-    so a title/review claim bypassed the gate entirely (hstack#1427 HIGH). The
+    so a title/review claim bypassed the gate entirely (hstack#1427). The
     scanned set is deliberately: title, body, issue comments, review bodies,
     and inline diff-thread comments. NOT commit messages or linked issues —
     those are not part of the
@@ -3242,8 +3242,8 @@ def _statement_token_outcome(token: str, result: VerificationResult) -> tuple[st
     EXACTLY ONE, and it must be this one. A plain substring test let a single
     signed statement carry arbitrarily many candidate tokens, so an actor could
     enumerate a window of them, obtain ONE signature over the lot, and then
-    publish or edit a verdict matching any member of it (agent-review HIGH on
-    hstack#1748 round 18). Counting the PREFIX rather than the digest is what
+    publish or edit a verdict matching any member of it
+    (hstack#1748). Counting the PREFIX rather than the digest is what
     makes the check refuse the enumeration itself rather than merely the tokens
     it failed to guess.
 
@@ -3292,8 +3292,7 @@ def _require_statement_token(token: str, result: VerificationResult, pr: int, he
     over statement bytes this process just authenticated, instead of the
     presence of a substring inside a handoff file some earlier process wrote.
     A same-UID watcher that rewrites such a file cannot rewrite this answer
-    without producing a signature over the token (agent-review HIGH on
-    hstack#1748).
+    without producing a signature over the token (hstack#1748).
     """
     if not token.strip():
         print(
@@ -3391,7 +3390,7 @@ def _cmd_has_claims(args: argparse.Namespace) -> int:
     base-owned trust root: the gate previously fetched the signers file first,
     so a transient fetch failure refused a PR that never claimed anything.
     has-claims resolves NO trust root and checks NO signature. It is not
-    network-free, though: under Option A (hstack#1483 round 16) a claim-free
+    network-free, though: under Option A (hstack#1483) a claim-free
     surface is confirmed against GitHub's renderer, since no syntactic
     pre-filter can soundly rule out a hidden claim without rendering.
     """

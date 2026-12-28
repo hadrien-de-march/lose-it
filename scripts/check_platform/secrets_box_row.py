@@ -10,12 +10,14 @@ runner was registered. This row reads the registered runners and FAILs when:
 
 Only runners registered for this repository are listed: one registered for its organization is not seen.
 
-NA without the block, and then nothing is read. UNKNOWN when the block is malformed or the runners cannot be listed
-(the endpoint needs repository administration). Runner names and labels are read, never a secret.
+NA without the block, and then nothing is read; the name in a comment or in a script's path is no block. UNKNOWN when
+the block is malformed or the runners cannot be listed (the endpoint needs repository administration). Runner names and
+labels are read, never a secret.
 """
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Final
 
 from check_platform.context import TTL_LIVE_SECONDS, Context, as_list, guarded
@@ -29,6 +31,8 @@ SECTION: Final = "ci"
 PLACE: Final = 60
 ROW: Final = "ci_secrets_box"
 BLOCK: Final = "ci_secrets_box"
+#: The block's key as YAML may write it, bare, quoted or in a flow mapping. What else matches is settled by ``read``.
+KEY: Final = re.compile(BLOCK + r"""["']?\s*:""")
 CONFIG_NAME: Final = ".hstack.yaml"
 COMMAND: Final = "python3 scripts/ci_secrets_box.py show"
 TARGET: Final = "the declared secrets box is online with exactly its labels, and no other runner carries its label"
@@ -41,9 +45,9 @@ Runner = dict[str, object]
 def _declared(ctx: Context) -> SecretsBox | None:
     """The declaration; ``None`` without the block, decided without PyYAML or the scripts package."""
     path = ctx.repo_root / CONFIG_NAME
-    if not path.exists() or BLOCK not in path.read_text(encoding="utf-8"):
+    if not path.exists() or not KEY.search(path.read_text(encoding="utf-8")):
         return None
-    from ci_secrets_box import SecretsBoxError, read  # scripts/, only where the block may stand
+    from ci_secrets_box import SecretsBoxError, read  # scripts/, only where the block stands
 
     try:
         return read(path)

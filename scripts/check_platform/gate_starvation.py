@@ -7,11 +7,12 @@ live episode. These two rows grade the scaler's NEWEST ticks and read the scaler
 NO GitHub call, and it measures nothing the tier rows already measure (it reads no served ledger and no job timing).
 ``gate_starvation_watch`` sends one notification per episode from the same grading.
 
-* ``ci_pr_gate_wait``: FAIL when a gate kind (``check_platform.gate_starvation.gate_kinds``) has had a create
-  deficit above 0 at EVERY tick for more than :data:`GATE_WAIT_LIMIT`, up to the newest tick. The scaler's per-kind
-  line ``kind <k>: demand D, ...; deficit F`` counts the queued jobs no idle runner, booting box or awaiting box
-  takes, so a deficit that stays is a kind the scaler cannot buy a box for (count cap, spend ceiling, provider).
-  The lines carry no job identity: the duration is the KIND's, never one job's wait.
+* ``ci_pr_gate_wait``: FAIL when the newest tick shows a job of a gate kind
+  (``check_platform.gate_starvation.gate_kinds``) that has queued for more than :data:`GATE_WAIT_LIMIT` with no idle
+  runner and no booting box to take it. The scaler's line ``oldest waiting job: <kind> <N> s, ...`` gives that job's
+  own age; a job held back for a busy fixed runner or a guest slot waits too. A scaler that predates the line gives
+  only a deficit per kind (``kind <k>: demand D, ...; deficit F``): the row then grades how long the KIND has had one
+  at every tick, which a queue that turns over keeps up and one tick without it resets, and says so.
 * ``ci_box_busy_ratio``: FAIL when ONE box has sat awaiting its next config, at every tick for at least
   :data:`BUSY_SUSTAIN` up to the newest one, while its kind had queued jobs the scaler neither held nor found
   unservable, and fewer than :data:`BUSY_RATIO_FLOOR` of the probed boxes were busy. Busy = phase ``running`` and
@@ -68,7 +69,9 @@ _KIND = re.compile(r"^kind (\S+): demand (\d+), booting \[(.*?)\], awaiting a co
                    r"unservable \[(.*?)\], held for a busy fixed runner \[(.*?)\], held for a pool guest slot "
                    r"\[(.*?)\]; deficit (\d+)\s*$")
 _SUPPLY = re.compile(r"^supply: \d+ idle runner\(s\) \[(.*?)\]")
-TARGET_GATE = (f"no gate kind with a create deficit (queued jobs no runner or box serves) for more than "
+_OLDEST = "oldest waiting job: "
+_AGE = re.compile(r"(\S+) (\d+) s")
+TARGET_GATE = (f"no queued job of a gate kind waits for a runner or box for more than "
                f"{GATE_WAIT_LIMIT.total_seconds() / 60:.0f} min (OPERATOR 2026-11-30)")
 TARGET_BUSY = (f"live CI boxes at least {BUSY_RATIO_FLOOR:.0%} busy whenever jobs they could take queue: no box "
                f"awaits its config beside such a queue for {BUSY_SUSTAIN.total_seconds() / 60:.0f} min "
@@ -101,6 +104,7 @@ class Tick:
     served: dict[str, int] = field(default_factory=dict)  #: box name to the jobs it had served when probed
     idle: set[str] = field(default_factory=set)
     kinds: dict[str, KindLine] = field(default_factory=dict)
+    oldest: dict[str, timedelta] | None = None  #: kind to the age of its oldest waiting job; None: a scaler without it
 
     def not_busy(self) -> set[str]:
         named = {name for line in self.kinds.values() for name in (*line.booting, *line.awaiting)}
@@ -153,6 +157,13 @@ def _kind_line(tick: Tick, body: str, line: str) -> None:
                                           int(found.group(8)))
 
 
+def _ages(body: str, line: str) -> dict[str, timedelta]:
+    ages = [_AGE.fullmatch(part) for part in body.removeprefix(_OLDEST).split(", ")]
+    if None in ages:
+        raise MeasureError(SOURCE, f"an 'oldest waiting job: ...' line does not parse: {line[:300]}")
+    return {age[1]: timedelta(seconds=int(age[2])) for age in ages if age is not None}
+
+
 def _fold(tick: Tick, body: str, line: str) -> None:
     if (phase := _PHASE.match(body)) is not None:
         if (served := _SERVED.match(body)) is None:
@@ -161,6 +172,8 @@ def _fold(tick: Tick, body: str, line: str) -> None:
         tick.served[phase.group(1)] = int(served.group(1))
     elif body.startswith("kind ") and ": demand " in body:
         _kind_line(tick, body, line)
+    elif body.startswith(_OLDEST):
+        tick.oldest = _ages(body, line)
     elif (supply := _SUPPLY.match(body)) is not None:
         tick.idle |= _names(supply.group(1))
 
@@ -264,19 +277,34 @@ def _starved(kind: str) -> Callable[[Tick], bool]:
     return lambda tick: kind in tick.kinds and tick.kinds[kind].deficit > 0
 
 
+def _gate_waits(cfg: GateStarvation, when: Callable[[datetime], str],
+                ticks: list[Tick]) -> dict[str, tuple[timedelta, str]]:
+    """Gate kind -> how long it has waited, and that in words; a kind where nothing waits is left out."""
+    newest = ticks[-1]
+    if newest.oldest is not None:
+        return {kind: (age, f"{kind}: the oldest waiting job has queued for {_minutes(age)}, deficit "
+                            f"{newest.kinds[kind].deficit}")
+                for kind in cfg.gate_kinds if (age := newest.oldest[kind])}
+    held = {kind: s for kind in cfg.gate_kinds if (s := newest_streak(ticks, _starved(kind))) is not None}
+    return {kind: (s.length, f"{kind}: deficit {newest.kinds[kind].deficit} now, at least "
+                             f"{min(t.kinds[kind].deficit for t in ticks if _at(t) >= s.start)} at every tick; "
+                             f"unserved for {_minutes(s.length)} (since {when(s.start)}; this scaler logs no job's "
+                             "own wait)")
+            for kind, s in held.items()}
+
+
 def gate_row(cfg: GateStarvation, now: datetime, when: Callable[[datetime], str], path: Path,
              ticks: list[Tick]) -> Row:
     if (stale := _stale(now, when, path, ticks, GATE_ROW, TARGET_GATE)) is not None:
         return stale
     newest = ticks[-1]
-    held = {kind: s for kind in cfg.gate_kinds if (s := newest_streak(ticks, _starved(kind))) is not None}
-    if not held:
-        return Row(GATE_ROW, SECTION, Status.PASS, f"no gate kind starved at {when(_at(newest))}", TARGET_GATE,
-                   (str(path),))
-    value = "; ".join(f"{kind}: deficit {newest.kinds[kind].deficit} now, at least "
-                      f"{min(t.kinds[kind].deficit for t in ticks if _at(t) >= s.start)} at every tick; unserved for "
-                      f"{_minutes(s.length)} (since {when(s.start)})" for kind, s in held.items())
-    breach = any(streak.length > GATE_WAIT_LIMIT for streak in held.values())
+    waits = _gate_waits(cfg, when, ticks)
+    if not waits:
+        seen = "no job of a gate kind waits" if newest.oldest is not None else (
+            "no gate kind has a deficit; this scaler logs no job's own wait, so a held job does not show,")
+        return Row(GATE_ROW, SECTION, Status.PASS, f"{seen} at {when(_at(newest))}", TARGET_GATE, (str(path),))
+    value = "; ".join(said for _wait, said in waits.values())
+    breach = any(wait > GATE_WAIT_LIMIT for wait, _said in waits.values())
     return Row(GATE_ROW, SECTION, Status.FAIL if breach else Status.PASS, value, TARGET_GATE, (str(path),),
                ACTION if breach else "")
 

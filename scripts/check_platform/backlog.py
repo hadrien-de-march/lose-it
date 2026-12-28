@@ -14,9 +14,9 @@ notwithstanding.
 An open PR ADDRESSES issue #N by one of three signals, and the row names which matched. PRIMARY: GitHub lists
 #N in the PR's ``closingIssuesReferences`` (its own parse of the closing keywords plus the sidebar links, so
 exactly what closes the issue on merge). SECOND (hstack#4393, QTP port feedback): the PR body has a WHOLE LINE
-``Addresses #N`` (case-sensitive key, a number of THIS repository), for a repository whose ``issues.agent_close``
-is ``ledger_pr``: its code PRs write a closing keyword only when they carry the issue's own ledger row
-(hstack#5790); otherwise a reviewed ledger PR closes the issue.
+``Addresses #N`` or ``Addresses #N, #M and #K`` (case-sensitive key, numbers of THIS repository), for a repository
+whose ``issues.agent_close`` is ``ledger_pr``: its code PRs write a closing keyword only when they carry the issue's
+own ledger row (hstack#5790); otherwise a reviewed ledger PR closes the issue.
 THIRD (hstack#4468): an OPEN PR of ANOTHER repository, read from the issue's cross-references, so an hstack issue
 fixed in the consumers (a retired-file prune, a sync) is not FAIL while its PRs are in flight: ``closes`` when
 GitHub says the PR will close the issue, ``addresses`` when a body line starts ``Addresses <owner>/<repo>#N``.
@@ -94,9 +94,9 @@ query($owner: String!, $name: String!, $issuesAfter: String, $prsAfter: String,
 #: The two ways an open PR addresses an issue; the first is GitHub's own parse and wins when both match.
 SIGNAL_CLOSES = "closes"
 SIGNAL_ADDRESSES = "addresses"
-#: A whole body line ``Addresses #N``; ``[ \t\r]`` tolerates trailing blanks and a CRLF body. A reference into another
-#: repository (``Addresses o/r#N``) has no ``#`` right after the space, so it never matches.
-ADDRESSES_LINE = re.compile(r"^Addresses #(\d+)[ \t\r]*$", re.MULTILINE)
+#: A whole body line ``Addresses #N``, or a list of them; trailing blanks and a CRLF body are tolerated. A reference
+#: into another repository (``Addresses o/r#N``) has no ``#`` right after the space, so it never matches.
+ADDRESSES_LINE = re.compile(r"^Addresses (#\d+(?:(?:, ?|,? and )#\d+)*)[ \t\r]*$", re.MULTILINE)
 #: A body line of ANOTHER repository's PR that STARTS ``Addresses <owner>/<repo>#N`` (case-sensitive key). Text after
 #: the number is allowed, because a consumer PR that is one part of an hstack issue says so on that line ("(part 2
 #: of 3 for <repo>)"); ``(?!\d)`` keeps #70 from matching #7.
@@ -214,7 +214,7 @@ def _addressed_by(pr: dict[str, object]) -> list[int]:
     body = pr.get("body")
     if not isinstance(body, str):
         raise _fail(f"PR #{pr.get('number')} carries no body text (got {body!r})")
-    return [int(n) for n in ADDRESSES_LINE.findall(body)]
+    return [int(n) for line in ADDRESSES_LINE.findall(body) for n in re.findall(r"\d+", line)]
 
 
 def _foreign_closer(event: dict[str, object], issue: int, repo: str) -> Closer | None:

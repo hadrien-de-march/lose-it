@@ -10,7 +10,7 @@ It runs inside a consumer's CI job, where the ``hstack`` package is usually NOT
 installed, so it re-reads the few keys it needs rather than importing
 ``hstack.config``. The schema stays owned by ``hstack.ci_program_policies`` and
 ``hstack.ci_lanes`` (validated at ``hstack sync`` time); the defaults below are
-pinned equal to theirs by ``tests/test_main_ci_policy.py``.
+pinned equal to theirs by ``tests/test_main_ci/test_main_ci_policy.py``.
 
 PATH DIALECT. The one ``hstack.ci_lanes`` documents — GitHub Actions ``paths:``
 filter syntax: ``*`` stays inside one segment, ``**`` crosses ``/``, ``?`` and
@@ -33,7 +33,7 @@ retargeting one changes the policy as editing the file does (:func:`resolution_c
 Names and patterns are STRIPPED exactly as the sync-time schema strips them,
 so a declaration ``hstack sync`` accepted means the same thing here.
 
-Guard test: tests/test_main_ci_policy.py
+Guard test: tests/test_main_ci/test_main_ci_policy.py
 """
 
 from __future__ import annotations

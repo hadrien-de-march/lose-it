@@ -24,6 +24,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
+from check_platform.actor_budget_rows import BOARD_RUN
 from check_platform.context import Context, guarded, parse_instant
 from check_platform.machine_config import THIS_HOST
 from check_platform.machine_readings import CONFIG_NAME, absent
@@ -36,8 +37,6 @@ ROW: Final = "secret_audit"
 FOLDER: Final = Path(".hstack") / "secret-audit"
 SCHEMA: Final = 1
 MAX_AGE: Final = timedelta(days=8)
-#: A clock may run a little ahead of the board's.
-AHEAD: Final = timedelta(minutes=5)
 #: The kinds of place that should name no secret at all, whoever can read them.
 NEVER: Final = ("container environment", "launchd plist")
 #: Every kind an audit counts: a result without one of them did not look there.
@@ -108,7 +107,7 @@ def host_row(ctx: Context, host: str, folder: Path) -> Row:
                    _measure(host, folder))
     kinds = _kinds(raw, path)
     taken = parse_instant(str(raw.get("taken_at")))  # type: ignore[attr-defined]  # _kinds refused a non-object
-    if taken > ctx.now + AHEAD:
+    if taken > ctx.now + BOARD_RUN:  # an audit may end while a board runs
         raise MeasureError(f"read {path}", f"it is dated {ctx.when(taken)}, after now")
     if ctx.now - taken > MAX_AGE:
         return Row(rid, SECTION, Status.UNMEASURED, f"the audit of {ctx.when(taken)} is over {MAX_AGE.days} days old",

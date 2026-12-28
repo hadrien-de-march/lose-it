@@ -181,6 +181,7 @@ key is validated strictly and an unknown key is refused.
 | `room_listeners` | `[]` | The agent-room members this repository's sessions answer for: a list of `{room, member, hub, telegram}`, its own pairs only. `hub` defaults to `room.hub.url`, else loopback at `room.hub.port`. `telegram` says where the room's Telegram relay runs: `here` (default), `elsewhere` or `none` (NA here). Empty: NA rows. Each key: `hstack.check_platform_room_listeners`. |
 | `programme_ping.owner_members` | `{}` | Plan owner to room member, for the hourly programme-stall ping, where the two names differ (owner `hstack-platform`, member `platform`); an owner not listed maps to itself. An owner the room has no member for fails the tick (exit 1), naming this key: no recipient is guessed. Detail: `programme_ping.py`. |
 | `open_rows` | absent (no row has an owner, nobody is told) | `owners` maps a board row id, or how it starts, to the owner who answers for it (for example `{ci_pool_: platform}`); the longest entry a row id starts with wins. `--open` groups by it; `--archive-tick` tells each owner once a day of its new open rows. See "Open rows and their history". Each key: `hstack.check_platform_open_rows`. |
+| `fail_rows` | `[]` | The rows this repository grades more strictly: a list of row ids, or how they start (for example `[issues_deferral_chain, review_rung_medium/]`). A WARN there reads FAIL, with a note in its evidence; no other grade changes, and `archive_changes` is never raised. An entry that fits no row changes nothing. Each key: `hstack.check_platform_fail_rows`. |
 | `gate_starvation` | absent (both rows NA) | For `ci_pr_gate_wait` and `ci_box_busy_ratio`: `scaler_log`, `gate_kinds` (`linux_runners` kinds whose jobs gate a PR; `[]`: both NA, only slow machines said), optional `notify_member`, told once per episode through the first `room_listeners` (none: no watch), of `ci_fixed_runner_idle` and `ci_pool_full_disk` too. Detail: `gate_starvation_watch.py`. |
 | `expected_runners` | this repository's own permanent runners in `linux_runners` | The permanent runners the `ci_declared_runners_*` rows expect online: a list of `{name, labels}`, `labels` optional. Leave out a runner that is offline by design. `[]` turns the rows off. How the default is read: `hstack.check_platform_expected_runners`. |
 | `sections` | `[]` | The repository's OWN board sections, beside the built-in ones: a list of `{name, module, collector, before}`; see "A section of your own". Unset, the rendered `config.json` carries no `sections` key and the board is unchanged. |
@@ -230,7 +231,7 @@ One row per item, so the FAIL, WARN and PASS counts of the section equal the ite
 An open PR addresses issue #N by one of three signals, and the row names which matched:
 
 - GitHub lists #N in the PR's `closingIssuesReferences`: the PR closes the issue when it merges.
-- The PR body has a WHOLE LINE `Addresses #N`. A mention inside a sentence does not count.
+- The PR body has a WHOLE LINE `Addresses #N`, or a list, `Addresses #N, #M and #K`. A mention inside a sentence does not count.
 - An OPEN PR of ANOTHER repository closes the issue, or a line of its body starts `Addresses <owner>/<repo>#N`. A mere mention does not count.
 
 Rows: [`guide/backlog`](../scripts/check_platform/guide/backlog/).
@@ -322,7 +323,7 @@ One REST listing of the open `reviewer-health` issues. `agent-review.sh` opens a
 
 Rows: [`guide/reviewer_auth`](../scripts/check_platform/guide/reviewer_auth/).
 
-`reviewer_machine_logins` and `reviewer_codex_weekly_headroom` read what is written already and ask no machine. The review machines are the runners of `review_rung_auth.runner_hosts` and the `linux_runners.pool.guest_boxes` entries with `role: review`. The configured reviewers are the repository's `AGENT_REVIEW_REVIEWERS`. The newer of two sources counts: the open `reviewer-auth` issues, which `scripts/review-rung-auth.py` keeps, and one stored result per machine, `~/.hstack/review-logins/<machine>.json` on the host that runs the board. A runner whose name starts with a machine's name and `-` counts as that machine. hstack ships no job that writes the stored result; the owner of a review machine installs one that checks the logins there and writes this file whole (a new file, then a rename), at least every `review_logins_max_age_hours`:
+`reviewer_machine_logins` and `reviewer_codex_weekly_headroom` read what is written already and ask no machine. The review machines are the runners of `review_rung_auth.runner_hosts` and the `linux_runners.pool.guest_boxes` entries with `role: review`. The configured reviewers are the repository's `AGENT_REVIEW_REVIEWERS`. The newer of two sources counts: the open `reviewer-auth` issues, which `scripts/review-rung-auth.py` keeps, and one stored result per machine, `~/.hstack/review-logins/<machine>.json` on the host that runs the board. A runner whose name starts with a machine's name and `-` counts as that machine. `scripts/review_pool_failover_logins.py` writes the stored result of each review machine among the guest boxes, called by the review pool failover job (`com.<slug>.review-pool-failover`) at most every 30 minutes. Another writer replaces the file whole (a new file, then a rename), at least every `review_logins_max_age_hours`:
 
 ```json
 {"schema": 1, "taken_at": "2026-12-26T11:00:00Z",
@@ -456,7 +457,10 @@ The "kpi" answer is ONE deterministic read of the board's archive, never a live 
   statuses, a duplicate identity, a snapshot that disagrees with its summary) is exit 2.
 - `scripts/check-platform --archive-tick` is the scheduled archiver (module `kpi_schedule.py`, row a30b): a full
   board without `--live`, archived; where `live_from` is set, the first tick of the day from that time on runs with
-  `--live`. It defers with exit 75, naming why on stderr, when another tick holds its kernel
+  `--live`, and a section whose live answer is UNKNOWN is read live again, alone, after each later tick, 3 times a day
+  at most, also when a reading ends before its archive (`live-again.json` in the archive directory counts them). That
+  second reading exits 2 only when it was not archived; one that finds UNKNOWN again is archived, and the row and
+  the log say so, as for the tick's own reading, which stands either way. It defers with exit 75, naming why on stderr, when another tick holds its kernel
   lock (`kpi-archive.lock` in the archive directory), inside a declared `quiet_windows` window, when the board's
   GitHub account pin does not resolve, or when the token's REST (`core`) or GraphQL quota keeps less than
   `quota_floor_percent` of its hourly limit (`gh api rate_limit`, which costs no quota). A tick that ran must add
@@ -546,7 +550,7 @@ The `kpi` knob of the `check_platform:` block (`hstack.check_platform_kpi`), eve
 | `quiet_windows` | `[]` | Distinct `HH:MM-HH:MM` windows of the board's time zone in which no tick starts; one may cross midnight. |
 | `schedule_label` | `<prefix>.check-platform-kpi` | The launchd label `--print-schedule` writes. |
 | `weekly_max_age_days` | `8` | The `archive_full_board_ran` row FAILs past this age, and `archive_changes` WARNs. |
-| `live_from` | none | `"HH:MM"` (quoted) of the board's time zone: the first tick of the day from then on runs with `--live`, so it reaches production. |
+| `live_from` | none | `"HH:MM"` (quoted) of the board's time zone: the first tick of the day from then on runs with `--live`, so it reaches production. A section whose live reading failed is read again after the next ticks, 3 times a day at most. |
 
 At the defaults the rendered `config.json` carries no `kpi` key, so a render written before this knob is unchanged.
 

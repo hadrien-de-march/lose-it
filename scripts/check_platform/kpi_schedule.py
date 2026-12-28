@@ -123,9 +123,11 @@ def archive_once(archive_dir: Path, run_board: Callable[[], int], sections: list
 
 def locked_tick(archive_dir: Path, now: datetime, settings: KpiSettings, timezone: str, refusal: str,
                 read_quota: Callable[[], Quota], run_board: Callable[[], int], sections: list[str], *,
-                live_run: Callable[[], Callable[[], int] | None] = lambda: None) -> int:
-    """The tick under its kernel lock: 75 when deferred, 0 when exactly one reading was archived. ``live_run`` is asked
-    under the lock, so of two ticks only one runs the day's live board: it returns that run when it is due."""
+                live_run: Callable[[], Callable[[], int] | None] = lambda: None,
+                then: Callable[[], int] = lambda: 0) -> int:
+    """The tick under its kernel lock: 75 when deferred, the answer of ``then`` (0 without one) when exactly one reading
+    was archived. ``live_run`` is asked under the lock, so of two ticks only one runs the day's live board: it returns
+    that run when it is due. ``then`` runs last, still under the lock."""
     archive_dir.mkdir(parents=True, exist_ok=True)
     with (archive_dir / LOCK_NAME).open("a") as lock:
         try:
@@ -148,7 +150,7 @@ def locked_tick(archive_dir: Path, now: datetime, settings: KpiSettings, timezon
             raise ValueError(f"{published}; the reading IS published, but the quota it spent is unmeasured: "
                              f"{exc}") from exc
         print(f"{published}; quota spent {spend(before, after)}", file=sys.stderr)
-        return 0
+        return then()
 
 
 def read_quota(runner: Callable[[list[str]], object]) -> Quota:

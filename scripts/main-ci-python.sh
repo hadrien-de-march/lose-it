@@ -12,7 +12,7 @@
 # said. A candidate whose PyYAML is there but does not import is not passed over: the helper refuses at once, with its
 # traceback. The partial is inline workflow bash that this script cannot include, and this script runs from the checked
 # out commit, which a workflow template cannot read: so each keeps its own loop, and
-# tests/test_main_ci_python_helper.py pins the order and the refusal wording of both.
+# tests/test_main_ci/test_main_ci_python_helper.py pins the order and the refusal wording of both.
 #
 # The chosen interpreter is printed by its resolved path when it imports yaml. When yaml is absent, the selector
 # gets a venv with PyYAML only under RUNNER_TEMP, made on a job's first call and reused by its next ones;

@@ -33,7 +33,7 @@
 # --no-renames for the same reason as the docs-only gate: a rename across the
 # lane boundary would otherwise collapse to the side the patterns ignore.
 #
-# Guard test: tests/test_main_ci_frontend_gate.py
+# Guard test: tests/test_main_ci/test_main_ci_frontend_gate.py
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then

@@ -11,7 +11,7 @@
 #   call_limit waited         prints the seconds this review has waited so far
 #   call_limit finish <code>  at the exit: shows the waits, says on the pull request why there is no verdict, removes the folder
 #
-# Guard tests: tests/test_agent_review_call_limit_script.py
+# Guard tests: tests/test_agent_review/test_agent_review_call_limit_script.py
 
 #: Trusted main's folder: the Python half and the modules it loads come from here, never from the pull request.
 CALL_LIMIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

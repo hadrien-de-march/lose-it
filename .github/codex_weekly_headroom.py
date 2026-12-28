@@ -134,9 +134,7 @@ def _load_auth(auth_path: Path) -> dict[str, object]:
     except FileNotFoundError:
         raise _UnprovableError("auth_missing", "the auth file does not exist") from None
     except OSError as exc:
-        raise _UnprovableError(
-            "auth_unreadable", f"the auth file cannot be read ({type(exc).__name__})"
-        ) from None
+        raise _UnprovableError("auth_unreadable", f"the auth file cannot be read ({type(exc).__name__})") from None
     try:
         auth = json.loads(raw)
     except ValueError:
@@ -205,20 +203,23 @@ def _reset_iso(window: dict[str, object]) -> str | None:
         return None
 
 
-def _fetch_status_and_body(
-    token: str, account: str, fetch: Fetch, timeout: float
-) -> tuple[int, bytes]:
+def _no_answer(exc: OSError) -> str:
+    return "timed out" if "timed out" in str(exc).lower() else type(exc).__name__
+
+
+def _fetch_status_and_body(token: str, account: str, fetch: Fetch, timeout: float) -> tuple[int, bytes]:
+    """The endpoint's answer. When none arrived it is asked once more: the read is free, the rung is lost without it."""
+    try:
+        return fetch(token, account, timeout)
+    except OSError as exc:  # said now: the gate of agent-review.sh logs a line that holds "asked again"
+        print(f"asked again, the first question had no answer ({_no_answer(exc)});", file=sys.stderr, flush=True)
     try:
         return fetch(token, account, timeout)
     except TimeoutError:
-        raise _UnprovableError(
-            "timeout", f"the usage endpoint did not answer within {timeout:g}s"
-        ) from None
+        raise _UnprovableError("timeout", f"the usage endpoint did not answer in {timeout:g}s, asked twice") from None
     except OSError as exc:
-        reason = "timed out" if "timed out" in str(exc).lower() else type(exc).__name__
-        raise _UnprovableError(
-            "network_error", f"the usage endpoint could not be reached ({reason})"
-        ) from None
+        why = f"the usage endpoint could not be reached ({_no_answer(exc)}), asked twice"
+        raise _UnprovableError("network_error", why) from None
 
 
 def _refreshed_token(auth_path: Path, stale: str, timeout: float, post: Post | None) -> tuple[str, str]:
@@ -249,9 +250,7 @@ def _read_usage(auth_path: Path, fetch: Fetch, timeout: float, post: Post | None
     if status != 200:
         raise _UnprovableError(f"http_{status}", f"the usage endpoint answered HTTP {status}")
     if len(body) > MAX_RESPONSE_BYTES:
-        raise _UnprovableError(
-            "payload_malformed", "the usage payload is larger than this endpoint returns"
-        )
+        raise _UnprovableError("payload_malformed", "the usage payload is larger than this endpoint returns")
     try:
         payload = json.loads(body.decode("utf-8"))
     except ValueError:
@@ -284,7 +283,7 @@ def evaluate(
     timeout: float = HTTP_TIMEOUT_SECONDS,
     post: Post | None = None,
 ) -> Verdict:
-    """The verdict for one Codex home: one usage read, after a 401 one refresh and one more; never raises."""
+    """The verdict for one Codex home: one answered usage read, after a 401 one refresh and one more; never raises."""
     auth_path = codex_home / "auth.json"
     base: Verdict = {
         "rung": rung,

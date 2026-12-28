@@ -14,6 +14,7 @@ wrote 66 GB, and on a loaded host one save took 20 s. Two rules bound that cost:
 - **Size.** Each save leaves out the answers over :data:`ANSWER_MAX_BYTES`, those it found in the file too, and names
   them on stderr; the run keeps them in memory. On 2026-12-27 a
   few such answers, 14 MB each, had made another repository's file 1.58 GB, and each run that opened it took 6 GB.
+  A file whose one entry holds many answers states its own bound (``answer_max_bytes``).
 
 Two boards of one host may run at once. A save first takes in what another board saved since this one read the file (the
 newer of two answers to one key wins), so neither erases what the other paid GitHub calls for, and leaves out what that
@@ -67,11 +68,11 @@ def cache_entries(raw: object, path: Path) -> dict[str, Entry]:
     return entries
 
 
-def too_large(texts: dict[str, str], known: set[str]) -> set[str]:
+def too_large(texts: dict[str, str], known: set[str], bound: int) -> set[str]:
     """The keys whose entry, as JSON, is over what the file takes; those not in ``known`` are said on stderr."""
-    found = {key for key, text in texts.items() if len(text) > ANSWER_MAX_BYTES}
+    found = {key for key, text in texts.items() if len(text) > bound}
     for key in sorted(found - known):
-        print(f"check-platform: the answer {key[:200]} is {len(texts[key])} bytes, over the {ANSWER_MAX_BYTES} the "
+        print(f"check-platform: the answer {key[:200]} is {len(texts[key])} bytes, over the {bound} the "
               "cache file takes: this run uses it, the next one reads it again. Let its reader keep only what "
               "the row needs",
               file=sys.stderr)
@@ -83,7 +84,7 @@ class AnswerCache:
     and saves nothing: it measures no answer, and a save would lose the old ones the run is asked to show."""
 
     def __init__(self, path: Path, now: float, *, save_gap: float = 0.0, read_only: bool = False,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, answer_max_bytes: int | None = None) -> None:
         #: The configuration of the run, as in the keys' ``<scope>|`` prefix.
         self.scope = ""
         self._path = path
@@ -91,6 +92,7 @@ class AnswerCache:
         self._gap = save_gap
         self._read_only = read_only
         self._clock = clock
+        self._max_bytes = ANSWER_MAX_BYTES if answer_max_bytes is None else answer_max_bytes
         self._entries: dict[str, Entry] | None = None
         self._unsaved = False
         self._next_save = -math.inf
@@ -191,7 +193,7 @@ class AnswerCache:
         # One temporary file per process: a board that died while saving leaves nothing another one writes into.
         tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
         texts = {key: json.dumps(entry) for key, entry in kept.items()}
-        left_out = too_large(texts, self._too_large)
+        left_out = too_large(texts, self._too_large, self._max_bytes)
         lines = (f"{json.dumps(key)}: {text}" for key, text in texts.items() if key not in left_out)
         try:
             tmp.write_text("{" + ", ".join(lines) + "}", encoding="utf-8")

@@ -1,7 +1,7 @@
 """``submit``: write one request for the commit a worktree is on. It is the agent's last step, so it refuses, before the
-agent ends, what would leave the commit unpushed: a wrong branch, an origin that is another repository, a commit that
-origin's branch has moved past, a title or body the agent may not post itself, an unknown member, or a spool nothing
-ticks.
+agent ends, what would leave the commit unpushed: a wrong branch, an origin that is another repository, a commit other
+than the one ``--head`` names, one that origin's branch has moved past, a title or body the agent may not post itself,
+an unknown member, or a spool nothing ticks.
 """
 
 from __future__ import annotations
@@ -59,6 +59,8 @@ class Order:
     base: str | None = None
     ruling: str | None = None
     notify: str | None = None
+    #: The one commit that may be queued, in full: what the submitter tested. Without it, the worktree's HEAD.
+    head: str | None = None
 
 
 def last_tick(spool: Spool) -> datetime | None:
@@ -98,6 +100,8 @@ def _check_order(order: Order, run: Runner) -> None:
         raise SpoolError(f"--body-file {order.body} does not exist")
     if order.review_json is not None and not order.review_json.is_absolute():
         raise SpoolError(f"--review-json {order.review_json} must be an absolute path: the worker runs elsewhere")
+    if order.head is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", order.head):
+        raise SpoolError(f"--head {order.head!r} is not a full commit id: give what `git rev-parse HEAD` prints")
     refuse_protected(order.branch, order.base or DEFAULT_BASE)
     current = git(run, order.worktree, "rev-parse", "--abbrev-ref", "HEAD")
     if current != order.branch:
@@ -118,6 +122,8 @@ def declare_base(order: Order, run: Runner) -> None:
 def _commits(order: Order, run: Runner) -> tuple[str, str]:
     """(the worktree's HEAD, the commit origin's branch holds), refused when the first does not contain the second."""
     head = git(run, order.worktree, "rev-parse", "HEAD")
+    if order.head is not None and head != order.head:  # the commit read here is the one queued
+        raise SpoolError(f"the worktree {order.worktree} is on {head}, not on --head {order.head}: nothing is queued")
     held = origin_head(run, order.worktree, order.branch)
     if held and not contains(run, order.worktree, held, head):
         raise SpoolError(f"origin's {order.branch} holds {held}, which {head} does not contain: take it in, then "

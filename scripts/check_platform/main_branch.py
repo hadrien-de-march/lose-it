@@ -190,6 +190,12 @@ def _tip_row(ctx: Context) -> Row:
     # A completed red on the tip grades at once, a retry in flight or not, as documented (DatasightCatalog #376).
     if reading.tip_run is not None and not reading.tip_red:
         return _in_flight_row(ctx, reading, target, ensure)
+    if reading.unstarted_since is not None:  # its run is started after the push, so a new tip has none yet
+        minutes = (ctx.now.timestamp() - reading.unstarted_since) / 60
+        if abs(minutes) <= TIP_QUALITY_GRACE_MINUTES:
+            return Row(TIP_ROW, SECTION, Status.NA, f"tip {reading.tip[:9]}: no quality run is listed for it yet; "
+                       f"committed {max(0, int(minutes))} min ago, inside the {TIP_QUALITY_GRACE_MINUTES} min grace; "
+                       f"{_newest_green(reading)}", target)
     note, rejected = _rejected_note(reading)
     if exact is None:
         return Row(TIP_ROW, SECTION, Status.FAIL, f"tip {reading.tip[:9]}: no green exact-SHA quality run on it or "

@@ -151,10 +151,8 @@ _dangerous_for_prefix() {
 # list. There is no matched prefix to scope to, and refusing with no way out
 # would wedge a broken install, so ONE flag is accepted: the INSTALLER's, the
 # variable a single-repo hook always read. A peer's flag is never accepted
-# here. A per-prefix opt-in must not escape its prefix (CLAUDE.md "Per-prefix
-# escape hatch"); an earlier revision accepted ANY known prefix's flag on these
-# paths, so a peer prefix's flag waived a commit onto a protected branch the
-# hook could not even place (hstack#1650, same rule as pre-push).
+# here: it would waive a commit onto a protected branch the hook cannot even
+# place (hstack#1650, same rule as pre-push).
 _dangerous_for_unattributed() {
   _dangerous_for_prefix "$INSTALLER_PREFIX"
 }
