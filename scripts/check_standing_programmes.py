@@ -10,10 +10,11 @@ Plan files are the ``standing_programmes.plan_globs`` of the BASE branch's ``.hs
 files instead. An OPEN programme with a ``todo`` or ``building`` row FAILs (STALLED) unless something is in flight:
 a planned PR ``open`` on GitHub, an OPEN PR whose body carries ``Programme: <id>``, an ``in_flight`` stamp younger
 than the TTL (6 h), or an ``operational`` row with fresh ``evidence``. A ``deferred`` row is no stall while its
-trigger is unmet. A ``todo``/``building`` row that a MERGED PR names with ``Programme: <id>/<row>`` is built: it is a
-WARN ``plan row stale``, never a stall (``standing_programmes_reader.py``). ``--offline`` validates the headers only;
-``--open-prs``/``--open-prs-file`` and ``--merged-prs-file`` inject the listings instead of asking ``gh`` (merged PRs
-are read from ``gh`` only when the open PRs are). A plan's ``owner``: ``standing_programmes_owner.py``.
+trigger is unmet. A ``todo``/``building`` row that a MERGED PR names with ``Programme: <id>/<row>``, not written since
+that merge, is built: a WARN ``plan row stale``, never a stall (``standing_programmes_reader.py``). ``--offline``
+validates the headers only; ``--open-prs``/``--open-prs-file`` and ``--merged-prs-file`` inject the listings instead of
+asking ``gh`` (merged PRs are read from ``gh`` only when the open PRs are). A plan's ``owner``:
+``standing_programmes_owner.py``.
 
 Exit 0 ok, 1 findings (a stall, a bad field, a false ``open`` claim), 2 unreadable input.
 """
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import standing_programmes_reader
 from standing_programmes_owner import HstackListing, OwnerPolicy, lister, owner_policy, owner_review
 from standing_programmes_prs import (
     CONFIG,
@@ -323,7 +325,9 @@ def run(repo_root: Path, config_text: str, config_source: str, open_prs: Mapping
         hstack = lister(repo_root, owners, hstack_prs) if open_prs is not None else None
         read = evidence_reader(repo_root, plans_ref, evidence_commands(config_text, config_source), now)
         lines = [line for rel, text in plan_texts(repo_root, globs, plans_ref)
-                 for line in check_file(rel, text, open_prs, now, ttl, read, owners, hstack, merged)]
+                 for line in check_file(rel, text, open_prs, now, ttl, read, owners, hstack,
+                                        standing_programmes_reader.unrecorded(merged, repo_root, plans_ref, globs,
+                                                                              rel, text))]
         lines += malformed_lines(open_prs or {})
     except Unreadable as exc:
         return EXIT_UNREADABLE, [f"{PREFIX} UNREADABLE {exc}"]

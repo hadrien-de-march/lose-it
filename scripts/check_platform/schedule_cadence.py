@@ -13,7 +13,8 @@ whose newest verdict is stale; these rows grade the result, with no new knob.
   launchd backstop, a dispatch of a target by the account that backstop signs in as counts too (:func:`backstop_login`:
   ``repo.github_login``, else the repository owner's mapped account); GitHub cannot tell its dispatch from one that
   account made by hand. Any other human dispatch, a push run or a cancelled run never counts. A target's bound is never
-  under what the catch-up promises, its ``max_age_hours`` plus one backstop tick (:data:`BACKSTOP_REACH`). Without that
+  under what the catch-up promises, its ``max_age_hours`` plus one backstop tick (:data:`BACKSTOP_REACH`), and the
+  watchdog's never under ``check_platform.freshness_max_age_hours`` (:func:`_bound`). Without that
   backstop only GitHub activity ticks, so while no PR is open and no tick ran since a target fell due, its bound is the
   tick's own, :data:`TICK_BOUND` (``schedule_quiet``). FAIL names the action. NA for a workflow GitHub reports disabled, and for a workflow
   registered less than one bound ago, whether or not it ran. No row is late on the shared listing alone: the workflow's
@@ -75,9 +76,9 @@ WORKFLOWS_JQ = "{total_count, workflows: [.workflows[] | {path, state, created_a
 RUNS_JQ = ("{workflow_runs: [.workflow_runs[] | {id, path, event, status, conclusion, created_at, "
            "updated_at, actor: {login: .actor.login}}]}")
 TARGET_CADENCE = (f"every scheduled workflow ran for its cron (a schedule run, or a catch-up tick dispatch for a "
-                  f"target) within {MISSED_INTERVALS} of its worst cron intervals, or a target's max_age_hours plus "
-                  f"one tick when that is longer, or the tick's {TICK_BOUND.total_seconds() / 3600:.0f} h in a quiet "
-                  f"repository with no launchd backstop")
+                  f"target) within {MISSED_INTERVALS} of its worst cron intervals, or, when longer, a target's "
+                  f"max_age_hours plus one tick, the watchdog's freshness_max_age_hours or the tick's "
+                  f"{TICK_BOUND.total_seconds() / 3600:.0f} h in a quiet repository with no launchd backstop")
 TARGET_TICK = f"the catch-up tick ({TICK_WORKFLOW}) ran within {TICK_BOUND.total_seconds() / 3600:.0f} h"
 _CRON = re.compile(r"""^\s*-\s*cron:\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$""", re.MULTILINE)
 
@@ -286,9 +287,16 @@ def _hidden(ctx: Context, file: str, listing: Listing, bound: timedelta, catchup
     return ""
 
 
+def _bound(ctx: Context, file: str, crons: tuple[str, ...], catchup: Catchup) -> timedelta:
+    """The oldest a run that served ``file`` may be. The declared watchdog's is never under the age its repository
+    allows it (ShapeVibeManager, 2026-12-28: a run 9.7 h old read FAIL past 9 h here, under a declared 12 h)."""
+    declared = ctx.board.freshness_max_age_hours if file == ctx.board.freshness_workflow else 0
+    return max(catchup.bound(file, max(max_gap(cron) for cron in crons)), timedelta(hours=declared))
+
+
 def _cadence_row(ctx: Context, file: str, crons: tuple[str, ...], listing: Listing, catchup: Catchup) -> Row:
     row_id, evidence = CADENCE_PREFIX + file, (f"crons {' | '.join(crons)}",)
-    bound = catchup.bound(file, max(max_gap(cron) for cron in crons))
+    bound = _bound(ctx, file, crons, catchup)
     state = listing.states.get(file)
     if state is None:
         return Row(row_id, SECTION, Status.UNKNOWN, "GitHub lists no such workflow", TARGET_CADENCE, evidence,

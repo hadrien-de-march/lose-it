@@ -67,6 +67,7 @@ from standing_programmes_reader import (
     fetch_merged_prs,
     load_merged,
     merged_rows,
+    unrecorded,
 )
 
 TIME_ZONE = ZoneInfo("Europe/Paris")
@@ -208,7 +209,8 @@ def read_verdicts(repo_root: Path, now: datetime, *, ref: str = BASE_REF, open_p
     hstack = lister(repo_root, owners, hstack_prs)
     commands = evidence_commands(config, f'{ref}:{CONFIG}')
     verdicts = (verdict_of(rel, text, listing, now, partial(last_touch, repo_root, ref, rel),
-                           evidence_reader(repo_root, ref, commands, now), owners, hstack, merged)
+                           evidence_reader(repo_root, ref, commands, now), owners, hstack,
+                           unrecorded(merged, repo_root, ref, globs, rel, text))
                 for rel, text in plan_texts(repo_root, globs, ref))
     return [verdict for verdict in verdicts if verdict is not None]
 

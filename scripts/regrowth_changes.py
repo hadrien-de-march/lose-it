@@ -7,7 +7,6 @@ joined from the parts in ``shipped_sources/``, symbolic links, and the byte-iden
 from __future__ import annotations
 
 import json
-import re
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path, PurePosixPath
@@ -23,13 +22,13 @@ from function_size_cap_git import (
     read_revision_if_present,
     z_fields,
 )
-from function_size_cap_ledger import CONFIG_PATH, LEDGER_PATH, parse_ledger
+from function_size_cap_ledger import CONFIG_PATH, LEDGER_PATH, parse_ledger, pinned_version
+from function_size_cap_render import rendered_by_a_setting
 from function_size_cap_tree import read_blobs
 
 #: Git modes of a side with no text of its own: absent, a symbolic link, a submodule.
 NO_TEXT = ("000000", "120000", "160000")
 ASSEMBLIES = "shipped_sources"
-VERSION = re.compile(r"^hstack_version:\s*(\S+)", re.MULTILINE)
 
 
 class Change(NamedTuple):
@@ -78,18 +77,24 @@ def _setup_files(repo: Path, revision: str) -> dict[str, str]:
     return {path: blobs[sha].decode("utf-8") for path, sha in shas.items()}
 
 
-def _version(files: dict[str, str]) -> str | None:
-    found = VERSION.search(files.get(CONFIG_PATH, ""))
-    return found.group(1) if found else None
-
-
 def written_here(repo: Path, base: str, head: str) -> Callable[[str], bool]:
-    """Whether a path is written in this repository. The head's own ledger counts only in a sync (new version pin)."""
+    """Whether a path is written in this repository. The head's own ledger counts only in a sync: a new version pin, or
+    a changed setting whose render ``function_size_cap_render.py`` proves."""
     old, new = _setup_files(repo, base), _setup_files(repo, head)
-    ledgers = [old] if _version(old) == _version(new) else [old, new]
-    rendered = {path for files in ledgers for path in parse_ledger(files.get(LEDGER_PATH, "{}"), LEDGER_PATH)}
+    known = set(parse_ledger(old.get(LEDGER_PATH, "{}"), LEDGER_PATH))
     joined = {_plain_name(target) for target in _targets(new).values()}
-    return lambda path: path not in rendered and _plain_name(path) not in joined
+    pinned, brought = False, set[str]()
+    if old.get(CONFIG_PATH) != new.get(CONFIG_PATH):  # the pin by its value: other quotes are no other version
+        pinned = pinned_version(repo, base) != pinned_version(repo, head)
+    if pinned or (LEDGER_PATH in old and old.get(CONFIG_PATH) != new.get(CONFIG_PATH)):
+        brought = set(parse_ledger(new.get(LEDGER_PATH, "{}"), LEDGER_PATH)) - known
+
+    def ours(path: str) -> bool:
+        if path in known or _plain_name(path) in joined:
+            return False
+        return path not in brought or not (pinned or rendered_by_a_setting(repo, base, head))
+
+    return ours
 
 
 def text_before_parts(repo: Path, base: str, head: str, changed: Iterable[str]) -> list[str]:

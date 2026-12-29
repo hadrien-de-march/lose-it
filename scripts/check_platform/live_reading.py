@@ -11,7 +11,9 @@ bad answers within the hour.
 * :func:`read_again`: a section whose live answer is UNKNOWN is read live again after the next scheduled runs, alone:
   one failed call to production left its rows without an answer until the next day.
 
-``scripts/check-platform --live --archive --section <name>`` renews the answers of one section, after a repair say.
+``scripts/check-platform --live --archive --section <name>`` renews the answers of one section, after a repair say. A
+live reading of some sections only is archived apart (:data:`RENEWED`): the readers of the archive take its newest
+reading for the whole board.
 """
 
 from __future__ import annotations
@@ -39,11 +41,19 @@ READ_LIVE: Final = " [read live "
 AGAIN_AT_MOST: Final = 3
 #: Beside the archive: the day of the last second readings and how many each section had, archived or not.
 AGAIN_FILE: Final = "live-again.json"
+#: The archive, inside the board's own, of the live readings of some sections only.
+RENEWED: Final = "renewed-sections"
 Answers = dict[str, tuple[datetime, dict[str, Any]]]
 
 
 def _is_live(reading: Mapping[str, Any]) -> bool:
     return bool(reading["flags"]["live"] and not reading["flags"]["offline"])
+
+
+def place(folder: Path, payload: Mapping[str, Any], sections: Sequence[str]) -> Path:
+    """The archive that a finished run belongs in; ``folder`` is the board's own, ``sections`` the whole board."""
+    live = payload["live"] and not payload["offline"]
+    return folder / RENEWED if live and set(payload["sections"]) != set(sections) else folder
 
 
 def due(readings: Sequence[Mapping[str, Any]], live_from: str | None, timezone: str, now: datetime,
@@ -116,8 +126,8 @@ def read_again(folder: Path, repo: str, timezone: str, now: datetime, sections: 
         print(f"kpi archive: the live reading of {', '.join(failed)} failed; it is read live again", file=sys.stderr)
         asked = ["--archive", "--live", *(part for name in failed for part in ("--section", name))]
         _count(folder, repo, day, failed)
-        kpi_schedule.archive_once(folder, lambda: run_board(asked), failed, live=True)
-        newest = archive.read_snapshot(folder, archive.readings_of(folder, repo)[-1])  # that one: the lock is held
+        kept = folder if set(failed) == set(sections) else folder / RENEWED
+        newest = kpi_schedule.archive_once(kept, lambda: run_board(asked), failed, live=True)
         without = {row["section"] for row in newest["rows"] if row["status"] == Status.UNKNOWN.value}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"kpi archive: the second live reading was NOT archived, the hourly one stands: {exc}", file=sys.stderr)
@@ -130,12 +140,13 @@ def read_again(folder: Path, repo: str, timezone: str, now: datetime, sections: 
 def _answers(folder: Path, repo: str, now: datetime) -> Answers:
     """Row id -> (when, row) of the newest live reading, of the whole board or of one section, that is still kept."""
     found: Answers = {}
-    for reading in reversed(archive.readings_of(folder, repo)):
-        when = parse_instant(reading["timestamp"])
+    readings = [(parse_instant(reading["timestamp"]), at, reading) for at in (folder, folder / RENEWED)
+                for reading in archive.readings_of(at, repo)]
+    for when, at, reading in sorted(readings, key=lambda one: one[0], reverse=True):
         if now - when > KEPT:
             break
         if _is_live(reading):
-            for row in archive.read_snapshot(folder, reading)["rows"]:
+            for row in archive.read_snapshot(at, reading)["rows"]:
                 found.setdefault(row["id"], (when, row))
     return found
 

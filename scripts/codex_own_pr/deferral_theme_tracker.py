@@ -313,11 +313,11 @@ def _tracker_for_round(pick: _Pick, *, theme: str, plan: AppendPlan, fresh: bool
 
 def _held_round(pick: _Pick, record: PostRecord, *, plan: AppendPlan, open_only: bool) -> tuple[int | None, AppendPlan]:
     """The tracker already holding this round, with the plan to go on with: the *plan*'s, else the one an earlier run
-    posted to and no read had shown yet (*record*), which answers before any post."""
+    posted to (*record*), unseen until now or counted a short time ago, which is read before any post."""
     pending = record.pending()
     if plan.recorded is not None:
         if pending == plan.recorded:
-            record.clear()
+            record.write(plan.recorded, counted=True)
         return plan.recorded, plan
     if pending is None:
         return None, plan

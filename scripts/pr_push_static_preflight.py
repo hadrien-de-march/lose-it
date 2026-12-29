@@ -231,8 +231,8 @@ CHECKS: dict[str, Check] = dict(
 DEFAULT_CHECK_NAMES = tuple(CHECKS)
 #: What a check cannot run without, besides its script.
 NEEDS = {"changelog_fragments": ("changelog.d/",), "unused_names": tuple(f"scripts/{name}.py" for name in (
-    "unused_names_config", "prose_ratchet", "regrowth_changes", "regrowth_config", "function_size_cap",
-    "function_size_cap_config", "function_size_cap_git", "function_size_cap_ledger", "function_size_cap_tree"))}
+    "unused_names_config prose_ratchet regrowth_changes regrowth_config function_size_cap function_size_cap_git "
+    "function_size_cap_config function_size_cap_ledger function_size_cap_render function_size_cap_tree").split())}
 
 
 @dataclass(frozen=True)

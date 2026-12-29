@@ -41,10 +41,12 @@ from typing import Final
 
 CACHE_ENV: Final = "HSTACK_GH_IMMUTABLE_CACHE"
 CACHE_DIRS: Final = ("hstack", "gh-immutable")
-# UNVALIDATED: board budget choice. A job page is a few KB; 4,096 entries hold more than a week of sampled runs and
-# keep the directory in the low tens of MiB. A review record holds its PR's file list, up to about 10 KB per verdict.
-MAX_ENTRIES: Final = 4096
-PRUNE_TO: Final = 3072
+# What a folder keeps after a cut must hold every page the board reads of its 7-day window, with room for growth: a page
+# cut too early is one more GitHub call when a changed setting empties the board's own cache, and the tier-wait sample
+# has 400 calls and 450 s. Measured 2026-12-28: one sample needs the pages of 3,086 runs, so a cut to 3,072 left two of
+# the seven days. An entry takes one 4 KiB block (a job page 1.3 KB, a review record 1.8 KB on average): 48 MiB a folder.
+MAX_ENTRIES: Final = 12_288
+PRUNE_TO: Final = 10_240
 SCHEMA: Final = 1
 _TMP_PREFIX: Final = ".tmp-"
 _SUFFIX: Final = ".json"
@@ -143,6 +145,8 @@ class ImmutableCache:
                 yield key, value
 
     def _prune(self) -> None:
+        if len(os.listdir(self.root)) <= self.max_entries:  # every write asks, and the names alone answer it
+            return
         entries = self.entries()
         if len(entries) <= self.max_entries:
             return

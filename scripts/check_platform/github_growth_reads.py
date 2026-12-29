@@ -27,15 +27,18 @@ SLOW_TTL_SECONDS: Final = 6 * 3600
 PAGE: Final = 100
 #: Pages of 100 open PRs the branch reading may read; more is refused, never cut.
 OPEN_PAGES: Final = 10
-#: 3 artifact pages, 1 cache usage, 4 run windows, 2 outcome counts and the stored count.
-CORE_CALLS: Final = 11
+#: 3 artifact pages, 1 cache usage, 4 run windows, 2 outcome counts and the stored count are 11. A window counted in
+#: halves costs 2 more: 45 lets 17 be halved, enough for 30,000 runs spread evenly over the day.
+CORE_CALLS: Final = 45
 #: 1 point per page of open PRs (none when another section read that shared listing first), 1 for the repository, 2
 #: for the merged PRs' comments.
 GRAPHQL_POINTS: Final = OPEN_PAGES + 3
 #: A filtered run count stops there (measured 2026-12-22 on a busy repository: 2,500 over 24 h, whose two halves read
-#: 1,822 and 2,486), so the day is counted in windows of RUN_WINDOW_HOURS and a count at the ceiling is refused.
+#: 1,822 and 2,486), so the day is counted in windows of RUN_WINDOW_HOURS and a window at the ceiling in halves.
 FILTERED_RUNS_CEILING: Final = 2_500
 RUN_WINDOW_HOURS: Final = 6
+#: No shorter window is halved: at the ceiling it is refused, and the row is UNKNOWN.
+SMALLEST_WINDOW_HOURS: Final = 1.5
 SAMPLE_PRS_PER_DAY: Final = 14
 SAMPLE_DAYS: Final = 7
 TOP: Final = 5
@@ -207,33 +210,41 @@ def _iso(instant: datetime) -> str:
 
 
 def _runs(ctx: Context, query: str, size: int, ages: list[float]) -> tuple[int, list[dict[str, object]]]:
-    """GitHub's count for one run listing and its newest ``size`` runs; a filtered count at its ceiling is refused."""
+    """GitHub's count for one run listing and its newest ``size`` runs."""
     path = f"repos/{ctx.repo}/actions/runs?per_page={size}{query}"
     answer = _answer(ctx, path, SLOW_TTL_SECONDS, ages, RUNS_JQ)
-    total = count(answer, "total", f"gh api {path}")
-    if query and total >= FILTERED_RUNS_CEILING:
-        raise MeasureError(f"gh api {path}", f"it answers {total:,}, GitHub's ceiling for a filtered run count and "
-                           "not the count")
-    return total, as_list(_part(answer, "runs"), f"gh api {path}")
+    return count(answer, "total", f"gh api {path}"), as_list(_part(answer, "runs"), f"gh api {path}")
+
+
+def _window(ctx: Context, start: datetime, hours: float, status: str, size: int,
+            ages: list[float]) -> tuple[int, list[dict[str, object]]]:
+    """The runs of the ``hours`` from ``start`` and the newest ``size`` of each window counted: one at GitHub's
+    ceiling is counted in halves, and the smallest is refused."""
+    last = start + timedelta(hours=hours) - timedelta(seconds=1)
+    query = f"&created={_iso(start)}..{_iso(last)}{status}"
+    total, sample = _runs(ctx, query, size, ages)
+    if total < FILTERED_RUNS_CEILING:
+        return total, sample
+    half = hours / 2
+    if half < SMALLEST_WINDOW_HOURS:
+        raise MeasureError(f"gh api repos/{ctx.repo}/actions/runs?per_page={size}{query}", f"it answers {total:,}, "
+                           "GitHub's ceiling for a filtered run count and not the count")
+    parts = [_window(ctx, start + timedelta(hours=later), half, status, size, ages) for later in (half, 0)]
+    return sum(found for found, _ in parts), [run for _, runs in parts for run in runs]
 
 
 def read_runs(ctx: Context, _settings: Settings) -> Reading:
-    """The 24 h to the last full hour in four windows, each counted and sampled by one call; then what did no work."""
+    """The 24 h to the last full hour in windows, each counted and sampled by one call; then what did no work."""
     end = ctx.now.replace(minute=0, second=0, microsecond=0)
-    ran: Counter[str] = Counter()
-    idle: Counter[str] = Counter()
     ages: list[float] = []
-    day = 0
-    for back in range(0, 24, RUN_WINDOW_HOURS):
-        close = end - timedelta(hours=back)
-        within = f"&created={_iso(close - timedelta(hours=RUN_WINDOW_HOURS))}..{_iso(close - timedelta(seconds=1))}"
-        total, sample = _runs(ctx, within, PAGE, ages)
-        day += total
-        ran.update(str(run["name"]) for run in sample)
-        idle.update(str(run["name"]) for run in sample if run["conclusion"] in ("cancelled", "skipped"))
-    whole = f"&created={_iso(end - timedelta(hours=24))}..{_iso(end - timedelta(seconds=1))}"
-    return {"runs_day": day, "cancelled": _runs(ctx, f"{whole}&status=cancelled", 1, ages)[0],
-            "skipped": _runs(ctx, f"{whole}&status=skipped", 1, ages)[0],
+    windows = [_window(ctx, end - timedelta(hours=back), RUN_WINDOW_HOURS, "", PAGE, ages)
+               for back in range(RUN_WINDOW_HOURS, 25, RUN_WINDOW_HOURS)]
+    sample = [run for _, runs in windows for run in runs]
+    ran = Counter(str(run["name"]) for run in sample)
+    idle = Counter(str(run["name"]) for run in sample if run["conclusion"] in ("cancelled", "skipped"))
+    no_work = {status: _window(ctx, end - timedelta(hours=24), 24, f"&status={status}", 1, ages)[0]
+               for status in ("cancelled", "skipped")}
+    return {"runs_day": sum(total for total, _ in windows), **no_work,
             "runs_stored": _runs(ctx, "", 1, ages)[0], "sampled": ran.total(), "top": ran.most_common(TOP),
             "top_idle": idle.most_common(3), READ_AT: min(ages)}
 

@@ -103,6 +103,15 @@ def _expire(folder: Path) -> None:
                 old.unlink()
 
 
+def drop_copies(repo: str) -> None:
+    """Remove this machine's copies of one repository's lists: the next look reads GitHub alone."""
+    folder = root() / FOLDER / repo.replace("/", "+")
+    if folder.is_dir() and not folder.is_symlink():
+        for file in folder.iterdir():
+            if _COPY.fullmatch(file.name):
+                file.unlink(missing_ok=True)
+
+
 def _save(file: Path, path: str, rows: Rows) -> None:
     """The whole copy or none; of two commands at once the last one stands, and each wrote a complete list."""
     text = json.dumps({"version": VERSION, "path": path, "rows": list(rows.values())}, separators=(",", ":")).encode()

@@ -200,12 +200,17 @@ def record_push(
     env: dict[str, str] | None = None,
     now: float | None = None,
     start: Path | None = None,
+    worktree: Path | None = None,
 ) -> dict[str, object]:
     """Append one push to the record. Called BY THE PUSH, never by a reader.
 
     ``path=None`` resolves ``pr_push.record_dir``; a caller reaching this
     function unconfigured is a caller bug (the CLI checks first and no-ops
     instead), so that case is refused loudly rather than silently swallowed.
+
+    ``worktree`` is the checkout the push was made from, kept as its physical
+    path: the board reads there what a change cost. It says nothing about whose
+    push it was, and no attribution reads it.
     """
     repo, branch, sha = _validated_push_fields(repo, branch, sha)
     target = _resolved_record_path(path, env, start)
@@ -218,6 +223,8 @@ def record_push(
                                 "recorded_at": time.time() if now is None else now}
     if who.claude_session is not None:
         entry["claude_session"] = who.claude_session
+    if worktree is not None:
+        entry["worktree"] = str(worktree.resolve())
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
@@ -252,7 +259,7 @@ def record_push_result(
     )
     return [
         record_push(
-            repo=ref.repo, branch=ref.branch, sha=ref.sha, path=path, env=env, now=now
+            repo=ref.repo, branch=ref.branch, sha=ref.sha, path=path, env=env, now=now, worktree=repo_root
         )
         for ref in pushed
     ]

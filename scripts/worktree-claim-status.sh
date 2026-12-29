@@ -348,16 +348,30 @@ _reclaim_slot_with_lost_metadata() {
 }
 
 
-
-
+# Name each claim record ``status`` could not read, with the cause: any of them may be the slot of the path $1.
+# Returns 1 when there is one, 0 when every record was read.
+_status_report_unreadable_slots() {
+  local target="$1" unread
+  shift
+  (($# > 0)) || return 0
+  for unread in "$@"; do
+    _read_slot_worktree_path_loud "$unread" "status of slot '$(_slot_from_lock_dir "$unread")'" >/dev/null || true
+  done
+  echo "ERROR: no readable claim record names '$target', and the record(s) above could not be read: one of them may be its slot." >&2
+  return 1
+}
 
 cmd_status() {
   local target="${1:-$PWD}"
+  local -a unreadable=()
   for slot_dir in "${LOCK_PREFIX}"-*.lock; do
     [[ -d "$slot_dir" ]] || continue
-    local wt_path
-    wt_path=$(cat "$slot_dir/worktree_path" 2>/dev/null || echo "")
-    if [[ "$target" == "$wt_path"* ]]; then
+    local wt_path=""
+    # Quiet here: another slot may still match. A record that is missing belongs to a claim in progress.
+    if [[ -e "$slot_dir/worktree_path" ]] && ! _read_lock_field wt_path "$slot_dir/worktree_path" 2>/dev/null; then
+      unreadable+=("$slot_dir")
+    fi
+    if _path_is_in_worktree "$target" "$wt_path"; then
       local sname
       sname="$(_slot_from_lock_dir "$slot_dir")"
       echo "slot: $sname"
@@ -372,6 +386,7 @@ cmd_status() {
       return 0
     fi
   done
+  _status_report_unreadable_slots "$target" ${unreadable[@]+"${unreadable[@]}"} || return 1
   echo "Not inside a claimed worktree." >&2
   return 1
 }

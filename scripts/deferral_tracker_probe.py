@@ -18,7 +18,8 @@ closer was reviewed is LOOKED UP, never inferred from the closer type — hstack
 #1224 was closed by a commit that merged PR #1226 carried, and calling that an
 unreviewed direct push was an accusation the response does not support.
 
-NEITHER scan may truncate: the tracker search refuses a saturated window, the
+NEITHER scan may truncate: the tracker search reads a saturated window again in
+halves (``deferral_tracker_search``), the
 closure timeline is paged to exhaustion, and a commit whose associated-PR page
 fills up without a merged PR is refused rather than accused. Successful
 responses are VALIDATED rather than coerced, so a shape this script cannot read
@@ -31,6 +32,9 @@ from __future__ import annotations
 import subprocess
 from typing import NamedTuple
 
+import deferral_tracker_search
+import gh_read_retry
+
 # Used HERE. The blanket unused-import suppression this statement used to carry
 # claimed a re-export for ``_bool_field``, ``_int_field`` and ``_unreadable`` too,
 # which nothing reaches through this module at all -- their consumers import
@@ -39,9 +43,6 @@ from typing import NamedTuple
 # list`` row readers moved there when this file had six lines of its budget left
 # and the label pass grew a second output; they are called by these names below.
 from deferral_audit_fields import (
-    _SCAN_LIMIT_VAR,
-    _SEARCH_RESULT_CAP,
-    _decode_tracker_list,
     _tracker_body,
     _tracker_number_for_dedupe,
     _tracker_title,
@@ -52,6 +53,7 @@ from deferral_audit_fields import (
 # ``audit_deferral_trackers`` and ``deferral_acknowledgements`` import these
 # names from here rather than learning which split module happens to define
 # them.
+from deferral_audit_fields import _SEARCH_RESULT_CAP as _SEARCH_RESULT_CAP
 from deferral_audit_fields import AuditError as AuditError
 from deferral_audit_fields import default_scan_limit as default_scan_limit
 
@@ -227,8 +229,11 @@ class TrackerScan(NamedTuple):
 
 
 def _gh(args: list[str]) -> str:
+    """One ``gh`` read; one that GitHub or the network dropped is asked again first (``gh_read_retry.py``)."""
+    argv = ["gh", *args]
     try:
-        result = subprocess.run(["gh", *args], capture_output=True, text=True)
+        result = gh_read_retry.ask(argv, lambda bound: subprocess.run(argv, capture_output=True, text=True, check=False,
+                                                                      timeout=bound))
     except OSError as exc:
         # An OSError from the EXEC itself -- gh absent, not executable, or the
         # PATH entry gone -- escaped past main's probe-failure handler and left
@@ -320,54 +325,13 @@ def _is_deferral_tracker(repo: str, issue: dict[str, object]) -> bool:
 #: still means what it says: a caller asking for 1 gets 1, and gets the refusal
 #: that window earns.
 def _search_trackers(repo: str, limit: int, selector: list[str]) -> list[dict[str, object]]:
-    """One `gh issue list` pass, refusing a window it filled completely.
+    """Every row of one `gh issue list` pass (``deferral_tracker_search``); a window it cannot see the end of is refused.
 
-    A truncated scan would print an all-clear for the trackers it happened to
-    reach while other dropped ones stayed unseen. The refusal has to be measured
-    on the RAW result rather than on the trackers left after filtering: the
-    question is whether the search saw everything, and a window filled by rows
-    that turn out not to be trackers hides the next page just as effectively.
-
-    All three selectors share one window, defaulted wide -- see
-    ``default_scan_limit``. An earlier round gave the label and body searches
-    their own larger floor, which fixed the wedge but made an explicit
-    ``--limit`` mean nothing for them; the default is the right place for it.
+    All three selectors share one window, defaulted wide -- see ``default_scan_limit``. An earlier round gave the label
+    and body searches their own larger floor, which made an explicit ``--limit`` mean nothing for them; the default is
+    the right place for it.
     """
-
-    # A ``--search`` selector goes to the SEARCH API, which never returns more
-    # than ``_SEARCH_RESULT_CAP`` however large the window. Comparing against
-    # the requested limit then PROVED exhaustiveness it cannot have: with
-    # ``--limit 2000`` the API returns 1000, ``1000 >= 2000`` is false, and the
-    # scan reports clean over every tracker past the cap. Raising the limit --
-    # the remedy the old message suggested -- makes it strictly worse, because
-    # above the cap the check can never trip at all (hstack#1576).
-    #
-    # ``--label`` enumerates issues instead and pages without that ceiling, so
-    # only the search selectors are capped here.
-    effective = min(limit, _SEARCH_RESULT_CAP) if "--search" in selector else limit
-    raw = _gh(
-        [
-            "issue", "list", "--repo", repo, "--state", "all",
-            *selector, "--limit", str(effective),
-            "--json", "number,title,state,createdAt,body",
-        ]
-    )
-    issues = _decode_tracker_list(repo, raw)
-    if len(issues) >= effective:
-        capped = "--search" in selector and effective == _SEARCH_RESULT_CAP
-        remedy = (
-            "The GitHub search API returns at most "
-            f"{_SEARCH_RESULT_CAP} results, so a larger --limit cannot help: narrow the "
-            "query, or rely on the label enumeration, which pages without that ceiling."
-            if capped
-            else f"Re-run with a larger --limit, or raise {_SCAN_LIMIT_VAR} to widen the default."
-        )
-        raise AuditError(
-            f"{repo}: the tracker search {' '.join(selector)!r} returned {len(issues)} results "
-            f"and so filled its entire window of --limit {effective}. The scan may be truncated, and "
-            f"an unseen tracker would read as accounted for. {remedy}"
-        )
-    return issues
+    return deferral_tracker_search.every_issue(_gh, repo, limit, selector)
 
 
 def classify_closure(repo: str, number: int) -> Closure:

@@ -3,7 +3,8 @@
 ``size_merge_gate.py`` (a merge) and ``size_push_gate.py`` (a push) both obey ``check_function_size_cap.py``, run from
 beside this file, by name: exit 0 passes, 1 refuses, anything else is no answer. An answer is kept in
 ``<git common dir>/hstack-size-gate/``, under a key made of the two commits, the pull request's text, the scripts
-beside this one and ``ON_MAIN``, so it never outlives the check that gave it.
+beside this one and ``ON_MAIN``, so it never outlives the check that gave it. A refusal that rests on a render that
+could not be made is not kept: the next attempt may reach the release tag this one missed.
 
 Sizes only: ``HSTACK_SIZE_LIMITS_ONLY=1`` tells the check to leave out its limits on added comments and its search for
 residue, which stay with the CI ``quality`` job.
@@ -27,6 +28,8 @@ GIT_SECONDS = 120
 #: Set to 1 by ``size_main_check.py``: the check then obeys no line that lets a size through.
 ON_MAIN = "HSTACK_SIZE_ON_MAIN"
 KEPT_DAYS = 30
+#: ``NOT_MADE`` of ``function_size_cap_render.py``. Not imported: a repository may keep its own check without that file.
+UNSETTLED = "the trusted render could not be made"
 
 
 class NoAnswer(Exception):
@@ -117,5 +120,6 @@ def answer_for(root: Path, base: str, head: str, body: str, *, seconds: float) -
     answer = _read_kept(kept_file)
     if answer is None:
         answer = _ask(root, base, head, body, seconds)
-        _keep(kept_file, answer)
+        if not (answer.refuses and UNSETTLED in answer.text):
+            _keep(kept_file, answer)
     return answer

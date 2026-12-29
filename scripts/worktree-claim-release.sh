@@ -69,16 +69,7 @@ cmd_release() {
     local wt_path sname="${slot_dir##*/}"  # no process per lock folder: a host holds a hundred of them
     sname="${sname#"${LOCK_PREFIX##*/}-"}" sname="${sname%.lock}"
     _release_read_candidate_path
-    # Exact match, OR descendant boundary (``$wt_path/`` prefix) —
-    # NOT a plain ``$wt_path*`` prefix, which was matching sibling
-    # slots that happened to share a numeric-suffix prefix string
-    # (e.g. ``/tmp/worktrees/imu-nerona-10`` releasing the lock for
-    # ``imu-nerona-1`` because the latter's path is a string prefix
-    # of the former). The ``/`` boundary ensures only a true
-    # descendant matches.
-    if [[ "$target" == "$wt_path" ]] \
-       || [[ -n "$wt_path" && "$target" == "$wt_path/"* ]] \
-       || [[ "$target" == "$sname" ]]; then
+    if _path_is_in_worktree "$target" "$wt_path" || [[ "$target" == "$sname" ]]; then
       local __r__release_matched_slot=''
       _release_matched_slot
       [[ -z "$__r__release_matched_slot" ]] || return "$__r__release_matched_slot"

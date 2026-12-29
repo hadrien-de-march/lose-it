@@ -25,17 +25,20 @@ Nothing here names a consumer or a job system.
 
 It also reads the MERGED pull requests that carry a ``Programme: <id>/<row>`` line (one ``gh pr list --state merged
 --search`` call per repository, at most ``MERGED_LIMIT`` PRs, newest first): such a PR built that row, so a plan row
-still reading ``todo`` or ``building`` is a stale record (a WARN naming the row and the PR), never a stall.
+still reading ``todo`` or ``building`` is a stale record (a WARN naming the row and the PR), never a stall. Unless the
+plan was written after that merge (``unrecorded``): the row then says what the PR left, or its id names new work.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from standing_programmes_prs import (
     KNOB,
@@ -45,20 +48,27 @@ from standing_programmes_prs import (
     HeaderError,
     NotFresh,
     Unreadable,
+    _git,
+    glob_match,
     instant,
     parse_listing,
     yaml_load,
 )
 from standing_programmes_prs import evidence_reader as builtin_reader
 
+if TYPE_CHECKING:
+    import yaml
+
 READER_TIMEOUT_SECONDS = 60
 STATES = ("running", "finished", "failed")
 MERGED_LIMIT = 500  # gh pages 100 PRs per GraphQL search call: at most 5 pages per repository
 MERGED_SEARCH = "Programme in:body sort:created-desc"
 PR_STATES = ("OPEN", "CLOSED", "MERGED")
+UNBUILT_STATES = ("todo", "building")
+BLAMED = re.compile(r"[0-9a-f]{40,64} \d+ \d+")  # the commit line of a `git blame --porcelain` entry
 STALE_ROW = "plan row stale"
 MERGED_ARGV = ("gh", "pr", "list", "--state", "merged", "--search", MERGED_SEARCH, "--limit", str(MERGED_LIMIT),
-               "--json", "number,body,state")
+               "--json", "number,body,state,mergeCommit")
 #: The ``--merged-prs-file`` help of both CLIs: the exact search a saved listing must come from.
 MERGED_HELP = f"a saved listing of `{shlex.join(MERGED_ARGV)}`, read instead of that search"
 
@@ -157,9 +167,25 @@ def evidence_reader(repo_root: Path, ref: str | None, commands: Mapping[str, str
     return read
 
 
-def parse_merged(text: str, source: str) -> dict[int, str]:
-    """``{number: body}`` of the MERGED PRs of a ``gh pr list --json number,body,state`` listing. A PR closed
-    unmerged or still open never counts; an item without a known ``state`` is ``Unreadable``, never guessed."""
+class MergedPrs(dict[int, str]):
+    """``{number: body}`` of the merged PRs, with the merge commit of each one whose listing names it.
+    ``unread`` says why the plan's history could not answer for a (row, number)."""
+
+    def __init__(self, bodies: Mapping[int, str], commits: Mapping[int, str]) -> None:
+        super().__init__(bodies)
+        self.commits = dict(commits)
+        self.unread: dict[tuple[str, int], str] = {}
+
+
+def _merge_commit(item: Mapping[str, object]) -> str:
+    commit = item.get("mergeCommit")
+    oid = commit.get("oid") if isinstance(commit, dict) else None
+    return oid if isinstance(oid, str) else ""
+
+
+def parse_merged(text: str, source: str) -> MergedPrs:
+    """``{number: body}`` of the MERGED PRs of a ``gh pr list --json number,body,state,mergeCommit`` listing. A PR
+    closed unmerged or still open never counts; an item without a known ``state`` is ``Unreadable``, never guessed."""
     listing = parse_listing(text, source)  # validates the JSON array, each number and body
     raw: object = json.loads(text)
     assert isinstance(raw, list)
@@ -167,11 +193,12 @@ def parse_merged(text: str, source: str) -> dict[int, str]:
     unknown = sorted(number for number, state in states.items() if state not in PR_STATES)
     if unknown:
         raise Unreadable(f"{source}: PR(s) {unknown} carry no state among {list(PR_STATES)}: a listing of merged "
-                         "PRs needs --json number,body,state")
-    return {number: body for number, body in listing.items() if states[number] == "MERGED"}
+                         "PRs needs --json number,body,state,mergeCommit")
+    commits = {item["number"]: _merge_commit(item) for item in raw}
+    return MergedPrs({number: body for number, body in listing.items() if states[number] == "MERGED"}, commits)
 
 
-def load_merged(path: Path) -> dict[int, str]:
+def load_merged(path: Path) -> MergedPrs:
     """The merged-PR listing a caller saved to ``path``."""
     try:
         return parse_merged(path.read_text(encoding="utf-8"), str(path))
@@ -179,7 +206,7 @@ def load_merged(path: Path) -> dict[int, str]:
         raise Unreadable(f"{path}: cannot read the merged-PR listing: {exc}") from exc
 
 
-def fetch_merged_prs(repo_root: Path) -> dict[int, str]:
+def fetch_merged_prs(repo_root: Path) -> MergedPrs:
     """The repository's merged PRs whose body mentions a programme, from ONE ``gh pr list`` search; any failure
     is ``Unreadable`` (the run reads UNREADABLE, never green)."""
     try:
@@ -191,7 +218,7 @@ def fetch_merged_prs(repo_root: Path) -> dict[int, str]:
     return parse_merged(result.stdout, "gh pr list --state merged")
 
 
-def merged_listing(repo_root: Path, saved: Path | None, search: bool) -> dict[int, str] | None:
+def merged_listing(repo_root: Path, saved: Path | None, search: bool) -> MergedPrs | None:
     """The merged PRs a run grades with: the ``saved`` listing when given (never searched then), else the live
     search when ``search``, else ``None`` (not read)."""
     if saved is not None:
@@ -216,7 +243,96 @@ def merged_unbuilt(ident: str, rows: Sequence[tuple[str, str]], merged: Mapping[
     """The keys of the ``todo``/``building`` (key, state) rows a merged PR names, each with one WARN in ``found``;
     empty when the merged PRs were not read (``None``)."""
     built = merged_rows(merged, ident) if merged is not None else {}
-    stale = [(key, built[key]) for key, state in rows if state in ("todo", "building") and key in built]
+    unread = merged.unread if isinstance(merged, MergedPrs) else {}
+    stale = [(key, built[key]) for key, state in rows if state in UNBUILT_STATES and key in built]
     found += [("WARN", f"{STALE_ROW}: {ident}/{key} merged as #{number}: record the row merged (pr: {number}) "
-                       "in the plan") for key, number in stale]
+                       f"in the plan, or write in the row what it left to do{unread.get((key, number), '')}")
+              for key, number in stale]
     return frozenset(key for key, _ in stale)
+
+
+def _unbuilt_spans(text: str) -> tuple[str, dict[str, tuple[int, int]]]:
+    """(programme id, ``{row id: (first, last) line of the file}``) of a plan's ``todo``/``building`` rows; no row
+    when the header has another shape, which the grading itself reports."""
+    try:
+        import yaml
+    except ImportError:  # yaml_load names the missing package when it reads the same header
+        return "", {}
+    try:
+        node = next(iter(yaml.compose_all(text, Loader=yaml.SafeLoader)), None)
+    except yaml.YAMLError:
+        return "", {}
+    programme = _fields(_fields(node).get("programme"))
+    prs = programme.get("prs")
+    spans: dict[str, tuple[int, int]] = {}
+    for row in prs.value if isinstance(prs, yaml.SequenceNode) else []:
+        fields = _fields(row)
+        if {"id", "state"} <= set(fields) and fields["state"].value in UNBUILT_STATES:
+            last = max(value.end_mark.line + (value.end_mark.column > 0) for value in fields.values())
+            spans[str(fields["id"].value)] = (row.start_mark.line + 1, last)
+    return str(programme["id"].value) if "id" in programme else "", spans
+
+
+def _fields(node: yaml.Node | None) -> dict[str, yaml.Node]:
+    return {str(key.value): value for key, value in node.value} if node is not None and node.id == "mapping" else {}
+
+
+def _changes_only_plans(repo_root: Path, commit: str, globs: Sequence[str]) -> bool:
+    """Whether ``commit`` brought nothing but plan files to the branch it is on: compared with its first parent, so a
+    merge commit counts all that its side branch brought. No parent to read is ``Unreadable``."""
+    names = _git(repo_root, ["diff-tree", "--name-only", "-r", "-z", f"{commit}^1", commit],
+                 f"cannot list the files of {commit}")
+    paths = [name.decode("utf-8", "surrogateescape") for name in names.split(b"\0") if name]
+    return bool(paths) and all(any(glob_match(path, pattern) for pattern in globs) for path in paths)
+
+
+def _is_ancestor(repo_root: Path, older: str, newer: str) -> bool:
+    result = subprocess.run(["git", "-C", str(repo_root), "merge-base", "--is-ancestor", older, newer],
+                            capture_output=True, text=True, check=False)
+    if result.returncode not in (0, 1):
+        raise Unreadable(f"cannot compare {older} with {newer}: {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def _written_since(repo_root: Path, ref: str | None, rel: str, span: tuple[int, int], merge: str,
+                   globs: Sequence[str]) -> bool:
+    """Whether a line of ``span`` was last written after the commit ``merge``, or by ``merge`` itself when it changed
+    nothing but plan files: a PR that also changed code built the row, whatever state it wrote there. A line not
+    committed yet (the worktree) is newer than every merge. Only first parents are followed, so a line that a merge
+    commit brought is that merge's, not its side branch's."""
+    if not merge:
+        raise Unreadable("the listing names no merge commit for it")
+    blame = _git(repo_root, ["blame", "--first-parent", "-w", "--porcelain", "-L", f"{span[0]},{span[1]}",
+                             *([ref] if ref else []), "--", rel], f"cannot read who wrote {rel}:{span[0]}")
+    writers = {line.split()[0] for line in blame.decode("utf-8", "replace").splitlines() if BLAMED.match(line)}
+    return any(not commit.strip("0") or (_changes_only_plans(repo_root, merge, globs) if commit == merge
+                                         else _is_ancestor(repo_root, merge, commit)) for commit in sorted(writers))
+
+
+def unrecorded(merged: MergedPrs | Mapping[int, str] | None, repo_root: Path, ref: str | None, globs: Sequence[str],
+               rel: str, text: str) -> Mapping[int, str] | None:
+    """``merged`` without the ``Programme: <id>/<row>`` lines that the plan ``rel`` (``text`` at ``ref``) already takes
+    into account, because the row was written since that merge. History that cannot be read (a shallow clone, a listing
+    without ``mergeCommit``, no git) keeps the line, and the row's WARN says why."""
+    if not merged:
+        return merged
+    ident, spans = _unbuilt_spans(text)
+    if not spans:
+        return merged
+    commits = merged.commits if isinstance(merged, MergedPrs) else {}
+    left = MergedPrs(merged, commits)
+    for number, body in merged.items():
+        for row in sorted(set(merged_rows({number: body}, ident)) & set(spans)):
+            try:
+                known = _written_since(repo_root, ref, rel, spans[row], commits.get(number, ""), globs)
+            except (Unreadable, OSError) as exc:
+                left.unread[row, number] = f" (whether the plan was written since that merge is not known: {exc})"
+                continue
+            if known:
+                left[number] = "\n".join(line for line in left[number].splitlines() if not _names(line, ident, row))
+    return left
+
+
+def _names(line: str, ident: str, row: str) -> bool:
+    found = MARKER.fullmatch(line.rstrip())
+    return found is not None and (found["id"], found["row"]) == (ident, row)

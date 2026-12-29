@@ -20,14 +20,11 @@
 #   REVIEW_SHA  — required. SHA being reviewed; echoed into the comment.
 #   GH_TOKEN    — required. Token used by `gh` to read diffs and post comments.
 #   AGENT_REVIEW_PRIMARY — optional reviewer override; defaults to the set head.
-#   AGENT_REVIEW_VERDICT_JSON_OUT — optional path to copy the NORMALIZED verdict
-#                 JSON to (the validated payload, with ``fix_proposal`` present
-#                 on EVERY finding, whatever its severity — null when the
-#                 reviewer supplied none; a proposal carries ``snippet``, the
-#                 exact change as code). Unset leaves the payload inside the
-#                 ephemeral workdir exactly as before; set it when a consumer
-#                 wants the fix proposals programmatically instead of by parsing
-#                 the verdict comment.
+#   AGENT_REVIEW_VERDICT_JSON_OUT — optional path to copy the NORMALIZED verdict JSON to: the validated payload, with
+#                 ``fix_proposal`` on EVERY finding (null when the reviewer supplied none; ``snippet`` in it is the
+#                 exact change as code). For a consumer that does not want to parse the verdict comment.
+#   AGENT_REVIEW_COMMENT_OUT — optional path the verdict comment is copied to INSTEAD of being posted; no verdict
+#                 status is posted either. The exit code still says PASS or FAIL.
 #   AGENT_REVIEW_REVIEWERS — WHO is in the cascade, in order. Space- or
 #                 comma-separated: codex, grok, claude, claude2, claude3, claude4,
 #                 claude-api (an Anthropic API key; always last, founders' decision 2026-12-18).
@@ -12179,6 +12176,9 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/fleet_claude_gate.py",
   "scripts/check_platform/fleet_claude_gate_reads.py",
   "scripts/check_platform/fleet_mirror.py",
+  "scripts/check_platform/followup_cost.py",
+  "scripts/check_platform/followup_cost_calls.py",
+  "scripts/check_platform/followup_cost_pushes.py",
   "scripts/check_platform/followup_drain_rows.py",
   "scripts/check_platform/gate_starvation.py",
   "scripts/check_platform/gate_starvation_config.py",
@@ -12226,6 +12226,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/guide/ci/review_mirror.md",
   "scripts/check_platform/guide/ci/runner_version.md",
   "scripts/check_platform/guide/ci/schedule_cadence.md",
+  "scripts/check_platform/guide/ci/schedule_results.md",
   "scripts/check_platform/guide/ci/secrets_box_row.md",
   "scripts/check_platform/guide/claude_reviews/claude_reviews.md",
   "scripts/check_platform/guide/claude_reviews/claude_reviews_request.md",
@@ -12413,6 +12414,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/schedule_cadence.py",
   "scripts/check_platform/schedule_cron.py",
   "scripts/check_platform/schedule_quiet.py",
+  "scripts/check_platform/schedule_results.py",
   "scripts/check_platform/scheduled_jobs.py",
   "scripts/check_platform/scheduled_jobs_config.py",
   "scripts/check_platform/scheduled_jobs_found.py",
@@ -12421,6 +12423,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/secrets_box_row.py",
   "scripts/check_platform/section_clock.py",
   "scripts/check_platform/sections.py",
+  "scripts/check_platform/session_review_watch.py",
   "scripts/check_platform/shards.py",
   "scripts/check_platform/shared_checkout.py",
   "scripts/check_platform/state_lock.py",
@@ -12931,6 +12934,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deferral_tracker_listing.py",
   "scripts/deferral_tracker_match.py",
   "scripts/deferral_tracker_probe.py",
+  "scripts/deferral_tracker_search.py",
   "scripts/dependency_audit/__init__.py",
   "scripts/dependency_audit/__main__.py",
   "scripts/dependency_audit/cli.py",
@@ -13086,6 +13090,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/function_size_cap_ledger.py",
   "scripts/function_size_cap_moves.py",
   "scripts/function_size_cap_relocations.py",
+  "scripts/function_size_cap_render.py",
   "scripts/function_size_cap_shell.py",
   "scripts/function_size_cap_tree.py",
   "scripts/gate-pytest-watchdog.sh",
@@ -13422,6 +13427,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/main_red_files.py",
   "scripts/main_red_issue.py",
   "scripts/main_red_junit.py",
+  "scripts/main_red_node_ids.py",
   "scripts/main_red_probe.py",
   "scripts/main_red_state.py",
   "scripts/medium_classes.py",
@@ -13723,7 +13729,19 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/server_merge_on_verdict.py",
   "scripts/session_review.py",
   "scripts/session_review_age.py",
+  "scripts/session_review_alarm.py",
+  "scripts/session_review_alarm_words.py",
   "scripts/session_review_answer.py",
+  "scripts/session_review_audit.py",
+  "scripts/session_review_audit_answers.py",
+  "scripts/session_review_audit_clock.py",
+  "scripts/session_review_audit_judge.py",
+  "scripts/session_review_audit_launch.py",
+  "scripts/session_review_audit_logs.py",
+  "scripts/session_review_audit_pass.py",
+  "scripts/session_review_audit_state.py",
+  "scripts/session_review_audit_undelivered.py",
+  "scripts/session_review_audit_versions.py",
   "scripts/session_review_brief.py",
   "scripts/session_review_budget.py",
   "scripts/session_review_check.py",
@@ -13738,6 +13756,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/session_review_git.py",
   "scripts/session_review_github.py",
   "scripts/session_review_kept.py",
+  "scripts/session_review_late.py",
+  "scripts/session_review_late_pass.py",
   "scripts/session_review_lend.py",
   "scripts/session_review_lent.py",
   "scripts/session_review_merge.py",
@@ -13749,8 +13769,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/session_review_reach.py",
   "scripts/session_review_ready.py",
   "scripts/session_review_records.py",
+  "scripts/session_review_reviewers.py",
   "scripts/session_review_run.py",
   "scripts/session_review_scene.py",
+  "scripts/session_review_standing.py",
   "scripts/session_review_submit.py",
   "scripts/session_review_unposted.py",
   "scripts/session_review_worktree.py",
@@ -19912,10 +19934,7 @@ done
 # link (see resolve_agent_review_job_id).
 resolve_agent_review_job_id
 
-# The machine-readable half of the verdict, for a consumer that wants the fix
-# proposals programmatically rather than by parsing the comment. Opt-in, and
-# LOUD on failure: a consumer that asked for this file and did not get it must
-# not read the absence as "there were no proposals".
+# LOUD on failure: a consumer that asked for this file and did not get it must not read "no proposals" into that.
 if [[ -n "${AGENT_REVIEW_VERDICT_JSON_OUT:-}" ]]; then
   if ! cp -- "$VERDICT_JSON" "$AGENT_REVIEW_VERDICT_JSON_OUT"; then
     die "failed to copy the verdict JSON '$VERDICT_JSON' to AGENT_REVIEW_VERDICT_JSON_OUT='${AGENT_REVIEW_VERDICT_JSON_OUT}'."
@@ -23428,7 +23447,11 @@ exit_path.write_text("1" if infra_result or overall_fail else "0")
 PY
 
 EXIT_CODE="$(cat "$EXIT_FILE")"
-
+# Before every step that posts: a second look at a merged change (docs/session-review.md) leaves nothing on it.
+if [[ -n "${AGENT_REVIEW_COMMENT_OUT:-}" ]]; then
+  cp -- "$COMMENT_FILE" "$AGENT_REVIEW_COMMENT_OUT" || die "failed to copy the verdict comment to AGENT_REVIEW_COMMENT_OUT='$AGENT_REVIEW_COMMENT_OUT'."
+  exit "$EXIT_CODE"
+fi
 rejudge_if_body_changed_during_review
 assert_review_sha_current "before posting comment"
 assert_no_flipflop_downgrade "$COMMENT_FILE"

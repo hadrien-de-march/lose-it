@@ -15,6 +15,7 @@ from session_review_check_repo import WEEK, Run
 from session_review_draw import History, decide, forced_reasons, known_texts
 from session_review_policy import server_only
 from session_review_scene import Scene, note, say, write_record
+from session_review_standing import CLEAN, results
 from session_review_unposted import unchanged
 
 
@@ -22,14 +23,16 @@ def undelivered(scene: Scene, runs: list[Run]) -> list[records.Start]:
     """Starts of this patch, or of the sessions of these runs and this branch, whose result never came. Beside a lent
     run, every lent start of the branch counts: a small change does not bury what an earlier lender left unsaid.
 
-    An abandon because the agent type was not loaded costs nothing: no reviewer ran.
+    An abandon because the agent type was not loaded costs nothing: no reviewer ran. An audit excuses a start only when
+    it found nothing hidden: ``missing`` is also what a finding that was held back is recorded as.
     """
     sessions = {run.session8 for run in (runs if scene.job.settings.lent else runs[:1])}
     beside_lent = any(run.lent for run in runs)
     known, patch = scene.job.records, scene.diff.patch_id[:12]
     branch = records.branch8(scene.job.branch)
     excused = {item.run_id for item in known.ends if item.reason}
-    excused |= {item.run_id for item in known.verdicts} | {item.run_id for item in known.audits}
+    excused |= {item.run_id for item in known.verdicts}
+    excused |= {run_id for run_id, audit in results(known.audits).items() if audit.result == CLEAN}
     mine = [start for start in known.starts if start.run_id not in excused and (
         start.patch12 == patch or (start.branch8 == branch and (
             start.session8 in sessions or (beside_lent and start.lent))))]
@@ -70,6 +73,11 @@ class Texts:
         return harness_text(run)[:8] in (self.lent if run.lent else self.own)
 
 
+def reviews_of(verdicts: Iterable[records.Verdict], session8: str) -> int:
+    """How many reviews of a session decided. By run: the comparison after a merge is a second record of one review."""
+    return len({item.run_id for item in verdicts if item.session8 == session8})
+
+
 def history(scene: Scene, runs: list[Run], lost: int, texts: Texts) -> History:
     """What the records say about the sessions of these runs; a text that ``known_harness_texts`` names counts too."""
     job, ids, read = scene.job, {run.run_id for run in runs}, scene.job.settings.known_harness_texts
@@ -79,7 +87,7 @@ def history(scene: Scene, runs: list[Run], lost: int, texts: Texts) -> History:
     kinds = {str(kind) for run in runs for kind in rows(run.evidence, "unknown_types")}
     severe = {item.id for run in runs for item in run.earlier if item.severity in SEVERE}
     return History(
-        session_reviews=min(sum(item.session8 == session for item in of_session) for session in sessions),
+        session_reviews=min(reviews_of(of_session, session) for session in sessions),
         recent_miss=any(item.agree == "miss" and item.at > job.now - WEEK for item in of_session),
         known_harness_text=all(harness_text(run) in read or texts.know(run) for run in runs),
         unknown_attachment_kinds=tuple(sorted(kinds)), undelivered=lost,

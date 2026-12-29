@@ -31,7 +31,7 @@ from deploy_evidence_config import EvidenceConfig
 
 from check_platform import api_budget, archive, archive_changes, archive_readers, gate_starvation
 from check_platform import gate_starvation_watch, gh_floor_stop, gh_throttle, kpi_config, kpi_schedule, live_reading
-from check_platform import machine_watch, main_red_watch, open_rows_ping, programme_ping
+from check_platform import machine_watch, main_red_watch, open_rows_ping, programme_ping, session_review_watch
 from check_platform import config as board_config
 from check_platform.answer_cache import RUN_SAVE_GAP
 from check_platform.api_ledger import run_order
@@ -229,7 +229,9 @@ def archive_run(ctx: Context, sections: dict[str, list[Row]]) -> str:
     """Publish this run as one completed reading; ``""`` or the named reason it could not be archived."""
     try:
         payload = {**board_payload(ctx, sections), "collector_sha": archive.collector_sha(ctx.repo_root)}
-        path = archive.write_archive(archive.directory(state_dir(ctx.board, ctx.home)), payload, datetime.now(UTC))
+        folder = live_reading.place(archive.directory(state_dir(ctx.board, ctx.home)), payload,
+                                    list(board_registry(SECTIONS, ctx.board.sections)))
+        path = archive.write_archive(folder, payload, datetime.now(UTC))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"check-platform --archive: the run was NOT archived: {exc}"
     print(f"check-platform --archive: archived {path}", file=sys.stderr)
@@ -273,10 +275,11 @@ def archive_tick(now: datetime, evidence: EvidenceConfig, board: board_config.Bo
 def tick_main(now: datetime, repo_root: Path) -> int:
     """``--archive-tick``: 0 when one reading was archived, 75 when deferred, 2 on a config or archive failure; then
     the programme-stall ping (``programme_ping.py``, row a4) and the starvation watch (``gate_starvation_watch.py``,
-    row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b) and the
-    three machine watches (:func:`_machine_watches`, row a33), last the daily notice of new open rows
-    (``open_rows_ping.py``), unless the archive deferred. The exit is the first FAILURE in that order; a deferral
-    (75) of one never hides a failure of the next."""
+    row a31, and ``ci_fixed_runner_idle``), then the main-red watch (``main_red_watch.py``, row n3b), the watch
+    on the audit of session reviews (``session_review_watch.py``) and the three machine watches
+    (:func:`_machine_watches`, row a33), last the daily notice of new open rows (``open_rows_ping.py``), unless the
+    archive deferred. The exit is the first FAILURE in that order; a deferral (75) of one never hides a failure of the
+    next."""
     try:
         evidence, board, settings = deploy_evidence_config.load(), board_config.load(), kpi_config.load()
         runner = pinned_gh(evidence.github_login)
@@ -298,9 +301,11 @@ def tick_main(now: datetime, repo_root: Path) -> int:
     red = main_red_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), Path(repo_root).resolve(),
                                     evidence.repo, board.room_listeners, runner,
                                     gate_starvation.when_in(board.timezone))
+    audit = session_review_watch.board_tick(state_dir(board, Path.home()), datetime.now(UTC), evidence.repo, board,
+                                            Path(repo_root))
     machines = _machine_watches(evidence, board, repo_root, runner)
     told = open_rows_ping.board_tick(state_dir(board, Path.home()), datetime.now(UTC), evidence.repo, board)
-    for watched in (ping, watch, red, *machines, told):
+    for watched in (ping, watch, red, audit, *machines, told):
         code = programme_ping.after_archive(code, watched)
     return code
 

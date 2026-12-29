@@ -106,6 +106,15 @@ OTHER_JOBS = (
         "ProcessType": "Interactive",
         **_LOGS,
     }, installer="scripts/schedule_catchup_backstop.py install"),
+    LaunchdJob("session-review-audit", "Compares each session review with the reviewer's own log on this Mac.", {
+        "Label": "com.hstack.session-review-audit.{owner_and_repo}",
+        "ProgramArguments": ["{python}", "{script}", "run"],
+        "EnvironmentVariables": {"HOME": "{home}", "PATH": "{path}"},
+        "StartInterval": 900,
+        "RunAtLoad": True,
+        "ProcessType": "Interactive",
+        **_LOGS,
+    }, installer="scripts/session_review_audit.py install"),
     LaunchdJob("issue-flow", "Runs the issue flow once an hour.", {
         "Label": "com.hstack.issue-flow.{repo_name}",
         "ProgramArguments": ["{python}", "{repo}/scripts/issue_flow", "--config", "{config}", "hourly"],

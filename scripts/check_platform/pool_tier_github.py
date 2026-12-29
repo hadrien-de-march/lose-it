@@ -7,11 +7,9 @@ Here every job of each sampled run counts, whoever served it.
 The tier of a GitHub job comes from the ledger, as before: the tier its records give the same ``(repository, job
 name)``. A job whose name the ledger never recorded in the window has no tier and is not counted.
 
-THE SAMPLE IS DESIGNED (hstack#5711; the plan is in ``pool_tier_sample``): the runs of the whole window are LISTED
-(cheap: 100 a page), the jobs of a stratified sample of them (K per member and 12-hour slice, spread evenly) and of
-every bulk candidate are READ. Listing and reading together stay within :data:`MAX_LIVE_CALLS` GitHub calls and half
-the section's deadline (``pool_tier_jobs.open_budget``) per board run. A sample that read everything it planned covers
-every slice and may grade PASS; one a read error or that budget cut short is TRUNCATED and never does.
+THE SAMPLE IS DESIGNED (hstack#5711; the plan is in ``pool_tier_sample``): every run of the window is LISTED, the jobs
+of some are READ, within :data:`MAX_LIVE_CALLS` GitHub calls and half the section's deadline (``open_budget``). One that
+read all it planned may grade PASS; one that a read error or that budget cut short is TRUNCATED and never does.
 
 A run's job pages GitHub answers with a 502, 503 or 504 at ``per_page=100`` are read again at a smaller page size
 (``pool_tier_jobs``); a run still unreadable is DROPPED BY NAME (:attr:`Sample.dropped`): it truncates the sample only
@@ -58,16 +56,20 @@ from check_platform.owner_reader import owner_json, owner_json_key, owner_json_u
 from check_platform.pool_tier_bulk import BulkRun, bulk_run, is_bulk, job_wait, started_jobs
 from check_platform.pool_tier_jobs import (
     JOB_PAGE_SIZES,
+    JOBS_JQ,
     UNREAD_ERRORS,
     CallBudgetExhausted,
     Unread,
     budget_text,
+    is_kept,
     jobs_path,
+    jobs_scope,
     listing_step,
     may_read,
     one_listing,
     open_budget,
     read_jobs,
+    reads_left,
     run_memo,
 )
 from check_platform.pool_tier_parts import read_slices
@@ -101,7 +103,6 @@ JOBS_TTL_SECONDS = CACHE_RETENTION_SECONDS
 #: make up a member's ~2,600 weekly runs carry a few jobs each, and a scheduled bulk workflow is a bulk CANDIDATE.
 UNREAD_BULK_EVENTS = ("workflow_dispatch",)
 RUNS_JQ = "{total_count, runs: [.workflow_runs[]|{id,run_attempt,event,created_at,status,path}]}"
-JOBS_JQ = "[.jobs[]|{name,created_at,started_at,completed_at,conclusion}]"
 #: ``(repository lowercased, job name)`` -> tier, from the ledger's tiered records.
 TierOf = dict[tuple[str, str], str]
 
@@ -261,7 +262,7 @@ def list_runs(ctx: Context, member: str, since: datetime, limit: int,
 
 def _fetcher(ctx: Context, member: str, limit: int) -> Callable[[str], object]:
     return immutable_pages(lambda path: _answer(ctx, member, path, JOBS_JQ, JOBS_TTL_SECONDS, limit),
-                           scope=f"{member}|{JOBS_JQ}")
+                           scope=jobs_scope(member))
 
 
 def _grade_run(sample: Sample, member: str, run: Run, tier_of: TierOf, jobs: list[dict[str, object]],
@@ -386,7 +387,7 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime) -> Sample:
         candidates.extend((member, run) for run in runs if is_bulk_candidate(run))
         every.extend((member, run) for run in runs)
     sample.unsettled.note(sample.listed, sample.truncated)
-    picks = recorded_picks(ctx.gh, strata, candidates, limit - ctx.gh.calls, sample.truncated)
+    picks = recorded_picks(ctx.gh, strata, candidates, is_kept, reads_left(ctx, limit), sample.truncated)
     picked, known = set(picks), set(candidates)
     order = [(member, run, (member, run) in picked) for member, run in candidates]
     order += [(member, run, True) for member, run in picks if (member, run) not in known]
