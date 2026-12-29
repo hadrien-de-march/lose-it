@@ -320,9 +320,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         # a perfectly good ``--limit`` was passed, because the default is built
         # whether or not it is used (hstack#1576).
         "--limit", type=int, default=None,
-        help="tracker search window; a search that fills it is refused, never truncated. "
-             "Defaults wide because the label and body-marker searches match issues that "
-             "are not trackers by design; raise HSTACK_DEFERRAL_AUDIT_LIMIT to widen it.",
+        help="how many issues each search asks for first (default 1000, or HSTACK_DEFERRAL_AUDIT_LIMIT). "
+             "From 1000 up, a search that fills it is read on until its end; below, it is refused, "
+             "never truncated.",
     )
     parser.add_argument(
         "--stale-days", type=int, default=14,

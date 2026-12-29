@@ -2,7 +2,8 @@
 
 * ``issues_followup_stock_flow``: open sections, and what opened and closed since a week ago. FAIL while they grow.
 * ``issues_followup_pickup``: the p50 and p90 age of the open sections per theme. FAIL over a theme's target.
-* ``issues_followup_cost``: the estimated AI % of the follow-ups merged since then, per closed section.
+* ``issues_followup_cost``: the AI % of the merged follow-ups per section they closed, read in this machine's
+  transcripts (:mod:`followup_cost`); where that cannot be, an estimate that says so and why.
 * ``issues_followup_unowned``: the trackers with old findings nobody works on (:mod:`drain_unowned`).
 * ``issues_deferral_chain``: how many times a section's findings were postponed in a row (:mod:`deferral_chain_row`).
 * ``issues_section_source_sha``: the sections whose Source SHA is cut short: no pickup claim can name them.
@@ -17,11 +18,12 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from check_platform import deferral_chain_row, drain_unowned
+from check_platform import deferral_chain_row, drain_unowned, followup_cost
 from check_platform.api_budget import budget_of
 from check_platform.context import Context, state_dir
 from check_platform.issue_flow_rows import _listing_reader, _permission_reader
@@ -164,10 +166,30 @@ def _merged_followups(ctx: Context, since: datetime) -> int:
 
 
 def _cost_target(settings: Settings) -> str:
-    return f"at most {settings.targets.percent_per_section:g} % of the weekly AI limit per closed section, estimated"
+    return f"at most {settings.targets.percent_per_section:g} % of the weekly AI limit per closed section"
 
 
 def _cost_row(ctx: Context, settings: Settings, reading: Reading, flow: Flow | None, first: datetime | None) -> Row:
+    """What a closed section cost, measured; else the estimate, which says why it is one."""
+    target = _cost_target(settings)
+    if not any((ctx.home / ".claude" / "projects").glob("**/*.jsonl")):  # before any question to GitHub
+        return Row(COST_ROW, SECTION, Status.UNMEASURED, "no session transcripts on this machine", target, (),
+                   "run the board where the sessions run: what a follow-up cost is read in their transcripts")
+    found = followup_cost.measure(ctx)
+    if isinstance(found, followup_cost.Cost):
+        over = found.each[1] > settings.targets.percent_per_section
+        action = (f"read why the dearest repairs named here took so long, and take whole batches of `{COMMAND}`: one "
+                  "follow-up for several sections costs one launch")
+        return Row(COST_ROW, SECTION, Status.FAIL if over else Status.PASS, found.value, target,
+                   found.evidence[:EVIDENCE_CAP], action if over else "")
+    row = _estimated_cost(ctx, settings, reading, flow, first)
+    return replace(row, value=f"{row.value}; not measured: {found.why}",
+                   evidence=(*row.evidence, *found.evidence)[:EVIDENCE_CAP])
+
+
+def _estimated_cost(ctx: Context, settings: Settings, reading: Reading, flow: Flow | None,
+                    first: datetime | None) -> Row:
+    """The merged follow-ups since the last snapshot a week old, each at the median cost of a launch."""
     target = _cost_target(settings)
     if flow is None:
         return _no_baseline(COST_ROW, ctx, first, "no closed section counted", target)

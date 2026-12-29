@@ -37,6 +37,8 @@ GhRunner = Callable[[Sequence[str]], str]
 LOCK_ROOT = Path.home() / ".hstack" / "deferral-claims"
 #: Seconds waited before each read of a section just posted: GitHub can answer a read from before its own write.
 READ_BACK_PAUSES = (0.0, 2.0, 5.0)
+#: Seconds a post that counted is still remembered: a listing or a timeline asked meanwhile can lack its tracker.
+REMEMBERED_SECONDS = 900
 
 
 @dataclass(frozen=True)
@@ -211,7 +213,10 @@ def shown(bodies: Sequence[str], section: str) -> bool:
 
 @dataclass(frozen=True)
 class PostRecord:
-    """Which tracker received this round's section, on disk from its post until a read settles where it counts.
+    """Which tracker received this round's section: on disk from its post until a read settles where it counts, and
+    :data:`REMEMBERED_SECONDS` more where it counts. The run that posted sees the section on its tracker, but GitHub
+    can still answer the next run with neither the tracker nor the section, and that run filed a second tracker for
+    the same round seven seconds later (QTP #29790 and #29791, 2026-12-28).
 
     The file lies beside the theme lock and is written and read under it, so every writer of this host and user (the
     janitor's deferral, the daemon, a run by hand) sees it: a re-run reads that tracker before it posts anything. A
@@ -220,31 +225,42 @@ class PostRecord:
 
     path: Path
     repo: str
+    theme: str
     parent: int
     sha: str
 
     @classmethod
     def of(cls, root: Path, *, repo: str, theme: str, parent: int, sha: str) -> PostRecord:
         key = hashlib.sha256(f"{repo.lower()}|{theme}|{parent}|{sha.lower()}".encode()).hexdigest()[:24]
-        return cls(root / f"posted-{key}.json", repo, parent, sha)
+        return cls(root / f"posted-{key}.json", repo, theme, parent, sha)
 
-    def pending(self) -> int | None:
-        """The tracker an earlier post still waits on, ``None`` without one; an unreadable record refuses."""
+    def _read(self) -> tuple[int, float | None] | None:
+        """The recorded tracker and when its section was first seen to count (``None``: not yet), or ``None`` without
+        a record; an unreadable one refuses."""
         try:
-            number = json.loads(self.path.read_text(encoding="utf-8"))["tracker"]
-            if type(number) is not int:
-                raise TypeError(f"tracker is {number!r}, not a number")
+            return _tracker_and_time(json.loads(self.path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise OrchestrateDeferError(
                 f"the record of a posted section, {self.path}, cannot be read ({exc!r}); nothing is posted: it names "
                 f"the tracker that may already hold parent #{self.parent} at Source SHA {self.sha[:12]}") from exc
-        return number
 
-    def write(self, number: int) -> None:
-        """Right after the post: tracker *number* received the section. Replaced whole, never half written."""
-        row = {"tracker": number, "repo": self.repo, "parent": self.parent, "source_sha": self.sha}
+    def pending(self) -> int | None:
+        """The tracker to read before any post: an earlier post still waits on it, or counted there a short time ago.
+        ``None`` without one."""
+        found = self._read()
+        return None if found is None or _is_past(found[1]) else found[0]
+
+    def write(self, number: int, *, counted: bool = False) -> None:
+        """Right after the post: tracker *number* received the section; *counted*, a read showed that it counts there.
+        The first such read sets the time, and no later one restarts it. Replaced whole, never half written."""
+        row: dict[str, object] = {"tracker": number, "repo": self.repo, "theme": self.theme, "parent": self.parent,
+                                  "source_sha": self.sha}
+        if counted:
+            found = self._read()
+            first = found[1] if found is not None and found[0] == number else None
+            row["counted_at"] = time.time() if first is None else first
         draft = self.path.with_suffix(".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -260,12 +276,48 @@ class PostRecord:
         self.path.unlink(missing_ok=True)
 
     def settle(self, number: int, read: Callable[[], bool | None]) -> bool:
-        """:func:`read_back`'s verdict on tracker *number*, which ends the record. A refusal keeps it, and so does a
-        read that failed."""
+        """:func:`read_back`'s verdict on tracker *number*: the record of a section that counts there is kept for its
+        time, that of one excluded there ends. A refusal keeps it as it is, and so does a read that failed."""
         landed = read_back(where=f"{self.repo}#{number}", parent=self.parent, sha=self.sha, read=read,
                            record=self.path)
-        self.clear()
+        if landed:
+            self.write(number, counted=True)
+        else:
+            self.clear()
+        self.drop_past()
         return landed
+
+    def drop_past(self) -> None:
+        """Remove the records of this repository and theme that are past their time. Another theme's lock is not held
+        here, so its records stay; one that cannot be read stays too, and its own round names it. One that cannot be
+        removed is named on stderr: the section landed all the same."""
+        for path in self.path.parent.glob("posted-*.json"):
+            try:
+                row = json.loads(path.read_text(encoding="utf-8"))
+                same = (str(row["repo"]).lower(), row["theme"]) == (self.repo.lower(), self.theme)
+                past = same and _is_past(_tracker_and_time(row)[1])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            try:
+                if past:
+                    path.unlink()
+            except OSError as exc:
+                print(f"theme tracker {self.repo}: the old record {path} cannot be removed: {exc}", file=sys.stderr)
+
+
+def _tracker_and_time(row: Mapping[str, object]) -> tuple[int, float | None]:
+    """The tracker a record's *row* names and when its section was first seen to count; any other shape raises."""
+    number, counted = row["tracker"], row.get("counted_at")
+    if type(number) is not int:
+        raise TypeError(f"tracker is {number!r}, not a number")
+    if counted is not None and (isinstance(counted, bool) or not isinstance(counted, (int, float))):
+        raise TypeError(f"counted_at is {counted!r}, not a time")
+    return number, counted
+
+
+def _is_past(counted: float | None) -> bool:
+    """Whether a section first seen to count at *counted* did so longer ago than it is remembered."""
+    return counted is not None and time.time() - counted > REMEMBERED_SECONDS
 
 
 def read_back(*, where: str, parent: int, sha: str, read: Callable[[], bool | None], record: Path) -> bool:

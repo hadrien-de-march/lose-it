@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # worktree-claim helpers: when an agent is OVER and when a caller may release a slot it does not stand in
-# (hstack#4316). Sourced by worktree-claim-clean.sh and worktree-claim-release.sh.
+# (hstack#4316). Sourced by worktree-claim-clean.sh and worktree-claim-release.sh. Also which slot a path names
+# (_path_is_in_worktree), for ``release`` and ``status``.
 #
 # Operator ruling 2026-11-14 ~15:05 Paris: a slot is released when its agent
 # ends, the reaper takes the CLEAN, PUSHED trees of finished agents (their PR may still be open: the branch stays
@@ -21,6 +22,20 @@
 ENDED_KEEP_REASON=""
 # A lock younger than this is a claim in progress, never an ended one (the same grace as _is_stale).
 ENDED_CLAIM_GRACE_SECONDS=30
+
+# 0 when the path $1 is the worktree $2 or lies inside it. Whole path components are compared, so ``imu-1`` never
+# names ``imu-10``, and an empty worktree names nothing. ``-ef`` compares the folder itself: a macOS disk opens a
+# folder under any letter case, so git's path of a worktree can differ from the one its claim recorded.
+_path_is_in_worktree() {
+  local at="$1" worktree="$2"
+  [[ -n "$worktree" ]] || return 1
+  while [[ -n "$at" ]]; do
+    [[ "$at" != "$worktree" && ! "$at" -ef "$worktree" ]] || return 0
+    [[ "$at" == */* ]] || return 1
+    at="${at%/*}"
+  done
+  return 1
+}
 
 # 0 when the lock records a session pid that is PROVEN gone; 1 otherwise (alive, unprovable, or not recorded).
 # The liveness tokens are _slot_session_pid_keep_reason's, so the two cannot disagree about what "alive" means.

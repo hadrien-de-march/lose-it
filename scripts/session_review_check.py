@@ -296,7 +296,8 @@ def main(argv: list[str]) -> int:
         check(home, read_scene(home, api, os.environ, time.time()))
     except Exception as error:  # any failure leaves the review to the server, and is said
         forget(home)
-        why = "no brief" if isinstance(error, briefs.BriefError) else f"checker crashed: {type(error).__name__}"
+        why = f"no brief for #{os.environ['PR_NUMBER']}" if isinstance(error, briefs.BriefError) \
+            else f"checker crashed: {type(error).__name__}"
         reason = f"{why}: {error}"
         say(f"{reason}; the server reviews as without it")
         write_record(api, os.environ["GITHUB_REPOSITORY"],

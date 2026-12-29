@@ -295,7 +295,10 @@ def check_own_change(root: Path, ledger_rel: str, base: str) -> list[str]:
     Read from the commit, never from the disk: a sparse checkout holds a part of the listed modules, and one that is
     only absent there would read as deleted."""
     start, changed = own_change(root, base)
-    head = read_base_ledger(root, "HEAD", ledger_rel) or load_head_ledger(root, ledger_rel)
+    head = read_base_ledger(root, "HEAD", ledger_rel)
+    if head is None:
+        raise LedgerError(f"`quality.{HOT_LEDGER_KEY}` names {ledger_rel}, which the commit at HEAD does not hold. "
+                          "Fix: commit it, or remove the key")
     before = read_base_ledger(root, start, ledger_rel) or {}
     own = {module: names for module, names in head.items() if module in changed or before.get(module) != names}
     with TemporaryDirectory(prefix="hot-test-modules-") as folder:

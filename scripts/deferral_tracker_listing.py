@@ -36,6 +36,7 @@ from deferral_tracker_match import (
     _CANDIDATE_LABELS,
     DuplicateCheckError,
     TrackerIssue,
+    parse_source_shas,
 )
 from gh_quota_deferral import spent_cause  # noqa: E402
 
@@ -124,6 +125,42 @@ def require_head_is_the_pr_head(repo: str, parent_pr: int, head: str) -> None:
             "(own_pr_review_state.py prints a 12-character ABBREVIATION in "
             "its rationale line — that is not a usable Source SHA.)"
         )
+
+
+def parent_head_note(repo: str, parent_pr: int, source_sha: str) -> str | None:
+    """For a PICKUP: where the parent stands when it left ``source_sha``, else ``None``.
+
+    A pickup keys on the SHA its tracker records. The parent often takes a commit after the deferral and then merges;
+    the finding stays as valid, and the parent's new head is on no tracker. A made-up SHA is refused by the pickup
+    itself, which finds it on no tracker. A parent that cannot be read raises: unread is not unmoved.
+    """
+    raw = run_gh(["api", f"repos/{repo}/pulls/{parent_pr}", "--jq", '[.head.sha, .state, (.merged_at // "")] | join("|")'])
+    fields = [field.strip().lower() for field in raw.split("|")]
+    if len(fields) != 3 or not fields[0] or not fields[1]:
+        raise DuplicateCheckError(f"could not read the head and state of parent PR #{parent_pr} in {repo} (got "
+                                  f"{raw.strip()!r}), so whether its finding still stands is not known.")
+    head, state, merged = fields
+    if merged:
+        return f"parent PR #{parent_pr} is merged (final head {head})"
+    if state != "open":
+        return (f"parent PR #{parent_pr} was closed without a merge (head {head}): check that the finding still applies "
+                "to main")
+    return None if head == source_sha else f"parent PR #{parent_pr} has moved on to {head}"
+
+
+def require_recorded_in_full(repo: str, issue: TrackerIssue, parent_pr: int, head: str, *, sealing: bool) -> None:
+    """For a PICKUP that *issue* covers: a stamp with only the beginning of a commit fits an invented one as well, so
+    such a stamp counts only while ``head`` is the parent's current head. A seal closes a section already posted, by
+    whatever stamp it has."""
+    stamps = ([section.source_sha for section in issue.theme.counted if section.parent == parent_pr]
+              if issue.theme is not None else parse_source_shas(issue.body))
+    if sealing or head in [stamp.lower() for stamp in stamps]:
+        return
+    try:
+        require_head_is_the_pr_head(repo, parent_pr, head)
+    except DuplicateCheckError as error:
+        raise DuplicateCheckError(f"tracker #{issue.number} records only the beginning of a commit for parent PR "
+                                  f"#{parent_pr}, which does not prove --head: {error}") from error
 
 
 def open_trackers(repo: str) -> list[TrackerIssue]:

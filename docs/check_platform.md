@@ -377,7 +377,9 @@ How fast the open sections of the theme trackers are picked up and closed. On by
 
 A tracker that cannot be read is named, and a row that would pass without it is UNKNOWN. A snapshot that cannot be written is the row `issues_followup_stock_flow_snapshot`.
 
-GitHub reads per run: the open-issue listing, one GraphQL call per 10 theme trackers and per 50 parents, one per 50 merged follow-ups. REST calls: at most 10, for the section authors' permissions and the voided sections.
+`issues_followup_cost` is measured on the machine where the sessions run (`followup_cost.py`). The calls made for a work folder belong to the change that this folder pushes next. The folders come from the push record (`pr_push.record_dir`) and the push service; the calls from the session transcripts, priced at the rate of the `retro` group. A follow-up whose folder or calls are not found is named, and leaves the quotient with its cost and its sections. While fewer than half of the week's follow-ups can be read the row keeps the estimate (merged follow-ups x `followup_drain.launch_percent`) and says why. The week is kept for 6 hours.
+
+GitHub reads per run: the open-issue listing, one GraphQL call per 10 theme trackers and per 50 parents, one per 50 merged follow-ups (measured: at least one per day of the week, a day that is over being asked once). REST calls: at most 10, for the section authors' permissions and the voided sections.
 
 ### `looked_after`
 
@@ -395,7 +397,7 @@ Rows: [`guide/github`](../scripts/check_platform/guide/github/).
 
 The kept readings are `github-growth-history.json` in the board's state directory: at most one sample an hour per number, nine days. With no sample near a day or a week ago the row says so.
 
-GitHub calls on a cold cache: 11 REST calls, and 3 GraphQL points plus 1 per 100 open PRs (at most 13; that listing costs nothing here when an earlier section of the run read it), under the section's own allowances; an hourly board spends about 64 REST calls and at most 56 points a day. Branches come from one `git ls-remote`, files from local git. A run after a failed page reads only the missing ones, and the first artifact page again.
+GitHub calls on a cold cache: 11 REST calls, 2 more for each run window that GitHub's ceiling makes it count in halves (at most 45), and 3 GraphQL points plus 1 per 100 open PRs (at most 13; that listing costs nothing here when an earlier section of the run read it), under the section's own allowances; an hourly board spends about 64 REST calls and at most 56 points a day. Branches come from one `git ls-remote`, files from local git. A run after a failed page reads only the missing ones, and the first artifact page again.
 
 The knobs are a top-level block of `.hstack.yaml`, read from the checkout the board runs in; an unknown key or a malformed value makes the section one UNKNOWN row naming it:
 
@@ -487,6 +489,11 @@ The "kpi" answer is ONE deterministic read of the board's archive, never a live 
   told, so a job green and red again between two ticks is told again. A failed post is retried by the next tick (exit 1), an
   unreadable issue or state file posts nothing (exit 2), and a held `main-red.lock` defers (75). It is off, said on
   stderr, without a room listener or without the workflow.
+- Then `session_review_watch.py` tells the same member once when the job that compares session reviews with their logs
+  (`docs/session-review.md`, "The audit") has not run for 2 hours, seen by two ticks at least 30 minutes apart, and once
+  when it runs again. `<state_dir>/session-review-watch.json` remembers it. A failed post is retried by the next tick
+  (exit 1), an unreadable file posts nothing (exit 2), a held `session-review-watch.lock` defers (75). It is off where
+  that job never ran, without a room listener, and while `review.session.mode` is `off` in the checkout.
 - Then the same tick posts the machines not used as declared (module `machine_watch.py`): the `machine_use/*` and
   `machines_undeclared_use` rows, graded again from the stored measures, to the machine's `owner`, else
   `actor_budgets.machines.notify_member`, in the room of the FIRST `check_platform.room_listeners` entry, or in the
@@ -621,7 +628,8 @@ check_platform:
   anything but a non-empty list of rows is ONE UNKNOWN row, `<name>_section`, naming the module and the cause;
   the other sections still run.
 - A row that needs `--live` reads NA or UNMEASURED without it and names `--live` in its value: the board then shows its
-  newest live answer for 30 hours. `scripts/check-platform --live --archive --section <name>` renews one section. Leave
+  newest live answer for 30 hours. `scripts/check-platform --live --archive --section <name>` renews one section;
+  that reading is archived apart (`renewed-sections/`), so `--kpi`, `--evolution` and `--open` keep the whole board. Leave
   `--live` out of the value of a row whose old answer says nothing, such as the age of a capture.
 - A row id names one row of the whole board. A built-in row that reads NA here gives way to a declared row of the
   same id: it says that the board does not measure this in this repository, and the section does.

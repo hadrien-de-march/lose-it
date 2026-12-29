@@ -32,15 +32,15 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main_red_attribution import Attribution, LandedChange, Outcome, ProbeDiagnostic, ProbeResult
-from main_red_attribution import failing_node_ids as parse_failing_node_ids
 from main_red_attribution_report import already_posted, render_comment
 from main_red_bisect import attribute, declined
+from main_red_node_ids import NO_READABLE_NAME, read_failing_names
 from main_red_probe import (
     JobLogUnavailableError,
     failing_job_log,
@@ -186,20 +186,24 @@ def _range_to_bisect(red: RedRun, good_sha: str | None, repo_root: Path) -> tupl
 def attribution_for(
     args: argparse.Namespace, red: RedRun, good_sha: str | None, candidates: tuple[LandedChange, ...]
 ) -> tuple[Attribution, Sequence[ProbeDiagnostic]]:
-    """Attribute the red, or refuse it by name. A missing log is a refusal, never a crash."""
+    """Attribute the red, or refuse it by name. A missing log and a log without one readable name are refusals, never a
+    crash; an unreadable line beside readable ones is named after the reason."""
     try:
         log_text = failing_job_log(repo=args.repo, run_id=red.run_id)
     except JobLogUnavailableError as exc:
         print(f"main-red-attribute: {Outcome.LOG_UNAVAILABLE.value} -- {exc}")
         return declined(Outcome.LOG_UNAVAILABLE, exc.refusal_reason(), candidates), ()
-    node_ids = list(parse_failing_node_ids(log_text))
+    names = read_failing_names(log_text)
+    if names.note and not names.node_ids:
+        return declined(Outcome.PROBE_UNSOUND, NO_READABLE_NAME + names.note, candidates), ()
+    node_ids = list(names.node_ids)
     runner = make_probe(
         repo_root=Path(args.repo_root).resolve(), node_ids=node_ids,
         pytest_command=shlex.split(args.pytest_command), rel_rootdir=args.rootdir,
         timeout_seconds=args.probe_timeout_seconds,
     )
     result = attribute(candidates=candidates, node_ids=node_ids, bad_sha=red.head_sha, good_sha=good_sha, probe=runner)
-    return result, runner.diagnostics
+    return replace(result, reason=result.reason + names.note), runner.diagnostics
 
 
 def build_parser() -> argparse.ArgumentParser:

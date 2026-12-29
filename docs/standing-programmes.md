@@ -244,10 +244,22 @@ programme reads STALLED although the row landed (a consumer counted three such f
 check also reads the MERGED PRs whose body carries `Programme: <id>/<row>`:
 
 * A `todo` or `building` row that a merged PR names is built: it no longer counts as unbuilt, and the check prints
-  one `WARN ... plan row stale: <id>/<row> merged as #<N>: record the row merged (pr: <N>) in the plan` instead
-  of STALLED. The rows after it are graded as before, so the programme still stalls when its NEXT row has nothing
-  in flight. `standing_programmes_kpi.py` prints the same WARN line, as it does every other WARN (a programme
-  with no owner, for example): the first 10, then how many are not shown and on which programmes.
+  one `WARN ... plan row stale: <id>/<row> merged as #<N>: record the row merged (pr: <N>) in the plan, or write in
+  the row what it left to do` instead of STALLED. The rows after it are graded as before, so the programme still
+  stalls when its NEXT row has nothing in flight. `standing_programmes_kpi.py` prints the same WARN line, as it does
+  every other WARN (a programme with no owner, for example): the first 10, then how many are not shown and on which
+  programmes.
+* **A row written since that merge is not stale.** The plan then already takes the PR into account: the row says
+  what the PR left to do, or its id names new work (`release-next` after a release). The row counts as unbuilt
+  again, so its programme can read STALLED where it had a WARN. The check compares commits, not times: `git blame`
+  of the row's lines on the graded ref names a commit that comes after the PR's merge commit. It follows first
+  parents, so a repository that merges without squashing reads the same.
+  * When the row was last written by that PR itself, the PR built it (the WARN stays), unless the PR changed nothing
+    but plan files: such a PR records the plan and builds nothing.
+  * When the history cannot answer (a shallow clone, a merge the clone has not fetched, a saved listing without
+    `mergeCommit`, no git), the WARN stays and says why.
+  * What this cannot see: a row whose text was edited after its last PR while its state was forgotten. It reads
+    unbuilt, not stale.
 * Only an exact match counts: the same `programme.id`, the same row id, the line alone and whole. A PR closed
   unmerged or still open never marks a row; a `Programme: <id>` line without a row marks none.
 * Rows in other states keep their own grading (`open`, `deferred` and `operational` rows are not marked).
@@ -255,7 +267,7 @@ check also reads the MERGED PRs whose body carries `Programme: <id>/<row>`:
   pages), made only when the check reads the open PRs from `gh` too:
 
   ```
-  gh pr list --state merged --search 'Programme in:body sort:created-desc' --limit 500 --json number,body,state
+  gh pr list --state merged --search 'Programme in:body sort:created-desc' --limit 500 --json number,body,state,mergeCommit
   ```
 
   `--merged-prs-file` takes a listing saved with exactly that command and replaces the search in every mode,

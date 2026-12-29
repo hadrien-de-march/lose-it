@@ -98,20 +98,14 @@ class GuardedMergeFixture:
 
 def _seed_advisory_base_ref(repo: Path, branch: str = "main") -> None:
     """Give ``repo`` an ``origin/<branch>`` ref whose ``.hstack.yaml`` marks
-    MEDIUM findings advisory (``review.medium_blocks_merge: false``), matching
-    real CI where the base branch is fetched.
+    MEDIUM findings advisory (``review.medium_blocks_merge: false``), and an
+    ``origin`` that holds that branch, as every real checkout has. The size gate
+    is off there: the scenarios' heads are no commits it could measure.
 
-    ``guarded-gh-pr-merge.sh``'s ``resolve_medium_blocks_merge`` reads the base
-    branch config via ``git show origin/<branch>:.hstack.yaml`` — never the PR
-    working tree (hstack#1331) — and, hardened in #1351/#1357, refuses LOUD when
-    an existing base ref is unreadable rather than silently disabling an
-    opted-in gate. A fixture repo with only a working-tree ``.hstack.yaml`` and
-    no ``origin/<branch>`` therefore trips that ``base-ref-unreadable`` refusal
-    before the scenario behaviour runs; this ref supplies the base config.
-
-    The base commit is built with git plumbing so the caller's working tree and
-    index are never touched — the gate reads the committed blob, independent of
-    whatever ``.hstack.yaml`` the fixture wrote for ``resolve_env_var_prefix``.
+    ``guarded-gh-pr-merge.sh`` reads the base config from ``origin/<branch>``,
+    never the PR working tree (hstack#1331), and refuses when it cannot (#1351,
+    #1357). The commit is built with git plumbing, so the caller's working tree
+    and index stay as they are.
     """
 
     def _git(*args: str, stdin: str | None = None) -> str:
@@ -128,7 +122,8 @@ def _seed_advisory_base_ref(repo: Path, branch: str = "main") -> None:
     blob = _git(
         "hash-object", "-w", "--stdin",
         # #4230 defaults the rule on; these scenarios exercise the legacy gate.
-        stdin="fast_platform: false\nreview:\n  medium_blocks_merge: false\n",
+        stdin="fast_platform: false\nreview:\n  medium_blocks_merge: false\n"
+              "quality:\n  size_merge_gate: false\n",
     ).strip()
     tree = _git("mktree", stdin=f"100644 blob {blob}\t.hstack.yaml\n").strip()
     commit = _git(
@@ -138,6 +133,10 @@ def _seed_advisory_base_ref(repo: Path, branch: str = "main") -> None:
         "-m", "test base ref: advisory review.medium_blocks_merge",
     ).strip()
     _git("update-ref", f"refs/remotes/origin/{branch}", commit)
+    bare = repo.parent / f"{repo.name}-origin.git"
+    _git("init", "-q", "--bare", str(bare))
+    _git("--git-dir", str(bare), "fetch", "-q", str(repo), f"refs/remotes/origin/{branch}:refs/heads/{branch}")
+    _git("remote", "add", "origin", str(bare))
 
 
 def seed_finding_aware_merge_guard_repo(

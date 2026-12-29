@@ -113,6 +113,7 @@ from deferral_duplicate_report import (
     report_restamp_candidates,
 )
 from deferral_tracker_listing import (  # noqa: F401 — re-exported API
+    parent_head_note,
     require_head_is_the_pr_head,
     resolve_repo,
     run_gh,
@@ -200,8 +201,7 @@ _OPTIONS: tuple[tuple[str, dict[str, object]], ...] = (
     }),
     ("--seal-pr", {"type": int, "default": 0, "help": "PICKUP of a THEME tracker: your follow-up PR; seals the "
                    "tracker (`**Sealed by:** #<it>`) only when its Sections: names every open section"}),
-    ("--head", {"required": True, "help": "the parent head SHA the deferral stamps; with --seal-pr, the section's "
-                "own **Source SHA:**"}),
+    ("--head", {"required": True, "help": "the parent's current head; with --resolving, the tracker's **Source SHA:**"}),
     ("--repo", {"default": "", "help": "owner/name (default: current)"}),
     *owner_cli.OWNER_OPTIONS,
     ("--release", {
@@ -377,12 +377,13 @@ def main(argv: list[str] | None = None) -> int:
             return _release(repo, args.pr, head, args.claim_token)
         if args.heartbeat:
             return owner_cli.run_heartbeat(deferral_claim, repo, args, head)
-        # Filing and pickup key on the CURRENT head: probe it before either. A seal closes a section already
-        # posted, which keeps its own stamp when the parent moves on: check_pickup refuses any other SHA.
-        if not args.seal_pr:
-            require_head_is_the_pr_head(repo, args.pr, head)
+        # A pickup keys on the SHA its tracker records, also when the parent moved on or merged: check_pickup
+        # refuses any other. Filing keys on the CURRENT head.
         if args.resolving:
+            if not args.seal_pr and (note := parent_head_note(repo, args.pr, head)):
+                print(f"check_deferral_duplicate: INFO — {note}; the pickup keys on {head}.", file=sys.stderr)
             return _check_pickup(repo, args.pr, head, args.resolving, *((args.seal_pr,) if args.seal_pr else ()))
+        require_head_is_the_pr_head(repo, args.pr, head)
         return _check(repo, args.pr, head, owner=owner_cli.filing_owner(args, deferral_claim))
     except (DuplicateCheckError, deferral_claim.ClaimStoreError, gh_read_route.GhRouteError) as exc:
         print(f"check_deferral_duplicate: FAILED — {exc}", file=sys.stderr)

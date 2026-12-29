@@ -5,11 +5,12 @@ run's jobs can never fit the board's GitHub call budget (hstack#5711). The sampl
 
 * the window is divided into fixed slices of :data:`SLICE_HOURS` hours, aligned to the epoch (so a slice's runs
   listing has the same request path from one board run to the next and its cached pages keep serving);
-* per member and slice, at most K runs are read, picked EVENLY across the slice's runs by creation time, never the
-  newest first. K is the largest value up to :data:`RUNS_PER_SLICE` whose reads fit the call budget left after the
-  listings (:func:`fit_plan`), so every member and every slice of the window is represented;
-* the reads go round by round (every stratum's first pick, then every second pick, ...), so a budget that runs out
-  halfway still leaves every slice sampled;
+* per member and slice, up to :data:`RUNS_PER_SLICE` runs are read, in a random order that never changes
+  (:func:`drawn`), so the runs one board run read are the ones the next board run wants;
+* the reads go round by round (every stratum's first pick, then every second pick, ...): the first round is planned
+  whole, so every member and every slice is represented, the later ones as far as the pages that GitHub must be ASKED
+  for fit the budget (:func:`plan`). A page kept from an earlier board run costs nothing. It was counted as a call until
+  2026-12-28: some 2,900 kept bulk candidates held every slice at one run, and ``quality`` was graded on two jobs;
 * every BULK CANDIDATE (:func:`is_bulk_candidate`) is read besides, first: a bulk run is rare, graded on its own row
   and never allowed to hide behind the sampling.
 
@@ -19,7 +20,9 @@ No GitHub call is made here; :func:`recorded_picks` alone touches the board's ca
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+import hashlib
+import heapq
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -29,7 +32,7 @@ from check_platform.rows import MeasureError
 
 #: Hours of one slice of the window. Epoch-aligned: 7 days span 14 or 15 slices (the two ends are partial).
 SLICE_HOURS = 12
-#: The most runs read per member and slice; the budget can lower it (:func:`fit_plan`), never raise it.
+#: The most runs read per member and slice; a board run without room for them reads fewer (:func:`plan`).
 RUNS_PER_SLICE = 6
 #: Workflow files whose ``workflow_dispatch`` or ``schedule`` runs are bulk candidates: the after-batch full proof
 #: queues every shard at once. Matched on the file name of the run's ``path``, whatever the member repository.
@@ -100,43 +103,40 @@ def by_slice(runs: Iterable[Run]) -> dict[int, list[Run]]:
     return groups
 
 
-def pick_evenly(runs: Sequence[Run], count: int) -> list[Run]:
-    """``count`` runs spread evenly over ``runs``: the middle of each of ``count`` equal parts; all when fewer."""
-    total = len(runs)
-    if count >= total:
-        return list(runs)
-    return [runs[(2 * part + 1) * total // (2 * count)] for part in range(count)]
+def drawn(runs: Sequence[Run], count: int) -> list[Run]:
+    """``count`` runs in the order of their ids' digests, all when fewer: a random draw that every board run repeats.
+    The draw of k runs is the start of a longer one, and a run that joins the slice displaces at most one. A slice read
+    whole keeps that order too: the plan can stop after its first run, which may not be the newest by rule."""
+    return heapq.nsmallest(count, runs, key=lambda run: hashlib.sha256(str(run.id).encode()).digest())
 
 
-def plan(strata: dict[tuple[str, int], list[Run]], count: int) -> list[tuple[str, Run]]:
-    """``(member, run)`` in reading order: round by round, each round one pick of every stratum (member, slice)."""
-    picks = {key: pick_evenly(runs, count) for key, runs in strata.items()}
+def plan(strata: dict[tuple[str, int], list[Run]], known: Collection[tuple[str, Run]],
+         kept: Callable[[tuple[str, Run]], bool], budget: int) -> list[tuple[str, Run]]:
+    """``(member, run)`` in reading order: round by round, each round one more run of every stratum (member, slice).
+    A later round takes a run whose jobs are not ``kept`` only while the runs to ask GitHub for stay within ``budget``;
+    the ``known`` bulk candidates count first (a candidate the sample also picks is one read, not two). The first round
+    is planned whole: a budget too small even for that runs dry and the sample says so."""
+    draws = {key: drawn(runs, RUNS_PER_SLICE) for key, runs in sorted(strata.items())}
+    asked = {item for item in known if not kept(item)}
     order: list[tuple[str, Run]] = []
-    for rank in range(count):
-        order.extend((member, picks[(member, index)][rank])
-                     for member, index in sorted(picks) if rank < len(picks[(member, index)]))
+    for rank in range(RUNS_PER_SLICE):
+        for item in [(member, runs[rank]) for (member, _index), runs in draws.items() if rank < len(runs)]:
+            if item not in asked and not kept(item):
+                if rank and len(asked) >= budget:
+                    continue
+                asked.add(item)
+            order.append(item)
     return order
 
 
-def fit_plan(strata: dict[tuple[str, int], list[Run]], known: Collection[tuple[str, Run]],
-             budget: int) -> list[tuple[str, Run]]:
-    """The :func:`plan` of the largest K up to :data:`RUNS_PER_SLICE` whose DISTINCT reads, the picks together with
-    the ``known`` bulk candidates (a candidate the sample also picks is one read, not two), fit ``budget`` calls (one
-    page of jobs per run). At least K = 1: a budget too small even for that runs dry and the sample says so."""
-    for count in range(RUNS_PER_SLICE, 1, -1):
-        order = plan(strata, count)
-        if len(set(known).union(order)) <= budget:
-            return order
-    return plan(strata, 1)
-
-
 def recorded_picks(gh: GhReader, strata: dict[tuple[str, int], list[Run]], known: Collection[tuple[str, Run]],
-                   budget: int, truncated: list[str]) -> list[tuple[str, Run]]:
-    """The :func:`fit_plan` of this board run, recorded; an offline replay reads the recorded one instead of planning
+                   kept: Callable[[tuple[str, Run]], bool], budget: int,
+                   truncated: list[str]) -> list[tuple[str, Run]]:
+    """The :func:`plan` of this board run, recorded; an offline replay reads the recorded one instead of planning
     again: runs have left the window since and it has another budget, so its own plan would pick runs whose jobs were
     never read. A pick that left the window is dropped, and a slice left without any is named in ``truncated``."""
     key = "tier-wait:picks"
-    saved = gh.remember(key, -1.0, lambda: [[member, run.id] for member, run in fit_plan(strata, known, budget)])
+    saved = gh.remember(key, -1.0, lambda: [[member, run.id] for member, run in plan(strata, known, kept, budget)])
     if not isinstance(saved, list) or not all(
             isinstance(item, list) and [type(part) for part in item] == [str, int] for item in saved):
         raise MeasureError(f"read the cached {key}", f"expected [member, run id] pairs, got {str(saved)[:200]}")

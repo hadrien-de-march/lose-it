@@ -23,6 +23,10 @@ A changed path is skipped only when ALL of these hold:
   Those are exactly the cases where
   ``check_managed_drift.sh`` re-renders and byte-verifies the ledger, so a
   non-sync PR cannot exempt its own file by writing it into the ledger.
+  When a setting of ``.hstack.yaml`` changed and ``hstack_version`` did not,
+  a new or changed entry counts once that same script, run here by
+  ``function_size_cap_render.py``, has proved the head the exact render of
+  the pinned tag (hstack#7873).
 
 CONSUMER vs HSTACK ITSELF
 =========================
@@ -45,6 +49,7 @@ from pathlib import Path
 
 from function_size_cap_config import KnobError
 from function_size_cap_git import WORKING_TREE, _untracked_files, changed_paths, paths_in_revision, read_revision
+from function_size_cap_render import rendered_by_a_setting
 
 #: The ledger ``hstack sync`` writes (``hstack.conflict.HASHES_FILENAME``).
 LEDGER_PATH = ".hstack-rendered-hashes.json"
@@ -160,13 +165,15 @@ def verified_managed_paths(
             )
         return frozenset()
     trusted = _trusted_entries(repo_root, base, head, head_ledger, required=required)
+    has_base = _exists(repo_root, base, LEDGER_PATH)  # a first ledger is an adoption, never a changed setting
     skipped: set[str] = set()
     candidates = sorted(set(paths)) if paths is not None else _candidates(repo_root, base, head)
     present = None if head == WORKING_TREE else paths_in_revision(repo_root, head)  # one listing, not one per path
     for path in candidates:
         if path not in head_ledger or not (_exists(repo_root, head, path) if present is None else path in present):
             continue
-        if path in trusted and hashlib.sha256(_blob_bytes(repo_root, head, path)).hexdigest() == trusted[path]:
+        exact = hashlib.sha256(_blob_bytes(repo_root, head, path)).hexdigest() == head_ledger[path]
+        if exact and (path in trusted or (has_base and rendered_by_a_setting(repo_root, base, head))):
             skipped.add(path)
         else:
             notes.append(f"{path} is in {LEDGER_PATH} but not a verified byte-exact render here; it stays gated")

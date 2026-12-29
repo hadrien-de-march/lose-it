@@ -14,11 +14,11 @@ is judged by its own version, its own way out for an urgent repair included: the
 ``--head``, the pull request's text (the ``body`` of the JSON on stdin) as ``PR_BODY``.
 
 NOTHING OF THE PULL REQUEST RUNS OR IS CHECKED OUT. The check reads git objects, from the merge base with a freshly
-fetched base branch to the head. No answer (a failed fetch, a crash, a timeout) refuses this attempt and says so.
-Four cases have nothing to judge and pass with a NOTE: no check in this repository, a preflight run outside any git
-checkout (the guarded merge needs one, and judges), no ``origin`` to read from, and a base branch whose ``.hstack.yaml``
-says ``quality.size_merge_gate: false``. When the check itself is broken on the base, its repair merges from the
-repair's own checkout, whose check works.
+fetched base branch to the head. No answer (no check beside this script, no ``origin`` to read the base from, a failed
+fetch, a crash, a timeout) refuses this attempt and says so. Two cases have nothing to judge and pass with a NOTE: a
+preflight run outside any git checkout (the guarded merge needs one, and judges), and a base branch whose
+``.hstack.yaml`` says ``quality.size_merge_gate: false``. When the check itself is missing or broken on the base, its
+repair merges from the repair's own checkout, whose check works.
 
 ONE RUN PER HEAD. ``size_check_answer.py`` keeps the answer, so the guarded merge after a preflight, and each later
 attempt, does not measure again.
@@ -124,13 +124,13 @@ def _fresh_base(request: Request) -> Iterator[str]:
 
 
 def judge(request: Request) -> Answer:
-    if not CHECK.is_file():
-        raise NothingToJudge(f"{CHECK} is missing")
     request = request._replace(root=_checkout(request.root))
     if "origin" not in _git(request.root, "remote").split():
-        raise NothingToJudge("this checkout has no origin")
+        raise NoAnswer(f"the checkout at {request.root} has no origin to read {request.base_branch} from")
     with _fresh_base(request) as ref:
         _refuse_nothing_when_switched_off(request.root, ref)
+        if not CHECK.is_file():
+            raise NoAnswer(f"{CHECK} is missing; `hstack sync` writes it")
         _fetch_head(request)
         base = _git(request.root, "merge-base", ref, request.head)
     return answer_for(request.root, base, request.head, request.body, seconds=CHECK_SECONDS)

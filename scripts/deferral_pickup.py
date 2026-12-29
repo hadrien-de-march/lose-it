@@ -96,11 +96,9 @@ def assert_tracker_covers_deferral(
 ) -> None:
     """Refuse unless the named issue really is THIS deferral's tracker.
 
-    Without this the pickup mode would answer a question about whatever issue
-    number happened to be typed — and a mistyped ``--resolving`` would come
-    back green ("nobody owns #1234") while the real tracker sat assigned to
-    someone else. The same fail-closed reasoning as ``_validate_head``: an
-    argument that cannot be confirmed is not permission to proceed.
+    Without this the pickup mode would answer a question about whatever issue number happened to be typed — and a
+    mistyped ``--resolving`` would come back green ("nobody owns #1234") while the real tracker sat assigned to someone
+    else. The same fail-closed reasoning as ``_validate_head``: an argument that cannot be confirmed is not permission.
 
     Re-stamped trackers are covered: ``parse_source_shas`` returns EVERY stamp
     in the body, including the old one quoted in a re-stamp note. A theme
@@ -329,6 +327,7 @@ def check_pickup(*, repo: str, issue_number: int, parent_pr: int, head: str, sea
     tracker = fetch_tracker(repo, issue_number)
     issue = listing.with_theme_state(repo, as_tracker_issue(tracker, issue_number))
     assert_tracker_covers_deferral(issue, parent_pr=parent_pr, head=head, repo=repo)
+    listing.require_recorded_in_full(repo, issue, parent_pr, head, sealing=bool(seal_pr))
     if seal_pr and issue.theme is None:
         raise PickupCheckError(f"--seal-pr seals a THEME tracker; #{issue_number} is a per-parent tracker")
 
@@ -381,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="May I WORK this deferred-MEDIUM tracker (and seal a theme one)?")
     parser.add_argument("--resolving", "--issue", type=int, required=True, help="the tracker's issue number")
     parser.add_argument("--pr", type=int, required=True, help="the parent PR the deferral came from")
-    parser.add_argument("--head", required=True, help="the parent's head; with --seal-pr, the section's Source SHA")
+    parser.add_argument("--head", required=True, help="the **Source SHA:** the tracker records")
     parser.add_argument("--seal-pr", type=int, default=0, help="your follow-up PR: seals a theme tracker it closes")
     parser.add_argument("--repo", default="", help="owner/name (default: current)")
     args = parser.parse_args(argv)

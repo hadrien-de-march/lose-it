@@ -39,110 +39,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
-FAILED_ANCHOR_RE = re.compile(r"(?:^|\s)FAILED\s+")
-r"""Where a ``FAILED <nodeid>`` entry starts in pytest's short summary.
-
-Not anchored at the start of the line: a job log line arrives prefixed with the
-job name, step name and an ISO timestamp, so ``^FAILED`` would match nothing in
-the very logs this reads. The node id itself is NOT part of this pattern — it
-is recovered by :func:`_scan_node_id`, a bracket-depth scan rather than a
-regex, because no fixed-nesting regex can preserve a pytest parameter's
-contents. ``\S+::\S+`` (the original form) stopped at the first space and
-captured ``test_x[foo`` out of ``test_x[foo bar]``, which then probes as a
-nonexistent test, reads back as ``UNRUNNABLE`` and blocks the attribution of a
-failure the log named correctly. Widening it to allow
-ONE level of bracket nesting (``test_x[a-[1, 2]]``) still truncated
-``test_x[foo::bar baz]`` to ``test_x[foo::bar`` (the ``::`` inside the
-parameter was read as a node separator) and ``test_x[foo]bar]`` to
-``test_x[foo]`` (a value containing a literal ``]`` closed the match early) —
-both are real pytest parameter shapes, since pytest never escapes a
-parametrize id's own repr.
-"""
-
-
-LINE_BOUNDARY = "\r\n"
-"""Characters that END a node-id scan whatever its bracket depth.
-
-A node id never spans lines — that is a fact about pytest's grammar, not a
-tolerance — so the scan stops here even mid-bracket. Without this bound an
-unmatched ``[`` keeps depth above zero forever and every subsequent newline is
-just more whitespace, so ONE malformed line swallows the entire remainder of
-the job log into a single bogus id. The old
-fixed-nesting regex could not run past a line; a scan can, so the bound has to
-be written down.
-"""
-
-
-def _scan_node_id(text: str, start: int) -> tuple[str, bool]:
-    """The node id beginning at ``start``, found by SCANNING, not matching.
-
-    Returns ``(token, unterminated)``: the scanned text, and whether the scan
-    ended with an open bracket still unclosed.
-
-    A node id ends at the first whitespace character encountered while its
-    bracket depth is back to zero, at a LINE BOUNDARY whatever the depth, or at
-    the end of ``text``. Depth counts ``[`` against ``]``, clamped at zero so
-    that a parameter value which itself contains an unmatched ``]``
-    (``test_x[foo]bar]``) is read as an ordinary character rather than driving
-    the count negative and ending the scan early — the failure mode a
-    fixed-nesting regex could not avoid, because it treats every bracket as
-    structural. A space is only a boundary OUTSIDE brackets: inside them
-    (``test_x[foo bar]``) it is part of the opaque parameter, and once depth
-    returns to zero pytest's own ``- AssertionError: ...`` tail starts with a
-    space, so it is correctly excluded without special-casing it. The suffix's
-    contents are never interpreted — only whitespace, line boundaries and
-    bracket depth decide where it ends.
-
-    An unmatched ``[`` is reported rather than resolved. Truncating such a
-    token at the newline and returning it quietly would swap an unbounded
-    over-read for a confidently WRONG id, which probes as ``UNRUNNABLE`` and
-    blocks or misattributes the red — the class this scan exists to
-    prevent. The caller surfaces it, naming the line.
-    """
-    depth = 0
-    pos = start
-    length = len(text)
-    while pos < length:
-        char = text[pos]
-        if char in LINE_BOUNDARY:
-            break
-        if char == "[":
-            depth += 1
-        elif char == "]":
-            depth = max(depth - 1, 0)
-        elif char.isspace() and depth == 0:
-            break
-        pos += 1
-    return text[start:pos], depth > 0
-
-
-UNBALANCED_BRACKET = (
-    "pytest short-summary line has an unbalanced '[' in its node id, so the "
-    "scan reached the end of the line with a bracket still open and "
-    "cannot tell where the id ends: {token!r} (in line {line!r}). Refusing to "
-    "return a truncated id: probing the wrong node reads back as UNRUNNABLE "
-    "and blocks or misattributes the red."
-)
-"""Loud refusal for a node id whose bracket never closes on its own line."""
-
-AMBIGUOUS_PARAM_END = (
-    "pytest short-summary line carries a parameterized node id {token!r} and "
-    "its remainder {tail!r} contains another '] - ', so the id may end at that "
-    "later bracket instead (a parameter id may hold ']' and ' - '): {line!r}. "
-    "Refusing to return it: the text alone cannot say which ']' closes the id, "
-    "and a shorter id may name a DIFFERENT test, so bisecting on it attributes "
-    "the red to the wrong PR."
-)
-
-AMBIGUOUS_TAIL = (
-    "pytest short-summary line continues after the scanned node id with "
-    "{tail!r}, which is not the end of the line, pytest's ' - ' separator or another FAILED "
-    "entry, so a parameter id holding '] ' was cut short: {token!r} (in "
-    "line {line!r}). Refusing to return it: a shorter id may name a DIFFERENT "
-    "test, and bisecting on that one attributes the red to the wrong PR."
-)
-"""Loud refusal for a node id the line does not delimit unambiguously."""
-
 PR_NUMBER_RE = re.compile(r"\(#(\d+)\)")
 """GitHub's ``(#N)`` suffix on a squashed or merged commit subject.
 
@@ -293,55 +189,6 @@ Probe = Callable[[str], ProbeResult]
 """Run the failing node ids at one commit SHA and say what happened."""
 
 
-def failing_node_ids(log_text: str) -> tuple[str, ...]:
-    """Every ``FAILED <nodeid>`` in a job log, deduplicated, in log order.
-
-    ``::`` is REQUIRED in the scanned token so that prose containing the word
-    FAILED (e.g. "the deploy gate FAILED because ...") cannot contribute a
-    phantom node id — a bare word has no ``::`` and is silently skipped. That
-    same filter runs BEFORE the unbalanced-bracket refusal below, so ordinary
-    prose carrying a stray ``[`` is still prose and not a hard failure; only a
-    token that would otherwise be RETURNED as a node id can raise.
-
-    Raises:
-        ValueError: a ``::``-bearing token whose ``[`` never closes before the
-            end of its line, or one followed by anything but the end of the
-            line, pytest's `` - `` separator or the next ``FAILED``. Returning either would
-            hand the driver a truncated id, which may be a DIFFERENT test.
-    """
-    seen: dict[str, None] = {}
-    for match in FAILED_ANCHOR_RE.finditer(log_text):
-        node_id, unterminated = _scan_node_id(log_text, match.end())
-        if "::" not in node_id:
-            continue
-        refusal = _delimiting_refusal(log_text, match, node_id, unterminated)
-        if refusal is not None:
-            raise ValueError(refusal)
-        seen.setdefault(node_id, None)
-    return tuple(seen)
-
-
-def _delimiting_refusal(
-    log_text: str, match: re.Match[str], node_id: str, unterminated: bool,
-) -> str | None:
-    """Why ``node_id`` cannot be trusted as the WHOLE id on its line, or ``None``."""
-    line_start = log_text.rfind("\n", 0, match.end()) + 1
-    line_end = log_text.find("\n", match.end())
-    line = log_text[line_start:] if line_end < 0 else log_text[line_start:line_end]
-    if unterminated:
-        return UNBALANCED_BRACKET.format(token=node_id, line=line)
-    tail = line[match.end() - line_start + len(node_id):].rstrip("\r")
-    if tail.strip() and not tail.startswith((" - ", " FAILED ")):
-        return AMBIGUOUS_TAIL.format(tail=tail, token=node_id, line=line)
-    # A later "] - " is another place where pytest's own separator could
-    # follow the id's closing bracket, so the line has two readings and the
-    # text cannot choose. A ']' elsewhere in the message (assert [1] == [2])
-    # is not followed by the separator and stays part of the message.
-    if node_id.endswith("]") and "] - " in tail:
-        return AMBIGUOUS_PARAM_END.format(tail=tail, token=node_id, line=line)
-    return None
-
-
 def parse_pr_number(subject: str) -> int | None:
     """The PR number GitHub appended to a landed commit subject, if any."""
     matches = PR_NUMBER_RE.findall(subject)
@@ -381,7 +228,6 @@ class ProbeUnsoundError(RuntimeError):
 
 
 
-
 __all__ = [
     "MAX_DIAGNOSTIC_CHARS",
     "Attribution",
@@ -391,8 +237,6 @@ __all__ = [
     "ProbeDiagnostic",
     "ProbeResult",
     "ProbeUnsoundError",
-    "UNBALANCED_BRACKET",
-    "failing_node_ids",
     "parse_first_parent_log",
     "parse_pr_number",
     "tail",

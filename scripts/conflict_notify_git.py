@@ -108,12 +108,13 @@ def _reading(checkout: Path, base: str, head: str) -> tuple[tuple[str, ...], Rea
 
 
 def _since_change(checkout: Path, base: str, head_sha: str, files: tuple[str, ...], read: Reader) -> Conflict:
-    """The conflict, counted from the oldest base commit since which it has been of ``read``'s kind without a break."""
+    """The conflict, counted from the oldest base commit since which it has been of ``read``'s kind without a break.
+    The caller has read the tip itself, so the walk begins at the commit before it."""
     fork = git(checkout, "merge-base", base_ref(base), head_sha).strip()
     revs = git(checkout, "rev-list", "--first-parent", f"--max-count={MAX_CANDIDATES}",
                f"{fork}..{base_ref(base)}").split()
     start = base_ref(base)
-    for rev in revs:
+    for rev in revs[1:]:
         seen, kind = _reading(checkout, rev, head_sha)
         if not seen or kind is not read:
             return _dated(checkout, base, head_sha, files, start)

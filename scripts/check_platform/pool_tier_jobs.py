@@ -19,7 +19,8 @@ run (a listing reread, another section) asks for it, and the same-page retries o
 THE SAMPLE HAS A TIME LIMIT BESIDE ITS CALL LIMIT (:func:`open_budget`, :func:`may_read`): :data:`TIME_SHARE` of the
 section's deadline. On 2026-12-27 its 400 calls took 11 minutes on a loaded host, the section passed its 15 minutes and
 all 57 rows of ``ci`` were lost. Past either limit the sample is truncated and says which limit ended it; the pages it
-read are cached, so the next board run reads on from there.
+read are cached, so the next board run reads on from there. What the sample PLANS to ask for stays under both limits
+(:func:`reads_left`), and a run whose page is kept is not asked for (:func:`is_kept`).
 
 A run a board run could not read (:class:`Unread`: refused by the call budget, a 404, dropped) leaves no page in the
 cache. What happened to it is kept instead, so an offline replay names it again and grades the runs that were read.
@@ -36,9 +37,11 @@ from dataclasses import dataclass, field
 from weakref import WeakKeyDictionary
 
 from check_platform.context import Context, GhReader, as_list
+from check_platform.gh_immutable_cache import shared
 from check_platform.pool_tier_sample import Run
 from check_platform.rows import GitHubNotFound, MeasureError, OfflineMiss
 
+JOBS_JQ = "[.jobs[]|{name,created_at,started_at,completed_at,conclusion}]"
 #: Page sizes tried in order; the first one the run's job pages answer at wins.
 JOB_PAGE_SIZES = (100, 30, 10)
 MAX_JOBS = 1000
@@ -185,10 +188,12 @@ class Unread:
 @dataclass
 class RunMemo:
     """What one board run learnt about job pages: the runs it dropped (``(member, id, attempt)`` -> why), the
-    same-page retries it may still spend and the instant its sample stops reading (:data:`monotonic`)."""
+    same-page retries it may still spend, the reader's calls when its sample began and the instant that sample stops
+    reading (:data:`monotonic`)."""
 
     unreadable: dict[tuple[str, int, int], str] = field(default_factory=dict)
     retries_left: int = RETRIES_PER_RUN
+    opened_at: int = 0
     stop_at: float = math.inf
 
 
@@ -210,8 +215,20 @@ def budget_text(ctx: Context, calls: int) -> str:
 
 def open_budget(ctx: Context, calls: int) -> int:
     """The sample begins: its time runs from now, and it may read until the reader's count is the one returned."""
-    run_memo(ctx.gh).stop_at = monotonic() + sample_seconds(ctx)
+    memo = run_memo(ctx.gh)
+    memo.opened_at, memo.stop_at = ctx.gh.calls, monotonic() + sample_seconds(ctx)
     return ctx.gh.calls + calls
+
+
+def reads_left(ctx: Context, limit: int) -> int:
+    """How many runs the sample may plan to ask GitHub for once its listings are read: what is left of its calls and,
+    at the pace of the calls it made so far, of its time. One part in five stays free, for the runs of several pages
+    and for retries: a plan cut on its way is a truncated sample."""
+    memo, left = run_memo(ctx.gh), limit - ctx.gh.calls
+    made, seconds = ctx.gh.calls - memo.opened_at, memo.stop_at - monotonic()
+    if made and (spent := sample_seconds(ctx) - seconds) > 0:
+        left = min(left, int(seconds * made / spent))
+    return left * 4 // 5
 
 
 def may_read(ctx: Context, limit: int, path: str) -> None:
@@ -224,6 +241,18 @@ def may_read(ctx: Context, limit: int, path: str) -> None:
 
 def jobs_path(member: str, run: Run, page: int, size: int = JOB_PAGE_SIZES[0]) -> str:
     return f"repos/{member}/actions/runs/{run.id}/attempts/{run.attempt}/jobs?per_page={size}&page={page}"
+
+
+def jobs_scope(member: str) -> str:
+    """What a kept job page depends on beside its path (``gh_immutable_cache.immutable_pages``)."""
+    return f"{member}|{JOBS_JQ}"
+
+
+def is_kept(item: tuple[str, Run]) -> bool:
+    """Whether the host's shared store holds the first job page of ``(member, run)``, at any page size."""
+    member, run = item
+    return any(shared().path_of(f"{jobs_scope(member)}|{jobs_path(member, run, 1, size)}").exists()
+               for size in JOB_PAGE_SIZES)
 
 
 def server_status(exc: MeasureError) -> int | None:

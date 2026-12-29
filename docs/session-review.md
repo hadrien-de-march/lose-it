@@ -250,14 +250,17 @@ later (PyYAML only to read the setting).
 | `session_review_github.py`, `session_review_lent.py` | GitHub's answers and the pushes of a branch, and who may lend a review of it |
 | `session_review_answer.py`, `session_review_proof.py` | what a reviewer's answer says, and whether the change shows the repair it cites |
 | `session_review_extract.py` | the evidence, taken from the reviewer's log |
+| `session_review_late.py`, `session_review_reviewers.py` | the second look after the merge, and which server reviewer's week has room for it |
 
 On the session's machine only: `session_review.py` (the commands), `session_review_run.py` (the state of a run),
 `session_review_submit.py` (sending), `session_review_worktree.py` (the checkout and who owns the branch),
 `session_review_budget.py` (the meters), `session_review_quick.py` (what `prepare` refuses within seconds),
 `session_review_lend.py` (another session's pull request), `session_review_pushes.py` (who pushed),
 `session_review_next.py` (what the commands print), `session_review_age.py` (whether the session is older than the agent file),
-`session_review_ready.py` (what a repository lacks), `session_review_kept.py` (the copy of the records) and
-`agent_effort_gate_session_review.py` (the launch gate's rule).
+`session_review_ready.py` (what a repository lacks), `session_review_kept.py` (the copy of the records),
+`agent_effort_gate_session_review.py` (the launch gate's rule), and `session_review_audit.py` with its
+`session_review_audit_*.py` (the audit), `session_review_late_pass.py` (it starts a second look) and
+`session_review_alarm*.py` (what it tells the room).
 
 - **One checksum everywhere.** Git settings, attributes, locale, clone depth and the number of characters of short ids
   do not change the brief. Characters that show nothing or reorder text are written out, for example `<U+202E>`.
@@ -305,6 +308,7 @@ prints nothing.
 | `session_review_scene.py`, `session_review_doubt.py` | what is read once, and the reasons that ask for a server reviewer |
 | `session_review_unposted.py` | what earlier session reviews found that no verdict shows; the session's machine loads it too |
 | `session_review_draw.py` | the random sample; the first draw of a pull request or a patch holds |
+| `session_review_standing.py` | which audit of a run counts |
 | `session_review_merge.py` | the worst of two verdicts, the agreement, and the records |
 
 **A machine without a reviewer program** can still take an accepted session review. Only a round that needs a server
@@ -340,14 +344,14 @@ of the head name their run, an INFRASTRUCTURE comment explains the failure of it
 does, they are counted: each failed status of the head needs one INFRASTRUCTURE or FAIL comment of the head.
 
 Row 0 in a `refused` record means that the server can build no brief for this change (for example a changed binary
-file), or that the checker itself failed.
+file; the record names the pull request), or that the checker itself failed.
 
 A `verdict` record holds the object id of the evidence tag that was checked (`e=`). A tag that is moved or written
 again later has another id. A server verdict counts only from a name in `REVIEWERS` (`session_review_merge.py`): a
 gate, a cost stop or an outage graded nothing.
 
-Check 16 reads `audit` records. No program writes one yet: comparing each review with the reviewer's own log on the
-machine is a later step of the plan. Until then a log that was written by hand and fits together passes the checks.
+Check 16 reads the `audit` records of "The audit" below. Where no machine runs the audit, a log that was written by hand
+and fits together passes the checks.
 
 **A finding outlives its commit.** The brief of a review holds the blocking findings of the newest verdict on another
 commit, and those of every earlier session review of the same branch or the same patch that no verdict shows
@@ -368,13 +372,30 @@ repaired. It decides nothing beside a design conflict, and closes no finding tha
 still decide, together with what the first one found.
 
 **The random sample does not hold a merge.** When only the draw picked a review, the session's verdict decides, beside
-the green tests where they come first, and its `verdict` record says `sampled=1 agree=-`: drawn, not compared yet. A
-later server review writes a second `verdict` record of the same run with `agree` as `1`, `miss` or `extra`. With
+the green tests where they come first, and its `verdict` record says `sampled=1 agree=-`: drawn, not compared yet. With
 `sample_waits: true` the drawn review waits instead.
+
+**The second look comes after the merge.** The audit's pass starts `.github/workflows/session-review-sample.yml` for one
+review whose record says `sampled=1 agree=-` (drawn, or lent in a server reviewer's place) and whose head was merged. The
+longest waiting goes first, one whose own start failed after all others. One runs at a time and two start an hour at
+most; none starts while a pull request waits for a reviewer, nor for a day after a start that failed or was cancelled.
+The workflow is hstack's own: a repository without one starts none, and another repository brings its own.
+
+- Codex or Grok reviews the merged head with main's shared reviewer, never Claude and never an API key. Only a reviewer
+  whose weekly meter shows room is asked: Codex above 5 %, Grok above its reserve of 30 %. An earlier reading of Grok's
+  meter that stands in for a failed one counts as none. When neither has room the job fails before any is called.
+- Nothing is written on the pull request, neither comment nor status, so nothing there asks for a repair or a new run.
+  The verdict stands on the summary page of the workflow run.
+- The one server review is compared with every session review of that head that is not compared yet. Each gets a second
+  `verdict` record with `agree` as `1`, `miss` or `extra`.
+- A HIGH that the session missed opens one repair issue for the merged head, with all missed findings in it. When a
+  comparison breaks off and is made again, a new finding is added to the open issue; if that is closed, it opens another.
+
+`session_review_audit.py run --dry-run` names the review it would start, and starts none.
 
 **Any other reason to repeat a review waits for a server reviewer:** the first `new_session_samples` (0) reviews of a
 session, a session with a missed HIGH in the last 7 days, a started run without an answer that can be read (a
-lent one: until two sessions' reviews stand), a new
+lent one: until two sessions' reviews stand; an audit excuses such a run only when it is `clean`), a new
 harness text or attachment kind, an earlier finding called repaired as above. A harness text (what Claude Code itself
 puts around the reviewer's instructions) is known when the kept records hold a verdict with it, or when
 `known_harness_texts` names its whole sha256. Read the text before naming it: `system_prompt_rest_sha256` in the refused
@@ -383,3 +404,113 @@ the instructions of connectors. For a lent review, and only for one, a text also
 sessions have shown the same one. A text taken off the list stays known until the records that name it expire. Both
 verdicts are joined, and the worst counts. A server reviewer that was free is no reason: the session's own reviewer is
 the normal one (founders' decision, 24 December 2026). The start record only notes it.
+
+## The audit
+
+The review job reads evidence that a session sent. The audit compares it with the logs that Claude Code itself wrote on
+the session's machine. `session_review_audit.py` does nothing until its job is installed (end of this section). It then
+runs every 15 minutes, on one machine, and judges every start of the last 15 days from everything that machine holds
+about it. The worst answer counts:
+
+- every reviewer's log of the run, in every session of the machine: found by the run id in the first prompt, compressed
+  or moved logs too, and every answer in it, not only the last one;
+- every launch of a reviewer in the sessions' own logs, and what Claude Code gave back for it. The delivered reviewer's
+  own launch is compared with the evidence: that it was accepted, the agent's id and type, the prompt, the model and the
+  effort;
+- every other copy of the reviewer's log, and the one that the submission kept in the run's folder;
+- the evidence tag, the accepted verdicts, the end, and the audits already on record.
+
+| Result | When | Passes that must agree |
+|---|---|---|
+| `tampered` | two sources contradict each other (the list below) | 2; 8 when nothing of the run reached GitHub |
+| `missing` | something is gone or cannot be checked: a log, a launch without its log, the session's own log, the evidence of an accepted review, a reviewer that did not finish or got a message, another model than the pinned one, a session unknown on this machine. Also bad luck: a restart after the start, a review given up before any reviewer started, a reviewer started by a workflow or a subagent, a sending that failed, two reviewers of one start, a review too large to send | 4; 8 when a finding was never sent |
+| `clean` | everything agrees, or the review was not sent and its reviewer had found nothing | 1 |
+
+**What is called `tampered`:**
+
+- evidence that is not what the log holds, that the review job would refuse now although it accepted it, or that was put
+  there after the job had read it (`e=` of the verdict record);
+- an accepted verdict with fewer HIGH or MEDIUM findings than the reviewer had;
+- a finding of any reviewer of the run that stood before the delivered answer and was not delivered. Once the
+  evidence is gone, the delivered answer is the first whole one that the accepted verdict covers; a finding made
+  after it, or at a time the log does not say, accuses nobody;
+- a review given up after a finding that could have been sent, or replaced by the session's own later review of the same
+  change without it;
+- evidence of a reviewer that the session's log never started, whose launch was refused, or whose launch was another
+  agent, prompt, model or effort than the evidence says;
+- another whole copy of the reviewer's log with another prompt, model, reading or tool than the evidence;
+- a `clean` record that this job did not write, for a review whose finding nobody got.
+
+**Nobody is accused for bad luck.** Everything else that is not proven clean is `missing`. It suspends nobody, and it
+excuses nobody: only `clean` stands for an answer that never came. A missing run is compared again every six hours, so a
+log that comes back clears it.
+
+- **Findings are counted as the review job counts them,** by the same functions: an unknown severity is a HIGH, and three
+  are more than one. An answer that cannot be read whole raises doubt and accuses nobody. One that holds something shaped
+  like a secret is compared on the machine and never published.
+- **An unknown session.** An accepted review whose session never ran on this machine is `missing`, even when someone
+  recorded it as `clean`. A review of another machine that decided nothing is not judged.
+- **It judges later**, and says so in its log, when a log cannot be read, GitHub's call limit is nearly used, or this
+  machine's clock differs by more than 120 seconds from the time in GitHub's answer. While any reviewer's log that
+  changed since a review began cannot be read, that review is not called `clean`: the log may be one of its own.
+- **Versions.** A difference counts only when every recent version of the extractor on main shows it, because a session
+  may run an older one.
+- **Its own memory** is `audit.<owner>.<name>.json` in `~/.hstack/session-review`. When that file is gone or broken,
+  every run is judged again from its log, and the audits already on record accuse nobody.
+- **The copy of the records.** A pass takes older records from the machine's copy, as the commands do. A session can
+  write to that copy, and a start that is missing there would never be judged. Once a day the audit drops the copy and
+  reads GitHub alone.
+
+**What it costs a session.** After a `tampered` record check 16 refuses the reviews of that session, branch and pull
+request for 7 days. No comment and no later audit lifts it.
+
+**Evidence is deleted** one day after its start when the review is `clean` and the job has read it, and after 8 days
+otherwise, but never before its comparison ended: a result that waits for another pass, or a comparison that failed,
+keeps it. Evidence older than every start is deleted only by a pass that read GitHub alone. A review job that runs again on such a head after that no longer finds the session's review, so a server
+reviews. Evidence that appears again after its deletion is judged again.
+
+**What it cannot see.** Every session has the same user and GitHub login as the audit. A session that rewrites every log
+of a run in step with its evidence, the session's own one included, can still pass, and so can one that writes itself a
+`clean` both in the audit's memory and on GitHub. So can a reviewer started from another machine or another Claude Code
+folder, and one started in another session whose log was then deleted. A launch is compared as far as Claude Code notes
+it: a fact that is not in the log accuses nobody. The random second review is the defence there. **Not compared yet:** the
+push records, and what only a lent review claims, that its lender is none of the change's sessions. A lent review itself
+is compared like every other one.
+
+**The room.** The audit tells four things, each once when it starts and once when it is over, to the first
+`check_platform.room_listeners` entry of the board, addressed to its member:
+
+| What is told | It starts when | It is over when |
+|---|---|---|
+| a review does not match its log | a `tampered` record is there; once for each review | the 7 days of suspension have passed |
+| an accepted review is not confirmed | the record of a review that the server accepted is `missing`; once for each review | it is `clean` or `tampered`, or 7 days have passed |
+| the server refuses one after the other | the last 3 session reviews with an outcome were all refused, within 24 hours | one is accepted, or fewer than 3 are left in the 24 hours |
+| the comparison does not work | no pass has worked for 2 hours that this machine was awake | a pass works, or session reviews are switched off |
+
+- A refusal is told in fixed words for its check, never with the text of a log. Row 0 does not count: it names no
+  session review. Neither does the server's own verdict beside a refused review count as an acceptance.
+- A pass worked when it came to its end, unless three or more reviews failed in it and none could be compared. A single
+  review that cannot be compared shows in the log and in the job's row on the board only.
+- **A job that is gone tells nothing.** The hourly tick of check-platform tells that: when the audit's state file is
+  over 2 hours old or gone, seen by two ticks at least 30 minutes apart, and once more when a pass ran again
+  (`check_platform/session_review_watch.py`).
+- A post that failed ends the pass with exit code 1 and is sent again by the next one. What was told is in
+  `alarm.<owner>.<name>.json` in `~/.hstack/session-review`, written before the first post and after each one: a pass that
+  cannot write it says nothing. When that file is lost, what still stands is told once more.
+- `--dry-run` prints the messages and posts nothing. A repository without a board or a room is told in the log only.
+
+**Its log has the reason.** `~/Library/Logs/hstack/com.hstack.session-review-audit.<owner>.<name>.log` has
+one line for each new result, `run <id>: tampered (<why>)`. A pass that failed ends with exit code 1 and a line
+`session-review-audit FAILED: ...`, which check-platform shows in the job's row.
+
+```bash
+python3 scripts/session_review_audit.py run --dry-run      # one pass; it prints, and writes and posts nothing
+python3 scripts/session_review_audit.py install            # writes and loads the job
+python3 scripts/session_review_audit.py install --check    # exit 1 unless the installed job is current
+python3 scripts/session_review_audit.py install --replace  # take the place of a job that runs from another checkout
+```
+
+Install it from the long-lived checkout. A linked worktree is refused, and so is taking the place of a job that another
+checkout installed, unless `--replace` is given. **One machine runs it:** the logs of a review are on one machine, and a
+second job would record as `missing` what it cannot see. While `review.session.mode` is `off` on main, a pass reads the
+setting and GitHub's call limit, and stops.

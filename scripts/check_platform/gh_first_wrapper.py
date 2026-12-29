@@ -6,8 +6,12 @@ reads the pin of a consumer's remote main, so one forgotten checkout can serve t
 was three releases old with three files copied in by hand, and the reads a later release sends as the host's App were
 still spent on the user's allowance.
 
-* UNMEASURED when no wrapper answers first: a scheduled board runs on the system's PATH, which says nothing about the
-  one the sessions use, so the row asks for a run from a session;
+A scheduled board runs on the system's PATH, which says nothing about the one the sessions use. It asks a fresh shell of
+the user for its PATH then: an interactive login shell, as a terminal starts one, because a zsh that is not interactive
+skips ``~/.zshrc``, where ``hstack shell-install`` writes unless it is told another file.
+
+* UNMEASURED when no wrapper answers first in either PATH, though this checkout has one: a session may still put it
+  there by itself, so the row asks for a run from a session;
 * NA when it is an hstack checkout that is not behind (it runs ahead of its releases), or when the trusted hstack
   source does not know its release yet;
 * WARN when a helper file (``*.py``: the same bytes in every repository) differs from the release its ``.hstack.yaml``
@@ -21,6 +25,8 @@ still spent on the user's allowance.
 from __future__ import annotations
 
 import hashlib
+import os
+import pwd
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -28,7 +34,7 @@ from typing import Final
 
 from check_platform.consumer_census import Hstack, git_text, read_hstack, trusted_hstack
 from check_platform.consumers import local_pin, staled
-from check_platform.context import Context, guarded
+from check_platform.context import Context, guarded, run_command
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
 
 SECTION: Final = "host"
@@ -37,15 +43,25 @@ ROW: Final = "host_first_gh_wrapper"
 HOOKS: Final = Path(".safety-hooks/bin")
 GRACE_HOURS: Final = 12
 SHOWN: Final = 4
+SHELL_SECONDS: Final = 20.0
 TARGET: Final = ("the gh wrapper that answers first on PATH holds the files of its release, and no newer release is "
                  f"more than {GRACE_HOURS} h old")
 
 
-def first_checkout() -> Path | None:
-    """The checkout whose wrapper is the first ``gh`` on PATH; ``None`` when that ``gh`` is no wrapper."""
-    found = shutil.which("gh")
+def first_checkout(path: str | None = None) -> Path | None:
+    """The checkout whose wrapper is the first ``gh`` on ``path`` (default: PATH); ``None`` when that is no wrapper."""
+    found = shutil.which("gh", path=path)
     folder = Path(found).parent if found else None
     return folder.parent.parent if folder is not None and folder.parts[-2:] == HOOKS.parts else None
+
+
+def shell_path() -> str:
+    """The PATH a terminal's shell of this user starts with; its start files may print, so only the last line counts."""
+    argv = [pwd.getpwuid(os.getuid()).pw_shell, "-lic", 'printf "\\n%s" "$PATH"']
+    done = run_command(argv, timeout=SHELL_SECONDS)
+    if done.returncode != 0:
+        raise MeasureError(" ".join(argv), f"exit {done.returncode}: {done.stderr.strip()[:200]}")
+    return done.stdout.rpartition("\n")[2]
 
 
 def _releases(ctx: Context) -> Hstack:
@@ -139,18 +155,21 @@ def _pinned_checkout(root: Path, hstack: Hstack, now: float) -> Row:
 
 
 def row(ctx: Context) -> Row:
-    root = first_checkout()
+    root, seen = first_checkout(), ()
     if root is None and not (ctx.repo_root / HOOKS / "gh").is_file():
         return Row(ROW, SECTION, Status.NA, "no .safety-hooks wrapper: neither first on PATH nor in this checkout",
                    TARGET)
     if root is None:
-        return Row(ROW, SECTION, Status.UNMEASURED, "the first gh on this board's PATH is no .safety-hooks wrapper, "
-                   "as on a scheduled run; the PATH of the sessions was not read", TARGET,
+        root, seen = first_checkout(shell_path()), ("read from the PATH of a fresh shell of this user",)
+    if root is None:
+        return Row(ROW, SECTION, Status.UNMEASURED, "the first gh is no .safety-hooks wrapper, neither on this board's "
+                   "PATH nor on that of a fresh shell; the PATH of the sessions was not read", TARGET,
                    (str(ctx.repo_root / HOOKS),),
                    "run `scripts/check-platform --section host` from a session, whose PATH holds the wrappers")
     hstack = _releases(ctx)
     read = _own_checkout if (root / "templates/safety-hooks").is_dir() else _pinned_checkout
     graded = staled(read(root, hstack, ctx.now.timestamp()), hstack)
+    graded = replace(graded, evidence=(*graded.evidence, *seen))
     ungraded = graded.status is Status.NA and hstack.stale_note is not None
     return replace(graded, status=Status.WARN) if ungraded else graded
 
