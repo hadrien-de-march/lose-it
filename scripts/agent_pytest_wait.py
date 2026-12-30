@@ -53,7 +53,8 @@ class RunCancelled(RemoteRefusal):
 class Watch:
     """One dispatched run: ``read`` sends ONE status request, ``cancel`` asks GitHub to cancel the run, and ``since`` is
     the clock time the current deadline counts from: the dispatch, then the first read out of the queue. ``within`` is
-    a poll given the seconds left: it may answer from the machine's shared listing, and sends nothing past them."""
+    a poll given the seconds left: it may answer from the machine's shared listing, and sends nothing past them.
+    ``told`` hears each status read, with the clock's time (``agent_pytest_unstarted.JobWatch``)."""
 
     read: Callable[[], str]
     cancel: Callable[[], None]
@@ -63,9 +64,15 @@ class Watch:
     start_deadline: float
     finish_deadline: float
     within: Callable[[float], str] | None = None
+    told: Callable[[str, float], None] | None = None
 
     def left(self, deadline: float) -> float:
         return deadline - (self.clock() - self.since)
+
+    def tell(self, status: str | None) -> str | None:
+        if status is not None and self.told is not None:
+            self.told(status, self.clock())
+        return status
 
     def pause(self, cadence: float, deadline: float) -> None:
         """Sleep one cadence, never past ``deadline``: the clock is read here, after the status read whose own time is
@@ -117,14 +124,16 @@ def wait_started(watch: Watch) -> str:
     """The run's first status out of the queue, under the start deadline counted from ``watch.since``: the moment before
     the dispatch was sent, so a slow answer and its recovery are charged to it. Nothing left: the final read judges."""
     limit = watch.start_deadline
-    status = read_status(watch, limit) if watch.left(limit) > 0 else None
+    status = watch.tell(read_status(watch, limit)) if watch.left(limit) > 0 else None
     while status is None or status in QUEUED_STATES:
         if status is not None:
             watch.pause(QUEUED_POLL_SECONDS, limit)
         if watch.left(limit) <= 0:
-            return judge_at_deadline(watch, f"no runner started the run within {limit:.0f} s of its dispatch",
-                                     lambda now: now in QUEUED_STATES)
-        status = read_status(watch, limit)
+            final = judge_at_deadline(watch, f"no runner started the run within {limit:.0f} s of its dispatch",
+                                      lambda now: now in QUEUED_STATES)
+            watch.tell(final)
+            return final
+        status = watch.tell(read_status(watch, limit))
     return status
 
 
@@ -135,10 +144,10 @@ def wait_running(watch: Watch) -> None:
     while status != "completed":
         watch.pause(RUN_POLL_SECONDS, limit)
         if watch.left(limit) <= 0:
-            judge_at_deadline(watch, f"the run did not finish within {limit:.0f} s of its start",
-                              lambda now: now != "completed")
+            watch.tell(judge_at_deadline(watch, f"the run did not finish within {limit:.0f} s of its start",
+                                         lambda now: now != "completed"))
             return
-        status = read_status(watch, limit)
+        status = watch.tell(read_status(watch, limit))
 
 
 def wait_run(watch: Watch) -> None:

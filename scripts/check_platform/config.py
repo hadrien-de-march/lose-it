@@ -38,6 +38,7 @@ _TEXT_KEYS = ("timezone", "state_dir", "state_dir_env", "cost_snapshot_dir", "re
               "freshness_issue_label", "shard_wall_workflow", "branch_verdict_context")
 COST_SCOPES = ("owner", "repo", "none")
 SHARD_WALL_MODES = ("suite-shards", "single-job")
+QUALITY_RUN_COMMITS = ("run_name", "head")
 _NUMBER_KEYS = ("pr_lane_bound_seconds", "freshness_max_age_hours", "quality_commit_limit", "proof_commit_ceiling")
 
 
@@ -114,6 +115,9 @@ class BoardConfig:
     #: whose ``timeout-minutes`` is the bound). A config rendered before hstack#3961 has no key and reads
     #: ``suite-shards``.
     shard_wall_mode: str = "suite-shards"
+    #: The commit a quality run answers for: the one its run name carries, or the one it runs on (``head``). A config
+    #: rendered before the key existed reads ``run_name``.
+    quality_run_commit: str = "run_name"
     shard_wall_publish: str = "issue"
     cost_weekly_publish: str = "issue"
     #: The consumers graded from here (hstack#4383); empty: the board grades only its own repository.
@@ -180,6 +184,13 @@ def _cost_scope(payload: dict[str, object], path: Path) -> str:
     value = payload.get("cost_scope", "owner")
     if value not in COST_SCOPES:
         raise BoardConfigError(f"{path}: 'cost_scope' must be one of {list(COST_SCOPES)}, got {value!r}")
+    return str(value)
+
+
+def _quality_run_commit(payload: dict[str, object], path: Path) -> str:
+    value = payload.get("quality_run_commit", "run_name")
+    if value not in QUALITY_RUN_COMMITS:
+        raise BoardConfigError(f"{path}: 'quality_run_commit' must be one of {list(QUALITY_RUN_COMMITS)}, got {value!r}")
     return str(value)
 
 
@@ -327,7 +338,7 @@ def load(path: Path = CONFIG_PATH) -> BoardConfig:
         freshness_workflow=_optional_text(payload, "freshness_workflow", path),
         freshness_issue_label=text["freshness_issue_label"],
         shard_wall_workflow=text["shard_wall_workflow"], shard_wall_mode=_shard_wall_mode(payload, path),
-        branch_verdict_context=text["branch_verdict_context"],
+        branch_verdict_context=text["branch_verdict_context"], quality_run_commit=_quality_run_commit(payload, path),
         pr_lane_bound_seconds=numbers["pr_lane_bound_seconds"],
         freshness_max_age_hours=numbers["freshness_max_age_hours"],
         quality_commit_limit=numbers["quality_commit_limit"], proof_commit_ceiling=numbers["proof_commit_ceiling"],

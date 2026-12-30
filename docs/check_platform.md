@@ -45,8 +45,10 @@ from `repo.slug` when the group is off.
   whose job pages keep failing is dropped for the whole board run
   (`pool_tier_jobs.py`).
 - **Stop at the quota floor.** Once the gh quota floor refuses a REST read,
-  the run sends no other REST read of that account (`gh_floor_stop.py`):
-  each would only be refused too, and count in `gh_rest_floor`. The rows
+  the run starts no further REST read of that account (`gh_floor_stop.py`):
+  each would only be refused too, and count in `gh_rest_floor`. A read
+  already under way can still be refused: the `reviews` section has up to 4
+  at a time (`reviews_batch.py`), every other section has one. The rows
   that needed one are UNKNOWN and name the reset. GraphQL reads go on, and
   an owner's account stops on its own refusal only.
 - **Exit code**: `0` no DANGER, FAIL or UNKNOWN, `1` any DANGER or FAIL, `2`
@@ -170,6 +172,7 @@ key is validated strictly and an unknown key is refused.
 | `shard_wall_workflow` | `shard-wall-budget.yml` | The weekly real-wall check. |
 | `shard_wall_mode` | `suite-shards` | What that check is: `suite-shards` (the group's partition check, graded from its rolling issue and ledger) or `single-job` (one job bounded by its own `timeout-minutes`, as a single-shard repository runs it; its conclusion is the verdict). Any other value is refused when `.hstack.yaml` is parsed. |
 | `quality_commit_limit` | `8` | How many newest first-parent commits the exact-SHA quality lookup examines. Set, it also bounds the no-watchdog walk of `main_pytest_proof_window`, which otherwise reads up to 50 commits (`proof_commit_ceiling` in the rendered config). |
+| `quality_run_commit` | `run_name` | The commit a quality run answers for: `run_name`, the one its name carries, or `head`, the one it runs on, for quality runs that start on a push or on a tag of the commit. With `head` a run that has ended counts by its `quality_job` alone, and a cancelled one is not read. It moves this board only, never the deploy gate. |
 | `branch_verdict_context` | `main-ci/full` | The commit status the quality workflow stamps on a commit it fully verified. |
 | `fleet_command` | `[]` | Argv of a reader that compares the production fleet's revisions (exit 0 = agree). Empty means no such reader: the row is NA. |
 | `consumers` | `[]` | The repositories hstack grades from its own board, set only in hstack's base `.hstack.yaml`: a list of `{repo, checkout, innovation_exclude, kept_retired, adopted, looked_after_by}`, all optional but `repo`. Empty: the repository itself is graded. Write `checkout` as an environment variable name (`TVM_REPO`), not as a user path. Each key: `hstack.check_platform_consumers`. |
@@ -261,7 +264,7 @@ One row per unit of `check_platform.daemons`, read-only: the only program it run
 
 Rows: [`guide/daemons`](../scripts/check_platform/guide/daemons/).
 
-A scheduled job is this repository's when it starts in its checkout, or its program or an argument names a path under it. launchd keeps no date of a last success, so each board run compares the job's run count and exit code with those the one before kept (`scheduled-jobs.json` in the state folder); exit 75 is a deferral and changes nothing. The optional `scheduled_jobs` block of `.hstack.yaml` holds what a plist does not say: `required` (labels that must be installed here), `ok_exits` (label to the exit codes that mean the job did its work, default `[0]`; 75 stays a deferral even when it is named) and `period_hours` (label to its real period, for a job launchd starts more often than it works). A malformed block is UNKNOWN, naming the key.
+A scheduled job is this repository's when it starts in its checkout, or its program or an argument names the checkout or a path under it. launchd keeps no date of a last success, so each board run compares the job's run count and exit code with those the one before kept (`scheduled-jobs.json` in the state folder); exit 75 is a deferral and changes nothing. The optional `scheduled_jobs` block of `.hstack.yaml` holds what a plist does not say: `required` (labels that must be installed here), `ok_exits` (label to the exit codes that mean the job did its work, default `[0]`; 75 stays a deferral even when it is named) and `period_hours` (label to its real period, for a job launchd starts more often than it works). Two keys are for `host_launchd_background` alone: `label_prefix` (such as `com.example.`: each job named so is this repository's, also when it runs from a folder outside the checkout) and `background_by_design` (labels of jobs that must yield to all other work). A malformed block is UNKNOWN, naming the key.
 
 A log that cannot be read, or a janitor log with no finished tick, is UNKNOWN. So is a `kind: unit` row on a host without `launchctl`, for a unit that is not loaded, or without a parseable `last exit code`; janitor rows need no `launchctl`. A failed read is never green.
 
@@ -315,7 +318,7 @@ From `Audited at` until just before `Valid until`, the WARN of `review_rung_medi
 - `fixes` (class id to `pr`, `merged`, `baseline_week_count`), `graded_after_days` (7), `recurrence_pass_at_most` (0.5), `recurrence_fail_at_least` (1.0) and `fixed_share_at_most` (0.10): the recurrence row.
 - `checks` (class id to one question; `null` drops a default one). A default check applies only to a class that keeps its default definition.
 
-**The week's class checks.** `python3 scripts/medium_classes.py top --block` prints, out of the classes that have a check, the five that gave the most MEDIUMs in the same window, as a stamped `Class checks:` block to paste in a builder's brief; where no class has a check, the stamped line says so. When over half of the MEDIUMs were not asked for a class, the first line says so and the block holds the first five checks of the list instead. Without `--block` it prints JSON; `--offline` answers from the caches, stamped with the time they were read. It exits 2, naming the cause, when the window cannot be read. The brief lint warns about a `Changes: code` brief without a block stamped in the last 7 days, and never refuses it.
+**The week's class checks.** `python3 scripts/medium_classes.py top --block` prints, out of the classes that have a check, the five that gave the most MEDIUMs in the same window, as a stamped `Class checks:` block to paste in a builder's brief; where no class has a check, the stamped line says so. When over half of the MEDIUMs were not asked for a class, 100 with a class still rank the classes and the first line says what was counted; with fewer, it says so and the block holds the first five checks of the list instead. Without `--block` it prints JSON; `--offline` answers from the caches, stamped with the time they were read. It exits 2, naming the cause, when the window cannot be read. The brief lint warns about a `Changes: code` brief without a block stamped in the last 7 days, and never refuses it.
 
 ### `reviewer_auth`
 
@@ -397,7 +400,7 @@ Rows: [`guide/github`](../scripts/check_platform/guide/github/).
 
 The kept readings are `github-growth-history.json` in the board's state directory: at most one sample an hour per number, nine days. With no sample near a day or a week ago the row says so.
 
-GitHub calls on a cold cache: 11 REST calls, 2 more for each run window that GitHub's ceiling makes it count in halves (at most 45), and 3 GraphQL points plus 1 per 100 open PRs (at most 13; that listing costs nothing here when an earlier section of the run read it), under the section's own allowances; an hourly board spends about 64 REST calls and at most 56 points a day. Branches come from one `git ls-remote`, files from local git. A run after a failed page reads only the missing ones, and the first artifact page again.
+GitHub calls on a cold cache: 23 REST calls, 2 more for each run window that GitHub's ceiling makes it count in halves (at most 57), and 3 GraphQL points plus 1 per 100 open PRs (at most 13; that listing costs nothing here when an earlier section of the run read it), under the section's own allowances; an hourly board spends about 112 REST calls and at most 56 points a day. Branches come from one `git ls-remote`, files from local git. A run after a failed page reads only the missing ones, and the first artifact page again.
 
 The knobs are a top-level block of `.hstack.yaml`, read from the checkout the board runs in; an unknown key or a malformed value makes the section one UNKNOWN row naming it:
 

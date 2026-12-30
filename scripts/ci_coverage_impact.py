@@ -23,8 +23,10 @@ answers ``full``, loudly and named, never a smaller set:
 * a changed path is neither docs-inert, a test file nor a mapped source
   (the policy file, the map itself, a workflow, a non-Python asset, ...).
 
-A changed test file selects itself; a deleted one selects nothing. A source
-change also selects the map's ``__always_on__`` set. The residual gap is the
+A changed test file selects itself and the tests that import it, directly or
+through a helper; a deleted one selects the tests that still import it. When a
+``conftest.py`` imports it the range is full: pytest loads that file for tests
+that import nothing. A source change also selects the map's ``__always_on__`` set. The residual gap is the
 donor's: a module-level constant consumed at import by a test that neither runs
 a line of the module nor imports it directly. The full run catches it.
 
@@ -48,7 +50,7 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -57,9 +59,12 @@ if _SCRIPT_DIR not in sys.path:
 import ci_coverage_impact_db as db_impact  # noqa: E402
 import ci_coverage_impact_map as covmap  # noqa: E402
 import ci_coverage_impact_ratchet as ratchet  # noqa: E402
+import ci_test_importers as importers  # noqa: E402
 import main_ci_policy  # noqa: E402
 
 FULL_SENTINEL = "FULL"
+#: pytest loads the first for every test below it, Python the second for every module of its package.
+RUN_UNNAMED = frozenset({"conftest.py", "__init__.py"})
 #: ``(mode, unit_tests, db_candidate_tests, log_lines)``, the mode selector's contract.
 Selection = tuple[str, list[str], list[str], list[str]]
 
@@ -102,6 +107,23 @@ def _tests_for(
     return cmap.rows[path] + cmap.always_on
 
 
+def _borrowers(
+    root: Path, policy: covmap.CoveragePolicy, changed: Sequence[str], tracked: frozenset[str],
+) -> set[str]:
+    """The tests that import a changed or deleted test file, or :class:`_Full` when they cannot be named."""
+
+    lent = [path for path in changed if main_ci_policy.selects(policy.test_paths, path)]
+    readers = [path for path in tracked if path.endswith(".py") and not covmap.is_source(policy, path)]
+    try:
+        reached = importers.borrowers_of(root, readers, lent)
+    except OSError as exc:
+        raise _Full(f"the importers of a changed test file cannot be read ({exc})") from exc
+    for path in sorted(reached):
+        if PurePosixPath(path).name in RUN_UNNAMED:
+            raise _Full(f"'{path}' imports a changed test file, and it runs for tests that do not import it")
+    return {path for path in reached if main_ci_policy.selects(policy.test_paths, path)}
+
+
 def _policies(config_path: Path) -> tuple[covmap.CoveragePolicy | None, main_ci_policy.MainCIPolicy]:
     return covmap.load_coverage_policy(config_path), main_ci_policy.load_policy(config_path)
 
@@ -122,9 +144,11 @@ def select(repo_root: Path, changed: Sequence[str], config_path: Path | None = N
     except covmap.MapRefused as exc:
         return _full(log, str(exc))
     selected: set[str] = set()
+    paths = [raw.removeprefix("./") for raw in changed]
     try:
-        for raw in changed:
-            selected.update(_tests_for(raw.removeprefix("./"), policy, docs, cmap, tracked))
+        for path in paths:
+            selected.update(_tests_for(path, policy, docs, cmap, tracked))
+        selected.update(_borrowers(repo_root, policy, paths, tracked))
     except _Full as exc:
         return _full(log, str(exc))
     try:

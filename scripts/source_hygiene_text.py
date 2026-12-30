@@ -30,7 +30,8 @@ MANAGED = re.compile(r"<!-- (>>>|<<<) hstack managed block ")
 SENTENCE = r'"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)*'"
 #: What opens a comment outside a quoted text, per family of languages, and what closes it (the line end when nothing).
 HASH = re.compile(SENTENCE + r"|(?P<mark>(?:^|(?<=\s))#(?!!))")
-SLASH = re.compile(SENTENCE + r"|`[^`]*`|(?P<mark>/\*|(?<!:)//|<!--)")
+#: The slashes of a web address open no comment; those right after another colon do (``case 1:// why``).
+SLASH = re.compile(SENTENCE + r"|`[^`]*`|(?P<mark>/\*|(?<!http:)(?<!https:)//|<!--)")
 DASH = re.compile(SENTENCE + r"|(?P<mark>/\*|--)")
 JINJA = re.compile(r"\{#(.*?)#\}")
 CLOSING = {"/*": "*/", "<!--": "-->"}

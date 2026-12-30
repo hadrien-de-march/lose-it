@@ -43,6 +43,8 @@ SECRET_NAMES: Final = (".env.bak*", "*token*", "*.pem")
 CONFIG_WARN_ABOVE: Final = 5_000
 CONFIG_FAIL_ABOVE: Final = 10_000
 BRANCH_SECTION: Final = re.compile(rb'^\s*\[branch\s+"', re.MULTILINE)
+#: The head of any section, never a bracket in a comment or in a value.
+SECTION_HEAD: Final = re.compile(rb"^[ \t]*\[[^\]\r\n]+\]", re.MULTILINE)
 SHOWN: Final = 8
 
 CHECKOUT_TARGET: Final = "the shared checkout is on the deploy branch, at most one commit behind its remote"
@@ -108,7 +110,7 @@ def config_row(ctx: Context) -> Row:
         raw = path.read_bytes()
     except OSError as exc:
         raise MeasureError(f"read {path}", f"{type(exc).__name__}: {exc}") from exc
-    if b"[" not in raw:
+    if SECTION_HEAD.search(raw) is None:
         raise MeasureError(f"read {path}", f"no section in its {len(raw)} bytes: not a git config")
     count = len(BRANCH_SECTION.findall(raw))
     status = (Status.FAIL if count > CONFIG_FAIL_ABOVE else Status.WARN if count > CONFIG_WARN_ABOVE else Status.PASS)

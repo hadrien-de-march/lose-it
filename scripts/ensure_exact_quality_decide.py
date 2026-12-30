@@ -67,6 +67,9 @@ class QualityRun:
     #: When the quality job of the run's latest attempt finished. Read only for ``--dispatch-only``,
     #: which orders finished verdicts by it (hstack#4928); ``None`` in an ordinary read.
     job_completed_at: datetime | None = None
+    #: GitHub took the run in and never started it (``deploy_evidence_unstarted``): it is not live, so nothing waits for
+    #: it. It is seen like any run: after a dispatch an ordinary check never reads it again; ``--dispatch-only`` does.
+    unstarted: bool = False
 
     def has_finished_verdict(self) -> bool:
         """The quality job finished with a verdict: green, red or unclassifiable; cancelled/skipped are none."""
@@ -74,7 +77,9 @@ class QualityRun:
         return self.job_status == "completed" and self.job_conclusion not in NO_VERDICT_CONCLUSIONS | {None}
 
     def label(self) -> str:
-        return f"run {self.run_id} ({self.run_url}, {self.run_status}, job {self.job_conclusion or self.job_status})"
+        job = "no job for over an hour: GitHub never started it" if self.unstarted else (
+            f"job {self.job_conclusion or self.job_status}")
+        return f"run {self.run_id} ({self.run_url}, {self.run_status}, {job})"
 
 
 @dataclass(frozen=True)
@@ -121,7 +126,7 @@ def _verdict(sha: str, runs: tuple[QualityRun, ...], *, dispatch_only: bool) -> 
     # Dispatch-only ends on a live run without waiting, so a run counts as live there only while its
     # quality JOB is unfinished: a finished job is judged by its conclusion like a completed run's
     # (hstack#4861).
-    live = [run for run in runs if run.run_status != "completed"
+    live = [run for run in runs if run.run_status != "completed" and not run.unstarted
             and not (dispatch_only and run.job_status == "completed")]
     if live:
         return Decision(Action.WAIT, f"quality on {sha} is not finished: {live[0].label()}", run=live[0])

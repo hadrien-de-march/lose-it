@@ -10,7 +10,9 @@ the job. It is the one step that runs the tested commit's code, and it runs it a
   repository root; they are made relative to the working directory here (``agent_pytest_argv.from_repo_relative``);
 * for the dispatched frontend test files (``AGENT_PYTEST_FRONTEND_TESTS``), the setup and the command of
   ``AGENT_PYTEST_FRONTEND`` (``agent_pytest.frontend``), from its directory, ONE FILE PER RUN: a runner given several
-  files passes when it finds only some of them. Its command is found on the PATH the workflow's Node step set.
+  files passes when it finds only some of them. Its command is found on the PATH the workflow's Node step set;
+* last, however the above ended, the consumer's ``agent_pytest.teardown`` script (``AGENT_PYTEST_TEARDOWN``), from the
+  repository root and for at most ``TEARDOWN_SECONDS``. It never changes the result.
 
 With both kinds, both run, and one red makes the whole red. Without a pytest argv, pytest and its setup do not run. A
 frontend file in the pytest argv is refused: pytest collects nothing in it and would pass beside a Python file.
@@ -24,9 +26,10 @@ tested commit (``scripts/agent_pytest_record.py``), decides the result from:
 
 * this process's exit status, which the runner itself reports as the step's outcome: 0 only when the pytest process
   started here exited 0 and HEAD is still the requested commit;
-* the step outputs written here: ``rc`` (pytest's exit status; absent when there is no result) and ``tail`` (the
-  end of the output). The children share this job's account, so the recorder reads both as the tested commit's own
-  claims: they can turn a result into a failure or into no result, never into a pass the exit status does not carry.
+* the step outputs written here: ``rc`` (pytest's exit status; absent when there is no result), ``tail`` (the end of the
+  output) and ``teardown`` (only when the tear-down failed: what happened and the end of its own output). The children
+  share this job's account, so the recorder reads them as the tested commit's own claims: they can turn a result into
+  a failure or into no result, never into a pass the exit status does not carry.
 
 It refuses, before running anything, a checkout whose HEAD is not the requested SHA and an argv or command that is
 not a JSON list of strings. No result (setup failed, pytest could not start, HEAD moved, a refusal) writes no ``rc``.
@@ -50,16 +53,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent_pytest_argv import FRONTEND_SETTING, from_repo_relative, frontend_sources
+from agent_pytest_teardown import run_limited
 
 EXIT_USAGE = 2
 EXIT_NO_RESULT = 70
 #: The end of the output handed to the recorder job as a step output (the whole output is this step's log). The
 #: caller shows 24,000 characters; a job output may hold 1 MB and one environment string 128 KiB on Linux.
 TAIL_BYTES = 60_000
+#: UNVALIDATED: how long the tear-down may take. The job's own ``timeout-minutes`` (30 by default) runs meanwhile, and a
+#: job cut by it publishes nothing, so this stays far below it.
+TEARDOWN_SECONDS = 120.0
+#: The end of a failed tear-down's output, handed to the recorder job beside ``tail``.
+TEARDOWN_BYTES = 4_000
 #: The variables the workflow sets for this launcher only, and the runner's command files: no child sees them.
 LANE_ONLY_ENV = frozenset({"AGENT_PYTEST_SHA", "AGENT_PYTEST_ARGS", "AGENT_PYTEST_COMMAND", "AGENT_PYTEST_WORKDIR",
                            "AGENT_PYTEST_SETUP", "AGENT_PYTEST_FRONTEND", "AGENT_PYTEST_FRONTEND_TESTS",
-                           "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE",
+                           "AGENT_PYTEST_TEARDOWN", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE",
                            "GITHUB_STEP_SUMMARY"})
 #: Where git, bash and a bare pytest command are looked up, never on the inherited PATH: a persistent runner's PATH
 #: can hold directories the tested commit's code may write to.
@@ -237,9 +246,45 @@ def run_frontend(front: Frontend, repo: Path, env: Mapping[str, str], environ: M
     return min(failed, 1), f"frontend files with {name}: {', '.join(counts)}"
 
 
-def run(repo: Path, runner: str, environ: Mapping[str, str], tail: Tail) -> int | None:
+def run_tests(argv: list[str], front: Frontend | None, repo: Path, env: Mapping[str, str], environ: Mapping[str, str],
+              tail: Tail) -> int | None:
+    """The status of pytest and the frontend files together, or None when one of them has no result. pytest's own status
+    comes first; a red frontend file makes a green pytest 1."""
+    rc = run_pytest(argv, repo, env, environ, tail) if argv else 0
+    if rc is None or front is None:
+        return rc
+    outcome = run_frontend(front, repo, env, environ, tail)
+    if outcome is None:
+        return None
+    # The last line with counts is the summary the recorder publishes: it names each runner that ran.
+    say(outcome[1] + (f"; pytest exit {rc} on its own files" if argv else "; pytest did not run"), tail)
+    return rc or outcome[0]
+
+
+def run_teardown(repo: Path, env: Mapping[str, str], environ: Mapping[str, str], tail: Tail) -> str:
+    """Run the consumer's tear-down script, if there is one. "" when it succeeded, else what happened and the end of its
+    output, which is kept out of ``tail``: a count it prints must not read as the summary of the tests."""
+    script = environ.get("AGENT_PYTEST_TEARDOWN", "")
+    if not script.strip():
+        return ""
+    own = Tail(TEARDOWN_BYTES)
+    try:
+        status = run_limited([trusted_which("bash", environ), "-e", "-c", script], repo, env,
+                             lambda chunk: echo(chunk, own), TEARDOWN_SECONDS)
+    except (OSError, ValueError) as exc:
+        happened = f"did not run to its end: {exc}"
+    else:
+        if status == 0:
+            return ""
+        happened = f"exited {status}" if status is not None else f"was ended after {TEARDOWN_SECONDS:g} s"
+    say(f"agent-pytest: the tear-down {happened}", tail)
+    return f"the tear-down {happened}\n{own.text()}".strip()
+
+
+def run(repo: Path, runner: str, environ: Mapping[str, str], tail: Tail, left: list[str] | None = None) -> int | None:
     """The exit status of the whole request, or None when there is no result (a setup failed, a runner did not start,
-    HEAD moved). pytest's own status comes first; a red frontend file makes a green pytest 1."""
+    HEAD moved). Once the request is accepted, the tear-down runs however the tests end, and before HEAD is read again;
+    what a failed one reports is added to ``left``."""
     git = trusted_which("git", environ)
     tested = head_sha(repo, git)
     want = environ["AGENT_PYTEST_SHA"]
@@ -248,28 +293,26 @@ def run(repo: Path, runner: str, environ: Mapping[str, str], tail: Tail) -> int 
     argv, front = requested(repo, environ)
     env = {key: value for key, value in environ.items() if key not in LANE_ONLY_ENV}
     say(f"agent-pytest: {tested} on {runner}", tail)
-    rc: int | None = 0
-    if argv:
-        rc = run_pytest(argv, repo, env, environ, tail)
-    if rc is not None and front is not None:
-        outcome = run_frontend(front, repo, env, environ, tail)
-        if outcome is None:
-            return None
-        # The last line with counts is the summary the recorder publishes: it names each runner that ran.
-        say(outcome[1] + (f"; pytest exit {rc} on its own files" if argv else "; pytest did not run"), tail)
-        rc = rc or outcome[0]
+    try:
+        rc = run_tests(argv, front, repo, env, environ, tail)
+    finally:
+        failure = run_teardown(repo, env, environ, tail)
+        if failure and left is not None:
+            left.append(failure)
     if rc is not None and head_sha(repo, git) != tested:
         say(f"agent-pytest: HEAD moved from {tested} while the tested commit's code ran; no result", tail)
         return None
     return rc
 
 
-def write_outputs(path: str | None, rc: int | None, tail: str) -> None:
-    """Append the step outputs the recorder job reads: ``rc`` only for a result, ``tail`` always."""
+def write_outputs(path: str | None, rc: int | None, tail: str, teardown: str = "") -> None:
+    """Append the step outputs the recorder job reads: ``rc`` only for a result, ``tail`` always, ``teardown`` only when
+    the tear-down failed."""
     if not path:
         return
     mark = f"agent-pytest-{secrets.token_hex(16)}"  # a line the output cannot hold ends the multi-line value
     lines = ([f"rc={rc}"] if rc is not None else []) + [f"tail<<{mark}", tail, mark]
+    lines += [f"teardown<<{mark}", teardown, mark] if teardown else []
     with open(path, "a", encoding="utf-8") as sink:
         sink.write("\n".join(lines) + "\n")
 
@@ -279,15 +322,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runner", required=True)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     known = parser.parse_args(argv)
-    tail = Tail()
+    tail, left = Tail(), list[str]()
     rc: int | None = None
     status = EXIT_USAGE
     try:
-        rc = run(known.repo.resolve(), known.runner, os.environ, tail)
+        rc = run(known.repo.resolve(), known.runner, os.environ, tail, left)
         status = EXIT_NO_RESULT if rc is None else rc
     except (KeyError, ValueError) as exc:
         say(f"agent-pytest: REFUSED: {exc}", tail)
-    write_outputs(os.environ.get("GITHUB_OUTPUT"), rc, tail.text())
+    write_outputs(os.environ.get("GITHUB_OUTPUT"), rc, tail.text(), "\n".join(left))
     return status
 
 

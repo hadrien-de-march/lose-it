@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from . import batches, decide, render, store
-from .config import Settings
+from . import authors, batches, decide, render, store
+from .config import Room, Settings
 from .decide import Queued
 from .model import Batch, DrainError, Key, OpenSection, Reading
 
@@ -32,7 +32,7 @@ def _clock() -> datetime:
 
 @dataclass(frozen=True)
 class Drain:
-    """What every pass works with; ``measure``, ``runner`` and ``clock`` are fakes in tests."""
+    """What every pass works with; ``measure``, ``pushers``, ``runner`` and ``clock`` are fakes in tests."""
 
     repo: str
     root: Path
@@ -40,6 +40,7 @@ class Drain:
     settings: Settings
     zone: ZoneInfo
     measure: Callable[[datetime], Reading]
+    pushers: authors.Pushers
     runner: Runner = subprocess.run
     post: bool = True
     clock: Callable[[], datetime] = _clock
@@ -99,19 +100,66 @@ def _hstack() -> str | None:
     return os.environ.get("HSTACK_CLI") or (str(own) if own.is_file() else shutil.which("hstack"))
 
 
-def _post(drain: Drain, new: Sequence[tuple[Queued, Batch]], now: datetime) -> None:
-    room = drain.settings.room
-    if room is None or not new or not drain.post:
-        return
+def _room(drain: Drain, room: Room, verb: str, *words: str) -> str:
+    """What ``hstack room <verb>`` printed; one that could not run or was refused raises naming it."""
     program = _hstack()
     if program is None:
-        raise DrainError(f"room {room.name}: no `hstack` in ~/.local/bin or on PATH; the batches are queued, the post "
-                         "was not sent")
-    argv = [program, "room", "post", room.name, "--as", room.member, render.room_text(new, now, drain.zone)]
-    done = _run(drain, argv, f"hstack room post {room.name}")
+        raise DrainError(f"hstack room {verb} {room.name} was not run: no `hstack` in ~/.local/bin or on PATH")
+    done = _run(drain, [program, "room", verb, room.name, *words], f"hstack room {verb} {room.name}")
     if done.returncode != 0:
-        raise DrainError(f"hstack room post {room.name} exited {done.returncode}: "
+        raise DrainError(f"hstack room {verb} {room.name} exited {done.returncode}: "
                          f"{(done.stderr or done.stdout or '').strip()[-300:]}")
+    return done.stdout or ""
+
+
+def _post(drain: Drain, new: Sequence[tuple[Queued, Batch]], now: datetime) -> list[str]:
+    """Tell the room of the *new* batches; the line that was not sent, with its cause. They are queued either way."""
+    room = drain.settings.room
+    if room is None or not new or not drain.post:
+        return []
+    try:
+        _room(drain, room, "post", "--as", room.member, render.room_text(new, now, drain.zone))
+    except DrainError as exc:
+        return [f"the room line of {len(new)} new batch(es) was not sent: {exc}"]
+    return []
+
+
+def to_authors(drain: Drain, reading: Reading, queued: Sequence[Queued], now: datetime) -> authors.Kept:
+    """The sections that stay with their authors (``authors.py``), for a pass and for ``plan``; *queued* are the batches
+    that wait or are taken, and the reservations. It writes and posts nothing."""
+    rule, room = drain.settings.author_first, drain.settings.room
+    if not rule.enabled:
+        return authors.Kept()
+
+    def living() -> Mapping[str, str]:
+        if room is None:
+            raise DrainError("no room is configured (`followup_drain.room`)")
+        return authors.member_states(_room(drain, room, "status", "--members", "--json"))
+
+    taken = {*reading.held, *(key for entry in queued for key in entry.keys)}
+    ask = authors.Ask(drain.pushers, living, room.member if room else "")
+    return authors.leave(reading, taken, authors.load(drain.state, rule, now), ask, rule, now)
+
+
+def _tell(drain: Drain, kept: authors.Kept, now: datetime) -> list[str]:
+    """Write the marks, then send each author that is due its one line; the lines that were not sent, with their cause.
+    A section is marked as told right after its line landed: a failed line is tried again at the next pass, and a crash
+    between the two sends it twice rather than never."""
+    authors.save(drain.state, kept, now)
+    room, told = drain.settings.room, kept.after.told
+    unsent: list[str] = []
+    if room is None or not drain.post:
+        return unsent
+    for who, sections in sorted(kept.due.items()):
+        text = render.author_text(sections, drain.repo, drain.settings.author_first.author_hours, now, drain.zone)
+        try:
+            _room(drain, room, "post", "--as", room.member, "--to", who, text)
+        except DrainError as exc:
+            unsent.append(f"the line to the author {who} was not sent and is tried again at the next pass: {exc}")
+            continue
+        told |= {one.key for one in sections}
+        authors.save_told(drain.state, told)
+    return unsent
 
 
 def describe(writes: store.Writes, new: Sequence[Queued], reason: str, drain: Drain) -> str:
@@ -126,14 +174,16 @@ def describe(writes: store.Writes, new: Sequence[Queued], reason: str, drain: Dr
 
 def run(drain: Drain, now: datetime) -> tuple[str, Reading]:
     """One pass under the caller's lock: its one-line outcome and the reading it stood on. A pass that left something
-    out queues the rest, and its state says exit 1 and names what is missing."""
+    out queues the rest, and its state says exit 1 and names what is missing. A room line that was not sent raises, once
+    the queue is written."""
     state, words = budget(drain)
     entries, reserved = decide.load(drain.state / store.LEDGER), decide.load(drain.state / store.RESERVED)
     reading = drain.measure(now)
     book = decide.reconcile(entries, reading, now, drain.settings)
     reserved = list(decide.reserve(reserved, book.gone, reading, now, drain.hold))
     running = decide.in_flight(reading, book.kept)
-    planned, waits = to_plan(reading, [*book.kept, *reserved], drain.settings)
+    kept = to_authors(drain, reading, [*book.kept, *reserved], now)
+    planned, waits = to_plan(kept.over(reading), [*book.kept, *reserved], drain.settings)
     choice = (decide.Choice((), f"AI budget OVER ({words})") if state == "OVER"
               else decide.choose(planned, running, book.kept, drain.settings, now))
     sections = {section.key: section for section in reading.sections}
@@ -142,10 +192,14 @@ def run(drain: Drain, now: datetime) -> tuple[str, Reading]:
     entries = [*book.kept, *(entry for entry, _text in new)]
     writes = store.Writes(book.gone, (*again, *new), tuple(entries), tuple(reserved))
     store.apply(writes, drain.state)
-    outcome = describe(writes, [entry for entry, _text in new], choice.reason, drain)
+    unsent = _tell(drain, kept, now)
+    outcome = "; ".join([describe(writes, [entry for entry, _text in new], choice.reason, drain),
+                         *kept.words(drain.zone)])
     outcome += f"; {len(waits)} tracker(s) with free sections wait: `{render.COMMAND} plan` says why" if waits else ""
     omitted = reading.left_out()
     outcome = f"left out: {'; '.join(omitted)}; {outcome}" if omitted else outcome
     store.write_state(drain.state, now, 1 if omitted else 0, outcome, running, entries)
-    _post(drain, [(entry, batch) for (entry, _text), batch in zip(new, choice.batches)], now)
+    unsent += _post(drain, [(entry, batch) for (entry, _text), batch in zip(new, choice.batches)], now)
+    if unsent:
+        raise DrainError("; ".join(unsent))
     return outcome + (f" (AI budget not known: {words})" if state == "UNKNOWN" else ""), reading

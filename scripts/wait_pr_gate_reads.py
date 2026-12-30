@@ -138,7 +138,8 @@ def resolve_repo(runner: Runner) -> str:
     url = run_checked(runner, ["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"]).strip()
     match = REMOTE_RE.search(url)
     if match is None:
-        raise PollError(f"origin remote of {REPO_ROOT} is {url!r}, not a github.com OWNER/NAME URL; pass --repo")
+        raise PollError(f"origin remote of {REPO_ROOT} is not a github.com OWNER/NAME URL (its address is not shown: "
+                        "it may hold a login); pass --repo")
     return f"{match['owner']}/{match['name']}"
 
 

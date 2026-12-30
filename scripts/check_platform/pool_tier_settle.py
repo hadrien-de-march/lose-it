@@ -14,6 +14,9 @@ places, every one among runs of its own second, with the same total and the same
 Any other change (another total, a run nobody listed, runs of two seconds exchanged) is a listing that MOVED, a deleted
 run for instance: :class:`ListingMoved`. It is read once more (:class:`Unsettled`), on the same call ceiling. One that
 moves again is left out and named, and the other listings are still graded, as an incomplete sample.
+
+How long the pages of a listing are kept is here too (:func:`part_ttl`, :func:`receipt_ttl`): a slice that ended gets
+no new run, so what was read of it late enough stays true until a run of it is deleted.
 """
 
 from __future__ import annotations
@@ -21,12 +24,66 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import unquote
 
-from check_platform.context import Context
-from check_platform.pool_tier_sample import Run
+from check_platform.context import TTL_SETTLED_SECONDS, Context
+from check_platform.pool_tier_sample import Run, slice_index
 from check_platform.rows import MeasureError
+
+#: The listings stop this long before the board run: a run created in the last seconds may not be listed yet.
+LISTING_LAG_SECONDS = 120
+#: How long a page of a window that still gets runs is kept.
+LISTING_TTL_SECONDS = TTL_SETTLED_SECONDS
+#: A slice that ended this long ago is settled: a run of it still running is rare.
+SETTLED_SLICE_AFTER_SECONDS = 6 * 3600
+#: A page read within this time of its slice settling is kept this long and read once more, for the rare run that was
+#: still running. One read later is final. Every page of the week used to be read again each day: on 29 December 2026
+#: those of one evening ran out together, 196 were read in one board run where the ones before it that day read 51 to
+#: 89, and the sample's time was over in the middle of the lists.
+SETTLED_SLICE_TTL_SECONDS = 86400
+
+
+def listing_horizon(ctx: Context) -> datetime:
+    """The instant every listing stops at, fixed before the first page is read. It is kept as long as the pages listed
+    under it, so a later board run and an offline one ask for the same window and read the same cached pages."""
+    key = "tier-wait:horizon"
+    at = ctx.gh.remember(key, LISTING_TTL_SECONDS, lambda: int(ctx.now.timestamp()) - LISTING_LAG_SECONDS)
+    if type(at) is not int:
+        raise MeasureError(f"read the cached {key}", f"expected a whole epoch second, got {at!r}")
+    return datetime.fromtimestamp(at, tz=UTC)
+
+
+def slice_ttl(ended_for: float) -> float:
+    """How old a kept page of a slice that ended ``ended_for`` seconds ago may be. A page read BEFORE the slice settled
+    lists runs as running that have finished since, so it is kept no longer than any other page."""
+    settled_for = ended_for - SETTLED_SLICE_AFTER_SECONDS
+    final_for = settled_for - SETTLED_SLICE_TTL_SECONDS
+    return max(LISTING_TTL_SECONDS, min(SETTLED_SLICE_TTL_SECONDS, settled_for), final_for)
+
+
+def _gone_key(member: str, instant: datetime) -> str:
+    return f"tier-wait:run-gone:{member}:{slice_index(instant)}"
+
+
+def run_is_gone(ctx: Context, member: str, run: Run) -> None:
+    """GitHub answered 404 for ``run``, which the kept list of its slice still names: :func:`part_ttl` has the next
+    live board run read that slice's lists again, so a deleted run is not asked for to the end of the window."""
+    ctx.gh.remember(_gone_key(member, run.created), -1.0, lambda: run.id)
+
+
+def part_ttl(ctx: Context, member: str, start: datetime, end: datetime) -> float:
+    """:func:`slice_ttl` for the part ``start`` .. ``end`` of a slice; a page read before a run of that slice was found
+    gone is older than what it returns."""
+    kept, gone_at = slice_ttl((ctx.now - end).total_seconds()), ctx.gh.answered_at(_gone_key(member, start))
+    return kept if gone_at is None else min(kept, ctx.now.timestamp() - gone_at - 1)
+
+
+def receipt_ttl(page_ttl: float) -> float:
+    """How old the check that a listing's pages are one listing may be, its pages being kept ``page_ttl`` seconds. The
+    listing of a settled slice can only lose a run, so its check stands as long as its pages do. Any other is
+    checked at every board run: runs still enter it, or change places while it is read."""
+    return page_ttl if page_ttl > LISTING_TTL_SECONDS else -1.0
 
 
 class ListingMoved(MeasureError):

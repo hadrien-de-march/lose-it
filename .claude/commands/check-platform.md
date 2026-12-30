@@ -20,9 +20,11 @@ no workflow, opens no window, deploys nothing and writes no issue.
 scripts/check-platform $ARGUMENTS
 ```
 
-- default: every section, a human table, about 20 GitHub calls on a cold cache and 14 more for
-  `github` (the footer prints the count). Answers are cached for 5 minutes in the board's
-  state directory, so a rerun costs almost none;
+- default: every section, a human table. The footer prints the GitHub calls of the run: about 100 in most
+  repositories once the cached answers have expired, at most 181 in six of them (28 to 30 December 2026). A busy
+  repository that deletes its merged branches needs more than 1,000 when nothing is cached, because `reviews` then
+  reads one listing per reviewed head: look at the calls left (`gh api rate_limit`) before such a run. Answers are
+  cached for 5 minutes in the board's state directory, so a rerun within that time costs about a dozen calls;
 - `--section <name>` (repeatable): `cost`, `ci`, `deploy`, `shards`, `main`, `host`, `programmes`, `backlog`, `consumers`, `daemons`, `looked_after`, `github`, `api_budget`, `retro`,
   or a section this repository declares in `check_platform.sections`
   (`host`: the compute pool's CPU reserve, the disk runway (hours to the floor at the measured fill rate), and each actor's used against its budget from the stored measure history, FAIL when over; `backlog`: open issues without an open PR FAIL, open issues with one WARN (a theme's open deferral trackers are one row, FAIL while one of them has none), open PRs FAIL, draft PRs FAIL, a ready PR head with no CI run past `pr_no_run_bound_minutes` FAILs; `daemons`: one row per launchd unit of `check_platform.daemons`,

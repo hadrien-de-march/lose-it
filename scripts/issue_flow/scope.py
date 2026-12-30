@@ -30,7 +30,8 @@ _ITEM: Final = re.compile(r"^\s*(\d+)[.)]\s+\S")
 _INLINE_ITEM: Final = re.compile(r"(?:^|(?<=[\s;:]))(\d+)[.)]\s+")
 _PR: Final = re.compile(r"#\d+|/pull/\d+|\bPRs?\s+\d+\b|\b(?:planned|one|own|its|a|new|follow-up|separate)\s+PRs?\b",
                         re.IGNORECASE)
-_MERGED_PR: Final = re.compile(r"#\d+|/pull/\d+")
+#: A whole number: the digits that open a commit (``#1234567abcdef0``) name no PR.
+_MERGED_PR: Final = re.compile(r"(?:#|/pull/)\d+(?![0-9A-Za-z])")
 _SHA: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
 NO_HEADING: Final = "no comment opens a `Remaining scope` or `Resolution evidence` line"
 

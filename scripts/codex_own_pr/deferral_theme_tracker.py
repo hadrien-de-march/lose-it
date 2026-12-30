@@ -41,7 +41,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from _deferral_theme_map import ThemeMapError, TrackerPolicy, read_policy, theme_of
@@ -78,6 +78,7 @@ from codex_own_pr._theme_tracker_pick import (
     PICK_READS,
     REPICK,
     AppendPlan,
+    FiledRecord,
     closed_to_sections,
     holder_numbers,
     lock_candidates,
@@ -282,7 +283,7 @@ def append_section(
     if held is not None:
         return ThemeResolution(number=held, created=False, theme=theme, posted=False)
     for _attempt in range(MAX_ATTEMPTS):
-        number, how = _tracker_for_round(pick, theme=theme, plan=plan, fresh=fresh)
+        number, how = _tracker_for_round(pick, record.path.parent, theme=theme, plan=plan, fresh=fresh)
         if how == "held":  # another host posted this round since the plan
             return ThemeResolution(number=number, created=False, theme=theme, posted=False)
         run_gh(["issue", "comment", str(number), "--repo", repo, "--body", section])
@@ -296,18 +297,20 @@ def append_section(
         "cross-link nothing and re-run")
 
 
-def _tracker_for_round(pick: _Pick, *, theme: str, plan: AppendPlan, fresh: bool) -> tuple[int, str]:
+def _tracker_for_round(pick: _Pick, root: Path, *, theme: str, plan: AppendPlan, fresh: bool) -> tuple[int, str]:
     """This attempt's tracker and how it was found: ``held`` (it counts the round already), ``open`` or ``filed``. A
     *fresh* plan's choice stands as read; any other, and :data:`REPICK` always, is re-checked under the lock
-    (:func:`_locked_destination`)."""
-    stands = fresh and plan is not REPICK
+    (:func:`_locked_destination`). None is filed before this host's last one (``FiledRecord``) was read."""
+    stands, last = fresh and plan is not REPICK, FiledRecord.of(root, repo=pick.repo, theme=theme)
     found = (None if plan.chosen is None else (plan.chosen, False)) if stands else _locked_destination(
         pick.run_gh, repo=pick.repo, title=pick.title, parent=pick.parent, source_sha=pick.source_sha,
         section=pick.section, permission_for=pick.permission_for, plan=plan)
+    if found is None and (number := last.number()) is not None and pick.only in (None, number):
+        found = replace(pick, retry=plan is REPICK).taken(number, _view(pick.run_gh, repo=pick.repo, number=number))
     refuse_other_choice(pick.only, None if found is None else found[0], repo=pick.repo, parent=pick.parent)
     if found is None:
-        return dtk.create_tracker_issue(pick.run_gh, repo=pick.repo, title=pick.title,
-                                        body=render_header(theme)), "filed"
+        return last.write(dtk.create_tracker_issue(pick.run_gh, repo=pick.repo, title=pick.title,
+                                                   body=render_header(theme))), "filed"
     return found[0], "held" if found[1] else "open"
 
 

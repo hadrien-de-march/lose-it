@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -41,6 +41,8 @@ from agent_pytest_record import (
     SEAL_TITLE,
     SELECTION_MESSAGE,
     SELECTION_TITLE,
+    TEARDOWN_TITLE,
+    reported_teardown,
     seal_of,
 )
 from agent_pytest_url import scrubbed, without_credential
@@ -104,6 +106,7 @@ class Result:
     whole_file_credit: bool = False  #: The consumer declared ``agent_pytest.whole_file_credit`` (``recorded_credit``).
     run_id: int = 0  #: The GitHub run the result was read from.
     output: str = ""  #: All of the output the recorder kept; ``tail`` is the end of it, the part shown.
+    teardown: str = ""  #: What a failed ``agent_pytest.teardown`` reported; the tests' own result stands.
 
 
 def run_cmd(argv: list[str], cwd: Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -266,9 +269,9 @@ def _node(out: str, run_id: int) -> dict[str, object]:
     return node
 
 
-def run_status_of(out: str, run_id: int, request_id: str, sha: str) -> str:
+def run_status_of(out: str, run_id: int, request_id: str, sha: str, untitled: Collection[str] = QUEUED_STATES) -> str:
     """The run's status in REST's words (``queued``, ``in_progress``, ``completed``...), proven to be this request's
-    run; ValueError when unreadable or not titled yet, RemoteRefusal when the answer is another run's."""
+    run; ValueError when unreadable or not titled yet (outside ``untitled``), RemoteRefusal for another run's."""
     node = _node(out, run_id)
     if node.get("databaseId") != run_id:
         raise RemoteRefusal(f"run {run_id}'s page resolved to run {node.get('databaseId')!r}; its status is not read")
@@ -278,7 +281,7 @@ def run_status_of(out: str, run_id: int, request_id: str, sha: str) -> str:
     if status not in KNOWN_STATES:
         raise ValueError(f"run {run_id}'s check suite status {raw!r} is none of {sorted(KNOWN_STATES)}")
     title = str(node.get("displayTitle") or "")
-    if title.split() == [TITLE_WORD, request_id, sha] or (title == PLACEHOLDER_TITLE and status in QUEUED_STATES):
+    if title.split() == [TITLE_WORD, request_id, sha] or (title == PLACEHOLDER_TITLE and status in untitled):
         return status
     if title == PLACEHOLDER_TITLE:
         raise ValueError(f"run {run_id} is {status} but still titled {title!r}: not proven this request's run yet")
@@ -298,8 +301,9 @@ def read_result(folder: Path, run_id: int, sha: str) -> Result:
     output = output_path.read_text(encoding="utf-8", errors="replace") if output_path.is_file() else ""
     missing = [name for name in (*FIELD_FILES, "output.txt") if not (folder / name).is_file()]
     if missing:
+        lacks = FileNotFoundError(f"run {run_id}'s artifact lacks {', '.join(missing)}, so pytest gave no result")
         ends = f"; its output ends:\n{output[-OUTPUT_TAIL_CHARS:]}" if output else "; it holds no output to say why"
-        raise RemoteRefusal(f"run {run_id}'s artifact lacks {', '.join(missing)}, so pytest gave no result{ends}")
+        raise RemoteRefusal(f"{lacks}{ends}") from lacks
     tested, rc_text, summary, runner = ((folder / name).read_text(encoding="utf-8").strip() for name in FIELD_FILES)
     if tested != sha:
         raise RemoteRefusal(f"run {run_id} tested {tested or '(nothing)'}, not {sha}; its result is not this commit's")
@@ -370,9 +374,7 @@ def recorded_selection(out: str, run_id: int) -> tuple[str, ...] | None:
         argv = json.loads(bytes.fromhex(found[0]).decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
-        return None
-    return tuple(argv)
+    return tuple(argv) if isinstance(argv, list) and all(isinstance(item, str) for item in argv) else None
 
 
 def collect(run: Runner, cwd: Path, repo: str, run_id: int, request_id: str, sha: str) -> Result:
@@ -382,10 +384,15 @@ def collect(run: Runner, cwd: Path, repo: str, run_id: int, request_id: str, sha
         checked(run, ["gh", "run", "download", str(run_id), "-R", repo, "-n", f"agent-pytest-{request_id}",
                       "-D", tmp], cwd, f"collecting run {run_id}'s result artifact")
         answer = checked(run, seal_argv(repo, run_id), cwd, f"reading run {run_id}'s result seal")
-        sealed = recorded_seal(answer, run_id)
-        actual = seal_of(Path(tmp))
+        sealed, actual = recorded_seal(answer, run_id), seal_of(Path(tmp))
         if actual != sealed:
             raise RemoteRefusal(f"run {run_id}'s artifact is not the result its recorder job sealed (seal "
                                 f"{sealed[:12]}..., artifact {actual[:12]}...); not a result")
+        try:
+            teardown = reported_teardown(Path(tmp), _recorder_notes(answer, run_id, TEARDOWN_TITLE))
+        except ValueError as exc:
+            raise RemoteRefusal(f"run {run_id}'s artifact {exc}; not a result") from exc
+        if teardown:  # said here, once for every caller: a run without a result ends in a refusal below
+            say(f"WARNING `agent_pytest.teardown` failed in run {run_id}; no test result changes:\n{teardown}")
         return replace(read_result(Path(tmp), run_id, sha), selection=recorded_selection(answer, run_id),
-                       whole_file_credit=recorded_credit(answer, run_id))
+                       whole_file_credit=recorded_credit(answer, run_id), teardown=teardown)

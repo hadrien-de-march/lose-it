@@ -170,23 +170,27 @@ def commits_in_log(session: str) -> set[str]:
     return {hit[1] for text in _answers(session, "commit") for hit in made.finditer(text)}
 
 
-def _entries(here: Here) -> list[dict[str, object]]:
-    """This machine's own records of the pushes to the repository, whatever their age."""
+def own_records(repo_name: str, root: Path) -> list[dict[str, object]] | None:
+    """This machine's own records of the pushes to the repository, whatever their age; None when it keeps none."""
     from pr_push_config import RECORD_FILE_NAME, configured_record_dir
     from pr_push_evidence import repo_identity
     from pr_push_store import read_entries
 
-    folder = configured_record_dir(None, here.root)  # raises when the setting is there and unreadable
+    folder = configured_record_dir(None, root)  # raises when the setting is there and unreadable
     if folder is None:
-        return []
+        return None
     entries, failure = read_entries(folder / RECORD_FILE_NAME)
     if failure:
         raise Refused(f"who pushed cannot be read here: {failure}")
-    repo = repo_identity(f"https://github.com/{here.repo}")
+    repo = repo_identity(f"https://github.com/{repo_name}")
     return [entry for entry in entries if entry["repo"] == repo]
 
 
-def _made_by_the_line(branch: str = "") -> list[dict[str, object]]:
+def _entries(here: Here) -> list[dict[str, object]]:
+    return own_records(here.repo, here.root) or []
+
+
+def made_by_the_line(branch: str = "") -> list[dict[str, object]]:
     """The pushes that the push line made here (of *branch*, or all), each as a record of the session that asked for it.
 
     A request under a name that is no session id shows nothing. A project without the line has none.
@@ -219,7 +223,7 @@ def _is_mine(entry: Mapping[str, object], session: str) -> bool:
 def recorded_here(here: Here, commits: Collection[str]) -> bool:
     """Whether this machine's own records say that this session pushed one of the *commits* (their first 12
     characters), as a head or below one that is still in this repository."""
-    mine = {str(entry["sha"]) for entry in (*_entries(here), *_made_by_the_line()) if _is_mine(entry, here.session_id)}
+    mine = {str(entry["sha"]) for entry in (*_entries(here), *made_by_the_line()) if _is_mine(entry, here.session_id)}
     below = run_git(here.root, ("rev-list", "--ignore-missing", "--stdin", f"^{here.main_sha}"),
                     "".join(f"{sha}\n" for sha in sorted(mine)).encode()).decode("ascii").split() if mine else []
     return any(short(sha) in commits for sha in (*mine, *below))
@@ -234,7 +238,7 @@ def _shown(here: Here, sha: str, heads: Sequence[str]) -> bool:
     log = pushes_in_log(here.session_id, here.branch)
     if any(sha.startswith(one) for one in log) or (NEW in log and heads[:1] == [sha]):
         return True
-    found = [entry for entry in (*_entries(here), *_made_by_the_line(here.branch))
+    found = [entry for entry in (*_entries(here), *made_by_the_line(here.branch))
              if (entry["branch"], entry["sha"]) == (here.branch, sha)]
     if any(_is_mine(entry, here.session_id) for entry in found):
         return True

@@ -31,6 +31,8 @@ from check_platform.reviews_read import read
 
 #: How many classes the block names.
 TOP_N = 5
+#: So many MEDIUMs with a class rank the classes, however many more come from reviews nobody asked for one.
+ENOUGH_CLASSED = 100
 #: ``brief_lint_classes.py`` reads the header's first words and this stamp.
 BLOCK_KEY = "Class checks:"
 STAMP_FORMAT = "%Y-%m-%dT%H:%MZ"
@@ -38,24 +40,32 @@ COMMAND = "python3 scripts/medium_classes.py top --block"
 
 
 def mostly_not_asked(counts: Counter[str]) -> bool:
-    """Whether over half of the MEDIUMs come from reviews nobody asked for a class: the rest ranks no week."""
+    """Whether over half of the MEDIUMs come from reviews nobody asked for a class."""
     return 2 * counts[NOT_ASKED] > sum(counts.values())
+
+
+def ranks(counts: Counter[str]) -> bool:
+    """Whether the MEDIUMs with a class rank the classes: they are the most of the week, or :data:`ENOUGH_CLASSED`.
+    A reviewer that starts to name classes is asked in every review from then on, so its first days are no selection."""
+    classed = sum(counts.values()) - counts[NOT_ASKED] - counts[UNLABELLED]
+    return not mostly_not_asked(counts) or classed >= ENOUGH_CLASSED
 
 
 def top(counts: Counter[str], checks: Mapping[str, str]) -> list[tuple[str, int]]:
     """The :data:`TOP_N` classes with a check that gave the most MEDIUMs; a tie keeps the declared order, and so does a
-    window that was :func:`mostly_not_asked`."""
-    ranked = list(checks) if mostly_not_asked(counts) else sorted(checks, key=lambda cid: counts[cid], reverse=True)
+    window that does not rank them (:func:`ranks`)."""
+    ranked = sorted(checks, key=lambda cid: counts[cid], reverse=True) if ranks(counts) else list(checks)
     return [(cid, counts[cid]) for cid in ranked[:TOP_N]]
 
 
 def _which(ranked: list[tuple[str, int]], counts: Counter[str]) -> str:
     """What the named checks are: the week's classes, or only the first of the list and why."""
-    if mostly_not_asked(counts):
+    if not ranks(counts):
         return (f"the first {len(ranked)} checks of the list, NOT the week's classes, as most MEDIUMs were not asked "
-                "for a class")
+                f"for a class and under {ENOUGH_CLASSED} carry one")
     if any(count for _, count in ranked):
-        return f"the {len(ranked)} classes with the most MEDIUMs"
+        return (f"the {len(ranked)} classes with the most MEDIUMs"
+                + (", counted on the reviews that were asked for a class" if mostly_not_asked(counts) else ""))
     return f"the first {len(ranked)} checks, none of their classes was given to a MEDIUM"
 
 
@@ -91,7 +101,8 @@ def answer(ctx: Context, *, block: bool) -> str:
     if block:
         return render_block(ranked, rules.checks, at, len(reviews), counts)
     return json.dumps({"as_of": at.isoformat(), "reviews": len(reviews), "not_asked": counts[NOT_ASKED],
-                       "unlabelled": counts[UNLABELLED], "mostly_not_asked": mostly_not_asked(counts), "top": [
+                       "unlabelled": counts[UNLABELLED], "mostly_not_asked": mostly_not_asked(counts),
+                       "ranks": ranks(counts), "top": [
         {"class": cid, "count": count, "check": rules.checks[cid]} for cid, count in ranked]}, indent=2)
 
 

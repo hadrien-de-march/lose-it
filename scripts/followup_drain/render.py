@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
 from .batches import batch_place, density, estimate
 from .config import Settings
 from .decide import Queued, batch_id
-from .model import Batch, Key, OpenSection, Reading
+from .model import AUTHOR, Batch, Key, OpenSection, Reading
 
 COMMAND: Final = "python3 scripts/followup_drain"
 PROCEDURE: Final = '`.claude/commands/own-pr.md`, "MEDIUM-Deferral Workflow"'
@@ -88,7 +88,10 @@ def summary(reading: Reading, batches: Sequence[Batch], queued: int, waits: Sequ
     planned = sum(len(batch.sections) for batch in batches)
     tail = f"; {len(waits)} tracker(s) with free sections that wait" if waits else ""
     tail += f"; {reading.per_parent} open tracker(s) of one parent each are not batched" if reading.per_parent else ""
-    return (f"{len(reading.sections)} open section(s): {len(reading.held)} with a builder, {queued} in a queued batch, "
+    authors = sum(holder.startswith(AUTHOR) for holder in reading.held.values())
+    left = f"{authors} left to their authors, " if authors else ""
+    return (f"{len(reading.sections)} open section(s): {len(reading.held) - authors} with a builder, {left}"
+            f"{queued} in a queued batch, "
             f"{planned} in {len(batches)} batch(es) to queue{tail}")
 
 
@@ -98,8 +101,9 @@ def held_lines(reading: Reading) -> list[str]:
 
 
 def plan_json(reading: Reading, batches: Sequence[Batch], queued: Mapping[Key, str], waits: Sequence[str],
-              percent: float, now: datetime) -> str:
-    """The plan as JSON; *queued* is the batch each section waits in, or was left out of by a partial pickup."""
+              percent: float, now: datetime, authors: Sequence[str] = ()) -> str:
+    """The plan as JSON; *queued* is the batch each section waits in, or was left out of by a partial pickup, and
+    *authors* what is said of the sections left to their authors."""
     held = [{"tracker": t, "parent": p, "source_sha": sha, "holder": who} for (t, p, sha), who
             in sorted(reading.held.items())]
     kept = [{"tracker": t, "parent": p, "source_sha": sha, "batch_id": name} for (t, p, sha), name
@@ -110,7 +114,7 @@ def plan_json(reading: Reading, batches: Sequence[Batch], queued: Mapping[Key, s
             for rank, b in enumerate(batches, start=1)]
     return json.dumps({"generated_at": now.isoformat(), "launch_percent": percent,
                        "open_sections": len(reading.sections), "held": held, "queued": kept,
-                       "left_out": reading.left_out(), "waiting": list(waits),
+                       "left_out": reading.left_out(), "waiting": list(waits), "authors": list(authors),
                        "per_parent_trackers": reading.per_parent, "batches": rows}, indent=1)
 
 
@@ -123,3 +127,12 @@ def room_text(new: Sequence[tuple[Queued, Batch]], now: datetime, zone: ZoneInfo
                      f"{batch.findings} finding(s), parents {parents}\n{entry.effort} effort, "
                      f"`{COMMAND} take {entry.batch_id} --by <your session>`")
     return "\n\n".join([f"📥 {len(new)} follow-up batch(es) ready for a builder", *items, f"⏱ {local(now, zone)}"])
+
+
+def author_text(sections: Sequence[OpenSection], repo: str, author_hours: int, now: datetime, zone: ZoneInfo) -> str:
+    """The one line to an author: a headline, one paragraph per section with its pickup command, the time."""
+    items = [f"🟡 #{one.parent} merged with {len(one.findings) or 'unparsed'} finding(s) open on tracker #{one.tracker}"
+             f"; no repair shows yet.\nYours until {local(one.aged_from + timedelta(hours=author_hours), zone)}, then "
+             f"anybody's.\n`{_pickup(one, repo)}`" for one in sections]
+    return "\n\n".join([f"📎 {len(items)} list(s) of postponed findings from your own pull requests", *items,
+                        f"⏱ {local(now, zone)}"])

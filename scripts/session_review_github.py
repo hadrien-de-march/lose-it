@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Mapping, Optional
 from urllib.parse import quote
@@ -26,6 +28,11 @@ Api = Callable[[str, str, Optional[Mapping[str, object]]], object]
 ReadList = Callable[[Api, str], List[Dict[str, object]]]
 #: The most items GitHub puts on one page.
 PER_PAGE = 100
+#: How ``gh`` names the HTTP status of an answer, and what it prints when the connection failed and none came.
+HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
+NO_ANSWER = re.compile(r"TLS handshake timeout|dial tcp|connection reset|i/o timeout|unexpected EOF|stream error|"
+                       r": EOF$", re.IGNORECASE | re.MULTILINE)
+ASK_AGAIN_AFTER_SECONDS = 2.0
 
 
 class ApiError(RuntimeError):
@@ -34,6 +41,21 @@ class ApiError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+def answered(read: Callable[[], subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:
+    """What the ``gh`` call *read* got from GitHub, asked once more when its connection failed. Two of the audit's 107
+    passes of 28 and 29 December 2026 stopped at one TLS handshake that timed out. Never for a write: GitHub may have
+    done it. The first failure is said on stderr, since the second answer replaces it. ``gh_read_retry.py`` is not
+    used, because the review job loads a closed list of modules on Python 3.8."""
+    done = read()
+    if done.returncode and NO_ANSWER.search(done.stderr) and not HTTP_STATUS.search(done.stderr):
+        cause, command = " ".join(done.stderr.split())[:300], " ".join(done.args)
+        print(f"session review: no answer to `{command}` ({cause}); asked once more in {ASK_AGAIN_AFTER_SECONDS:g} s",
+              file=sys.stderr, flush=True)
+        time.sleep(ASK_AGAIN_AFTER_SECONDS)
+        return read()
+    return done
 
 
 def gh_api(token: str | None = None) -> Api:
@@ -47,13 +69,17 @@ def gh_api(token: str | None = None) -> Api:
     def call(method: str, path: str, body: Mapping[str, object] | None) -> object:
         command = ["gh", "api", "--method", method, path] + (["--input", "-"] if body is not None else [])
         sent = "" if body is None else json.dumps(body)
-        try:
-            done = subprocess.run(command, input=sent, capture_output=True, text=True, encoding="utf-8", env=env,
+
+        def ask() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(command, input=sent, capture_output=True, text=True, encoding="utf-8", env=env,
                                   timeout=limit, check=False)
+
+        try:
+            done = answered(ask) if method == "GET" else ask()
         except (OSError, subprocess.TimeoutExpired) as error:
             raise ApiError(f"{method} {path} did not run: {error}") from error
         if done.returncode:
-            code = re.search(r"\(HTTP (\d{3})\)", done.stderr)
+            code = HTTP_STATUS.search(done.stderr)
             raise ApiError(f"{method} {path}: {done.stderr.strip()[:300]}", int(code[1]) if code else None)
         try:
             return json.loads(done.stdout) if done.stdout.strip() else None

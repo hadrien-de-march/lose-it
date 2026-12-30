@@ -49,6 +49,19 @@ def _check_age(what: str, path: Path, age: float, max_age_seconds: float) -> Non
         )
 
 
+def _refuse_constant(name: str) -> None:
+    """``NaN`` and ``Infinity``, which Python reads and JSON does not have: any limit compared with NaN is False."""
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _finite(number: str) -> float:
+    """A number too large for a float, as ``1e400``, would read as infinity."""
+    value = float(number)
+    if value in (float("inf"), float("-inf")):
+        raise ValueError(f"{number} is too large for a float")
+    return value
+
+
 def read_fresh_json(path: Path | str, max_age_seconds: float, what: str, *, now: float | None = None) -> object:
     """The JSON at ``path`` if it was written at most ``max_age_seconds`` ago.
 
@@ -67,6 +80,6 @@ def read_fresh_json(path: Path | str, max_age_seconds: float, what: str, *, now:
             "missing snapshot is not a fresh one"
         ) from error
     try:
-        return json.loads(raw)
+        return json.loads(raw, parse_constant=_refuse_constant, parse_float=_finite)
     except ValueError as error:  # not UTF-8, or not JSON
         raise StaleInputError(f"{what}: {target} ({age:.1f} s old) is not valid JSON: {error}") from error

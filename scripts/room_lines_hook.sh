@@ -22,6 +22,8 @@ state="$root/.sessions/$session"
 #: Seconds between two looks of the waiter, and how long a running turn or another reader may take a line first.
 look="${HSTACK_ROOM_LINES_LOOK_S:-2}"
 grace="${HSTACK_ROOM_LINES_GRACE_S:-4}"
+#: Seconds before a wake that failed is tried again.
+retry="${HSTACK_ROOM_LINES_RETRY_S:-30}"
 EXIT_NOTHING=3
 EXIT_WAKE=10
 
@@ -30,20 +32,25 @@ leave() { # leave <why>: the session goes on
   exit 0
 }
 
-find_python() {
+find_python() { # the interpreter the shim names now, else 1 and the reason in $fault
   local first=""
   python="${HSTACK_ROOM_PYTHON:-}"
   [ -z "$python" ] || return 0
-  [ -r "$shim" ] || leave "no hstack command at $shim, so no room line can be shown"
+  [ -r "$shim" ] || { fault="no hstack command at $shim, so no room line can be shown"; return 1; }
   IFS= read -r first < "$shim" || true
   python="${first#\#!}"
-  [ -x "$python" ] || leave "$shim names no interpreter on its first line; set HSTACK_ROOM_PYTHON"
+  [ -x "$python" ] || { fault="$shim names no interpreter on its first line; set HSTACK_ROOM_PYTHON"; return 1; }
 }
 
 lines() { # lines <action> [options]: the decision module, the hook's payload on its stdin
   local action="$1"
   shift
   "$python" -P -m hstack.agent_room.session_lines "$action" "$root" "$session" "$@"
+}
+
+wake() { # a waiter lives for days: the build it started from may be pruned by now, so the shim is read again
+  find_python || { printf 'hstack/room-lines: %s\n' "$fault" >&2; return 1; }
+  lines wake < /dev/null
 }
 
 news() { # is an inbox newer than what the hook showed and than what the waiter looked at?
@@ -88,9 +95,9 @@ wait_for_lines() {
       pause "$grace"
       if news; then
         rc=0
-        lines wake < /dev/null || rc=$?
+        wake || rc=$?
         [ "$rc" -ne "$EXIT_WAKE" ] || exit 2
-        [ "$rc" -eq 0 ] || { printf 'hstack/room-lines: wake exited %s\n' "$rc" >&2; pause 30; }
+        [ "$rc" -eq 0 ] || { printf 'hstack/room-lines: wake exited %s\n' "$rc" >&2; pause "$retry"; }
       fi
     fi
     pause "$look"
@@ -101,7 +108,7 @@ wait_for_lines() {
 [ "${HSTACK_ROOM_LINES_HOOK:-on}" != off ] || exit 0
 [ -n "$session" ] || leave "CLAUDE_CODE_SESSION_ID is not set, so the session is unknown"
 [ -d "$root" ] || exit 0 # this host keeps no room
-find_python
+find_python || leave "$fault"
 case "$mode" in
   post-tool) lines post-tool || leave "the unread lines could not be shown (exit $?)" ;;
   session-start) lines start --parent "$PPID" || leave "the session could not be bound (exit $?)" ;;

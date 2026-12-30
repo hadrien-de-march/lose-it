@@ -1,14 +1,15 @@
-"""Tells the room four things about session reviews, each once when it starts and once when it is over.
+"""Tells the room five things about session reviews, each once when it starts and once when it is over.
 
-A record was changed; an accepted review could not be confirmed; the last three session reviews were all refused; no
-pass of the audit has worked for two hours. The audit calls ``after_pass`` at the end of each pass. That the job itself
-is gone is told by the board (``check_platform/session_review_watch.py``): a dead job says nothing.
+A record was changed; a record names a session that did not push; an accepted review could not be confirmed; the last
+three session reviews were all refused; no pass of the audit has worked for two hours. The audit calls ``after_pass``
+at the end of each pass. That the job itself is gone is told by the board (``check_platform/session_review_watch.py``):
+a dead job says nothing.
 
 What was told is kept in a file of its own beside the audit's. It is written before the first post and after each one,
 so a pass that cannot remember says nothing, and a post that failed is sent again by the next pass while its event still
-stands. An event that is over before the room took its message is not told: the room hears what somebody has to act on. A
-changed review stands for seven days. An unconfirmed one stands for up to seven days: it ends sooner when its log
-confirms it, and becomes a changed one when its log contradicts it.
+stands. An event that is over before the room took its message is not told: the room hears what somebody has to act on.
+A changed review and an untrue record of a push stand for seven days. An unconfirmed review stands for up to seven days:
+it ends sooner when its log confirms it, and becomes a changed one when its log contradicts it.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from importlib import import_module
 from pathlib import Path
 
@@ -25,6 +26,8 @@ import session_review_run
 from session_review_alarm_words import (
     CHANGED,
     KINDS,
+    NO_LENDER,
+    PUSHER,
     REFUSED,
     STOPPED,
     UNCONFIRMED,
@@ -33,8 +36,10 @@ from session_review_alarm_words import (
     ended,
     started,
 )
+from session_review_audit_lent import unknown_lender
 from session_review_audit_pass import INTERVAL_SECONDS, RECORD_DAYS, Pass, say
-from session_review_records import NO_PATCH, Records, Refusal
+from session_review_audit_pushes import branch_name
+from session_review_records import NO_PATCH, Push, Records, Refusal
 from session_review_standing import CLEAN, DAY, MISSING, TAMPERED, results
 
 SCHEMA = 1
@@ -157,33 +162,56 @@ def refused_rows(one: Pass) -> list[int]:
     return rows if len(rows) == REFUSED_IN_A_ROW else []
 
 
+def _pulls(known: Records, patches: set[str]) -> list[int]:
+    """The pull requests that the records name for these changes."""
+    real = patches - {"", NO_PATCH}
+    return [*(one.pr for one in known.draws if one.patch12 in real),
+            *(one.pr for one in known.blocks if one.patch12 in real)]
+
+
+def _branch(name: str) -> str:
+    return (f"branch {re.sub(r'[^A-Za-z0-9._/-]', '_', name)[:80]}" if name
+            else "a branch that this machine does not know")
+
+
+def place_of_push(one: Pass, push: Push) -> str:
+    """The pull request of a push, by its change or by a review of its branch; else the branch."""
+    reviewed = {start.patch12 for start in one.known.starts if start.branch8 == push.branch8}
+    pulls = _pulls(one.known, {push.patch12}) or _pulls(one.known, reviewed)
+    return f"pull request {pulls[0]}" if pulls else _branch(branch_name(one.repo, push))
+
+
 def place(known: Records, run_id: str) -> str:
     """The pull request a review is about, else its branch as this machine kept it."""
-    patches = {one.patch12 for one in known.starts if one.run_id == run_id} - {NO_PATCH}
     pulls = [one.pr for one in known.verdicts if one.run_id == run_id]
-    pulls += [one.pr for one in known.draws if one.patch12 in patches]
-    pulls += [one.pr for one in known.blocks if one.patch12 in patches]
+    pulls += _pulls(known, {one.patch12 for one in known.starts if one.run_id == run_id})
     if pulls:
         return f"pull request {pulls[0]}"
     try:
-        branch = session_review_run.load(run_id).branch
+        return _branch(session_review_run.load(run_id).branch)
     except ValueError:
-        return "a branch that this machine does not know"
-    return f"branch {re.sub(r'[^A-Za-z0-9._/-]', '_', branch)[:80]}"
+        return _branch("")
 
 
 def standing(one: Pass) -> dict[str, str]:
-    """The reviews to tell about now: the event's key, and which change it is about."""
+    """The reviews and pushes to tell about now: the event's key, and which change it is about."""
     known, since = one.known, one.now - WEEK
-    runs = [(CHANGED, item.run_id) for item in known.audits if item.result == TAMPERED and item.at > since]
+    pushed = {item.record_id: item for item in known.pushes}
+    bad = [item.run_id for item in known.audits if item.result == TAMPERED and item.at > since]
+    runs = [(CHANGED, run_id) for run_id in bad if run_id not in pushed]
     counted = accepted(known)
     runs += [(UNCONFIRMED, run_id) for run_id, item in results(known.audits).items()
              if item.result == MISSING and item.at > since and run_id in counted]
-    return {f"{kind}:{run_id}": place(known, run_id) for kind, run_id in runs}
+    said = {f"{PUSHER}:{run_id}": place_of_push(one, pushed[run_id]) for run_id in bad if run_id in pushed}
+    strangers = {start.run_id for start in known.starts
+                 if (UNCONFIRMED, start.run_id) in runs and unknown_lender(start)}
+    return said | {f"{kind}:{run_id}": place(known, run_id) + (NO_LENDER if run_id in strangers else "")
+                   for kind, run_id in runs}
 
 
 def why_over(one: Pass, key: str, told: Told) -> str:
     """What ended an event, as a sentence without its full stop."""
+    told = replace(told, name=told.name.replace(NO_LENDER, ""))
     kind, _, run_id = key.partition(":")
     if kind == STOPPED:
         return "session reviews were compared with their logs again" if one.read else "session reviews are switched off"
@@ -193,6 +221,8 @@ def why_over(one: Pass, key: str, told: Told) -> str:
                 else "the last 3 session reviews were no longer all refused within 24 hours")
     if kind == CHANGED:
         return f"the 7 days without session reviews because of {told.name} have passed"
+    if kind == PUSHER:
+        return f"the 7 days without session reviews on {told.name}, for an untrue record of a push, have passed"
     found = results(one.known.audits).get(run_id)
     if found is not None and found.result == CLEAN:
         return f"the review of {told.name} was confirmed by its log"
@@ -205,7 +235,8 @@ def count_time(memory: Memory, one: Pass, worked: bool) -> bool:
     """Note this pass; whether the machine was awake since the last one. Time asleep is no time without a pass."""
     gap = max(one.now - memory.last, 0.0)
     awake = gap <= ASLEEP_SECONDS
-    compared = any(kept.looked == one.now for kept in one.state.runs.values())
+    starts = {start.run_id for start in one.known.starts}  # a push that was compared says nothing of the reviews
+    compared = any(kept.looked == one.now for run, kept in one.state.runs.items() if run in starts)
     memory.last = one.now
     memory.off = memory.off and not one.read  # the records were read: session reviews are switched on
     if worked and (compared or len(one.failed) < FAILED_TOGETHER):
@@ -266,7 +297,7 @@ def tell(memory: Memory, one: Pass, where: Room, awake: bool, keep: Callable[[],
         keep()
     if not over:
         return
-    failed = _post(where, one, ended(list(over.values()), clock(one.now, where.zone)))
+    failed = _post(where, one, ended(list(dict.fromkeys(over.values())), clock(one.now, where.zone)))
     if failed:
         yield failed
         return

@@ -7,9 +7,13 @@ The block (every key optional; these are the defaults):
         silent_failure: warn       # fail | warn | off: a failure nothing reports (added_line_silent_failure.py)
         partial_write: warn        # fail | warn | off: a non-atomic write of shared state (added_line_partial_write.py)
         stale_input: warn          # fail | warn | off: a snapshot read with no age check (added_line_stale_input.py)
+        load_time_clock: warn      # fail | warn | off: a test file that reads the clock while it loads
+                                   # (added_line_load_time_clock.py)
         paths: [scripts/, backend/scripts/]   # the files read: `dir/` prefixes or exact paths
         exempt_paths: []           # same shape: read by no rule
         shared_roots: [.hstack]    # folder names (`~/.hstack`) whose files several processes read and write
+
+``load_time_clock`` reads the changed test files wherever they are, the other rules those under ``paths``.
 
 ``paths`` is ordered: when two changed files hold the same text (a generated copy), only the one under the earlier
 entry is judged. The gate reads the block from the BASE revision, so a change cannot relax its own gate.
@@ -31,11 +35,12 @@ from function_size_cap_config import KnobError, _safe_load, canonical_prefix
 
 KEY = "quality.added_line_rules"
 SILENT_FAILURE, PARTIAL_WRITE, STALE_INPUT = "silent_failure", "partial_write", "stale_input"
-RULES = (SILENT_FAILURE, PARTIAL_WRITE, STALE_INPUT)
+LOAD_TIME_CLOCK = "load_time_clock"
+RULES = (SILENT_FAILURE, PARTIAL_WRITE, STALE_INPUT, LOAD_TIME_CLOCK)
 FAIL, WARN, OFF = "fail", "warn", "off"
 MODES = (FAIL, WARN, OFF)
 BLOCK_KEYS = (*RULES, "paths", "exempt_paths", "shared_roots")
-DEFAULT_MODES = {SILENT_FAILURE: WARN, PARTIAL_WRITE: WARN, STALE_INPUT: WARN}
+DEFAULT_MODES = dict.fromkeys(RULES, WARN)
 DEFAULT_PATHS = ("scripts/", "backend/scripts/")
 DEFAULT_SHARED_ROOTS = (".hstack",)
 #: One folder name, never a path: it is looked for as a segment of the written path.

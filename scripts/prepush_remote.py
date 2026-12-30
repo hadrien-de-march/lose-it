@@ -5,7 +5,8 @@
 reservation slot, dispatches ``agent-pytest.yml`` and reads the sealed result. This adapter turns its outcome into a
 ``Probe`` that also names the run's URL (read from the dispatch call's own answer, so concurrent guards each name
 their own run), and turns every refusal into ``NoResult`` (exit 75: retry later, nothing was judged). Green tests
-whose scratch tag or slot could not be removed are a ``NoResult`` naming the leftover; a red keeps its result.
+whose scratch tag or slot could not be removed are a ``NoResult`` naming the leftover; a red keeps its result. A failed
+``agent_pytest.teardown`` is said and changes nothing: the push that repairs that script has to pass here too.
 ``reused_run`` finds a run this host recorded green for the same commit and files (``agent_pytest_green``).
 """
 

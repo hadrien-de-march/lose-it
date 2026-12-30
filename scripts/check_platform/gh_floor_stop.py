@@ -1,4 +1,4 @@
-"""After the gh quota floor refuses one REST read, the board run sends no other REST read of that account.
+"""After the gh quota floor refuses one REST read, the board run starts no further REST read of that account.
 
 The floor (``gh_quota_floor.py``, exit 75) refuses every bulk REST read until the bucket resets, so each read a board
 still sends is one more refusal: on 2026-12-23 one run added five, half of what the host row ``gh_rest_floor`` allows
@@ -6,6 +6,9 @@ in 24 h. :class:`FloorStop` keeps the first refusal of a run, per account, becau
 Every later REST read of that account is answered here, with the reset the refusal named, so its row reads UNKNOWN and
 the run ends normally. GraphQL and local commands spend another bucket or none, and are still sent. A quota the floor
 could not read (``QUOTA UNKNOWN``) names no reset and may answer again at once: it never stops the run.
+
+A read already under way at the first refusal can still be refused: the ``reviews`` section has up to
+``reviews_batch.READERS`` at a time, every other section has one.
 
 Both doors of the board share one :class:`FloorStop` per run: its reader's runner (:func:`stopping_runner`, in
 ``cli.build_context``) and an owner's runner (``owner_reader``), registered against the reader as in ``gh_throttle``.

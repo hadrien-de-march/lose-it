@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import quote
@@ -36,6 +37,12 @@ from check_platform.rows import MeasureError
 #: The ``files`` list added on 2026-12-24 costs no call: 40 PRs of this repository answered in 8.3 and 4.2 s without it,
 #: 10.2 and 5.2 s with it; 40 of a consumer with large sync PRs in 6.7 and 3.2 s without, 6.6 and 5.9 s with it.
 PRS_PER_CALL = 40
+#: PRs whose runs are asked for at the same time. A repository that deletes merged branches costs one REST listing per
+#: head (:func:`_listed_runs`); measured on 2026-12-29 on one that merges 400 PRs a day: 87 listings one after the other
+#: took 120 of the section's first 137 s, and 900 s were enough for about 600 PRs of its week of 2,900. Each listing under way when the
+#: quota's reserve is reached is one refusal in the row ``gh_rest_floor``, a FAIL above 10 in 24 h: with 4, two such runs
+#: in a day stay under it.
+READERS = 4
 _COMMENTS = """nodes { createdAt author { login } body }
         pageInfo { hasNextPage endCursor }"""
 #: ``__PULLS__`` is one :data:`PR_NODE` per PR. ``__NUMBER__`` is an int this board's listing produced: ``GhReader``
@@ -128,6 +135,32 @@ def _in_halves[K](keys: Sequence[K], read: Callable[[Sequence[K]], dict[K, objec
               "them in halves", file=sys.stderr)
     middle = len(keys) // 2
     return {**_in_halves(keys[:middle], read, what), **_in_halves(keys[middle:], read, what)}
+
+
+def side_by_side[K, V](keys: Sequence[K], read: Callable[[K], V]) -> dict[K, V]:
+    """``read(key)`` of every key, :data:`READERS` at a time. After a failure no further read starts, those under way
+    end, and the failure raised is the first of theirs in the order of ``keys``. The section's deadline interrupts the
+    wait itself: it is raised at once and starts no read either."""
+    failures: dict[int, BaseException] = {}
+
+    def one(at: int) -> list[V]:
+        """The answer in a list; empty for a read that failed or was not started, and then ``failures`` says why."""
+        if failures:
+            return []
+        try:
+            return [read(keys[at])]
+        except BaseException as exc:
+            failures[at] = exc
+            return []
+
+    pool = ThreadPoolExecutor(max_workers=READERS)
+    try:
+        answers = list(pool.map(one, range(len(keys))))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if failures:
+        raise failures[min(failures)]
+    return {key: answer for key, (answer,) in zip(keys, answers, strict=True)}
 
 
 def read_prs(ctx: Context, numbers: Sequence[int]) -> dict[int, tuple[dict[str, object], list[dict[str, object]]]]:

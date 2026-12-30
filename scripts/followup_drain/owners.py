@@ -8,6 +8,8 @@
 * a live PR writer lease taken on the tracker's number, or a live pickup claim on the parent and Source SHA;
 * a batch somebody took from the queue (``queue.take``), which ``tick`` adds.
 
+Before any of these shows, a merged parent's section is its author's for a day (``authors.py``).
+
 On 2026-12-23 two sessions wrote the fix of one section: the first had pushed ``fix/7351-...`` and had no pull request
 yet when the second one started (hstack#7437, hstack#7442). The pickup check reads pull requests and claims only.
 """

@@ -10,19 +10,18 @@ The proof-window walk (``check_platform.proof_walk``) is cached apart, so its fa
 this one; both take :func:`branch_commits`, one ``/commits`` listing per board run.
 
 A quality run is matched to the commit it TESTED by the ``{sha}`` its run name carries (hstack#3339): a dispatched
-run's ``head_sha`` is the branch tip, not the tested commit.
+run's ``head_sha`` is the branch tip, not the tested commit. With ``check_platform.quality_run_commit: head`` every
+run tests the commit it runs on (a push, or a dispatch on a tag of that commit), and its quality job alone decides.
 """
 
 from __future__ import annotations
 
-import re
 import sys
 from dataclasses import dataclass
-from types import ModuleType
 from zoneinfo import ZoneInfo
 
-from check_platform.context import (TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, parse_instant,
-                                    readable_epoch)
+from check_platform.context import TTL_LIVE_SECONDS, Context, as_list, parse_instant, readable_epoch
+from check_platform.quality_runs import may_be_green, quality_job_green, runs_by_sha
 from check_platform.rows import MeasureError
 from check_platform.run_links import cached_pairs, link_note, link_or_stand_in
 
@@ -30,16 +29,12 @@ COMMAND = "python3 scripts/ensure_exact_quality.py"
 # Versioned: a record cached before ``tip_run`` and ``tip_red`` existed is never read (ToDoVibeManager #108, #5009).
 # v3 briefly carried the proof walk too; its extra keys are ignored, and the walk now has ``proof_walk.CACHE_KEY``.
 CACHE_KEY = "quality_verdicts:v3"
-RUN_PAGE = 100
 #: GitHub's largest commit page; a longer chain is read in several listings.
 COMMIT_PAGE = 100
 COMMITS_JQ = "[.[]|{sha,parents:[.parents[].sha],date:.commit.committer.date}]"
-RUNS_JQ = ("[.workflow_runs[]|{id,event,status,conclusion,created_at,run_attempt,run_started_at,"
-           "title:.display_title,url:.html_url}]")
 #: The workflow-run ``status`` values GitHub gives a run that is still in flight. Only these earn the tip grace: a null
 #: or unknown status is no evidence that the run is active (hstack#4993).
 IN_FLIGHT_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
-JOBS_JQ = "[.jobs[]|{name,status,conclusion,url:.html_url}]"
 
 
 @dataclass(frozen=True)
@@ -94,12 +89,6 @@ class Reading:
     unstarted_since: int | None = None
 
 
-def _decide_module() -> ModuleType:
-    import ensure_exact_quality_decide  # lazy: the group's pure decision, reused as is
-
-    return ensure_exact_quality_decide
-
-
 def _commit_page(ctx: Context, start: str, limit: int) -> list[dict[str, object]]:
     """One listing of the commits reachable from ``start`` (a branch or a SHA), ``start`` itself first."""
     path = f"repos/{ctx.repo}/commits?sha={start}&per_page={min(limit, COMMIT_PAGE)}"
@@ -152,48 +141,17 @@ def hit_record(commit: dict[str, object], behind: int, run: dict[str, object]) -
     return {"sha": commit["sha"], "commits_behind": behind, "committed_epoch": _committed(commit), "run_url": link}
 
 
-def _runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
-    """Every listed quality run of a counted event under the commit its run name says it tested, newest first."""
-    workflow, branch = ctx.evidence.quality_workflow, ctx.evidence.branch
-    prefix, _, suffix = ctx.evidence.quality_run_title.partition("{sha}")
-    tested_sha = re.compile(re.escape(prefix) + "([0-9a-f]{40})" + re.escape(suffix))
-    path = f"repos/{ctx.repo}/actions/workflows/{workflow}/runs?branch={branch}&per_page={RUN_PAGE}"
-    out: dict[str, list[dict[str, object]]] = {}
-    for run in as_list(ctx.gh.json(path, jq=RUNS_JQ, ttl=TTL_LIVE_SECONDS), f"{workflow} runs"):
-        tested = tested_sha.fullmatch(str(run.get("title", "")))
-        if tested and run.get("event") in ctx.evidence.quality_run_events:
-            out.setdefault(tested.group(1), []).append(run)
-    return out
-
-
-def _quality_job_green(ctx: Context, sha: str, run: dict[str, object], decide: ModuleType) -> bool:
-    """Whether the gate's own decision accepts this quality-only run as a green on ``sha``."""
-    path = f"repos/{ctx.repo}/actions/runs/{run['id']}/jobs?per_page=100"
-    jobs = as_list(ctx.gh.json(path, jq=JOBS_JQ, ttl=TTL_SETTLED_SECONDS), f"jobs of run {run['id']}")
-    job = next((item for item in jobs if item.get("name") == ctx.evidence.quality_job), None)
-    observed = decide.QualityRun(
-        run_id=int(str(run["id"])), run_url=str(run.get("url")), run_status=str(run.get("status")),
-        job_status=None if job is None else str(job.get("status")),
-        job_conclusion=None if job is None or job.get("conclusion") is None else str(job["conclusion"]),
-        job_url=None if job is None else str(job.get("url")),
-    )
-    verdict = decide.decide(sha, (observed,), dispatched=False, baseline=frozenset())
-    return bool(verdict.action is decide.Action.DONE)
-
-
-def _exact(ctx: Context, chain: list[dict[str, object]], runs: dict[str, list[dict[str, object]]],
-           decide: ModuleType) -> dict[str, object] | None:
+def _exact(ctx: Context, chain: list[dict[str, object]], runs: dict[str, list[dict[str, object]]]
+           ) -> dict[str, object] | None:
     for behind, commit in enumerate(chain):
         sha = str(commit["sha"])
-        title = ctx.evidence.quality_run_title.format(sha=sha)
         for run in runs.get(sha, []):
-            if run.get("title") == title and run.get("conclusion") == "success" and _quality_job_green(
-                    ctx, sha, run, decide):
+            if may_be_green(ctx, run) and quality_job_green(ctx, sha, run):
                 return hit_record(commit, behind, run)
     return None
 
 
-def _tip_in_flight(ctx: Context, tip: str, runs: dict[str, list[dict[str, object]]]
+def _tip_in_flight(tip: str, runs: dict[str, list[dict[str, object]]]
                    ) -> tuple[dict[str, object] | None, list[list[str]], list[list[str]], list[list[str]]]:
     """From the listing already read: the graded tip run, the runs rejected for their status as ``[url, status]``,
     and the OTHER in-flight runs with no readable clock as ``[url, problem]`` (hstack#5044) or, clocked, with no
@@ -203,7 +161,6 @@ def _tip_in_flight(ctx: Context, tip: str, runs: dict[str, list[dict[str, object
     hstack#5043), else the newest with none, so the row says why there is no grace. Every matching run that cannot
     earn it is named on stderr (hstack#4993) and on the row.
     """
-    title = ctx.evidence.quality_run_title.format(sha=tip)
     dated: dict[str, object] | None = None
     dated_epoch = 0
     undated: dict[str, object] | None = None
@@ -211,7 +168,7 @@ def _tip_in_flight(ctx: Context, tip: str, runs: dict[str, list[dict[str, object
     unclocked: list[list[str]] = []
     unlinked: list[list[str]] = []
     for run in runs.get(tip, []):
-        if run.get("title") != title or run.get("status") == "completed":
+        if run.get("status") == "completed":
             continue
         record, problem = _in_flight_record(run)
         if problem is not None:
@@ -239,12 +196,11 @@ def _others(graded: dict[str, object] | None, unclocked: list[list[str]], unlink
             [entry for entry in unlinked if graded is None or entry[0] != graded["url"]])
 
 
-def _tip_red(ctx: Context, tip: str, runs: dict[str, list[dict[str, object]]]) -> list[list[str]]:
+def _tip_red(tip: str, runs: dict[str, list[dict[str, object]]]) -> list[list[str]]:
     """The tip's own runs that completed without success as ``[url, conclusion]`` (hstack#5009); read() logs them."""
-    title = ctx.evidence.quality_run_title.format(sha=tip)
     return [[link_or_stand_in(run.get("url"), f"run {run.get('id')}"), str(run.get("conclusion"))]
             for run in runs.get(tip, [])
-            if run.get("title") == title and run.get("status") == "completed" and run.get("conclusion") != "success"]
+            if run.get("status") == "completed" and run.get("conclusion") != "success"]
 
 
 def _in_flight_record(run: dict[str, object]) -> tuple[dict[str, object] | None, str | None]:
@@ -311,12 +267,11 @@ def _attempt_start(run: dict[str, object], attempt: int) -> tuple[int | None, st
 
 
 def _measure(ctx: Context) -> dict[str, object]:
-    decide = _decide_module()
-    chain, runs = branch_commits(ctx)[:ctx.board.quality_commit_limit], _runs_by_sha(ctx)
-    tip_run, rejected, unclocked, unlinked = _tip_in_flight(ctx, str(chain[0]["sha"]), runs)
+    chain, runs = branch_commits(ctx)[:ctx.board.quality_commit_limit], runs_by_sha(ctx)
+    tip_run, rejected, unclocked, unlinked = _tip_in_flight(str(chain[0]["sha"]), runs)
     return {"tip": chain[0]["sha"], "examined": len(chain),
-            "exact": _exact(ctx, chain, runs, decide), "tip_run": tip_run, "tip_rejected": rejected,
-            "tip_unclocked": unclocked, "tip_red": _tip_red(ctx, str(chain[0]["sha"]), runs),
+            "exact": _exact(ctx, chain, runs), "tip_run": tip_run, "tip_rejected": rejected,
+            "tip_unclocked": unclocked, "tip_red": _tip_red(str(chain[0]["sha"]), runs),
             "tip_unlinked": unlinked,
             "unstarted_since": None if runs.get(str(chain[0]["sha"])) else _committed(chain[0])}
 

@@ -30,11 +30,14 @@ from typing import Final
 
 from alembic_migration_helpers import HelperUnread, ReadModule, load_helper
 from alembic_migration_source import (
+    UNREAD,
     applied_nodes,
     bindings,
     bound_names,
     called,
     comes_from,
+    exact_text,
+    opening,
     plain_steps,
     run_at,
     table_name,
@@ -178,22 +181,19 @@ class Source:
         for node in nodes:
             for name in [node.arg] if isinstance(node, ast.arg) else [] if id(node) in plain else bound_names(node):
                 self.bound.setdefault(name, []).append(None)
-
-    def _resolved(self, text: str) -> str:
-        """``text`` with each ``{name}`` hole written in when the file gives the name one string."""
-        def fill(hole: re.Match[str]) -> str:
-            values = self.bound.get(hole.group(1), [])
-            text = text_of(values[0]) if len(values) == 1 and values[0] is not None else None
-            return hole.group(0) if text is None else text
-        return re.sub(r"\{(\w+)\}", fill, text)
+        #: The names the file binds once, to a string.
+        self.known = {name: text for name, values in self.bound.items() if len(values) == 1
+                      and isinstance(values[0], ast.Constant) and (text := text_of(values[0])) is not None}
 
     def sql(self, node: ast.expr, at: int | None, seen: frozenset[object] = frozenset()) -> list[str] | None:
         """The strings ``node`` may send, or None when one of them is not spelled out in this file.
 
-        A name bound only by plain statements of ``upgrade()`` holds, during its step ``at``, the last one before it."""
-        text = text_of(node)
-        if text is not None:
-            return [self._resolved(text)]
+        A name bound only by plain statements of ``upgrade()`` holds, during its step ``at``, the last one before it.
+        A text with a part that is not known opens with ``UNREAD``: in a comment or a quoted value it would go unseen."""
+        if (exact := exact_text(node, self.known)) is not None:
+            return [exact]
+        if (text := text_of(node)) is not None:
+            return [f"{UNREAD} {text}"]
         if (isinstance(node, ast.Call) and called(node) == "text" and node.args
                 and comes_from(node.func, "sqlalchemy", self.nodes)):
             return self.sql(node.args[0], at, seen)
@@ -233,24 +233,13 @@ class Source:
             yield "decorates upgrade or binds that name more than once, so what alembic runs is not read"
         if self.carried is None and not self._timeout_first():
             yield (f"sets no SET LOCAL lock_timeout of 1 to {MAX_LOCK_TIMEOUT_MS} ms in upgrade() itself, before "
-                   "anything else it runs")
+                   "anything else it runs; only a constant, `bind = op.get_bind()`, a dialect guard that returns, a "
+                   "nested function without defaults, and a SET may stand before it, each text a literal")
 
     def _timeout_first(self) -> bool:
-        """Whether the first step of ``upgrade()`` that calls anything but ``get_bind`` sends the bounded timeout.
-
-        Only a plain statement of its body counts: one under an ``if`` or in a helper may never run."""
-        for step in self.upgrade.body:
-            # Defining a function runs its decorators and defaults, not its body.
-            run = [*step.decorator_list, step.args] if isinstance(step, ast.FunctionDef) else [step]
-            if all(called(node) == "get_bind" for part in run for node in ast.walk(part) if isinstance(node, ast.Call)):
-                continue
-            sent = step.value if isinstance(step, ast.Expr) else None
-            if not isinstance(sent, ast.Call) or not self._sends(sent, self.connections()) or not sent.args or any(
-                    isinstance(node, ast.Call) and node is not sent and called(node) not in {"get_bind", "text"}
-                    for node in ast.walk(sent)):
-                return False
-            texts = self.sql(sent.args[0], self.at.get(id(sent)))
-            for statement in _statements(texts[0]) if texts and len(texts) == 1 else ["unread"]:
+        """Whether the bounded timeout is sent before any step of ``upgrade()`` that may run anything else."""
+        for sql in opening(self.upgrade, self.nodes):
+            for statement in _statements(sql):
                 if _bounds_locks(statement):
                     return True
                 if not _SETTING.fullmatch(statement):

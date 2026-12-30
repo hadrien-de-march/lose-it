@@ -27,9 +27,13 @@ SLOW_TTL_SECONDS: Final = 6 * 3600
 PAGE: Final = 100
 #: Pages of 100 open PRs the branch reading may read; more is refused, never cut.
 OPEN_PAGES: Final = 10
-#: 3 artifact pages, 1 cache usage, 4 run windows, 2 outcome counts and the stored count are 11. A window counted in
-#: halves costs 2 more: 45 lets 17 be halved, enough for 30,000 runs spread evenly over the day.
-CORE_CALLS: Final = 45
+#: Artifact listing pages one reading spreads over the listing, both ends included. Tried on 2026-12-30 with 1,500
+#: random starts of a listing of 21,312 files (368 MB in all), the largest file counting once (:func:`stored_bytes`):
+#: with 15 pages the estimate stayed under 395 MB, with 3 pages it passed 400 MB on 4 % of the starts.
+ARTIFACT_PAGES: Final = 15
+#: 15 artifact pages, 1 cache usage, 4 run windows, 2 outcome counts and the stored count are 23. A window counted in
+#: halves costs 2 more: 57 lets 17 be halved, enough for 30,000 runs spread evenly over the day.
+CORE_CALLS: Final = 57
 #: 1 point per page of open PRs (none when another section read that shared listing first), 1 for the repository, 2
 #: for the merged PRs' comments.
 GRAPHQL_POINTS: Final = OPEN_PAGES + 3
@@ -168,8 +172,20 @@ def _answer(ctx: Context, path: str, ttl: int, ages: list[float], jq: str | None
     return found["answer"]
 
 
+def stored_bytes(sizes: Sequence[int], total: int) -> int:
+    """The bytes of ``total`` artifacts, from the ``sizes`` of the listed ones.
+
+    The largest listed file counts once and the others stand for the rest: one 7 MB report among 225 files of about
+    15 KB, scaled like them, reads as over 600 MB. Large files that come back stay in the estimate."""
+    if len(sizes) < 2 or len(sizes) >= total:
+        return round(sum(sizes) * total / len(sizes)) if sizes else 0
+    largest = max(sizes)
+    return round(largest + (sum(sizes) - largest) * (total - 1) / (len(sizes) - 1))
+
+
 def read_artifacts(ctx: Context, _settings: Settings) -> Reading:
-    """The newest, the middle and the oldest listing page; the bytes are scaled from those to the whole count.
+    """Up to :data:`ARTIFACT_PAGES` pages spread over the listing, the newest and the oldest included; the bytes are
+    estimated from those for the whole count (:func:`stored_bytes`).
 
     The first page is read on every call, for the count of now. Another page kept by a run that failed is used only
     when it counted the same total, else read again: at most one call per page. Two pages of ONE run may differ by the
@@ -183,7 +199,7 @@ def read_artifacts(ctx: Context, _settings: Settings) -> Reading:
 
     total, items = page(1, -1)
     last = max(1, -(-total // PAGE))
-    for number in sorted({(last + 1) // 2, last} - {1}):
+    for number in sorted({1 + round(step * (last - 1) / (ARTIFACT_PAGES - 1)) for step in range(ARTIFACT_PAGES)} - {1}):
         of, listed = page(number, SLOW_TTL_SECONDS)
         if of != total and ages[-1] != ages[0]:  # kept by another run, from another listing
             ages.pop()
@@ -191,9 +207,9 @@ def read_artifacts(ctx: Context, _settings: Settings) -> Reading:
         items = items + listed
     if total and not items:
         raise MeasureError("gh api actions/artifacts", f"{total} artifacts counted and none listed")
-    seen = sum(count(item, "bytes", "gh api actions/artifacts") for item in items)
+    sizes = [count(item, "bytes", "gh api actions/artifacts") for item in items]
     names = Counter(m[0] if (m := PRODUCER.match(str(item["name"]))) else str(item["name"]) for item in items)
-    return {"artifacts": total, "artifact_bytes": round(seen * total / len(items)) if items else 0,
+    return {"artifacts": total, "artifact_bytes": stored_bytes(sizes, total),
             "sampled": len(items), "top": names.most_common(3),
             "oldest": min((str(i["at"]) for i in items), default=""), READ_AT: min(ages)}
 
@@ -299,7 +315,7 @@ def read_noise(ctx: Context, _settings: Settings) -> Reading:
     parts = []
     for back in range(SAMPLE_DAYS):
         end = ctx.now - timedelta(days=back)
-        merged_on = f"{_iso(end - timedelta(days=1))}..{_iso(end)}"
+        merged_on = f"{_iso(end - timedelta(days=1))}..{_iso(end - timedelta(seconds=1))}"  # both ends count
         search = f"repo:{ctx.repo} is:pr is:merged merged:{merged_on} sort:created-desc"
         parts.append(f"d{back}:search(query:{json.dumps(search)},type:ISSUE,first:{SAMPLE_PRS_PER_DAY})"
                      f"{{issueCount nodes{{... on PullRequest{{number {comments}}}}}}}")

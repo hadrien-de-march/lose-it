@@ -21,6 +21,11 @@
       unowned_hours: 72             # the board names a tracker whose findings, older than this, nobody works on
       launch_percent: 0.131         # median AI % of the weekly limit of one builder
       room: {name: r, member: m}    # optional: where a tick posts what it queued
+      author_first:                 # the session that pushed a merged parent repairs its findings first
+        enabled: true               # false: they are anybody's at once
+        quiet_hours: 1              # after the merge; then the author is told, once
+        author_hours: 24            # after the merge; then they are anybody's
+        gone_hours: 1               # an author the room cannot reach for this long loses them early
       targets: {net_per_day: 0, pickup_p90_days: 7, pickup_p90_days_by_theme: {d: 21}, percent_per_section: 0.05}
       dispatch:
         enabled: false              # true: the `dispatch` verb may launch one headless builder
@@ -54,6 +59,16 @@ class DrainConfigError(ValueError):
 class Room:
     name: str
     member: str
+
+
+@dataclass(frozen=True)
+class AuthorFirst:
+    """How long a merged parent's findings are its author's. UNVALIDATED: the reference consumer's values."""
+
+    enabled: bool = True
+    quiet_hours: int = 1
+    author_hours: int = 24
+    gone_hours: int = 1
 
 
 @dataclass(frozen=True)
@@ -97,6 +112,7 @@ class Settings:
     unowned_hours: int = 72
     launch_percent: float = 0.131
     room: Room | None = None
+    author_first: AuthorFirst = field(default_factory=AuthorFirst)
     targets: Targets = field(default_factory=Targets)
     dispatch: Dispatch = field(default_factory=Dispatch)
 
@@ -211,6 +227,16 @@ def _room(where: str, raw: object) -> Room:
     return Room(block.text("name"), block.text("member"))
 
 
+def _author_first(where: str, raw: object) -> AuthorFirst:
+    block, plain = _Block(where, raw, tuple(AuthorFirst.__dataclass_fields__)), AuthorFirst()
+    found = AuthorFirst(block.flag("enabled", plain.enabled), block.count("quiet_hours", plain.quiet_hours),
+                        block.count("author_hours", plain.author_hours), block.count("gone_hours", plain.gone_hours))
+    if found.quiet_hours >= found.author_hours:
+        raise DrainConfigError(f"{where}.quiet_hours must be below author_hours, got {found.quiet_hours} and "
+                               f"{found.author_hours}: the author would never be told")
+    return found
+
+
 def _grades_originals(config: Mapping[object, object]) -> bool:
     """``review.grades_originals``; hstack's config loader refuses a malformed ``review`` block, none is judged here."""
     review = config.get("review")
@@ -235,6 +261,7 @@ def parse(path: str, config: Mapping[object, object]) -> Settings:
         unowned_hours=block.count("unowned_hours", plain.unowned_hours),
         launch_percent=block.number("launch_percent", plain.launch_percent),
         room=_room(f"{block.where}.room", block.raw["room"]) if "room" in block.raw else None,
+        author_first=_author_first(f"{block.where}.author_first", block.raw.get("author_first", {})),
         targets=_targets(f"{block.where}.targets", block.raw.get("targets", {})),
         dispatch=_dispatch(f"{block.where}.dispatch", block.raw.get("dispatch", {})),
     )

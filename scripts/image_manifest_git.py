@@ -37,7 +37,8 @@ def origin_slug(repo: Path) -> str:
     url = git(repo, "config", "--get", "remote.origin.url").strip()
     match = _SLUG.fullmatch(url)
     if match is None:
-        raise GitUnreadableError(f"origin of {repo} is {url!r}, not a github.com repository")
+        raise GitUnreadableError(f"origin of {repo} is not a github.com repository (its address is not shown: "
+                                 "it may hold a login)")
     return match[1]
 
 

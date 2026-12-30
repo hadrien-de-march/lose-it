@@ -139,9 +139,15 @@ def judged_paths(changed: Sequence[str], paths: Sequence[str], exempt_paths: tup
     return [path for rank, path in sorted((r, p) for r, p in ranked if r is not None)]
 
 
+def judged_test_files(changed: Sequence[str], exempt_paths: tuple[str, ...]) -> list[str]:
+    """The changed Python test files, wherever they are."""
+    return sorted(path for path in changed if path.endswith(".py") and is_test_path(path)
+                  and not is_exempt_path(path, exempt_paths))
+
+
 def read_texts(repo_root: Path, head: str, paths: Sequence[str]) -> dict[str, str]:
-    """The text of each regular file of *paths* at *head*, in that order; a file with the text of an earlier one (a
-    committed copy) and a symbolic link are left out."""
+    """The text of each regular file of *paths* at *head*, in that order; a symbolic link is left out, and so is a file
+    with the text of an earlier one (a committed copy), a test file only for another test file."""
     if head == WORKING_TREE:
         raw = {path: (repo_root / path).read_bytes() for path in paths if not (repo_root / path).is_symlink()}
     else:
@@ -150,10 +156,10 @@ def read_texts(repo_root: Path, head: str, paths: Sequence[str]) -> dict[str, st
         blobs = read_blobs(repo_root, [ids[path] for path in wanted]) if wanted else {}
         raw = {path: blobs[ids[path]] for path in wanted}
     texts: dict[str, str] = {}
-    seen: set[bytes] = set()
+    seen: set[tuple[bool, bytes]] = set()
     for path, content in raw.items():
-        if content not in seen:
-            seen.add(content)
+        if (key := (is_test_path(path), content)) not in seen:
+            seen.add(key)
             texts[path] = _decoded(path, content)
     return texts
 

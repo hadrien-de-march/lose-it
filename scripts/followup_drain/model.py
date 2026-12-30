@@ -10,6 +10,8 @@ from typing import Final
 
 #: ``(tracker, parent PR, Source SHA)``: one open section.
 Key = tuple[int, int, str]
+#: How ``Reading.held`` names the author a section is left to; no builder shows for it yet.
+AUTHOR: Final = "its author "
 _FULL_SHA: Final = re.compile(r"[0-9a-fA-F]{40}")
 
 

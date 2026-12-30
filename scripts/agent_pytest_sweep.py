@@ -71,7 +71,7 @@ SCRATCH_PREFIX = "refs/tags/agent-pytest/"
 #: The slots and the queue entries: each points at an owner object, whose peeled line (``^{}``) names a commit.
 RESERVATION_PATTERNS = ("refs/tags/agent-pytest-slot/*", "refs/tags/agent-pytest-queue/*")
 LIVE_STATES = tuple(sorted(QUEUED_STATES | {"in_progress"}))
-#: ``<sha7>-`` then the request id, ``secrets.token_hex(6)`` in ``agent_pytest_remote.dispatch_and_collect``.
+#: ``<sha7>-`` then the request id, ``secrets.token_hex(6)`` in ``agent_pytest_remote._request``.
 REQUEST_ID = re.compile(r"[0-9a-f]{7,40}-(?P<request>[0-9a-f]{12})")
 OID = re.compile(r"[0-9a-f]{40,64}")
 #: Over a request's longest life: 15 min for a slot, at most 60 min for a runner (the ceiling of
@@ -173,7 +173,8 @@ def request_of(ref: str) -> str | None:
 
 def run_request(run: dict[str, object], now: float) -> str | None:
     """The request a live run names. One whose title names none (GitHub's placeholder) is ignored only when it was
-    created MIN_AGE_SECONDS ago or more, since no request lives that long; a younger one may be anybody's."""
+    created MIN_AGE_SECONDS ago or more, since no request still waits for a run that old to end; a younger one may be
+    anybody's."""
     words = str(run.get("display_title", "")).split()
     if len(words) == 3 and words[0] == TITLE_WORD:
         return words[1]

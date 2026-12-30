@@ -19,8 +19,8 @@
 # A DEAD claim PID is never a reason to remove: it only stops vetoing, and the
 # tree still has to be clean, unoccupied and PR-authorised like any other.
 #
-# Two depths. The unlocked survey runs the full probe (``lsof +D`` walks the
-# tree, which is slow on a large checkout). The locked re-check, which runs
+# Two depths. The unlocked survey runs the full probe (any open file in the
+# tree; occupancy_holders may have to walk it). The locked re-check, which runs
 # under the host-wide mutation mutex, runs a cwd-only process scan instead so
 # the mutex is not held across a tree walk; the marker and claim checks are
 # local at both depths; named-PR state is queried only by the unlocked survey.
@@ -151,7 +151,7 @@ occupancy_process_reason() {
     printf 'occupancy-unprovable'; return 0
   }
   case "$depth" in
-    full) out="$(lsof +D "$path" -F p 2>&1)" || rc=$? ;;
+    full) out="$(occupancy_holders "$path" "$real")" || rc=$? ;;
     cwd) out="$(lsof -a -d cwd -F n 2>&1)" || rc=$? ;;
     *) die "internal error: unknown occupancy depth '$depth'" ;;
   esac
@@ -159,6 +159,40 @@ occupancy_process_reason() {
   occupancy_lsof_hit "$real" "$depth" "$out" && { occupancy_lsof_unanswered "$path" "$depth" "$rc" "$out" "$real" >/dev/null; printf 'live-process'; return 0; }
   occupancy_lsof_unanswered "$path" "$depth" "$rc" "$out" "$real"
 }
+
+# occupancy_holders <path> <real path>: lsof's ``p`` record of each process with a file or its cwd in the tree.
+# One list of the host's open files answers in 1 to 3 s; ``lsof +D`` stats every file of the tree first (6 to 71 s a
+# worktree on a busy Mac, at times past the caller's limit). The list decides ONLY when it is whole: exit 0, at least
+# one process, no line beyond its records, and a path lsof prints unescaped. Otherwise the walk answers, as before, and
+# stderr says why. That is a note and no ``warn``: a problem would call the sweep INCOMPLETE though the walk answered.
+occupancy_holders() {
+  local held rc=0
+  held="$(occupancy_listed_holders "$2")" || rc=$?
+  if [ "$rc" -eq 0 ]; then printf '%s' "$held"; return 0; fi
+  printf 'NOTE  %s: the list of open files does not decide (status %s); lsof +D walks the tree\n' "$1" "$rc" >&2
+  lsof +D "$1" -F p 2>&1
+}
+
+# Status 0 only for a whole list. Else lsof's own status when lsof failed (142: cut at the read limit), or 1 when lsof
+# ended well and its list is refused; the reason is on stderr, except where that status is all there is to say.
+# Letters compare without case: on a case-insensitive volume git's spelling of a path may differ from the kernel's.
+occupancy_listed_holders() (
+  local -a ended
+  set -o pipefail
+  LC_ALL=C
+  case "$1" in *[![:print:]]* | *\\*) printf 'NOTE  lsof prints this path escaped: %s\n' "$1" >&2; exit 1 ;; esac
+  lsof -n -P -F pn 2>&1 | OCCUPANCY_TREE="$1" LC_ALL=C awk '
+    BEGIN { tree = tolower(ENVIRON["OCCUPANCY_TREE"]); below = tree "/" }
+    /^p[0-9]/ { pid = $0; seen = 1; next }
+    /^f/ || /^$/ { next }
+    /^n/ { name = tolower(substr($0, 2)); if (name == tree || index(name, below) == 1) held[pid] = 1; next }
+    { if (!broken) print "NOTE  the list of open files says: " $0 > "/dev/stderr"; broken = 1 }
+    END {
+      if (!broken && !seen) print "NOTE  the list of open files names no process" > "/dev/stderr"
+      if (broken || !seen) exit 1
+      for (pid in held) print pid
+    }' || { ended=("${PIPESTATUS[@]}"); [ "${ended[0]}" -eq 0 ] || exit "${ended[0]}"; exit 1; }
+)
 
 # lsof exits 1 when it finds nothing. Any line beyond its -F records --
 # including its own WARNINGs, which can be a permission failure scanning a

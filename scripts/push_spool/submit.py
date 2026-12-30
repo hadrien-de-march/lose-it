@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Final
 
 from .config import Repo
@@ -108,15 +109,20 @@ def _check_order(order: Order, run: Runner) -> None:
         raise SpoolError(f"the worktree {order.worktree} is on {current}, not on --branch {order.branch}")
 
 
-def declare_base(order: Order, run: Runner) -> None:
-    """A new pull request's base must exist on origin; the branch then declares it for a push by hand."""
+def _declare_base(order: Order, run: Runner, body: Path | None) -> None:
+    """The branch declares a new pull request's base, for a push by hand. ``body``, the copy kept, goes when it cannot.
+
+    Called once nothing can refuse the order any more, so a refused one leaves no setting."""
     from pr_push_base_ref import DECLARED_BASE_KEY  # scripts/, only when a base is given
 
     if order.base is None:
         return
-    if not origin_head(run, order.worktree, order.base):
-        raise SpoolError(f"--base {order.base}: origin has no such branch")
-    git(run, order.worktree, "config", f"branch.{order.branch}.{DECLARED_BASE_KEY}", order.base)
+    try:
+        git(run, order.worktree, "config", f"branch.{order.branch}.{DECLARED_BASE_KEY}", order.base)
+    except (Refused, NoResult) as exc:
+        if body is not None:
+            body.unlink(missing_ok=True)
+        raise SpoolError(str(exc)) from exc
 
 
 def _commits(order: Order, run: Runner) -> tuple[str, str]:
@@ -131,8 +137,27 @@ def _commits(order: Order, run: Runner) -> tuple[str, str]:
     return head, held
 
 
+def _checked(order: Order, repo: Repo, run: Runner) -> tuple[str, str]:
+    """What :func:`_commits` reads of an order the spool takes; any other raises, and nothing is written."""
+    _check_order(order, run)
+    check_repository(run, order.worktree, repo.github)
+    if order.base is not None and not origin_head(run, order.worktree, order.base):
+        raise SpoolError(f"--base {order.base}: origin has no such branch")
+    return _commits(order, run)
+
+
+def check(order: Order, repo: Repo, run: Runner) -> None:
+    """Refuse what :func:`submit` would refuse now, and leave nothing behind."""
+    try:
+        _checked(order, repo, run)
+    except (Refused, NoResult) as exc:
+        raise SpoolError(str(exc)) from exc
+    with TemporaryDirectory() as folder:  # judged as submit judges it: a copy under a plain name
+        _kept_body(order, Path(folder) / "body.md")
+
+
 def _kept_body(order: Order, copy: Path) -> Path | None:
-    """The spool's own copy of the body. The title and that copy are judged: no copy stays of a refused one."""
+    """The body copied to ``copy``. The title and that copy are judged: no copy stays of a refused one."""
     if order.body is not None:
         shutil.copyfile(order.body, copy)
     kept = None if order.body is None else copy
@@ -148,16 +173,14 @@ def submit(spool: Spool, order: Order, repo: Repo, run: Runner, now: datetime,
            env: Mapping[str, str] | None = None) -> Request:
     """Check the order and write its request; the submitted commit is the worktree's HEAD at this moment."""
     try:
-        _check_order(order, run)
-        check_repository(run, order.worktree, repo.github)
-        declare_base(order, run)
-        head, held = _commits(order, run)
+        head, held = _checked(order, repo, run)
     except (Refused, NoResult) as exc:
         raise SpoolError(str(exc)) from exc
     stamp = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
     request_id = f"{stamp}-{file_name(order.branch)}-{secrets.token_hex(3)}"
     spool.ensure()
     body = _kept_body(order, spool.folder("bodies") / f"{request_id}.md")
+    _declare_base(order, run, body)
     source = os.environ if env is None else env
     request = Request(
         id=request_id, created_at=utc_stamp(now), owner_session=order.session, worktree=str(order.worktree),

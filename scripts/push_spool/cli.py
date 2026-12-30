@@ -2,6 +2,7 @@
 
     submit --worktree <abs> --branch <b> --session <id> (--pr N | --title <t> --body-file <f> [--base <b>])
            [--body-file <f>] [--review-json <abs>] [--priority <decision comment URL>] [--notify <room member>]
+           [--check]
     status [--session <id>]
     wait <request-id> [--timeout-seconds 140]
 
@@ -52,12 +53,8 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="push_spool", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, help="the .hstack.yaml to read (default: this checkout's)")
-    verbs = parser.add_subparsers(dest="verb", required=True)
-    order = verbs.add_parser("submit", help="queue the commit a worktree is on, then end your turn")
+def _add_order(order: argparse.ArgumentParser) -> None:
+    """The options of ``submit``."""
     order.add_argument("--worktree", type=Path, required=True)
     order.add_argument("--branch", required=True)
     order.add_argument("--session", required=True, help="who submits: the outcome log and the notice follow it")
@@ -71,6 +68,16 @@ def _parser() -> argparse.ArgumentParser:
     order.add_argument("--priority", metavar="URL", help="the comment recording the decision this push carries out: "
                                                          "it starts before the others")
     order.add_argument("--notify", metavar="MEMBER", help="the room member told when it does not land")
+    order.add_argument("--check", action="store_true", help="only say whether it would be taken; queue nothing")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="push_spool", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, help="the .hstack.yaml to read (default: this checkout's)")
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    order = verbs.add_parser("submit", help="queue the commit a worktree is on, then end your turn")
+    _add_order(order)
     shown = verbs.add_parser("status", help="one line per request, in the order they start")
     shown.add_argument("--session")
     waited = verbs.add_parser("wait", help="wait for one request to end")
@@ -96,6 +103,10 @@ def _submit(service: Service, args: argparse.Namespace) -> int:
         notices.check_member(args.notify, service.settings.notify, room.sender)
     order = submitting.Order(args.worktree, args.branch, args.session, args.pr, args.title, args.body_file,
                              args.review_json, args.base, ruling, args.notify, args.head)
+    if args.check:
+        submitting.check(order, service.repo, run_command)
+        print(f"{order.branch} would be taken; nothing is queued")
+        return 0
     request = submitting.submit(service.spool, order, service.repo, run_command, now)
     print(f"submitted {request.id}: {request.branch} at {request.expected_head}")
     print(f"result: {service.spool.result_path(request.id)}")

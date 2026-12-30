@@ -20,14 +20,21 @@ This module keeps those reads bounded, whatever the number of trackers:
 * :func:`closed_to_sections` judges a tracker from its own row alone; no other tracker is read for it.
 * :class:`AppendPlan` carries the reads made BEFORE the theme lock, so the locked pass re-reads only the chosen
   tracker while none was filed since, else a bounded list of candidates (:func:`lock_candidates`).
+* :class:`FiledRecord` names the tracker this host filed last for a theme, which GitHub's listing can still lack.
 
 Stdlib only, like its siblings.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from _deferral_theme_sections import ThemeSectionError, closing_prs, link_seals, open_titled_numbers
 
@@ -42,6 +49,8 @@ GhRunner = Callable[[Sequence[str]], str]
 PICK_READS = 4
 #: How many trackers that pick reads in all, sealed ones included: the bound of one deferral.
 PICK_LISTED = 16
+#: Seconds a tracker this host filed is remembered: the listing asked meanwhile can lack it.
+FILED_SECONDS = 900
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,45 @@ class AppendPlan:
 
 #: A plan no listing matches: the locked pass picks again, newest first (after a post that did not count).
 REPICK = AppendPlan(recorded=None, chosen=None, newest=-1)
+
+
+@dataclass(frozen=True)
+class FiledRecord:
+    """The tracker this host filed last for a theme, on disk beside the theme lock and used under it. The listing of
+    open issues can lack one filed seconds before, and the next parent of the theme then filed its own: five of the
+    nine pairs of trackers the reference consumer filed 4 to 11 s apart (24 to 29 December 2026). All the record
+    saves is that second tracker, so one that cannot be read or written is said and never stops a deferral."""
+
+    path: Path
+
+    @classmethod
+    def of(cls, root: Path, *, repo: str, theme: str) -> FiledRecord:
+        return cls(root / f"filed-{hashlib.sha256(f'{repo.lower()}|{theme}'.encode()).hexdigest()[:24]}.json")
+
+    def number(self) -> int | None:
+        """The tracker filed within :data:`FILED_SECONDS`, for the caller to read before it files another."""
+        try:
+            row = json.loads(self.path.read_text(encoding="utf-8"))
+            number, filed_at = int(row["tracker"]), float(row["filed_at"])
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            print(f"the record of the tracker filed last, {self.path}, cannot be read ({exc!r}); GitHub's listing "
+                  "alone decides", file=sys.stderr)
+            return None
+        return number if 0 <= time.time() - filed_at <= FILED_SECONDS else None
+
+    def write(self, number: int) -> int:
+        """Tracker *number* was filed just now; the number again. Replaced whole, never half written."""
+        draft = self.path.with_suffix(".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            draft.write_text(json.dumps({"tracker": number, "filed_at": time.time()}) + "\n", encoding="utf-8")
+            os.replace(draft, self.path)
+        except OSError as exc:
+            print(f"tracker #{number} is filed, but {self.path} cannot be written ({exc}): another parent of its theme "
+                  "may file a second one", file=sys.stderr)
+        return number
 
 
 def open_numbers(run_gh: GhRunner, *, repo: str, title: str) -> list[int]:

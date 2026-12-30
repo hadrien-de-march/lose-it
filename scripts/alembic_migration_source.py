@@ -7,7 +7,7 @@ here imports or runs a migration.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Final
 
 REASON_NAME: Final = "migration_class_reason"
@@ -23,7 +23,7 @@ _DEFERRED: Final = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Gener
 
 def _is_sentence(node: ast.stmt) -> bool:
     targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return any(isinstance(target, ast.Name) and target.id in _SENTENCES for target in targets)
+    return bool(targets) and all(isinstance(target, ast.Name) and target.id in _SENTENCES for target in targets)
 
 
 def applied_nodes(tree: ast.Module, *, revision: bool = True) -> list[ast.AST]:
@@ -115,6 +115,99 @@ def comes_from(node: ast.AST, package: str, nodes: Sequence[ast.AST]) -> bool:
         elif name in bound_names(item) or (isinstance(item, ast.arg) and item.arg == name):
             origins.append("")
     return bool(origins) and set(origins) == {package}
+
+
+def _from_alembic(node: ast.AST, nodes: Sequence[ast.AST]) -> bool:
+    return isinstance(node, ast.Name) and comes_from(node, "alembic", nodes)
+
+
+def _is_connection(node: ast.AST | None, held: Collection[str], nodes: Sequence[ast.AST]) -> bool:
+    """``op.get_bind()`` of alembic's ``op``, or a name that ``upgrade()`` has just given it."""
+    if isinstance(node, ast.Name):
+        return node.id in held
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get_bind"
+            and _from_alembic(node.func.value, nodes) and not node.args and not node.keywords)
+
+
+def _is_dialect_guard(step: ast.stmt, held: Collection[str], nodes: Sequence[ast.AST]) -> bool:
+    """``if bind.dialect.name != "postgresql": return``, and nothing more."""
+    if not isinstance(step, ast.If) or step.orelse or not isinstance(step.test, ast.Compare):
+        return False
+    read, test = step.test.left, step.test
+    return (all(isinstance(inner, ast.Pass) or (isinstance(inner, ast.Return) and inner.value is None)
+                for inner in step.body)
+            and len(test.ops) == 1 and isinstance(test.ops[0], (ast.Eq, ast.NotEq))
+            and isinstance(test.comparators[0], ast.Constant)
+            and isinstance(read, ast.Attribute) and read.attr == "name"
+            and isinstance(read.value, ast.Attribute) and read.value.attr == "dialect"
+            and _is_connection(read.value.value, held, nodes))
+
+
+def exact_text(node: ast.AST, texts: Mapping[str, str]) -> str | None:
+    """The very string ``node`` is, made of literals and the names of ``texts``; None when a part is anything else."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return texts.get(node.id)
+    if isinstance(node, ast.FormattedValue):
+        return exact_text(node.value, texts) if node.conversion == -1 and node.format_spec is None else None
+    added = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+    if not added and not isinstance(node, ast.JoinedStr):
+        return None
+    parts = [exact_text(part, texts) for part in ast.iter_child_nodes(node) if not isinstance(part, ast.operator)]
+    return None if None in parts else "".join(part for part in parts if part is not None)
+
+
+def _sent(
+    call: ast.AST | None, held: Collection[str], texts: Mapping[str, str], nodes: Sequence[ast.AST]
+) -> str | None:
+    """What ``execute(<text>)`` or ``execute(sa.text(<text>))`` on alembic's ``op`` or the connection sends, when the
+    text is exact and nothing stands beside it."""
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
+        return None
+    on = call.func.value
+    if not (_from_alembic(on, nodes) or _is_connection(on, held, nodes)):
+        return None
+    inner = call.args[0] if call.args else None
+    if isinstance(inner, ast.Call) and called(inner) == "text" and comes_from(inner.func, "sqlalchemy", nodes):
+        if len(call.args) != 1 or call.keywords:
+            return None
+        call = inner
+    return exact_text(call.args[0], texts) if len(call.args) == 1 and not call.keywords else None
+
+
+def _is_plain_function(step: ast.stmt) -> bool:
+    """A definition that runs nothing: no decorator, default or annotation."""
+    return (isinstance(step, ast.FunctionDef) and not step.decorator_list and step.returns is None
+            and all(isinstance(node, (ast.arguments, ast.arg)) for node in ast.walk(step.args)))
+
+
+def opening(upgrade: ast.FunctionDef, nodes: Sequence[ast.AST]) -> Iterator[str]:
+    """The SQL that ``upgrade()`` sends before the first step that may run anything else.
+
+    A closed list of steps. Python runs code that no call in the source shows (a decorator, an unpacking, a property,
+    an operator, the formatting of an object), and a list of those forms always lacks one. Only a name that one of
+    these steps set is known: code of the module can give a name of the module another value."""
+    held: set[str] = set()
+    texts: dict[str, str] = {}
+    for step in upgrade.body:
+        value = step.value if isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign)) else None
+        sql = _sent(value, held, texts, nodes) if isinstance(step, ast.Expr) else None
+        if sql is not None:
+            yield sql
+            continue
+        targets = step.targets if isinstance(step, ast.Assign) else [step.target] if isinstance(
+            step, ast.AnnAssign) else []
+        given = _is_connection(value, held, nodes)
+        plain = isinstance(value, ast.Constant) or (given and bool(targets)) or isinstance(step, ast.Pass)
+        if not (plain or _is_plain_function(step) or _is_dialect_guard(step, held, nodes)) or not all(
+                isinstance(target, ast.Name) for target in targets):
+            return
+        names = {name for node in (*targets, step) for name in bound_names(node)}
+        held = held | names if given else held - names
+        text = exact_text(value, {}) if value is not None else None
+        texts = {**{name: old for name, old in texts.items() if name not in names},
+                 **({} if text is None else dict.fromkeys(names, text))}
 
 
 def plain_steps(function: ast.FunctionDef) -> dict[int, int]:

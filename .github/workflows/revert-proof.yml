@@ -162,9 +162,10 @@ jobs:
           cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
           { echo "verdict=${verdict}"; echo "out=${out}"; } >> "$GITHUB_OUTPUT"
 
-      # The board counts these by name; nothing else reads them.
+      # The board counts these by name; nothing else reads them. A run started by hand keeps none: its branch may have
+      # no pull request, and a warning its author repairs before opening one is no debt.
       - name: Keep the verdict for the platform board
-        if: ${{ !cancelled() && steps.verdict.outputs.verdict != '' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.verdict.outputs.verdict != '' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

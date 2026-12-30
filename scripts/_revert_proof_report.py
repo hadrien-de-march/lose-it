@@ -24,6 +24,9 @@ from _revert_proof_run import FAILED, NOT_IMPORTED, NOT_RUN, PASSED, RunResult
 GUARDS, FINDING, EXEMPT, UNJUDGED = "guards", "FINDING", "exempt", "unjudged"
 WARN, PASS, SKIP, NOT_MEASURED = "warn", "pass", "skip", "not-measured"
 HEADLINE_CHARS = 400
+#: A WARN names every test, because the board reads them back to see whether a repair dealt with each. GitHub's runner
+#: keeps 4,096 characters of an annotation and drops the rest without a mark.
+WARN_CHARS = 4000
 LISTED = 40
 #: Reverting prose alone changes no behaviour a test could guard, so such a pull request is skipped, not warned about.
 PROSE = (".md", ".rst", ".txt")
@@ -126,8 +129,8 @@ def headline(report: Report) -> str:
     text = f"{report.verdict.replace('-', ' ').upper()}: {report.reason}"
     if report.verdict == WARN:
         text += ": " + ", ".join(test.nodeid for test in report.tests if test.verdict == FINDING)
-    text = " ".join(text.split())
-    text = text if len(text) <= HEADLINE_CHARS else text[:HEADLINE_CHARS - 3] + "..."
+    text, limit = " ".join(text.split()), WARN_CHARS if report.verdict == WARN else HEADLINE_CHARS
+    text = text if len(text) <= limit else text[:limit - 3] + "..."
     # The runner decodes `%0A` in an annotation into a line break, so a `%` of a test's name must stay a `%`.
     return text.replace("%", "%25")
 
