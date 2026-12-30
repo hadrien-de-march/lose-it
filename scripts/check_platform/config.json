@@ -36,6 +36,10 @@
   "medium_inflow": {
     "checks": [
       [
+        "C2",
+        "for every sentence of your PR title and body that promises a behaviour, above all one with every, any, never, always, only or unchanged: name the line that does it, then try it on a failed or missing read, an empty or old file, an unset setting and every other way into that code. Where it does not hold, change the code or cut the sentence down to what the diff does."
+      ],
+      [
         "C3",
         "for every doc, docstring, comment, report or PR-body sentence your diff adds or leaves next to changed code: does it say exactly what the code or the data shows now? Rerun the command behind each figure and compare; name no behaviour the diff does not have."
       ],
@@ -83,6 +87,7 @@
   "pr_no_run_bound_minutes": 30,
   "proof_commit_ceiling": 50,
   "quality_commit_limit": 8,
+  "quality_run_commit": "run_name",
   "review_check": "Agent PR Review",
   "review_high_under_min_pr_lines": 400,
   "review_listener_labels": [],

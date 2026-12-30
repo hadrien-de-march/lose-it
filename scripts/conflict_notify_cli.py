@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from importlib import import_module
@@ -41,8 +41,9 @@ NEVER_ANSWERED: Final = re.compile(r"hstack room post --to \S+ could not run: ")
 PASSING_STATUSES: Final = frozenset({408, 425, 429})  # a timeout or a rate limit: the same post may pass later
 SETTINGS_TO_CORRECT: Final = (
     "The sender is `member` of the first check_platform.room_listeners entry; the recipient comes from "
-    "conflict_notify (worktree_roots, worktree_prefixes, fallback_member; by default the sender). Correct the one the "
-    "hub names in .hstack.yaml and render the board config again; the notice stays pending until then")
+    "conflict_notify (worktree_roots, worktree_prefixes, fallback_member; by default the sender), or from "
+    "push_spool.notify for the session that pushed the head. Correct the one the hub names in .hstack.yaml and render "
+    "the board config again; the notice stays pending until then")
 
 
 def _board_modules() -> BoardModules | None:
@@ -117,17 +118,38 @@ def _source(args: argparse.Namespace, settings: ncfg.Settings) -> Path:
     return Path(source).resolve()
 
 
-def build(args: argparse.Namespace, settings: ncfg.Settings) -> notify.Deps:
+def _config_path(args: argparse.Namespace) -> Path:
+    return Path(args.config or args.checkout / ".hstack.yaml")
+
+
+def head_pusher(where: Path, config: Mapping[object, object], sender: str) -> cown.PushedBy:
+    """Who pushed a commit, as the follow-up drain reads it from this host's push records (``followup_drain.pushers``: a
+    session, never a branch's name). What stands in the way is said on stderr; the notice then goes to the fallback."""
+    def pushed_by(repo: str, head: str) -> str:
+        try:
+            from followup_drain import pushers
+        except ImportError as exc:
+            print(f"conflict-notify: who pushed {head[:12]} is not asked: {exc}", file=sys.stderr)
+            return ""
+        found = pushers.find(pushers.Source(repo, where.parent, str(where), config, sender), frozenset({head}))
+        for note in found.notes:
+            print(f"conflict-notify: who pushed {head[:12]}: {note}", file=sys.stderr)
+        return found.members.get(head, "")
+    return pushed_by
+
+
+def build(args: argparse.Namespace, settings: ncfg.Settings, config: Mapping[object, object]) -> notify.Deps:
     checkout, source = args.checkout.resolve(), _source(args, settings)
     room, sender = board_room()
     if room is None:
         print(f"conflict-notify: {sender}", file=sys.stderr)
     members = cown.Members(settings.fallback_member or (sender if room else NO_MEMBER), settings.prefixes,
                            settings.roots)
+    pushed_by = head_pusher(_config_path(args).absolute(), config, sender if room else "")
     return notify.Deps(
         repo=settings.github, login=settings.janitor_login, gh=gh_caller(args.gh_bin), room=room, tz=settings.timezone,
         conflict=lambda pr, base, head, known: cgit.conflict(checkout, pr, base, head, known),
-        owner=lambda pr: cown.resolve(run_owner, source, pr, members),
+        owner=lambda pr: cown.resolve(run_owner, source, pr.number, pr.head, members, pushed_by),
         prepare=lambda prs: cgit.fetch(checkout, [p.number for p in prs], {p.base for p in prs}))
 
 
@@ -170,11 +192,12 @@ def _preview(args: argparse.Namespace, settings: ncfg.Settings, deps: notify.Dep
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        settings = ncfg.load(args.config or args.checkout / ".hstack.yaml")
+        config = ncfg.read(_config_path(args))
+        settings = ncfg.parse(_config_path(args), config)
         if not settings.enabled:
             print("conflict-notify: off (conflict_notify.enabled: false)")
             return 0
-        deps = build(args, settings)
+        deps = build(args, settings, config)
         if args.dry_run:
             return _preview(args, settings, deps)
     except (ncfg.NotifyConfigError, OSError, subprocess.TimeoutExpired) as exc:

@@ -13,15 +13,16 @@ read all it planned may grade PASS; one that a read error or that budget cut sho
 
 A run's job pages GitHub answers with a 502, 503 or 504 at ``per_page=100`` are read again at a smaller page size
 (``pool_tier_jobs``); a run still unreadable is DROPPED BY NAME (:attr:`Sample.dropped`): it truncates the sample only
-when it leaves a hole (it is a bulk candidate, or no other run of its member and slice was read), so it never sinks the
+when it leaves a hole (it is a bulk candidate, or no other run of its stratum was read), so it never sinks the
 other runs' rows. Each sampled job carries its stratum's weight, listed runs / read runs (:func:`weigh`), because the
 sample reads a different fraction of a sparse and of a busy slice: the p90 is the weighted one.
 
 NOTHING THAT RUNS CAN MOVE A LISTING (hstack#6875): it holds every run created between two fixed instants, the second
-one (:func:`_horizon`) before the read, WHATEVER its status. A run that completes or is rerun meanwhile keeps its place;
-those not completed are dropped after the read. Filtered on ``status=completed`` a busy repository's listing gained a
-run every few seconds and could never be read. Runs created in the same second still change places among themselves,
-which is no change; a deleted run is one, and its listing is read once more, then left out (``pool_tier_settle``).
+one (:func:`listing_horizon`) before the read, WHATEVER its status. A run that completes or is rerun meanwhile keeps its
+place; those not completed are dropped after the read. Filtered on ``status=completed`` a busy repository's listing
+gained a run every few seconds and could never be read. Runs created in the same second still change places among
+themselves, which is no change; a deleted run is one, and its listing is read once more, then left out
+(``pool_tier_settle``).
 
 A run created before the exact instant ``since`` is dropped. A member over :data:`LISTING_RESULT_CAP` runs, all GitHub
 returns of a listing, is listed by slice, a slice over it by halves (``pool_tier_parts``), each at fixed boundaries.
@@ -31,7 +32,7 @@ A BULK run (:func:`is_bulk`: at least :data:`BULK_MIN_JOBS` tiered jobs that sta
 per-tier waits; :class:`BulkRun` keeps what its own row grades (``pool_tier_wait.bulk_row``).
 
 GitHub cost, through the board's counted and cached reader (:func:`check_platform.owner_reader.owner_json`): the
-listing pages (cached :data:`LISTING_TTL_SECONDS`, a settled slice :data:`SETTLED_SLICE_TTL_SECONDS`) and the job pages
+listing pages (kept as long as :func:`~check_platform.pool_tier_settle.part_ttl` says) and the job pages
 of each read run's LATEST ATTEMPT (a finished attempt's jobs never change: cached :data:`JOBS_TTL_SECONDS` and in the
 host's shared immutable cache, ``gh_immutable_cache``; a rerun is another attempt, so another key). The budget is
 checked on a cache MISS only, before the call is counted: a fresh cached page is served even once the budget is spent,
@@ -43,14 +44,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from fractions import Fraction
 from functools import partial
 from typing import NoReturn
 
-from check_platform.context import CACHE_RETENTION_SECONDS, TTL_SETTLED_SECONDS, Context, as_list
+from check_platform.context import CACHE_RETENTION_SECONDS, Context, as_list
 from check_platform.gh_immutable_cache import immutable_pages
 from check_platform.owner_reader import owner_json, owner_json_key, owner_json_uncached, owner_runner
 from check_platform.pool_tier_bulk import BulkRun, bulk_run, is_bulk, job_wait, started_jobs
@@ -75,28 +77,34 @@ from check_platform.pool_tier_jobs import (
 from check_platform.pool_tier_parts import read_slices
 from check_platform.pool_tier_sample import (
     Run,
+    Stratum,
     Weighted,
-    by_slice,
+    by_part,
     is_bulk_candidate,
+    part_of,
+    part_text,
     recorded_picks,
     run_of,
     slice_index,
     slice_start,
 )
-from check_platform.pool_tier_settle import ListingMoved, Pages, Unsettled
-from check_platform.rows import MeasureError, OfflineMiss
+from check_platform.pool_tier_settle import (
+    LISTING_LAG_SECONDS,
+    LISTING_TTL_SECONDS,
+    ListingMoved,
+    Pages,
+    Unsettled,
+    listing_horizon,
+    part_ttl,
+    receipt_ttl,
+    run_is_gone,
+)
+from check_platform.rows import GitHubNotFound, MeasureError, OfflineMiss
 
 RUN_PAGE = 100
 #: What GitHub returns of a runs listing filtered by ``created``, however many runs match.
 LISTING_RESULT_CAP = 1000
 MAX_LIVE_CALLS = 400
-LISTING_TTL_SECONDS = TTL_SETTLED_SECONDS
-#: The listings stop this long before the board run: a run created in the last seconds may not be listed yet.
-LISTING_LAG_SECONDS = 120
-#: A slice that ended this long ago is settled: a run of it still running is rare, one read a day suffices. A page read
-#: BEFORE it settled lists runs as running that have finished since, so it is kept no longer than any other page.
-SETTLED_SLICE_AFTER_SECONDS = 6 * 3600
-SETTLED_SLICE_TTL_SECONDS = 86400
 #: A finished attempt's jobs never change, so a read is kept as long as the cache keeps anything (7 d, the window).
 JOBS_TTL_SECONDS = CACHE_RETENTION_SECONDS
 #: Events whose unread runs are counted on the bulk row. Scheduled runs are left out: the janitors and watchdogs that
@@ -126,9 +134,9 @@ class Sample:
     recovered: list[str] = field(default_factory=list)
     #: Dispatched runs whose jobs were not read, a bulk candidate's failed read included: a bulk run could hide there.
     unread_bulk_eligible: int = 0
-    #: ``(member, slice)`` -> sampled runs read there, and every sampled tiered job as ``(stratum, tier, wait)``.
-    read_by_stratum: dict[tuple[str, int], int] = field(default_factory=dict)
-    raw: list[tuple[tuple[str, int], str, float]] = field(default_factory=list)
+    #: Sampled runs read per stratum, and every sampled tiered job as ``(stratum, tier, wait)``.
+    read_by_stratum: Counter[Stratum] = field(default_factory=Counter)
+    raw: list[tuple[Stratum, str, float]] = field(default_factory=list)
 
 
 def _stamp(instant: datetime) -> str:
@@ -162,17 +170,18 @@ def _page(ctx: Context, member: str, created: str, page: int, ttl: float, limit:
 
 
 def _listing_changed(ctx: Context, member: str, paths: list[str], page: int, detail: str) -> NoReturn:
-    """Evict every cached page of the rejected listing, then raise: a settled slice would serve them for a day."""
+    """Evict every cached page of the rejected listing, then raise: a settled slice would serve them for days."""
     owned = owner_runner(ctx.repo.split("/", 1)[0], member) is not None
     ctx.gh.discard([owner_json_key(path, RUNS_JQ, owned=owned) for path in paths])
     raise ListingMoved(f"gh api {paths[page - 1]}", f"completed listing changed during pagination: {detail}")
 
 
-def _verify_listing(ctx: Context, member: str, created: str, limit: int, paths: list[str], pages: Pages) -> None:
+def _verify_listing(ctx: Context, member: str, created: str, ttl: float, limit: int, paths: list[str],
+                    pages: Pages) -> None:
     """Page 1 read again, live and uncached, after the others: a run gone from the front while another entered keeps
     the total and repeats no run, yet shifts every later page (hstack#5711). Only the runs are compared: a rerun
-    changes a run's attempt and status, never its place. The pass is kept as a RECEIPT keyed by the whole listing:
-    online it is always measured again (ttl -1), offline an earlier one stands in, so a replay makes no live call."""
+    changes a run's attempt and status, never its place. The pass is kept as a RECEIPT keyed by the whole listing. It
+    stands in online for a settled slice only (:func:`receipt_ttl`), offline always: a replay makes no live call."""
     key = f"tier-wait:verified:{member}:{created}:{hashlib.sha256(repr(list(pages.runs)).encode()).hexdigest()[:16]}"
 
     def verify() -> None:
@@ -181,7 +190,7 @@ def _verify_listing(ctx: Context, member: str, created: str, limit: int, paths: 
             _listing_changed(ctx, member, paths, 1, problem)
 
     with listing_step(ctx, member, f"verify {paths[0]}"):
-        ctx.gh.remember(key, -1.0, verify)
+        ctx.gh.remember(key, receipt_ttl(ttl), verify)
 
 
 def _read_listing(ctx: Context, member: str, created: str, ttl: float, limit: int, sink: list[Run],
@@ -209,28 +218,17 @@ def _read_listing(ctx: Context, member: str, created: str, ttl: float, limit: in
         sink.extend(runs)
     if problem := pages.missing(LISTING_RESULT_CAP):
         _listing_changed(ctx, member, paths, last, problem)
-    _verify_listing(ctx, member, created, limit, paths, pages)
+    _verify_listing(ctx, member, created, ttl, limit, paths, pages)
     return total
-
-
-def _horizon(ctx: Context) -> datetime:
-    """The instant every listing stops at, fixed before the first page is read. It is kept as long as the pages listed
-    under it, so a later board run and an offline one ask for the same window and read the same cached pages."""
-    key = "tier-wait:horizon"
-    at = ctx.gh.remember(key, LISTING_TTL_SECONDS, lambda: int(ctx.now.timestamp()) - LISTING_LAG_SECONDS)
-    if type(at) is not int:
-        raise MeasureError(f"read the cached {key}", f"expected a whole epoch second, got {at!r}")
-    return datetime.fromtimestamp(at, tz=UTC)
 
 
 def _list_slices(ctx: Context, member: str, since: datetime, horizon: datetime, limit: int, sink: list[Run],
                  notes: list[str], unsettled: Unsettled) -> None:
     """A ``created`` range holds both ends: a part stops 1 s before the next, so a boundary run has ONE listing."""
     def read(start: datetime, end: datetime, splits: bool) -> int:
-        settled_for = (ctx.now - end).total_seconds() - SETTLED_SLICE_AFTER_SECONDS
-        ttl = min(SETTLED_SLICE_TTL_SECONDS, max(LISTING_TTL_SECONDS, settled_for))
         created = f"{_stamp(start)}..{_stamp(min(end - timedelta(seconds=1), horizon))}"
-        listing = partial(_read_listing, ctx, member, created, ttl, limit, sink, stop_over_cap=splits)
+        listing = partial(_read_listing, ctx, member, created, part_ttl(ctx, member, start, end), limit, sink,
+                          stop_over_cap=splits)
         return unsettled.read(ctx, member, created, sink, listing)
 
     for cut in read_slices(since, horizon, read, sink, LISTING_RESULT_CAP):
@@ -239,12 +237,13 @@ def _list_slices(ctx: Context, member: str, since: datetime, horizon: datetime, 
 
 def list_runs(ctx: Context, member: str, since: datetime, limit: int,
               unsettled: Unsettled) -> tuple[list[Run], list[str]]:
-    """The member's completed runs created from ``since`` to the :func:`_horizon`, newest first, and why the listing is
-    incomplete (empty when it is whole). The window is listed in one go while GitHub returns it all, else slice by
-    slice, from the ``oldest`` instant of the board run that fixed the horizon: a replay asks for the same pages."""
+    """The member's completed runs created from ``since`` to the :func:`listing_horizon`, newest first, and why the
+    listing is incomplete (empty when it is whole). The window is listed in one go while GitHub returns it all, else
+    slice by slice, from the ``oldest`` instant of the board run that fixed the horizon: a replay asks for the same
+    pages."""
     sink: list[Run] = []
     notes: list[str] = []
-    horizon = _horizon(ctx)
+    horizon = listing_horizon(ctx)
     oldest = horizon + timedelta(seconds=LISTING_LAG_SECONDS) - (ctx.now - since)
     whole = f"{_stamp(slice_start(slice_index(oldest)))}..{_stamp(horizon)}"
     try:
@@ -279,7 +278,7 @@ def _grade_run(sample: Sample, member: str, run: Run, tier_of: TierOf, jobs: lis
         except ValueError as exc:
             raise MeasureError(f"gh api {jobs_path(member, run, 1)}", str(exc)) from exc
         if wait is not None:
-            sample.raw.append(((member, slice_index(run.created)), tier_of[(member, str(job.get("name")))], wait))
+            sample.raw.append(((member, part_of(run)), tier_of[(member, str(job.get("name")))], wait))
 
 
 @contextlib.contextmanager
@@ -329,6 +328,8 @@ def _read_runs(ctx: Context, sample: Sample, tier_of: TierOf, limit: int,
             jobs = _read_one(ctx, sample, member, run, limit)
         except UNREAD_ERRORS as exc:
             unread.add(member, run, sampled, exc, sample.recovered[met:])
+            if isinstance(exc, GitHubNotFound):
+                run_is_gone(ctx, member, run)
             continue
         except OfflineMiss as exc:
             sample.recovered.extend(unread.replay(ctx.gh, member, run, sampled, exc))
@@ -336,8 +337,7 @@ def _read_runs(ctx: Context, sample: Sample, tier_of: TierOf, limit: int,
         sample.read += 1
         read.add((member, run))
         if sampled:
-            key = (member, slice_index(run.created))
-            sample.read_by_stratum[key] = sample.read_by_stratum.get(key, 0) + 1
+            sample.read_by_stratum[member, part_of(run)] += 1
         _grade_run(sample, member, run, tier_of, jobs, sampled=sampled)
     _account(sample, unread, budget_text(ctx, MAX_LIVE_CALLS))
     return read
@@ -345,8 +345,8 @@ def _read_runs(ctx: Context, sample: Sample, tier_of: TierOf, limit: int,
 
 def _account(sample: Sample, unread: Unread, budget: str) -> None:
     """Name what was not read. A refusal by the ``budget`` and a 404 truncate. A dropped run is named and truncates
-    only when it leaves a hole: it is a bulk candidate (a bulk run could hide in it), or no run of its member and slice
-    was read, so that slice is not covered (a slice still covered by one read run keeps its weight: :func:`weigh`)."""
+    only when it leaves a hole: it is a bulk candidate (a bulk run could hide in it), or no run of its stratum was
+    read, so that stratum is not covered (one still covered by a read run keeps its weight: :func:`weigh`)."""
     if unread.refused:
         sample.truncated.append(f"{len(unread.refused)} run(s) unread: {budget}, first: {unread.refused[0]}")
     if unread.missing:
@@ -355,18 +355,15 @@ def _account(sample: Sample, unread: Unread, budget: str) -> None:
         sample.dropped.append(f"{member} {why}")
         if is_bulk_candidate(run):
             sample.truncated.append(f"bulk candidate dropped, {member} {why}")
-        elif sampled and not sample.read_by_stratum.get((member, slice_index(run.created))):
-            sample.truncated.append(f"no run read in the {slice_start(slice_index(run.created)):%Y-%m-%d %H:%M}Z slice "
-                                    f"of {member}, {why}")
+        elif sampled and not sample.read_by_stratum[member, part_of(run)]:
+            sample.truncated.append(f"no run read in the {part_text(part_of(run))} of {member}, {why}")
 
 
-def weigh(sample: Sample, strata: dict[tuple[str, int], list[Run]]) -> None:
-    """Each sampled job stands for ``listed runs / read runs`` of its stratum (member and 12-hour slice), so a sparse
-    slice read whole and a busy one read at 6 runs weigh what they hold: the p90 is the window's, not the sample's.
-    The weight is an exact fraction: a sum of rounded thirds misses the 90 % rank by a hair and reads the next wait."""
+def weigh(sample: Sample, strata: dict[Stratum, list[Run]]) -> None:
+    """Each sampled job stands for ``listed runs / read runs`` of its stratum (``pool_tier_sample``): the p90 is the
+    window's, not the sample's. The fraction is exact: rounded thirds miss the 90 % rank by a hair."""
     for key, tier, wait in sample.raw:
-        weight = Fraction(len(strata[key]), sample.read_by_stratum[key])
-        sample.waits.setdefault(tier, []).append((wait, weight))
+        sample.waits.setdefault(tier, []).append((wait, Fraction(len(strata[key]), sample.read_by_stratum[key])))
 
 
 def github_waits(ctx: Context, tier_of: TierOf, since: datetime) -> Sample:
@@ -376,14 +373,14 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime) -> Sample:
     a listing that kept moving included. Every read, a listing's second one too, shares :data:`MAX_LIVE_CALLS`."""
     sample, unread = Sample(), Unread.begin(ctx)  # before any listing record changes: they are replayed together
     limit = open_budget(ctx, MAX_LIVE_CALLS)
-    strata: dict[tuple[str, int], list[Run]] = {}
+    strata: dict[Stratum, list[Run]] = {}
     candidates: list[tuple[str, Run]] = []
     every: list[tuple[str, Run]] = []
     for member in sorted({repo for repo, _name in tier_of}):
         runs, notes = list_runs(ctx, member, since, limit, sample.unsettled)
         sample.truncated.extend(notes)
         sample.listed += len(runs)
-        strata.update({(member, index): group for index, group in by_slice(runs).items()})
+        strata.update({(member, part): group for part, group in by_part(runs).items()})
         candidates.extend((member, run) for run in runs if is_bulk_candidate(run))
         every.extend((member, run) for run in runs)
     sample.unsettled.note(sample.listed, sample.truncated)

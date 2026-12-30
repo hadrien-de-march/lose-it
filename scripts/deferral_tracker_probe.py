@@ -334,7 +334,7 @@ def _search_trackers(repo: str, limit: int, selector: list[str]) -> list[dict[st
     return deferral_tracker_search.every_issue(_gh, repo, limit, selector)
 
 
-def classify_closure(repo: str, number: int) -> Closure:
+def classify_closure(repo: str, number: int, first_page: str | None = None) -> Closure:
     """Re-export of the closure probe, so this module stays the ONE entry point.
 
     The classification moved to ``deferral_closure_probe`` when this file
@@ -346,4 +346,4 @@ def classify_closure(repo: str, number: int) -> Closure:
 
     from deferral_closure_probe import classify_closure as _classify
 
-    return _classify(repo, number)
+    return _classify(repo, number, first_page)

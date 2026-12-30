@@ -35,12 +35,26 @@ sys.path.insert(0, str(HERE))
 import launchd_backstop  # noqa: E402
 import launchd_jobs  # noqa: E402
 import session_review_alarm as alarm  # noqa: E402
+import session_review_audit_lent as lent  # noqa: E402
+import session_review_audit_numbers as numbers  # noqa: E402
+import session_review_audit_pushes as pushes  # noqa: E402
 import session_review_audit_state as states  # noqa: E402
 import session_review_late_pass as second_look  # noqa: E402
-from session_review_audit_clock import CLOCK_SECONDS, check_budget_and_clock, with_clock  # noqa: E402
+from session_review_audit_clock import check_budget_and_clock, with_clock  # noqa: E402
 from session_review_audit_judge import Case, Judgement, judge_delivered  # noqa: E402
 from session_review_audit_logs import Here, LogUnreadable, ReviewerLog, look, reviewers  # noqa: E402
-from session_review_audit_pass import INTERVAL_SECONDS, JOB, Pass, read_known, say  # noqa: E402
+from session_review_audit_pass import (  # noqa: E402
+    AGAIN_SECONDS,
+    INTERVAL_SECONDS,
+    JOB,
+    PASSES,
+    Pass,
+    count,
+    first_seen,
+    read_known,
+    record,
+    say,
+)
 from session_review_audit_state import RunState  # noqa: E402
 from session_review_audit_undelivered import judge_undelivered  # noqa: E402
 from session_review_audit_versions import Versions, live_tags, main_text  # noqa: E402
@@ -49,25 +63,16 @@ from session_review_records import (  # noqa: E402
     PREFIX,
     Api,
     ApiError,
-    Audit,
     Start,
-    audit_text,
     evidence_tag,
     gh_api,
-    post_status,
 )
 from session_review_standing import CLEAN, DAY, MISSING, TAMPERED, results  # noqa: E402
 from session_review_worktree import repo_name  # noqa: E402
 
 DONE, FAILED, BUSY = 0, 1, 75
 WEEK = 7 * DAY
-#: UNVALIDATED: judgements. Passes must agree so that one bad read of a busy disk accuses nobody.
-PASSES = {CLEAN: 1, TAMPERED: 2, MISSING: 4}
 UNSENT_PASSES = 8  # a found HIGH never sent: two hours of this machine being awake, on top of the day
-#: Two looks nearer to each other than this are one: a pass started by hand right after another agrees with nothing.
-APART_SECONDS = INTERVAL_SECONDS / 2
-#: A log that is gone may come back, so a missing run is compared again, but not in every pass.
-AGAIN_SECONDS = 6 * 3600.0
 
 
 def _foreign(one: Pass, start: Start, kept: RunState) -> bool:
@@ -79,15 +84,6 @@ def _foreign(one: Pass, start: Start, kept: RunState) -> bool:
 def _called_clean(one: Pass, start: Start) -> bool:
     last = results(one.known.audits).get(start.run_id)
     return last is not None and last.result == CLEAN
-
-
-def _first_seen(one: Pass, start: Start) -> RunState:
-    """A run without a state. The audits from before this state began were this job's, as far as it can know; GitHub's
-    clock may be a little ahead."""
-    until = one.state.began + CLOCK_SECONDS
-    earlier = [item.result for item in one.known.audits if item.run_id == start.run_id and item.at <= until]
-    posted = TAMPERED if TAMPERED in earlier else earlier[-1] if earlier else ""
-    return RunState(wrote=earlier, posted=posted)
 
 
 def _cleared(one: Pass, start: Start, kept: RunState, here: Here) -> bool:
@@ -105,6 +101,7 @@ def judge(one: Pass, start: Start, kept: RunState, here: Here, versions: Version
                 next((item for item in known.ends if item.run_id == run_id), None),
                 any(item.run_id == run_id for item in known.refusals), _cleared(one, start, kept, here),
                 instead, tag_id)
+    lent.compare(one, case)
     return judge_undelivered(case) if tag is None else judge_delivered(case, versions.rebuild)
 
 
@@ -116,6 +113,8 @@ def _key(one: Pass, start: Start) -> str:
 
 
 def _needed(one: Pass, start: Start, found: Judgement) -> int:
+    if found.result == MISSING and lent.unknown_lender(start):
+        return 1  # it accuses nobody, and the room is to hear of a lender that may be made up at once
     told = {item.run_id for item in one.known.ends} | {item.run_id for item in one.known.verdicts} | set(one.tags)
     unsent = start.run_id not in told and (found.held or found.result == TAMPERED)
     return UNSENT_PASSES if unsent else PASSES.get(found.result, 1)
@@ -138,19 +137,6 @@ def _settled(one: Pass, start: Start, kept: RunState) -> bool:
     aged = kept.posted == MISSING and kept.tag_deleted and start.run_id not in one.tags
     waits = same and kept.posted == kept.result and (kept.result == MISSING or not kept.seen)
     return (aged or (waits and one.now - kept.looked < AGAIN_SECONDS)) and not _called_clean(one, start)
-
-
-def record(one: Pass, run_id: str, kept: RunState, why: str) -> None:
-    """Write the result on GitHub. The state goes first: a pass stopped in between must not accuse itself later."""
-    say(f"run {run_id}: {kept.result} ({why}){', not recorded: dry run' if one.dry else ''}")
-    if one.dry:
-        return
-    kept.wrote.append(kept.result)  # also for a post repeated because its answer was lost: it may be on record
-    one.save()
-    post_status(one.api, one.repo, one.anchor, audit_text(run_id, kept.result))
-    kept.posted = kept.result
-    one.known = replace(one.known, audits=(*one.known.audits, Audit(run_id, kept.result, one.now)))
-    one.save()
 
 
 def _all_read(one: Pass, start: Start) -> None:
@@ -179,17 +165,9 @@ def _judged(one: Pass, start: Start, kept: RunState, here: Here, versions: Versi
     return found, _needed(one, start, found)
 
 
-def _count(one: Pass, kept: RunState, found: Judgement, key: str) -> None:
-    """Remember the judgement, and how many passes in a row agreed on it."""
-    if (found.result, key) != (kept.result, kept.key):
-        kept.result, kept.key, kept.passes, kept.looked = found.result, key, 1, one.now
-    elif one.now - kept.looked >= APART_SECONDS:
-        kept.passes, kept.looked = kept.passes + 1, one.now
-
-
 def audit_run(one: Pass, start: Start, versions: Versions, others: Callable[[], tuple[ReviewerLog, ...]]) -> None:
     """Judge one run, and record the result once enough passes agree on it."""
-    kept = one.state.runs.get(start.run_id) or _first_seen(one, start)
+    kept = one.state.runs.get(start.run_id) or first_seen(one, start.run_id)
     if _settled(one, start, kept):
         return
     here = look(start.run_id, start.session8, others())
@@ -198,7 +176,7 @@ def audit_run(one: Pass, start: Start, versions: Versions, others: Callable[[], 
     found, needed = _judged(one, start, kept, here, versions)
     if found.result == CLEAN:
         _all_read(one, start)
-    _count(one, kept, found, _key(one, start))
+    count(one, kept, found.result, _key(one, start))
     hidden = found.result != CLEAN and _called_clean(one, start)  # someone called it clean after us
     if found.result and kept.passes >= needed and (hidden or kept.posted != found.result):
         record(one, start.run_id, kept, found.why)
@@ -207,9 +185,9 @@ def audit_run(one: Pass, start: Start, versions: Versions, others: Callable[[], 
 
 
 def _forget_old(one: Pass) -> None:
-    """Drop the runs older than every start that was read. A start that is only absent from this reading keeps its
-    state: without it, this job's own records would look like someone else's later."""
-    begun = [int(start.run_id) for start in one.known.starts]
+    """Drop what is older than every start and push that was read. One that is only absent from this reading keeps
+    its state: without it, this job's own records would look like someone else's later."""
+    begun = [int(start.run_id) for start in one.known.starts] + [int(push.record_id) for push in one.known.pushes]
     one.state.runs = {run: kept for run, kept in one.state.runs.items() if begun and int(run) >= min(begun)}
 
 
@@ -277,10 +255,13 @@ def one_pass(one: Pass) -> None:
         say("the state of the earlier passes is gone: every review is judged again from its log")
     one.tags = live_tags(one.api, one.repo)
     audit_all(one)
+    pushes.step(one)
     delete_old_evidence(one)
     second_look.step(one)
+    numbers.step(one)
     if not one.trouble:
-        counted = Counter(kept.result or "not judged yet" for kept in one.state.runs.values())
+        counted = Counter(kept.result or "not judged yet" for run, kept in one.state.runs.items()
+                          if run not in {push.record_id for push in one.known.pushes})
         results_now = ", ".join(f"{counted[name]} {name}" for name in sorted(counted))
         say(f"OK: {len(one.known.starts)} start(s): {results_now or 'nothing to judge'}")
 

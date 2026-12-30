@@ -784,16 +784,16 @@ assert_checkout_repo_matches_target() {
       checkout_repo="${origin_url#ssh://git@github.com/}"
       ;;
     *)
-      printf 'REFUSED: checkout origin URL %s is not an identity-verifiable github.com remote; refusing to use %s as a trust root.\n' \
-        "$origin_url" "$OPERATOR_ALLOWED_SIGNERS_PATH" >&2
+      printf 'REFUSED: the origin URL of checkout %s is not an identity-verifiable github.com remote; refusing to use %s as a trust root.\n' \
+        "$repo_root" "$OPERATOR_ALLOWED_SIGNERS_PATH" >&2
       return 1
       ;;
   esac
   checkout_repo="${checkout_repo%.git}"
   checkout_repo="${checkout_repo%/}"
   if [[ ! "$checkout_repo" =~ ^[^/]+/[^/]+$ ]]; then
-    printf 'REFUSED: checkout origin URL %s does not resolve to one owner/repo identity; refusing to use %s as a trust root.\n' \
-      "$origin_url" "$OPERATOR_ALLOWED_SIGNERS_PATH" >&2
+    printf 'REFUSED: the origin URL of checkout %s does not resolve to one owner/repo identity; refusing to use %s as a trust root.\n' \
+      "$repo_root" "$OPERATOR_ALLOWED_SIGNERS_PATH" >&2
     return 1
   fi
   if [[ "$(printf '%s' "$checkout_repo" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$target_repo" | tr '[:upper:]' '[:lower:]')" ]]; then
@@ -1921,6 +1921,13 @@ verify_merge_consummated() {
     "$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/merge_landing_state.py" \
     --repo "$repo_full_name" --pr "$pr_number" --head "$head_sha" --base "$base_ref" \
     --merge-exit "$merge_rc" --read-back "${state:-empty}" >&2; } || { printf 'guarded-gh-pr-merge: exit 12: the merge of PR #%s is not proven; the reason is above.%s\n' "$pr_number" "$words" >&2; exit 12; }
+}
+
+# A check that was red already at the merge: its report job ran before it and posts only after one, so
+# red_lane_at_merge.py files it. The merge is done, so a failure here is said and changes no exit status.
+report_red_lanes_of_the_merge() {
+  printf '%s' "$2" | "$OPERATOR_SIGNOFF_PYTHON" -I "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/red_lane_at_merge.py" \
+    --repo "$1" >&2 || echo "guarded-gh-pr-merge: NOTE this pull request merged, and a check that was red then may be filed nowhere: the reason is above; read its checks." >&2
 }
 
 # Post-merge lost-commit check (hstack#3119, ported from QTP #15066 after the
@@ -8807,6 +8814,9 @@ for item in payload["errors"]:
   fi
   verify_merge_consummated "$repo_full_name" "$pr_number" "$merge_rc" "$validated_head_sha" "$base_ref_name" \
     "$merge_said" "$never_again" "${merge_args[@]}"
+  # $pr_json is the snapshot from before the checks above. It only names the runs: red_lane_at_merge.py reads the jobs
+  # of every run that was red or had not ended there again now, after the merge, and judges those.
+  report_red_lanes_of_the_merge "$repo_full_name" "$pr_json"
   local urgent_lane_audit_rc=0 urgent_lane_scratch=""
   if [[ -n "$urgent_lane_reservation" ]]; then
     urgent_lane_scratch="$(mktemp)"

@@ -207,13 +207,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _json_report(
-    pr_number: int, branch: str, holders: list[Worktree], now: float, attribution: Attribution
+    pr_number: int, branch: str, holders: list[Worktree], now: float, attribution: Attribution, head_repo: str = ""
 ) -> int:
     print(
         json.dumps(
             {
                 "pr": pr_number,
                 "branch": branch,
+                "head_repo": head_repo,
                 "checked_out": bool(holders),
                 "last_push": {
                     "state": attribution.state,
@@ -248,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.idle_takeover_check or args.takeover_check:
             return _run_takeover_mode(args, pr_head, holders, now, attribution)
         if args.as_json:
-            return _json_report(args.pr, branch, holders, now, attribution)
+            return _json_report(args.pr, branch, holders, now, attribution, pr_head.repo)
         return report(args.pr, branch, holders, now, attribution)
     except OwnershipError as exc:
         print(f"pr-ownership: FAILED — {exc}", file=sys.stderr)

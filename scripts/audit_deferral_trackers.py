@@ -42,6 +42,7 @@ from deferral_acknowledgements import (
     load_acknowledged,
     stale_acknowledgements,
 )
+from deferral_closure_batch import first_pages
 from deferral_tracker_probe import (
     ACCOUNTED_FOR,
     CLOSURE_CATEGORIES,
@@ -246,10 +247,12 @@ def audit(
     suppressed: list[tuple[int, str, str]] = []
     seen: set[int] = set()
     scan = list_trackers(repo, limit)
+    pages = first_pages(repo, [_tracker_number(tracker) for tracker in scan.trackers])
     for tracker in scan.trackers:
         number = _tracker_number(tracker)
         seen.add(number)
-        closure = classify_closure(repo, number)
+        page = pages.get(number)
+        closure = classify_closure(repo, number, page) if page else classify_closure(repo, number)
         counts[closure.kind] = counts.get(closure.kind, 0) + 1
         if closure.kind in ACCOUNTED_FOR:
             continue

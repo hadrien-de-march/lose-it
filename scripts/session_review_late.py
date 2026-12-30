@@ -73,8 +73,8 @@ class NotCompared(RuntimeError):
 
 @dataclass(frozen=True)
 class Merged:
-    """The merged head of a pull request, and the session reviews of exactly that head that are owed a comparison;
-    empty when there is none. ``still_open``: it may be merged later."""
+    """The merged head of a pull request, "" when it is not merged, and the session reviews of exactly that head that
+    are owed a comparison. ``still_open``: it may be merged later."""
 
     head: str = ""
     runs: tuple[Verdict, ...] = ()
@@ -100,6 +100,12 @@ def owed(known: Records) -> dict[int, list[Verdict]]:
     return found
 
 
+def of_head(known: Records, runs: Sequence[Verdict], head: str) -> tuple[Verdict, ...]:
+    """Those of *runs* that reviewed this head."""
+    reviewed = {start.run_id for start in known.starts if start.head12 == short(head)}
+    return tuple(one for one in runs if one.run_id in reviewed)
+
+
 def read_merged(api: Api, repo: str, known: Records, pr: int, runs: Sequence[Verdict]) -> Merged:
     """Which of *runs* reviewed the head that was merged. A review of an earlier head has nothing to compare: another
     review decided the head that came after it."""
@@ -110,9 +116,7 @@ def read_merged(api: Api, repo: str, known: Records, pr: int, runs: Sequence[Ver
     if pull.get("merged") is not True:
         return Merged(still_open=pull.get("state") == "open")
     sha = str(head.get("sha"))
-    reviewed = {start.run_id for start in known.starts if start.head12 == short(sha)}
-    mine = tuple(one for one in runs if one.run_id in reviewed)
-    return Merged(sha, mine) if mine else Merged()
+    return Merged(sha, of_head(known, runs, sha))
 
 
 def listed(api: Api, path: str, key: str) -> list[Mapping[str, object]]:

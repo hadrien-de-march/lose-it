@@ -31,8 +31,8 @@ from issue_flow.config import IssueFlowConfigError, env_prefix_of, read, repo_of
 from issue_flow.model import IssueReadError
 from issue_flow.steps import Shell, StepError
 
-from . import decide, dispatch, reading, render, store, tick
-from .config import SECTION, DrainConfigError, parse
+from . import decide, dispatch, pushers, reading, render, store, tick
+from .config import SECTION, DrainConfigError, Settings, parse
 from .model import DrainError, Reading
 from .trackers import Access
 
@@ -49,15 +49,17 @@ def _plan(drain: tick.Drain, args: argparse.Namespace, now: datetime) -> int:
     reserved = decide.reserve(decide.load(drain.state / store.RESERVED), book.gone, raw, now, drain.hold)
     queued = [*book.kept, *reserved]
     found = decide.with_takers(raw, entries, now, drain.settings)
+    authors = tick.to_authors(drain, found, queued, now)
+    found, said = authors.over(found), authors.words(drain.zone)
     batches, waits = tick.to_plan(found, queued, drain.settings)
     kept = {key: entry.batch_id for entry in queued for key in entry.keys}
     waiting = {section.key: kept[section.key] for section in found.free() if section.key in kept}
     if args.json:
-        print(render.plan_json(found, batches, waiting, waits, drain.settings.launch_percent, now))
+        print(render.plan_json(found, batches, waiting, waits, drain.settings.launch_percent, now, said))
     else:
         print(render.summary(found, batches, len(waiting), waits))
         print("\n".join([*render.table(batches, drain.settings.launch_percent, now), "", *render.held_lines(found),
-                         *(f"- {line}" for line in waits)]))
+                         *(f"- {line}" for line in [*waits, *said])]))
     return _left_out(found)
 
 
@@ -149,6 +151,18 @@ def github(repo: str) -> Access:
     return Access(repo, gh_read.GhGraphQL(), repo_permission(repo), facts._gh_text)  # one gh runner
 
 
+def _measure(verb: str, access: Access | None, repo: str, settings: Settings, root: Path
+             ) -> Callable[[datetime], Reading]:
+    def measure(at: datetime) -> Reading:
+        if verb not in READS_GITHUB:
+            raise DrainError(f"`{verb}` does not read GitHub")
+        source = access or github(repo)  # only now: an off dispatch needs no account, and a tick records a failure
+        return reading.measure(source, settings, lambda trackers, parents: reading.builders(
+            source, settings, root, at, trackers, parents))
+
+    return measure
+
+
 def main(argv: list[str] | None = None, *, access: Access | None = None, now: datetime | None = None,
          shell: Shell | None = None) -> int:
     """Run one verb. ``access``, ``now`` and ``shell`` replace GitHub, the clock and the command runner in a test."""
@@ -163,15 +177,11 @@ def main(argv: list[str] | None = None, *, access: Access | None = None, now: da
         if args.verb == "job":
             return _job(args, repo, shell or Shell(root, env_prefix_of(config)))
 
-        def measure(at: datetime) -> Reading:
-            if args.verb not in READS_GITHUB:
-                raise DrainError(f"`{args.verb}` does not read GitHub")
-            source = access or github(repo)  # only now: an off dispatch needs no account, and a tick records a failure
-            return reading.measure(source, settings,
-                                   lambda trackers, parents: reading.builders(source, settings, root, at, trackers,
-                                                                              parents))
-
+        measure = _measure(args.verb, access, repo, settings, root)
+        pushed = pushers.Source(repo, root, str(args.config), config,
+                                settings.room.member if settings.room else "")
         drain = tick.Drain(repo, root, store.state_dir(repo, Path.home()), settings, ZoneInfo("Europe/Paris"), measure,
+                           lambda shas: pushers.find(pushed, shas),
                            post=not getattr(args, "no_post", False), clock=lambda: now or datetime.now(UTC))
         return VERBS[args.verb](drain, args, drain.clock())
     except store.TakenError as exc:

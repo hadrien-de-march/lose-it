@@ -81,7 +81,7 @@ class Deps:
     gh: GhCall
     room: Room | None  # None: the repository declares no room; comments only, marked room ``off``
     conflict: Callable[[int, str, str, tuple[str, str] | None], cgit.Conflict]
-    owner: Callable[[int], cown.Owner]
+    owner: Callable[[PR], cown.Owner]
     prepare: Callable[[list[PR]], None]
     tz: str = ncfg.DEFAULT_TIMEZONE
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -194,7 +194,7 @@ def notify(run: Pass, pr: PR) -> None:
         young = cn.age_text(age.total_seconds())
         run.lines.append(f"PR #{pr.number}: conflicting {young}, under {run.min_age}; not yet")
         return
-    owner = run.deps.owner(pr.number)
+    owner = run.deps.owner(pr)
     room = cn.ROOM_POSTED if run.deps.room is not None else cn.ROOM_OFF
     notice = cn.Notice(cn.CONFLICTING, pr.head, pr.base, found.since, found.basis, found.files, owner.text,
                        owner.member, room)

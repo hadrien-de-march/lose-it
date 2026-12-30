@@ -1351,7 +1351,10 @@ jobs:
         # check-platform labels a gate sample "overloaded" from its runner overhead,
         # and this is the evidence a slow sample on a guest is read against. A
         # throwaway box answers load ~0 and 2 CPUs; a guest slot on a permanent box
-        # answers that box's load, shared with its dedicated listeners. Best-effort,
+        # answers that box's load, shared with its dedicated listeners. Boxes of one type
+        # differ by a factor of three: the CPU's name, the steal and the score the box
+        # measured at boot (hcloud_ci_box_speed.py) tell a slow box from a slow job.
+        # Best-effort,
         # like its macOS twin: it never fails the job, but a probe that fails says so
         # with its own error and a workflow warning, so an incomplete snapshot is
         # never a bare heading (review of b502f98b3). Only on the self-hosted route,
@@ -1374,6 +1377,14 @@ jobs:
           }
           echo "runner=${RUNNER_NAME:-unknown}"
           probe "nproc (CPUs)" nproc
+          probe "CPU model" grep -m 1 "^model name" /proc/cpuinfo
+          probe "CPU steal" awk '/^cpu /{for (i = 2; i <= 9; i++) t += $i; printf "%.2f %% of all CPU time since boot\n", 100 * $9 / t}' /proc/stat
+          speed="${CI_EPHEMERAL_STATE_DIR:-/run/ci-ephemeral}/speed"
+          if [ -e "$speed" ]; then
+            probe "box speed at boot" cat "$speed"
+          else
+            echo "box speed at boot: no record at $speed"
+          fi
           probe "uptime (load averages)" uptime
           probe "free -m" free -m
           probe "df -h RUNNER_TEMP" df -h "${RUNNER_TEMP:-/tmp}"

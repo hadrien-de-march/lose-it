@@ -60,6 +60,7 @@ from deploy_evidence_gh import gh  # noqa: E402
 from deploy_evidence_kept_verdict import answered  # noqa: E402
 from deploy_evidence_ratelimit import asked_again  # noqa: E402
 from deploy_evidence_turn import in_turn  # noqa: E402
+from deploy_evidence_unstarted import without_unstarted  # noqa: E402
 from deploy_evidence_walk import note_judged  # noqa: E402
 from deploy_evidence_window import window_block as _window_block  # noqa: E402
 from ensure_exact_quality_decide import Decision, Exit  # noqa: E402
@@ -82,8 +83,9 @@ def _refuse_quality_dispatch(_config: EvidenceConfig, _sha: str) -> str:
 
 def _live_runs(config: EvidenceConfig, workflow: str) -> list[dict[str, object]]:
     """The runs not completed yet, each once, whatever they wait for: one held by its concurrency group is live too."""
-    return list({run.get("id"): run for _status, asked in journal.live_queries(f"branch={config.branch}")
-                 for run in workflow_runs(config.repo, workflow, asked, login=config.github_login)}.values())
+    found = {run.get("id"): run for _status, asked in journal.live_queries(f"branch={config.branch}")
+             for run in workflow_runs(config.repo, workflow, asked, login=config.github_login)}
+    return without_unstarted(config, found.values(), datetime.now(UTC))
 
 
 def _producer_live(config: EvidenceConfig) -> str:

@@ -259,7 +259,7 @@ On the session's machine only: `session_review.py` (the commands), `session_revi
 `session_review_next.py` (what the commands print), `session_review_age.py` (whether the session is older than the agent file),
 `session_review_ready.py` (what a repository lacks), `session_review_kept.py` (the copy of the records),
 `agent_effort_gate_session_review.py` (the launch gate's rule), and `session_review_audit.py` with its
-`session_review_audit_*.py` (the audit), `session_review_late_pass.py` (it starts a second look) and
+`session_review_audit_*.py` (the audit, with its numbers for the board), `session_review_late_pass.py` (it starts a second look) and
 `session_review_alarm*.py` (what it tells the room).
 
 - **One checksum everywhere.** Git settings, attributes, locale, clone depth and the number of characters of short ids
@@ -393,6 +393,18 @@ The workflow is hstack's own: a repository without one starts none, and another 
 
 `session_review_audit.py run --dry-run` names the review it would start, and starts none.
 
+**The board counts the comparisons.** Each pass of the audit writes `numbers.<owner>.<name>.json` in
+`~/.hstack/session-review`: how many session reviews were accepted, drawn and compared in 15 days, with what result, and
+how many are still owed (`session_review_audit_numbers.py`; counts and times, no names). The row
+`session_review_repeats` of check-platform reads it and calls GitHub for nothing:
+
+- FAIL when more than 5 % of the compared session reviews missed a HIGH, by the lower end of the 95 % interval, so
+  that one miss among a few comparisons is no alarm. A review that missed several counts once.
+- WARN when a drawn review waits over 48 hours for its comparison. One whose pull request is still open or was closed is
+  not owed, as long as GitHub said so within two days. One of a head that was not merged is never owed, also where a
+  later review of the same pull request is.
+- UNKNOWN when the numbers are over 2 hours old, NA under 20 comparisons and where the audit does not run.
+
 **Any other reason to repeat a review waits for a server reviewer:** the first `new_session_samples` (0) reviews of a
 session, a session with a missed HIGH in the last 7 days, a started run without an answer that can be read (a
 lent one: until two sessions' reviews stand; an audit excuses such a run only when it is `clean`), a new
@@ -464,6 +476,50 @@ log that comes back clears it.
 **What it costs a session.** After a `tampered` record check 16 refuses the reviews of that session, branch and pull
 request for 7 days. No comment and no later audit lifts it.
 
+**The push records are compared too** (`session_review_audit_pushes.py`). Such a record says that a session pushed a
+head to a branch, and where reviews are lent the server decides from it whose change it is. Every session has the same
+login, so the server cannot check it. The machine that pushed can:
+
+| Result | When | Written |
+|---|---|---|
+| it agrees | this machine's own record of pushes (`pr_push.record_dir`) or a request to its push service names the session; or the session's log, or that of one of its agents, shows git's report of a push to that very branch, or a push service's answer that it took one | no |
+| `tampered` | the own record names other sessions, and only sessions, for that push; or nothing here names one, and the session's log is whole, covers the time of the push and names neither the branch nor the commit | after 2 passes |
+| `missing` | all the rest: no log and no record on this machine; a log with rows or an agent's log gone; a log that names the branch or the commit without such a report; a program with a name of its own that pushed; a session that went on under a new id; a second record that names the session that did push | after 4 passes |
+
+- A log that shows no push proves nothing by itself: most pushes run in a script or write their report to a file. That
+  is why the machine's own record decides first. `session_review.py pushed` in a log is no push: it only shows who
+  wrote the record.
+- A command is never read as proof, not even `git push origin <branch>`: it says what was typed, not what a shell made of
+  it or whether it ran. Only the answer counts: git's report, or that of a push service.
+- A log that cannot be read accuses nobody: the record is `missing`, the pass fails and names the log.
+- `tampered` stops every session review of that branch for 7 days where reviews are lent. `missing` stops nothing.
+- A record with `u=1` already says that nothing here showed the push. Nothing is lent on it, and it is not compared.
+- A record that agreed or is `tampered` is not compared again. A `missing` one is, every six hours.
+- **Not seen:** a push made under another session's id, because the machine then writes that id down itself; and a
+  forged record for a push that a program with a name of its own made, which is `missing`.
+
+**For a lent review the lender is compared too** (`session_review_audit_lent.py`), on top of everything above, once the
+server accepted the review. The server refuses a lender that the records name as a session of the change. The audit also
+sees one that worked on the change and let another session push it. It is `tampered` when, before the reviewer ended:
+
+- a push record, a start or a verdict names the lender as a session of the change, by the server's own rule;
+- this machine's own record of pushes names the lender for a push of the branch;
+- a command of the lender, or of one of its agents, made a commit of the change: the command commits, its answer spells
+  the commit, and GitHub's time of that commit lies inside the command's run. In the same way, a command that pushes
+  reported a push of the branch that GitHub has at that time;
+- the lender's log goes on from the log of a session that pushed the change, with rows of it from after that push;
+- the reviewer's log lies in the folder of another session than the lender: of one that pushed the change, or of any
+  other while the logs of both are here, whole, and share no row.
+
+What the lender did after its review ended counts for nothing: it may take the branch over. That its log names the
+commits proves nothing either, for whoever reviews a change sees them. A lender whose log lacks rows or an agent's log,
+that shares only an older beginning with the owner, or that went on under a new id is `missing`. A lender without any log
+on this machine is `missing` at the first pass, and the room's message says that somebody may have made it up.
+
+**Not seen:** what owner and lender write to each other, for example a request for a verdict or for silence about a
+finding (no free text is judged); a commit whose command ran in a script or in the background, or did not print the
+commit; an edit that somebody else committed.
+
 **Evidence is deleted** one day after its start when the review is `clean` and the job has read it, and after 8 days
 otherwise, but never before its comparison ended: a result that waits for another pass, or a comparison that failed,
 keeps it. Evidence older than every start is deleted only by a pass that read GitHub alone. A review job that runs again on such a head after that no longer finds the session's review, so a server
@@ -473,17 +529,16 @@ reviews. Evidence that appears again after its deletion is judged again.
 of a run in step with its evidence, the session's own one included, can still pass, and so can one that writes itself a
 `clean` both in the audit's memory and on GitHub. So can a reviewer started from another machine or another Claude Code
 folder, and one started in another session whose log was then deleted. A launch is compared as far as Claude Code notes
-it: a fact that is not in the log accuses nobody. The random second review is the defence there. **Not compared yet:** the
-push records, and what only a lent review claims, that its lender is none of the change's sessions. A lent review itself
-is compared like every other one.
+it: a fact that is not in the log accuses nobody. The random second review is the defence there.
 
-**The room.** The audit tells four things, each once when it starts and once when it is over, to the first
+**The room.** The audit tells five things, each once when it starts and once when it is over, to the first
 `check_platform.room_listeners` entry of the board, addressed to its member:
 
 | What is told | It starts when | It is over when |
 |---|---|---|
 | a review does not match its log | a `tampered` record is there; once for each review | the 7 days of suspension have passed |
-| an accepted review is not confirmed | the record of a review that the server accepted is `missing`; once for each review | it is `clean` or `tampered`, or 7 days have passed |
+| a record of who pushed is not true | a `tampered` record of a push is there; once for each record, with its pull request or branch | the 7 days have passed |
+| an accepted review is not confirmed | the record of a review that the server accepted is `missing`; once for each review. For a lent one it says when this machine has no log of the lender | it is `clean` or `tampered`, or 7 days have passed |
 | the server refuses one after the other | the last 3 session reviews with an outcome were all refused, within 24 hours | one is accepted, or fewer than 3 are left in the 24 hours |
 | the comparison does not work | no pass has worked for 2 hours that this machine was awake | a pass works, or session reviews are switched off |
 
@@ -500,7 +555,7 @@ is compared like every other one.
 - `--dry-run` prints the messages and posts nothing. A repository without a board or a room is told in the log only.
 
 **Its log has the reason.** `~/Library/Logs/hstack/com.hstack.session-review-audit.<owner>.<name>.log` has
-one line for each new result, `run <id>: tampered (<why>)`. A pass that failed ends with exit code 1 and a line
+one line for each new result, `run <id>: tampered (<why>)` or `push record <id>: tampered (<why>)`. A pass that failed ends with exit code 1 and a line
 `session-review-audit FAILED: ...`, which check-platform shows in the job's row.
 
 ```bash

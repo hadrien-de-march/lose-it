@@ -4,7 +4,10 @@ Ported from a consumer's reference implementation (programme qtp-reference-2026-
   1. the PR writer-lease holder: ``pr-writer-lease.py status`` names its worktree (``repo_root``);
   2. else the last pusher: the ONE worktree ``pr_ownership_cli.py --json`` finds holding the branch, with the pushing
      session ``last_push.session_id`` when the push record knows it;
-  3. else nobody provable: the notice says so and the fallback member hears it.
+  3. else the member whose session pushed the conflicting head, as this host recorded it: a landed or parked change
+     gives its worktree back, and its author is still the one to tell (``pushed_by``, ``conflict_notify_cli``). The head
+     is the one whose conflict was measured, never one read again here: nobody measured a push made since;
+  4. else nobody provable: the notice says so and the fallback member hears it.
 Both helpers are the ones the sibling auto-resolver asks (``conflict_autoresolve_apply``), run from this script's own
 directory against the shared checkout. The worktree maps to a member through ``conflict_notify`` in `.hstack.yaml`
 (``conflict_notify_config``): a path COMPONENT in ``worktree_roots`` first, then the directory name's longest
@@ -25,6 +28,8 @@ from typing import Final
 from conflict_notify_gh import refusal
 
 Runner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
+#: ``(owner/name, commit)`` -> the room member whose session pushed it to that repository; empty when it is not known.
+PushedBy = Callable[[str, str], str]
 NO_LEASE: Final = "no active pr writer lease"
 HELPERS: Final = Path(__file__).resolve().parent
 
@@ -88,8 +93,10 @@ def lease_worktree(run: Runner, source: Path, pr: int) -> str | None:
     return root
 
 
-def _holders(run: Runner, source: Path, pr: int) -> tuple[list[str], str]:
-    """(worktree paths holding the PR's branch, the last pusher's description), from the ownership helper."""
+def _holders(run: Runner, source: Path, pr: int) -> tuple[list[str], str, str]:
+    """(worktree paths holding the PR's branch, the last pusher's description, the repository of its head: a fork's for
+    a fork's PR), from the ownership helper. It reads the PR anew: its last pusher is the one of the PR's head by now,
+    which may be newer than the head whose conflict was measured."""
     argv = [sys.executable, str(HELPERS / "pr_ownership_cli.py"), str(pr), "--json"]
     data = _run_json(run, argv, source, (0, 2)) or {}
     listed = data.get("worktrees", [])
@@ -98,18 +105,22 @@ def _holders(run: Runner, source: Path, pr: int) -> tuple[list[str], str]:
     trees = [str(w.get("path")) for w in listed if isinstance(w, dict) and w.get("path")]
     push = data.get("last_push")
     session = push.get("session_id") if isinstance(push, dict) else None
-    return trees, f"last pusher session `{session}`" if session else "last pusher unrecorded"
+    pusher = f"last pusher session `{session}`" if session else "last pusher unrecorded"
+    return trees, pusher, str(data.get("head_repo") or "")
 
 
-def resolve(run: Runner, source: Path, pr: int, members: Members) -> Owner:
+def resolve(run: Runner, source: Path, pr: int, head: str, members: Members, pushed_by: PushedBy) -> Owner:
+    """The owner of PR *pr*, whose head *head* conflicts with its base."""
     root = lease_worktree(run, source, pr)
     if root is not None:
         member, how = member_for(root, members)
         return Owner(f"writer-lease holder, {how}", member)
-    trees, pusher = _holders(run, source, pr)
+    trees, pusher, repo = _holders(run, source, pr)
     if len(trees) == 1:
         member, how = member_for(trees[0], members)
         return Owner(f"no writer lease; {pusher}, {how}", member)
     where = f"{len(trees)} worktrees hold the branch" if trees else "no worktree holds the branch"
+    if repo and (member := pushed_by(repo, head)):
+        return Owner(f"no writer lease; {where}; the conflicting head was pushed by `{member}`", member)
     return Owner(f"no writer lease; {pusher}; {where}: owner unprovable, routed to `{members.fallback}`",
                  members.fallback)

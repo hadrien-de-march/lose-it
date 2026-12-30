@@ -212,7 +212,7 @@ def build_context(args: argparse.Namespace, now: datetime) -> Context:
     def uncount_refused() -> None:
         reader.calls -= 1  # the reader counted the call before its runner refused it
 
-    stop = gh_floor_stop.FloorStop()  # the first REST read the quota floor refuses is the last one sent
+    stop = gh_floor_stop.FloorStop()  # once the quota floor refused one REST read, no further one starts
     runner = gh_floor_stop.stopping_runner(
         api_budget.budgeted_runner(gh_throttle.throttled_runner(pinned_gh(evidence.github_login), throttle),
                                    budget, on_refusal=uncount_refused), stop, on_stop=uncount_refused)

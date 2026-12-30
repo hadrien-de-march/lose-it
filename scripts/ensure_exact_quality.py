@@ -64,6 +64,7 @@ from deploy_evidence_api import (
 from deploy_evidence_config import CONFIG_PATH, EvidenceConfig, load
 from deploy_evidence_deadline import pause as bounded_pause
 from deploy_evidence_gh import gh
+from deploy_evidence_unstarted import untouched
 from ensure_exact_quality_decide import (
     Action,
     Decision,
@@ -122,12 +123,13 @@ def _instant(text: str | None, what: str) -> datetime:
 def _quality_run(config: EvidenceConfig, run: dict[str, object], *, timed: bool = False) -> QualityRun:
     """One run and its quality job; ``timed`` (dispatch-only) also reads a finished verdict's finish time."""
     run_id = field_int(run, "id", "a quality-only run")
-    jobs = [job for job in run_jobs(config.repo, run_id, login=config.github_login)
-            if job.get("name") == config.quality_job]
+    read = run_jobs(config.repo, run_id, login=config.github_login)
+    jobs = [job for job in read if job.get("name") == config.quality_job]
     job = jobs[0] if jobs else None
     what = f"job {config.quality_job!r} of run {run_id}"
     observed = QualityRun(
-        run_id=run_id, run_url=str(field_text(run, "html_url", "a quality-only run")),
+        run_id=run_id, unstarted=not read and untouched(run, datetime.now(UTC)),
+        run_url=str(field_text(run, "html_url", "a quality-only run")),
         run_status=str(field_text(run, "status", "a quality-only run")),
         job_status=None if job is None else field_text(job, "status", what),
         job_conclusion=None if job is None else field_text(job, "conclusion", what, optional=True),
@@ -157,7 +159,6 @@ def created_filter(repo: str, sha: str, login: str) -> str:
 def observe(config: EvidenceConfig, sha: str, *, dispatch_only: bool = False) -> tuple[QualityRun, ...]:
     """The SHA's quality runs: the configured run name, of any configured event, newest first.
     ``dispatch_only`` reads them as :func:`_observe_stable` does; an ordinary read reads every run's job."""
-
     title = config.quality_run_title.format(sha=sha)
     since = created_filter(config.repo, sha, config.github_login)
 
@@ -227,7 +228,6 @@ def _finish_bound(run: dict[str, object]) -> datetime:
 
 def contains(config: EvidenceConfig, sha: str) -> bool:
     """Whether ``branch`` contains ``sha`` (GitHub's compare API, never a local clone)."""
-
     path = f"repos/{config.repo}/compare/{config.branch}...{sha}"
     status = field_text(as_mapping(gh_api(path, login=config.github_login), path), "status", path)
     return status in CONTAINED

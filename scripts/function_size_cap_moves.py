@@ -35,7 +35,7 @@ class LongFunction(NamedTuple):
 
     path: str
     unit: str
-    count: int
+    size: int
     node: ast.stmt
     code: int  #: its lines of code, imports not counted
 
@@ -217,7 +217,7 @@ class MovedFunctions:
         same_name = [old for old in self._old if old.unit == unit and old.path != path]
         for old in same_name:
             if self._gone(old):
-                return (f"moved from {old.path} ({old.count} lines there) and edited, or moved to two places: "
+                return (f"moved from {old.path} ({old.size} lines there) and edited, or moved to two places: "
                         "move it once and unchanged, or shorten it")
         if (new := self._new.get((path, unit))) is None:
             return reason

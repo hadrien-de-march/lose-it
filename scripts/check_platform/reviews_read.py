@@ -33,7 +33,7 @@ from _own_pr_review_state_parse import _review_counts
 
 from check_platform.context import Context, parse_instant
 from check_platform.gh_immutable_cache import ImmutableCache, shared
-from check_platform.reviews_batch import PRS_PER_CALL, HeadOf, attempts, first_run, read_heads, read_prs
+from check_platform.reviews_batch import PRS_PER_CALL, HeadOf, attempts, first_run, read_heads, read_prs, side_by_side
 from check_platform.reviews_listing import as_object as _dict
 from check_platform.reviews_listing import fail as _fail
 from check_platform.reviews_listing import merged_since, page_info
@@ -271,7 +271,7 @@ def _read_batch(ctx: Context, numbers: Sequence[int]) -> dict[int, list[dict[str
             if verdict.head in listed:
                 heads[verdict.head] = heads.get(verdict.head, False) or verdict.previous is not None
     commits = read_heads(ctx, heads)
-    return {number: _records(ctx, number, pr, verdicts[number], commits) for number, (pr, _) in prs.items()}
+    return side_by_side(list(prs), lambda number: _records(ctx, number, prs[number][0], verdicts[number], commits))
 
 
 def _kept_files(row: dict[str, object], where: str) -> tuple[tuple[str, int], ...] | None:

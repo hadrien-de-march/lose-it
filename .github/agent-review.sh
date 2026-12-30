@@ -1309,7 +1309,7 @@ git_fetch_with_ephemeral_gh_token() {
     return 1
   fi
   if [[ "$current_origin_url" != "$expected_origin_url" ]]; then
-    echo "cannot fetch the reviewed checkout '$repo_dir': remote.origin.url changed during exact-SHA fallback (expected '${expected_origin_url}', observed '${current_origin_url}'); refusing to fetch from a different origin." >&2
+    echo "cannot fetch the reviewed checkout '$repo_dir': remote.origin.url changed during exact-SHA fallback (expected '$(_url_without_login "$expected_origin_url")', observed '$(_url_without_login "$current_origin_url")'); refusing to fetch from a different origin." >&2
     return 1
   fi
   if ! effective_origin_url="$(_git_value -C "$repo_dir" ls-remote --get-url origin)"; then
@@ -1317,7 +1317,7 @@ git_fetch_with_ephemeral_gh_token() {
     return 1
   fi
   if [[ "$current_origin_url" == https://github.com/* && "$effective_origin_url" != "$current_origin_url" ]]; then
-    echo "cannot fetch the reviewed checkout '$repo_dir': checkout URL rewriting changes GitHub origin '$current_origin_url' to effective URL '$effective_origin_url'; refusing to expose GH_TOKEN or review a redirected remote." >&2
+    echo "cannot fetch the reviewed checkout '$repo_dir': checkout URL rewriting changes GitHub origin '$(_url_without_login "$current_origin_url")' to effective URL '$(_url_without_login "$effective_origin_url")'; refusing to expose GH_TOKEN or review a redirected remote." >&2
     return 1
   fi
 
@@ -1332,6 +1332,13 @@ git_fetch_with_ephemeral_gh_token() {
   else
     git -C "$repo_dir" fetch "$@"
   fi
+}
+
+# The address of a remote as a message may show it. An address can hold a login or a token (before the "@", or in its
+# query), and these messages end in the log of a job. With a "?" before an "@" nothing tells whether the "?" is part of
+# a password or begins the query, so nothing of that address is shown.
+_url_without_login() {
+  printf '%s' "$1" | sed -E 's#^.*[?].*@.*$#***#; s#^([A-Za-z][A-Za-z0-9+.-]*://)?.*@#\1***@#; s#[?].*$#?***#'
 }
 
 post_agent_review_verdict_status() {
@@ -5019,8 +5026,9 @@ fetch_followup_head_files() {
 }
 
 # argv: <dir> <nonce> <head sha>; prints one nonce-fenced excerpt per original:
-# up to 40 lines either side of its cited line (a file-only one: the whole file),
-# numbered, from the PR head, every row whole; whatever an excerpt cannot show
+# a file of up to 400 lines whole, a longer one up to 40 lines either side of the
+# cited line (a file-only finding: the whole file), numbered, from the PR head,
+# every row whole; whatever an excerpt cannot show
 # is an inventory gap, so its grading is INCOMPLETE (hstack#4765, #4779).
 render_followup_head_excerpts() {
   "$AGENT_REVIEW_PYTHON" -I - "$@" <<'PY'
@@ -5029,7 +5037,10 @@ import sys
 from pathlib import Path
 
 directory, nonce, head = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-RADIUS, FILE_CAP, BUDGET = 40, 1500, 100_000
+# A change here also changes EXCERPT_LIMITS of agent_review_context_predicate: a verdict reached on other excerpts
+# is graded again.
+RADIUS, WHOLE, FILE_CAP, BUDGET = 40, 400, 1500, 100_000
+room = [BUDGET]  # characters left, over all originals, for short files shown whole
 inventory = json.loads((directory / "inventory.json").read_text(encoding="utf-8"))
 originals, gaps = inventory["originals"], []
 if not originals:
@@ -5069,11 +5080,16 @@ def unread(original, kind, cause):
 
 
 def window(original, lines):
-    """(first, last) lines to show. A file-only finding shows the whole file up to FILE_CAP (hstack#4765)."""
+    """(first, last) lines to show. A file-only finding shows the whole file up to FILE_CAP (hstack#4765). A repair may
+    stand far from the cited line, so a file of up to WHOLE lines is shown whole too, while there is room for it."""
     if original["line"] is None:
         if len(lines) > FILE_CAP:
             incomplete(original, f"it cites no line, and its {len(lines)} lines exceed the {FILE_CAP}-line excerpt cap")
         return 1, min(len(lines), FILE_CAP)
+    size = sum(len(neutralise(line)) + 10 for line in lines)  # 10: the line's number and its end
+    if len(lines) <= WHOLE and size <= room[0]:
+        room[0] -= size
+        return 1, len(lines)
     first = max(1, min(original["line"], len(lines)) - RADIUS)
     return first, min(len(lines), first + 2 * RADIUS)
 
@@ -5125,7 +5141,8 @@ for gap in gaps:  # the job log carries every cause the verdict does
     print(f"follow-up excerpt at {head}: {gap}", file=sys.stderr)
 if gaps:  # see incomplete(): the grading is INCOMPLETE, never a RESOLVED on partial evidence
     inventory["incomplete"] = [*(inventory.get("incomplete") or []), *gaps]
-    (directory / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+inventory["excerpt_limits"] = f"{RADIUS} {WHOLE} {FILE_CAP} {BUDGET}"  # the verdict names what it was shown
+(directory / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
 PY
 }
 
@@ -9536,8 +9553,9 @@ PYNEWEST
 #: provenance (a PASS or FAIL by the PRIMARY reviewer itself, no size-gate,
 #: fallback or disposition-only shortcut), the review mode inputs
 #: (agent_review_mode_inputs_sha256: title, mode labels, review knobs and the
-#: primary-reviewer override), the follow-up tracker inventory (graded completely)
-#: and the disposition issue digests. ``current`` maps each component name to its
+#: primary-reviewer override), the follow-up tracker inventory (graded completely),
+#: the limits of the PR-head excerpts those originals were graded on, and the
+#: disposition issue digests. ``current`` maps each component name to its
 #: value now; a disposition digest value of None means "not re-read", which no
 #: recorded digest matches. The verdict reuse (_verdict_reuse_eligible) is this
 #: rule AND the same head AND the same body; the delta-review baseline
@@ -9590,6 +9608,25 @@ def _tracker_inventory(body, current):
     if any(_PROMOTED_INCOMPLETE_RE.match(line) for line in lines):
         return incomplete
     return None
+
+
+#: How much of a cited file the reviewer is shown for each original: the lines either side of the cited one, the length
+#: up to which a file is shown whole, the line cap and the character budget of render_followup_head_excerpts.
+EXCERPT_LIMITS = "40 400 1500 100000"
+_EXCERPT_LIMITS_RE = re.compile(r"^Excerpt limits: ([0-9 ]+)$")
+
+
+def _excerpt_limits(body, _current):
+    # A grade reached on a shorter excerpt may say only that the excerpt did not show the repair. No push can answer
+    # that, so once the limits have changed the originals are graded again, by a full review, on what is shown now.
+    lines = _unfenced_lines(body)
+    if not any(_ORIGINALS_HEADING_RE.match(line) for line in lines):
+        return None
+    recorded = [found.group(1) for found in map(_EXCERPT_LIMITS_RE.match, lines) if found]
+    if recorded == [EXCERPT_LIMITS]:
+        return None
+    return (f"it graded the deferred originals on excerpts cut at {', '.join(recorded) or 'unrecorded limits'}, now "
+            f"{EXCERPT_LIMITS} (the reviewer is shown another part of the cited files)")
 
 
 # The completeness rule of _own_pr_review_state_followup.parse_original_grades,
@@ -9653,6 +9690,7 @@ REVIEW_CONTEXT_COMPONENTS = (
     ("provenance", _provenance),
     ("mode_inputs", _mode_inputs),
     ("tracker_inventory", _tracker_inventory),
+    ("excerpt_limits", _excerpt_limits),
     ("disposition_digests", _disposition_digests),
 )
 
@@ -11426,7 +11464,7 @@ if ! DIFF_FILE_SHA256="$(fetch_and_seal_pr_diff)"; then
     checkout_repo="${checkout_repo#git@github.com:}"
     checkout_repo="${checkout_repo%.git}"
     if [[ ! "$checkout_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-      die "gh pr diff for PR #$PR_NUMBER hit GitHub's too_large cap, but the reviewed checkout origin URL '${checkout_origin_url}' does not resolve to an owner/repo slug (got '${checkout_repo:-empty}'); refusing the exact-SHA fallback."
+      die "gh pr diff for PR #$PR_NUMBER hit GitHub's too_large cap, but the reviewed checkout origin URL '$(_url_without_login "$checkout_origin_url")' does not resolve to an owner/repo slug (got '$(_url_without_login "${checkout_repo:-empty}")'); refusing the exact-SHA fallback."
     fi
 
     # Live PR metadata from the TRUSTED review target — resolved via gh's
@@ -11992,6 +12030,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/actor_resources_table.py",
   "scripts/added_line_config.py",
   "scripts/added_line_diff.py",
+  "scripts/added_line_load_time_clock.py",
   "scripts/added_line_partial_write.py",
   "scripts/added_line_replay.py",
   "scripts/added_line_silent_failure.py",
@@ -12039,11 +12078,14 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/agent_pytest_queue.py",
   "scripts/agent_pytest_record.py",
   "scripts/agent_pytest_remote.py",
+  "scripts/agent_pytest_result_wait.py",
   "scripts/agent_pytest_run.py",
   "scripts/agent_pytest_shared_runs.py",
   "scripts/agent_pytest_slots.py",
   "scripts/agent_pytest_start.py",
   "scripts/agent_pytest_sweep.py",
+  "scripts/agent_pytest_teardown.py",
+  "scripts/agent_pytest_unstarted.py",
   "scripts/agent_pytest_url.py",
   "scripts/agent_pytest_wait.py",
   "scripts/agent_pytest_whole.py",
@@ -12299,6 +12341,8 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/guide/reviews/reviews_audits.md",
   "scripts/check_platform/guide/reviews/reviews_medium.md",
   "scripts/check_platform/guide/reviews/reviews_pool.md",
+  "scripts/check_platform/guide/reviews/reviews_wait.md",
+  "scripts/check_platform/guide/reviews/session_review_repeats.md",
   "scripts/check_platform/guide/shards/shards.md",
   "scripts/check_platform/host_pool.py",
   "scripts/check_platform/hygiene.py",
@@ -12370,6 +12414,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/proof_walk.py",
   "scripts/check_platform/push_spool_rows.py",
   "scripts/check_platform/quality.py",
+  "scripts/check_platform/quality_runs.py",
   "scripts/check_platform/quiet_windows.py",
   "scripts/check_platform/render.py",
   "scripts/check_platform/retro_weekly.py",
@@ -12394,6 +12439,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/reviews_pool.py",
   "scripts/check_platform/reviews_rates.py",
   "scripts/check_platform/reviews_read.py",
+  "scripts/check_platform/reviews_wait.py",
   "scripts/check_platform/room_answer.py",
   "scripts/check_platform/room_ask.py",
   "scripts/check_platform/room_ask_hooks.py",
@@ -12415,6 +12461,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/schedule_cron.py",
   "scripts/check_platform/schedule_quiet.py",
   "scripts/check_platform/schedule_results.py",
+  "scripts/check_platform/schedule_runs.py",
   "scripts/check_platform/scheduled_jobs.py",
   "scripts/check_platform/scheduled_jobs_config.py",
   "scripts/check_platform/scheduled_jobs_found.py",
@@ -12423,6 +12470,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/secrets_box_row.py",
   "scripts/check_platform/section_clock.py",
   "scripts/check_platform/sections.py",
+  "scripts/check_platform/session_review_repeats.py",
   "scripts/check_platform/session_review_watch.py",
   "scripts/check_platform/shards.py",
   "scripts/check_platform/shared_checkout.py",
@@ -12573,6 +12621,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_shard_durations.py",
   "scripts/ci_test_impact.py",
   "scripts/ci_test_impact_pytest.py",
+  "scripts/ci_test_importers.py",
   "scripts/ci_unit_shard_files.py",
   "scripts/ci_unit_timeout_floor.py",
   "scripts/classify-ci-failure.sh",
@@ -12916,6 +12965,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deferral_claim_file.py",
   "scripts/deferral_claim_owner.py",
   "scripts/deferral_claim_owner_cli.py",
+  "scripts/deferral_closure_batch.py",
   "scripts/deferral_closure_fetch.py",
   "scripts/deferral_closure_probe.py",
   "scripts/deferral_commit_closure.py",
@@ -12984,6 +13034,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_evidence_recheck.py",
   "scripts/deploy_evidence_shards.py",
   "scripts/deploy_evidence_turn.py",
+  "scripts/deploy_evidence_unstarted.py",
   "scripts/deploy_evidence_walk.py",
   "scripts/deploy_evidence_window.py",
   "scripts/deploy_focus_quality.py",
@@ -13063,6 +13114,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/followup_dismissals_check.py",
   "scripts/followup_drain/__init__.py",
   "scripts/followup_drain/__main__.py",
+  "scripts/followup_drain/authors.py",
   "scripts/followup_drain/batches.py",
   "scripts/followup_drain/branches.py",
   "scripts/followup_drain/cli.py",
@@ -13072,6 +13124,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/followup_drain/history.py",
   "scripts/followup_drain/model.py",
   "scripts/followup_drain/owners.py",
+  "scripts/followup_drain/pushers.py",
   "scripts/followup_drain/reading.py",
   "scripts/followup_drain/render.py",
   "scripts/followup_drain/store.py",
@@ -13356,6 +13409,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/kpi_evolution.py",
   "scripts/land_change.py",
   "scripts/land_change_folder.py",
+  "scripts/land_change_proof.py",
   "scripts/land_change_settings.py",
   "scripts/land_change_tests.py",
   "scripts/lane-run-liveness.sh",
@@ -13571,6 +13625,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/record_coupled_config.py",
   "scripts/record_coupled_files.py",
   "scripts/record_coupled_tests.py",
+  "scripts/red_lane_at_merge.py",
   "scripts/redact_env.py",
   "scripts/redirect_entry_ingest.py",
   "scripts/regrowth.py",
@@ -13737,8 +13792,13 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/session_review_audit_clock.py",
   "scripts/session_review_audit_judge.py",
   "scripts/session_review_audit_launch.py",
+  "scripts/session_review_audit_lent.py",
+  "scripts/session_review_audit_lent_logs.py",
   "scripts/session_review_audit_logs.py",
+  "scripts/session_review_audit_numbers.py",
   "scripts/session_review_audit_pass.py",
+  "scripts/session_review_audit_push_logs.py",
+  "scripts/session_review_audit_pushes.py",
   "scripts/session_review_audit_state.py",
   "scripts/session_review_audit_undelivered.py",
   "scripts/session_review_audit_versions.py",
@@ -22766,12 +22826,15 @@ originals_digest = "unrecorded"
 
 
 def _original_inventory() -> tuple[list[dict[str, str]], list[str], str]:
-    """The originals the runner numbered, the trackers it could not seal, and the inventory digest."""
+    """The originals the runner numbered, the trackers it could not seal, and the inventory digest. The limits their
+    excerpts were cut at join the rows: a later run reads there whether the reviewer would be shown the same."""
     raw_path = os.environ.get("AGENT_REVIEW_FOLLOWUP_INVENTORY", "").strip()
     if not raw_path:
         return [], ["the runner recorded no inventory of the tracker originals"], "unrecorded"
     loaded = json.loads(Path(raw_path).read_text(encoding="utf-8"))
     gaps = [str(gap) for gap in loaded.get("incomplete") or []]
+    if loaded.get("excerpt_limits"):
+        original_rows.append(f"Excerpt limits: {loaded['excerpt_limits']}")
     return list(loaded.get("originals") or []), gaps, str(loaded.get("digest") or "unrecorded")
 
 

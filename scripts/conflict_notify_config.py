@@ -15,7 +15,8 @@ Every key is optional; the section absent means the defaults below, and anything
 
 The janitor's GitHub account is ``repo.github_login`` (else the owner part of ``repo.github``), the time zone of the
 text is ``merge_janitor.timezone`` (default ``Europe/Paris``), and the shared checkout whose writer leases and
-worktrees name the owner is ``$<repo.env_var_prefix>_REPO``.
+worktrees name the owner is ``$<repo.env_var_prefix>_REPO``. When neither names one, the session that pushed the
+conflicting head does, and ``push_spool.notify`` names its member.
 """
 
 from __future__ import annotations
@@ -107,8 +108,8 @@ def parse(path: Path, config: Mapping[object, object]) -> Settings:
     return Settings(enabled, age, fallback, roots, prefixes, *_repo_facts(path, config))
 
 
-def load(path: Path) -> Settings:
-    """The settings of the `.hstack.yaml` at ``path``; a missing or unreadable file raises, naming it."""
+def read(path: Path) -> Mapping[object, object]:
+    """The parsed `.hstack.yaml` at ``path``; a missing or unreadable file raises, naming it."""
     try:
         import yaml
 
@@ -117,4 +118,10 @@ def load(path: Path) -> Settings:
         raise NotifyConfigError(f"{path}: cannot be read: {type(exc).__name__}: {exc}") from exc
     if not isinstance(config, dict):
         raise NotifyConfigError(f"{path}: is not a mapping")
-    return parse(path, config)
+    return config
+
+
+def load(path: Path) -> Settings:
+    """The settings of the `.hstack.yaml` at ``path``. The board's ``merge_flow_dirty`` row reads them through this name
+    (``check_platform/merge_conflicts.py``, a dynamic import)."""
+    return parse(path, read(path))

@@ -15,7 +15,7 @@ from check_platform.context import Context, parse_instant
 from check_platform.rows import MeasureError
 
 if TYPE_CHECKING:
-    from check_platform.schedule_cadence import Run
+    from check_platform.schedule_runs import Run
 
 OLDEST_PR_QUERY = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
                    "pullRequests(states:OPEN,first:1,orderBy:{field:CREATED_AT,direction:ASC}){nodes{createdAt}}}}")

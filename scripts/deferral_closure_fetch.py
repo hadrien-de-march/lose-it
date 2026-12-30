@@ -41,41 +41,37 @@ def _gh(args: list[str]) -> str:
 
     return _probe._gh(args)
 
-_CLOSER_QUERY = """
-query($owner:String!, $name:String!, $number:Int!, $size:Int!, $assoc:Int!,
-      $commits:Int!, $cursor:String) {
-  repository(owner:$owner, name:$name) {
-    defaultBranchRef { name }
-    issue(number:$number) {
-      state
-      timelineItems(first: $size, after: $cursor, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
+#: What the audit asks about one tracker. A fragment, so that a question about one tracker and a question about many
+#: (``deferral_closure_batch``) cannot ask for different things.
+_TRACKER_FRAGMENT = """
+fragment Tracker on Issue {
+  state
+  timelineItems(first: $size, after: $cursor, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      ... on ReopenedEvent {
+        createdAt
+      }
+      ... on ClosedEvent {
+        id
+        createdAt
+        actor { login }
+        closer {
           __typename
-          ... on ReopenedEvent {
-            createdAt
+          ... on PullRequest {
+            number merged
+            mergeCommit { oid }
+            commits(last: $commits) {
+              totalCount
+              nodes { commit { oid } }
+            }
           }
-          ... on ClosedEvent {
-            id
-            createdAt
-            actor { login }
-            closer {
-              __typename
-              ... on PullRequest {
-                number merged
-                mergeCommit { oid }
-                commits(last: $commits) {
-                  totalCount
-                  nodes { commit { oid } }
-                }
-              }
-              ... on Commit {
-                oid
-                associatedPullRequests(first: $assoc) {
-                  pageInfo { hasNextPage }
-                  nodes { number merged baseRefName mergeCommit { oid } }
-                }
-              }
+          ... on Commit {
+            oid
+            associatedPullRequests(first: $assoc) {
+              pageInfo { hasNextPage }
+              nodes { number merged baseRefName mergeCommit { oid } }
             }
           }
         }
@@ -85,12 +81,25 @@ query($owner:String!, $name:String!, $number:Int!, $size:Int!, $assoc:Int!,
 }
 """
 
+_CLOSER_QUERY = """
+query($owner:String!, $name:String!, $number:Int!, $size:Int!, $assoc:Int!,
+      $commits:Int!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    defaultBranchRef { name }
+    issue(number:$number) { ...Tracker }
+  }
+}
+""" + _TRACKER_FRAGMENT
+
 
 
 def _fetch_closed_events(
-    repo: str, number: int
+    repo: str, number: int, first_page: str | None = None
 ) -> tuple[str, list[dict[str, object]], str]:
-    """Issue state plus its COMPLETE ``ClosedEvent`` list, following every cursor."""
+    """Issue state plus its COMPLETE ``ClosedEvent`` list, following every cursor.
+
+    ``first_page`` is GitHub's answer for the first page when a batch asked for it already.
+    """
     owner, _, name = repo.partition("/")
     base = [
         "api", "graphql", "-f", f"query={_CLOSER_QUERY}", "-F", f"owner={owner}",
@@ -102,9 +111,8 @@ def _fetch_closed_events(
     cursor: str | None = None
     for _page in range(_MAX_CLOSER_PAGES):
         args = base if cursor is None else [*base, "-F", f"cursor={cursor}"]
-        state, page_nodes, cursor, default_branch = _decode_closer_probe(
-            repo, number, _gh(args)
-        )
+        answer = first_page if cursor is None and first_page is not None else _gh(args)
+        state, page_nodes, cursor, default_branch = _decode_closer_probe(repo, number, answer)
         nodes.extend(page_nodes)
         if cursor is None:
             return state, nodes, default_branch

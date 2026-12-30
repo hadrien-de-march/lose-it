@@ -24,7 +24,8 @@ from check_platform.context import Context, guarded
 from check_platform.declared_runners import ONLINE_ROW
 from check_platform.main_branch import ISSUE_ROW
 from check_platform.rows import Row, Status
-from check_platform.schedule_cadence import Listing, Run, crons_by_workflow, read_listing, with_own_runs
+from check_platform.schedule_cadence import crons_by_workflow
+from check_platform.schedule_runs import Listing, Run, read_listing, with_own_runs
 
 SECTION = "ci"
 PLACE: Final = 25

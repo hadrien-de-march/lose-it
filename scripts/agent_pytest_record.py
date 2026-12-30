@@ -22,7 +22,9 @@ It writes the folder the caller reads (``sha.txt``, ``rc.txt`` only for a result
 ``output.txt``: the end of the tested job's output, never executed, never printed here) and prints the folder's
 SEAL, a SHA-256 over those files, as a notice on this job's own check run. Any job of a run can upload an artifact
 under any name, so the caller (``scripts/agent_pytest_github.py``) accepts a result only when the files it downloaded
-match the seal it reads from the check run named ``RECORDER_JOB``, which only this job's runner writes. Beside the
+match the seal it reads from the check run named ``RECORDER_JOB``, which only this job's runner writes. The text of a
+failed tear-down goes to ``teardown.txt``, which the seal leaves out: a caller synced before it existed computes the
+same seal. It has a notice of its own (:data:`TEARDOWN_TITLE`), without which a caller refuses the file. Beside the
 seal it prints the dispatched ``pytest_args`` (:func:`print_selection`), so a reader can tell which test files a
 sealed result covers.
 
@@ -67,6 +69,11 @@ CREDIT_TITLE = "agent-pytest-credit"
 CREDIT_MESSAGE = "whole_file_credit=true"
 #: Every file of a result folder, in the order the seal reads them.
 RESULT_FILES = ("sha.txt", "rc.txt", "summary.txt", "runner.txt", "output.txt")
+#: The failed tear-down's text, written only for one, and the title of the notice that names its bytes.
+TEARDOWN_FILE = "teardown.txt"
+TEARDOWN_TITLE = "agent-pytest-teardown"
+#: The launcher sends less (``agent_pytest_run.TEARDOWN_BYTES``); the tested commit's code can write that output too.
+TEARDOWN_CHARS = 5_000
 SUMMARY = re.compile(r"\d+ (passed|failed|error|errors|skipped|deselected|xfailed|xpassed)\b|no tests ran")
 OUTCOMES = frozenset({"success", "failure", "cancelled", "skipped"})
 _SHA = re.compile(r"\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
@@ -83,6 +90,21 @@ def seal_of(folder: Path) -> str:
         digest.update(f"{name}:{'absent' if data is None else len(data)}\n".encode())
         digest.update(data or b"")
     return digest.hexdigest()
+
+
+def sha256_notice(data: bytes) -> str:
+    return f"sha256={hashlib.sha256(data).hexdigest()}"
+
+
+def reported_teardown(folder: Path, notices: list[str]) -> str:
+    """The failed tear-down's text in a result folder, "" when none was reported. ValueError when the file and the
+    messages of the recorder's :data:`TEARDOWN_TITLE` notices do not name the same thing."""
+    path = folder / TEARDOWN_FILE
+    data = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+    if notices != ([] if data is None else [sha256_notice(data)]):
+        raise ValueError(f"{'holds no' if data is None else 'holds a'} {TEARDOWN_FILE}, and its recorder job printed "
+                         f"{len(notices)} {TEARDOWN_TITLE} notices that do not match it")
+    return "" if data is None else data.decode("utf-8", errors="replace").strip()
 
 
 def summary_line(output: str) -> str:
@@ -182,8 +204,13 @@ def record(out: Path, environ: Mapping[str, str]) -> bool:
     else:
         fields.update({"rc.txt": rc, "summary.txt": summary_line(output)})
     fields["output.txt"] = output.rstrip("\n")
+    teardown = environ.get("AGENT_PYTEST_RAW_TEARDOWN", "").strip()[:TEARDOWN_CHARS]
+    if teardown:
+        fields[TEARDOWN_FILE] = teardown
     for name, text in fields.items():
         (out / name).write_bytes(f"{text}\n".encode("utf-8", errors="replace"))
+    if teardown:
+        print(f"::notice title={TEARDOWN_TITLE}::{sha256_notice((out / TEARDOWN_FILE).read_bytes())}", flush=True)
     print_selection(environ)
     print(f"::notice title={SEAL_TITLE}::sha256={seal_of(out)}", flush=True)
     return rc is not None

@@ -73,8 +73,11 @@ older commits than the job's checkout holds, so it is left to the shards.
   attempt of a run whose PR is closed or whose branch is gone, `quality` included.
 - **A red does not cancel the run.** The job's fail-fast step leaves the run's Agent Review and its
   declared `ci_execution` lanes alone, so a red test neither holds the merge nor goes unposted.
-- **A red after the merge is posted.** The `quality (report)` job comments on the merged PR and files
-  one issue. Before the merge the PR's own red row is the report.
+- **A red of a merged PR is posted.** When `quality` ends after the merge, the `quality (report)` job
+  comments on the merged PR and files one issue. When it was red already, `guarded-gh-pr-merge.sh` does
+  the same right after the merge (`red_lane_at_merge.py`), unless each failed step judges only the pull
+  request or is repeated by main's own quality job, whose red Main Red Issue files. A report job that
+  has yet to start files the red itself; one that runs is waited for.
 - **To have the merge log name a red `quality`**, list it in `merge_gate.advisory_check_patterns`.
 - **Read from the base**, by the same `focus-review-gate` step that reads
   `fast_platform`, so a PR's own `.hstack.yaml` edit applies from the next PR

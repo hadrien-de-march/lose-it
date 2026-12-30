@@ -57,6 +57,9 @@ class Pushes:
 
 def _recorded(ctx: Context, since: datetime) -> Found:
     """The pushes that ``pr-push.sh`` recorded with their folder."""
+    if importlib.util.find_spec("pr_push_config") is None:  # a repository may keep its own push program
+        log_unread(ctx.repo_root / "scripts/pr_push_config.py", ["the reader of the push record is not in this repository"])
+        return [], ["scripts/pr_push_config.py is not here, so no push record can be read"]
     from pr_push_config import RECORD_FILE_NAME, ConfigUnavailableError, configured_record_dir  # scripts/
     from pr_push_store import parse_entries, recorded_at
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Diff-scoped ratchets over the lines a change ADDS: a silent failure, a partial write, a stale snapshot read.
+"""Diff-scoped ratchets over the lines a change ADDS: a silent failure, a partial write, a stale snapshot or clock.
 
-Three review classes come back week after week, one site at a time. Each has a rule here, and each rule reads added
+Four defects come back week after week, one site at a time. Each has a rule here, and each rule reads added
 lines only: untouched code is never reported, and neither is a block that only moved.
 
 * ``silent_failure`` (C6): a ``subprocess.run`` nobody checks, an ``except`` that tells nobody, ``|| true`` or
@@ -10,10 +10,13 @@ lines only: untouched code is never reported, and neither is a block that only m
   ``scripts/added_line_partial_write.py``; excused by ``# single-writer: <reason>``. Use ``scripts/atomic_write.py``.
 * ``stale_input`` (C4): a scheduler, tick or janitor that reads a JSON snapshot without checking its age.
   ``scripts/added_line_stale_input.py``; excused by ``# fresh-read: <reason>``. Use ``scripts/fresh_read.py``.
+* ``load_time_clock``: a test file that reads the clock while it loads, long before its tests run.
+  ``scripts/added_line_load_time_clock.py``; excused by ``# clock-at-load: <reason>``.
 
 ``quality.added_line_rules`` of ``.hstack.yaml`` sets each rule to ``fail``, ``warn`` (the default) or ``off`` and names
 the files read (``scripts/added_line_config.py``). It is read from the BASE revision, so a change cannot relax its own
-gate. Test files, fixtures, symbolic links and byte-exact hstack renders are never judged.
+gate. Fixtures, symbolic links and byte-exact hstack renders are never judged; ``load_time_clock`` alone judges test
+files.
 
 Usage
     python3 scripts/check_added_lines.py --base origin/main                  # HEAD, from where it left main
@@ -23,7 +26,8 @@ Usage
 ``scripts/added_line_replay.py`` measures how many known review findings the rules catch.
 
 Exit codes: 0 no finding of a ``fail`` rule (``warn`` findings are printed), 1 at least one, 2 usage / git / config
-error, or a changed Python file that cannot be parsed (it is named, never read as clean).
+error, or a changed Python file that cannot be parsed (it is named, never read as clean; a test file that cannot be
+parsed is left to pytest).
 """
 
 from __future__ import annotations
@@ -39,19 +43,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import added_line_load_time_clock
 import added_line_partial_write
 import added_line_silent_failure
 import added_line_stale_input
 from added_line_config import (
     FAIL,
     KEY,
+    LOAD_TIME_CLOCK,
     PARTIAL_WRITE,
     SILENT_FAILURE,
     STALE_INPUT,
     AddedLinePolicy,
     policy_from_config_text,
 )
-from added_line_diff import Finding, judged_paths, merge_base, read_change, read_texts
+from added_line_diff import Finding, judged_paths, judged_test_files, merge_base, read_change, read_texts
+from function_size_cap import is_test_path
 from function_size_cap_config import CONFIG_PATH, KnobError
 from function_size_cap_git import WORKING_TREE, GitError, read_revision_if_present
 from function_size_cap_ledger import verified_managed_paths
@@ -81,8 +88,20 @@ def _parse(path: str, text: str) -> ast.Module | None:
         raise UnreadableSource(f"{path} does not parse ({error}); its added lines cannot be read") from error
 
 
+def clock_findings(path: str, text: str, added: set[int]) -> Iterator[Finding]:
+    """What ``load_time_clock`` says of one test file. One that does not parse is a fixture, or red in its own lane."""
+    try:
+        tree = ast.parse(text, filename=path)
+    except (SyntaxError, ValueError):  # why: pytest names a broken test file; a fixture may be broken on purpose
+        return
+    yield from added_line_load_time_clock.findings(path, text, added, tree)
+
+
 def file_findings(path: str, text: str, added: set[int], policy: AddedLinePolicy) -> Iterator[Finding]:
     """What the active rules say of one file."""
+    if is_test_path(path):
+        yield from clock_findings(path, text, added)
+        return
     tree, active = _parse(path, text), policy.active()
     if SILENT_FAILURE in active:
         yield from added_line_silent_failure.findings(path, text, added, tree)
@@ -98,6 +117,8 @@ def scan(repo_root: Path, span: Span, policy: AddedLinePolicy, notes: list[str])
     """Every finding on a line the span adds, reported at the first line of the construct it adds."""
     change = read_change(repo_root, span.base, span.head, policy.exempt_paths)
     paths = judged_paths(list(change.added), policy.paths, policy.exempt_paths)
+    if LOAD_TIME_CLOCK in policy.active():
+        paths += judged_test_files(list(change.added), policy.exempt_paths)
     managed = verified_managed_paths(repo_root, span.base, span.head, required=False, notes=notes, paths=paths)
     texts = read_texts(repo_root, span.head, [path for path in paths if path not in managed])
     found: list[Finding] = []
@@ -112,7 +133,7 @@ def scan(repo_root: Path, span: Span, policy: AddedLinePolicy, notes: list[str])
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Refuse three recurring defects on the lines a change adds.")
+    parser = argparse.ArgumentParser(description="Refuse four recurring defects on the lines a change adds.")
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--base", help="judge what --head added since it left this revision (their merge base)")
     where.add_argument("--merge-commit", help="compare this merge commit with its first parent (CI)")

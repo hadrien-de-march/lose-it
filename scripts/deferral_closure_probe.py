@@ -61,7 +61,7 @@ __all__ = [
 ]
 
 
-def classify_closure(repo: str, number: int) -> Closure:
+def classify_closure(repo: str, number: int, first_page: str | None = None) -> Closure:
     """How this tracker was closed, as one of ``CLOSURE_CATEGORIES``.
 
     EVERY ``ClosedEvent`` is examined — not just the first, and not just a tail
@@ -69,7 +69,7 @@ def classify_closure(repo: str, number: int) -> Closure:
     accounted for, and so is one whose merged-PR closure is older than any number
     of later manual closures; the timeline is paged to exhaustion.
     """
-    state, nodes, default_branch = _fetch_closed_events(repo, number)
+    state, nodes, default_branch = _fetch_closed_events(repo, number, first_page)
     if state != "CLOSED":
         closed_at, event_id = _last_close_event(repo, number, nodes)
         return Closure("open", "", "", closed_at, event_id)

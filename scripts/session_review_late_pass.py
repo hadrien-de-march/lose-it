@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -26,7 +26,7 @@ WORKFLOW = "session-review-sample.yml"
 HOUR = 3600.0
 #: UNVALIDATED: judgements. A review machine serves pull requests first.
 PER_HOUR, REST_SECONDS = 2, DAY
-#: A pull request that was closed, or merged with another head, is asked about again after this long.
+#: A pull request that was closed is asked about again after this long.
 ASK_AGAIN_SECONDS = DAY
 _TITLE = re.compile(r"Second look at session review (\d+)\b")
 
@@ -41,13 +41,30 @@ class Started:
     well: bool
 
 
+@dataclass(frozen=True)
+class Answer:
+    """What GitHub last said about a pull request that waits, and when: whether it was open, and the head that it was
+    merged with, "" while it is not. A merged head stays what it is, so nobody asks about it again."""
+
+    at: float
+    still_open: bool
+    merged: str = ""
+
+
 def path_of(repo: str) -> Path:
-    """The file of the pull requests that need no question for a day."""
+    """The file of these answers."""
     return session_review_run.root() / f"second-look.{repo.replace('/', '.')}.json"
 
 
-def _parsed(text: str) -> dict[int, float]:
-    return {int(pr): float(at) for pr, at in json.loads(text).items()}
+def _parsed(text: str) -> dict[int, Answer]:
+    return {int(pr): Answer(float(said["at"]), bool(said["still_open"]), str(said.get("merged", "")))
+            for pr, said in json.loads(text).items()}
+
+
+def answers(one: Pass) -> dict[int, Answer]:
+    """The kept answers, by pull request."""
+    nothing: dict[int, Answer] = {}
+    return states.load_or_new(path_of(one.repo), _parsed, nothing, one.now, one.dry)
 
 
 def on_main(api: Api, repo: str) -> bool:
@@ -90,24 +107,31 @@ def in_order(waiting: dict[int, list[Verdict]], started: Sequence[Started]) -> l
     return sorted(waiting, key=lambda pr: (max(failed.get(one.run_id, 0.0) for one in waiting[pr]), waiting[pr][0].at))
 
 
+def _nothing_to_ask(said: Answer, one: Pass, runs: Sequence[Verdict]) -> bool:
+    if said.merged:
+        return not late.of_head(one.known, runs, said.merged)
+    return not said.still_open and one.now - said.at < ASK_AGAIN_SECONDS
+
+
 def first_merged(one: Pass, waiting: dict[int, list[Verdict]], order: Sequence[int]) -> tuple[int, late.Merged] | None:
-    """The first pull request that was merged with a head whose review is owed a comparison. What is closed or went on
-    to another head is kept in a file, so that it does not cost a call in every pass."""
-    path = path_of(one.repo)
-    nothing: dict[int, float] = {}
-    read = states.load_or_new(path, _parsed, nothing, one.now, one.dry)
-    kept = {pr: at for pr, at in read.items() if one.now - at < ASK_AGAIN_SECONDS}
-    asked = dict(kept)
+    """The first pull request that was merged with a head whose review is owed a comparison. What GitHub says is kept:
+    one that is closed or was merged with another head does not cost a call in every pass, and the board's numbers count
+    only the reviews of a merged head as owed."""
+    read = answers(one)
+    kept = {pr: said for pr, said in read.items() if pr in waiting}
     chosen = None
-    for pr in (pr for pr in order if pr not in kept):
+    for pr in order:
+        said = kept.get(pr)
+        if said and _nothing_to_ask(said, one, waiting[pr]):
+            continue
         merged = late.read_merged(one.api, one.repo, one.known, pr, waiting[pr])
+        kept[pr] = Answer(one.now, merged.still_open, merged.head)
         if merged.runs:
             chosen = pr, merged
             break
-        if not merged.still_open:
-            asked[pr] = one.now
-    if asked != kept and not one.dry:
-        session_review_run.write_atomic(path, json.dumps(asked, sort_keys=True).encode())
+    if kept != read and not one.dry:
+        text = json.dumps({pr: asdict(said) for pr, said in kept.items()}, sort_keys=True)
+        session_review_run.write_atomic(path_of(one.repo), text.encode())
     return chosen
 
 

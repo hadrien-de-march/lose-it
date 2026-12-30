@@ -46,6 +46,7 @@ hstack platform-cost --offline FIXTURE_DIR
 | `--days N` | Window in days, ending now. Default: `platform_cost.window_days`. |
 | `--sources a,b` | A subset of `cloud`, `ci`, `util`, `ai`. Default: all. |
 | `--api-budget N` | gh API calls one run may spend per account. Default: `platform_cost.api_budget_per_account`. |
+| `--calls-per-hour N` | Spread the gh API calls: at most N an hour per account. Default: as fast as they answer. |
 | `--json PATH` | Also write the report as JSON (`hstack-platform-cost-report/1`). |
 | `--markdown [PATH]` | Write the Markdown report to PATH. Default: stdout. |
 | `--snapshot` | Append this run to `<snapshot_dir>/snapshots.json`. |
@@ -264,7 +265,7 @@ Statuses are those of the KPI contract: `FAIL`, `UNKNOWN`, `WARN`, `UNMEASURED`,
 | `cloud/box/<fp>/<name>/registered-but-offline` | Permanent boxes with a registration. `WARN` when a registration is offline on a box older than 24 hours. The API has no offline-since time, so the duration comes from the listener's `_diag` log. |
 | `prices/<provider>_price_changes/fresh` | `PASS`, `WARN` on a stale entry, or `UNMEASURED` when the provider lists no change. |
 | `ci/discovery/<owner>` | `PASS` with the repositories scanned and the account used. `WARN` when discovery reached its 100-repository limit. `UNMEASURED` when the listing failed. |
-| `ci/minutes/<owner>/<repo>` | `PASS` with billed and raw minutes per class, the 95% error bar and the sample, with how many of its runs an earlier report read. `WARN` when the budget shrank the sample (the row names the calls spent before it and kept back), a sampled run was unreadable, or a stratum went unsampled. `UNMEASURED` when the runs could not be listed or no sampled run could be read. |
+| `ci/minutes/<owner>/<repo>` | `PASS` with billed and raw minutes per class, the 95% error bar and the sample, with how many of its runs an earlier report read. A sample that the budget shrank is named with the calls spent before it and kept back, and is no `WARN`: the error bar holds what it does not know. `WARN` when the total leaves runs out: a sampled run was unreadable, or a stratum went unsampled. `UNMEASURED` when the runs could not be listed or no sampled run could be read. |
 | `ci/minutes/fleet` | Fleet totals, the Mac share and the sample. `NA` when no repository ran CI. |
 | `ci/rounding-waste/<owner>/<repo>`, `ci/rounding-waste/fleet` | Above billed/raw 1.25 the detail names the share carried by sub-minute jobs and the rounded minutes per 7 days on GitHub-hosted runners. `PASS` while the price data marks GitHub's self-hosted fee `postponed` and every rounded minute on GitHub-hosted runners belongs to a public repository or to an owner whose CI minutes were read in full (no coverage gap) and whose included plan minutes cover its whole current GitHub-hosted use, all of it Linux x64 (operator ruling 2026-11-02, hstack#3833, amended 2026-11-03: green while free): the detail keeps billed/raw, the rounded minutes per 7 days and what they would cost per month if the fee resumed. `WARN` when the fee is in force (`active`) or some rounded minutes ran on billed GitHub-hosted minutes; an owner whose plan is not read gets no credit, so its GitHub-hosted rounding is billed. `UNMEASURED` when the fee entry is missing, unpriced or has another status: it is never assumed postponed. `NA` without minutes. Facts: `ratio`, `rounded_week`, `rounded_hosted_week`, `rounded_hosted_free_week`, `fee_state`, `fee_if_resumed_monthly`, `fee_currency`, and `waiver` when the postponement made it `PASS`. |
 | `ci/runner-class/<owner>/<repo>` | `PASS` stating how each class was decided, and naming each Linux runner on no known permanent box (`linux-unplaced`: priced as Linux). `WARN` naming the unclassified runners (OS unknown: priced nowhere). |
@@ -323,12 +324,14 @@ The totals are scaled up per stratum. The error bar is a 95% interval, built fro
 t at the Welch-Satterthwaite degrees of freedom. A stratum's variance never drops below
 `mean^2 / n`, so a small sample of alike runs never claims an exact total. The selection is
 seeded by the repository and the window end, so an `--offline` replay reads the same runs.
+The error goes on into the hosted scenarios, and `recommend/hosted` counts it on both sides: when
+it leaves open which side is cheaper, that row is `UNKNOWN`.
 
 **A run is read once.** A live report keeps the jobs it read in `<snapshot_dir>/ci-jobs/`, one
 file per repository, readable by the operator alone. The next report takes them from there at
 no call while GitHub lists the run with the same `updated_at` (a re-run changes it), and spends
 its budget on runs it has not seen. So a report made every day or two completes a sample that
-no single budget covers, and the row stops being `WARN` for that reason. Each run has one fixed
+no single budget covers, and its error bar shrinks. Each run has one fixed
 place in a random order, and a sample is always the first runs of that order. A kept run does
 not enter the sample out of turn, which would favour the older runs. Such a report never folds the
 long runs back: what it can pay is a part of the complete sample. Runs created more than 14
@@ -673,7 +676,9 @@ platform_cost:
   nothing, names the command to run and exits 2.
 - On `weekday` it makes the full report as before. A host that slept through its weekday, or was
   refused on it, reports on the next night: the report is due until one was made since that weekday.
-- On every other night it runs `hstack platform-cost --sources ci --api-budget <daily_ci_calls>`.
+- On every other night it runs
+  `hstack platform-cost --sources ci --api-budget <daily_ci_calls> --calls-per-hour 1000`. The pace leaves
+  the login's hourly allowance to the sessions and jobs of the host: 3000 calls take up to three hours.
   That appends no snapshot and writes no issue and no page; its report is `latest-ci-read.md`
   beside `snapshots.json`.
 - The number is gh calls per account. A night starts only with `daily_ci_calls` plus `api_reserve`

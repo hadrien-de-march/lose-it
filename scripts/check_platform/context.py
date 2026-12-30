@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -127,6 +128,15 @@ def _stdout_or_raise(argv: list[str], proc: subprocess.CompletedProcess[str]) ->
     return proc.stdout
 
 
+_COUNTING = threading.Lock()
+
+
+def _count_call(reader: GhReader) -> None:
+    """One more call of ``reader``, whichever thread makes it: the ``reviews`` section calls from several."""
+    with _COUNTING:
+        reader.calls += 1
+
+
 class GhReader:
     """``gh api`` with a call counter and a TTL cache; the only GitHub door of this board."""
 
@@ -198,7 +208,7 @@ class GhReader:
         self._cache.drop([self._scoped(key) for key in keys])
 
     def _call(self, argv: list[str]) -> str:
-        self.calls += 1
+        _count_call(self)
         return _stdout_or_raise(argv, self._runner(argv))
 
     def _json(self, argv: list[str]) -> object:
@@ -285,7 +295,7 @@ class GhReader:
         :data:`STDERR_TAIL_CHARS` tail a :class:`MeasureError` keeps never contains it.
         """
         flagged = ["api", path, ALLOW_ESCAPES_FLAG]
-        self.calls += 1
+        _count_call(self)
         proc = self._runner(flagged)
         if proc.returncode != 0 and f"unknown flag: {ALLOW_ESCAPES_FLAG}" in (proc.stderr or ""):
             text = self._call(["api", path])

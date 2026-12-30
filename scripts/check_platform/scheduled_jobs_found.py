@@ -1,14 +1,17 @@
 """The scheduled launchd jobs of this repository, found in ``~/Library/LaunchAgents`` (``scheduled_job/`` rows).
 
-A job is this repository's when it starts in its checkout, or its program or an argument names a path under it. Its
-period is the longest wait between two starts its plist allows. A job without a schedule (a loop launchd keeps alive)
-and a one-shot dated by a ``Month`` have no period and are left out.
+A job is this repository's when it starts in its checkout, or its program or an argument names the checkout
+(``cd <checkout> && ...``) or a path under it. Its period is the longest wait between two starts its plist allows. A job
+without a schedule (a loop launchd keeps alive) and a one-shot dated by a ``Month`` have no period and are left out of
+the ``scheduled_job/`` rows.
 """
 
 from __future__ import annotations
 
 import plistlib
-from collections.abc import Collection, Mapping, Sequence
+import re
+import shlex
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -24,6 +27,12 @@ CALENDAR_DAYS: Final = (date(2029, 1, 1) - FIRST_DAY).days
 #: What one unreadable plist can raise; ``ExpatError`` is the one of an XML file that does not parse.
 PLIST_ERRORS: Final = (OSError, ValueError, TypeError, KeyError, AttributeError, plistlib.InvalidFileException,
                        ExpatError)
+
+
+#: ``-c``, ``-lc``: the next argument is the text of a shell command.
+COMMAND_OPTION: Final = re.compile(r"-[a-z]*c")
+QUOTING: Final = re.compile(r"[\\'\"]")
+SHELLS: Final = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 
 
 @dataclass(frozen=True)
@@ -74,12 +83,52 @@ def period_of(plist: Mapping[str, object]) -> timedelta | None:
     return _longest_wait(entries) if entries else None
 
 
+def _names(word: str, root: str) -> bool:
+    """Whether ``word`` is the checkout's path, ends in ``=`` and it, or holds a path under it."""
+    return word == root or word.endswith(f"={root}") or f"{root}/" in word
+
+
+def _shell_texts(program: str, argv: Sequence[str]) -> list[str]:
+    """The text of each command given to a shell: the argument after its ``-c``. Any word before it may be the shell,
+    since ``env``, ``nice`` or ``caffeinate`` can come first."""
+    return [text for at, text in enumerate(argv) if at and COMMAND_OPTION.fullmatch(argv[at - 1])
+            and any(Path(word).name in SHELLS for word in (program, *argv[:at]))]
+
+
+def _shell_words(text: str) -> Iterator[str]:
+    """The words of ``text`` as a shell reads them. A quote that does not close raises ValueError where it is met."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    return iter(lexer)
+
+
 def _ours(plist: Mapping[str, object], roots: Collection[Path]) -> bool:
-    argv = plist.get("ProgramArguments")
-    words = [str(plist.get("Program") or ""), *(str(word) for word in (argv if isinstance(argv, list) else []))]
-    folder = str(plist.get("WorkingDirectory") or "")
-    return any(folder == str(root) or f"{root}/" in f"{folder}/" or any(f"{root}/" in word for word in words)
-               for root in roots)
+    """Whether the job is this repository's. An argument is compared as it is, since a path may hold a space. Only a
+    shell command that holds the checkout's path in another form is read word by word; one that cannot be read to the
+    word that settles it raises, and the caller names its file."""
+    raw = plist.get("ProgramArguments")
+    argv = [str(word) for word in (raw if isinstance(raw, list) else [])]
+    program, names = str(plist.get("Program") or ""), [str(root) for root in roots]
+    words = [program, str(plist.get("WorkingDirectory") or ""), *argv]
+    if any(_names(word, name) for word in words for name in names):
+        return True
+    texts = [text for text in _shell_texts(program, argv)
+             if any(name in text or name in QUOTING.sub("", text) for name in names)]
+    return any(_names(word, name) for text in texts for word in _shell_words(text) for name in names)
+
+
+def own_labels(folder: Path, roots: Collection[Path]) -> tuple[set[str], list[str]]:
+    """(the label of each job of this repository, scheduled or not, one line per plist that cannot be read)."""
+    labels: set[str] = set()
+    unread: list[str] = []
+    for path in listed(folder, "*.plist"):
+        try:
+            plist = plistlib.loads(path.read_bytes())
+            if _ours(plist, roots):
+                labels.add(str(plist.get("Label") or path.name.removesuffix(".plist")))
+        except PLIST_ERRORS as exc:
+            unread.append(f"{path}: {type(exc).__name__}: {exc}")
+    return labels, unread
 
 
 def installed(folder: Path, roots: Collection[Path],

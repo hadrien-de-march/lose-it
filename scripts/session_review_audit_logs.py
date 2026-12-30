@@ -54,7 +54,7 @@ class ReviewerLog:
 
     def content(self) -> bytes:
         """The log's bytes, unpacked."""
-        with _opened(self.path) as log:
+        with opened(self.path) as log:
             return _whole(log, self.path)
 
     @property
@@ -110,7 +110,8 @@ class Here:
         return known
 
 
-def _opened(path: Path) -> IO[bytes]:
+def opened(path: Path) -> IO[bytes]:
+    """A log to read from, packed or not."""
     try:
         return gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb")  # type: ignore[return-value]
     except OSError as error:
@@ -124,7 +125,7 @@ def _whole(log: IO[bytes], path: Path) -> bytes:
         raise LogUnreadable(f"{path}: {error}") from error
 
 
-def _object(line: bytes) -> Mapping[str, object]:
+def as_row(line: bytes) -> Mapping[str, object]:
     """A row, empty when it is none: the last one may still be half written."""
     try:
         row = json.loads(line)
@@ -133,7 +134,8 @@ def _object(line: bytes) -> Mapping[str, object]:
     return row if isinstance(row, dict) else {}
 
 
-def _blocks(row: Mapping[str, object]) -> list[Mapping[str, object]]:
+def blocks_of(row: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """The parts of a row's message."""
     message = row.get("message")
     content = message.get("content") if isinstance(message, Mapping) else None
     if isinstance(content, str):
@@ -145,13 +147,13 @@ def first_prompt(path: Path) -> str:
     """What the agent of this log was told before its first word, empty when its first rows hold no prompt. A workflow
     puts words of its own around a prompt, sometimes in a row before it."""
     told = []
-    with _opened(path) as log:
+    with opened(path) as log:
         try:
-            for row in map(_object, itertools.islice(log, HEAD_ROWS)):
+            for row in map(as_row, itertools.islice(log, HEAD_ROWS)):
                 if row.get("type") == "assistant":
                     break
                 if row.get("type") == "user":
-                    told.append("".join(str(block.get("text") or "") for block in _blocks(row)))
+                    told.append("".join(str(block.get("text") or "") for block in blocks_of(row)))
         except (OSError, EOFError, zlib.error) as error:
             raise LogUnreadable(f"{path}: {error}") from error
     return "\n".join(told)
@@ -160,7 +162,7 @@ def first_prompt(path: Path) -> str:
 def _meta(log: Path) -> Mapping[str, object]:
     path = log.with_name(log.name.split(".jsonl")[0] + ".meta.json")
     try:
-        return _object(path.read_bytes())
+        return as_row(path.read_bytes())
     except OSError:  # why: no facts beside the log is an answer: the run is judged missing
         return {}
 
@@ -180,7 +182,8 @@ def _session_of(log: Path) -> str:
     return parts[len(parts) - 1 - parts[::-1].index("subagents") - 1]
 
 
-def _agent_logs(pattern: str) -> Iterator[Path]:
+def agent_logs(pattern: str) -> Iterator[Path]:
+    """The logs below the harness's folder that match, packed ones too."""
     return (path for path in sorted(logs_root().glob(pattern)) if path.name.endswith((".jsonl", ".jsonl.gz")))
 
 
@@ -193,7 +196,7 @@ def reviewers(since: float, unread: dict[str, float]) -> tuple[ReviewerLog, ...]
     is read too, so deleting that file hides nothing, and no ``touch`` sets this time back. A log that cannot be read
     is named in *unread* with the time it last changed; one that went away meanwhile may be of any run."""
     found = []
-    for path in _agent_logs("*/*/subagents/**/agent-*.jsonl*"):
+    for path in agent_logs("*/*/subagents/**/agent-*.jsonl*"):
         changed = math.inf
         try:
             changed = path.stat().st_ctime
@@ -204,7 +207,7 @@ def reviewers(since: float, unread: dict[str, float]) -> tuple[ReviewerLog, ...]
     return tuple(found)
 
 
-def _homes(session8: str) -> list[Path]:
+def homes(session8: str) -> list[Path]:
     """The folders and logs of every session whose id starts so."""
     return [path for path in sorted(logs_root().glob("*/*")) if path.name[:8] == session8]
 
@@ -213,16 +216,16 @@ def _mapping(value: object) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
 
 
-def _texts(value: object) -> Iterator[str]:
+def texts_in(value: object) -> Iterator[str]:
     """Every text in a row, wherever the harness put it."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, Mapping):
         for inner in value.values():
-            yield from _texts(inner)
+            yield from texts_in(inner)
     elif isinstance(value, list):
         for inner in value:
-            yield from _texts(inner)
+            yield from texts_in(inner)
 
 
 def _starts_reviewer(call: Mapping[str, object]) -> bool:
@@ -237,21 +240,21 @@ def _answer(launch: Launch, block: Mapping[str, object], facts: object) -> None:
     """Add how the harness answered a launch. A row that repeats the answer has no facts and takes none away."""
     launch.started, launch.noted = launch.started and not block.get("is_error"), True
     launch.answered = {**launch.answered, **facts} if isinstance(facts, Mapping) else launch.answered
-    launch.answers += ["".join(_texts(block.get("content")))] if launch.reviewer else []
+    launch.answers += ["".join(texts_in(block.get("content")))] if launch.reviewer else []
 
 
 def _note(row: Mapping[str, object], needle: str, known: dict[str, Launch]) -> None:
     """Add what one row of a session's log says about the launches of the run."""
-    blocks = _blocks(row)
+    blocks = blocks_of(row)
     for block in blocks:
         if block.get("type") == "tool_use" and block.get("name") in (*LAUNCH_TOOLS, WORKFLOW_TOOL):
             given = block.get("input")
-            if any(needle in text for text in _texts(given)):
+            if any(needle in text for text in texts_in(given)):
                 known.setdefault(str(block.get("id")), Launch(_starts_reviewer(block), given=_mapping(given)))
         launch = known.get(str(block.get("tool_use_id")))
         if block.get("type") == "tool_result" and launch:
             _answer(launch, block, row.get("toolUseResult") if len(blocks) == 1 else None)
-    for text in _texts(row):
+    for text in texts_in(row):
         for call, answer in _NOTICE.findall(text) if "<result>" in text else ():
             if call in known and known[call].reviewer:
                 known[call].answers.append(answer)
@@ -261,11 +264,11 @@ def _launches(paths: Iterable[Path], run_id: str) -> dict[str, Launch]:
     """The launches of the run in a session's logs. They may be large: read line by line."""
     needle, known = f"review run {run_id} of ", dict[str, Launch]()
     for path in paths:
-        with _opened(path) as log:
+        with opened(path) as log:
             try:
                 for line in log:
                     if needle.encode() in line or any(call.encode() in line for call in known):
-                        _note(_object(line), needle, known)
+                        _note(as_row(line), needle, known)
             except (OSError, EOFError, zlib.error) as error:
                 raise LogUnreadable(f"{path}: {error}") from error
     return known
@@ -280,19 +283,19 @@ def _kept(run_id: str) -> bytes:
     path = root() / run_id / LOG_COPY
     if not path.is_file():
         return b""
-    with _opened(path) as log:
+    with opened(path) as log:
         return _whole(log, path)
 
 
 def look(run_id: str, session8: str, others: Sequence[ReviewerLog] = ()) -> Here:
     """Everything this machine holds about the run; *others* are the reviewers' logs of all sessions. Another copy of a
     reviewer's log counts by its agent's name, also when its prompt is another one."""
-    homes = _homes(session8)
-    own = [_reviewer(path) for home in homes if home.is_dir()
-           for path in _agent_logs(f"{home.parent.name}/{home.name}/subagents/**/agent-*.jsonl*")]
+    found_homes = homes(session8)
+    own = [_reviewer(path) for home in found_homes if home.is_dir()
+           for path in agent_logs(f"{home.parent.name}/{home.name}/subagents/**/agent-*.jsonl*")]
     agents = {log.agent for log in (*own, *others) if _of_run(log.prompt, log.meta, run_id)}
     logs = {log.path: log for log in (*own, *others) if log.agent in agents}
-    ids = {log.session_id for log in logs.values()} | {home.name.split(".jsonl")[0] for home in homes}
+    ids = {log.session_id for log in logs.values()} | {home.name.split(".jsonl")[0] for home in found_homes}
     sessions = {one: _launches(paths, run_id) if (paths := _own_log(one)) else None for one in sorted(ids)}
-    present = bool(homes) or (root() / run_id).is_dir()
+    present = bool(found_homes) or (root() / run_id).is_dir()
     return Here(present, tuple(logs[path] for path in sorted(logs)), sessions, _kept(run_id))

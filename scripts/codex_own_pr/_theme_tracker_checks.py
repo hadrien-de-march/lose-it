@@ -289,14 +289,18 @@ class PostRecord:
 
     def drop_past(self) -> None:
         """Remove the records of this repository and theme that are past their time. Another theme's lock is not held
-        here, so its records stay; one that cannot be read stays too, and its own round names it. One that cannot be
-        removed is named on stderr: the section landed all the same."""
+        here, so its records stay. One that cannot be read stays too, and one that cannot be removed: stderr names both,
+        and the section landed all the same."""
         for path in self.path.parent.glob("posted-*.json"):
             try:
                 row = json.loads(path.read_text(encoding="utf-8"))
                 same = (str(row["repo"]).lower(), row["theme"]) == (self.repo.lower(), self.theme)
                 past = same and _is_past(_tracker_and_time(row)[1])
-            except (OSError, ValueError, KeyError, TypeError):
+            except FileNotFoundError:
+                continue  # its own round has just ended it
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"theme tracker {self.repo}: the record {path} cannot be read, it stays: "
+                      f"{type(exc).__name__}: {exc}", file=sys.stderr)
                 continue
             try:
                 if past:

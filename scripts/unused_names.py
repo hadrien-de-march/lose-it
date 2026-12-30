@@ -51,7 +51,8 @@ NAME = "unused_names"
 SECONDS = 120.0
 #: The longest a push waits for it on the clock. ``pr_push_static_preflight.py`` stops a check after 600 s.
 CLOCK_SECONDS = 540.0
-WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: A whole word, as ``git grep -w`` cuts them: ``20bps`` is no use of ``bps``.
+WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 KEPT = re.compile(r"#.*\bused by: \S")
 #: The start of a line that may define a module-level name, for ``git grep -E``: a function or a class, a name with its
 #: type, all that stands before the last ``=``, whatever the targets look like, or the first of several lines: one that

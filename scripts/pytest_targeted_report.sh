@@ -7,6 +7,9 @@
 # merge, the PR's own red rows are the report, so this exits 0 having posted nothing. So it does for a run of a commit
 # that is not the one that merged (an old run started again): its tests say nothing about the merged code.
 #
+# A lane that was red BEFORE the merge is filed by ``red_lane_at_merge.py``, which the merge program runs right after the
+# merge: it calls this script with MERGED_RED_HEAD, the commit it merged, and the merge state is not read again.
+#
 # Env: REPO (owner/name), PR_NUMBER, RUN_ID, RUN_URL; LANE, the lane's check name (default pytest-targeted); gh
 # authenticated through GH_TOKEN.
 # Exit 0: posted, or nothing to post. Exit 1: an answer it could not read (it never guesses "not merged"), or a report
@@ -15,7 +18,23 @@ set -euo pipefail
 : "${REPO:?}" "${PR_NUMBER:?}" "${RUN_ID:?}" "${RUN_URL:?}"
 LANE="${LANE:-pytest-targeted}"
 
-pr="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '"\(.merged) \(.head.sha)"')"
+ended="finished red after it merged"
+if [[ -n "${MERGED_RED_HEAD:-}" ]]; then
+  ended="was red already when it merged"
+  pr="true ${MERGED_RED_HEAD}"
+  # The lane's report job may have run at the merge and reported this run: every report ends with a comment on the PR.
+  # Only its own comment counts, never the same words from somebody else, which would leave the red unfiled. The job
+  # writes with the workflow's token, so the author is github-actions[bot], whose account id on github.com is 41898282.
+  told="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+    --jq ".[] | select(.user.id == 41898282) | .body
+      | select(startswith(\"${LANE} of this PR \") and contains(\"(${RUN_URL}); filed as #\"))")"
+  if [[ -n "$told" ]]; then
+    echo "${LANE}-report: run ${RUN_ID} is reported already: ${told}"
+    exit 0
+  fi
+else
+  pr="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '"\(.merged) \(.head.sha)"')"
+fi
 read -r merged merged_head <<< "$pr"
 case "$merged" in
   false)
@@ -53,13 +72,18 @@ if [[ -z "$failed" ]]; then
 fi
 title="${LANE} is red after the merge of #${PR_NUMBER}"
 body="$(printf '%s\n\n%s\n%s\n\n%s\n' \
-  "\`${LANE}\` of #${PR_NUMBER} finished red after it merged: ${RUN_URL}" \
+  "\`${LANE}\` of #${PR_NUMBER} ${ended}: ${RUN_URL}" \
   "Failed jobs, each with its failed steps (most steps after them did not run):" \
   "$(printf '%s\n' "$failed" | sed 's/^/- /')" \
-  "A merge does not cancel this lane, so this issue is the report. Fix the failure in a PR that closes it.")"
+  "A merge neither waits for this lane nor cancels it, so this issue is the report. Fix the failure in a PR that closes it.")"
 
-# One open issue per merged PR: a rerun adds a comment to it instead of filing a second one.
-existing="$(gh issue list --repo "$REPO" --state open --search "\"${title}\" in:title" --json number,title \
+# One open issue per merged PR: a rerun adds a comment to it instead of filing a second one. The plain list, not a
+# search: the search index does not know yet an issue that the merge program filed seconds ago.
+# Two reports of one merge never run side by side, so none files between this list and the creation below: the report
+# jobs of a pull request share a concurrency group, and the merge program (red_lane_at_merge.py, report_is_to_come)
+# leaves the red to a report job that has yet to start, waits for the end of one that runs, and files nothing when
+# that one does not end.
+existing="$(gh issue list --repo "$REPO" --state open --limit 1000 --json number,title \
   | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')"
 if [[ -n "$existing" ]]; then
   gh issue comment "$existing" --repo "$REPO" --body "$body" > /dev/null
@@ -69,6 +93,6 @@ else
   issue="${url##*/}"
 fi
 gh pr comment "$PR_NUMBER" --repo "$REPO" \
-  --body "${LANE} finished red after this PR merged (${RUN_URL}); filed as #${issue}." > /dev/null
+  --body "${LANE} of this PR ${ended} (${RUN_URL}); filed as #${issue}." > /dev/null
 echo "${LANE}-report: PR #${PR_NUMBER} merged with a red ${LANE} run; reported in issue #${issue}."
 exit "$status"

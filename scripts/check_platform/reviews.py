@@ -8,15 +8,7 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
 
 * ``review_rounds_median``: per merged PR, the distinct heads carrying a verdict (a reused verdict re-affirms its
   head, so it is no extra round). FAIL over :data:`ROUNDS_MAX`.
-* ``review_wait_p90``: over the verdicts of the last 24 h, from :data:`MIN_REVIEWS` of them on, with the whole window
-  beside it (under that: over the whole window), so an outage that is over is not read as today's wait for a week.
-  Per FRESH verdict, its time minus its start (:data:`DEFINITION`, since 2026-11-27): a head's
-  FIRST verdict from the creation of the head's pull_request-event CI run, the run that dispatches Agent Review; a
-  LATER verdict of the same head (a re-review after a FAIL, a body edit or a rerun) from its own Agent Review attempt.
-  Until then every verdict counted from the head's earliest check suite of any event, so a re-review carried the
-  author's fix time and a push-event suite could start before the PR existed. FAIL over
-  :data:`WAIT_P90_MAX_SECONDS`. A start that cannot be read (a head a force-push dropped, no pull_request run, no
-  attempt since the previous verdict) measures nothing, and the value counts those by reason.
+* ``review_wait_p90``: ``reviews_wait.py``.
 * ``review_rung_high/<engine:model>`` and ``review_rung_medium/<engine:model>``: the rung's OWN HIGH and MEDIUM per
   FRESH verdict since its calibration epoch (``reviews_rates.py``). WARN only when the whole 95 % interval of the rate
   is outside the band: at p = 0.2 the standard error is still 0.09 at n = 20, against a band half-width of 0.05, so a
@@ -53,32 +45,38 @@ The operator raised the MEDIUM target to at most 3 per review on 2026-12-06 (DEC
 from __future__ import annotations
 
 import statistics
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import combinations
 from pathlib import Path
 
-from check_platform import reviews_audits, reviews_listing, reviews_medium, reviews_pool, reviews_rates, reviews_read
+from check_platform import (
+    reviews_audits,
+    reviews_medium,
+    reviews_pool,
+    reviews_rates,
+    reviews_read,
+    reviews_wait,
+)
 from check_platform.consumer_census import MANIFEST, managed_paths
-from check_platform.context import Context, guarded, parse_instant
+from check_platform.context import Context, guarded
 from check_platform.reviews_interval import RateInterval
 from check_platform.reviews_rates import own_count
 from check_platform.reviews_read import MIN_REVIEWS, UNNAMED, Review
+from check_platform.reviews_wait import WINDOW
 from check_platform.rows import MeasureError, Row, Status, unknown_row
 
 SECTION = "reviews"
 PLACE = 10
 ROW_ROUNDS = "review_rounds_median"
-ROW_WAIT = "review_wait_p90"
 ROW_HIGH = "review_rung_high"
 ROW_MEDIUM = "review_rung_medium"
 ROW_RUNGS = "review_rungs"
 ROW_HEALTHY = "review_healthy_rungs"
 ROW_AGREEMENT = "review_rung_agreement"
 ROUNDS_MAX = 2
-WAIT_P90_MAX_SECONDS = 300
 HIGH_BAND = (0.15, 0.25)
 #: OPERATOR decision 2026-12-15: at most 1 MEDIUM per review (was 3.0 from 2026-12-06), recorded on
 #: hstack#4862, comment 7748667806.
@@ -88,13 +86,7 @@ MIN_HEALTHY_RUNGS = 2
 #: OPERATOR ruling 2026-11-23: every model gives the same ratios on a similar PR. Two rungs
 #: match when their HIGH per review on the PRs BOTH reviewed differs by at most this (the band's own half-width).
 AGREEMENT_TOLERANCE = 0.05
-WINDOW = f"merged in the last {reviews_listing.WINDOW_DAYS} days"
-DAY = timedelta(hours=24)
-#: Named in the wait row's value, so a drop after 2026-11-27 reads as a metric change, not a speed gain.
-DEFINITION = ("definition of 2026-11-27: a first verdict waits from its head's pull_request CI run, a re-review from "
-              "its own Agent Review attempt")
 TARGET_ROUNDS = f"median rounds to merge <= {ROUNDS_MAX}"
-TARGET_WAIT = f"reviewer wait p90 <= {WAIT_P90_MAX_SECONDS // 60} min"
 TARGET_HEALTHY = (f"rungs of at least {MIN_HEALTHY_RUNGS} engines answered a review {WINDOW}, here or in any "
                   "repository of the shared pool (a lone engine is a single point of failure)")
 TARGET_AGREEMENT = (f"rungs within {AGREEMENT_TOLERANCE:.2f} HIGH per review of each other on the PRs both reviewed "
@@ -127,41 +119,6 @@ def _rounds_row(reviews: Sequence[Review]) -> Row:
     return Row(ROW_ROUNDS, SECTION, Status.FAIL, value, TARGET_ROUNDS, (f"#{worst}",),
                f"read what each round of #{worst} found: one push per round batching every fix, merge at the first "
                "full green, and a MEDIUM-only round is deferred, not fixed in the parent (own-pr.md)")
-
-
-def _p90(values: Sequence[float]) -> float:
-    """Nearest rank, so the value is one a verdict really waited."""
-    ordered = sorted(values)
-    return ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
-
-
-def _minutes(seconds: float) -> str:
-    return f"{seconds / 60:.1f} min"
-
-
-def _spread(waits: Sequence[float], rules: str = "") -> str:
-    return f"p90 {_minutes(_p90(waits))} (median {_minutes(statistics.median(waits))}, n={len(waits)}{rules})"
-
-
-def _wait_row(reviews: Sequence[Review], now: datetime) -> Row:
-    fresh = [r for r in reviews if r.fresh]
-    waits = [r.wait_seconds for r in fresh if r.wait_seconds is not None]
-    gaps = Counter(r.unmeasured for r in fresh if r.wait_seconds is None)
-    named = ", ".join(f"{gaps[key]} {text}" for key, text in reviews_read.UNMEASURED.items() if gaps[key])
-    note = f"; {sum(gaps.values())} not measured: {named}" if gaps else ""
-    if not waits:
-        return Row(ROW_WAIT, SECTION, Status.NA, f"no fresh verdict {WINDOW} has a measurable wait{note}; {DEFINITION}",
-                   TARGET_WAIT)
-    rules = Counter(r.rule for r in fresh if r.wait_seconds is not None)
-    split = f": {rules['first']} first, {rules['rereview']} re-review"
-    value = f"{_spread(waits, split)}{note}; {DEFINITION}"
-    today = [r.wait_seconds for r in fresh if r.wait_seconds is not None and r.at and now - parse_instant(r.at) < DAY]
-    if len(today) >= MIN_REVIEWS:
-        waits, value = today, f"{_spread(today)} in the last 24 h; {WINDOW}: {value}"
-    if _p90(waits) <= WAIT_P90_MAX_SECONDS:
-        return Row(ROW_WAIT, SECTION, Status.PASS, value, TARGET_WAIT)
-    return Row(ROW_WAIT, SECTION, Status.FAIL, value, TARGET_WAIT, (), "the tail is the head waiting for a review "
-               "runner: read `ci_agent_review_latency` and `pool_queue_wait` for where it queued")
 
 
 def _rate_value(rows: Sequence[Review], severity: str, rules: reviews_rates.Policy) -> tuple[RateInterval, str]:
@@ -353,12 +310,14 @@ def _comparison_rows(reviews: Sequence[Review], pool: reviews_pool.Pool, rules: 
 
 
 def _pool(ctx: Context, reviews: Sequence[Review]) -> reviews_pool.Pool:
-    """The engines this repository's own verdicts leave unproven, looked for in the rest of the pool; not read when
-    no verdict is fresh, because the row is then absent."""
+    """What the rest of the pool adds: the engines this repository's own verdicts leave unproven, and today's waits
+    at the shared machines when the wait row needs them. Not read when no verdict is fresh: both rows are then
+    absent or NA."""
     if not any(review.fresh for review in reviews):
         return reviews_pool.Pool()
     known = _fresh_by_rung(reviews)
-    return reviews_pool.answered(ctx, known, MIN_HEALTHY_RUNGS - reviews_pool.engine_count(known))
+    found = reviews_pool.answered(ctx, known, MIN_HEALTHY_RUNGS - reviews_pool.engine_count(known))
+    return replace(found, day=reviews_wait.pool_day(ctx, reviews))
 
 
 def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool,
@@ -375,7 +334,7 @@ def rows(reviews: Sequence[Review], large_lines: int, pool: reviews_pool.Pool,
         rung_rows = [Row(ROW_RUNGS, SECTION, Status.NA, f"no fresh verdict on a PR {WINDOW}",
                          target_high(large_lines))]
     compared = [] if not any(r.fresh for r in reviews) else _comparison_rows(reviews, pool, rules)
-    return [_rounds_row(reviews), _wait_row(reviews, now), *rung_rows, *compared]
+    return [_rounds_row(reviews), reviews_wait.row(reviews, now, pool.day), *rung_rows, *compared]
 
 
 def collect(ctx: Context) -> list[Row]:
@@ -387,7 +346,8 @@ def collect(ctx: Context) -> list[Row]:
         reviews = reviews_read.read(ctx)
         pool = _pool(ctx, reviews)
     except Exception as exc:  # reported loudly as UNKNOWN rows, never swallowed
-        targets = ((ROW_ROUNDS, TARGET_ROUNDS), (ROW_WAIT, TARGET_WAIT), (ROW_RUNGS, target_high(large_lines)),
+        targets = ((ROW_ROUNDS, TARGET_ROUNDS), (reviews_wait.ROW, reviews_wait.TARGET),
+                   (ROW_RUNGS, target_high(large_lines)),
                    (ROW_HEALTHY, TARGET_HEALTHY), (ROW_AGREEMENT, TARGET_AGREEMENT),
                    (reviews_medium.ROW_INFLOW, reviews_medium.TARGET_INFLOW),
                    (reviews_medium.ROW_RECURRENCE, reviews_medium.TARGET_RECURRENCE))

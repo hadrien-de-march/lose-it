@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from zoneinfo import ZoneInfo
@@ -125,7 +125,7 @@ def _run_of(ctx: Context, line: str, runs: Path, number: int) -> Run:
                   Path(str(entry["repo_root"])), what)
     except (ValueError, KeyError) as exc:
         raise MeasureError(command, f"{what} is unreadable: {type(exc).__name__}: {exc}") from exc
-    if run.when > ctx.now:
+    if run.when > datetime.now(UTC):  # not ctx.now: the board runs for minutes, and a run may end meanwhile
         raise MeasureError(command, f"{what} is dated in the future ({run.when.isoformat()})")
     return run
 
@@ -202,7 +202,7 @@ def _last(ctx: Context, config: RetroConfig) -> tuple[Retro | None, str]:
         return None, (f"no retrospective found (no committed report in {config.reports_dir}, no completed weekly run "
                       f"on this host{others})")
     last = max(found, key=lambda one: one.when)
-    days = (ctx.now - last.when).total_seconds() / 86400
+    days = max(ctx.now - last.when, timedelta(0)).total_seconds() / 86400
     return last, f"last retrospective: {last.label}, {days:.1f} d ago ({last.where})"
 
 

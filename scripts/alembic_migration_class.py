@@ -28,6 +28,10 @@ and its reviewer stay the control for those. ``row_bounded`` and ``check_widen``
 (``alembic_migration_bounded.py``, ``alembic_migration_widen.py``). ``needs_window`` promises nothing, so nothing
 contradicts it.
 
+All three read the file outside ``downgrade()``, so each refuses a file that names ``downgrade`` elsewhere. That too is
+a TRIPWIRE for an ``upgrade()`` that undoes first or shares a step, not a sandbox: a function reached without its name
+(``globals()``, an imported helper) is not seen, as ``alembic_union_bindings.py`` says of its own reading.
+
 Nothing here imports a migration. ``check_alembic_migrations.py`` and the deploy's ``deploy_migrations.py`` call it.
 """
 
@@ -202,14 +206,33 @@ def _online_safe_violations(tree: ast.Module) -> tuple[str, ...]:
     return tuple(sorted(found | set(_index_violations(calls, texts))))
 
 
+def _names_downgrade(node: ast.AST) -> bool:
+    """A read of the name, an attribute of that name (``command.downgrade``), or an import of it."""
+    if isinstance(node, ast.Name):
+        return node.id == "downgrade" and isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.alias):
+        return node.name.split(".")[-1] == "downgrade"
+    return isinstance(node, ast.Attribute) and node.attr == "downgrade"
+
+
+def _undo_violations(tree: ast.Module) -> tuple[str, ...]:
+    """Each place outside ``downgrade()`` that names it, and a decorator of it, which receives the function."""
+    decorated = [top for top in tree.body
+                 if isinstance(top, ast.FunctionDef) and top.name == "downgrade" and top.decorator_list]
+    return tuple(f"line {getattr(node, 'lineno', 0)}: uses downgrade outside itself, and no class reads its body; "
+                 "write the steps out in upgrade(), or declare needs_window"
+                 for node in (*decorated, *filter(_names_downgrade, applied_nodes(tree))))
+
+
 def class_violations(declaration: Declaration, tree: ast.Module, limits: Limits, read: ReadModule) -> tuple[str, ...]:
     """What in the file, and in the helpers ``read`` finds for a ``row_bounded`` one, contradicts its declaration."""
     if declaration.migration_class is MigrationClass.NEEDS_WINDOW:
         return ()
     if not any(isinstance(node, ast.FunctionDef) and node.name == "upgrade" for node in tree.body):
         return ("no upgrade() function is defined at module level",)
+    undone = _undo_violations(tree)
     if declaration.migration_class is MigrationClass.ROW_BOUNDED:
-        return row_bounded_violations(tree, limits, read)
+        return (*undone, *row_bounded_violations(tree, limits, read))
     if declaration.widen is not None:
-        return check_widen_violations(tree, declaration.widen, limits)
-    return _online_safe_violations(tree)
+        return (*undone, *check_widen_violations(tree, declaration.widen, limits))
+    return (*undone, *_online_safe_violations(tree))

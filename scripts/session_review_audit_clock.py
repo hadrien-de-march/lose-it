@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Mapping
 from email.utils import parsedate_to_datetime
 
-from session_review_github import API_TIMEOUT_SECONDS, Api, ApiError
+from session_review_github import API_TIMEOUT_SECONDS, Api, ApiError, answered
 
 LIMIT_PATH = "rate_limit"
 #: UNVALIDATED: judgements. ``CALLS_KEPT`` GitHub calls an hour are left to everything else on this login.
@@ -40,7 +40,7 @@ def with_clock(api: Api, run: Ran = run_gh, clock: Callable[[], float] = time.ti
     def call(method: str, path: str, body: Mapping[str, object] | None) -> object:
         if path != LIMIT_PATH:
             return api(method, path, body)
-        done = run(["gh", "api", "--include", LIMIT_PATH])
+        done = answered(lambda: run(["gh", "api", "--include", LIMIT_PATH]))
         head, _blank, text = done.stdout.replace("\r\n", "\n").partition("\n\n")
         date = re.search(r"^date:\s*(.+?)\s*$", head, re.IGNORECASE | re.MULTILINE)
         if done.returncode or date is None:

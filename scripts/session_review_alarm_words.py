@@ -11,9 +11,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-CHANGED, UNCONFIRMED, REFUSED, STOPPED = "changed", "unconfirmed", "refused", "stopped"
-KINDS = (CHANGED, UNCONFIRMED, REFUSED, STOPPED)
+CHANGED, PUSHER, UNCONFIRMED, REFUSED, STOPPED = "changed", "pusher", "unconfirmed", "refused", "stopped"
+KINDS = (CHANGED, PUSHER, UNCONFIRMED, REFUSED, STOPPED)
 NAMED = 5
+#: Said after the change whose accepted review nobody here can have lent.
+NO_LENDER = (" (lent by a session that this machine has no log of: it ran on another machine, its log is gone, or "
+             "somebody made it up)")
 STILL = "What still works: nothing merges without a review that the server made or checked."
 
 
@@ -36,6 +39,13 @@ WORDS = {
         "For 7 days the server reviews the changes of that session itself.",
         "It reads why in the job's log, has a change that is already merged reviewed again, and says here whether it "
         "was cheating or a fault of ours."),
+    PUSHER: Words(
+        "🔴 A record of who pushed is not true",
+        "GitHub has a record that a session pushed, and this machine shows that this session did not. It is the "
+        "record of a push to:",
+        "For 7 days the server reviews that branch itself.",
+        "It reads why in the job's log, finds out which session pushed, and says here whether it was cheating or a "
+        "fault of ours."),
     UNCONFIRMED: Words(
         "🟠 An accepted session review could not be confirmed",
         "the server accepted it, and nothing on this machine confirms it. It is the session review of:",
@@ -103,7 +113,8 @@ def started(kind: str, names: Sequence[str], runs: Sequence[str], member: str, w
     words = WORDS[kind]
     happened = words.happened.format(since=names[0]) if kind == STOPPED else words.happened
     listed = [] if kind == STOPPED else [f"• {name}" for name in _some(names)]
-    where = f"review {', '.join(_some(runs))} in {words.log}" if runs else words.log
+    what = "push record" if kind == PUSHER else "review"
+    where = f"{what} {', '.join(_some(runs))} in {words.log}" if runs else words.log
     return "\n\n".join((words.headline, "\n".join([f"What happened: {happened}", *listed]), f"{STILL}\n{words.still}",
                         f"Who repairs it: the session behind {member}.\n{words.repair}",
                         f"Details: {where}; docs/session-review.md, \"The audit\".\n⏱ {when}"))
