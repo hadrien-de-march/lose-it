@@ -42,8 +42,16 @@ MAIN_WORKFLOW = "main-size-limits.yml"
 MAIN_JOB = "Main size limits"
 OPEN_VIOLATION = "size violation(s) open on"
 WORKFLOWS = ".github/workflows/"
-#: A command that runs the check on the change; not a comment, not a list of names, not the whole tree.
-CALL = re.compile(rf"^[^#\n]*\bpython\S*\s+\S*{re.escape(CHECK)}(?!(?:[^\n;&|]|(?<=[<>])&)*--full-tree)", re.MULTILINE)
+#: What may stand before a program: keywords, assignments, launchers.
+_BEFORE = r"(?:(?:if|then|elif|else|do|while|until|!|\{|exec|time|env|\w+=\S*)[ \t]+)*"
+#: What may stand before that on its line. A quoted text is passed over whole: a separator in it starts no command, only
+#: ``$(`` between double quotes does.
+_DOUBLE = r'"(?:[^"\\\n]|\\.)*'
+_PASSED = rf"""(?:[^#'"\\\n]|\\.|'[^'\n]*'|{_DOUBLE}")*"""
+#: A command that runs the check on the change: Python where a command starts, by its name or its path. Not a comment,
+#: not a command that prints the call, not a list of names, not the whole tree.
+CALL = re.compile(rf"^(?:{_PASSED}(?:[;&|(]|{_DOUBLE}\$\())?[ \t]*{_BEFORE}[\"']?(?:[^\s;&|#]*/)?python[^\s/]*\s+\S*{re.escape(CHECK)}"
+                  r"(?!(?:[^\n;&|]|(?<=[<>])&)*--full-tree)", re.MULTILINE)
 #: In a shell script: a variable gets a value; a function begins or ends; Python starts a file, named or in a variable.
 ASSIGNED = re.compile(r"^\s*(?:(?:local|readonly|export)\s+)?(?P<name>\w+)=(?P<value>.*)$")
 FUNCTION_EDGE = re.compile(r"^\s*(?:function\s+)?[\w-]+\s*\(\)|^\}")
@@ -58,8 +66,8 @@ DOORS = (
 
 
 def _joined(script: str) -> str:
-    """``script`` with each command that goes on after a backslash on one line."""
-    return script.replace("\\\n", " ")
+    """``script`` with each command that goes on after a backslash on one line, joined as a shell does: by nothing."""
+    return script.replace("\\\n", "")
 
 
 def runs_gate(script: str, gate: str) -> bool:

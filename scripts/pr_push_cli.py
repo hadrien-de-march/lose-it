@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The `pr_push_record.py` command line, split out to keep each module small.
 
-Two subcommands, and the split between them is the point of the whole
+Two subcommands do the work, and the split between them is the point of the whole
 mechanism: ``record-push-result`` is the WRITE, called by the push itself, and
 ``attribute`` is the READ, called by `pr-ownership.py`. Nothing here writes on
 the read path.
@@ -22,6 +22,10 @@ malformed `.hstack.yaml`), a transient evidence read (`PushEvidenceError`;
 e.g. a flaky `git ls-remote`), or an `OSError` writing the record file are
 ALL "recording failed", never "the push failed" — a caller following
 `own-pr.md` must never read exit 1 here as license to retry the push.
+
+A repository that wants such a push to be seen sets ``pr_push.record_failure: fail``: it then ends with
+:data:`NOT_RECORDED_EXIT`, a code that neither git nor a refusal of ``pr-push.sh`` uses, and says that the push
+landed. ``not-recorded`` is how ``pr-push.sh`` reports a cause that only it can see.
 """
 
 from __future__ import annotations
@@ -30,10 +34,14 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Final
 
-from pr_push_config import ConfigUnavailableError, configured_record_dir
+from pr_push_config import ConfigUnavailableError, configured_record_dir, record_failure_fails
 from pr_push_evidence import PushEvidenceError
 from pr_push_record import PushRecordError, attribute, record_push_result
+
+#: A push that LANDED and is not recorded, where ``pr_push.record_failure`` is ``fail``.
+NOT_RECORDED_EXIT: Final = 6
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     _add_record_push_result_parser(sub)
     _add_attribute_parser(sub)
+    lost = sub.add_parser("not-recorded", help="say that a push landed without its record, and end as configured")
+    lost.add_argument("--reason", required=True)
     return parser
 
 
@@ -102,7 +112,12 @@ def _validated_repo_identity(value: str) -> str:
     return text
 
 
-def _warn_not_recorded(reason: str) -> int:
+def _not_recorded(reason: str) -> int:
+    if record_failure_fails():
+        print(f"pr-push-record: FAILED — the push LANDED, so do not send it again, but it is not recorded: {reason}. "
+              f"It will read as nobody's own (exit {NOT_RECORDED_EXIT}, `pr_push.record_failure: fail`).",
+              file=sys.stderr)
+        return NOT_RECORDED_EXIT
     print(f"pr-push-record: WARNING — push succeeded but not recorded: {reason}", file=sys.stderr)
     return 0
 
@@ -114,7 +129,7 @@ def cmd_record_push_result(args: argparse.Namespace) -> int:
         # `git push` (in `pr-push.sh`, ahead of this call) already
         # succeeded -- an unreadable `.hstack.yaml` must not read as a
         # failed push.
-        return _warn_not_recorded(str(exc))
+        return _not_recorded(str(exc))
     if configured is None:
         print(
             "pr-push-record: `pr_push.record_dir` is not configured in "
@@ -134,13 +149,13 @@ def cmd_record_push_result(args: argparse.Namespace) -> int:
         # `pr-push.sh`, under `set -e`) has already exited zero -- a
         # transient `git ls-remote` failure, an unexpected porcelain shape,
         # or an OSError writing the record dir are all "recording failed",
-        # never "the push failed". Warn and exit 0 for every one of them,
-        # not just the two named subclasses: a caller that follows
+        # never "the push failed". One answer for every one of them, not
+        # just the two named subclasses: a caller that follows
         # `own-pr.md` must never read exit 1 here as "retry the push"
         # (the header comment already promised this
         # for ALL failures, not only `UnattributableSessionError` and
         # `ConfigUnavailableError`).
-        return _warn_not_recorded(str(exc))
+        return _not_recorded(str(exc))
     return _report_recorded(entries)
 
 
@@ -191,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_record_push_result(args)
     if args.command == "attribute":
         return cmd_attribute(args)
+    if args.command == "not-recorded":
+        return _not_recorded(args.reason)
     raise PushRecordError(
         f"unhandled subcommand {args.command!r}. Every parser branch dispatches "
         "explicitly — a silent fallthrough here would exit 0 having recorded "

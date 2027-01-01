@@ -38,9 +38,10 @@ from codex_own_pr._mdw_theme_close import RATE_LIMIT_RE, open_parents_of
 
 #: Days of merges looked at each night: seven chances for one lost tick.
 WINDOW_DAYS = 7
-#: Closed PRs per page, and the pages read at most: 5,000 PRs updated in the window.
+#: Closed PRs per page, and the pages read at most: 10,000 PRs updated in the window. Deleting the branch of an old PR
+#: updates it, so a clean-up of thousands of dead branches fills the window with old PRs for a week.
 PAGE_SIZE = 100
-MAX_PAGES = 50
+MAX_PAGES = 100
 #: Seconds after which no further page, tracker or follow-up is started: the sweep's job ends at 30 minutes, and other
 #: steps follow.
 MAX_SECONDS = 300.0

@@ -16,20 +16,28 @@ run for instance: :class:`ListingMoved`. It is read once more (:class:`Unsettled
 moves again is left out and named, and the other listings are still graded, as an incomplete sample.
 
 How long the pages of a listing are kept is here too (:func:`part_ttl`, :func:`receipt_ttl`): a slice that ended gets
-no new run, so what was read of it late enough stays true until a run of it is deleted.
+no new run, so what was read of it late enough stays true until a run of it is deleted. They are kept across a change of
+the board's settings (:func:`page_key`): on 31 December 2026 one more consumer in the configuration had the week's
+1,034 pages of ended slices asked for again, and the next board's 450 s were over in the middle of the lists. What a
+board run records about itself stays under its settings, so an offline replay of it refuses a page that a later board
+run read again under other settings (:func:`kept_page`): the draw of one run is never graded on the list of another.
 """
 
 from __future__ import annotations
 
+import hashlib
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import unquote
 
+from check_platform.answer_cache import lasting_key
 from check_platform.context import TTL_SETTLED_SECONDS, Context
+from check_platform.owner_reader import owner_json_key, owner_runner
+from check_platform.pool_tier_jobs import UNREAD_KEY
 from check_platform.pool_tier_sample import Run, slice_index
-from check_platform.rows import MeasureError
+from check_platform.rows import BOARD_COMMAND, MeasureError
 
 #: The listings stop this long before the board run: a run created in the last seconds may not be listed yet.
 LISTING_LAG_SECONDS = 120
@@ -62,20 +70,50 @@ def slice_ttl(ended_for: float) -> float:
     return max(LISTING_TTL_SECONDS, min(SETTLED_SLICE_TTL_SECONDS, settled_for), final_for)
 
 
-def _gone_key(member: str, instant: datetime) -> str:
-    return f"tier-wait:run-gone:{member}:{slice_index(instant)}"
+def lasting(ctx: Context, key: str) -> str:
+    """The key of what GitHub said of a listing. No setting of the board changes it."""
+    return lasting_key(ctx.evidence.github_login, key)
+
+
+def page_key(ctx: Context, member: str, path: str, jq: str) -> str:
+    """The key the listing page ``path`` of ``member``, reduced by ``jq``, is kept under."""
+    owned = owner_runner(ctx.repo.split("/", 1)[0], member) is not None
+    return lasting(ctx, owner_json_key(path, jq, owned=owned))
+
+
+def kept_page(ctx: Context, key: str, ttl: float, live: Callable[[], object]) -> object:
+    """The listing page kept under ``key`` (:func:`page_key`), else ``live()``. Every answer of a board run carries the
+    instant that run began, so a page newer than the record a replay is asked to show was read by a later board run,
+    under other settings: the replay is refused, naming it. (A later run under the same settings has its own record; an
+    interrupted one has none, which ``Unread.finish`` refuses.)"""
+    answer = ctx.gh.remember(key, ttl, live)
+    read, recorded = ctx.gh.answered_at(key), ctx.gh.answered_at(UNREAD_KEY)
+    if ctx.offline and read is not None and recorded is not None and read > recorded:
+        raise MeasureError(f"{BOARD_COMMAND} --offline", "a later board run under other settings read this list again, "
+                           f"so the recorded one cannot be shown: {key}; rerun without --offline")
+    return answer
+
+
+def receipt_key(ctx: Context, member: str, created: str, runs: Iterable[int]) -> str:
+    """The key of the check that the pages of one listing, which hold ``runs``, are one listing."""
+    digest = hashlib.sha256(repr(list(runs)).encode()).hexdigest()[:16]
+    return lasting(ctx, f"tier-wait:verified:{member}:{created}:{digest}")
+
+
+def _gone_key(ctx: Context, member: str, instant: datetime) -> str:
+    return lasting(ctx, f"tier-wait:run-gone:{member}:{slice_index(instant)}")
 
 
 def run_is_gone(ctx: Context, member: str, run: Run) -> None:
     """GitHub answered 404 for ``run``, which the kept list of its slice still names: :func:`part_ttl` has the next
     live board run read that slice's lists again, so a deleted run is not asked for to the end of the window."""
-    ctx.gh.remember(_gone_key(member, run.created), -1.0, lambda: run.id)
+    ctx.gh.remember(_gone_key(ctx, member, run.created), -1.0, lambda: run.id)
 
 
 def part_ttl(ctx: Context, member: str, start: datetime, end: datetime) -> float:
     """:func:`slice_ttl` for the part ``start`` .. ``end`` of a slice; a page read before a run of that slice was found
     gone is older than what it returns."""
-    kept, gone_at = slice_ttl((ctx.now - end).total_seconds()), ctx.gh.answered_at(_gone_key(member, start))
+    kept, gone_at = slice_ttl((ctx.now - end).total_seconds()), ctx.gh.answered_at(_gone_key(ctx, member, start))
     return kept if gone_at is None else min(kept, ctx.now.timestamp() - gone_at - 1)
 
 

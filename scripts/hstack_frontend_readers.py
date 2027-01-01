@@ -347,13 +347,6 @@ def _age_seconds_from_iso(text: str) -> float | None:
     return (_now_utc() - parsed).total_seconds()
 
 
-def _tail_lines(text: str, count: int) -> list[str]:
-    """Return the last ``count`` non-empty lines of ``text``."""
-
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return lines[-count:] if lines else []
-
-
 def _is_noise(line: str) -> bool:
     return any(needle in line for needle in _NOISE_PATTERNS)
 

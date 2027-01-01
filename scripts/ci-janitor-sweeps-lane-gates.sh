@@ -10,6 +10,8 @@
 #   as `[]`, which keeps the oracle in channel mode — a missing entry then reads
 #   Unresolved, never a silently-trusted capped description. Through FILES,
 #   never argv: a large id list overflows a single argument (#10647 donor).
+#   `filter=all`: every failing lane of every attempt publishes its list under
+#   ONE check-run name, and GitHub's default (`latest`) keeps only the newest.
 janitor_stage_lane_evidence() {
   local head_sha="$1" statuses="$2" check_runs="$3" out="$4"
   if ! gh api "repos/${REPO}/commits/${head_sha}/statuses?per_page=100" --paginate --slurp \
@@ -17,7 +19,7 @@ janitor_stage_lane_evidence() {
     echo "ci-janitor: ${JANITOR_LANE_FAILURE_CONTEXT} status probe failed for ${head_sha:0:9}: $(tr '\n' ' ' < "${probe_err}")" >&2
     return 1
   fi
-  if ! gh api "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" --paginate --slurp \
+  if ! gh api "repos/${REPO}/commits/${head_sha}/check-runs?filter=all&per_page=100" --paginate --slurp \
       > "${check_runs}" 2>"${probe_err}"; then
     echo "ci-janitor: check-runs probe failed for ${head_sha:0:9} (the uncapped failing-id channel is unavailable this tick): $(tr '\n' ' ' < "${probe_err}")" >&2
     printf '[]' > "${check_runs}" || return 1

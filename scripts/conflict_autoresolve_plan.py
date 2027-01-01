@@ -9,7 +9,7 @@ never resolves part of a merge, and never a file it does not know (the owner doe
 
 When the base opts in (``conflict_autoresolve.alembic_check: true``, plan row b3c), an otherwise resolvable merge
 is also refused when its merged tree leaves the alembic chain of ``alembic.versions_dir`` with more than one head
-(``conflict_autoresolve_alembic.py``); ``--apply`` checks the merge commit itself again before the push.
+(``conflict_autoresolve_alembic.py``); ``--apply`` checks the merge commit itself again before it is kept.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ class Plan:
 
     @property
     def clean(self) -> bool:
-        """No conflict at all: nothing to resolve, nothing to push."""
+        """No conflict at all: nothing to resolve, nothing to keep."""
         return not self.files and not self.refusals
 
     @property
@@ -93,7 +93,7 @@ def build_plan(repo: Path, head: str, main: str) -> Plan:
         except MergeRefusedError as exc:
             refusals.append(str(exc))
     versions_dir = settings.alembic_versions_dir
-    if files and not refusals and versions_dir is not None:  # only a merge that would be pushed is read
+    if files and not refusals and versions_dir is not None:  # only a merge that would be kept is read
         chain = alembic_refusal(repo, reading.tree, versions_dir)
         if chain is not None:
             refusals.append(chain)
@@ -106,5 +106,5 @@ def render_plan(pr: int, plan: Plan) -> str:
         return "\n".join([*lines, "  no conflict with main: nothing to do"])
     lines += [f"  RESOLVE {file.path} by {file.rule}" for file in plan.files]
     lines += [f"  REFUSED {reason}" for reason in plan.refusals]
-    verdict = "resolvable: one merge commit" if plan.resolvable else "left to the owner (nothing would be pushed)"
+    verdict = "resolvable: one merge commit" if plan.resolvable else "left to the owner (nothing would be kept)"
     return "\n".join([*lines, f"  verdict: {verdict}"])

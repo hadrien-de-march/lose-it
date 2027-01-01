@@ -89,7 +89,7 @@ def parse_epoch(value: str, *, field: str) -> int:
     except ValueError as exc:
         raise ValueError(f"unparseable {field} {value!r}: {exc}") from exc
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.UTC)
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)  # noqa: UP017 - runs under Python 3.9 too
     return int(parsed.timestamp())
 
 
@@ -159,8 +159,10 @@ def rerun_readiness(
     """May the janitor replace this run's current attempt with a new one?
 
     HOLD is always temporary — the next tick re-asks — so neither branch can
-    strand a genuinely stuck run.
+    strand a genuinely stuck run. The age is read first: a start time that cannot
+    be read is a data fault to report, also while a job is live.
     """
+    age = attempt_age_seconds(run, now_epoch=now_epoch)
     live = live_job_statuses(jobs)
     if live:
         return Decision(
@@ -170,7 +172,6 @@ def rerun_readiness(
             f"CANCELS this one, which is issue #7201's loop; the run's own "
             f"status summary goes terminal before its lanes do",
         )
-    age = attempt_age_seconds(run, now_epoch=now_epoch)
     if age < grace_seconds:
         return Decision(
             HOLD,
@@ -256,7 +257,7 @@ def main(argv: list[str]) -> int:
         return 0
     now_epoch = args.now_epoch
     if now_epoch is None:
-        now_epoch = int(dt.datetime.now(dt.UTC).timestamp())
+        now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())  # noqa: UP017 - runs under Python 3.9 too
     if args.grace_seconds < 0:
         _emit(
             Decision(

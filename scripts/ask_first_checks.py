@@ -13,7 +13,7 @@ import ask_first_browser
 import ask_first_production
 import ask_first_refused
 from agent_bash_guards_shell import resolve_dir
-from ask_first_places import checkout_of, guard_file, inside, private_place, scratch_folders
+from ask_first_places import checkout_of, guard_file, guards_taken, inside, private_place, scratch_folders
 from ask_first_production import SQL_CLIENT
 from ask_first_shell import CONTAINER, HERE, REMOTE, Line, Run
 from ask_first_table import Production
@@ -33,6 +33,8 @@ class Call:
     production: Production = Production()
     #: What a check could not read, for the question or the session to say.
     notes: list[str] = field(default_factory=list)
+    #: The live guards the call touches, for the look after it (``ask_first_kept.py``).
+    guards: list[str] = field(default_factory=list)
 
 
 _LAST_IS_WRITTEN = frozenset({"cp", "install", "ln", "rsync", "scp"})
@@ -70,8 +72,11 @@ _SENDS_IN_SCRIPT = re.compile(r"\bsend\b(?!er)", re.IGNORECASE)
 
 
 def _operands(words: tuple[str, ...]) -> list[str]:
+    """What a command is given beside its options. An empty word names no file: joined to the folder the command runs in
+    it would read as that folder, and ``sed -i ''`` is how a Mac edits a file in place."""
     after_marker = words.index("--") if "--" in words else len(words)
-    return [word for at, word in enumerate(words) if at and word != "--" and (at > after_marker or word[:1] != "-")]
+    return [word for at, word in enumerate(words)
+            if at and word and word != "--" and (at > after_marker or word[:1] != "-")]
 
 
 def _code(call: Call) -> Iterator[tuple[str, str]]:
@@ -98,7 +103,7 @@ def _paths_in(text: str, folder: str, home: str) -> list[str]:
 
 
 def guard_files(call: Call) -> str:
-    """The first live guard the call writes, moves or deletes."""
+    """The first live guard the call writes, moves or deletes, or the folder that goes with the guards in it."""
     if call.line is None:
         path = call.data.get("file_path") or call.data.get("notebook_path")
         live = resolve_dir(path, call.cwd, call.home) if isinstance(path, str) else ""
@@ -110,7 +115,22 @@ def guard_files(call: Call) -> str:
     for folder, text in _code(call):
         if _WRITES.search(text):
             written += _paths_in(text, folder, call.home)
-    return next(filter(None, (guard_file(path, call.home, call.notes) for path in dict.fromkeys(written))), "")
+    call.guards.extend(filter(None, (guard_file(path, call.home, call.notes) for path in dict.fromkeys(written))))
+    taken = {path: guards_taken(path, whole, call.home, call.notes) for path, whole in _taken_by(call)}
+    first = next(iter(call.guards), "")
+    call.guards.extend(guard for guards in taken.values() for guard in guards)
+    return first or next((f"{path}, with {guards[0]}" if guards[0] != path else path
+                          for path, guards in taken.items() if guards), "")
+
+
+def _taken_by(call: Call) -> Iterator[tuple[str, bool]]:
+    """``(path, whether a folder goes with all it holds)`` of each plain ``rm``, ``mv``, ``trash`` and ``rimraf``."""
+    for run in call.line.runs if call.line else ():
+        names = _operands(run.words)
+        if run.place == HERE and run.words[0] in ("rm", "mv", "trash", "rimraf"):
+            whole = run.words[0] != "rm" or any(re.match(r"-\w*[rR]|--recursive", word) for word in run.words[1:])
+            for name in names[:-1] if run.words[0] == "mv" else names:
+                yield resolve_dir(name, run.cwd, call.home), whole
 
 
 def _written_by(run: Run) -> list[str]:

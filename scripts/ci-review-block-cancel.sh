@@ -4,8 +4,11 @@
 # commit does not keep burning its remaining heavy test lanes on the shared
 # self-hosted Mac.
 #
-# Runs as the LAST step of the agent-review job (``if: always()``, AFTER the
-# verdict comment is posted). It reads the latest agent-review verdict comment
+# Made to run as the LAST step of an agent-review job (``if: always()``, AFTER the
+# verdict comment is posted). No workflow that hstack renders has that step: a
+# repository that wants the cancel adds it to its own workflow. The CI janitor only
+# asks for the decision (CI_REVIEW_BLOCK_DECIDE_ONLY=1), to leave such a head
+# alone. It reads the latest agent-review verdict comment
 # for the current head SHA + the ``ultramerge`` label and cancels the run IFF
 # the commit is genuinely non-landable:
 #

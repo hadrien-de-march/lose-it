@@ -283,7 +283,9 @@ def _listener_state_problem(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=_seam().__doc__)
+    # Asked for by name: a plain `.__doc__` answers with the text of the seam's own class.
+    told = _seam().__getattr__("__doc__")  # None under `python -OO`
+    parser = argparse.ArgumentParser(description=str(told) if told else None)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     for command in ("apply", "verify", "verify-identity"):

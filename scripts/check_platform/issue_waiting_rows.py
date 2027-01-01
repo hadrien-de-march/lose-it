@@ -1,10 +1,12 @@
 """``issues`` section: the open issues whose own date has passed, and the rolling issues nobody rewrites any more.
 
-* ``issues_dated_due``: an issue that states a deadline (:mod:`issue_deadlines`) and is still open after it. WARN names
-  each; one due within :data:`SOON` is named and changes nothing. A tracker of postponed findings, an alarm and an
-  outage are left out: their text quotes other people's dates, and other rows grade their age.
+* ``issues_dated_due``: an issue that states a deadline (:mod:`issue_deadlines`) and is still open after it. WARN, or
+  FAIL where ``issue_flow.past_date_grade`` says so, names each; one due within :data:`SOON` is named and changes
+  nothing. A tracker of postponed findings, an alarm and an outage are left out: their text quotes other people's
+  dates, and other rows grade their age.
 * ``issues_rolling_monitors``: a rolling issue whose producer rewrites the text on each run, and has not for longer than
-  its ``max_silence_hours``. The alarm then says what was true when the producer last ran. WARN names each.
+  its ``max_silence_hours``. The alarm then says what was true when the producer last ran. WARN names each. An issue
+  that holds its source's ``silent_after`` is over and stays open for a person: it is named and its silence is no WARN.
 
 Which issues are rolling: the sources of ``issue_flow`` in ``.hstack.yaml`` that declare ``max_silence_hours``, and the
 freshness watchdog's issue, known by its marker, where that workflow is in the repository
@@ -100,26 +102,31 @@ def dated_row(ctx: Context, issues: Sequence[Issue], settings: Settings | None) 
              *unclear]
     value = (f"{len(late)} past due, {len(soon)} due within {SOON.total_seconds() / 3600:g} h, {len(unclear)} date(s) "
              f"not judged; {stated} of {len(own)} open issue(s) read state a date")
-    status = Status.WARN if late else Status.UNMEASURED if unclear else Status.PASS if stated else Status.NA
+    past = Status.FAIL if settings and settings.past_date_grade.value == "fail" else Status.WARN
+    status = past if late else Status.UNMEASURED if unclear else Status.PASS if stated else Status.NA
     action = ACTION_DATED if late else ACTION_UNCLEAR if unclear else ""
     return Row(DATED_ROW, SECTION, status, value, TARGET_DATED, tuple(lines[:EVIDENCE_CAP]), action)
 
 
 def monitors(ctx: Context, issues: Sequence[Issue],
-             settings: Settings | None) -> tuple[bool, list[tuple[Issue, int, str]]]:
-    """Whether any rolling issue is known here, and each open one with its hours and its producer."""
+             settings: Settings | None) -> tuple[bool, list[tuple[Issue, int | None, str]]]:
+    """Whether any rolling issue is known here, and each open one with its hours and its producer. No hours: its own
+    text says that the producer is done with it."""
     from issue_flow.model import classify  # scripts/
     from pytest_freshness_watchdog import MARKER
 
     declared = tuple(source for source in (settings.sources if settings else ()) if source.max_silence_hours)
-    found: list[tuple[Issue, int, str]] = []
+    found: list[tuple[Issue, int | None, str]] = []
     workflow = ctx.board.freshness_workflow
     shipped = bool(workflow) and (ctx.repo_root / ".github" / "workflows" / str(workflow)).is_file()
     for issue in issues:
         source = classify(issue, settings.sources) if settings else None
+        watchdog = shipped and issue.body.lstrip().startswith(MARKER)
         if source is not None and source.max_silence_hours:
-            found.append((issue, source.max_silence_hours, ", ".join(source.openers) or f"source `{source.id}`"))
-        elif shipped and issue.body.lstrip().startswith(MARKER):
+            over = not watchdog and bool(source.silent_after) and source.silent_after in issue.body
+            found.append((issue, None if over else source.max_silence_hours,
+                          ", ".join(source.openers) or f"source `{source.id}`"))
+        elif watchdog:
             found.append((issue, ctx.board.freshness_max_age_hours, str(workflow)))
     return shipped or bool(declared), found
 
@@ -129,13 +136,17 @@ def monitor_row(ctx: Context, issues: Sequence[Issue], settings: Settings | None
     if not known:
         return Row(MONITOR_ROW, SECTION, Status.NA, "no rolling issue is known here: no source of `issue_flow` "
                    "declares `max_silence_hours`, and the freshness watchdog is not in the repository", TARGET_MONITOR)
-    silent, fresh = [], []
+    silent, fresh, over = [], [], []
     for issue, hours, producer in found:
         at = issue.edited_at or issue.created_at
-        line = f"{_name(issue)}: rewritten {ctx.when(at)}, limit {hours} h, by {producer}"
-        (silent if ctx.now - at > timedelta(hours=hours) else fresh).append(line)
+        line = f"{_name(issue)}: rewritten {ctx.when(at)}, "
+        if hours is None:
+            over.append(f"{line}over, left open for a person by {producer}")
+        else:
+            (silent if ctx.now - at > timedelta(hours=hours) else fresh).append(f"{line}limit {hours} h, by {producer}")
     value = f"{len(found)} open rolling issue(s), {len(silent)} not rewritten in time"
-    lines = tuple([*silent, *fresh][:EVIDENCE_CAP])
+    value += f", {len(over)} over and left open for a person" if over else ""
+    lines = tuple([*silent, *fresh, *over][:EVIDENCE_CAP])
     if silent:
         return Row(MONITOR_ROW, SECTION, Status.WARN, f"{value}: {'; '.join(silent)}"[:VALUE_CHARS], TARGET_MONITOR,
                    lines, ACTION_MONITOR)

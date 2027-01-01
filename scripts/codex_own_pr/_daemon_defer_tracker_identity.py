@@ -378,18 +378,6 @@ def _still_this_deferrals_tracker_reason(
     )
 
 
-def _still_this_deferrals_tracker(
-    *, repo: str, number: int, parent_pr: int, current_head: str
-) -> bool:
-    """True when the LIVE issue is still this deferral's tracker.
-
-    ``_still_this_deferrals_tracker_reason`` says why not.
-    """
-    return (
-        _still_this_deferrals_tracker_reason(repo=repo, number=number, parent_pr=parent_pr, current_head=current_head)
-        is None
-    )
-
 def _resolve_tracker_query(query: _TrackerQuery, *, current_head: str) -> _TrackerQuery:
     """``query`` with its ``SHA_IN_BODY`` placeholder replaced by the search clause for ``current_head``."""
     parts = tuple(f"{current_head} in:body" if part == "SHA_IN_BODY" else part for part in query.parts)

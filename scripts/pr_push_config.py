@@ -25,6 +25,7 @@ all three shapes the same way ``hstack sync`` would.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -48,6 +49,8 @@ SESSION_ENV: Final = "HSTACK_SESSION_ID"
 #: Explicit override for the record directory (tests, and a runtime whose
 #: identity differs from the checkout it runs in), read before ``.hstack.yaml``.
 _RECORD_DIR_OVERRIDE: Final = "HSTACK_PR_PUSH_RECORD_DIR"
+#: ``pr_push.record_failure: fail`` as a line of a config that could not be read as a whole.
+_ASKS_TO_FAIL: Final = re.compile(r"^[ \t]+record_failure:[ \t]*[\"']?fail[\"']?[ \t]*(?:#.*)?$", re.MULTILINE)
 #: The record's file name inside the configured directory.
 RECORD_FILE_NAME: Final = "pr-push-record.jsonl"
 
@@ -141,6 +144,28 @@ def _load_pr_push_policy(config_path: Path) -> PRPushPolicy:
         raise ConfigUnavailableError(f"could not resolve pr_push from {config_path}: {exc}") from exc
 
 
+def record_failure_fails(start: Path | None = None) -> bool:
+    """Whether a push that landed without its record must end non-zero (``pr_push.record_failure: fail``).
+
+    A config that cannot be read is one of the reasons why a push stays unrecorded, and the one that would hide this
+    very setting: its text is then searched for the line, so a repository that asked for the failure gets it. Where
+    even the text cannot be read, nobody knows what was asked: that is said, and the push ends as by default.
+    """
+    config_path = repo_root(start) / ".hstack.yaml"
+    if not config_path.is_file():
+        return False
+    try:
+        return str(getattr(_load_pr_push_policy(config_path), "record_failure", "warn")) == "fail"
+    except ConfigUnavailableError:
+        try:
+            text = config_path.read_bytes().decode("utf-8", errors="replace")
+        except OSError as exc:
+            print(f"pr-push-record: WARNING — cannot read {config_path} ({exc}), so nobody knows whether "
+                  "`pr_push.record_failure` is `fail`; read as `warn`", file=sys.stderr)
+            return False
+        return _ASKS_TO_FAIL.search(text) is not None
+
+
 def configured_static_preflight(target_root: Path) -> tuple[str, ...] | None:
     """The checks ``target_root``'s ``.hstack.yaml`` lists under ``pr_push.static_preflight``, or None.
 
@@ -163,8 +188,11 @@ def _lists_static_preflight(config_path: Path) -> bool:
     """Whether the file itself has the key; ``load_config`` has accepted the file by now."""
     import yaml
 
-    block = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("pr_push")
-    return block is not None and "static_preflight" in block
+    try:
+        block = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("pr_push")
+        return block is not None and "static_preflight" in block
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, AttributeError, TypeError) as exc:
+        raise ConfigUnavailableError(f"{config_path} changed while it was read: {exc}") from exc
 
 
 class DeclaredCheck(Protocol):

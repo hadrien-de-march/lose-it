@@ -7,10 +7,13 @@
 #   The status/attempt/did_start are the decision-time preconditions
 #   main_ci_supersede.py prints under --include-status; a dispatch candidate
 #   also carries the run that supersedes it (the last column there).
+#   did_start is true, false, or cancelled: a run that was cancelled before and
+#   only holds its waiting line, which is proven again here.
 #
 # Exit 0: still valid, cancel it.
-# Exit 1: STALE — the run changed since the decision (status, attempt, or a
-#         free-reap candidate that has since occupied a runner), or its
+# Exit 1: STALE — the run changed since the decision (status, attempt, a
+#         free-reap candidate that has since occupied a runner, or a cancelled
+#         run one of whose jobs runs again), or its
 #         superseder ended without a verdict (cancelled, timed out, ...), so
 #         nothing would verify the ancestor any more; the reason is on stdout. Cancelling it would spend a preemption the K bound never
 #         authorised (hstack#2289: a queued ancestor nominated as
@@ -45,6 +48,18 @@ if [[ "${live_status}" != "${EXPECTED_STATUS}" ]]; then
   echo "stale: run ${RUN_ID} status changed from ${EXPECTED_STATUS} to ${live_status}"
   exit 1
 fi
+# A run that was cancelled before is ended only while GitHub still says so and
+# none of its jobs runs (main_ci_run_cancelled.py, the proof of the decision).
+if [[ "${EXPECTED_DID_START}" == "cancelled" ]]; then
+  if ! cancelled="$(python3 "$(dirname "${BASH_SOURCE[0]}")/main_ci_run_cancelled.py" "${REPO}" "${RUN_ID}" 2>"${err}")"; then
+    echo "main_ci_supersede_still_valid: run ${RUN_ID} cancelled probe failed: $(tr '\n' ' ' < "${err}")" >&2
+    exit 2
+  fi
+  if [[ "${cancelled}" != "1" ]]; then
+    echo "stale: run ${RUN_ID} is no longer a cancelled run whose last jobs only wait for a machine"
+    exit 1
+  fi
+fi
 # A free reap (did_start=false) can start a job and return to a gate-held
 # pre-start state with status and attempt unchanged; only the jobs API proves
 # it stayed free (same query as main_ci_supersede_runs.sh). EVERY page is read
@@ -67,7 +82,7 @@ fi
 if [[ "${free_reap}" -eq 1 ]]; then
   if ! pages="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=all&per_page=100" \
       --paginate --slurp 2>"${err}")" \
-    || ! started="$(jq '[.[].jobs[] | select(.started_at != null)] | length' <<< "${pages}" 2>>"${err}")"; then
+    || ! started="$(jq '[.[].jobs[] | select(.started_at != null and ((has("runner_id") | not) or (.runner_id // 0) > 0))] | length' <<< "${pages}" 2>>"${err}")"; then
     echo "main_ci_supersede_still_valid: run ${RUN_ID} jobs probe failed: $(tr '\n' ' ' < "${err}")" >&2
     exit 2
   fi

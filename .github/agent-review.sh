@@ -1809,6 +1809,199 @@ dedupe_mirror_file_sections() {
   log "mirror dedupe: ${omitted} byte-identical mirror section(s) in ${groups} group(s) are represented by one copy each, and ${near} near-mirror section(s) by their line changes; diff body ${input_bytes} -> ${bytes} bytes."
 }
 
+# A large file section shows only what changed. In a long file with many changes git's default comparison gives up its
+# search early and shows unchanged lines as removed and added again: one unchanged line of 1.2 MB made a change of
+# 0.15 MB a request of 2.1 MB, and that review ended without a verdict.
+#
+# Such a section is drawn again with git's histogram comparison, between exactly the two contents it describes. The new
+# content comes from the reviewed commit through the authenticated object reader. The old content is the new one with
+# the section taken back. Both must have the git object ids the section's own ``index`` line names, and the new hunks,
+# taken back the same way, must give the same old content. A section that fails any of this, or would not get shorter,
+# stays as it is and is named on stderr. stdout is one line: "<redrawn> <bytes-before> <bytes-after> <sha256>".
+_redrawn_sections_py() {
+  "$AGENT_REVIEW_PYTHON" -I - "$AGENT_REVIEW_DIFF_BODY_SHA256" "$AGENT_REVIEW_PYTHON" "$@" <<'PYREDRAWN'
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+#: Spares a comparison for each small section, which has little to give back.
+LARGE_SECTION_BYTES = 20_000
+TIMEOUT_SECONDS = 120
+#: A changed file that keeps its name and mode. Any other header (new, deleted, renamed, quoted, binary) stays whole.
+PLAIN_HEADER = re.compile(
+    rb"diff --git a/(?P<path>[^\n]+) b/(?P=path)\n"
+    rb"index (?P<old>[0-9a-f]{7,40})\.\.(?P<new>[0-9a-f]{7,40}) 100(?:644|755)\n"
+    rb"--- a/(?P=path)\t?\n\+\+\+ b/(?P=path)\t?\n")
+HUNK = re.compile(rb"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# The reader travels as bytes, never as a path, as in run_authenticated_object_reader.
+WRAPPER = (
+    "import base64,sys\ndata=base64.b64decode(sys.stdin.buffer.read(), validate=True)\n"
+    'sys.argv=["authenticated-object-reader.py", *sys.argv[1:]]\n'
+    'scope={"__name__":"__main__", "__file__":sys.argv[0], "__package__":None}\n'
+    'exec(compile(data, sys.argv[0], "exec"), scope)'
+)
+
+
+class Kept(Exception):
+    """Why a section stays as it is: it is not proven to describe its two contents, or it is short already."""
+
+
+def split_sections(diff: bytes) -> list[bytes]:
+    """The diff cut before each ``diff --git`` line; a content line starts with a space, ``+``, ``-`` or a backslash."""
+    starts = [0] + [match.start() for match in re.finditer(rb"^diff --git ", diff, re.MULTILINE)] + [len(diff)]
+    return [diff[a:b] for a, b in zip(starts, starts[1:]) if a != b]
+
+
+def hunk_sides(lines: list[bytes]) -> tuple[list[bytes], list[bytes]]:
+    """The old and the new lines of one hunk."""
+    old: list[bytes] = []
+    new: list[bytes] = []
+    last: tuple[list[bytes], ...] = ()
+    for line in lines:
+        if line.startswith(b"\\"):  # "\ No newline at end of file" belongs to the line above it
+            for side in last:
+                side[-1] = side[-1][:-1]
+            continue
+        last = {b" ": (old, new), b"-": (old,), b"+": (new,)}.get(line[:1], ())
+        if not last:
+            raise Kept(f"a line of a hunk starts with {line[:1]!r}")
+        for side in last:
+            side.append(line[1:])
+    return old, new
+
+
+def undone(new: bytes, hunks: bytes) -> bytes:
+    """``new`` with ``hunks`` taken back; every new line of a hunk must stand where the hunk says."""
+    source, lines = io.BytesIO(new).readlines(), io.BytesIO(hunks).readlines()
+    heads = [at for at, line in enumerate(lines) if line.startswith(b"@@ ")]
+    result: list[bytes] = []
+    cursor = 0
+    for at, end in zip(heads, heads[1:] + [len(lines)]):
+        head = HUNK.match(lines[at])
+        if head is None:
+            raise Kept(f"unreadable hunk head {lines[at][:60]!r}")
+        before, after = hunk_sides(lines[at + 1:end])
+        start = int(head[1]) - (head[2] != b"0")
+        if len(after) != int(head[2] or 1) or start < cursor or source[start:start + len(after)] != after:
+            raise Kept(f"the hunk at new line {head[1].decode()} does not fit the reviewed file")
+        result += source[cursor:start] + before
+        cursor = start + len(after)
+    return b"".join(result + source[cursor:])
+
+
+def reviewed_file(path: bytes, python: str, git_dir: str, commit: str, reader_b64: str) -> bytes:
+    done = subprocess.run([python, "-I", "-c", WRAPPER, git_dir, commit, os.fsdecode(path)], input=reader_b64.encode(),
+                          capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+    if done.returncode != 0:
+        raise Kept(f"the reviewed file cannot be read: {done.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return done.stdout
+
+
+def is_blob(content: bytes, named: bytes) -> bool:
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest().startswith(named.decode())
+
+
+def histogram_hunks(old: bytes, new: bytes) -> bytes:
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in (("old", old), ("new", new)):
+            Path(folder, name).write_bytes(content)
+        done = subprocess.run(
+            ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-algorithm=histogram",
+             "--unified=3", "--inter-hunk-context=0", "--", "old", "new"],
+            cwd=folder, env=env, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+    found = re.search(rb"^@@ ", done.stdout, re.MULTILINE)
+    if done.returncode not in (0, 1) or found is None:
+        raise Kept(f"git draws no hunk between the two contents (exit {done.returncode}): "
+                   f"{done.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return done.stdout[found.start():]
+
+
+def redrawn(section: bytes, reader: list[str]) -> bytes:
+    """``section`` with the shorter hunks."""
+    head = PLAIN_HEADER.match(section)
+    if head is None:
+        raise Kept("it is not a plain change of one text file")
+    hunks = section[head.end():]
+    new = reviewed_file(head["path"], *reader)
+    old = undone(new, hunks)
+    if not (is_blob(new, head["new"]) and is_blob(old, head["old"])):
+        raise Kept("the contents are not the two its index line names")
+    shorter = histogram_hunks(old, new)
+    if undone(new, shorter) != old:
+        raise Kept("the hunks drawn again do not give the old content")
+    if len(shorter) >= len(hunks):
+        raise Kept("drawn again it is no shorter")
+    return section[:head.end()] + shorter
+
+
+def main(diff_sha: str, python: str, diff_path: str, out_path: str, *reader: str) -> str:
+    diff = Path(diff_path).read_bytes()
+    if not hmac.compare_digest(hashlib.sha256(diff).hexdigest(), diff_sha):
+        raise SystemExit("the review diff changed before its large sections were drawn again")
+    sections = split_sections(diff)
+    count = 0
+    for at, section in enumerate(sections):
+        if len(section) < LARGE_SECTION_BYTES:
+            continue
+        try:
+            sections[at] = redrawn(section, [python, *reader])
+            count += 1
+        except (Kept, subprocess.TimeoutExpired) as reason:
+            title = section[:200].splitlines()[0].decode("utf-8", "replace")
+            print(f"{title}: stays in full: {reason}", file=sys.stderr)
+    result = b"".join(sections)
+    Path(out_path).write_bytes(result)
+    return f"{count} {len(diff)} {len(result)} {hashlib.sha256(result).hexdigest()}"
+
+
+print(main(*sys.argv[1:]))
+PYREDRAWN
+}
+
+# Draws the large sections of the finalized diff body "$1" again (see _redrawn_sections_py), only when the body is over
+# what one reviewer call can carry. On success AGENT_REVIEW_DIFF_BODY_FILE and AGENT_REVIEW_DIFF_BODY_SHA256 name the
+# shorter bytes. Whatever cannot be proven stays in full and the log says why; the review then goes on as before.
+redraw_large_sections() {
+  local body_file="$1" out_file="$WORKDIR/review-redrawn.diff" err_file="$WORKDIR/review-redrawn.err"
+  local tree="${AGENT_REVIEW_TREE:-}" tree_head="" git_dir="" reader_b64="" summary=""
+  local size limit count before after sha line
+  size="$(wc -c < "$body_file" | tr -d '[:space:]')"
+  limit="$(generated_omission_limit_bytes)"
+  (( size > limit )) || return 0
+  if [[ -z "$tree" ]] || ! tree_head="$(validate_agent_review_tree "$tree" 2>&1)" || [[ "$tree_head" != "$REVIEW_SHA" ]]; then
+    log "redrawn sections: no verified checkout of ${REVIEW_SHA} (AGENT_REVIEW_TREE='${tree}': ${tree_head:-unset}); every section stays in full."
+    return 0
+  fi
+  if ! git_dir="$(_git_value -C "$tree" rev-parse --absolute-git-dir)"; then
+    log "redrawn sections: git does not name the git folder of '${tree}' (${git_dir}); every section stays in full."
+    return 0
+  fi
+  if ! reader_b64="$(authenticated_object_reader_b64)" || [[ -z "$reader_b64" ]]; then
+    log "redrawn sections: no program to read the objects of ${REVIEW_SHA} with; every section stays in full."
+    return 0
+  fi
+  if ! summary="$(_redrawn_sections_py "$body_file" "$out_file" "$git_dir" "$REVIEW_SHA" "$reader_b64" 2> "$err_file")" \
+      || [[ ! "$summary" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9a-f]{64}$ ]]; then
+    log "redrawn sections: the step failed (${summary}: $(tail -c 600 "$err_file" | tr '\n' ' ')); every section stays in full."
+    return 0
+  fi
+  read -r count before after sha <<< "$summary"
+  while IFS= read -r line; do log "redrawn sections: ${line}"; done < "$err_file"
+  (( count > 0 )) || return 0
+  AGENT_REVIEW_DIFF_BODY_FILE="$out_file"
+  AGENT_REVIEW_DIFF_BODY_SHA256="$sha"
+  log "redrawn sections: ${count} large section(s) drawn again between the same two contents, ${before} -> ${after} bytes (one reviewer call carries ${limit})."
+}
+
 # A managed path PROVEN identical to the trusted hstack render goes to the reviewer as ONE stub line instead of
 # its hunks. QTP #24437 (an hstack sync, 258 files, almost all rendered) was refused for every reviewer by the
 # 900000 weighted-token cost cap although the prompt already tells the reviewer that a verified render is not
@@ -12118,6 +12311,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ask_first.py",
   "scripts/ask_first_browser.py",
   "scripts/ask_first_checks.py",
+  "scripts/ask_first_kept.py",
   "scripts/ask_first_places.py",
   "scripts/ask_first_production.py",
   "scripts/ask_first_refused.py",
@@ -12313,6 +12507,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/guide/host/room_telegram.md",
   "scripts/check_platform/guide/host/salvage_owner.md",
   "scripts/check_platform/guide/host/secret_audit.md",
+  "scripts/check_platform/guide/host/session_folders.md",
   "scripts/check_platform/guide/host/voice_call_service.md",
   "scripts/check_platform/guide/issues/deferral_chain_row.md",
   "scripts/check_platform/guide/issues/drain_unowned.md",
@@ -12383,6 +12578,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/merge_flow_open.py",
   "scripts/check_platform/merge_hold_row.py",
   "scripts/check_platform/merge_silent_leases.py",
+  "scripts/check_platform/merged_sample.py",
   "scripts/check_platform/open_listing.py",
   "scripts/check_platform/open_rows.py",
   "scripts/check_platform/open_rows_config.py",
@@ -12400,8 +12596,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/pool_queue_wait.py",
   "scripts/check_platform/pool_spend.py",
   "scripts/check_platform/pool_tier_bulk.py",
+  "scripts/check_platform/pool_tier_files.py",
   "scripts/check_platform/pool_tier_github.py",
   "scripts/check_platform/pool_tier_jobs.py",
+  "scripts/check_platform/pool_tier_names.py",
   "scripts/check_platform/pool_tier_parts.py",
   "scripts/check_platform/pool_tier_sample.py",
   "scripts/check_platform/pool_tier_settle.py",
@@ -12470,6 +12668,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/check_platform/secrets_box_row.py",
   "scripts/check_platform/section_clock.py",
   "scripts/check_platform/sections.py",
+  "scripts/check_platform/session_folders.py",
   "scripts/check_platform/session_review_repeats.py",
   "scripts/check_platform/session_review_watch.py",
   "scripts/check_platform/shards.py",
@@ -12513,6 +12712,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci-janitor-sweeps-gh-guard.sh",
   "scripts/ci-janitor-sweeps-lane-gates.sh",
   "scripts/ci-janitor-sweeps-ledger.sh",
+  "scripts/ci-janitor-sweeps-long-jobs.sh",
   "scripts/ci-janitor-sweeps-rerun-checks.sh",
   "scripts/ci-janitor-sweeps-rerun.sh",
   "scripts/ci-janitor-sweeps-review-gate.sh",
@@ -12587,6 +12787,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/ci_janitor_lane_evidence.py",
   "scripts/ci_janitor_lane_evidence_channel.py",
   "scripts/ci_janitor_lane_payload_shape.py",
+  "scripts/ci_janitor_long_jobs.json",
   "scripts/ci_janitor_needs_graph.py",
   "scripts/ci_janitor_post_merge.py",
   "scripts/ci_janitor_rerun_plan.py",
@@ -12922,7 +13123,6 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/conflict_autoresolve_git.py",
   "scripts/conflict_autoresolve_json.py",
   "scripts/conflict_autoresolve_plan.py",
-  "scripts/conflict_autoresolve_push.py",
   "scripts/conflict_autoresolve_registry.py",
   "scripts/conflict_autoresolve_rules.py",
   "scripts/conflict_notice.py",
@@ -12957,6 +13157,10 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/db_sync_sqlite_export.py",
   "scripts/db_sync_status.py",
   "scripts/db_write_guard.py",
+  "scripts/dead_branches.py",
+  "scripts/dead_branches_decision.py",
+  "scripts/dead_branches_github.py",
+  "scripts/dead_branches_record.py",
   "scripts/declared_merge_gates.py",
   "scripts/deferral_acknowledgements.py",
   "scripts/deferral_audit_fields.py",
@@ -13057,6 +13261,7 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/deploy_prepare_build.py",
   "scripts/deploy_prepare_hosts.py",
   "scripts/deploy_prepare_join.py",
+  "scripts/deploy_prepare_pause.py",
   "scripts/deploy_prepare_retention.py",
   "scripts/deploy_prepare_run.py",
   "scripts/deploy_prepare_state.py",
@@ -13462,13 +13667,20 @@ HSTACK_CANONICAL_PATHS_JSON='[
   "scripts/main_ci_delta_plan.py",
   "scripts/main_ci_delta_tests.py",
   "scripts/main_ci_dispatch_supersede.py",
+  "scripts/main_ci_docs_read.py",
+  "scripts/main_ci_gate_policy.json",
   "scripts/main_ci_mode_select.py",
   "scripts/main_ci_policy.py",
+  "scripts/main_ci_policy_files.py",
+  "scripts/main_ci_run_cancelled.py",
   "scripts/main_ci_supersede.py",
   "scripts/main_ci_supersede_decide.py",
+  "scripts/main_ci_supersede_model.py",
   "scripts/main_ci_supersede_parse.py",
   "scripts/main_ci_supersede_runs.sh",
   "scripts/main_ci_supersede_still_valid.sh",
+  "scripts/main_ci_verdict_clock.py",
+  "scripts/main_ci_verdict_clock_read.py",
   "scripts/main_ci_verdict_starvation.py",
   "scripts/main_put_back.py",
   "scripts/main_put_back_rows.py",
@@ -15742,11 +15954,13 @@ prepare_oversize_sync_diff_body "$AGENT_REVIEW_DIFF_BODY_FILE" "$OVERSIZE_SUBSET
   "$HSTACK_REVIEW_CONTEXT_FILE" "$OVERSIZE_VERIFIED_GENERATED_FILE"
 omit_generated_over_single_call_bound "$OVERSIZE_FULL_DIFF_BYTES" "$AGENT_REVIEW_DIFF_BODY_FILE" \
   "$OVERSIZE_SUBSET_FILE" "$OVERSIZE_VERIFIED_GENERATED_FILE"
-# Both steps run AFTER the omissions above, whose generated-data proofs hash each producer section exactly, and
+# These steps run AFTER the omissions above, whose generated-data proofs hash each producer section exactly, and
 # before the input is sealed and sized: the hunks of a managed path proven identical to the trusted render become one
-# stub line, and a group of byte-identical mirror files keeps one copy. Nothing to do when no diff will be reviewed.
+# stub line, a large section of an input over one reviewer call loses the unchanged lines it shows as changed, and a
+# group of byte-identical mirror files keeps one copy. Nothing to do when no diff will be reviewed.
 if [[ "$AGENT_REVIEW_OVERSIZE_DETERMINISTIC_PASS" != "yes" && -z "$AGENT_REVIEW_OVERSIZE_REFUSAL" ]]; then
   elide_verified_render_sections "$AGENT_REVIEW_DIFF_BODY_FILE" "$HSTACK_REVIEW_CONTEXT_FILE"
+  redraw_large_sections "$AGENT_REVIEW_DIFF_BODY_FILE"
   dedupe_mirror_file_sections "$AGENT_REVIEW_DIFF_BODY_FILE"
 fi
 
@@ -16779,21 +16993,27 @@ _reviewer_output_indicates_unavailability() {
 
 # ". The provider says: resets 3pm (Europe/Paris)" when a line of <file>... about a limit also says when it ends, else
 # nothing. What follows must open with a clock time, a duration, a date or a day: prose such as "resets the counter" or
-# "resets 3 fields" is not quoted. The match keeps plain characters only: it goes into the posted comment.
+# "resets 3 fields" is not quoted. The match keeps plain characters only: it goes into the posted comment. A search that
+# fails is said there too: it is no answer without a time.
 provider_reset_note() {
   local last='[[:alnum:])]'
-  local f hint day='(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*(,|[.]? [0-9])'
+  local f hint rc failed="" day='(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*(,|[.]? [0-9])'
   local clock='[0-9]{1,2}(:[0-9]{2}|[ ]?[ap]m)' date='[0-9]{4}-[0-9]{2}-[0-9]{2}'
   local span='([0-9]+([.][0-9]+)?[ ]?(ms|s|m|h|d|(sec|min|hr|second|minute|hour|day)s?))+([ :,()/+.]|$)'
   local when="(${clock}|${date}|${span}|${day}|[a-z]+day|tomorrow)([[:alnum:] :,()/+-]|[.][0-9]){0,60}"
   for f in "$@"; do
     [[ -s "$f" ]] || continue
-    hint="$(grep -iE 'limit|quota|429' "$f" \
-      | grep -oiE "(resets?( at| on| in)?|(try|available) again (at|in|on|after))[[:space:]]+${when}")" || continue
+    rc=0
+    hint="$(grep -iE 'limit|quota|429' "$f")" || rc=$?
+    (( rc )) || hint="$(grep -oiE "(resets?( at| on| in)?|(try|available) again (at|in|on|after))[[:space:]]+${when}" \
+      <<< "$hint")" || rc=$?
+    (( rc < 2 )) || failed=". Its output could not be searched for the end of the limit (grep exit ${rc})"
+    (( rc == 0 )) || continue
     hint="${hint%%$'\n'*}"
     printf '. The provider says: %s' "${hint%"${hint##*$last}"}"
     return 0
   done
+  printf '%s' "$failed"
 }
 
 # The same scan for a capture that may hold REVIEW PROSE (stdout, the message
@@ -21629,7 +21849,7 @@ _RECORD_PREFIX = r"^\s*(?:[-+*]\s*)*"
 _RECORD_SHAPES: tuple[re.Pattern[str], ...] = (
     # 1. A FINDING ROW: a bracket opening the line behind any prefix.
     #    reconcile_tracker_classify.py:22 ``_FINDING_RE`` (``parse_findings``,
-    #      ``parse_tracker_findings``; on ``line.strip()``):
+    #      ``parse_tracker_findings``; on ``line.rstrip()``):
     #      r"^-\s*\[([^\]\s]+?)(?::(\d+))?\]\s*(.+)$"
     #    guarded-gh-pr-merge.sh:6001 ``_FINDING_CITATION_RE``
     #      (``_extract_finding_records``, ``_extract_finding_citations``; MULTILINE):

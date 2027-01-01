@@ -54,6 +54,12 @@ REFLECTIVE_IDENTIFIERS: Final[frozenset[str]] = frozenset(
 BARE_ONLY_IDENTIFIERS: Final[frozenset[str]] = frozenset({"compile"})
 INERT_DUNDERS: Final[frozenset[str]] = frozenset({"__name__", "__file__", "__doc__", "__all__"})
 
+#: The methods of a ``dict`` that change it, and the functions of ``operator`` that do.
+WRITING_METHODS: Final[frozenset[str]] = frozenset(
+    {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__", "__ior__"}
+)
+WRITING_FUNCTIONS: Final[frozenset[str]] = frozenset({"setitem", "delitem", "ior"})
+
 #: The node fields holding a scope's OWN statements -- the only part of a
 #: function, class or lambda that does not execute in the enclosing scope.
 _BODY_FIELDS: Final[frozenset[str]] = frozenset({"body"})
@@ -175,21 +181,60 @@ def _is_namespace(node: ast.AST, aliases: frozenset[str] = frozenset()) -> bool:
 
 
 def _namespace_aliases(tree: ast.Module) -> frozenset[str]:
-    return frozenset(target.id for node in module_scope_nodes(tree)
-                     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
-                     and node.value is not None and _is_namespace(node.value)
-                     for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-                     if isinstance(target, ast.Name))
+    """The names that are given the namespace, directly or from another such name."""
+    given = [(target.id, node.value) for node in module_scope_nodes(tree)
+             if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+             for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+             if isinstance(target, ast.Name)]
+    aliases: frozenset[str] = frozenset()
+    while more := {target for target, value in given if _is_namespace(value, aliases)} - aliases:
+        aliases |= more
+    return aliases
 
 
-def _writes_namespace(node: ast.AST, name: str, aliases: frozenset[str]) -> bool:
-    """``globals()[name] = ...`` (or ``del``, or a key that is not a literal), or a method of it that may write."""
-    if (isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del))
-            and _is_namespace(node.value, aliases)):
-        return not isinstance(node.slice, ast.Constant) or node.slice.value == name
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and _is_namespace(node.func.value, aliases)
-            and node.func.attr in {"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
+def _last_name(node: ast.AST) -> str:
+    """``update`` of ``dict.update`` and of a bare ``update``; "" for anything else."""
+    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+
+
+def _dict_spellings(tree: ast.Module) -> frozenset[str]:
+    """How this file may name the type ``dict``: ``dict``, ``builtins.dict``, and what its imports of either call them.
+    An attribute ``dict`` of anything else is an ordinary object."""
+    spelled = {"dict", "builtins.dict"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            spelled |= {f"{item.asname}.dict" for item in node.names if item.name == "builtins" and item.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+            spelled |= {item.asname for item in node.names if item.name == "dict" and item.asname}
+    return frozenset(spelled)
+
+
+def _call_writes(node: ast.Call, name: str, aliases: frozenset[str], dicts: frozenset[str]) -> bool:
+    """A writing method of the namespace (``globals().update(...)``), one that is given it (``dict.update(globals(),
+    ...)``, ``operator.setitem(globals(), ...)``), or ``setattr`` / ``delattr`` of ``name`` on any object."""
+    func = node.func
+    if isinstance(func, ast.Attribute) and _is_namespace(func.value, aliases):
+        return func.attr in WRITING_METHODS
+    called = _last_name(func)
+    if node.args and _is_namespace(node.args[0], aliases):
+        # ``rows.update(globals())`` copies the names: only ``dict``'s own method writes to its first argument.
+        unbound = isinstance(func, ast.Attribute) and ast.unparse(func.value) in dicts
+        return called in WRITING_FUNCTIONS or (unbound and called in WRITING_METHODS)
+    return (called in {"setattr", "delattr"} and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == name)
+
+
+def _writes_namespace(node: ast.AST, name: str, aliases: frozenset[str], dicts: frozenset[str]) -> bool:
+    """``globals()[name] = ...`` (or ``del``, or a key that is not a literal), ``names |= ...`` of an alias, the key
+    ``name`` of any object's ``__dict__``, or a call that writes (:func:`_call_writes`)."""
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        key = node.slice.value if isinstance(node.slice, ast.Constant) else None
+        if _is_namespace(node.value, aliases):
+            return not isinstance(node.slice, ast.Constant) or key == name
+        return isinstance(node.value, ast.Attribute) and node.value.attr == "__dict__" and key == name
+    if isinstance(node, ast.AugAssign):
+        return _is_namespace(node.target, aliases)
+    return isinstance(node, ast.Call) and _call_writes(node, name, aliases, dicts)
 
 
 def _writes_elsewhere(node: ast.AST, name: str) -> bool:
@@ -213,9 +258,9 @@ def dynamic_binding_lines(tree: ast.Module, name: str, *, allow_reflection: bool
     is merely present: a migration that READS ``globals()`` is ordinary code, and a check that every migration of a
     repository must pass cannot refuse the ones it already applied. The merge guard never sets it."""
     elsewhere = _writes_elsewhere if allow_reflection else _is_reflective
-    plain, aliases = _plain_targets(tree), _namespace_aliases(tree)
+    plain, aliases, dicts = _plain_targets(tree), _namespace_aliases(tree), _dict_spellings(tree)
     hits: list[tuple[ast.AST, Callable[[ast.AST, str], bool]]] = [
-        *((node, lambda item, key: _writes_namespace(item, key, aliases)) for node in ast.walk(tree)),
+        *((node, lambda item, key: _writes_namespace(item, key, aliases, dicts)) for node in ast.walk(tree)),
         *((node, binds) for node in module_scope_nodes(tree) if id(node) not in plain),
         *((node, elsewhere) for node in ast.walk(tree)),
     ]

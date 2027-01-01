@@ -271,22 +271,33 @@ _record_lock_holder() {
   fi
 }
 
+# Go on only when mkdir failed because the lock was held, for which its own reason is the proof: the last words of its
+# message, since the path before them may hold any words. The holder may have released it since: that no directory is
+# there now says nothing about the parent.
+_require_held_lock() {
+  local reason="$1"
+  if [[ "$reason" != *": File exists" ]]; then
+    # A bad parent, permissions, a full disk. The network-create serialization is unavailable; fail LOUD rather
+    # than silently degrade to concurrent (racy) creation.
+    echo "ci-compose-up: ERROR: cannot create lock dir '$lock_dir' (${reason:-mkdir gave no reason}) — refusing to create networks unserialized" >&2
+    exit 1
+  fi
+  if [ -f "$lock_dir" ]; then
+    echo "ci-compose-up: ERROR: lock path '$lock_dir' is a file, not a lock dir — refusing to create networks unserialized" >&2
+    exit 1
+  fi
+}
+
 _acquire_lock() {
-  local waited=0 holder
+  local waited=0 holder refused
   _lock_state=""
   while true; do
-    if mkdir "$lock_dir" 2>/dev/null; then
+    if refused="$(LC_ALL=C mkdir "$lock_dir" 2>&1)"; then
       _record_lock_holder
       _lock_state="held"
       return 0
     fi
-    if [ ! -d "$lock_dir" ]; then
-      # mkdir failed yet no lock dir exists → bad parent / permissions.
-      # The network-create serialization is unavailable; fail LOUD rather
-      # than silently degrade to concurrent (racy) creation.
-      echo "ci-compose-up: ERROR: cannot create lock dir '$lock_dir' (parent missing/unwritable) — refusing to create networks unserialized" >&2
-      exit 1
-    fi
+    _require_held_lock "$refused"
     holder="$(cat "$lock_dir/holder.pid" 2>/dev/null || echo '')"
     if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
       echo "ci-compose-up: reclaiming lock from dead holder pid=${holder}" >&2

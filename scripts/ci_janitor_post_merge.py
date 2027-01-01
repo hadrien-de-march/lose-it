@@ -15,8 +15,8 @@ Prints ONE line and always exits 0, so the shell caller reads the token:
   activity grace.
 * ``unproven|<why>``: anything else (no single exact-head PR, a PR closed
   without merging, an equal-second timestamp, a read fault). Uncertainty never
-  authorises the early reap: the caller judges the attempt by its idle rule,
-  exactly as before this helper existed.
+  authorises the early reap, and the caller never cancels such a run of a
+  deleted branch: it keeps it, and turns its tick red once the attempt is idle.
 
 Usage: ci_janitor_post_merge.py <repo> <run_id> <attempt> <attempt_started_at>
 <head_sha> <head_branch> <workflow_path>
@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 
 class Unproven(ValueError):
@@ -43,7 +43,7 @@ def _stamp(value: object) -> datetime:
     if not isinstance(value, str) or not value.endswith("Z"):
         raise Unproven(f"unusable timestamp {value!r}")
     try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)  # noqa: UP017 - runs under Python 3.9 too
     except ValueError as exc:
         raise Unproven(f"unparseable timestamp {value!r}") from exc
 

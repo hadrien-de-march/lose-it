@@ -6,7 +6,8 @@ grades that order: one row per tier, ``ci_pool_tier_wait_<tier>``, the nearest-r
 ``pool_queue_wait.WINDOW_DAYS`` of each job's wait, measured from GitHub's own job timings
 (``started_at - created_at``, see ``pool_tier_github``): a job a listening box took in seconds counts with its
 seconds, a cold-boot job with its full wait. The ledger only names the tier of each ``(repository, job name)``; read
-alone it holds just the jobs the scaler minted a box for and overstated the wait (hstack#4715, 2026-12-10).
+alone it holds just the jobs the scaler minted a box for and overstated the wait (hstack#4715, 2026-12-10). A name
+whose jobs all start at once leaves the ledger, so its last tier is kept longer (``pool_tier_names``).
 
 Targets (plan ``docs/plans/2026-11-24-universal-runner-pool.md`` section 3): ``quality`` at most
 ``check_platform.pool_tier_wait_quality_seconds`` (120 s), every other tier at most
@@ -25,8 +26,9 @@ The GitHub read is a DESIGNED SAMPLE (``pool_tier_github``, ``pool_tier_sample``
 ``sampled N of M runs over 7 d``, and only an accidental shortfall (a run whose jobs answer 404, the call budget
 running out, a slice a listing cap cut, a listing that kept changing) makes it truncated and keeps a tier from
 grading PASS. The bulk row is never silently absent: a truncated sample that found no bulk run reads UNMEASURED, a
-failed read UNKNOWN. It never grades PASS while a dispatched run's jobs are unread: the worst bulk run of the window
-could be that one.
+failed read UNKNOWN. It never grades PASS while the jobs of a dispatched run that could be a bulk run are unread
+(``pool_tier_files``: its workflow file can start 20 jobs or more, or is not readable here): the worst bulk run of the
+window could be that one.
 A listing stops at an instant before the read, so runs that complete meanwhile do not move it, and runs created in the
 same second may change places in it (``pool_tier_settle``). One that changes all the same (a deleted run) is read once
 more in the same board run (the raced pages are evicted first). A listing that changes again is left out and named: the
@@ -45,6 +47,7 @@ from check_platform.context import Context, as_list, expand, guarded, parse_inst
 from check_platform.pool_queue_wait import LEDGER_VERSION, STALE_HEARTBEAT_SECONDS, WINDOW_DAYS, _duration, p90
 from check_platform.pool_tier_bulk import BulkRun
 from check_platform.pool_tier_github import Sample, TierOf, github_waits
+from check_platform.pool_tier_names import LastTiers, known_tiers
 from check_platform.pool_tier_sample import Weighted, weighted_p90
 from check_platform.rows import MeasureError, Row, Status
 
@@ -60,15 +63,16 @@ BULK_ROW = ROW_PREFIX + "bulk"
 _CAPPED_ACTION = ("the sample was truncated (a read error, its GitHub calls or its time spent, a listing cap or a "
                   "listing that kept changing), so a PASS is not proven: the next board run reads on from the "
                   "cache; read the truncation named in the value if it stays")
-_COVERAGE_ACTION = ("the jobs of some dispatched runs were not read (outside the sample, or a failed read), so a "
-                    "worse bulk run could be among them: read their job counts, or add their workflow to "
-                    "pool_tier_sample.BULK_WORKFLOW_FILES")
+_COVERAGE_ACTION = ("the jobs of some dispatched runs that could be bulk runs were not read (a failed read, or a "
+                    "project whose workflow files are not readable here: the board's log names it), so a worse bulk "
+                    "run could be among them: read their job counts, or give the project a readable `checkout:` under "
+                    "check_platform.consumers")
 #: Live boxes the shard kind may run at once (``.hstack.yaml`` ``linux_runners`` kind ``shard``, ``max_live``; a test
 #: pins it): a bulk run's jobs are served that many at a time.
 BULK_MAX_LIVE = 14
 #: One box boot, added once to a bulk run's expected time (the pool boots throwaway boxes for a queue this size).
 BULK_BOOT_SECONDS = 120
-#: A bulk run passes while its last job started within this multiple of its expected time.
+#: A bulk run passes while each of its jobs waited at most this multiple of its expected time.
 BULK_SLACK = 1.25
 #: ``(tier or UNTIERED, member repository, run id, queued_at, served_at, job name)`` of one served job.
 Tiered = tuple[str, str, int, datetime, datetime, str]
@@ -101,7 +105,7 @@ def _ledger(path: Path) -> tuple[datetime, list[Tiered]]:
 
 def tier_waits(jobs: list[Tiered], since: datetime) -> dict[str, list[float]]:
     """The LEDGER's waits in seconds: one per (run, tier), its first-served job's, served since ``since``. Only the
-    untiered records still read it; the graded tiers read GitHub's timings (:func:`tier_of_jobs`)."""
+    untiered records still read it; the graded tiers read GitHub's timings (:func:`last_tiers`)."""
     first: dict[tuple[str, str, int], tuple[datetime, datetime]] = {}
     for tier, repo, run_id, queued, served, _name in jobs:
         key = (tier, repo, run_id)
@@ -115,14 +119,14 @@ def tier_waits(jobs: list[Tiered], since: datetime) -> dict[str, list[float]]:
     return waits
 
 
-def tier_of_jobs(jobs: list[Tiered], since: datetime) -> TierOf:
-    """``(repository, job name)`` -> tier from the tiered records served since ``since``; the latest serve wins."""
-    latest: dict[tuple[str, str], tuple[datetime, str]] = {}
+def last_tiers(jobs: list[Tiered]) -> LastTiers:
+    """``(repository, job name)`` -> its latest serve and the tier of it, from every tiered record of the ledger."""
+    latest: LastTiers = {}
     for tier, repo, _run_id, _queued, served, name in jobs:
         key = (repo, name)
-        if tier != UNTIERED and served >= since and (key not in latest or served >= latest[key][0]):
+        if tier != UNTIERED and (key not in latest or served >= latest[key][0]):
             latest[key] = (served, tier)
-    return {key: tier for key, (_served, tier) in latest.items()}
+    return latest
 
 
 def target_of(ctx: Context, tier: str) -> int:
@@ -156,25 +160,25 @@ def _tier_row(ctx: Context, tier: str, waits: list[Weighted], evidence: tuple[st
 
 
 def bulk_bound(run: BulkRun) -> tuple[float, float]:
-    """``(expected, bound)`` seconds for a bulk run's last job to start: its jobs at their median run time, served
+    """``(expected, bound)`` seconds a job of a bulk run may wait: the run's jobs at their median run time, served
     :data:`BULK_MAX_LIVE` at a time, plus one boot; the bound is :data:`BULK_SLACK` times that."""
     expected = run.jobs * run.median_seconds / BULK_MAX_LIVE + BULK_BOOT_SECONDS
     return expected, BULK_SLACK * expected
 
 
 def _bulk_target() -> str:
-    return (f"a bulk run (20 or more tiered jobs, workflow_dispatch or schedule): its last job starts within "
+    return (f"a bulk run (20 or more tiered jobs, workflow_dispatch or schedule): no job waits longer than "
             f"{BULK_SLACK} x (jobs x median job time / {BULK_MAX_LIVE} live boxes + {BULK_BOOT_SECONDS} s boot), "
             f"over {WINDOW_DAYS} d")
 
 
 def bulk_row(runs: list[BulkRun], evidence: tuple[str, ...], note: str = "", capped: bool = False) -> Row:
-    """One row for every bulk run of the window, graded on its worst: the run whose last start overshoots its bound
+    """One row for every bulk run of the window, graded on its worst: the run whose longest wait overshoots its bound
     the most (or, all passing, the one closest to it)."""
-    ratio, worst = max(((run.span_seconds / bulk_bound(run)[1], run) for run in runs), key=lambda pair: pair[0])
+    ratio, worst = max(((run.longest_wait_seconds / bulk_bound(run)[1], run) for run in runs), key=lambda pair: pair[0])
     expected, bound = bulk_bound(worst)
-    value = (f"{len(runs)} bulk run(s); worst {worst.member} run {worst.run_id}: {worst.jobs} jobs, last started "
-             f"{_duration(worst.span_seconds)} after the first was queued, expected {_duration(expected)}, "
+    value = (f"{len(runs)} bulk run(s); worst {worst.member} run {worst.run_id}: {worst.jobs} jobs, one waited "
+             f"{_duration(worst.longest_wait_seconds)}, expected {_duration(expected)}, "
              f"bound {_duration(bound)}{note}")
     if ratio <= 1 and capped:
         return Row(BULK_ROW, SECTION, Status.WARN, value, _bulk_target(), evidence, action=_CAPPED_ACTION)
@@ -213,7 +217,8 @@ def _rows(ctx: Context, path: Path) -> list[Row]:
     untiered = tier_waits(jobs, since).get(UNTIERED)
     # The GitHub read fails alone: the ledger-only untiered row stays visible beside the four UNKNOWN tier rows.
     github_rows = guarded(ROW_PREFIX + "all", SECTION, "per-tier p90 pool wait",
-                          lambda: _github_rows(ctx, jobs, since, evidence))
+                          lambda: _github_rows(ctx, known_tiers(ctx, path, last_tiers(jobs), since), since,
+                                               evidence))
     rows = _expand_tier_error(ctx, github_rows)
     if [row.id for row in github_rows] == [ROW_PREFIX + "all"]:
         # The bulk row is "unavailable" with the same diagnostic, never silently absent (hstack#5711).
@@ -221,8 +226,8 @@ def _rows(ctx: Context, path: Path) -> list[Row]:
     return rows + ([_untiered_row(untiered, evidence)] if untiered else [])
 
 
-def _github_rows(ctx: Context, jobs: list[Tiered], since: datetime, evidence: tuple[str, ...]) -> list[Row]:
-    sample = github_waits(ctx, tier_of_jobs(jobs, since), since)
+def _github_rows(ctx: Context, tier_of: TierOf, since: datetime, evidence: tuple[str, ...]) -> list[Row]:
+    sample = github_waits(ctx, tier_of, since)
     note = f"; sampled {sample.read} of {sample.listed} runs over {WINDOW_DAYS} d"
     if sample.unsettled.reread:
         note += f"; listing reread once ({', '.join(sample.unsettled.reread)})"

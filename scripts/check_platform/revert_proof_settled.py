@@ -42,11 +42,16 @@ def _rows(ctx: Context, path: str, ttl: float, key: str = "") -> list[Mapping[st
     return rows
 
 
-def _merged(ctx: Context, sha: str, branch: object) -> bool:
-    """Whether the pull request of ``branch`` is merged; another branch that holds the same commit does not count."""
+def _merged(ctx: Context, sha: str, run: Mapping[str, object]) -> bool:
+    """Whether the pull request of the branch of ``run`` is merged. Another branch that holds the same commit does not
+    count, nor does the branch of that name in another fork."""
+    branch, home = run.get("head_branch"), run.get("head_repository_id")
+    if type(home) is not int:
+        raise MeasureError(f"revert proof run {run.get('id')}", f"its artifact names no head repository: {home!r}")
     pulls = _rows(ctx, f"repos/{ctx.repo}/commits/{sha}/pulls", TTL_SETTLED_SECONDS)
     heads = [pull.get("head") for pull in pulls if pull.get("merged_at")]
-    return any(isinstance(head, dict) and head.get("ref") == branch for head in heads)
+    return any(isinstance(head, dict) and head.get("ref") == branch and isinstance(repo := head.get("repo"), dict)
+               and repo.get("id") == home for head in heads)
 
 
 def named_tests(ctx: Context, run_id: object) -> list[str]:
@@ -95,7 +100,7 @@ def settled(ctx: Context, workflow: Path, run: Mapping[str, object]) -> bool:
     sha = run.get("head_sha")
     if not isinstance(sha, str) or not sha:
         raise MeasureError(f"revert proof run {run.get('id')}", "its artifact names no commit")
-    if not _merged(ctx, sha, run.get("head_branch")):
+    if not _merged(ctx, sha, run):
         return False
     folder = _WORKDIR.search(workflow.read_text(encoding="utf-8"))
     files: dict[str, set[str]] = {}

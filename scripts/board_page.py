@@ -3,7 +3,8 @@
 
 Pages live at ``boards/<name>.md`` on the orphan ``boards`` branch. Every commit
 carries ``[skip ci]``; nothing writes main or falls back to an issue. Readers
-require the board name and publication instant in the first-line header.
+require the board name and publication instant in the first-line header, and so does
+the publisher before it overwrites a page: a page without that header is refused.
 Callers supply a credential-pinned ``gh`` transport or an isolated environment.
 """
 
@@ -127,12 +128,18 @@ def render(name: str, markdown: str, now: datetime) -> str:
     return HEADER.format(name=name, instant=_instant(name, now)) + "\n" + markdown
 
 
+def _sha_at(answer: object, keys: tuple[str, ...], what: str, name: str) -> str:
+    """The SHA at ``keys`` of a GitHub answer; an answer without it is refused, naming the board and the call."""
+    value: object = answer
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    if not isinstance(value, str) or not value:
+        raise BoardPageError(f"board page {page_path(name)}: {what} answered no {'.'.join(keys)}: {str(answer)[:200]}")
+    return value
+
+
 def _post(gh: GhApi, endpoint: str, body: dict[str, object], name: str) -> str:
-    answer = _get_json_input(gh, endpoint, body, name)
-    sha = answer.get("sha") if isinstance(answer, dict) else None
-    if not isinstance(sha, str):
-        raise BoardPageError(f"board page {page_path(name)}: POST {endpoint} answered no sha")
-    return sha
+    return _sha_at(_get_json_input(gh, endpoint, body, name), ("sha",), f"POST {endpoint}", name)
 
 
 def _get_json_input(gh: GhApi, endpoint: str, body: dict[str, object], name: str, method: str = "POST") -> object:
@@ -150,25 +157,45 @@ def _create_branch(repo: str, name: str, text: str, message: str, gh: GhApi) -> 
     tree = _post(gh, f"repos/{repo}/git/trees", {"tree": [
         {"path": page_path(name), "mode": "100644", "type": "blob", "content": text}]}, name)
     commit = _post(gh, f"repos/{repo}/git/commits", {"message": message, "tree": tree, "parents": []}, name)
-    answer = _get_json_input(gh, f"repos/{repo}/git/refs", {"ref": f"refs/heads/{BRANCH}", "sha": commit}, name)
+    refs = f"repos/{repo}/git/refs"
+    answer = _get_json_input(gh, refs, {"ref": f"refs/heads/{BRANCH}", "sha": commit}, name)
     if not isinstance(answer, dict) or answer.get("ref") != f"refs/heads/{BRANCH}":
         raise BoardPageError(f"board page {page_path(name)}: branch creation answered no boards ref")
+    created = _sha_at(answer, ("object", "sha"), f"POST {refs}", name)
+    if created != commit:
+        raise BoardPageError(f"board page {page_path(name)}: branch {BRANCH} was created at {created}, "
+                             f"not at the board's commit {commit}")
 
 
 def _previous_sha(repo: str, name: str, gh: GhApi) -> str | None:
-    # Read metadata only: a publisher may repair a malformed page, but never guess its SHA.
+    """The blob SHA of the page to overwrite; ``None`` only when GitHub answers 404 for it.
+
+    A page that is not this board's, or cannot be read as one, is refused. Over 1 MB the contents
+    API gives ``encoding: none`` and no text, so the text is then read from the blob.
+    """
     try:
         answer = _get_json(gh, [contents_endpoint(repo, name)], name)
     except BoardPageMissingError:
         return None
-    sha = answer.get("sha") if isinstance(answer, dict) else None
-    if not isinstance(sha, str) or not sha:
-        raise BoardPageError(f"board page {page_path(name)}: contents API answered no blob sha")
+    sha = _sha_at(answer, ("sha",), "the contents API", name)
+    if isinstance(answer, dict) and answer.get("encoding") == "none":
+        try:
+            answer = _get_json(gh, [f"repos/{repo}/git/blobs/{sha}"], name)
+        except BoardPageMissingError as exc:
+            raise BoardPageError(f"{exc}; the page exists, its blob {sha} was not found") from exc
+    try:
+        parse_contents(name, answer)
+    except BoardPageError as exc:
+        raise BoardPageError(f"{exc}. It is not overwritten: move or delete {page_path(name)} on branch {BRANCH}, "
+                             "then publish again") from exc
     return sha
 
 
 def publish(repo: str, name: str, markdown: str, *, now: datetime, gh: GhApi | None = None) -> str:
-    """Write the board's page (one contents-API PUT on an existing branch); return its URL."""
+    """Write the board's page (one contents-API PUT on an existing branch); return its URL.
+
+    The PUT counts as published only when its answer names the page's blob and the commit.
+    """
     gh = gh or run_gh_api
     text = render(name, markdown, now)
     message = f"board {name}: published {_instant(name, now)} {SKIP_CI}"
@@ -182,5 +209,8 @@ def publish(repo: str, name: str, markdown: str, *, now: datetime, gh: GhApi | N
                                "content": base64.b64encode(text.encode("utf-8")).decode("ascii")}
     if previous is not None:
         body["sha"] = previous
-    _get_json_input(gh, f"repos/{repo}/contents/{page_path(name)}", body, name, method="PUT")
+    endpoint = f"repos/{repo}/contents/{page_path(name)}"
+    answer = _get_json_input(gh, endpoint, body, name, method="PUT")
+    for keys in (("content", "sha"), ("commit", "sha")):
+        _sha_at(answer, keys, f"PUT {endpoint}", name)
     return page_url(repo, name)

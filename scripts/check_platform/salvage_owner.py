@@ -89,7 +89,7 @@ def _row(ctx: Context) -> Row:
     named = ", ".join(f"{Path(tree).name} ({age})" for tree, _why, age in waits[:SHOWN])
     more = f" (+{len(left) - SHOWN} more)" if len(left) > SHOWN else ""
     return Row(ROW, SECTION, Status.WARN, f"{len(left)} tree(s) wait for a person: {named}{more}"[:VALUE_CHARS], TARGET,
-               tuple(f"{tree} ({age}): {why}"[:VALUE_CHARS] for tree, why, age in waits), ACTION)
+               tuple(f"{age}: {tree}: {why}"[:VALUE_CHARS] for tree, why, age in waits), ACTION)
 
 
 def collect(ctx: Context) -> list[Row]:

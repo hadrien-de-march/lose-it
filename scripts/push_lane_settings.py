@@ -26,9 +26,10 @@ DEFAULTS = (3, 1200, 900)
 MODES = ("canonical", "off")
 #: Every `pr_push` key hstack knows (a test pins it to the policy's own list). Without the hstack package a key outside
 #: it may be a misspelled `prepush_guards`, so it is refused, never read as "no guard".
-PR_PUSH_KEYS = ("record_dir", "static_preflight", "lane", "lane_max", "lane_max_wait_seconds",
+PR_PUSH_KEYS = ("record_dir", "record_failure", "static_preflight", "lane", "lane_max", "lane_max_wait_seconds",
                 "lane_stale_admitted_seconds", "prepush_guards", "prepush_skip_rulings", "prepush_guards_mode",
-                "merge_gates", "prepush_static_rules", "prepush_static_timeout_seconds", "preflight_checks")
+                "merge_gates", "prepush_static_rules", "prepush_static_timeout_seconds", "preflight_checks",
+                "undo_declared_in")
 _PREFIX_SHAPE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SLUG_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 HEAD_LABEL = "HEAD:.hstack.yaml"

@@ -25,10 +25,9 @@ from pathlib import Path
 from typing import Final
 
 from conflict_autoresolve_git import GitUnreadableError, git, read_merge
+from conflict_notice import MOVED
 
 REF_PREFIX: Final = "refs/conflict-notify"
-#: Ends the basis of a conflict that only GitHub sees.
-MOVED: Final = "; git follows the moved files, GitHub does not: this merge needs no edits by hand"
 #: A bound on the per-PR walk: the conflicting files' history since a merge base is short.
 MAX_CANDIDATES: Final = 40
 _NO_AUTO: Final = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
@@ -36,7 +35,7 @@ _NO_AUTO: Final = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 #: (checkout, base, head) -> the files in conflict.
 Reader = Callable[[Path, str, str], tuple[str, ...]]
 
-__all__ = ["Conflict", "GitUnreadableError", "conflict", "conflicted_files", "fetch"]
+__all__ = ["MOVED", "Conflict", "GitUnreadableError", "conflict", "conflicted_files", "fetch"]
 
 
 @dataclass(frozen=True)

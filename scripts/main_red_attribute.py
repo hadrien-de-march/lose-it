@@ -38,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main_red_attribution import Attribution, LandedChange, Outcome, ProbeDiagnostic, ProbeResult
-from main_red_attribution_report import already_posted, render_comment
+from main_red_attribution_report import already_posted, render_comment, render_full_lists
 from main_red_bisect import attribute, declined
 from main_red_node_ids import NO_READABLE_NAME, read_failing_names
 from main_red_probe import (
@@ -240,6 +240,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     candidates = _range_to_bisect(red, good_sha, repo_root)
     result, diagnostics = attribution_for(args, red, good_sha, candidates)
     print(f"main-red-attribute: {result.outcome.value} -- {result.reason}")
+    print(f"main-red-attribute: {render_full_lists(result)}")
     body = render_comment(
         result, bad_sha=red.head_sha, good_sha=good_sha, run_url=args.run_url, diagnostics=diagnostics
     )

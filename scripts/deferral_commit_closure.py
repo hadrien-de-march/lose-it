@@ -44,21 +44,31 @@ class MergedPull(NamedTuple):
 
 #: One pull request in exactly the shape a ``PullRequest`` closer is requested
 #: in by ``deferral_closure_fetch``, so the commit path reaches the SAME judgement.
-_PULL_AS_CLOSER_QUERY = """
-query($owner:String!, $name:String!, $pull:Int!, $commits:Int!) {
-  repository(owner:$owner, name:$name) {
-    pullRequest(number:$pull) {
-      __typename
-      number merged
-      mergeCommit { oid }
-      commits(last: $commits) {
-        totalCount
-        nodes { commit { oid } }
-      }
-    }
+#: What is asked about one pull request. A fragment, so that a question about one and a question about many
+#: (``deferral_closure_batch``) cannot ask for different things.
+PULL_FRAGMENT = """
+fragment PullAsCloser on PullRequest {
+  __typename
+  number merged
+  mergeCommit { oid }
+  commits(last: $commits) {
+    totalCount
+    nodes { commit { oid } }
   }
 }
 """
+
+_PULL_AS_CLOSER_QUERY = """
+query($owner:String!, $name:String!, $pull:Int!, $commits:Int!) {
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$pull) { ...PullAsCloser }
+  }
+}
+""" + PULL_FRAGMENT
+
+#: Where a batch puts the pull requests it asked for already, in the node of the commit that closed the tracker:
+#: each one's answer by its number as text.
+GIVEN_PULLS = "givenPullRequests"
 
 
 def _commit_closure(
@@ -95,7 +105,7 @@ def _commit_closure(
         # ``PullRequest #158`` for one tracker and the merge commit of #169 for
         # the next (hstack#2389). So the closure is judged exactly as that pull
         # request's own would be, direct-push and ref-history checks included.
-        pull = _fetch_pull_as_closer(repo, number, carrier.number, raw_oid)
+        pull = _fetch_pull_as_closer(repo, number, carrier.number, raw_oid, closer.get(GIVEN_PULLS))
         return _pull_request_closure(repo, number, pull, actor, default_branch, closed_at, event_id)
     return Closure("commit-closer", actor, _commit_reference(raw_oid[:12], merged), closed_at, event_id)
 
@@ -122,23 +132,18 @@ def _merge_commit_owner(merged: list[MergedPull], oid: str, default_branch: str)
     return None
 
 
-def _fetch_pull_as_closer(repo: str, number: int, pull: int, oid: str) -> dict[str, object]:
+def _fetch_pull_as_closer(repo: str, number: int, pull: int, oid: str, given: object = None) -> dict[str, object]:
     """Pull request ``pull`` as a ``PullRequest`` closer node, re-checked against ``oid``.
 
     Asked separately, and only for the one pull request that matched, rather
     than inlined in the timeline query: a commit list per associated pull
     request per closed event would multiply that query's cost for every
-    tracker in the scan.
+    tracker in the scan. ``given``: the answers a batch has already
+    (``GIVEN_PULLS``). One of them is checked like an answer to this question.
     """
-    owner, _, name = repo.partition("/")
-    raw = _probe._gh([
-        "api", "graphql", "-f", f"query={_PULL_AS_CLOSER_QUERY}", "-F", f"owner={owner}",
-        "-F", f"name={name}", "-F", f"pull={pull}", "-F", f"commits={CLOSER_COMMIT_PAGE_SIZE}",
-    ])
-    try:
-        node = json.loads(raw)["data"]["repository"]["pullRequest"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise _unreadable(repo, number, f"pull request #{pull} could not be read: {exc!r}") from exc
+    node = given.get(str(pull)) if isinstance(given, dict) else None
+    if node is None:
+        node = _ask_pull(repo, number, pull)
     if not isinstance(node, dict) or node.get("number") != pull:
         raise _unreadable(repo, number, f"pull request #{pull} came back as {node!r:.120}")
     merge_commit = node.get("mergeCommit")
@@ -150,6 +155,20 @@ def _fetch_pull_as_closer(repo: str, number: int, pull: int, oid: str) -> dict[s
             f"pull request #{pull} reports mergeCommit={merge_commit!r}, but its association "
             f"with the closing commit reported {oid}",
         )
+    return node
+
+
+def _ask_pull(repo: str, number: int, pull: int) -> object:
+    """GitHub's answer about pull request ``pull`` alone, not checked yet."""
+    owner, _, name = repo.partition("/")
+    raw = _probe._gh([
+        "api", "graphql", "-f", f"query={_PULL_AS_CLOSER_QUERY}", "-F", f"owner={owner}",
+        "-F", f"name={name}", "-F", f"pull={pull}", "-F", f"commits={CLOSER_COMMIT_PAGE_SIZE}",
+    ])
+    try:
+        node: object = json.loads(raw)["data"]["repository"]["pullRequest"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _unreadable(repo, number, f"pull request #{pull} could not be read: {exc!r}") from exc
     return node
 
 

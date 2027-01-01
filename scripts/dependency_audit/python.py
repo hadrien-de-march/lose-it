@@ -37,6 +37,8 @@ class Wanted:
     runtime: bool
     python: str = DEFAULT_PYTHON
     lines: list[str] = field(default_factory=list)
+    #: The systems the project states for itself (``[tool.uv] environments``); empty is every system.
+    environments: list[str] = field(default_factory=list)
 
 
 def is_development(name: str) -> bool:
@@ -77,11 +79,14 @@ def read_pyproject(manifest: str, text: str) -> tuple[Inventory, list[Wanted]]:
         return found, []
     private = {canonical_name(name) for name in _table(data, "tool", "uv", "sources")}
     oldest = re.search(r">=\s*(3\.\d+)", str(_table(data, "project").get("requires-python", "")))
+    systems = _table(data, "tool", "uv").get("environments")
+    systems = [systems] if isinstance(systems, str) else _lines(systems)
     sets = []
     for label, runtime, lines in _pyproject_sets(data):
-        wanted = Wanted(manifest, label, runtime, oldest.group(1) if oldest else DEFAULT_PYTHON)
+        wanted = Wanted(manifest, label, runtime, oldest.group(1) if oldest else DEFAULT_PYTHON, environments=systems)
         keep_public(found, wanted, lines, private)
         sets.append(wanted)
+    found.left_out = list(dict.fromkeys(found.left_out))
     return found, [wanted for wanted in sets if wanted.lines]
 
 
@@ -107,8 +112,10 @@ def _pyproject_problem(data: dict[str, object]) -> str:
 def _pyproject_sets(data: dict[str, object]) -> list[tuple[str, bool, list[str]]]:
     project = _table(data, "project")
     own, extras = canonical_name(str(project.get("name", ""))), _table(project, "optional-dependencies")
-    sets = [("", True, _lines(project.get("dependencies")))]
-    sets += [(extra, not is_development(extra), _expand(own, extras, extra, set())) for extra in extras]
+    base = _lines(project.get("dependencies"))
+    sets = [("", True, base)]
+    # An extra never installs without the base, whose bounds hold for the extra's packages too.
+    sets += [(extra, not is_development(extra), [*base, *_expand(own, extras, extra, set())]) for extra in extras]
     groups = _table(data, "dependency-groups")
     sets += [(f"group {name}", False, _lines(groups[name])) for name in groups]
     sets.append(("build system", False, _lines(_table(data, "build-system").get("requires"))))

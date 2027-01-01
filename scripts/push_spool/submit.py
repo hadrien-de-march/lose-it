@@ -1,7 +1,7 @@
 """``submit``: write one request for the commit a worktree is on. It is the agent's last step, so it refuses, before the
 agent ends, what would leave the commit unpushed: a wrong branch, an origin that is another repository, a commit other
 than the one ``--head`` names, one that origin's branch has moved past, a title or body the agent may not post itself,
-an unknown member, or a spool nothing ticks.
+a body whose ``Sections:`` line nothing can read, an unknown member, or a spool nothing ticks.
 """
 
 from __future__ import annotations
@@ -156,6 +156,21 @@ def check(order: Order, repo: Repo, run: Runner) -> None:
         _kept_body(order, Path(folder) / "body.md")
 
 
+def _refuse_unread_sections(body: Path | None) -> None:
+    """Refuse a body with a ``Sections:`` line that its one grammar cannot read.
+
+    The review takes from that line which sections of a theme tracker the follow-up answers. From a line it cannot read
+    it grades none of them, so the review is spent and the sections stay open."""
+    from _deferral_theme_close import declared_sections  # scripts/, only for a real body
+
+    if body is None:
+        return
+    try:
+        declared_sections(body.read_text(encoding="utf-8"))
+    except ValueError as exc:  # the grammar's own refusal, bytes that are no UTF-8, or a number too long for Python
+        raise Refused(f"the body cannot be read: {exc}") from exc
+
+
 def _kept_body(order: Order, copy: Path) -> Path | None:
     """The body copied to ``copy``. The title and that copy are judged: no copy stays of a refused one."""
     if order.body is not None:
@@ -163,6 +178,7 @@ def _kept_body(order: Order, copy: Path) -> Path | None:
     kept = None if order.body is None else copy
     try:
         refuse_text(order.title, kept)
+        _refuse_unread_sections(kept)
     except Refused as exc:
         copy.unlink(missing_ok=True)
         raise SpoolError(str(exc)) from exc

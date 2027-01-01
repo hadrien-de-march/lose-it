@@ -169,8 +169,13 @@ _claim_take_slot_lock() {
 # Split out of _claim_take_slot_lock for the size cap (#1489): it is that function's former trailing elif
 # chain, called as its last statement, so it answers through __r__claim_take_slot_lock.
 _claim_take_existing_lock() {
+  local elsewhere=""
   if [[ -f "$ld/token" ]] && [[ "$(cat "$ld/token")" == "$token" ]]; then
     _touch_heartbeat "$sname"
+    if _claim_lock_is_elsewhere; then
+      slot_skip_reasons+=("  - $sname: this session holds it at ${elsewhere}, in another pool root")
+      { __r__claim_take_slot_lock=0; return 0; }
+    fi
     reused_existing_claim=1
   elif _is_stale "$sname"; then
     local __r__claim_reclaim_stale_lock=''
@@ -181,6 +186,16 @@ _claim_take_existing_lock() {
     { __r__claim_take_slot_lock=0; return 0; }
   fi
   return 0
+}
+
+# 0, with the caller's `elsewhere` set, when this session's lock names an existing worktree of the same slot name in
+# ANOTHER pool root, or a path that cannot be read. Every pool root of a repository shares the slot locks, so reusing
+# that lock here would rename or drop the only thing that protects the other worktree, and the next claim there would
+# hand it to another session. A recorded worktree that is gone needs no lock: the slot is built here, as before.
+_claim_lock_is_elsewhere() {
+  [[ -e "$ld/worktree_path" ]] || return 1
+  _read_lock_field elsewhere "$ld/worktree_path" || { elsewhere="a path that cannot be read (above)"; return 0; }
+  [[ "${elsewhere##*/}" == "$sname" && -e "$elsewhere/.git" && ! "$elsewhere" -ef "${WORKTREE_ROOT}/${sname}" ]]
 }
 
 # Record why a slot held by another session is skipped

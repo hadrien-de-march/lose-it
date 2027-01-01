@@ -38,6 +38,8 @@ on:
 
 permissions:
   actions: write
+  # GitHub's note on a cancelled job: the proof that a run which still reads `queued` was cancelled.
+  checks: read
   contents: read
 
 concurrency:

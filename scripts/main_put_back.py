@@ -20,6 +20,8 @@ several commits in a row wrote anew (not seen when the change's own edit stands 
 A WANTED UNDO says so, one line for each commit: ``Undoes: <commit> <why>``, or git's own ``This reverts commit <id>``.
 The commit messages of the branch are read first, which needs no network, then the text of its open pull request. When
 that text cannot be read, a commit undone whole is refused until it can or a commit message says so.
+Where the base's ``pr_push.undo_declared_in`` is ``pull_request``, only an ``Undoes:`` line in the pull request's text
+counts: the text this push brings (``PR_PUSH_BODY_FILE``, set by the push queue), else the open one's.
 When git cannot be read nothing is refused: one ``WARN NOT JUDGED`` line names what failed and the push goes on.
 ``pr_push_static_preflight.py`` runs this as its check ``main_put_back`` and shows the ``WARN`` lines of a pass.
 Exit 0 pass or not judged, 1 refused; with ``--files``, 2 when unreadable.
@@ -28,6 +30,7 @@ Exit 0 pass or not judged, 1 refused; with ``--files``, 2 when unreadable.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -40,7 +43,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main_put_back_rows import undone_in_a_row, without_cycles  # noqa: E402 (path above)
-from main_put_back_words import CHECK, first, gone_back, refusal, unread  # noqa: E402
+from main_put_back_words import BODY_FILE_ENV, CHECK, first, gone_back, only_the_text, refusal, unread  # noqa: E402
 from pr_push_base_ref import BaseUnreadable, current_branch, open_pulls  # noqa: E402
 
 #: Measured in the reference consumer: the two losses undid work under 2 hours old; over 3,000 merges to 2026-12-25,
@@ -279,25 +282,34 @@ def edited_back(
     return found
 
 
-def pull_text(repo: Path) -> str:
-    """The text of the branch's open pull request, "" when there is none."""
+def pull_text(repo: Path, strict: bool) -> str:
+    """The text of the branch's open pull request, "" when there is none. ``strict``: first the one this push brings."""
+    if strict and (brought := os.environ.get(BODY_FILE_ENV)):
+        return Path(brought).read_text(encoding="utf-8").replace("\r\n", "\n")
     rows = open_pulls(repo, current_branch(repo))
     return "\n".join(str(row.get("body") or "") for row in rows if isinstance(row, dict)).replace("\r\n", "\n")
 
 
-def undeclared(whole: Sequence[Undone], text: str) -> tuple[list[Undone], str]:
-    """The undone commits that ``text`` does not name, and what is wrong with it."""
-    named = [line or reverts for line, reverts in UNDOES.findall(text)]
+def undeclared(whole: Sequence[Undone], text: str, strict: bool) -> tuple[list[Undone], str]:
+    """The undone commits that ``text`` does not name, and what is wrong with it. ``strict``: with a reason only."""
+    named = [line or reverts for line, reverts in UNDOES.findall(text) if line or not strict]
     other = [name for name in named if not any(item.commit.sha.startswith(name) for item in whole)]
     left = [item for item in whole if not any(item.commit.sha.startswith(name) for name in named)]
     return left, f"the text names {', '.join(other)}, which this change does not undo whole" if other else ""
 
 
-def left_unsaid(repo: Path, since: str, head: str, whole: Sequence[Undone]) -> tuple[list[Undone], str]:
-    """:func:`undeclared` over the commit messages, and over the pull request's text when they leave a commit out."""
-    text = _git(repo, "log", "--format=%B", f"{since}..{head}")
-    left, wrong = undeclared(whole, text)
-    return undeclared(whole, f"{text}\n{pull_text(repo)}") if left else (left, wrong)
+def left_unsaid(repo: Path, since: str, head: str, whole: Sequence[Undone], strict: bool) -> tuple[list[Undone], str]:
+    """:func:`undeclared` over the commit messages, and over the pull request's text when they leave a commit out.
+    ``strict``: over that text alone."""
+    text = "" if strict else _git(repo, "log", "--format=%B", f"{since}..{head}")
+    left, wrong = undeclared(whole, text, strict)
+    return undeclared(whole, f"{text}\n{pull_text(repo, strict)}", strict) if left else (left, wrong)
+
+
+def text_alone_counts(repo: Path, base: str) -> tuple[bool, str]:
+    """``pr_push.undo_declared_in`` as the base has it: no change can widen for itself where its undo may be said."""
+    held = _git(repo, "ls-tree", "--name-only", "--full-tree", base, "--", ".hstack.yaml").strip()
+    return only_the_text(_git(repo, "show", f"{base}:.hstack.yaml") if held else "", base)
 
 
 def told(
@@ -335,16 +347,18 @@ def judge(repo: Path, base: str, head: str, but: Sequence[str] | None) -> int:
     if but is not None:
         print("\0".join(gone_back([item for item in whole if not item.commit.sha.startswith(tuple(but))])), end="")
         return 0
+    strict, doubt = text_alone_counts(repo, base) if whole else (False, "")
     try:
-        left, wrong = left_unsaid(repo, since, head, whole)
-    except (BaseUnreadable, ValueError) as exc:
-        print(unread(whole, exc), file=sys.stderr)
+        left, wrong = left_unsaid(repo, since, head, whole, strict)
+    except (BaseUnreadable, OSError, ValueError) as exc:
+        print(unread(whole, exc, strict) + (f" ({doubt})" if doubt else ""), file=sys.stderr)
         return 1
     if left:
-        print(refusal(left, [item for item in whole if item not in left], since, wrong), file=sys.stderr)
+        wrong = "; ".join(said for said in (doubt, wrong) if said)
+        print(refusal(left, [item for item in whole if item not in left], since, wrong, strict), file=sys.stderr)
         return 1
     print(
-        "\n".join(f"WARN {line}" for line in told(repo, change, moved, commits, found))
+        "\n".join(f"WARN {line}" for line in [*filter(None, [doubt]), *told(repo, change, moved, commits, found)])
         or f"{CHECK}: no file went back to an older version of main's last {WINDOW_DAYS} days"
     )
     return 0

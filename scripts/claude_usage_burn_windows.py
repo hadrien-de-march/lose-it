@@ -56,11 +56,16 @@ def window_sessions(args: argparse.Namespace, hours: float, end: datetime) -> li
     return _sessions_json(agg, args.weights, labels)
 
 
+def _name(hours: float) -> str:
+    """The key of a window: ``3`` for 3.0, else every digit, so no two windows share one."""
+    return str(int(hours)) if float(hours).is_integer() else repr(float(hours))
+
+
 def cmd_windows(args: argparse.Namespace) -> int:
     end: datetime = args.now or datetime.now(UTC)
     widest_first = sorted(set(args.hours), reverse=True)
     try:
-        blocks = {f"{hours:g}": {"sessions": window_sessions(args, hours, end)} for hours in widest_first}
+        blocks = {_name(hours): {"sessions": window_sessions(args, hours, end)} for hours in widest_first}
     finally:  # what a refused run read is kept for the next one, and said, too
         cache = scanner.CACHE
         print("windows: " + ("no transcript cache: every line of every window was read" if cache is None else

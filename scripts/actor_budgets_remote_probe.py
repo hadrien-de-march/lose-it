@@ -12,7 +12,8 @@ past its age. What it adds is the per-actor split the Mac measure makes:
 * RAM: the ``anon`` bytes of the unit's cgroup ``memory.stat`` (its processes' own memory; the page cache its
   ``MemoryCurrent`` also counts is reclaimable, so it is left out); CPUs: its ``CPUUsageNSec`` growth over
   :data:`SAMPLE_SECONDS` divided by the elapsed time; disk: ``du -skx`` of its ``WorkingDirectory`` (the runner and
-  its ``_work`` tree), bounded by :data:`DU_SECONDS`;
+  its ``_work`` tree), bounded by :data:`DU_SECONDS`. A path that a running job removed during the walk
+  (:data:`VANISHED`) holds nothing, so a total that names no other fault stands;
 * ``other processes``: what the host uses beyond its runners (Docker job containers, system services), RAM only;
 * totals: the cores (and how many the whole box had in use over the sample), the RAM and the root file system, with no
   research floor (none is reserved on a CI box).
@@ -34,6 +35,9 @@ KIB = 1024
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 UNIT = re.compile(r"^actions\.runner\.(?P<repo>[^.]+)\.(?P<runner>.+)\.service$")
 OTHER = "other processes"
+#: What GNU ``du`` says of a path that was gone when it came to it; it goes on, ends with its total, and exits 1. Never
+#: its ``fts_read failed``, after which the walk stopped short.
+VANISHED = "^du: cannot \\(access\\|read directory\\) .*: No such file or directory$"
 #: The shell the host runs, read-only. Each line is ``<tag>\t<fields...>``; ``end`` proves the reading finished.
 PROBE = f"""set -u
 printf 'nproc\\t%s\\n' "$(nproc)"
@@ -73,8 +77,16 @@ for u in $units; do
   anon=
   if [ -n "$group" ]; then got "$u" memory.stat awk '/^anon /{{print $2}}' "/sys/fs/cgroup$group/memory.stat"; anon=$val
   elif [ "$grc" -eq 0 ]; then printf 'err\\t%s\\tmemory.stat\\tno ControlGroup, so no cgroup to read\\n' "$u"; fi
-  out=$(timeout {DU_SECONDS} du -skx -- "$dir" 2>&1); rc=$?
-  if [ "$rc" -eq 0 ]; then value=${{out%%[[:space:]]*}}; else value=$(printf '%s' "$out" | tr '\\t\\r\\n' '   '); fi
+  out=$(LC_ALL=C timeout {DU_SECONDS} du -skx -- "$dir" 2>"$diagnostic"); rc=$?
+  value=${{out%%[[:space:]]*}}
+  if [ "$rc" -eq 1 ] && [ -n "$value" ] && [ -s "$diagnostic" ]; then
+    grep -qv '{VANISHED}' "$diagnostic"; other=$?  # 1: every line was read and names a removed path
+    if [ "$other" -eq 1 ]; then rc=0
+    elif [ "$other" -gt 1 ]; then
+      printf 'grep exit %s: the lines of du were not checked\\n' "$other" >>"$diagnostic"
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then value=$(tr '\\t\\r\\n' '   ' <"$diagnostic"); fi
   printf 'unit\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$u" "$anon" "$dir" "$value" "$rc"
 done
 printf 'end\\n'

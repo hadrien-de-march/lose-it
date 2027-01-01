@@ -27,6 +27,7 @@ from disposition_evidence import DispositionError, merged_disposition
 
 from _deferral_theme_sections import ACTIONS_BOT_LOGINS
 from deferral_audit_fields import AuditError, _nullable_field, _unreadable
+from deferral_closure_batch import may_have_record
 from deferral_closure_fetch import (
     _closed_at_of,
     _event_id_of,
@@ -77,7 +78,7 @@ def classify_closure(repo: str, number: int, first_page: str | None = None) -> C
     if closure.kind in ACCOUNTED_FOR:
         return closure
     try:
-        proof = merged_disposition(_gh, repo, number)
+        proof = merged_disposition(_gh, repo, number) if may_have_record(first_page) else None
     except DispositionError as exc:
         raise AuditError(str(exc)) from exc
     if proof:

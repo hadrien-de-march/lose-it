@@ -33,6 +33,10 @@ parametrize id's own repr.
 """
 
 
+COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+"""A terminal colour code. A run that forces colour writes one right before ``FAILED`` and others inside the name.
+pytest escapes a control character of a parameter, so none of them belongs to a name."""
+
 LINE_BOUNDARY = "\r\n"
 """Characters that END a node-id scan whatever its bracket depth.
 
@@ -128,6 +132,7 @@ def _is_the_whole_entry(node_id: str) -> bool:
 
 def _entries(log_text: str) -> Iterator[tuple[str, str, str | None]]:
     """Each entry that names a test: the name, its whole line, and why the name cannot be trusted (else ``None``)."""
+    log_text = COLOUR.sub("", log_text)
     for match in FAILED_ANCHOR_RE.finditer(log_text):
         node_id, unterminated = _scan_node_id(log_text, match.end())
         if "::" not in node_id:

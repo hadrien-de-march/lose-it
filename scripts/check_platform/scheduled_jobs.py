@@ -9,10 +9,11 @@ launchd keeps no date of a job's last success, only a run count and the last exi
 with what the one before stored (``scheduled-jobs.json`` in the board's state folder): a count that moved with a good
 exit code is a new success, dated by the job's log when it was written since, else by this reading. After a gap longer
 than the job's limit only the log can date it, and a run in progress is writing that log: the board then waits for the
-run to end (:func:`_let_runs_end`).
+run to end (:func:`_let_runs_end`). A run can also take longer than the job's period: :func:`at_work`.
 
 * FAIL: a ``required`` job is not installed, a job is installed but not loaded, its last success is older than twice
-  its period (never under two hours), none was read for that long, or its newest run failed and none ever was;
+  its period (never under two hours), none was read for that long, or its newest run failed and none ever was. A run
+  in progress that began inside that limit has the same time again to end;
 * WARN: its newest run failed, inside that limit. Exit 75 is a deferral and changes nothing;
 * UNMEASURED: no success is dated yet and the limit has not passed since the first reading;
 * UNKNOWN: a plist, ``launchctl``, a job's log or the state file cannot be read. Without the state file
@@ -29,7 +30,8 @@ import re
 import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from check_platform import scheduled_jobs_config
@@ -48,6 +50,7 @@ STATE_ROW: Final = "scheduled_jobs/state"
 PREFIX: Final = "scheduled_job/"
 TARGET: Final = "every scheduled job of this repository can be read on this host"
 RUNS: Final = re.compile(r"^\truns = (\d+)", re.MULTILINE)
+PID: Final = re.compile(r"^\tpid = (\d+)", re.MULTILINE)
 #: ``launchctl print``: no such service.
 NOT_LOADED: Final = (3, 113)
 #: How often, and how many seconds apart, jobs caught in the middle of a run are looked at: 30 s at most in all.
@@ -55,7 +58,26 @@ LOOKS: Final = 10
 PAUSE: Final = 3.0
 
 
+def run_started(pid: int | None) -> datetime | str:
+    """When process ``pid`` of a run in progress started, in whole seconds, or as text why it cannot be read."""
+    if pid is None:
+        return "launchctl calls the job running and names no process"
+    try:
+        proc = run_command(["env", "LC_ALL=C", "TZ=UTC", "ps", "-o", "lstart=", "-p", str(pid)], timeout=30.0)
+        if proc.returncode != 0:
+            return f"ps of process {pid} exited {proc.returncode}: {proc.stderr.strip()[-99:] or 'it is gone'}"
+        return datetime.strptime(" ".join(proc.stdout.split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+    except (MeasureError, ValueError) as exc:
+        return f"ps of process {pid}: {exc}"
+
+
 def read_job(label: str) -> Reading:
+    """The reading a row is graded by: :func:`look_at`, and for a run in progress when it started."""
+    reading = look_at(label)
+    return replace(reading, started=run_started(reading.pid)) if reading.running else reading
+
+
+def look_at(label: str) -> Reading:
     """What launchd holds of ``label`` now; an answer without a run count raises."""
     program = shutil.which("launchctl")
     if program is None:
@@ -71,7 +93,8 @@ def read_job(label: str) -> Reading:
     if int(runs.group(1)) == 0:
         return Reading(True)
     last_exit, running = printed_last_run(proc.stdout, target)
-    return Reading(True, int(runs.group(1)), running, last_exit)
+    pid = PID.search(proc.stdout)
+    return Reading(True, int(runs.group(1)), running, last_exit, pid=int(pid.group(1)) if pid else None)
 
 
 def _hours(span: timedelta) -> str:
@@ -109,6 +132,22 @@ def grade(ctx: Context, job: Job, record: Record) -> Row:
     return Row(row_id, SECTION, status, said[:VALUE_CHARS], target, evidence, action)
 
 
+def at_work(ctx: Context, job: Job, record: Record, started: datetime | str | None) -> Row:
+    """The row of a loaded job whose run in progress began at ``started``. A job that is late only because that run is
+    not over PASSes: the run began within the limit of the last success and is itself no older than the limit. A run
+    that hangs, a newest run that failed and runs that only defer stay as graded. A start that cannot be read changes no
+    grade and is named in the evidence."""
+    row = grade(ctx, job, record)
+    if isinstance(started, str):
+        return replace(row, evidence=(*row.evidence, f"the start of its run in progress cannot be read: {started}"))
+    if started is None or row.status is not Status.FAIL or record.failed_exit is not None or not record.succeeded_at:
+        return row
+    if max(started - parse_instant(record.succeeded_at), ctx.now - started) > limit(job):
+        return row
+    said = f"a run is at work since {ctx.when(started)}; {row.value}"
+    return replace(row, status=Status.PASS, value=said[:VALUE_CHARS], action="")
+
+
 def _absent_row(label: str) -> Row:
     return Row(PREFIX + label, SECTION, Status.FAIL, "required, and not installed on this host: it never runs",
                "every job of scheduled_jobs.required is installed", (f"~/Library/LaunchAgents/{label}.plist",),
@@ -119,7 +158,7 @@ def _dated(ctx: Context, known: list[Job], readings: Mapping[str, Reading], sett
     """The rows that need the last board's readings: when each loaded job last succeeded."""
     records, undated = kept(ctx, known, readings, settings.ok_exits)
     return [unknown_row(PREFIX + job.label, SECTION, "the job's logs can be read", undated[job.label])
-            if job.label in undated else grade(ctx, job, records[job.label])
+            if job.label in undated else at_work(ctx, job, records[job.label], readings[job.label].started)
             for job in known if readings[job.label].loaded]
 
 
@@ -159,12 +198,13 @@ def _let_runs_end(ctx: Context, jobs: Sequence[Job], look: Callable[[Sequence[st
         pause(PAUSE)
 
 
-def _rows(ctx: Context, read: Callable[[str], Reading], pause: Callable[[float], None]) -> list[Row]:
+def _rows(ctx: Context, read: Callable[[str], Reading], look: Callable[[str], Reading],
+          pause: Callable[[float], None]) -> list[Row]:
     agents = ctx.home / "Library" / "LaunchAgents"
     settings = scheduled_jobs_config.load(ctx.repo_root / ".hstack.yaml")
     jobs, labels, unread = installed(agents, {ctx.repo_root, main_root(ctx)}, settings.period)
     failed: dict[str, MeasureError] = {}
-    _let_runs_end(ctx, jobs, lambda hidden: _read_each(hidden, read, failed), pause)
+    _let_runs_end(ctx, jobs, lambda hidden: _read_each(hidden, look, failed), pause)
     readings = _read_each([job.label for job in jobs], read, failed)
     rows = [unknown_row(PREFIX + label, SECTION, "launchctl says how the job's last run ended", exc)
             for label, exc in failed.items()]
@@ -178,9 +218,9 @@ def _rows(ctx: Context, read: Callable[[str], Reading], pause: Callable[[float],
     return rows or [Row(ROW, SECTION, Status.NA, "no scheduled job of this repository on this host", TARGET)]
 
 
-def collect(ctx: Context, *, read: Callable[[str], Reading] = read_job,
+def collect(ctx: Context, *, read: Callable[[str], Reading] = read_job, look: Callable[[str], Reading] = look_at,
             system: Callable[[], str] = platform.system, pause: Callable[[float], None] = time.sleep) -> list[Row]:
     if ctx.offline or system() != "Darwin":
         why = "offline: launchd is not read" if ctx.offline else f"launchd is macOS only; this host is {system()}"
         return [Row(ROW, SECTION, Status.NA, why, TARGET)]
-    return guarded(ROW, SECTION, TARGET, lambda: _rows(ctx, read, pause))
+    return guarded(ROW, SECTION, TARGET, lambda: _rows(ctx, read, look, pause))

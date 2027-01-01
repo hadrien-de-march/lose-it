@@ -174,7 +174,7 @@ def check_union(path: str, merged: Split, base: Split, ours: Split, theirs: Spli
     want = expected_keys(base, ours, theirs)
     missing, extra = sorted(want - set(keys)), sorted(set(keys) - want)
     if missing or extra:
-        raise MergeRefusedError(f"{path}: the merged file dropped {missing} and/or invented {extra}; nothing is pushed")
+        raise MergeRefusedError(f"{path}: the merged file dropped {missing} and/or invented {extra}; nothing is kept")
     sides: dict[str, set[str]] = {}
     for block in (*ours.blocks, *theirs.blocks):
         sides.setdefault(block.key, set()).add(block.text.rstrip("\n"))

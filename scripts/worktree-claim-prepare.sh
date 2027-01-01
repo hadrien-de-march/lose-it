@@ -71,7 +71,7 @@ _claim_prepare_fresh_claim() {
   #     on the same poisoned slot and hit the identical failure
   #     indefinitely (hstack#185). Quarantining keeps the pool
   #     productive while preserving forensic breadcrumbs.
-  if [[ "$reused_existing_claim" -eq 0 ]] && [[ -d "$wt_path/.git" || -f "$wt_path/.git" ]]; then
+  if _claim_slot_needs_reset && [[ -d "$wt_path/.git" || -f "$wt_path/.git" ]]; then
     reset_err="${TMPDIR:-/tmp}/hstack-wt-reset-$$.err"
 
     # Pre-reset safety probe (hstack#185). If the worktree already

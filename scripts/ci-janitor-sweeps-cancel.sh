@@ -3,10 +3,11 @@
 # Sourced by ci-janitor-sweeps.sh at this point of the run (split for the size cap, #1489); it runs in
 # that shell: same variables, options and traps. Not executable on its own.
 
-# janitor_cancel_run <run_id> <context> [held] — cancel a workflow run,
-# tolerating the two-layer race. Returns 0 when the run was cancelled by US
+# janitor_cancel_run <run_id> <context> [held] [run_facts] — cancel a workflow run,
+# tolerating the two-layer race. Returns 0 when the run was ended by US
 # (caller counts it), 1 when the run had ALREADY finished or the failure is
-# tolerated (benign race / GitHub phantom — logged, caller must NOT count it).
+# tolerated (benign race / GitHub phantom — logged, caller must NOT count it),
+# 4 when GitHub refused cancel and force-cancel of an old queued run (_force_cancel_listed).
 # Any other failure exits 1 LOUD, with the context naming the sweep, run, and
 # heads involved (#4437: never count an unconfirmed cancel; never hide a real
 # cancel failure).
@@ -20,7 +21,7 @@
 # proof: confirm the completed readback and escalate to force-cancel while the
 # run is still live.
 janitor_cancel_run() {
-  local run_id="$1" context="$2" held="${3:-}"
+  local run_id="$1" context="$2" held="${3:-}" run_facts="${4:-}"
   local cancel_err run_state
   if [[ -n "${DRY_RUN}" ]]; then
     echo "DRY-RUN: would cancel run ${run_id} (${context})"
@@ -39,11 +40,9 @@ janitor_cancel_run() {
     rm -f "${cancel_err}"
     exit 1
   fi
-  if [[ "${run_state%% *}" == "completed" ]]; then
-    echo "no-op: run ${run_id} (${context}) already completed (status/conclusion: ${run_state}) — concurrent janitor layer or the run itself beat this cancel"
-    rm -f "${cancel_err}"
-    return 1
-  fi
+  local __r__cancel_run_over=''
+  _cancel_run_over
+  [[ -z "$__r__cancel_run_over" ]] || return "$__r__cancel_run_over"
   local __r__cancel_phantom_escalate=''
   _cancel_phantom_escalate
   [[ -z "$__r__cancel_phantom_escalate" ]] || return "$__r__cancel_phantom_escalate"
@@ -110,12 +109,15 @@ janitor_refresh_held() {
 #     auth/rate-limit/network error or null-like body must never authorize a
 #     cancel on unknown live state -> count probe_indeterminate, return 1 (fail
 #     closed, skip the row). Mirrors the first branch probe taxonomy exactly.
+# Sets branch_still_gone=1 when this last look was a 404, else empties it.
 # Reads globals run_id/run_sha/run_branch_repo/run_branch_uri/run_branch/
 # run_status/run_head_repo/REPO/probe_err; may bump probe_indeterminate.
 janitor_reconfirm_branch_stale() {
   local reconfirm_sha
+  branch_still_gone=""
   if ! reconfirm_sha="$(gh api "repos/${run_branch_repo}/branches/${run_branch_uri}" --jq .commit.sha 2>"${probe_err}")"; then
     if grep -q "HTTP 404" "${probe_err}"; then
+      branch_still_gone=1
       return 0
     fi
     printf 'ci-janitor: sweep-1 pre-cancel branch re-probe FAILED for run %s (branch %s:%s, %s) — NOT a proven 404, so the cancel is SKIPPED (a transient auth/rate-limit/network error must never authorize cancelling a possibly-current run); gh diagnostic: %s\n' \
@@ -168,11 +170,11 @@ janitor_reconfirm_branch_stale() {
 # rerun from one an agent or sweep 2 submitted on the PR head BEFORE it merged:
 # the Actions API records no requester. The order can be proven instead: the
 # attempt start against the exact-head PR merge instant, both read from the
-# API by ci_janitor_post_merge.py. Proven pre-merge -> reap. Proven post-merge,
-# or not proven at all (no single exact-head PR, a PR closed unmerged, an
-# equal-second stamp, a read fault) -> the bounded idle grace below, as before:
-# an unproven order never authorises the early reap, and never blocks the
-# stale-line reap either.
+# API by ci_janitor_post_merge.py. Proven pre-merge -> reap. Proven post-merge
+# -> the bounded idle grace below. Not proven (no single exact-head PR, a PR
+# closed unmerged, an equal-second stamp, a read fault) -> never the early reap;
+# and on a DELETED branch no stale-line reap either: past that line the run is
+# kept, and the tick is red so that a person looks at it.
 
 #: The workflow sweep 1 enumerates (its listing's `.path` filter names it too).
 JANITOR_SWEEP1_WORKFLOW_PATH=".github/workflows/ci.yml"
@@ -240,43 +242,32 @@ janitor_attempt_idle_decision() {
     "${run_attempt}" "${idle}" "${stale_line}"
 }
 
-# janitor_premerge_retry_reason <run_id> <run_attempt> <attempt_started_at>
-#   <run_sha> <run_branch>
-# — echo the reason and return 0 when ci_janitor_post_merge.py PROVES the
-#   attempt started before its PR merged; return 1 otherwise, naming on stderr
-#   why the order stays unproven or post-merge (the idle rule then decides).
-janitor_premerge_retry_reason() {
+# janitor_merge_order <run_id> <run_attempt> <attempt_started_at> <run_sha> <run_branch>
+# — echo ci_janitor_post_merge.py's `premerge|<why>`, `postmerge|<why>` or
+#   `unproven|<why>`. A helper that fails or prints anything else proves
+#   nothing: `unproven|`, with what it said. Always returns 0.
+janitor_merge_order() {
   local order
   if ! order="$(python3 "${SWEEPS_DIR}/ci_janitor_post_merge.py" "${REPO}" "$1" "$2" "$3" "$4" "$5" \
       "${JANITOR_SWEEP1_WORKFLOW_PATH}" 2>&1)"; then
-    printf 'ci-janitor: sweep-1 run %s: the post-merge order helper failed: %s; judging the attempt by its idle rule\n' \
-      "$1" "$(printf '%s' "${order}" | tr '\n' ' ')" >&2
-    return 1
+    order="unproven|the post-merge order helper failed: ${order}"
   fi
   case "${order}" in
-    "premerge|"*)
-      printf 'pre-merge retry: %s' "${order#premerge|}"
-      return 0
-      ;;
-    "postmerge|"* | "unproven|"*)
-      printf 'ci-janitor: sweep-1 run %s attempt %s: %s; judging the attempt by its idle rule\n' "$1" "$2" "${order}" >&2
-      return 1
-      ;;
+    "premerge|"* | "postmerge|"* | "unproven|"*) ;;
+    *) order="unproven|the post-merge order helper printed the unknown token ${order}" ;;
   esac
-  printf 'ci-janitor: sweep-1 run %s: the post-merge order helper printed the unknown token %q; judging the attempt by its idle rule\n' \
-    "$1" "${order}" >&2
-  return 1
+  printf '%s' "${order}" | tr '\n' ' '
 }
 
 # janitor_abandoned_run_decision <run_id> <run_sha> <run_attempt>
-#   <attempt_started_at> <display_title> <run_branch>
+#   <attempt_started_at> <display_title> <run_branch> <branch_deleted|prs_closed>
 # — echo `reap|<why>`, `grace|<idle_seconds>|<stale_line>` or
-#   `indeterminate|<cause>` for a run already shown orphaned (branch 404 or
-#   every PR closed). ALWAYS returns 0: the token is the decision, and the
+#   `indeterminate|<cause>` for a run already shown orphaned; the last argument
+#   names what showed it. ALWAYS returns 0: the token is the decision, and the
 #   sweep-1 call site is not a condition (a non-zero return would end the tick).
 janitor_abandoned_run_decision() {
   local run_id="$1" run_sha="$2" run_attempt="$3" attempt_started_at="$4" display_title="$5" run_branch="$6"
-  local attempt_epoch jobs_epoch stale_line premerge
+  local orphan="$7" attempt_epoch order
   if [[ ! "${run_attempt}" =~ ^[1-9][0-9]*$ ]]; then
     printf 'indeterminate|unusable run_attempt %q' "${run_attempt}"
     return 0
@@ -291,11 +282,25 @@ janitor_abandoned_run_decision() {
   fi
   # Only a rerun (attempt >= 2) reaches the pre-merge proof: attempt 1 returned
   # above, so the early reap never cuts the idle rule short for it (hstack#5331).
-  if premerge="$(janitor_premerge_retry_reason "${run_id}" "${run_attempt}" "${attempt_started_at}" \
-      "${run_sha}" "${run_branch}")"; then
-    printf 'reap|%s' "${premerge}"
+  order="$(janitor_merge_order "${run_id}" "${run_attempt}" "${attempt_started_at}" "${run_sha}" "${run_branch}")"
+  if [[ "${order}" == "premerge|"* ]]; then
+    printf 'reap|pre-merge retry: %s' "${order#premerge|}"
     return 0
   fi
+  printf 'ci-janitor: sweep-1 run %s attempt %s: %s; judging the attempt by its idle rule\n' \
+    "${run_id}" "${run_attempt}" "${order}" >&2
+  janitor_idle_orphan_decision "${run_id}" "${run_sha}" "${run_attempt}" "${attempt_epoch}" "${display_title}" \
+    "${orphan}" "${order}"
+}
+
+# janitor_idle_orphan_decision <run_id> <run_sha> <run_attempt> <attempt_epoch>
+#   <display_title> <branch_deleted|prs_closed> <merge_order>
+# — the idle rule's token for a rerun not proven pre-merge. One reap is withheld:
+#   on a deleted branch, with the order unproven, an idle rerun is
+#   `indeterminate`. A moving one keeps its grace, and the next tick asks again.
+janitor_idle_orphan_decision() {
+  local run_id="$1" run_sha="$2" run_attempt="$3" attempt_epoch="$4" display_title="$5" orphan="$6" order="$7"
+  local jobs_epoch stale_line decision
   if ! jobs_epoch="$(janitor_attempt_jobs_epoch "${run_id}")"; then
     printf 'indeterminate|%s' "${jobs_epoch}"
     return 0
@@ -304,20 +309,26 @@ janitor_abandoned_run_decision() {
     printf 'indeterminate|%s' "${stale_line}"
     return 0
   fi
-  janitor_attempt_idle_decision "${attempt_epoch}" "${jobs_epoch}" "${stale_line}" "${run_attempt}"
+  decision="$(janitor_attempt_idle_decision "${attempt_epoch}" "${jobs_epoch}" "${stale_line}" "${run_attempt}")"
+  if [[ "${orphan}" == "branch_deleted" && "${order}" == "unproven|"* && "${decision}" == "reap|"* ]]; then
+    printf 'indeterminate|merge order not proven (%s); %s; kept: cancel it by hand if nobody needs it' \
+      "${order#unproven|}" "${decision#reap|}"
+    return 0
+  fi
+  printf '%s' "${decision}"
 }
 
-# janitor_sweep1_orphan_gate <why>
+# janitor_sweep1_orphan_gate <why> <branch_deleted|prs_closed>
 # — ask janitor_abandoned_run_decision about the CURRENT sweep-1 row (globals
 #   run_id/run_sha/run_branch/run_status/run_attempt/run_attempt_started/run_title) that
 #   <why> already names as orphaned. Returns 0 when it may be cancelled (and
 #   sets orphan_reap_reason); returns 1 after saying why not, counting a grace
-#   in rerun_grace and an unreadable attempt in probe_indeterminate. An unknown
-#   token is FATAL: explicit dispatch only, never a default-case guess.
+#   in rerun_grace; an undecided attempt is one skipped(indeterminate) ledger row
+#   and counts in probe_indeterminate. An unknown token is FATAL.
 janitor_sweep1_orphan_gate() {
   local why="$1" decision
   decision="$(janitor_abandoned_run_decision "${run_id}" "${run_sha}" "${run_attempt}" \
-    "${run_attempt_started}" "${run_title}" "${run_branch}")"
+    "${run_attempt_started}" "${run_title}" "${run_branch}" "$2")"
   case "${decision}" in
     "reap|"*)
       orphan_reap_reason="${decision#reap|}"
@@ -329,8 +340,9 @@ janitor_sweep1_orphan_gate() {
       rerun_grace=$((rerun_grace + 1))
       ;;
     "indeterminate|"*)
-      printf 'ci-janitor: sweep-1 rerun-grace decision INDETERMINATE for run %s (%s, %s, attempt %q): %s — NOT cancelling; an unreadable attempt identity must never read as abandoned\n' \
+      printf 'ci-janitor: sweep-1 rerun-grace decision INDETERMINATE for run %s (%s, %s, attempt %q): %s — NOT cancelling; a run not proven abandoned is never cancelled\n' \
         "${run_id}" "${why}" "${run_status}" "${run_attempt}" "${decision#indeterminate|}" >&2
+      janitor_record superseded skipped indeterminate
       probe_indeterminate=$((probe_indeterminate + 1))
       ;;
     *)

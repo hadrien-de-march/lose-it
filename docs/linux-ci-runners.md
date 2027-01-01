@@ -37,6 +37,8 @@ python3 scripts/linux_runner_inventory.py list <inventory> --role ci
 bash scripts/provision-linux-ci-runner.sh <host>                 # full build
 bash scripts/provision-linux-ci-runner.sh --verify-only <host>   # assert, change nothing
 bash scripts/provision-linux-ci-runner.sh --guards-only <host>   # (re)install the box guards only
+bash scripts/provision-linux-ci-runner.sh --liveness-only <host> # of the guards, the runner watchdog only
+bash scripts/provision-linux-ci-runner.sh --janitors-only <host> # of the guards, the disk janitor only
 ```
 
 The target needs working root ssh and a hostname matching `<host>`; the script
@@ -303,7 +305,7 @@ path as "would remove", with its size.
 
 | Step | What it gives back | What must be proven first |
 | --- | --- | --- |
-| `scripts/ci_host_leaked_stacks.py`, every tick | containers of a finished remote test run (`<slug>-agent-pytest[-<lane>]-<run id>-<attempt>[-app]`), the untagged images only they ran from, then every dangling anonymous volume, theirs included | GitHub reads the run `completed`; every container, and every volume, is older than 8 h; no process on the box carries the run's id. One unreadable run removes nothing |
+| `scripts/ci_host_leaked_stacks.py`, every tick | containers of a finished remote test run (`<slug>-agent-pytest[-<lane>]-<run id>-<attempt>[-app]`), the untagged images only they ran from, then every dangling anonymous volume, theirs included | GitHub reads the run `completed`; every container is older than 30 min, every volume than 8 h; no process on the box carries the run's id. One unreadable run removes nothing |
 | `scripts/ci_host_reclaim.py`, only below `free_floor_mib` | `bin.<v>`/`externals.<v>` older than the version the listener runs, `_diag` files older than 7 days, superseded `uv` and `Python` versions, the bytecode caches | the runner is on no job, by the box's processes AND GitHub's busy flag; nothing holds the path (process, open file, container mount), a log's included. A tool cache also waits 30 min after the last job |
 
 The version a listener runs from, a staged newer version, the newest `_diag`
@@ -407,8 +409,8 @@ out of root's shell, and it refuses to run without it.
 ```bash
 # 1. The account, its host lock and its tokens file; no listener.
 ssh root@<review-box> 'mkdir -p /root/hstack-review-install'
-scp scripts/install-review-box.sh scripts/review_box_*.py scripts/ci-host-semaphore.py \
-    scripts/ci_host_semaphore_part0?.py root@<review-box>:/root/hstack-review-install/
+scp scripts/install-review-box.sh scripts/review_box_*.py scripts/runner_log_rules.py \
+    scripts/ci-host-semaphore.py scripts/ci_host_semaphore_part0?.py root@<review-box>:/root/hstack-review-install/
 ssh root@<review-box> '/root/hstack-review-install/install-review-box.sh install --host <review-box> --slots 3'
 
 # 2. The three reviewer logins, by the operator, as the account.

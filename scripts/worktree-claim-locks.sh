@@ -253,9 +253,11 @@ _is_stale() {
 }
 
 _touch_heartbeat() {
-  local sname="$1"
-  local hb="$(_heartbeat_file "$sname")"
-  [[ -f "$hb" ]] && touch "$hb"
+  # A heartbeat file that is gone is written again. Nothing ever reads it, only its time, so a cleaner of old /tmp
+  # files can take it while the rest of the lock stays, and a lock without it reads stale whatever its owner does.
+  local ld
+  ld="$(_lock_dir "$1")"
+  [[ -d "$ld" ]] && touch "$ld/heartbeat"
 }
 
 _auto_heartbeat() {

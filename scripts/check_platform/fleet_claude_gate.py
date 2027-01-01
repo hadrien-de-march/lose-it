@@ -18,9 +18,11 @@ added at the end:
   release carrying the gate; unset: nobody is ready by version) AND its review script is not in ``sync_exclude``;
   OR its default-branch head carries a passing ``claude-review-gate-adoption`` status whose script blob is the
   blob of the review script at that head (a changed script makes it stale) and whose ledger is the fleet ledger.
-  The board's own repository is judged on that status only: it is never exempt. While its head carries none yet (the
-  check runs for a minute or two after each push), the newest status of the :data:`~.fleet_claude_gate_reads.LOOKBACK`
-  commits before it is judged by the same rule: it holds only for the same script blob, and a failed one still fails.
+  The board's own repository is judged on that status only: it is never exempt. While the head carries none yet (the
+  check runs for a minute or two after each push, and a newer push replaces a waiting one), the newest status of the
+  :data:`~.fleet_claude_gate_reads.LOOKBACK` commits before it is judged by the same rule: it holds only for the same
+  script blob, and a failed one still fails. That holds for the board's own repository and for a consumer whose review
+  script is its own. A consumer with hstack's script is judged on its head alone, which spares ten calls for each.
 
 Grades: Claude in rotation and ready PASS; Claude in rotation and not ready FAIL; no Claude and ready PASS ("Claude
 may be restored"); no Claude and not ready WARN ("safe now, NOT ready"); any failed read UNKNOWN, never safe nor
@@ -112,6 +114,12 @@ def excluded_by(entries: tuple[str, ...], path: str) -> str | None:
                  or (entry.endswith("/**") and path.startswith(entry[:-2]))), None)
 
 
+def own_script(config: reads.RepoConfig) -> str | None:
+    """The ``sync_exclude`` entry that makes the review script the repository's own; ``None`` when hstack renders it."""
+    paths = ("templates/ci/agent-review.sh", *(f"{folder}/{reads.REVIEW_SCRIPT}" for folder in reads.REVIEW_DIRS))
+    return next((entry for path in paths if (entry := excluded_by(config.sync_exclude, path))), None)
+
+
 def version_fault(config: reads.RepoConfig, fleet_: Fleet) -> tuple[str, str] | None:
     if fleet_.gate_release is None:
         return ("gate release not recorded (review.claude_grants.gate_release of the board's .hstack.yaml)",
@@ -120,11 +128,8 @@ def version_fault(config: reads.RepoConfig, fleet_: Fleet) -> tuple[str, str] | 
         pin = _shown(config.pin) if config.pin else "nothing"
         return (f"it pins {pin}, below the gate release {_shown(fleet_.gate_release)}",
                 f"sync it to hstack {_shown(fleet_.gate_release)} or later and merge the sync PR")
-    for path in ("templates/ci/agent-review.sh", *(f"{d}/{reads.REVIEW_SCRIPT}" for d in reads.REVIEW_DIRS)):
-        entry = excluded_by(config.sync_exclude, path)
-        if entry:
-            return f"its review script is its own (sync_exclude {entry})", ADOPT_ACTION
-    return None
+    entry = own_script(config)
+    return (f"its review script is its own (sync_exclude {entry})", ADOPT_ACTION) if entry else None
 
 
 def adoption_fault(evidence: reads.Adoption, fleet_: Fleet) -> tuple[str, str] | None:
@@ -203,7 +208,7 @@ def _consumer(ctx: Context, consumer: Consumer) -> FleetGateRow:
     runner = owner_runner(ctx.repo.split("/", 1)[0], repo)
     config = reads.consumer_config(ctx, repo)
     ready = readiness(ledger_fault(repo, config, fleet_), version_fault(config, fleet_),
-                      lambda: reads.adoption(ctx, repo, runner), fleet_)
+                      lambda: reads.adoption(ctx, repo, runner, reads.LOOKBACK if own_script(config) else 0), fleet_)
     return grade(repo.rsplit("/", 1)[-1], reads.rotation(ctx, repo, runner), ready)
 
 

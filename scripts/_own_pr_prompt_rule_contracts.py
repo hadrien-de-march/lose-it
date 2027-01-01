@@ -171,7 +171,7 @@ RULE_CONTRACT: tuple[tuple[str, str], ...] = (
     ),
     (
         "review-block-cancel-expectation",
-        r"ci-review-block-cancel",
+        r"No workflow that hstack renders cancels them[^\n]*ci-review-block-cancel\.sh",
     ),
     (
         "exact-job-rerun-only",

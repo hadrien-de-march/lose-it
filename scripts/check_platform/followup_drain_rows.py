@@ -172,7 +172,8 @@ def _cost_target(settings: Settings) -> str:
 def _cost_row(ctx: Context, settings: Settings, reading: Reading, flow: Flow | None, first: datetime | None) -> Row:
     """What a closed section cost, measured; else the estimate, which says why it is one."""
     target = _cost_target(settings)
-    if not any((ctx.home / ".claude" / "projects").glob("**/*.jsonl")):  # before any question to GitHub
+    named = (ctx.home / ".claude" / "projects").glob("**/*.jsonl")
+    if not any(path.is_file() for path in named):  # before any question to GitHub; a folder may have such a name too
         return Row(COST_ROW, SECTION, Status.UNMEASURED, "no session transcripts on this machine", target, (),
                    "run the board where the sessions run: what a follow-up cost is read in their transcripts")
     found = followup_cost.measure(ctx)

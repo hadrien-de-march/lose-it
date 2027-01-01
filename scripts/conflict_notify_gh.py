@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 import conflict_notice as cn
-from gh_backoff import AMBIGUOUS_MARKERS, PRIMARY_MARKERS, SECONDARY_MARKERS
+from gh_quota_deferral import GITHUB_SPENT
 
 #: ``(argv after the gh binary, stdin)`` -> stdout; raises :class:`GhError` on a non-zero exit.
 GhCall = Callable[[Sequence[str], "str | None"], str]
@@ -32,8 +32,6 @@ GH_TIMEOUT_SECONDS: Final = 120
 #: How the gh wrapper's quota floor words a refusal (exit 75), also when a helper quotes it in its own failure.
 REFUSED: Final = re.compile(r"hstack/gh: QUOTA (FLOOR|UNKNOWN) - ")
 RESET_IN: Final = re.compile(r"\(in (\d+) s\)")
-#: The same words as ``gh_quota_deferral.GITHUB_SPENT``; a test holds the two equal.
-GITHUB_SPENT: Final = (*SECONDARY_MARKERS, *AMBIGUOUS_MARKERS, *PRIMARY_MARKERS, "rate_limited")
 
 
 class GhError(RuntimeError):

@@ -25,6 +25,12 @@ from claude_usage_burn_model import BurnError, Call
 
 MARK = b'"ownerAccountUuid"'
 STAMP = b'"timestamp"'
+#: How many lines naming a time are held before the last time among them is read: decoding each line of a large session
+#: would take minutes.
+STAMPED_LINES = 32
+#: Part of each kept file's name. A new value has every session read in full again, so no login time that an older
+#: rule placed wrongly stays in use.
+KEPT_RULE = b"2:"
 Timeline = list[tuple[float, str]]
 
 
@@ -57,7 +63,7 @@ class Kept:
 
 def _kept_file(path: Path) -> Path | None:
     """Where ``path``'s logins are kept: in the scan's own cache directory, nowhere while that cache is off."""
-    name = f"{OWNERS_PREFIX}{blake2b(os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
+    name = f"{OWNERS_PREFIX}{blake2b(KEPT_RULE + os.fsencode(str(path)), digest_size=16).hexdigest()}.json"
     return None if scan.CACHE is None else scan.CACHE.directory / name
 
 
@@ -89,28 +95,36 @@ def _save(where: Path, kept: Kept) -> None:
         note(f"the logins could not be kept in {where} ({type(exc).__name__}: {exc})")
 
 
+def _last_instant(stamped: list[bytes], known: float | None) -> float | None:
+    """The time of the last of ``stamped`` that has one of its own, else ``known``: a ``file-history-snapshot`` line
+    holds its time only inside its snapshot, so the line above it is asked."""
+    return next((at for raw in reversed(stamped) if (at := _instant(raw)) is not None), known)
+
+
 def _advance(handle: BinaryIO, kept: Kept) -> None:
     """Read the complete lines after ``kept.consumed`` into ``kept``; a line still being written waits."""
     handle.seek(kept.consumed)
-    before = b""
+    stamped: list[bytes] = []
     for raw in handle:
         if not raw.endswith(b"\n"):
             break
         kept.consumed += len(raw)
         if MARK in raw and (owner := _field(raw, "ownerAccountUuid")):
             if not kept.found or kept.found[-1][1] != owner:
-                at = _instant(before) if before else kept.last
+                at = _last_instant(stamped, kept.last)
                 kept.found.append((at if at is not None else (kept.found[-1][0] if kept.found else 0.0), owner))
         elif STAMP in raw:
-            before = raw
-    if before and (at := _instant(before)) is not None:
-        kept.last = at
+            if len(stamped) == STAMPED_LINES:
+                kept.last = _last_instant(stamped, kept.last)
+                stamped.clear()
+            stamped.append(raw)
+    kept.last = _last_instant(stamped, kept.last)
 
 
 def timeline(path: Path, *, advance: Callable[[BinaryIO, Kept], None] = _advance) -> Timeline:
     """(from when, account id) at each change of login of one session. An owner line carries no time of its own: it
-    takes the time of the line before it, which was still the earlier login's, and the first owner also covers
-    everything above it. A session of several hundred MB is read once; after that, only what it added."""
+    takes that of the last line before it that has one, which was still the earlier login's, and the first owner also
+    covers everything above it. A session of several hundred MB is read once; after that, only what it added."""
     where = _kept_file(path)
     try:
         with path.open("rb") as handle:

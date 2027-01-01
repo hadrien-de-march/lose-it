@@ -32,8 +32,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from deploy_evidence_config import EvidenceConfig
-from deploy_evidence_deadline import before_each_call, pause, remaining
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_config import EvidenceConfig  # noqa: E402
+from deploy_evidence_deadline import before_each_call, pause, remaining  # noqa: E402
 
 #: The folder, under the gate's ``state_dir``, that holds the two lock files.
 WALKS_DIR_NAME = "deploy-evidence-walks"

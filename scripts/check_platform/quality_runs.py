@@ -9,6 +9,7 @@ repository has its own gate, whose decision module need not be this group's.
 from __future__ import annotations
 
 import re
+import sys
 from types import ModuleType
 
 from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list
@@ -30,13 +31,11 @@ def _decide_module() -> ModuleType:
     return ensure_exact_quality_decide
 
 
-def runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
-    """Every listed quality run of a counted event under the commit it tested, newest first."""
+def _listed(ctx: Context, where: str) -> dict[str, list[dict[str, object]]]:
+    """Every quality run of a counted event in ONE listing, under the commit it tested, newest first."""
     workflow, by_head = ctx.evidence.quality_workflow, _by_head(ctx)
     prefix, _, suffix = ctx.evidence.quality_run_title.partition("{sha}")
     tested_sha = re.compile(re.escape(prefix) + "([0-9a-f]{40})" + re.escape(suffix))
-    # A run on a tag is listed under the tag's name, never under the branch's.
-    where = "" if by_head else f"branch={ctx.evidence.branch}&"
     path = f"repos/{ctx.repo}/actions/workflows/{workflow}/runs?{where}per_page={RUN_PAGE}"
     out: dict[str, list[dict[str, object]]] = {}
     for run in as_list(ctx.gh.json(path, jq=RUNS_JQ, ttl=TTL_LIVE_SECONDS), f"{workflow} runs"):
@@ -45,6 +44,27 @@ def runs_by_sha(ctx: Context) -> dict[str, list[dict[str, object]]]:
         if tested and run.get("event") in ctx.evidence.quality_run_events:
             out.setdefault(str(tested), []).append(run)
     return out
+
+
+def runs_by_sha(ctx: Context, tip: str) -> dict[str, list[dict[str, object]]]:
+    """The newest quality runs under the commit each tested, newest first, those of ``tip`` included.
+
+    GitHub can leave runs out of a list and still answer as usual. On 2026-12-30 one list lacked at least 99 runs of two
+    days, the newest 39 among them, and a tip with a green run read as never checked. So a tip with no run in the list
+    is asked for by its own commit, one call more, and what that finds counts like any other run, a red one too. Both
+    questions name the same branch, and a failed one fails the reading: no answer is not "no run".
+    """
+    # A run on a tag is listed under the tag's name, never under the branch's.
+    where = "" if _by_head(ctx) else f"branch={ctx.evidence.branch}&"
+    found = _listed(ctx, where)
+    if tip in found:
+        return found
+    own = _listed(ctx, f"{where}head_sha={tip}&").get(tip, [])
+    if own:
+        print(f"check-platform: quality reading: GitHub's list of {ctx.evidence.quality_workflow} runs leaves out the "
+              f"{len(own)} on the tip {tip[:9]}; asked for by that commit, they count", file=sys.stderr)
+        found[tip] = own
+    return found
 
 
 def quality_job_green(ctx: Context, sha: str, run: dict[str, object]) -> bool:

@@ -64,9 +64,11 @@ def _options(valued: str, more: str = "") -> str:
     return r"(?:\s+(?:-[" + valued + r"]\s+" + _WORD + r"|-(?![" + valued + r"](?:\s|$))" + _WORD + more + r"))*"
 
 
-#: ``perl -e '...; exec @ARGV'``, which starts the words after its text. ``-n`` and ``-p`` read files instead.
+#: ``perl -e '...; exec @ARGV'``, which starts the words after its text, also with a block that names the first of them.
+#: ``exec "cat", @ARGV`` starts cat. ``-n`` and ``-p`` read files instead.
 _PERL = r"perl\s+-(?!\w*(?-i:[np]))\w*e\s+(?:" + "|".join(
-    quote + r"(?:[^" + quote + r"\n]*;)?\s*exec\b[^;" + quote + r"\n]*@ARGV[^;" + quote + r"\n]*;?\s*" + quote
+    quote + r"(?:[^" + quote + r"\n]*;)?\s*exec\s*(?:\{[^{}" + quote + r"\n]*\}\s*)?\(?\s*@ARGV[^;" + quote
+    + r"\n]*;?\s*" + quote
     for quote in "\"'") + r")(?:\s+[\d.]+)?"
 #: The programs that start another one, each with the words it takes itself. The next word IS the program: ``nice git
 #: diff <script>`` is git.
@@ -78,9 +80,9 @@ _LAUNCHERS = (
 #: What may stand before a program: keywords, assignments, launchers.
 _BEFORE = r"(?:(?:if|then|elif|else|do|while|until|!|\{)\s+|\w+=" + _PIECE + r"*\s+)*" + _LAUNCHERS
 #: A shell and the options with which it runs what follows: ``-n``, alone or among other letters, and ``-o noexec`` only
-#: read it.
+#: read it, and with ``-s`` the commands come from stdin.
 _SHELL_START = (
-    r"(?:" + _PIECE + r"*/)?(?:ba|z)?sh\s+(?:(?:-(?!\w*(?-i:[nc]))(?:\w*(?-i:o)\s+(?!noexec\b)\w+|\w+)"
+    r"(?:" + _PIECE + r"*/)?(?:ba|z)?sh\s+(?:(?:-(?!\w*(?-i:[ncs]))(?:\w*(?-i:o)\s+(?!noexec\b)\w+|\w+)"
     r"|--(?:login|no\w+|posix))\s+)*"
 )
 #: Where a program stands: at the start of a command, or of the text of a ``bash -c`` that stands there.

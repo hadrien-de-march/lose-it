@@ -113,7 +113,7 @@ def _ours(plist: Mapping[str, object], roots: Collection[Path]) -> bool:
     if any(_names(word, name) for word in words for name in names):
         return True
     texts = [text for text in _shell_texts(program, argv)
-             if any(name in text or name in QUOTING.sub("", text) for name in names)]
+             if any(name in text or QUOTING.sub("", name) in QUOTING.sub("", text) for name in names)]
     return any(_names(word, name) for text in texts for word in _shell_words(text) for name in names)
 
 

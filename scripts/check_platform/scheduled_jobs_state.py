@@ -31,12 +31,17 @@ OK: Final = frozenset({0})
 
 @dataclass(frozen=True)
 class Reading:
-    """One ``launchctl print``: the runs since the job was loaded, and how the newest finished one ended."""
+    """One ``launchctl print``: the runs since the job was loaded, and how the newest finished one ended.
+
+    ``pid`` is the process of the run in progress, ``None`` when launchd names none. ``started`` is that run's start, or
+    as text why it cannot be read; ``None`` when no run is in progress, or when nobody asked for it."""
 
     loaded: bool
     runs: int = 0
     running: bool = False
     last_exit: int | None = None
+    started: datetime | str | None = None
+    pid: int | None = None
 
     @property
     def completed(self) -> int:

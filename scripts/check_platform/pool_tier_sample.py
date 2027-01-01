@@ -5,7 +5,8 @@ run's jobs can never fit the board's GitHub call budget (hstack#5711). The sampl
 
 * the window is divided into fixed slices of :data:`SLICE_HOURS` hours, aligned to the epoch (so a slice's runs
   listing has the same request path from one board run to the next and its cached pages keep serving);
-* the runs of a slice that can hold an Agent Review (:func:`may_hold_review`) are drawn and weighed by themselves.
+* the runs of a slice that can hold an Agent Review (:func:`may_hold_review`) and are no bulk candidate (below) are
+  drawn and weighed by themselves.
   They are few among a member's runs: drawn with all the others, 2 to 22 reviews stood for a week's 1,600, and the
   p90 of ``review`` moved between 25 s and 16 min from one board run to the next (28 December 2026);
 * of each such :data:`Stratum`, up to :data:`RUNS_PER_SLICE` runs are read, in a random order that never changes
@@ -14,8 +15,11 @@ run's jobs can never fit the board's GitHub call budget (hstack#5711). The sampl
   whole, so every stratum is represented, the later ones as far as the pages that GitHub must be ASKED
   for fit the budget (:func:`plan`). A page kept from an earlier board run costs nothing. It was counted as a call until
   2026-12-28: some 2,900 kept bulk candidates held every slice at one run, and ``quality`` was graded on two jobs;
-* every BULK CANDIDATE (:func:`is_bulk_candidate`) is read besides, first: a bulk run is rare, graded on its own row
-  and never allowed to hide behind the sampling.
+* every BULK CANDIDATE (:func:`is_bulk_candidate`) is read, first: a bulk run is rare, graded on its own row and never
+  allowed to hide behind the sampling. Most candidates are no bulk run but a test run of a few named files, whose
+  jobs belong on the tier rows. They are a group of their own, read whole, so each counts once. Until 31 December
+  2026 one counted only when it was drawn among all runs of its slice: 10 of 1,838 were, a run stood for up to 343,
+  and the p90 of ``tests`` went from 8 to 24 min when another one was drawn.
 
 No GitHub call is made here; :func:`recorded_picks` alone touches the board's cache. The check of a listing's entries
 (:func:`run_of`) is here too, for ``pool_tier_github``, which reads them.
@@ -38,15 +42,18 @@ SLICE_HOURS = 12
 #: The most runs read per stratum; a board run without room for them reads fewer (:func:`plan`).
 RUNS_PER_SLICE = 6
 #: Workflow files whose ``workflow_dispatch`` or ``schedule`` runs are bulk candidates: the after-batch full proof
-#: queues every shard at once. Matched on the file name of the run's ``path``, whatever the member repository.
+#: queues every shard at once. Matched on the file name of the run's ``path``, whatever the member repository; the
+#: files of a member that can start as many jobs are candidates too (``pool_tier_files``).
 BULK_WORKFLOW_FILES = ("deploy-candidate.yml",)
 BULK_EVENTS = ("workflow_dispatch", "schedule")
 #: The workflows that hold an Agent Review job, and the events that start one: the CI of a pull request, and a review
 #: started by hand. A push runs ``ci.yml`` without a review.
 REVIEW_WORKFLOW_FILES = ("ci.yml", "agent-pr-review.yml")
 REVIEW_EVENTS = ("pull_request", "workflow_dispatch")
-#: A part of a member's window: the slice, and whether its runs can hold a review.
-Part = tuple[int, bool]
+#: The groups of a slice's runs, each drawn and weighed by itself; the candidates are read whole, never drawn.
+REVIEWS, CANDIDATES, OTHERS = "runs that can hold a review", "bulk candidates", ""
+#: A part of a member's window: the slice, and the group.
+Part = tuple[int, str]
 #: What is drawn from and weighed by itself: ``(member, part)``.
 Stratum = tuple[str, Part]
 
@@ -63,6 +70,8 @@ class Run:
     workflow: str = ""
     #: False while the run is queued or running: it is listed, so it holds its place, and never sampled.
     completed: bool = True
+    #: True when the member's own file of that name can start a bulk of jobs (``pool_tier_files.marked``).
+    large_file: bool = False
 
 
 def workflow_file(path: str) -> str:
@@ -85,8 +94,8 @@ def run_of(entry: dict[str, object], path: str) -> Run:
 
 
 def is_bulk_candidate(run: Run) -> bool:
-    """A dispatched or scheduled run of a workflow known to queue a bulk of jobs: always read, sampled or not."""
-    return run.event in BULK_EVENTS and run.workflow in BULK_WORKFLOW_FILES
+    """A dispatched or scheduled run of a workflow that can queue a bulk of jobs: always read."""
+    return run.event in BULK_EVENTS and (run.large_file or run.workflow in BULK_WORKFLOW_FILES)
 
 
 def may_hold_review(run: Run) -> bool:
@@ -94,7 +103,8 @@ def may_hold_review(run: Run) -> bool:
 
 
 def part_of(run: Run) -> Part:
-    return slice_index(run.created), may_hold_review(run)
+    group = CANDIDATES if is_bulk_candidate(run) else REVIEWS if may_hold_review(run) else OTHERS
+    return slice_index(run.created), group
 
 
 def slice_index(instant: datetime) -> int:
@@ -110,8 +120,8 @@ def slice_end(index: int) -> datetime:
 
 
 def part_text(part: Part) -> str:
-    index, reviewed = part
-    return f"{slice_start(index):%Y-%m-%d %H:%M}Z slice{' (runs that can hold a review)' if reviewed else ''}"
+    index, group = part
+    return f"{slice_start(index):%Y-%m-%d %H:%M}Z slice{f' ({group})' if group else ''}"
 
 
 def window_slices(since: datetime, now: datetime) -> range:
@@ -138,8 +148,8 @@ def plan(strata: dict[Stratum, list[Run]], known: Collection[tuple[str, Run]],
          kept: Callable[[tuple[str, Run]], bool], budget: int) -> list[tuple[str, Run]]:
     """``(member, run)`` in reading order: round by round, each round one more run of every stratum.
     A later round takes a run whose jobs are not ``kept`` only while the runs to ask GitHub for stay within ``budget``;
-    the ``known`` bulk candidates count first (a candidate the sample also picks is one read, not two). The first round
-    is planned whole: a budget too small even for that runs dry and the sample says so."""
+    the ``known`` bulk candidates, read whatever is drawn, count first. The first round is planned whole: a budget too
+    small even for that runs dry and the sample says so."""
     draws = {key: drawn(runs, RUNS_PER_SLICE) for key, runs in sorted(strata.items())}
     asked = {item for item in known if not kept(item)}
     order: list[tuple[str, Run]] = []

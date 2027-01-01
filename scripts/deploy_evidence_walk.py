@@ -16,11 +16,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
-from deploy_evidence_ancestor import ShardJob
-from deploy_evidence_api import field_int, field_text
-from deploy_evidence_config import EvidenceConfig
-from deploy_evidence_partition import PartitionFence
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_ancestor import ShardJob  # noqa: E402
+from deploy_evidence_api import field_int, field_text  # noqa: E402
+from deploy_evidence_config import EvidenceConfig  # noqa: E402
+from deploy_evidence_partition import PartitionFence  # noqa: E402
 
 #: The run-name mark of a targeted producer dispatch (see ``deploy_evidence_shards``).
 TARGETED_RUN_MARK = " — shards "

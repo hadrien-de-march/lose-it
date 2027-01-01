@@ -54,11 +54,12 @@ CLOCK_SECONDS = 540.0
 #: A whole word, as ``git grep -w`` cuts them: ``20bps`` is no use of ``bps``.
 WORD = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 KEPT = re.compile(r"#.*\bused by: \S")
-#: The start of a line that may define a module-level name, for ``git grep -E``: a function or a class, a name with its
-#: type, all that stands before the last ``=``, whatever the targets look like, or the first of several lines: one that
-#: starts with a bracket, leaves one open or ends in a backslash. The parser decides which it defines.
-DEFINED = ("^((async +def|def|class) +[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]* *:|[^[:space:]#].*=|"
-           r"[[(].*|[A-Za-z_][A-Za-z0-9_.]*[[(][^])=]*$|[^[:space:]#].*\\$)")
+#: The start of a line that may define a module-level name, for ``git grep``: the first of several lines (one that ends
+#: in a backslash, starts with a bracket or leaves one open), all that stands before the last ``=``, whatever the
+#: targets look like, a function or a class, or a name with its type. The parser decides which it defines. The longest
+#: form stands first: ``-E`` takes the longest match, ``-P`` the first one.
+DEFINED = (r"^([^[:space:]#].*\\$|[[(].*|[A-Za-z_][A-Za-z0-9_.]*[[(][^])=]*$|[^[:space:]#].*=|"
+           "(async +def|def|class) +[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]* *:)")
 DOCUMENTS = (".md", ".rst", ".txt")
 #: Files in which a line that starts with ``#`` is a comment; a template of one ends in a further suffix.
 HASH_COMMENTS = frozenset({".sh", ".toml", ".yaml", ".yml"})
@@ -68,6 +69,10 @@ FOLLOWED = re.compile(r"runbook|(?:^|/)(?:commands|skills)/", re.IGNORECASE)
 RECORDS = ("changelog.d/",)
 #: Folders whose files a migration tool loads and reads by fixed names (``revision``, ``upgrade``).
 MIGRATIONS = frozenset({"migrations", "alembic"})
+#: What a git built without Perl expressions says of ``-P``.
+NO_PERL = "USE_LIBPCRE"
+#: Folders in which :meth:`Repo.judged` judges nothing: the search for a lost name leaves them out.
+NEVER_JUDGED = ("tests", *sorted(MIGRATIONS))
 PYTEST_HOOK = "pytest_"
 #: Decorators that change what they decorate and tell nobody about it.
 REGISTERS_NOTHING = frozenset({"asynccontextmanager", "cache", "contextmanager", "dataclass", "final", "lru_cache",
@@ -183,6 +188,20 @@ def grep(repo: Path, head: str, *args: str) -> list[tuple[str, str]]:
     return [(path.removeprefix(f"{head}:"), match) for path, _nul, match in rows]
 
 
+def search(repo: Path, head: str, pattern: str, where: Iterable[str], *, words: bool = False) -> list[tuple[str, str]]:
+    """:func:`grep` of one pattern, of whole words with ``words``. Git's Perl expressions take a third of the processor
+    time of its extended ones; a git that cannot use them is asked the slow way, and that call's error counts. Any other
+    reason for the slow way is told."""
+    bounded = f"(?<![A-Za-z0-9_])(?:{pattern})(?![A-Za-z0-9_])" if words else pattern
+    try:
+        return grep(repo, head, "-P", "-e", bounded, head, "--", *where)
+    except GitError as error:
+        slow = "-wE" if words else "-E"
+        if NO_PERL not in str(error):
+            print(f"{NAME}: {error}. Asked again with {slow}", file=sys.stderr)
+        return grep(repo, head, slow, "-e", pattern, head, "--", *where)
+
+
 class Repo:
     """One change of a repository, and what it needs of the files the change leaves alone."""
 
@@ -199,12 +218,16 @@ class Repo:
         self.before = self.read(base, [path for path, mode in modes.items() if mode[0] not in NO_TEXT], comments=False)
         self.after = self.read(head, [path for path, mode in modes.items() if mode[1] not in NO_TEXT])
 
+    def texts(self, ref: str, paths: list[str]) -> dict[str, str]:
+        """What stands in each of these files at ``ref`` that is text."""
+        names = {f"{ref}:{path}": path for path in paths}
+        blobs = read_batch(self.root, list(names)) if names else {}
+        return {names[name]: blob.decode(errors="replace") for name, blob in blobs.items() if b"\0" not in blob}
+
     def read(self, ref: str, paths: list[str], *, comments: bool = True) -> dict[str, Source]:
         """Each text file at ``ref``; one of another language defines nothing, and each of its words is a read, those of
         its comment lines only with ``comments``."""
-        names = {f"{ref}:{path}": path for path in paths}
-        blobs = read_batch(self.root, list(names)) if names else {}
-        texts = {names[name]: blob.decode(errors="replace") for name, blob in blobs.items() if b"\0" not in blob}
+        texts = self.texts(ref, paths)
         if not comments:
             texts = {path: without_comment_lines(path, text) for path, text in texts.items()}
         found = {path: source(text) if path.endswith(".py") else Source({}, Counter(WORD.findall(text)))
@@ -226,10 +249,18 @@ class Repo:
         """File -> names it may define that the changed files read before this change and no longer read."""
         lost = self.reads(self.before) - self.reads(self.after) - {"async", "def", "class"}
         dropped: dict[str, set[str]] = {}
+        several: set[str] = set()
+        where = ["*.py", *(f":(exclude,glob)**/{folder}/**" for folder in NEVER_JUDGED),
+                 *(f":(exclude,literal){path}" for path in self.policy.exempt_paths if path.endswith("/"))]
         # One pattern for every definition: thousands of lost words in one pattern would be slow.
-        for path, match in grep(self.root, self.head, "-E", DEFINED, self.head, "--", "*.py") if lost else ():
-            names = lost if _one_of_several_lines(match) else lost.intersection(WORD.findall(match))
-            if names and self.judged(path):
+        for path, match in search(self.root, self.head, DEFINED, where) if lost else ():
+            if _one_of_several_lines(match):
+                several.add(path)
+            elif (names := lost.intersection(WORD.findall(match))) and self.judged(path):
+                dropped.setdefault(path, set()).update(names)
+        # The names of a definition on several lines stand anywhere in its file, and most files hold none of the lost.
+        for path, text in self.texts(self.head, sorted(filter(self.judged, several))).items():
+            if names := lost.intersection(WORD.findall(text)):
                 dropped.setdefault(path, set()).update(names)
         return dropped
 
@@ -260,7 +291,7 @@ class Repo:
         # One pattern: git searches the whole tree again for each further ``-e``, minutes for forty common words.
         words = "|".join(sorted(names))
         holding: dict[str, set[str]] = {}
-        for path, name in grep(self.root, self.head, "-wE", "-e", words, self.head, "--", *where):
+        for path, name in search(self.root, self.head, words, where, words=True):
             if path not in self.after and is_reader(path, self.policy):
                 holding.setdefault(path, set()).add(name)
         found = {name for path, held in holding.items() if not path.endswith(".py") for name in held}

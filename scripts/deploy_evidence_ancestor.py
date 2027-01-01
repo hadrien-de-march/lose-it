@@ -18,10 +18,13 @@ import sys
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from pathlib import Path
 from typing import Protocol, TypeVar
 
-from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_int, field_text, gh_api
-from deploy_evidence_config import EvidenceConfig
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_int, field_text, gh_api  # noqa: E402
+from deploy_evidence_config import EvidenceConfig  # noqa: E402
 
 #: The ONLY paths that cannot change what a test sees. Every other changed path voids an ancestor's proof: which
 #: files the suite reads (a seed ``.sql``, a fixture, a data file) belongs to the consumer, so it is never guessed

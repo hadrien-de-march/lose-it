@@ -17,14 +17,17 @@
 #
 # WHICH Markdown is inert is the consumer's policy, read from `.hstack.yaml`
 # `main_ci.docs_inert_paths` (ci_lanes path dialect, last match wins) by
-# main_ci_policy.py. A doc a test reads is excluded there with a leading `!`;
+# main_ci_policy.py. A doc a test reads is excluded there with a leading `!`,
+# or by a row of the list `main_ci.docs_read_file` names (main_ci_docs_read.py);
+# a list that cannot be used runs the tests (`docs-read-file-unusable`);
 # a NON-.md file is never inert, whatever the patterns say, and neither is the
 # policy file the gate read, wherever it lives in the checkout. An unreadable
 # policy is a real defect, not a classification: the gate exits 2 naming the
 # file and key rather than guessing.
 #
 #   MAIN_CI_HSTACK_CONFIG  the .hstack.yaml to read (default: the checkout's)
-#   MAIN_CI_PYTHON         interpreter with PyYAML (default: python3)
+#   MAIN_CI_PYTHON         the interpreter (default: python3); without PyYAML it
+#                          reads scripts/main_ci_gate_policy.json, rendered by hstack sync
 #
 # The diff uses --no-renames: default rename detection collapses a code->md
 # rename (`git mv foo.py docs/foo.md`) into a single row for the .md side,
@@ -92,9 +95,13 @@ if ! git -C "$TOPLEVEL" diff-tree -r -z --name-only --no-renames --no-relative \
   fail_open diff-failed "git diff ${STAMP}..${HEAD_SHA} failed"
 fi
 
-# Assignment form: under `set -e` a policy-read failure (exit 2) aborts the gate
-# here, loudly, instead of reading as "every path was inert".
-FIRST_NON_INERT="$("$PYTHON" "$POLICY" --config "$CONFIG" --repo-root "$TOPLEVEL" --nul first-non-inert < "$DIFF_FILE")"
+# A policy-read failure (exit 2) aborts the gate here, loudly, instead of reading
+# as "every path was inert". Exit 3 is the list of documents alone: run the tests.
+POLICY_RC=0
+FIRST_NON_INERT="$("$PYTHON" "$POLICY" --config "$CONFIG" --repo-root "$TOPLEVEL" --nul first-non-inert < "$DIFF_FILE")" \
+  || POLICY_RC=$?
+[ "$POLICY_RC" -ne 3 ] || fail_open docs-read-file-unusable "the list of documents that tests read cannot be used"
+[ "$POLICY_RC" -eq 0 ] || exit "$POLICY_RC"
 if [ -n "$FIRST_NON_INERT" ]; then
   echo "non-inert path forces full suite: $FIRST_NON_INERT" >&2
   emit true "non-inert:$FIRST_NON_INERT"

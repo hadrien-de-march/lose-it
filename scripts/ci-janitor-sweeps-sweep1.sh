@@ -55,7 +55,7 @@ while IFS=' ' read -r run_id run_sha run_branch run_status run_head_repo \
   if ! cur_sha="$(gh api "repos/${run_branch_repo}/branches/${run_branch_uri}" --jq .commit.sha 2>"${probe_err}")"; then
     if grep -q "HTTP 404" "${probe_err}"; then
       if verify_branch_api_access "${run_branch_repo}"; then
-        if ! janitor_sweep1_orphan_gate "branch ${run_head_repo}:${run_branch} deleted"; then
+        if ! janitor_sweep1_orphan_gate "branch ${run_head_repo}:${run_branch} deleted" branch_deleted; then
           continue
         fi
         echo "cancel: run ${run_id} (branch ${run_head_repo}:${run_branch} no longer exists — HTTP 404, branch-API access independently verified; ${orphan_reap_reason})"
@@ -69,8 +69,16 @@ while IFS=' ' read -r run_id run_sha run_branch run_status run_head_repo \
         if ! janitor_reconfirm_branch_stale || ! janitor_reconfirm_attempt; then
           continue
         fi
+        # A branch made again at another commit is not gone: the run is still superseded, but carries no facts.
+        run_facts=""
+        branch_state="made again at another commit"
+        if [[ -n "${branch_still_gone}" ]]; then
+          run_facts="branch_deleted|${run_status}|${run_attempt}|${run_attempt_started}"
+          branch_state="deleted"
+        fi
         janitor_refresh_held
-        if janitor_reap superseded "${run_id}" "sweep-1 orphaned ${run_status} CI run, branch ${run_head_repo}:${run_branch} deleted, ${orphan_reap_reason}" "${held}" \
+        if janitor_reap superseded "${run_id}" "sweep-1 orphaned ${run_status} CI run, branch ${run_head_repo}:${run_branch} ${branch_state}, ${orphan_reap_reason}" "${held}" \
+            "${run_facts}" \
             && [[ -z "${DRY_RUN}" ]]; then
           reaped=$((reaped + 1))
           janitor_cancelled_ids+="${run_id} "
@@ -120,7 +128,7 @@ while IFS=' ' read -r run_id run_sha run_branch run_status run_head_repo \
   case "${closed_state}" in
     "none|"*|"open|"*) ;;
     "closed|"*)
-      if janitor_sweep1_orphan_gate "every PR it belongs to is CLOSED (#${closed_state#closed|})"; then
+      if janitor_sweep1_orphan_gate "every PR it belongs to is CLOSED (#${closed_state#closed|})" prs_closed; then
         recheck_state="$(janitor_closed_prs_of_run "${run_prs}")"
         if [[ "${recheck_state}" == "indeterminate|"* ]]; then
           printf 'ci-janitor: sweep-1 pre-cancel PR-state re-probe FAILED for run %s (%s:%s, %s): %s — NOT cancelling; an unreadable PR state must never read as closed\n' \

@@ -14,6 +14,9 @@ run of ``main`` that holds every commit of the red:
 
 Anything less leaves the red where it is: a log that lists no file, and any run with a judged job that was cut or
 whose log is unreadable, whatever its other jobs show. Its own job, green again, ends it as it ends any job's red.
+
+Two parts of the follower are here because their own files have no room: :func:`load` finds the rolling issue and reads
+its record, :func:`since` says after which commit a new failure came in.
 """
 
 from __future__ import annotations
@@ -26,8 +29,9 @@ from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from main_red_evidence import RED, TARGETED_MARK, UNREADABLE, Job, Reader, Run
-from main_red_state import Cleared, Entry
+from main_red_evidence import RED, TARGETED_MARK, UNREADABLE, Found, Job, Reader, Run
+from main_red_state import LABEL, MARKER, Cleared, Entry, Ledger, StateError, unpack
+from pytest_freshness_gh import GhRunner, WatchdogInputError, read_json
 
 if TYPE_CHECKING:
     from main_red_issue import Tick
@@ -94,3 +98,45 @@ def _settle(tick: Tick, run: Run, entry: Entry, ran: Ran) -> None:
         tick.cleared.append(done)
     else:
         entry.failures = kept
+
+
+def since(tick: Tick, entry: Entry, run: Run, job: Job, found: Found) -> str:
+    """The commit after which the failures that the section lacks came in: that of the newest run of main before ``run``
+    that was green or would have shown them, and ``""`` when none is listed: then no merge is named, as in
+    :meth:`Tick.trace`. A section that only a branch opened keeps the commit of that branch's merge."""
+    if entry.newest.prs or not any(map(entry.lacks, found.texts)):
+        return entry.newest.sha
+    earlier = (pair for pair in tick.decided(job.name, run) if pair[0].order < run.order)
+    return next((other.sha for other, seen in earlier
+                 if seen.conclusion not in RED or tick.reader.failures(seen).rules_out(found)), "")
+
+
+@dataclass(frozen=True)
+class Rolling:
+    """The newest rolling issue: its number while it is open, and its record."""
+
+    number: int | None
+    ledger: Ledger
+
+
+def _issues(repo: str, state: str, gh: GhRunner) -> list[dict[str, object]]:
+    path = f"repos/{repo}/issues?labels={LABEL}&state={state}&per_page=100"
+    rows = read_json(gh(["api", path]), f"`gh api {path}`")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise WatchdogInputError(f"`gh api {path}` returned {rows!r:.200}, not a list of issues")
+    return [row for row in rows if str(row.get("body") or "").startswith(MARKER)]
+
+
+def load(repo: str, gh: GhRunner) -> Rolling:
+    """The open rolling issue; else a fresh one that remembers only what the last closed one cleared."""
+    for state in ("open", "closed"):
+        for row in _issues(repo, state, gh)[:1]:
+            try:
+                ledger = unpack(str(row["body"]))
+            except StateError as exc:
+                raise WatchdogInputError(
+                    f"issue #{row['number']}: {exc}. Restore its body from the edit history, or take the `{LABEL}` "
+                    "label off it: the next red run then opens a new one") from exc
+            number = int(str(row["number"]))
+            return Rolling(number, ledger) if state == "open" else Rolling(None, Ledger({}, ledger.cleared))
+    return Rolling(None, Ledger())

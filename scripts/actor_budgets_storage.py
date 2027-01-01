@@ -79,18 +79,25 @@ def undecided(target: Target, writer: Writer | None, name: str) -> list[str]:
     return reasons
 
 
+def _future(reading: dict[str, object]) -> str:
+    return f"the newest reading is dated in the future ({reading.get('taken_at')})"
+
+
 def fresh_reading(config: StorageConfig, target: Target, now: datetime.datetime, measure: bool, home: Path | None,
                   runner: read.Runner | None) -> tuple[dict[str, object] | None, str]:
-    """(a fresh good reading, ``""``) or (None, why not); a stale one is measured once more when ``measure``."""
-    path = config.last(target.name, home)
+    """(a fresh good reading, ``""``) or (None, why not); a stale one is measured once more when ``measure``.
+
+    A reading dated in the future (the clock was ahead) is not fresh: it would decide every check until it came due."""
+    path, limit = config.last(target.name, home), datetime.timedelta(hours=config.max_age_hours)
     for attempt in (0, 1):
         stored = read.load_last(path)
         found = read.reading_of(stored)
         age = None if found is None else read.age_of(found, now)
-        if found is not None and age is not None and age <= datetime.timedelta(hours=config.max_age_hours):
+        if found is not None and age is not None and datetime.timedelta(0) <= age <= limit:
             return found, ""
         why = (str(stored.get("error")) if stored and stored.get("ok") is False
                else "no reading stored" if found is None
+               else _future(found) if age is not None and age < datetime.timedelta(0)
                else f"the newest reading is {age} old (bound {config.max_age_hours:g} h)")
         if attempt or not measure:
             return None, why
@@ -199,6 +206,8 @@ def _row_error(config: StorageConfig, name: str, stored: dict[str, object] | Non
         return f"no measurement attempt recorded at {config.last(name)}"
     if stored.get("ok") is False:
         return stored.get("error")
+    if elapsed is not None and elapsed < datetime.timedelta(0):
+        return _future(read.reading_of(stored) or {})
     if elapsed is not None and elapsed > datetime.timedelta(hours=config.max_age_hours):  # the fresh_reading bound
         return f"stored reading is stale ({elapsed.total_seconds() / 3600:.1f} h old, limit {config.max_age_hours:g} h)"
     return None

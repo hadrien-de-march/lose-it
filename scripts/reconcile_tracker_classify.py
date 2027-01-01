@@ -94,6 +94,16 @@ def testable_spellings(text: str) -> list[str]:
     return out
 
 
+def _finding_of(line: str) -> tuple[str, str] | None:
+    """``(path, text)`` of a finding line, else ``None``.
+
+    A finding starts at column 0. An indented ``- [path] ...`` line is content of the finding above it
+    (a line of its proposed fix), so only the end of the line is stripped.
+    """
+    match = _FINDING_RE.match(line.rstrip())
+    return (match.group(1), match.group(3)) if match else None
+
+
 def parse_findings(review_body: str) -> list[tuple[str, str]]:
     """``(path, text)`` for every MEDIUM finding line in an agent review."""
     out: list[tuple[str, str]] = []
@@ -106,9 +116,9 @@ def parse_findings(review_body: str) -> list[tuple[str, str]]:
             break
         if not in_medium:
             continue
-        match = _FINDING_RE.match(line.strip())
-        if match:
-            out.append((match.group(1), match.group(3)))
+        finding = _finding_of(line)
+        if finding is not None:
+            out.append(finding)
     return out
 
 
@@ -125,9 +135,9 @@ def parse_tracker_findings(tracker_body: str) -> list[tuple[str, str]]:
     """
     out: list[tuple[str, str]] = []
     for line in tracker_body.splitlines():
-        match = _FINDING_RE.match(line.strip())
-        if match:
-            out.append((match.group(1), match.group(3)))
+        finding = _finding_of(line)
+        if finding is not None:
+            out.append(finding)
     return out
 
 

@@ -69,15 +69,21 @@ def question(payload: Json, folder: Path = FOLDER) -> tuple[Json | None, str]:
     from ask_first_checks import Call
     from ask_first_shell import read_line
 
-    cwd, home = str(payload.get("cwd") or os.getcwd()), os.path.normpath(os.environ.get("HOME") or str(Path.home()))
+    cwd, home = _places(payload)
     line = read_line(command, cwd, home) if isinstance(command, str) else None
     call = Call(tool, data, cwd, home, line, _transcript(payload), table.folders, table.production)
     for rule in rules:
         if target := _touched(rule, call):
             changes = " ".join((rule.changes.replace("{target}", _shown(target)), *_unread(call)))
             return {"rule": rule.id, "kind": rule.kind, "changes": changes, "worst": rule.worst,
-                    "undo": rule.undo, **({"instead": rule.instead} if rule.instead else {})}, table.note
+                    "undo": rule.undo, **({"instead": rule.instead} if rule.instead else {}),
+                    **({"guards": call.guards} if call.guards else {})}, table.note
     return None, " ".join(filter(None, (table.note, *_unread(call))))
+
+
+def _places(payload: Json) -> tuple[str, str]:
+    """The folder the call runs in, and the home folder."""
+    return str(payload.get("cwd") or os.getcwd()), os.path.normpath(os.environ.get("HOME") or str(Path.home()))
 
 
 def _unread(call: Call) -> list[str]:
@@ -134,6 +140,9 @@ def answer(payload: Json, folder: Path = FOLDER) -> Json | None:
         found, note = question(payload, folder)
     except Exception as exc:  # a fault asks about the first two kinds and never blocks another call
         found, note = _on_fault(payload, exc)
+    guards = found.pop("guards", None) if found else None
+    if payload.get("tool_name") == "Bash" and (said := _keep(payload, guards, folder)) not in note:
+        note = " ".join(filter(None, (note, said)))
     if found is None:
         return {"systemMessage": f"{PREFIX}: {note}"} if note else None
     decision = "deny" if "turn_id" in payload or "instead" in found else "ask"
@@ -141,6 +150,24 @@ def answer(payload: Json, folder: Path = FOLDER) -> Json | None:
     output: Json = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                            "permissionDecisionReason": _reason(found, payload)}}
     return {**output, "systemMessage": f"{PREFIX}: {note}"} if note else output
+
+
+def _keep(payload: Json, guards: object, folder: Path) -> str:
+    """Hold a copy of each live guard before the command runs, and write down the ones the user is asked about, so that
+    one it deletes comes back (``ask_first_kept.py``). A repository that turned the kind off gets no copies. A fault is
+    said and stops nothing."""
+    try:
+        from ask_first_kept import keep, note_question
+        from ask_first_table import load_table
+        if not any(rule.check == "guard_files" for rule in load_table(folder).rules):
+            return ""
+        cwd, home = _places(payload)
+        said = keep(cwd, home)
+        if isinstance(guards, list):
+            note_question(guards, payload, home)
+    except Exception as exc:
+        return f"no copy of the live guards was made ({type(exc).__name__}{_fault_text(exc)})"
+    return said
 
 
 def _on_fault(payload: Json, exc: Exception) -> tuple[Json | None, str]:

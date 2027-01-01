@@ -7,9 +7,10 @@
 #   <pr_branch> <pr_head_repo> <expected_pr_updated_at> <context>
 # — restart a cancelled exact-head CI run by re-running ONE EXACT JOB, without
 #   changing the PR or commit. Returns 0 only when THIS layer submitted the
-#   rerun; 1 for a benign concurrent-layer race; 2 when no single job restarts
-#   the run (reported by name, nothing rerun). Probe/auth/rerun failures stay
-#   fatal.
+#   rerun; 1 for a benign concurrent-layer race or an attempt that is still
+#   live or too young (held, see janitor_attempt_may_be_replaced); 2 when no
+#   single job restarts the run (reported by name, nothing rerun).
+#   Probe/auth/rerun failures stay fatal.
 #
 # EXACT JOB ONLY. The retry rule is that a retry reruns ONLY the
 # exact existing job (`gh run rerun --job <job-database-id>`), never
@@ -27,7 +28,7 @@ janitor_rerun_cancelled_run() {
   local before run_workflow_path event actual_sha actual_branch actual_head_repo pull_numbers
   local run_pr_matches=""
   local status conclusion actual_attempt final_count final_inflight final_pr
-  local pr_branch_uri display_title revisions plan
+  local pr_branch_uri display_title revisions plan attempt_started
 
   if ! pr_branch_uri="$(urlencode_path_component "${pr_branch}")"; then
     printf 'ci-janitor: FATAL: could not URL-encode PR branch %q before rerun preflight\n' \
@@ -38,6 +39,8 @@ janitor_rerun_cancelled_run() {
   local __r__rerun_preflight=''
   _rerun_preflight
   [[ -z "$__r__rerun_preflight" ]] || return "$__r__rerun_preflight"
+
+  janitor_attempt_may_be_replaced "${run_id}" "${attempt_started}" "${context}" || return 1
 
   local __r__rerun_build_plan=''
   _rerun_build_plan

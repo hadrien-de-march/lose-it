@@ -43,8 +43,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_text, gh_api
-from deploy_evidence_config import EvidenceConfig
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_api import EvidenceUnavailableError, as_list, as_mapping, field_text, gh_api  # noqa: E402
+from deploy_evidence_config import EvidenceConfig  # noqa: E402
 
 Fingerprint = tuple[tuple[str, str], ...]
 SCRIPTS = Path(__file__).resolve().parent

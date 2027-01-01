@@ -106,7 +106,9 @@ _ended_tree_blocker() {
   local wt="$1"
   _ended_probe live-process-in-worktree _has_live_cwd_in_worktree "$wt" && return 0
   _ended_probe uncommitted-or-untracked-changes _worktree_has_uncommitted_changes "$wt" && return 0
-  _ended_probe unpublished-commits _worktree_has_unpublished_commits "$wt"
+  _ended_probe flag-hidden-files _worktree_has_flag_hidden_files "$wt" && return 0
+  _ended_probe unpublished-commits _worktree_has_unpublished_commits "$wt" && return 0
+  _ended_probe nested-git-entry _probe_nested_git_entry "$wt"
 }
 
 # Print the keep token and return 0 when a `.<name>-keep` marker is at the worktree root or cannot be read.
@@ -148,18 +150,13 @@ _ended_guard_reason() {
 # only when every proof holds. Otherwise returns 1 and, when the owner HAD ended, leaves the reason in
 # ENDED_KEEP_REASON. Runs unlocked in the survey and again under the mutex in clean-locked-slot.
 _slot_owner_ended_reap() {
-  local lock_dir="$1" wt="$2" nested_rc=0
+  local lock_dir="$1" wt="$2"
   ENDED_KEEP_REASON=""
   _slot_owner_proven_dead "$lock_dir" || return 1
   [[ -d "$wt" && ( -d "$wt/.git" || -f "$wt/.git" ) ]] || { ENDED_KEEP_REASON="owner_ended=kept(worktree-path-unreadable)"; return 1; }
   ENDED_KEEP_REASON="$(_ended_guard_reason "$lock_dir" "$wt")" && return 1
   if ! _worktree_lock_is_safe_to_reclaim "$wt"; then
     ENDED_KEEP_REASON="$(_ended_tree_blocker "$wt")" || ENDED_KEEP_REASON="owner_ended=kept(tree-not-provably-disposable)"
-    return 1
-  fi
-  _probe_nested_git_entry "$wt" || nested_rc=$?
-  if [[ "$nested_rc" -ne 1 ]]; then
-    ENDED_KEEP_REASON="owner_ended=kept(nested-git-entry)"
     return 1
   fi
   ENDED_KEEP_REASON=""

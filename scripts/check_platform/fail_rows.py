@@ -19,8 +19,9 @@ NOTE = "WARN by the board's own rule, FAIL by `check_platform.fail_rows`"
 def read_fail_rows(payload: dict[str, object], path: Path, error: type[Exception]) -> tuple[str, ...]:
     """The entries of ``fail_rows``; absent is none; a defect raises ``error``."""
     raw = payload.get("fail_rows", [])
-    if not isinstance(raw, list) or not all(isinstance(name, str) and ROW_RE.fullmatch(name) for name in raw):
-        raise error(f"{path}: 'fail_rows' must be a list of board row ids, or how they start, got {raw!r}. "
+    if (not isinstance(raw, list) or not all(isinstance(name, str) and ROW_RE.fullmatch(name) for name in raw)
+            or len(set(raw)) != len(raw)):
+        raise error(f"{path}: 'fail_rows' must be a list of distinct board row ids, or how they start, got {raw!r}. "
                     "Re-run `hstack sync`.")
     return tuple(raw)
 

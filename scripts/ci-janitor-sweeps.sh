@@ -102,6 +102,9 @@
 #                   (default 1, cap 10; heads beyond the pages take the probe).
 #   CI_JANITOR_RETRIGGER_COOLDOWN_MIN  back-off window before a thrashing head
 #                   is retried once the pool drains (default 35).
+#   CI_JANITOR_RERUN_ATTEMPT_GRACE_SECONDS  how old a run's current attempt must be
+#                   before sweep 2 reruns the run (default 600). A run whose jobs
+#                   still execute is held whatever its age.
 #   CI_JANITOR_MAX_HEAD_ATTEMPTS  total janitor reruns ONE exact head may get
 #                   before sweep 2 stops and says so in the PR thread
 #                   (default 6). A new commit resets the budget.
@@ -144,7 +147,9 @@
 #   CI_JANITOR_JOB_STALE_GRACE_SECONDS  safety margin above the largest
 #                   explicit job timeout in that workflow (default 900 = 15m;
 #                   every job must declare timeout-minutes so dead-runner
-#                   recovery stays within the canonical one-hour bound).
+#                   recovery stays within the canonical one-hour bound; a
+#                   job named in ci_janitor_long_jobs of .hstack.yaml may
+#                   pass it, and an entry nobody needs reds the tick).
 #   CI_JANITOR_SLOT_LEAK_SECONDS  how long the sweep-5 busy-with-no-assigned-job
 #                   correlation must hold UNBROKEN before a leaked slot is
 #                   handed to the host layer (default 900 = 15m; a slot reads
@@ -266,7 +271,7 @@ gh_api_slurp_jq() {
 # The rest of the janitor lives in sibling parts (size cap, #1489), sourced below in their original order,
 # so every definition and every sweep runs exactly as before, in this shell. Every part is checked before
 # any runs: a missing one stops the tick (exit 1) instead of running some sweeps and silently not others.
-for _sweeps_part in gh-guard run-probes cancel cancel-steps ledger count-race rerun rerun-checks stale-budget slot-state slot-marker review-gate sweep0 lane-gates sweep1 shared-read sweep2 sweep3-4 sweep4b slot-adopt sweep5 sweep5-handoff; do
+for _sweeps_part in gh-guard run-probes cancel cancel-steps ledger count-race rerun rerun-checks stale-budget long-jobs slot-state slot-marker review-gate sweep0 lane-gates sweep1 shared-read sweep2 sweep3-4 sweep4b slot-adopt sweep5 sweep5-handoff; do
   if [[ ! -f "${SWEEPS_DIR}/ci-janitor-sweeps-${_sweeps_part}.sh" ]]; then
     printf 'ci-janitor-sweeps: required part %s is missing; refusing to run partially\n' \
       "${SWEEPS_DIR}/ci-janitor-sweeps-${_sweeps_part}.sh" >&2
@@ -292,6 +297,8 @@ source "${SWEEPS_DIR}/ci-janitor-sweeps-rerun.sh"
 source "${SWEEPS_DIR}/ci-janitor-sweeps-rerun-checks.sh"
 # shellcheck source=ci-janitor-sweeps-stale-budget.sh
 source "${SWEEPS_DIR}/ci-janitor-sweeps-stale-budget.sh"
+# shellcheck source=ci-janitor-sweeps-long-jobs.sh
+source "${SWEEPS_DIR}/ci-janitor-sweeps-long-jobs.sh"
 # shellcheck source=ci-janitor-sweeps-slot-state.sh
 source "${SWEEPS_DIR}/ci-janitor-sweeps-slot-state.sh"
 # shellcheck source=ci-janitor-sweeps-slot-marker.sh

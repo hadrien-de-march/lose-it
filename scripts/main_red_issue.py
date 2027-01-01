@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ci_alert_labels
 from main_red_evidence import DECISIVE, RED, TARGETED_MARK, UNREADABLE, Found, Job, Reader, Run, Span
-from main_red_files import settle_named_files
+from main_red_files import load, settle_named_files, since
 from main_red_state import (
     KEPT_FAILURES,
     LABEL,
@@ -52,7 +52,6 @@ from main_red_state import (
     Where,
     digest_of,
     key_of,
-    load,
 )
 from pytest_freshness_gh import GhRunner, WatchdogInputError, default_gh
 
@@ -157,12 +156,12 @@ class Tick:
         entry.name_unread(found.texts, lambda sha: self.span(sha, run.sha).contains)
         here = Where(run.sha, run.url, run.at)
         counting = entry.more > 0
-        if found.precise:
+        if found.exhaustive:
             self.drop_fixed(entry, run, found)
-        if found.precise and counting:
+        if found.exhaustive and counting:
             self.name_counted(entry, run, job, found)
         else:
-            self.add(entry, found, self.where(run, entry.newest.sha))
+            self.add(entry, found, self.where(run, since(self, entry, run, job, found)))
         entry.newest = entry.still = here
         if entry.counted_at and self.span(entry.counted_at, run.sha).contains:
             entry.counted_at = ""  # this run's own commit, now the newest, holds it
@@ -251,6 +250,7 @@ class Tick:
             if shown is found or shown.texts != (UNREADABLE,):
                 hits = missing & {key_of(text) for text in shown.texts}
                 first.update(dict.fromkeys(hits, self.where(shown_by, after)) if hits else {})
+            if shown.rules_out(found):
                 after = shown_by.sha
         return [Failure(text, first[key_of(text)]) for text in found.texts]
 
@@ -303,9 +303,7 @@ class Tick:
     def add(self, entry: Entry, found: Found, place: Where) -> None:
         """Add and tell the failures the section does not hold. Past :data:`KEPT_FAILURES` they are only counted, and a
         section that no longer knows all it counted tells none; either way it keeps the commit that showed them."""
-        known = {*(failure.key for failure in entry.failures), *entry.counted}
-        fresh = [Failure(text, place) for text in found.texts
-                 if known.isdisjoint((key_of(text), digest_of(key_of(text))))]
+        fresh = [Failure(text, place) for text in found.texts if entry.lacks(text)]
         if not fresh or (entry.failures and found.texts == (UNREADABLE,)):
             return
         room = entry.room if entry.complete else 0

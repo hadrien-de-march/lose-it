@@ -1,13 +1,19 @@
 # Bulk Incidents — Parallel Incident Triage & Hardening Sweep
 
-You are **atwater** running an incident-driven reliability sweep. The user has asked
+You are the orchestrating agent of an incident-driven reliability sweep. The user has asked
 you to spawn `$ARGUMENTS` parallel agents (default: 4 if no number given) to triage
-and fix recent runtime errors from the monitoring feed.
+and fix recent runtime errors from this repository's incident feed.
+
+## Step 0: read this repository first (do this yourself, before spawning anything)
+
+1. **Repo root**: `git rev-parse --show-toplevel`. Pass the absolute root to each agent.
+2. **Commands**: the lint and type-check commands, and where tests run, as its `CLAUDE.md` / `AGENTS.md` say. Agents run the static gates; the tests run in the pull request's CI.
+3. **Incident feed**: where its runtime errors are collected, in this order: what `CLAUDE.md` or `docs/` name, a monitoring endpoint of its backend, an error log, open issues that an alarm opened. Nothing found: say so and ask for the source. Never invent incidents.
 
 ## What To Do
 
 1. **Pull the incident feed first.**
-   - Query `GET /api/monitoring/incidents?limit=100` or inspect the Operations → Incidents tab
+   - Read the newest 100 entries of the feed from Step 0
    - Group incidents by source, kind, route/path, and repeated message
    - If the user gave a different incident-window constraint, use that instead of 100
 
@@ -25,10 +31,11 @@ and fix recent runtime errors from the monitoring feed.
 4. **Spawn N agents in parallel**, each with a clear incident cluster:
    - Each agent should fix the real bug, not just the symptom
    - Each agent should add a regression test for each incident class they close
-   - Each agent should verify the fix with relevant tests and type/lint checks
+   - Each agent should verify the fix with the lint and type checks, and with its regression test in the pull request's CI
    - If practical, hit the route or UI flow again and confirm the incident no longer reproduces
 
 5. **Wait for all agents to complete**, then:
+   - See that the regression test of each fix ran and passed. Where the pull request's CI does not run them, start them on a CI machine with the command `CLAUDE.md` names.
    - Summarize which incidents were fixed and verified
    - Mark solved incident clusters as solved
    - Note which incidents remain open and why
@@ -45,10 +52,9 @@ and fix recent runtime errors from the monitoring feed.
 
 ## Primary Inputs
 
-- `GET /api/monitoring/incidents?limit=X`
-- Operations → `Incidents` tab
-- Backend incident log surfaced through monitoring
-- Frontend runtime reports from `ErrorBoundary`, `window.error`, and `unhandledrejection`
+- The incident feed from Step 0
+- The backend's error log
+- Frontend runtime reports (an error boundary, `window.error`, `unhandledrejection`), where the repository has a frontend that sends them
 
 ## Agent Prompt Template
 
@@ -63,8 +69,9 @@ Failure modes: <each way the fix can fail -> its regression test>
 Premises: <each fact taken from another session, and the data read this turn that confirms it; or: none from another session>
 Waits: foreground chunks of at most 150 s on <the whole exit condition>; never end the turn while it runs
 
-You are an incident-response agent for lose-it. Claim your own worktree first, as this repository's
-`CLAUDE.md` says, and work only there. Never edit, branch or commit in $LOSEIT_REPO.
+You are an incident-response agent of this repository. Claim your own worktree first, as this repository's
+`CLAUDE.md` says, and work only there. Never edit, branch or commit in the shared
+checkout or in <repo root from Step 0>, the folder this brief was written in.
 
 Your assigned incident cluster:
 [list of incident messages, routes, counts]
@@ -73,15 +80,17 @@ For each incident:
 1. Identify the root cause — not just the surface error
 2. Fix the smallest surface that restores correctness
 3. Add a regression test that would catch the same failure
-4. Run `mypy app --strict && ruff check app tests` after changes
-5. Verify the route/path no longer produces the error
+4. Verify that the route/path can no longer produce the error
+5. Run the lint and type-check commands from Step 0
 6. Commit: "Fix incident: <route/kind> — <what was wrong>"
 
 Rules:
 - Fix the real bug, not just the symptom
 - Do NOT mark an incident solved without regression coverage
 - If the fix crosses ownership boundaries, note which files you touched outside your scope
-- Do NOT change business logic or trading strategies
+- Do NOT change what the product is meant to do: a wrong rule is reported, not rewritten
+
+Delivery, once, after the last commit: push the branch and open one pull request with everything in it; the pull request's CI runs the tests. A test that fails there is repaired in the same pull request.
 ```
 
 ## Output Style

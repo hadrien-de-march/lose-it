@@ -13,7 +13,8 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from fnmatch import fnmatchcase
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
@@ -22,7 +23,9 @@ _SETTINGS = ("settings.json", "settings.local.json")
 # Hook modules a registered program imports: the settings name only the program.
 _GUARD_MODULE = re.compile(r"(?:agent_bash_guards|agent_effort_gate|ask_first|claude-block-dangerous)[\w.-]*")
 _KEPT_COPY = re.compile(r"\.(?:bak|orig|retired|replaced)\b|__pycache__|\.log$")
-_NAMED_PROGRAM = re.compile(r"(?:~|\$HOME|\$\{HOME\})?/[\w.@+/-]+|\bscripts/[\w.-]+")
+_NAMED_PROGRAM = re.compile(r"(?:~|\$\{?\w+\}?)?/[\w.@+/-]+|\bscripts/[\w.-]+")
+# How a registered hook line spells the top of its own checkout.
+_CHECKOUT_TOP = re.compile(r"^\$\{?(?:repo_root|CLAUDE_PROJECT_DIR)\}?/")
 # Outside a synced folder these names are never asked about, although git ignores them. In a synced folder a name is not
 # enough: ``made_by_a_tool`` looks at the folder.
 _REBUILT = frozenset({
@@ -73,6 +76,15 @@ def checkout_of(path: str) -> tuple[str, bool]:
     return "", False
 
 
+def main_checkout(path: str) -> str:
+    """The main checkout that ``path`` belongs to, also from a linked worktree; ``""`` outside git."""
+    root, linked = checkout_of(path)
+    if not linked:
+        return root
+    main = re.match(r"gitdir:\s*(.+?)/\.git/worktrees/", Path(root, ".git").read_text(encoding="utf-8"))
+    return os.path.normpath(os.path.join(root, main[1])) if main else ""  # git can write it relative to the worktree
+
+
 @lru_cache(maxsize=8)
 def _programs_named(settings: str, base: str, home: str) -> tuple[frozenset[str], str]:
     """``(the programs the hooks of one settings file run, as absolute paths, why they could not be read)``; an absent
@@ -85,7 +97,7 @@ def _programs_named(settings: str, base: str, home: str) -> tuple[frozenset[str]
         return frozenset(), f"Not checked: the hook programs {settings} names ({type(exc).__name__}: {exc})."
     found = set()
     for word in _NAMED_PROGRAM.findall(hooks):
-        spelled = re.sub(r"^(?:~|\$HOME|\$\{HOME\})", home, word)
+        spelled = _CHECKOUT_TOP.sub("", re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", home, word))
         if not inside(spelled, ("/usr", "/bin", "/dev", "/opt")):
             found.add(os.path.normpath(os.path.join(base, spelled)))
     return frozenset(found), ""
@@ -109,6 +121,49 @@ def guard_file(path: str, home: str, notes: list[str]) -> str:
         if _home_guard(spelled, home, notes) or _checkout_guard(spelled, home, notes):
             return spelled
     return ""
+
+
+def live_guards(root: str, home: str, notes: list[str]) -> list[str]:
+    """Each live guard that is there now and holds something: of the main checkout ``root``, or of the home folder when
+    ``root`` is ``""``."""
+    base = root or home
+    folder = os.path.join(base, ".claude")
+    named = _named_in(folder, base, home, notes)
+    if root:
+        below = {os.path.join(root, ".safety-hooks")}
+        named |= {entry.path for entry in _listed(os.path.join(root, "scripts")) if _GUARD_MODULE.fullmatch(entry.name)}
+    else:
+        below = {os.path.join(folder, "hooks"), *(top for top in map(os.path.dirname, named) if top.endswith("/hooks"))}
+    found = [os.path.join(folder, name) for name in _SETTINGS] + sorted(named)
+    found += [os.path.join(here, name) for top in sorted(below) for here, _, names in os.walk(top) for name in names
+              if os.path.basename(here) != "__pycache__"]
+    return [path for path in dict.fromkeys(found) if os.path.isfile(path) and os.path.getsize(path)
+            and guard_file(path, home, notes) == path]
+
+
+def _listed(folder: str) -> Iterator[os.DirEntry[str]]:
+    if os.path.isdir(folder):
+        with os.scandir(folder) as entries:
+            yield from entries
+
+
+def guards_taken(path: str, whole: bool, home: str, notes: list[str]) -> list[str]:
+    """The live guards that a delete or a move of ``path``, a name or a pattern, takes along; ``whole``: a folder goes
+    with all it holds. A whole checkout takes its own guards along unasked: no session runs them then."""
+    found: list[str] = []
+    for spelled in dict.fromkeys((os.path.normpath(path), os.path.realpath(path))):
+        root, linked = checkout_of(spelled)
+        bases = ("",) if linked or root in ("", spelled) else ("", root)
+        found += [guard for base in bases for guard in live_guards(base, home, notes) if _taken(guard, spelled, whole)]
+    return list(dict.fromkeys(found))
+
+
+def _taken(guard: str, pattern: str, whole: bool) -> bool:
+    """Like in the shell, ``*`` leaves out a name that starts with a dot."""
+    parts, named = guard.split("/"), pattern.split("/")
+    if len(named) > len(parts) or len(named) < len(parts) and not whole:
+        return False
+    return all(fnmatchcase(part, name) and (part[:1] != "." or name[:1] == ".") for part, name in zip(parts, named))
 
 
 def _home_guard(path: str, home: str, notes: list[str]) -> bool:

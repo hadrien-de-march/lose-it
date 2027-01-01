@@ -3,7 +3,7 @@
 
 The canonical Main CI scripts need consumer policy at run time and may carry
 none: the mode selector's ``main_ci.mode_select``, the docs-only gate's
-``main_ci.docs_inert_paths``, a lane gate's ``ci_lanes[].paths``. The donor wrote
+``main_ci.docs_inert_paths``, a lane gate's ``ci_lanes[].paths`` or ``main_ci.gated_legs``. The donor wrote
 those INTO its scripts, and a canonical asset hardcodes no user, project or host.
 
 It runs inside a consumer's CI job, where the ``hstack`` package is usually NOT
@@ -28,7 +28,10 @@ printed back goes through :func:`printable`, keeping the two-line output contrac
 THE POLICY FILE IS PART OF EVERY LANE. Given ``--repo-root``, the file read —
 ``.hstack.yaml`` or wherever ``MAIN_CI_HSTACK_CONFIG`` points — selects every
 lane and is never inert, and so is EVERY symlink followed to reach it, because
-retargeting one changes the policy as editing the file does (:func:`resolution_chain`).
+retargeting one changes the policy as editing the file does (``main_ci_policy_files``).
+
+WITHOUT PyYAML the settings are read from the copy that ``hstack sync`` rendered beside this
+script (``main_ci_policy_files.rendered_copy``), and the log says so.
 
 Names and patterns are STRIPPED exactly as the sync-time schema strips them,
 so a declaration ``hstack sync`` accepted means the same thing here.
@@ -39,15 +42,17 @@ Guard test: tests/test_main_ci/test_main_ci_policy.py
 from __future__ import annotations
 
 import argparse
-import os
+import importlib.util
 import re
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
 EXIT_POLICY_ERROR = 2
+#: The policy is readable, but not the list ``main_ci.docs_read_file`` names: the gate then runs the tests.
+EXIT_DOCS_READ_UNUSABLE = 3
 #: Names the ``.hstack.yaml`` to read, as the Main CI gates already document.
 CONFIG_ENV = "MAIN_CI_HSTACK_CONFIG"
 
@@ -55,10 +60,16 @@ CONFIG_ENV = "MAIN_CI_HSTACK_CONFIG"
 DEFAULT_DOCS_INERT_PATHS: tuple[str, ...] = ("docs/**/*.md", "coordination/**/*.md")
 
 _PATTERN_CHARSET = re.compile(r"[A-Za-z0-9_./*!?\[\]{}@+,-]+")
+#: Equal to ``hstack.main_ci_list_knobs.DOCS_READ_FILE_RE``. Never Markdown: a change of the list must run the tests.
+DOCS_READ_FILE_RE = re.compile(r"(?!(?:.*/)?\.{1,2}/)[A-Za-z0-9_.][A-Za-z0-9_./-]*\.txt")
 
 
 class PolicyError(Exception):
     """The Main CI policy could not be read; the message names file and key."""
+
+
+class DocsReadUnusable(PolicyError):
+    """The list of documents that tests read could not be used; the message names the file and the row."""
 
 
 @dataclass(frozen=True)
@@ -67,20 +78,53 @@ class MainCIPolicy:
 
     mode_select: bool
     docs_inert_paths: tuple[str, ...]
-    #: ``None`` when ``ci_lanes`` is absent: no lane was declared.
+    #: The lanes of ``ci_lanes`` and the legs of ``main_ci.gated_legs``; ``None`` when neither is declared.
     lanes: dict[str, tuple[str, ...]] | None
+    docs_read_file: str | None = None
+    #: What that list names; ``None`` until :func:`with_read_documents` loaded it.
+    read_documents: tuple[str, ...] | None = None
 
 
 def load_policy(config_path: Path) -> MainCIPolicy:
     """Read ``main_ci`` and ``ci_lanes`` from ``config_path``, or raise."""
 
-    raw = _read_mapping(config_path)
+    raw = _read_mapping(config_path) if importlib.util.find_spec("yaml") else _rendered_copy(config_path)
     block = _main_ci_block(config_path, raw)
     return MainCIPolicy(
         mode_select=_mode_select(config_path, block),
         docs_inert_paths=_docs_inert_paths(config_path, block),
         lanes=_lanes(config_path, raw),
+        docs_read_file=_docs_read_file(config_path, block),
     )
+
+
+def with_read_documents(policy: MainCIPolicy, repo_root: Path) -> MainCIPolicy:
+    """``policy`` with the documents that tests read, or :class:`DocsReadUnusable`."""
+
+    if policy.docs_read_file is None:
+        return policy
+    import main_ci_docs_read
+    import main_ci_policy_files
+
+    path = repo_root.resolve() / policy.docs_read_file
+    try:
+        if len(main_ci_policy_files.resolution_chain(path)) > 1:
+            raise ValueError(f"{path} is reached through a symbolic link, whose target may be a document that is inert")
+        return replace(policy, read_documents=main_ci_docs_read.documents(path))
+    except (OSError, ValueError) as exc:
+        raise DocsReadUnusable(f"`main_ci.docs_read_file` cannot be used: {exc}") from exc
+
+
+def _rendered_copy(config_path: Path) -> dict[object, object]:
+    import main_ci_policy_files
+
+    try:
+        return main_ci_policy_files.rendered_copy(config_path, Path(__file__).parent)
+    except (OSError, ValueError) as exc:
+        raise PolicyError(
+            f"{config_path}: cannot read the Main CI policy: {sys.executable} has no PyYAML, and the rendered copy "
+            f"cannot be used ({exc}). Install PyYAML for it, or point MAIN_CI_PYTHON at an interpreter that has it."
+        ) from exc
 
 
 def _read_mapping(config_path: Path) -> dict[object, object]:
@@ -121,29 +165,49 @@ def _docs_inert_paths(config_path: Path, block: dict[object, object]) -> tuple[s
     return _patterns(config_path, "main_ci.docs_inert_paths", block["docs_inert_paths"], allow_empty=True)
 
 
-def _lanes(config_path: Path, raw: dict[object, object]) -> dict[str, tuple[str, ...]] | None:
-    if "ci_lanes" not in raw:
+def _docs_read_file(config_path: Path, block: dict[object, object]) -> str | None:
+    value = block.get("docs_read_file")
+    if value is None:
         return None
-    lanes_raw = raw["ci_lanes"]
-    if not isinstance(lanes_raw, list) or not lanes_raw:
-        raise PolicyError(f"{config_path}: `ci_lanes` must be a non-empty list of lanes; got {lanes_raw!r}.")
+    if not isinstance(value, str) or not DOCS_READ_FILE_RE.fullmatch(value.strip()):
+        raise PolicyError(
+            f"{config_path}: `main_ci.docs_read_file` must be the path of a .txt file in the checkout; got {value!r}."
+        )
+    return value.strip()
+
+
+def _lanes(config_path: Path, raw: dict[object, object]) -> dict[str, tuple[str, ...]] | None:
+    #: (where an entry stands, where its paths stand, the entry)
+    entries: list[tuple[str, str, object]] = []
+    if "ci_lanes" in raw:
+        lanes_raw = raw["ci_lanes"]
+        if not isinstance(lanes_raw, list) or not lanes_raw:
+            raise PolicyError(f"{config_path}: `ci_lanes` must be a non-empty list of lanes; got {lanes_raw!r}.")
+        entries += [(f"ci_lanes[{index}]", f"ci_lanes[{index}].paths", entry) for index, entry in enumerate(lanes_raw)]
+    legs = _main_ci_block(config_path, raw).get("gated_legs", {})
+    if not isinstance(legs, dict):
+        raise PolicyError(f"{config_path}: `main_ci.gated_legs` must map a leg to its path patterns; got {legs!r}.")
+    for name, paths in legs.items():
+        entries.append((f"main_ci.gated_legs.{name}", f"main_ci.gated_legs.{name}", {"name": name, "paths": paths}))
+    return _paths_by_name(config_path, entries) if entries else None
+
+
+def _paths_by_name(config_path: Path, entries: Sequence[tuple[str, str, object]]) -> dict[str, tuple[str, ...]]:
     lanes: dict[str, tuple[str, ...]] = {}
-    positions: dict[str, int] = {}
-    for index, entry in enumerate(lanes_raw):
-        key = f"ci_lanes[{index}]"
+    places: dict[str, str] = {}
+    for key, paths_key, entry in entries:
         raw_name = entry.get("name") if isinstance(entry, dict) else None
-        if not isinstance(raw_name, str) or not raw_name.strip():
+        if not isinstance(entry, dict) or not isinstance(raw_name, str) or not raw_name.strip():
             raise PolicyError(f"{config_path}: `{key}` must be a mapping with a non-empty `name`; got {entry!r}.")
         name = raw_name.strip()
-        if name in positions:
+        if name in places:
             # Keeping either declaration would be a guess about which patterns
             # the consumer meant, and one of the two guesses skips a real change.
             raise PolicyError(
-                f"{config_path}: `ci_lanes[{positions[name]}]` and `{key}` both declare a lane named "
-                f"{name!r}; lane names must be unique."
+                f"{config_path}: `{places[name]}` and `{key}` both declare a lane named {name!r}; lane names must be unique."
             )
-        positions[name] = index
-        lanes[name] = _patterns(config_path, f"{key}.paths", entry.get("paths"), allow_empty=False)
+        places[name] = key
+        lanes[name] = _patterns(config_path, paths_key, entry.get("paths"), allow_empty=False)
     return lanes
 
 
@@ -209,8 +273,13 @@ def selects(patterns: Sequence[str], path: str) -> bool:
 
 
 def is_docs_inert(policy: MainCIPolicy, path: str) -> bool:
-    """Markdown no test reads. A non-``.md`` file is never inert, whatever the patterns say."""
+    """Markdown no test reads. A non-``.md`` file is never inert, and nothing is before the declared list is loaded."""
 
+    if policy.docs_read_file is not None:
+        import main_ci_docs_read
+
+        if policy.read_documents is None or main_ci_docs_read.is_read(policy.read_documents, path):
+            return False
     return path.endswith(".md") and selects(policy.docs_inert_paths, path)
 
 
@@ -219,12 +288,13 @@ def lane_patterns(policy: MainCIPolicy, lane: str, config_path: Path) -> tuple[s
 
     if policy.lanes is None:
         raise PolicyError(
-            f"{config_path}: no `ci_lanes` is declared, so there is no lane {lane!r} to gate. "
-            f"Declare the lane (name + paths) under `ci_lanes`."
+            f"{config_path}: no `ci_lanes` is declared, and no leg in `main_ci.gated_legs`, so there is no lane "
+            f"{lane!r} to gate. Declare its name and paths under one of them."
         )
     if lane not in policy.lanes:
         raise PolicyError(
-            f"{config_path}: `ci_lanes` declares no lane named {lane!r}; declared: {', '.join(sorted(policy.lanes))}."
+            f"{config_path}: `ci_lanes` declares no lane named {lane!r}, and `main_ci.gated_legs` no such leg; "
+            f"declared: {', '.join(sorted(policy.lanes))}."
         )
     return policy.lanes[lane]
 
@@ -253,70 +323,21 @@ def read_paths(data: bytes, *, nul: bool) -> list[str]:
     return [path for path in text.split("\0" if nul else "\n") if path]
 
 
-#: The kernel's own bound on symlink hops before ELOOP (SYMLOOP_MAX on Linux).
-_SYMLINK_HOP_LIMIT = 40
-
-
-def resolution_chain(path: Path) -> list[Path]:
-    """Every path the kernel visits to open ``path``: each symlink it follows, then the file.
-
-    Walked one component at a time, exactly as path resolution does, so a
-    symlink in ANY position — the leaf, a directory, a link inside another
-    link's target — is recorded before it is followed. There is no position left
-    for a retargeted link to hide in.
-    """
-
-    visited: list[Path] = []
-    absolute = path.absolute()
-    current = Path(absolute.anchor)
-    pending = list(absolute.parts[1:])
-    hops = 0
-    while pending and hops <= _SYMLINK_HOP_LIMIT:
-        part = pending.pop(0)
-        if part == "..":
-            current = current.parent
-            continue
-        candidate = current / part
-        if not candidate.is_symlink():
-            current = candidate
-            continue
-        hops += 1
-        visited.append(candidate)
-        target = Path(os.readlink(candidate))
-        current = Path(target.anchor) if target.is_absolute() else current
-        pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
-    visited.append(current)
-    return visited
-
-
-def config_relpaths(config_path: Path, repo_root: Path) -> frozenset[str]:
-    """Every checkout path that decides which bytes the policy is.
-
-    Each symlink followed to reach it, and the file itself. A path outside the
-    checkout is in no diff and is left out.
-    """
-
-    root = repo_root.resolve()
-    found: set[str] = set()
-    for visited in resolution_chain(config_path):
-        try:
-            found.add(visited.relative_to(root).as_posix())
-        except ValueError:
-            continue
-    return frozenset(found)
-
-
 def _first(paths: Sequence[str], wanted: bool, predicate: Callable[[str], bool]) -> str:
     return next((path for path in paths if predicate(path) is wanted), "")
 
 
 def _run(args: argparse.Namespace, paths: Sequence[str]) -> str:
+    import main_ci_policy_files
+
     config_path = Path(args.config)
     policy = load_policy(config_path)
     if args.command == "mode-select":
         return "true" if policy.mode_select else "false"
-    own = config_relpaths(config_path, Path(args.repo_root)) if args.repo_root else frozenset()
+    root = Path(args.repo_root) if args.repo_root else None
+    own = main_ci_policy_files.config_relpaths(config_path, root) if root else frozenset()
     if args.command == "first-non-inert":
+        policy = with_read_documents(policy, root) if root else policy
         return _first(paths, False, lambda path: path not in own and is_docs_inert(policy, path))
     patterns = lane_patterns(policy, args.lane, config_path)
     return _first(paths, True, lambda path: path in own or selects(patterns, path))
@@ -331,7 +352,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("mode-select", help="print true|false for main_ci.mode_select")
     commands.add_parser("first-non-inert", help="print the first stdin path that is not docs-inert")
     lane = commands.add_parser("first-lane-match", help="print the first stdin path selecting --lane")
-    lane.add_argument("--lane", required=True, help="a lane name declared under ci_lanes")
+    lane.add_argument("--lane", required=True, help="a name declared under ci_lanes or main_ci.gated_legs")
     return parser
 
 
@@ -342,7 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         answer = _run(args, paths)
     except PolicyError as exc:
         print(f"main_ci_policy: {exc}", file=sys.stderr)
-        return EXIT_POLICY_ERROR
+        return EXIT_DOCS_READ_UNUSABLE if isinstance(exc, DocsReadUnusable) else EXIT_POLICY_ERROR
     if answer:
         print(printable(answer))
     return 0

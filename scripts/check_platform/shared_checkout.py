@@ -9,11 +9,18 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Final
 
 from check_platform.context import Context, run_command
 from check_platform.rows import MeasureError
+
+#: The lock reason of a slot that a claim is still making (``CLAIM_STAGE_LOCK_REASON``, ``worktree-claim-stage.sh``).
+CLAIM_MARK: Final = re.compile(r"worktree-claim staging pid ([1-9][0-9]*):")
+#: The command line of a running claim, not of a program that is given the script's path; as in ``gc_sweep_lib.sh``.
+CLAIM_PROGRAM: Final = re.compile(r"([^ ]*/)?bash ([^- ][^ ]*/)?worktree-claim\.sh( |$)")
 
 
 def git(root: Path, *args: str) -> str:
@@ -34,6 +41,19 @@ def registered(root: Path) -> list[Mapping[str, str]]:
     if not entries:
         raise MeasureError(f"git -C {root} worktree list --porcelain", "it names no worktree")
     return entries
+
+
+def being_made(entry: Mapping[str, str]) -> bool:
+    """Whether the claim that marked this registration still runs. It registers a slot at its final place and moves the
+    folder there minutes later. A killed claim leaves the same mark and no process: what it left is lost."""
+    mark = CLAIM_MARK.match(entry.get("locked", ""))
+    if mark is None:
+        return False
+    argv = ["ps", "-ww", "-o", "command=", "-p", mark[1]]
+    found = run_command(argv, timeout=60.0)
+    if found.returncode not in (0, 1) or found.stderr.strip():  # 1 without a word: no such process
+        raise MeasureError(" ".join(argv), f"exit {found.returncode}: {found.stderr.strip()[-300:] or 'no output'}")
+    return CLAIM_PROGRAM.match(found.stdout) is not None
 
 
 def listed(folder: Path, pattern: str) -> list[Path]:

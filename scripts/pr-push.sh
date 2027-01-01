@@ -42,6 +42,8 @@
 # WARNING naming the cause and exit 0 -- the git push already landed by the
 # time any of these fire, and an unrecorded push must read as UNKNOWN later,
 # never as a failed push right now.
+# One setting changes the last part: with `pr_push.record_failure: fail` such a push ends with exit 6, which git
+# and every refusal below leave free, and its line says that the push landed and is not to be sent again.
 
 set -euo pipefail
 
@@ -316,16 +318,25 @@ if [ "$push_rc" -ne 0 ]; then
   exit "$push_rc"
 fi
 if [ "$tee_rc" -ne 0 ]; then
-  # The push already landed; per the contract above it is never turned into
-  # a failure here, only left unrecorded (UNKNOWN), loudly.
-  echo "pr-push: WARNING - the push succeeded but its porcelain report could not be captured to $porcelain_out (tee exit $tee_rc); the push is NOT recorded and will read as UNKNOWN." >&2
-  exit 0
+  case "$lane_kind" in
+    "skip dry run"*)  # nothing landed, so there is no record to miss
+      echo "pr-push: WARNING - the porcelain report of this dry run could not be captured to $porcelain_out (tee exit $tee_rc); nothing was pushed." >&2
+      exit 0
+      ;;
+  esac
+  # The push already landed; per the contract above it is left unrecorded (UNKNOWN), loudly.
+  record_status=0
+  python3 "$recorder" not-recorded \
+    --reason "its porcelain report could not be captured to $porcelain_out (tee exit $tee_rc)" || record_status=$?
+  exit "$record_status"
 fi
 
+# Kept and given back at the end: the session's own record below is made whatever this one says.
+record_status=0
 python3 "$recorder" record-push-result \
   --repo-root "$repo_root" \
   --porcelain-file "$porcelain_out" \
-  --refs-before-file "$refs_before"
+  --refs-before-file "$refs_before" || record_status=$?
 
 # A review lent by another session counts only when GitHub knows which session pushed (docs/session-review.md).
 # The push has landed, so a failure here is said and never changes the exit code.
@@ -334,3 +345,5 @@ if [ -f "$session_review" ]; then
     --porcelain-file "$porcelain_out" --refs-before-file "$refs_before") >&2 \
     || echo "pr-push: WARNING - the push landed but GitHub has no record of its session, so no other session can lend a review of it. The session that pushed runs: python3 scripts/session_review.py pushed" >&2
 fi
+
+exit "$record_status"

@@ -63,9 +63,13 @@ def spent_cause(done: Completed) -> SpentBucketError | None:
 
 def is_spent(exc: BaseException | None) -> bool:
     """Whether *exc*, or an error it was raised ``from``, is a spent bucket."""
-    while exc is not None and not isinstance(exc, SpentBucketError):
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:  # an error can be its own cause
+        if isinstance(exc, SpentBucketError):
+            return True
+        seen.add(id(exc))
         exc = exc.__cause__
-    return exc is not None
+    return False
 
 
 class GraphqlDeferred(RuntimeError):

@@ -90,16 +90,26 @@ class Job:
     name: str
     conclusion: str
     red_step: str
-    #: The limit it was stopped at, ``""`` for a job that ended by itself.
-    limit: str = ""
+    limit: str = ""  # the time limit it was stopped at; empty for a job that ended by itself
 
 
 @dataclass(frozen=True)
 class Found:
-    """The failures read in one job's log; ``precise`` when a tool named them (a test, a file), not a fallback line."""
+    """The failures read in one job's log; ``precise`` when a tool named them (a test, a file), not a fallback line;
+    ``stopped`` when pytest said that it ended before its last test, or the job was cut at its time limit."""
 
     texts: tuple[str, ...]
     precise: bool
+    stopped: bool = False
+
+    @property
+    def exhaustive(self) -> bool:
+        """Whether a test it does not name did not fail: else the job may have ended before it came to that one."""
+        return self.precise and not self.stopped
+
+    def rules_out(self, later: Found) -> bool:
+        """Whether a failure of ``later`` that it does not show was not there yet."""
+        return self.exhaustive if later.precise else self.texts != (UNREADABLE,)
 
 
 @dataclass(frozen=True)
@@ -324,10 +334,10 @@ def stopped_at_limit(jobs: Iterable[dict[str, object]], read: Callable[[str], ob
 
 def at_limit(found: Found, job: Job) -> Found:
     """The tests a stopped job's log names, if any, and the limit, under the job's name: other jobs have the same step.
-    Never ``precise``: a test the job did not reach is not a test that is green again. Without a log the limit stands
+    Always ``stopped``: a test the job did not reach is not a test that is green again. Without a log the limit stands
     alone, as GitHub's annotation gave it; that the log was not read is in the exit code and on stderr."""
     said = f"{job.name}: stopped at its time limit of {job.limit}, in step {job.red_step}"
-    return Found((*(found.texts if found.precise else ()), said[:TEXT_LIMIT]), precise=False)
+    return Found((*(found.texts if found.precise else ()), said[:TEXT_LIMIT]), found.precise, stopped=True)
 
 
 def _prs(commits: Iterable[object]) -> Iterable[int]:
@@ -385,5 +395,5 @@ def parse_log(log: str, red_step: str) -> Found:
     tests = [match for line in lines for match in TEST.findall(line)]
     texts = tests or list(_named(lines))
     if texts:
-        return Found(tuple(dict.fromkeys(text[:TEXT_LIMIT] for text in texts)), precise=True)
+        return Found(tuple(dict.fromkeys(text[:TEXT_LIMIT] for text in texts)), True, any(map(STOPPED.match, lines)))
     return Found((_fallback(lines, red_step)[:TEXT_LIMIT],), precise=False)

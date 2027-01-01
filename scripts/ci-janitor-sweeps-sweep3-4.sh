@@ -121,7 +121,7 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
     # test cleared it and the free reap was still wrongly cancelled. Re-probe the
     # per-run jobs API AUTHORITATIVELY instead (the SAME query
     # main_ci_supersede_runs.sh uses to disambiguate did_start): a run with >=1 job
-    # whose started_at is non-null provably occupied a runner, with no same-second
+    # a machine took (runner_id above 0) provably occupied a runner, with no same-second
     # blind spot. Refuse the stale free cancellation and let the next tick recompute
     # did_start under the K-bound, exactly as queued -> in_progress stays fatal above.
     # Only FREE reaps are gated: a K-bounded candidate already counts against K — a
@@ -134,13 +134,13 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
       case "${expected_status}" in
         queued|pending|waiting|requested)
           if ! live_started_jobs="$(gh_api_slurp_jq "${probe_err}" \
-              '[.[].jobs[] | select(.started_at != null)] | length' \
+              '[.[].jobs[] | select(.started_at != null and ((has("runner_id") | not) or (.runner_id // 0) > 0))] | length' \
               "repos/${REPO}/actions/runs/${run_id}/jobs?filter=all&per_page=100")"; then
             echo "ci-janitor: pre-cancel free-reap jobs re-probe FAILED for Main CI run ${run_id}: $(tr '\n' ' ' < "${probe_err}") — cannot resolve did_start; refusing the stale free cancellation and retrying next tick (did_start must never be guessed)" >&2
             exit 1
           fi
           if [[ "${live_started_jobs}" -gt 0 ]]; then
-            echo "ci-janitor: Main CI run ${run_id} was a free-reap ${expected_status} candidate at the decision (did_start=false) but its jobs API now reports ${live_started_jobs} job(s) with a non-null started_at (it has occupied a runner since the decision); refusing the stale free cancellation and retrying next tick so the K-bound recomputes from ground truth" >&2
+            echo "ci-janitor: Main CI run ${run_id} was a free-reap ${expected_status} candidate at the decision (did_start=false) but its jobs API now reports ${live_started_jobs} job(s) a machine took (it has occupied a runner since the decision); refusing the stale free cancellation and retrying next tick so the K-bound recomputes from ground truth" >&2
             exit 1
           fi
           ;;
@@ -149,11 +149,13 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
     # A dispatch candidate (last column: its superseder) is valid only while
     # that superseder can still give the verdict discharging it. The SAME
     # helper the canceller workflow uses; any non-zero answer is a stale
-    # snapshot here, refused like every other one above.
-    if [[ -n "${superseder}" ]]; then
+    # snapshot here, refused like every other one above. A run that was cancelled
+    # before is proven again there too, a push run with no superseder included.
+    if [[ -n "${superseder}" || "${expected_did_start}" == "cancelled" ]]; then
       if ! sup_why="$(bash "${SWEEPS_DIR}/main_ci_supersede_still_valid.sh" "${REPO}" "${run_id}" \
-          "${expected_status}" "${expected_attempt}" "${expected_did_start}" "${superseder}" 2>"${probe_err}")"; then
-        echo "ci-janitor: Main CI dispatch run ${run_id} failed its superseder revalidation (${sup_why:-$(tr '\n' ' ' < "${probe_err}")}); refusing the stale cancellation and retrying next tick" >&2
+          "${expected_status}" "${expected_attempt}" "${expected_did_start}" ${superseder:+"${superseder}"} \
+          2>"${probe_err}")"; then
+        echo "ci-janitor: Main CI run ${run_id} failed its revalidation (${sup_why:-$(tr '\n' ' ' < "${probe_err}")}); refusing the stale cancellation and retrying next tick" >&2
         exit 1
       fi
     fi
@@ -199,6 +201,9 @@ if [[ "${main_ci_workflow_present}" -eq 1 ]]; then
     case "${live_run_status}" in
       queued|pending|waiting|requested) main_held="held" ;;
     esac
+    # A run that was cancelled before has absorbed a plain cancel already: only
+    # the force-cancel, after its own second look, frees the waiting line.
+    [[ "${expected_did_start}" != "cancelled" ]] || main_held="held"
     # The held path polls between the plain cancel and its force-cancel; the
     # SAME revalidation the canceller workflow's helper runs then re-checks the
     # decision before the force-cancel (hstack#2289 07941090d).

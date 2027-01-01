@@ -8,11 +8,14 @@ opts in with ``conflict_autoresolve.alembic_check: true``, which needs the ``ale
 
 Why it exists: two PRs that each add a migration onto the same parent merge without any textual conflict in the
 version files, yet leave alembic with two heads, and ``alembic upgrade head`` then refuses every deploy. A resolver
-that pushes a merge commit must not push that.
+must not hand its owner a merge commit that does that.
 
 The graph is read by ``alembic_union_graph.py`` beside this file, the static reader the alembic UNION guard uses:
-``revision`` / ``down_revision`` come from ``ast.literal_eval`` and no migration is ever imported (its file is the PR author's). A shape it cannot read
-statically, or a missing reader, raises :class:`GitUnreadableError` (unknown, exit 2), never clean.
+``revision`` / ``down_revision`` come from ``ast.literal_eval`` and no migration is ever imported (its file is the PR
+author's). A shape it cannot read statically, or a missing reader, raises :class:`GitUnreadableError` (unknown, exit
+2), never clean. A migration that only uses ``globals()`` is read, as ``check_alembic_migrations.py`` reads it: one
+applied migration that does would otherwise make every merge of the repository unreadable. One that spells out a
+rebinding of ``revision`` or ``down_revision`` stays unreadable.
 """
 
 from __future__ import annotations
@@ -101,7 +104,8 @@ def alembic_refusal(repo: Path, tree: str, versions_dir: str) -> str | None:
         if not git(repo, "ls-tree", tree, "--", checked).strip():
             return None  # Read, and no alembic chain in this tree: nothing to keep at one head.
         sources = batch_sources(repo, version_files(repo, tree, checked))
-        graph = reader.RevisionGraph(tuple(reader.parse_migration(path, text) for path, text in sources))
+        graph = reader.RevisionGraph(tuple(reader.parse_migration(path, text, allow_reflection=True)
+                                           for path, text in sources))
     except reader.UnionUnreadableError as exc:
         raise GitUnreadableError(str(exc)) from exc
     return _chain_refusal(graph.dangling(), graph.heads(), graph.duplicates(), graph.cycles(), checked)

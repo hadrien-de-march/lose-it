@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from deploy_evidence_deadline import run
 
 from check_platform.api_budget import admit
-from check_platform.context import Context, GhRunner, json_key
+from check_platform.context import ALLOW_ESCAPES_FLAG, TTL_SETTLED_SECONDS, Context, GhRunner, json_key
 from check_platform.gh_floor_stop import BOARD_BUCKET, stop_of
 from check_platform.gh_throttle import budget_of, retry_throttled
 from check_platform.rows import MeasureError, raise_for_gh_failure
@@ -78,10 +78,10 @@ def owner_runner(own_owner: str, repo: str) -> GhRunner | None:
     return AccountRunner(account, runner)
 
 
-def _owned_read(ctx: Context, path: str, jq: str, runner: GhRunner) -> object:
+def _owned_text(ctx: Context, path: str, options: Sequence[str], runner: GhRunner) -> str:
     """One live read as the path's owner, admitted and counted when sent; not sent once the quota floor refused an
     earlier read of the same login in this run."""
-    argv, stop, bucket = ["api", path, "--jq", jq], stop_of(ctx.gh), bucket_of(ctx, path, runner)
+    argv, stop, bucket = ["api", path, *options], stop_of(ctx.gh), bucket_of(ctx, path, runner)
     proc = stop.answer(bucket, argv)
     if proc is None:
         admit(ctx.gh, argv)
@@ -89,7 +89,24 @@ def _owned_read(ctx: Context, path: str, jq: str, runner: GhRunner) -> object:
         proc = stop.note(bucket, retry_throttled(budget_of(ctx.gh), lambda: runner(argv), f"gh api {path}"))
     if proc.returncode != 0:
         raise_for_gh_failure(f"gh api {path}", (proc.stderr or proc.stdout).strip()[-300:])
-    return json.loads(proc.stdout)
+    return proc.stdout
+
+
+def _owned_read(ctx: Context, path: str, jq: str, runner: GhRunner) -> object:
+    return json.loads(_owned_text(ctx, path, ["--jq", jq], runner))
+
+
+def owner_lines(ctx: Context, path: str, needle: str, *, runner: GhRunner | None) -> list[str]:
+    """The lines of a text answer (a job log) that contain ``needle``, through ``runner`` or the board's reader for
+    ``None``. ``gh`` sends the log of a job that printed in colour only with :data:`ALLOW_ESCAPES_FLAG`; the owner's
+    lines keep the escape sequences they carry."""
+    if runner is None:
+        return ctx.gh.lines(path, needle)
+    owned = runner
+    found = ctx.gh.remember(
+        f"lines:{path}|{needle}|as-owner", TTL_SETTLED_SECONDS,
+        lambda: [line for line in _owned_text(ctx, path, [ALLOW_ESCAPES_FLAG], owned).splitlines() if needle in line])
+    return [str(line) for line in found] if isinstance(found, list) else []
 
 
 def owner_json(ctx: Context, path: str, *, jq: str, ttl: float, runner: GhRunner | None,

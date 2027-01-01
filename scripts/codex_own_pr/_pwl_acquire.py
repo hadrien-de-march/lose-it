@@ -124,17 +124,6 @@ def _new_lease_metadata(
     }
 
 
-def _require_owned(path: str, token: str) -> dict[str, Any]:
-    metadata = _read_lease_json(_metadata_path(path))
-    if metadata is None:
-        raise LeaseNotOwned(f"no active PR writer lease at {path}")
-    if metadata.get("token") != token:
-        raise LeaseNotOwned(
-            f"lease token mismatch at {path}; active holder: {format_holder(metadata)}"
-        )
-    return metadata
-
-
 def _require_owned_lease_path(paths: list[str], token: str) -> tuple[str, dict[str, Any]]:
     first_metadata: tuple[str, dict[str, Any]] | None = None
     for path in paths:

@@ -158,7 +158,7 @@ def room_of(cwd: str, home: Path) -> tuple[str, str]:
     return target
 
 
-def send(text: str, cwd: str, home: Path) -> str:
+def send(text: str, cwd: str, home: Path, about: str = "this stop") -> str:
     """Post the message; the note for the session says where it went, or that none was sent and why."""
     try:
         room, member = room_of(cwd, home)
@@ -170,8 +170,8 @@ def send(text: str, cwd: str, home: Path) -> str:
         if done.returncode:
             raise LookupError(f"`hstack room post` ended with {done.returncode}: {done.stderr.strip()[-200:]}")
     except (LookupError, OSError, subprocess.SubprocessError) as exc:
-        return f"NO message about this stop was sent to the user: {hidden_text(str(exc))}. Tell them in your reply."
-    return f"the user was told in the room `{room}` about this stop"
+        return f"NO message about {about} was sent to the user: {hidden_text(str(exc))}. Tell them in your reply."
+    return f"the user was told in the room `{room}` about {about}"
 
 
 def report(payload: dict[str, object], folder: Path = FOLDER, *, checks_s: float = _CHECKS_S,

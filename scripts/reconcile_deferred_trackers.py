@@ -326,25 +326,6 @@ def fetch_only(repo: str, numbers: list[int]) -> list[dict[str, object]]:
     return trackers
 
 
-def select_only(trackers: list[dict[str, object]], only: list[int] | None) -> list[dict[str, object]]:
-    """The ``--only`` subset; a requested tracker that was not read REFUSES.
-
-    Silently dropping it would print a clean "0 finding(s) checked" for a
-    tracker this run never looked at (closed, unlabelled, or a typo).
-    """
-    if not only:
-        return trackers
-    wanted = set(only)
-    chosen = [t for t in trackers if int(str(t.get("number"))) in wanted]
-    missing = wanted - {int(str(t.get("number"))) for t in chosen}
-    if missing:
-        raise PrerequisiteFailed(
-            f"--only named {', '.join(f'#{n}' for n in sorted(missing))}, which is not among the "
-            "OPEN tracker-labelled issues this run read — nothing was checked for it."
-        )
-    return chosen
-
-
 def report_incomplete(checks: list[FindingCheck]) -> int:
     """Exit 1, naming each cause, when any cited file could not be READ (not merely absent)."""
     failed = [check for check in checks if check.incomplete]

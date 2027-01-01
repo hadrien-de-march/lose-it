@@ -1815,13 +1815,13 @@ jobs:
           "${venv_dir}/bin/python" --version
           echo "${venv_dir}/bin" >> "${GITHUB_PATH}"
 
-      - name: Check for existing Node 20+
+      - name: Check for existing Node 24+
         # Same rationale as the python3.12 probe above: setup-node
         # targets ``/Users/runner/...`` on macOS and fails on self-
         # hosted runners that don't own that path. Skip when Node is
-        # already on PATH ***and the major version is >= 20*** (typical
+        # already on PATH ***and the major version is >= 24*** (typical
         # on self-hosted macOS via ``brew install node``); otherwise
-        # setup-node installs a managed Node 20.
+        # setup-node installs a managed Node 24.
         #
         # The version gate matters because a runner with Node 18 on
         # PATH would otherwise skip setup-node and run CI on the wrong
@@ -1844,7 +1844,7 @@ jobs:
           if ! node_version_raw="$(node --version 2>"$node_version_stderr")"; then
             echo "::warning::'node --version' failed on a PATH where 'node' resolves. Stderr:"
             cat "$node_version_stderr" >&2 || true
-            echo "::warning::Falling through to setup-node@v4 to install a managed Node 20. If setup-node itself then fails on the tool-cache path, fix the node binary on the self-hosted runner first."
+            echo "::warning::Falling through to setup-node@v4 to install a managed Node 24. If setup-node itself then fails on the tool-cache path, fix the node binary on the self-hosted runner first."
             rm -f "$node_version_stderr"
             echo "present=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1852,19 +1852,19 @@ jobs:
           rm -f "$node_version_stderr"
           # ``node --version`` prints e.g. ``v20.10.0``; pull the major.
           node_major="$(printf '%s' "$node_version_raw" | sed -E 's/^v([0-9]+).*/\1/')"
-          if [[ "$node_major" =~ ^[0-9]+$ ]] && [[ "$node_major" -ge 20 ]]; then
-            echo "node $node_version_raw already on PATH ($(command -v node)); major ${node_major} >= 20"
+          if [[ "$node_major" =~ ^[0-9]+$ ]] && [[ "$node_major" -ge 24 ]]; then
+            echo "node $node_version_raw already on PATH ($(command -v node)); major ${node_major} >= 24"
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
-            echo "node $node_version_raw on PATH is older than 20 (major=${node_major:-?}); setup-node will install 20"
+            echo "node $node_version_raw on PATH is older than 24 (major=${node_major:-?}); setup-node will install 24"
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Ensure Node 20 via setup-node (fallback)
+      - name: Ensure Node 24 via setup-node (fallback)
         if: steps.probe_node.outputs.present != 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install frontend deps
         # Mirror of the Python venv step above, for the frontend half

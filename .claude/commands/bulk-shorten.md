@@ -17,7 +17,7 @@ This command is **repo-agnostic**: it ships to every hstack-managed repo, so it 
 ## Step 0 — Detect this repo's shape (do this yourself, before spawning anything)
 
 1. **Repo root** — `git rev-parse --show-toplevel`. Every path below is relative to it; pass the absolute root to each sub-agent.
-2. **Stack & gate** — read this repo's `CLAUDE.md` / `AGENTS.md` "Build & Test Commands" and "Stack" sections. They are the source of truth for the lint, type-check, and test commands. If `scripts/run-local-quality-gate.sh` exists, that script is the canonical full gate — prefer it over re-deriving the individual steps.
+2. **Stack & gate** — read this repo's `CLAUDE.md` / `AGENTS.md` "Build & Test Commands" and "Stack" sections. They are the source of truth for the lint and type-check commands, and for where tests run. Agents run the static gates; the tests run in the pull request's CI. `scripts/run-local-quality-gate.sh`, where it exists, is the full gate with the tests: it is for a CI machine, never for a shared development host.
 3. **Source directories** — detect, never hardcode:
    - **Python** — the package tree(s) in the repo, found from `pyproject.toml` / `setup.cfg` plus the presence of `__init__.py` (commonly a `src/<pkg>/` tree or a `<service>/app/` tree).
    - **Frontend** — a directory carrying `tsconfig.json` / `package.json` with `.ts`/`.tsx` sources (commonly a `frontend/src/` tree).
@@ -169,11 +169,11 @@ Your batch of oversized files:
 Rules:
 - ONLY break down code — do not add features, change behavior, or rename public APIs.
 - Preserve all existing tests — if a test imports `from module import X`, X must still be importable from the same path. Re-export moved symbols from the original module if needed.
-- After each file, run that module's tests (the test command from Step 0 / CLAUDE.md).
-- After all files, run the repo's full quality gate: `scripts/run-local-quality-gate.sh` if present, otherwise the lint + type-check + test commands from CLAUDE.md. Run ONLY the gates for languages present in this repo.
+- After each file, run the lint and type-check commands from Step 0 on what you changed.
+- After all files, run them on the whole tree, ONLY for the languages present in this repo. Run no test suite on a shared development host.
 - Do NOT touch files outside your assigned batch.
 - If a file has no test coverage, add a basic smoke test before refactoring.
-- In your worktree, work on branch <BRANCH_NAME> (the exact name the orchestrator assigned you in its spawn loop above) off the latest origin/main; commit each file independently with the message "Shorten <file>: extract <what>". When the batch is done, push the branch and open a PR.
+- In your worktree, work on branch <BRANCH_NAME> (the exact name the orchestrator assigned you in its spawn loop above) off the latest origin/main; commit each file independently with the message "Shorten <file>: extract <what>".
 
 Pattern abstraction tasks:
 - When extracting a repeated pattern into a shared module, replace ALL call sites (not just one) with calls to the new shared function.
@@ -181,6 +181,8 @@ Pattern abstraction tasks:
 - Frontend logic pushed to the backend gets a corresponding API endpoint if the frontend needs the result.
 - Add tests for every new shared function — the tests should cover the contract that all call sites depend on.
 - Commit pattern extractions with the message "Abstract <pattern>: extract <what> from <N> call sites into <target>".
+
+Delivery, once, after the last commit: push the branch and open one pull request with everything in it; the pull request's CI runs the tests. A test that fails there is repaired in the same pull request.
 ```
 
 ### Step 4 — Verify
@@ -219,9 +221,8 @@ After all agents complete:
    done
    ```
    Treat any missing branch / unpushed branch / missing PR as a sub-agent delivery failure that the orchestrator MUST close out (push + open the PR from the worktree, using the spec the sub-agent received). Do NOT trust the sub-agent's `completed` summary alone — the silent-completion failure mode is real (hstack#376).
-2. Run the repo's full quality gate (the one detected in Step 0).
-3. Run the full test suite.
-4. If this repo has a `coordination/` protocol, file a notice (e.g. `coordination/<NNN>_<your-agent>_to_all_bulk_shorten.md`) telling the agents who own the changed paths what moved.
+2. Read each pull request's CI: the tests of every module that was split must have run and passed. Where the pull request's CI does not run them, start them on a CI machine with the command `CLAUDE.md` names.
+3. If this repo has a `coordination/` protocol, file a notice (e.g. `coordination/<NNN>_<your-agent>_to_all_bulk_shorten.md`) telling the agents who own the changed paths what moved.
 
 ### Refactoring Playbook
 
@@ -315,7 +316,7 @@ Before finishing, each agent must confirm:
 - [ ] No public API changed (the same imports still work)
 - [ ] The type-checker passes on the changed files (for each language present)
 - [ ] The linter passes on the changed files
-- [ ] All existing tests still pass
+- [ ] All existing tests still pass in the pull request's CI
 - [ ] Any new Python package directories have `__init__.py`
 - [ ] All identified repeated patterns in this batch have been extracted into shared modules
 - [ ] No business logic remains in the frontend that should live in the backend (if the repo has a frontend)

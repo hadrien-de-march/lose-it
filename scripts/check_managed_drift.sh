@@ -1362,14 +1362,23 @@ PY
     fi
   fi
 
-  local verify_python="${HSTACK_VERIFY_PYTHON:-}"
-  if [[ -z "$verify_python" ]]; then
-    if command -v python3.12 >/dev/null 2>&1; then
-      verify_python="python3.12"
-    else
-      verify_python="python3"
-    fi
-  fi
+  # Without the setting: the first Python that can render by itself (3.12 or later, with PyYAML). With none, python3.12 or
+  # python3 as found, whose venv then installs the release.
+  local verify_python="${HSTACK_VERIFY_PYTHON:-}" candidate probe_rc probe_said="$verify_tmp/python-choice.log"
+  for candidate in python3.12 python3; do
+    [[ -z "$verify_python" ]] && command -v "$candidate" >/dev/null 2>&1 || continue
+    probe_rc=0
+    run_validation_stage "the question whether $candidate can render" "$candidate" -I -c \
+      'import sys, yaml; sys.version_info >= (3, 12) or sys.exit("older than 3.12: " + sys.version)' >"$probe_said" 2>&1 || probe_rc=$?
+    case "$probe_rc" in
+      0) verify_python="$candidate" ;;
+      124 | 129 | 130 | 143) # its time was up, or somebody stopped the check
+        err "check_managed_drift: $candidate did not say whether it can render (exit $probe_rc). Name a working Python in HSTACK_VERIFY_PYTHON."
+        return 2 ;;
+      *) err "check_managed_drift: $candidate cannot render by itself (exit $probe_rc): $(tail -n 1 "$probe_said")" ;;
+    esac
+  done
+  [[ -n "$verify_python" ]] || verify_python="$(command -v python3.12 >/dev/null 2>&1 && echo python3.12 || echo python3)"
 
   # Every Python process below is trust-sensitive: the workflow runs this
   # exact-tag verifier from the untrusted consumer checkout, which may contain
@@ -2028,13 +2037,8 @@ expected_executables = set(executables)
 expected_excludes = sorted(set(sync_excludes))
 known_target_set = set(known_targets)
 
-head_reader = _ImmutableGitReader(
-    head_sha, [*hashes, manifest_rel, excludes_rel], repo=repo_root, env=git_env,
-)
-base_reader = _ImmutableGitReader(
-    merge_base, [manifest_rel],
-    repo=repo_root, env=git_env,
-)
+head_reader = _ImmutableGitReader(head_sha, [*hashes, manifest_rel, excludes_rel], repo=repo_root, env=git_env)
+base_reader = _ImmutableGitReader(merge_base, [manifest_rel], repo=repo_root, env=git_env)
 manifest_blob = read_head_blob(manifest_rel)
 manifest = load_json_bytes(manifest_blob, f"PR-head {manifest_rel}")
 if not isinstance(manifest, dict) or not all(
@@ -2079,6 +2083,19 @@ if not isinstance(base_manifest, dict) or not all(
 ):
     print(f"check_managed_drift: merge-base {manifest_rel} has an invalid schema.", file=sys.stderr)
     raise SystemExit(2)
+
+
+def edits_history(path: str) -> bool:
+    """A kept file of a disabled target that holds neither what the merge base has nor what its ledger hash says."""
+    head, base = (reader.entries.get(path.encode("utf-8"), ("",)) for reader in (head_reader, base_reader))
+    if head[0] not in {"100644", "100755"}:  # deleted, or a link: its text may be what the file held
+        return head != base
+    if base[0] in {"100644", "100755"} and head[2] == base[2]:
+        return False
+    head_reader.bodies.update(head_reader._blobs([path]))
+    return hashlib.sha256(read_head_blob(path)).hexdigest() != manifest[path]
+
+
 for path in sorted(expected_keys - manifest_keys):
     errors.append(f"manifest missing trusted managed output: {path}")
 for path in sorted(manifest_keys - expected_keys):
@@ -2087,10 +2104,9 @@ for path in sorted(manifest_keys - expected_keys):
     elif path not in known_target_set:
         errors.append(f"manifest contains removed/non-canonical output: {path}")
     elif base_manifest.get(path) != manifest[path]:
-        errors.append(
-            f"manifest changes disabled-target history instead of preserving the "
-            f"merge-base ledger: {path}"
-        )
+        errors.append(f"manifest changes disabled-target history instead of preserving the merge-base ledger: {path}")
+    elif edits_history(path):
+        errors.append(f"disabled-target file changed by hand, sync leaves it alone: {path}")
 # The loop above only validates disabled-target history entries that REMAIN in
 # the head manifest, so DELETING a merge-base disabled entry while keeping the
 # active render exact would corrupt the conflict baseline this PR promises to
@@ -2145,9 +2161,7 @@ for path in sorted(manifest_keys & expected_keys):
 
 canonical_manifest = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
 if manifest_blob != canonical_manifest.encode("utf-8"):
-    errors.append(
-        f"{manifest_rel} bytes are not the canonical ledger emitted by hstack sync"
-    )
+    errors.append(f"{manifest_rel} bytes are not the canonical ledger emitted by hstack sync")
 
 excludes_blob = read_head_blob(excludes_rel)
 head_excludes = load_json_bytes(excludes_blob, f"PR-head {excludes_rel}")
@@ -2620,40 +2634,41 @@ _rh_die_read() {
 }
 _rh_first_only_in() {
   # Echo the first line present in $1 but absent from $2 (both newline-lists).
-  # rc 3 = the membership probe itself failed; the caller fails loud.
+  # rc 3 = the lists were not read whole; the caller fails loud.
   #
-  # The haystack is fed through a here-string, NEVER `printf | grep -q`: under
-  # `set -o pipefail` that pipe reports FAILURE whenever grep matches an early line and
-  # exits before the line-buffered printf has written the rest -- printf dies of SIGPIPE
-  # (rc 141) and the non-zero pipeline rc read as "absent". Under load that turned a
-  # path present on both sides into a phantom un-exclude (or drop) of an arbitrary
-  # managed path (hstack#1783). Only grep's own rc 1 means absent; anything above it
-  # is a broken probe, not an answer.
-  local haystack="$2" line grep_rc
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    grep_rc=0
-    grep -qxF -- "$line" <<< "$haystack" || grep_rc=$?
-    [[ "$grep_rc" -ne 1 ]] || { printf '%s' "$line"; return 0; }
-    if [[ "$grep_rc" -ne 0 ]]; then
-      err "check_managed_drift: grep exited ${grep_rc} while testing whether '${line}' is in a rendered-hashes key set -- refusing to read a failed probe as an absent path (hstack#1783)."
-      return 3
-    fi
-  done <<< "$1"
+  # One awk for both lists: a grep per line was 2,500 processes for a ledger of 1,250 files. The lists come in ONE
+  # here-string, NEVER through `printf | awk`: under `set -o pipefail` an early exit of the reader makes such a pipe
+  # fail, and a failed probe once read as an absent path (hstack#1783). `//`, which no ledger path is, ends each list:
+  # any other count of it means a broken read, not an answer.
+  local found awk_rc=0
+  found="$(awk '
+    $0 == "//" { ended++; next }
+    !ended { there[$0]; next }
+    $0 != "" && !($0 in there) && !told { print; told = 1 }
+    END { exit ended == 2 ? 0 : 3 }' <<< "$2"$'\n//\n'"$1"$'\n//')" || awk_rc=$?
+  if [[ "$awk_rc" -ne 0 ]]; then
+    err "check_managed_drift: could not compare two rendered-hashes key sets (awk exited $awk_rc; 3: it did not meet the two end marks) -- refusing to read a failed probe as an absent path (hstack#1783)."
+    return 3
+  fi
+  printf '%s' "$found"
 }
 _rh_first_value_mismatch() {
   # Echo the first key present in BOTH pair-lists ($1 base, $2 head; "<key>\t<hash>"
   # lines) whose hash DIFFERS — an EXISTING rendered value changed, so the diff is more
   # than a pure adoption (#1498). Keys on only one side are ignored (the DROP/ADD
-  # checks own those).
-  local base_pairs="$1" head_pairs="$2" key base_hash head_hash
-  while IFS=$'\t' read -r key base_hash; do
-    [[ -n "$key" ]] || continue
-    # Here-string, not a pipe: awk exits at the first match (see _rh_first_only_in).
-    head_hash="$(awk -F'\t' -v k="$key" '$1==k{print $2; exit}' <<< "$head_pairs")"
-    [[ -n "$head_hash" ]] || continue
-    [[ "$base_hash" == "$head_hash" ]] || { printf '%s' "$key"; return 0; }
-  done <<< "$base_pairs"
+  # checks own those). One awk and its rc 3: see _rh_first_only_in. Compared as text: awk
+  # takes 10 and 1e1 for one number.
+  local found awk_rc=0
+  found="$(awk -F'\t' '
+    $0 == "//" { ended++; next }
+    !ended { if (!($1 in hash)) hash[$1] = $2; next }
+    $1 != "" && hash[$1] != "" && hash[$1] "" != $2 "" && !told { print $1; told = 1 }
+    END { exit ended == 2 ? 0 : 3 }' <<< "$2"$'\n//\n'"$1"$'\n//')" || awk_rc=$?
+  if [[ "$awk_rc" -ne 0 ]]; then
+    err "check_managed_drift: could not compare the hashes of two rendered-hashes ledgers (awk exited $awk_rc; 3: it did not meet the two end marks) -- refusing to read a failed probe as an unchanged file (hstack#1783)."
+    return 3
+  fi
+  printf '%s' "$found"
 }
 if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pin" ]]; then
   if ! _rh_read_err="$(make_private_temp_file "rendered-hashes manifest read stderr")"; then
@@ -2705,15 +2720,17 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
   # main adopt the SAME path.
   _rh_union_keys="$(printf '%s\n%s\n' "$_rh_mergebase_keys" "$_rh_basesha_keys" | sed '/^$/d' | sort -u)"
   if ! _rh_dropped="$(_rh_first_only_in "$_rh_union_keys" "$_rh_head_keys")"; then
-    die "could not compare the merge-base + current-base managed paths against the PR-head ledger (see the grep failure above)" 2
+    die "could not compare the merge-base + current-base managed paths against the PR-head ledger (see above)" 2
   fi
   if ! _rh_added="$(_rh_first_only_in "$_rh_head_keys" "$_rh_mergebase_keys")"; then
-    die "could not compare the PR-head managed paths against the merge-base ledger (see the grep failure above)" 2
+    die "could not compare the PR-head managed paths against the merge-base ledger (see above)" 2
   fi
   # A path present at BOTH the branch point and head whose rendered hash CHANGED means
   # the same-pin diff re-rendered existing managed output (e.g. a default_agent flip),
   # which is more than a pure adoption (#1498).
-  _rh_value_changed="$(_rh_first_value_mismatch "$_rh_mergebase_pairs" "$_rh_head_pairs")"
+  if ! _rh_value_changed="$(_rh_first_value_mismatch "$_rh_mergebase_pairs" "$_rh_head_pairs")"; then
+    die "could not compare the hashes of the merge-base ledger with those of the PR-head ledger (see above)" 2
+  fi
   # Blocks: DROP against the same merge-base ∪ current-base union, ADD against the
   # merge base. A block VALUE change rides only on a file adoption, because the
   # block's reference index lists the files the consumer receives — adopting one
@@ -2722,12 +2739,14 @@ if [[ "$hstack_yaml_in_diff" -eq 1 && -n "$head_pin" && "$base_pin" == "$head_pi
   _rh_block_head_keys="$(printf '%s\n' "$_rh_block_head_pairs" | cut -f1 | sed '/^$/d')"
   _rh_block_union_keys="$(printf '%s\n%s\n' "$_rh_block_mb_keys" "$_rh_block_base_keys" | sed '/^$/d' | sort -u)"
   if ! _rh_block_dropped="$(_rh_first_only_in "$_rh_block_union_keys" "$_rh_block_head_keys")"; then
-    die "could not compare the base managed-block hosts against the PR-head block ledger (see the grep failure above)" 2
+    die "could not compare the base managed-block hosts against the PR-head block ledger (see above)" 2
   fi
   if ! _rh_block_added="$(_rh_first_only_in "$_rh_block_head_keys" "$_rh_block_mb_keys")"; then
-    die "could not compare the PR-head managed-block hosts against the merge-base block ledger (see the grep failure above)" 2
+    die "could not compare the PR-head managed-block hosts against the merge-base block ledger (see above)" 2
   fi
-  _rh_block_value_changed="$(_rh_first_value_mismatch "$_rh_block_mb_pairs" "$_rh_block_head_pairs")"
+  if ! _rh_block_value_changed="$(_rh_first_value_mismatch "$_rh_block_mb_pairs" "$_rh_block_head_pairs")"; then
+    die "could not compare the hashes of the merge-base block ledger with those of the PR-head block ledger (see above)" 2
+  fi
   if [[ "$basesha_pin" != "$head_pin" ]]; then
     err "check_managed_drift: same-version adoption NOT granted — current base $base_sha is at pin '${basesha_pin:-<unset>}' while the PR head is at '${head_pin}' (main advanced the pin past this branch's point). A blanket exemption would validate the stale head render while a later merge combines main's newer config with it (#1498 round-5 HIGH); the managed-path cross-check below governs."
   elif [[ -n "$_rh_base_input_changed" ]]; then
@@ -2823,6 +2842,7 @@ fi
 # ``git show`` that follows runs only when the object is known to
 # exist, so any non-zero exit from it is a real read failure.
 manifest_paths=""
+tip_manifest_paths=""
 manifest_seen=0
 if ! manifest_probe_stderr_file="$(make_private_temp_file "manifest probe stderr")"; then
   exit 2
@@ -2873,6 +2893,7 @@ for ref in "$merge_base" "$base_sha"; do
     err "check_managed_drift: manifest at $manifest_path in $ref parsed to no entries — refuse to proceed (would be a no-op gate)."
     exit 2
   fi
+  [[ "$ref" != "$base_sha" ]] || tip_manifest_paths="$ref_paths"
   if [[ -z "$manifest_paths" ]]; then
     manifest_paths="$ref_paths"
   else
@@ -2999,29 +3020,21 @@ fi
 # render with the suffix stripped. ONLY ``hstack sync`` — which has
 # the canonical source tree — can resolve an entry to its rendered
 # manifest-target path. This guard runs in consumer CI with NO
-# canonical tree, so it cannot reconstruct that mapping; every
-# attempt to do so with a source→target alias table mis-resolved
-# some valid form (hstack#820, after 6 review rounds of oscillation
-# on hstack PR #790). ``hstack sync`` now writes the fully-resolved
-# set of excluded target paths to ``.hstack-sync-excludes.json`` on
-# every run; the guard reads that artifact and matches it against
-# the manifest with plain string equality — exact by construction,
-# no guessing.
+# canonical tree, so it cannot. ``hstack sync`` writes the resolved
+# target paths to ``.hstack-sync-excludes.json`` on every run; the
+# guard matches them to the manifest with plain string equality.
 #
-# Transition fallback: a consumer that has not yet synced a
-# hstack version new enough to emit ``.hstack-sync-excludes.json``
-# has no artifact at its base refs. For those refs ONLY, fall back
-# to the legacy direct ``.hstack.yaml: sync_exclude`` extraction —
-# the pre-#820 behavior (exact-equality, imperfect for source-form
-# entries, but the established status quo). The fallback retires
-# itself naturally once the consumer syncs and the artifact appears.
+# Transition fallback: a ref from before that artifact has none. For
+# those refs ONLY, read ``sync_exclude`` straight from ``.hstack.yaml``
+# (exact equality, imperfect for source-form entries).
 #
 # Security boundary preserved: read both the artifact and
 # ``.hstack.yaml`` from the same refs as the manifest (merge-base +
 # current base) — NEVER from the PR's working tree. A PR cannot
 # bypass the guard by adding entries to its checkout because that
-# change is not present at either base ref. UNION of both refs
-# matches the manifest-paths UNION above.
+# change is not present at either base ref. The base tip decides: an
+# exclusion only the merge base has does not count for a path the
+# tip's ledger lists, which main has handed to hstack since.
 sync_exclude_paths=""
 sync_excludes_artifact="${SYNC_EXCLUDES_ARTIFACT_PATH:-.hstack-sync-excludes.json}"
 sync_exclude_yaml_path="${SYNC_EXCLUDE_YAML_PATH:-.hstack.yaml}"
@@ -3056,11 +3069,11 @@ for ref in "$merge_base" "$base_sha"; do
       ')"
     fi
   fi
-  if [[ -z "$sync_exclude_paths" ]]; then
-    sync_exclude_paths="$ref_excludes"
-  elif [[ -n "$ref_excludes" ]]; then
-    sync_exclude_paths="$(printf '%s\n%s\n' "$sync_exclude_paths" "$ref_excludes" | sort -u | sed '/^$/d')"
+  if [[ "$ref" == "$base_sha" ]]; then
+    sync_exclude_paths="$(awk 'NR == FNR { tip[$0]; next } !($0 in tip)' \
+      <(printf '%s\n' "$tip_manifest_paths") <(printf '%s\n' "$sync_exclude_paths"))"
   fi
+  sync_exclude_paths="$(printf '%s\n%s\n' "$sync_exclude_paths" "$ref_excludes" | sort -u | sed '/^$/d')"
 done
 
 if [[ -n "$sync_exclude_paths" ]]; then

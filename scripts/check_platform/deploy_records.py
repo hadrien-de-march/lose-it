@@ -40,6 +40,10 @@ class Step:
     outcome: str
 
 
+#: What a record holds where no version was named.
+NO_SHA = "-"
+
+
 @dataclass(frozen=True)
 class Run:
     """One start, with its end when there is one."""
@@ -54,7 +58,7 @@ class Run:
     ended_later: bool = False
     status: str = ""
     exit: int = 0
-    sha: str = "-"
+    sha: str = NO_SHA
     #: ``None``: the writer could not read the steps back.
     steps: tuple[Step, ...] | None = ()
     steps_seen: int = 0

@@ -93,13 +93,13 @@ _rerun_branch_still_quiet() {
 # janitor_rerun_cancelled_run's scope.
 _rerun_preflight() {
   if ! before="$(gh api "repos/${REPO}/actions/runs/${run_id}" \
-      --jq '"\(.path // "")|\(.event)|\(.head_sha)|\((.head_branch // "") | @uri)|\(.head_repository.full_name // "")|\([.pull_requests[]?.number | tostring] | join(","))|\(.status)|\(.conclusion // "null")|\(.run_attempt // 1)|\(.display_title // "")"' 2>"${probe_err}")"; then
+      --jq '"\(.path // "")|\(.event)|\(.head_sha)|\((.head_branch // "") | @uri)|\(.head_repository.full_name // "")|\([.pull_requests[]?.number | tostring] | join(","))|\(.status)|\(.conclusion // "null")|\(.run_attempt // 1)|\(.run_started_at // "")|\(.display_title // "")"' 2>"${probe_err}")"; then
     echo "ci-janitor: rerun preflight FAILED for run ${run_id} (${context}): $(tr '\n' ' ' < "${probe_err}")" >&2
     exit 1
   fi
   # display_title is LAST: `read` hands the final variable the whole remainder,
   # so a title that itself contains the delimiter cannot shift another field.
-  IFS='|' read -r run_workflow_path event actual_sha actual_branch actual_head_repo pull_numbers status conclusion actual_attempt display_title <<< "${before}"
+  IFS='|' read -r run_workflow_path event actual_sha actual_branch actual_head_repo pull_numbers status conclusion actual_attempt attempt_started display_title <<< "${before}"
   if [[ ",${pull_numbers}," == *",${pr_num},"* ]]; then
     run_pr_matches="1"
   elif [[ -z "${pull_numbers}" ]] && repository_names_equal "${actual_head_repo}" "${pr_head_repo}"; then
@@ -135,4 +135,38 @@ _plan_fetch_revisions() {
     janitor_fetch_workflow_revision "${workflow_path}" "${revision}" "${file}" || { rc=1; break; }
   done
   return 0
+}
+
+# janitor_attempt_may_be_replaced <run_id> <attempt_started> <context>
+# — 0 when the run's CURRENT attempt may be replaced by a rerun; 1 when it is held
+#   this tick, said on stdout. GitHub reads a run `completed`/`cancelled` as soon as
+#   the cancel is accepted, while its self-hosted jobs may still execute, so the run
+#   summary _rerun_preflight checked does not prove that nothing runs. Held while
+#   any job of the latest attempt is not `completed`, and until the attempt is
+#   CI_JANITOR_RERUN_ATTEMPT_GRACE_SECONDS old, counted from <attempt_started>
+#   (`run_started_at`, which a rerun resets; `created_at` keeps the first attempt's).
+#   An unreadable job listing, start time or oracle is fatal like the other rerun
+#   probes: janitor_guarded ends this rerun, records it and goes on to the next head.
+janitor_attempt_may_be_replaced() {
+  local run_id="$1" attempt_started="$2" context="$3" grace jobs token
+  grace="$(positive_int_or_default CI_JANITOR_RERUN_ATTEMPT_GRACE_SECONDS \
+    "${CI_JANITOR_RERUN_ATTEMPT_GRACE_SECONDS:-600}" 600 18)"
+  if ! jobs="$(gh_api_slurp_jq "${probe_err}" '[.[].jobs[] | {status}]' \
+      "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100")"; then
+    echo "ci-janitor: live-job probe FAILED for run ${run_id} (${context}): $(tr '\n' ' ' < "${probe_err}") — not rerunning an attempt this tick cannot see" >&2
+    exit 1
+  fi
+  if ! token="$(jq -c --arg started "${attempt_started}" '{run: {run_started_at: $started}, jobs: .}' <<< "${jobs}" \
+      | python3 "${SWEEPS_DIR}/ci_janitor_attempt.py" --grace-seconds "${grace}")"; then
+    echo "ci-janitor: the attempt oracle FAILED for run ${run_id} (${context}) (its diagnostic is above) — not rerunning" >&2
+    exit 1
+  fi
+  case "${token%%|*}" in
+    ready) return 0 ;;
+    hold)
+      echo "hold: NOT rerunning run ${run_id} (${context}) — ${token#*|}"
+      return 1 ;;
+  esac
+  echo "ci-janitor: cannot tell whether the current attempt of run ${run_id} (${context}) is still live: ${token#*|} — not rerunning" >&2
+  exit 1
 }

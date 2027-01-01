@@ -32,7 +32,10 @@ class GhRouteError(RuntimeError):
 def _config(scripts: Path) -> Path | None:
     """The checkout's ``.hstack.yaml``: beside ``scripts/``, or one folder up in hstack, whose own ``scripts/`` links to
     ``templates/scripts/``; None when there is none."""
-    root = scripts.parent.parent if scripts.parent.name == "templates" else scripts.parent
+    root, name = scripts.parent, Path(__file__).name
+    link = root.parent / "scripts" / name
+    if root.name == "templates" and link.is_symlink() and link.resolve() == (scripts / name).resolve():
+        root = root.parent
     config = root / ".hstack.yaml"
     return config if config.is_file() else None
 

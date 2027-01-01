@@ -14,10 +14,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main_ci_dispatch_supersede import (
-    Ancestry,
     superseded_dispatch,
     superseder,
 )
+from main_ci_supersede_model import CancelAction, MainCiRun
+from main_ci_verdict_clock import VerdictClock, end_cancelled_holders, kept_runs
 
 # Re-exported so callers and tests reach the breaker through this module.
 from main_ci_verdict_starvation import (
@@ -40,58 +41,6 @@ _DEFAULT_PROTECT_AGE_MIN = 25
 
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
-
-
-@dataclasses.dataclass(frozen=True)
-class MainCiRun:
-    """One Main CI workflow run, reduced to the fields the decision needs."""
-
-    run_id: int
-    run_attempt: int
-    head_sha: str
-    head_branch: str
-    event: str  # "push" | "schedule" | "workflow_dispatch" | ...
-    # GitHub run statuses: the pre-start live states "queued" | "pending" |
-    # "waiting" | "requested" (held by a concurrency group / deployment gate,
-    # occupying no runner), the started live state "in_progress", and the
-    # terminal "completed". Any non-"completed" status is live.
-    status: str
-    conclusion: str | None  # None until terminal; "success"/"failure"/"cancelled"/...
-    created_epoch: int
-    updated_epoch: int  # rerun-aware last activity; attempts reuse the original row
-    run_started_epoch: int  # falls back to created_epoch when GitHub omits it
-    did_start: bool  # Jobs-API ground truth when explicitly enriched. Without
-    # enrichment, strictly-later start timestamps prove True; ambiguous
-    # equal/null timestamps on cancelled runs also default True so the
-    # starvation bound fails closed. Only an explicit jobs probe may mark such
-    # a cancellation False (queued, never occupied a runner).
-    # The SHA the run verifies (from its run name; ``head_sha`` for a non-dispatch
-    # run without one) and the caller's compare-API proof about it. Both default
-    # to "unknown", which keeps a dispatch run (main_ci_dispatch_supersede).
-    verified_sha: str | None = None
-    ancestry: Ancestry | None = None
-    fans_out: bool = False  # its run name marks a called-suite fan-out (``main_ci_dispatch_supersede.fans_out``)
-
-
-@dataclasses.dataclass(frozen=True)
-class CancelAction:
-    """A run the caller should cancel, with a log-ready reason."""
-
-    run_id: int
-    expected_status: str
-    expected_attempt: int
-    # Decision-time did_start: False iff this was a FREE reap (a pre-start-status
-    # run that had not occupied a runner). The janitor revalidates it at its
-    # mutation boundary — a free-reap candidate that started a runner between
-    # decision and cancellation is no longer free and must not be cancelled past
-    # the K/K+2 bound. A K-bounded candidate (in_progress, or a started-then-
-    # gate-held waiting/requested run) carries True and already counts against K.
-    expected_did_start: bool
-    reason: str
-    # A dispatch candidate's SUPERSEDER (the newer run whose verdict discharges
-    # it); None for a push run. The mutation boundary re-reads it: an ancestor
-    # must not be cancelled once its superseder was itself cancelled.
-    superseded_by: int | None = None
 
 
 def _cancels_since_last_completion(
@@ -174,6 +123,7 @@ def decide(
     max_cancels: int,
     protect_age_sec: int,
     verdict_starvation_runs: int = DEFAULT_VERDICT_STARVATION_RUNS,
+    clock: VerdictClock | None = None,
 ) -> list[CancelAction]:
     """Return the superseded Main CI runs to cancel, oldest-first.
 
@@ -188,12 +138,16 @@ def decide(
     (``main_ci_dispatch_supersede.fans_out``) is never preempted. Schedule-event
     runs, the current-tip push run and the newest verification run are never cancelled.
     Under VERDICT STARVATION (``verdict_starvation_runs`` consecutive completed
-    runs with no verdict, see ``main_ci_verdict_starvation``) nothing at all is
-    cancelled.
+    runs with no verdict, see ``main_ci_verdict_starvation``) nothing that can still
+    give one is cancelled. ``clock`` bounds the same drought in TIME (``main_ci_verdict_clock``):
+    the oldest begun run of a line that waited too long is kept, and a run that was
+    cancelled before and still holds its line is ended, drought or not.
     """
     main_runs, ordered_newest_first = _main_runs_newest_first(runs, main_branch)
     observed_chain = _cancels_since_last_completion(ordered_newest_first)
     budget = _CancelBudget.from_chain(observed_chain, max_cancels)
+    superseded_live, why, by = _superseded_live(main_runs, main_head_sha, main_branch)
+    actions = end_cancelled_holders(superseded_live, why, by, clock, _log)
 
     # SECOND breaker: counts every consecutive verdictless run, including the
     # ones GitHub evicted from the pending slot that K cannot see. Past the
@@ -202,15 +156,12 @@ def decide(
     starved = verdict_starvation_chain(ordered_newest_first)
     if len(starved) >= verdict_starvation_runs:
         _log(starvation_message(starved, verdict_starvation_runs, max_cancels))
-        return []
+        return actions
 
-    why, by = _superseded_reasons(main_runs, main_head_sha, main_branch)
-    superseded_live = sorted(
-        (r for r in main_runs if r.run_id in why),
-        key=lambda r: (r.created_epoch, r.run_id),  # oldest first
-    )
-    actions: list[CancelAction] = []
+    settled = {action.run_id for action in actions} | kept_runs(main_runs, clock, now_epoch, _log)
     for run in superseded_live:
+        if run.run_id in settled:
+            continue
         action = _plan_cancel(run, why[run.run_id], by.get(run.run_id), budget, now_epoch, protect_age_sec)
         if action is not None:
             actions.append(action)
@@ -275,6 +226,14 @@ def _main_runs_newest_first(
         reverse=True,
     )
     return main_runs, ordered_newest_first
+
+
+def _superseded_live(
+    main_runs: Sequence[MainCiRun], main_head_sha: str, main_branch: str
+) -> tuple[list[MainCiRun], dict[int, str], dict[int, int]]:
+    """The live superseded runs, oldest first, with the two answers of ``_superseded_reasons`` about them."""
+    why, by = _superseded_reasons(main_runs, main_head_sha, main_branch)
+    return sorted((r for r in main_runs if r.run_id in why), key=lambda r: (r.created_epoch, r.run_id)), why, by
 
 
 def _superseded_reasons(

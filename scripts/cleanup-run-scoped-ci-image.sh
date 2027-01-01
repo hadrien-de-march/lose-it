@@ -173,7 +173,9 @@ if [[ "$(printf '%s\n' "$image_ids" | wc -l | tr -d ' ')" -ne 1 ]]; then
   fail "exact tag $image_ref resolved to more than one image id, which should be impossible: $(printf '%s' "$image_ids" | tr '\n' ' ')"
 fi
 
-ownership="$(docker image inspect --format '{{ with .Config.Labels }}{{ index . "com.docker.compose.project" }}{{ end }}|{{ with .Config.Labels }}{{ index . "com.docker.compose.service" }}{{ end }}|{{.Size}}|{{.Id}}|{{json .RepoTags}}' "$image_ref")" \
+# An image built with no label has a null `Labels`, or, as some docker builds print it, no such key at all. Reading the
+# missing key as a field (`.Config.Labels`) is a template error before `with` can guard it; `index` gives nil for both.
+ownership="$(docker image inspect --format '{{ with index .Config "Labels" }}{{ index . "com.docker.compose.project" }}{{ end }}|{{ with index .Config "Labels" }}{{ index . "com.docker.compose.service" }}{{ end }}|{{.Size}}|{{.Id}}|{{json .RepoTags}}' "$image_ref")" \
   || fail "could not inspect ownership metadata and size for exact image $image_ref; no image was touched"
 IFS='|' read -r owner_project owner_service bytes_before image_id repo_tags_json <<< "$ownership"
 if [[ "$repo_tags_json" != *\"${image_ref}\"* ]]; then
