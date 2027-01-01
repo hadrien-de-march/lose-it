@@ -34,7 +34,7 @@
       "id": "guard-files",
       "kind": "guards",
       "tools": ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"],
-      "words": ["settings", "hook", "guard", "claude-block-dangerous", "ask_first", "agent_effort_gate", ".safety-hooks"],
+      "words": ["settings", "hook", "guard", "claude-block-dangerous", "ask_first", "agent_effort_gate", ".safety-hooks", "rm ", "mv ", "trash", "rimraf"],
       "check": "guard_files",
       "changes": "It changes a live guard of the sessions: {target}.",
       "worst": "the checks that stop a dangerous command are switched off for every session, and nothing says so.",

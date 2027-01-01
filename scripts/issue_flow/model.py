@@ -133,6 +133,9 @@ class Source:
     clears: Clears | None = None
     #: Hours the producer may leave an open issue's text alone; ``None``: it does not rewrite it on each run.
     max_silence_hours: int | None = None
+    #: A text in the body by which the producer says that it rewrites this issue no more: an alarm that is over and
+    #: stays open for a person. Empty: no text ends the hours above.
+    silent_after: str = ""
 
     @property
     def by_ledger(self) -> bool:

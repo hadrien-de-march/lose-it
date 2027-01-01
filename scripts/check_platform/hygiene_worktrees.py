@@ -52,6 +52,9 @@ TARGET: Final = f"0 stale claims while the disk has less than {LOW_DISK_GIB} GiB
 FREE: Final = frozenset({"safe-free", "owner-ended"})
 HOLDS_WORK: Final = "needs-human-review"
 IN_USE: Final = frozenset({"active", "active-unheartbeated", "populating"})
+#: How the claim store ends when its verdict stands: well, or with a size it could not measure
+#: (``CLEAN_SIZE_UNMEASURED_RC`` of worktree-claim-clean.sh).
+VERDICT_STANDS: Final = (0, 7)
 
 
 @dataclass
@@ -117,6 +120,9 @@ def ask_store(root: Path, slot: str, seconds: float) -> str:
     found = re.search(r" class=(\S+) ", line)
     kind = found.group(1) if found else ""
     readable = " fingerprint=ok worktree_path_lookup=ok " in line
+    if proc.returncode not in VERDICT_STANDS:
+        raise MeasureError(" ".join(argv), f"exit {proc.returncode}, so what it says of {slot} does not count: "
+                                           f"{(proc.stderr.strip()[-200:] or line or 'it printed nothing')[:300]}")
     if kind in IN_USE:
         return "in use"
     if kind in FREE:

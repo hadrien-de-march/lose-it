@@ -26,16 +26,17 @@ ROW_RECURRENCE = "review_medium_class_recurrence"
 KNOB = "check_platform.medium_inflow"
 TARGET_INFLOW = (f"own MEDIUMs per review at or under the bar of `{KNOB}`, and not rising two weeks running "
                  f"(graded from n >= {MIN_REVIEWS})")
-TARGET_RECURRENCE = f"a class with a fix in `{KNOB}.fixes` stays well under its count of the week before the fix"
+TARGET_RECURRENCE = (f"a class with a fix in `{KNOB}.fixes` stays, per merged change, well under its rate of the week "
+                     "before the fix")
 
 
 @dataclass(frozen=True)
 class Fix:
-    """A class's structural fix: its PR, its merge day, and the class's 7-day count just before it."""
+    """A class's structural fix: its PR, its merge day, and its MEDIUMs per merged change in the 7 days before."""
 
     pr: int
     merged: date
-    baseline: int
+    baseline: Fraction
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,8 @@ def _policy(raw: dict[str, object]) -> Policy:
         tuple((int(number(f"{name}_after_days")), number(f"{name}_per_review")) for name in ("first", "second")),
         timedelta(days=int(number("graded_after_days"))), number("recurrence_pass_at_most"),
         number("recurrence_fail_at_least"), number("fixed_share_at_most"),
-        {cid: Fix(int(fix["pr"]), date.fromisoformat(fix["merged"]), int(fix["baseline_week_count"]))
+        {cid: Fix(int(fix["pr"]), date.fromisoformat(fix["merged"]),
+                  Fraction(int(fix["baseline_week_count"]), int(fix["baseline_week_merges"])))
          for cid, fix in fixes.items()},
         {str(cid): str(check) for cid, check in checks})
 
@@ -83,7 +85,7 @@ def policy(raw: object) -> Policy | None:
         if not isinstance(raw, dict):
             raise TypeError(f"it is {type(raw).__name__}, not an object")
         return _policy(raw)
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
         raise MeasureError("read scripts/check_platform/config.json", "its medium_inflow block is unusable "
                            f"({type(exc).__name__}: {exc}); run `hstack sync`") from exc
 
@@ -181,25 +183,32 @@ def inflow_row(ctx: Context, reviews: Sequence[Review], rules: Policy) -> Row:
                f"class a structural fix (a guard or a shared helper) and record it in `{KNOB}.fixes`")
 
 
-def _missing_classes_decide(counts: Counter[str], graded: Sequence[str], rules: Policy) -> bool:
+def _missing_classes_decide(counts: Counter[str], graded: Sequence[str], rules: Policy, changes: int) -> bool:
     """Whether a PASS would end if the MEDIUMs without a class all belonged to one fixed class."""
     missing = counts[UNLABELLED] + counts[NOT_ASKED]
     share = Fraction(sum(counts[cid] for cid in graded) + missing, sum(counts.values()) or 1)
     return share > rules.share_at_most or any(
-        Fraction(counts[cid] + missing, rules.fixes[cid].baseline) > rules.pass_at_most for cid in graded)
+        Fraction(counts[cid] + missing, changes) / rules.fixes[cid].baseline > rules.pass_at_most for cid in graded)
+
+
+def _recurrence_text(fix: Fix, rate: Fraction, graded: bool) -> str:
+    return (f"{float(rate / fix.baseline):.2f} (fix #{fix.pr}, {float(rate) * 100:.1f} per 100 merged changes, "
+            f"{float(fix.baseline) * 100:.1f} before it{'' if graded else ', not graded yet'})")
 
 
 def recurrence_row(ctx: Context, reviews: Sequence[Review], rules: Policy) -> Row:
-    counts, fixes = class_counts(reviews), rules.fixes
+    """Per merged change, because more changes a week give more MEDIUMs of a class whose fix holds. A change counts
+    when a reviewer answered on it; the row names their number, which is the next fix's ``baseline_week_merges``."""
+    counts, fixes, changes = class_counts(reviews), rules.fixes, len({review.pr for review in reviews})
+    found = f"{changes} merged changes reviewed; {_counts_text(counts)}"
     if not fixes:
-        return Row(ROW_RECURRENCE, SECTION, Status.NA, f"no class has a recorded fix; {_counts_text(counts)}",
-                   TARGET_RECURRENCE)
+        return Row(ROW_RECURRENCE, SECTION, Status.NA, f"no class has a recorded fix; {found}", TARGET_RECURRENCE)
     graded = [cid for cid, fix in fixes.items() if _today(ctx) >= fix.merged + rules.graded_after]
-    ratios = {cid: Fraction(counts[cid], fix.baseline) for cid, fix in fixes.items()}
+    rates = {cid: Fraction(counts[cid], changes) for cid in fixes}
+    ratios = {cid: rates[cid] / fix.baseline for cid, fix in fixes.items()}
     share = Fraction(sum(counts[cid] for cid in graded), sum(counts.values()) or 1)
-    shown = ", ".join(f"{cid} {float(ratio):.2f} (fix #{fixes[cid].pr}{'' if cid in graded else ', not graded yet'})"
-                      for cid, ratio in ratios.items())
-    value = f"recurrence {shown}; {float(share):.0%} of the MEDIUMs in fixed classes; {_counts_text(counts)}"
+    shown = ", ".join(f"{cid} {_recurrence_text(fix, rates[cid], cid in graded)}" for cid, fix in fixes.items())
+    value = f"recurrence {shown}; {float(share):.0%} of the MEDIUMs in fixed classes; {found}"
     if not graded:
         return Row(ROW_RECURRENCE, SECTION, Status.NA, value, TARGET_RECURRENCE)
     failed = ", ".join(cid for cid in graded if ratios[cid] >= rules.fail_at_least)
@@ -210,7 +219,7 @@ def recurrence_row(ctx: Context, reviews: Sequence[Review], rules: Policy) -> Ro
     if over or share > rules.share_at_most:
         return Row(ROW_RECURRENCE, SECTION, Status.WARN, value, TARGET_RECURRENCE, (),
                    f"over the bar ({over or 'the share in fixed classes'}): read those MEDIUMs and extend the fix")
-    if _missing_classes_decide(counts, graded, rules):
+    if _missing_classes_decide(counts, graded, rules, changes):
         return Row(ROW_RECURRENCE, SECTION, Status.UNKNOWN, value, TARGET_RECURRENCE, (),
                    f"{counts[UNLABELLED] + counts[NOT_ASKED]} MEDIUMs have no class and could hide a class that came "
                    "back: find why their verdicts name none (`review.medium_classes`)")

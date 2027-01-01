@@ -60,6 +60,8 @@ janitor_closed_prs_of_run() {
 #                       tick. Reds the tick at the end.
 #   api_outage          HTTP 5xx / network fault: handled like rate_limited.
 #   indeterminate       the janitor could read but not decide. Reds the tick.
+#   github_refuses_cancel  GitHub refused cancel and force-cancel of an old
+#                       queued run on a deleted branch (janitor_reap).
 # A programming error stays FATAL on the spot: an unknown outcome, an
 # unclassified skip cause, an unknown role or return code at a call site.
 #
@@ -67,7 +69,7 @@ janitor_closed_prs_of_run() {
 # `ci-janitor: outcomes …` line (a workflow can turn them into annotations).
 JANITOR_LEDGER="$(mktemp)"
 #: Every classified skip cause; anything else is `failed`.
-JANITOR_SKIP_CAUSES="cannot_be_rerun attempt_in_progress workflow_changed permission_403 rate_limited api_outage indeterminate"
+JANITOR_SKIP_CAUSES="cannot_be_rerun attempt_in_progress workflow_changed permission_403 rate_limited api_outage indeterminate github_refuses_cancel"
 #: The causes that leave a reaping decision UNVERIFIED and so red the tick at
 #: the END, never mid-sweep.
 JANITOR_TICK_REDDENING_CAUSES="rate_limited api_outage indeterminate"
@@ -124,12 +126,13 @@ janitor_cause_remedy() {
       printf 'the workflow file changed since this run was created and GitHub will not replay it — push a commit for a fresh run' ;;
     permission_403)
       printf 'the token lacks this permission (a runner listing needs Administration: read; a cancel or rerun needs actions: write; a PR comment needs issues: write) — grant it to the token this layer runs with, or rely on the other janitor layer' ;;
-    rate_limited)
-      printf 'GitHub API rate limit — this decision is UNVERIFIED and the tick exits non-zero at the end; the next tick retries' ;;
-    api_outage)
-      printf 'GitHub API / network fault — this decision is UNVERIFIED and the tick exits non-zero at the end; the next tick retries' ;;
+    rate_limited | api_outage)
+      printf 'GitHub API %s — this decision is UNVERIFIED and the tick exits non-zero at the end; the next tick retries' \
+        "$([[ "$1" == rate_limited ]] && printf 'rate limit' || printf '/ network fault')" ;;
     indeterminate)
       printf 'the janitor could read but not decide (see the diagnostic above) — the tick exits non-zero at the end; the next tick re-asks' ;;
+    github_refuses_cancel)
+      printf 'GitHub refuses to cancel this run, also by force — it is listed and does not fail the tick; the next tick asks again' ;;
     *)
       printf 'no remedy is known for %s — the UNCLASSIFIED class; read the diagnostic above' "$1" ;;
   esac
@@ -284,13 +287,13 @@ janitor_guarded() {
   return "${rc}"
 }
 
-# janitor_reap <sweep> <run_id> <context> [held]
+# janitor_reap <sweep> <run_id> <context> [held] [run_facts]
 # — janitor_cancel_run under the ledger. 0 iff this layer CONFIRMED the cancel
 #   (the caller counts it); every other outcome is recorded here and returns 1.
 janitor_reap() {
-  local sweep="$1" run_id="$2" context="$3" held="${4:-}" rc=0
+  local sweep="$1" run_id="$2" context="$3" held="${4:-}" run_facts="${5:-}" rc=0
   janitor_guarded "${sweep}" "cancel of run ${run_id} (${context})" mandatory \
-    janitor_cancel_run "${run_id}" "${context}" "${held}" || rc=$?
+    janitor_cancel_run "${run_id}" "${context}" "${held}" "${run_facts}" || rc=$?
   case "${rc}" in
     0)
       # A dry run cancels nothing, so it records nothing as reaped.
@@ -302,6 +305,10 @@ janitor_reap() {
       return 0
       ;;
     1) janitor_record "${sweep}" noop; return 1 ;;
+    4)
+      janitor_record_cause "${sweep}" "cancel of run ${run_id} (${context})" github_refuses_cancel > /dev/null
+      return 1
+      ;;
     "${JANITOR_GUARD_SKIPPED}"|"${JANITOR_GUARD_FAILED}") return 1 ;;
     *)
       printf 'ci-janitor: FATAL: janitor_guarded returned the unknown code %s for run %s (%s)\n' \

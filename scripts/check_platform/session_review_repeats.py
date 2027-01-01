@@ -92,7 +92,7 @@ def _value(ctx: Context, said: Numbers, interval: str) -> str:
 def _graded(ctx: Context, said: Numbers) -> Row:
     compared, missed = said.counts["compared"], said.counts["miss"]
     interval = rate_interval(missed, compared, CONFIDENCE) if compared else None
-    value = _value(ctx, said, interval.text() if interval else "")
+    value = _value(ctx, said, interval.text(MISSES_MOST) if interval else "")
     if interval and interval.above(MISSES_MOST):
         return Row(ROW, SECTION, Status.FAIL, value, TARGET, (), "read the missed HIGHs, each in its repair issue "
                    '("a server review found a HIGH"), and repair what the session reviewer\'s brief leaves out; until '

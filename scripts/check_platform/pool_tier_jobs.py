@@ -126,11 +126,11 @@ UNREAD_KEY = "tier-wait:unread"
 @dataclass
 class Unread:
     """What the reading could not do: runs the budget refused, runs that answered 404, runs dropped after a server
-    error at every page size (member, run, picked by the sample, why)."""
+    error at every page size (member, run, why)."""
 
     refused: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
-    dropped: list[tuple[str, Run, bool, str]] = field(default_factory=list)
+    dropped: list[tuple[str, Run, str]] = field(default_factory=list)
     #: ``member:run:attempt`` -> ``[kind, why, the job-page errors it met]``: what :meth:`replay` reads offline.
     kept: dict[str, list[object]] = field(default_factory=dict)
 
@@ -143,13 +143,13 @@ class Unread:
             ctx.gh.discard([UNREAD_KEY])
         return cls()
 
-    def add(self, member: str, run: Run, sampled: bool, error: Exception, met: list[str]) -> None:
+    def add(self, member: str, run: Run, error: Exception, met: list[str]) -> None:
         """Run ``run`` was not read: ``error`` is one of :data:`UNREAD_ERRORS`."""
-        self._name(member, run, sampled, _KINDS[type(error)], str(error), met)
+        self._name(member, run, _KINDS[type(error)], str(error), met)
 
-    def _name(self, member: str, run: Run, sampled: bool, kind: str, why: str, met: list[str]) -> None:
+    def _name(self, member: str, run: Run, kind: str, why: str, met: list[str]) -> None:
         if kind == "dropped":
-            self.dropped.append((member, run, sampled, why))
+            self.dropped.append((member, run, why))
         else:
             (self.refused if kind == "refused" else self.missing).append(why)
         self.kept[f"{member}:{run.id}:{run.attempt}"] = [kind, why, met]
@@ -169,7 +169,7 @@ class Unread:
             raise MeasureError(f"read the cached {UNREAD_KEY}", f"expected an object of unread runs, got "
                                f"{str(saved)[:200]!r}; rerun without --offline")
 
-    def replay(self, gh: GhReader, member: str, run: Run, sampled: bool, miss: OfflineMiss) -> list[str]:
+    def replay(self, gh: GhReader, member: str, run: Run, miss: OfflineMiss) -> list[str]:
         """``run`` named again as the recorded board run named it, and the job-page errors it met then. A page missing
         for any other reason is ``miss``, raised: a run that was read, or never asked for, is no unread run."""
         saved, key = gh.peek(UNREAD_KEY, 0.0), f"{member}:{run.id}:{run.attempt}"
@@ -181,7 +181,7 @@ class Unread:
                 and all(isinstance(error, str) for error in entry[2])):
             raise MeasureError(f"read the cached {UNREAD_KEY}",
                                f"expected [kind, why, errors] under {key}, got {str(entry or saved)[:200]}")
-        self._name(member, run, sampled, entry[0], entry[1], entry[2])
+        self._name(member, run, entry[0], entry[1], entry[2])
         return entry[2]
 
 

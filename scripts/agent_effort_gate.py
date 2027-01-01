@@ -19,7 +19,8 @@ from types import ModuleType
 from typing import TextIO
 
 PREFIX, GATED_TOOL = "hstack/agent-effort-gate", "Agent"
-RESUME_TOOL = "SendMessage"  # a resume keeps the model: a Fable subagent resumed each round keeps burning Fable
+# A resume keeps the model: a Fable subagent resumed each round keeps burning Fable.
+RESUME_TOOL, LET_IT_RUN = "SendMessage", "If that subagent still runs, do not stop it: only this message is refused."
 FABLE_MODULE, ACTOR_MODULE = "agent_effort_gate_fable", "agent_effort_gate_actor"
 CACHE_MODULE = "agent_effort_gate_cache"  # the transcript cache across hook runs: ``remember_transcripts``
 SPLIT_MODULE, RUNWAY_MODULE = "agent_effort_gate_split", "agent_effort_gate_runway"  # the pool-split reader, the runway
@@ -43,7 +44,6 @@ SPLIT_STATE_NAME, SPLIT_WARNING_LOG_NAME = "pool-split.json", "pool-split-warnin
 SPLIT_MAX_AGE_SECONDS = 30 * 60  # older, a split describes an hour that is over
 SPLIT_CLOCK_SKEW_SECONDS = 5 * 60  # a window end this far ahead is still read (two hosts' clocks drift)
 FABLE_HEAVY = "Fable-heavy"
-
 TIERS = "mechanical = at most haiku and low effort; investigation = at most sonnet and medium; critical = no ceiling"
 HOW_TO = (
     f"Add one line, alone on its line in the prompt or description: `{CLASS_KEY} mechanical`, `{CLASS_KEY} "
@@ -312,8 +312,8 @@ def resume_outcome(tool_input: object, session: object, transcript: object, audi
         return REFUSE, refused, ""
     refusal, fable_note = fable_verdict(RESUME_TOOL, tool_input, transcript)
     refusal, more = (refusal, "") if refusal else runway_verdict(RESUME_TOOL, tool_input, session, transcript, audit)
-    shown = " ".join(part for part in (fable_note, more) if part)
-    return (REFUSE, f"{refusal} {shown}".strip(), "") if refusal else (ALLOW, shown, shown)
+    shown = " ".join(part for part in (refusal, fable_note, more, refusal and LET_IT_RUN) if part)
+    return (REFUSE, shown, "") if refusal else (ALLOW, shown, shown)
 
 
 def reviewer_refusal(tool_name: str, tool_input: object, session: object, transcript: object) -> str | None:

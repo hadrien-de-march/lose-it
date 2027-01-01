@@ -236,8 +236,11 @@ def _confirmation_for(
     now_epoch: int,
     witness_file: Path | None,
     window_seconds: int = DEFAULT_WITNESS_WINDOW_SECONDS,
+    *,
+    idle_runner_seen: bool,
 ) -> Confirmation | None:
-    """Compare this tick's job state to the last one, then record this tick.
+    """Compare this tick's job state to the last one, then record this tick,
+    with its time only when it saw an idle runner (a full pool starts no clock).
 
     Every witness I/O fault is NAMED on stderr rather than swallowed. Neither
     kind can make this tick reap something it otherwise would not — both only
@@ -251,7 +254,7 @@ def _confirmation_for(
     prior, read_error = read_witness(witness_file)
     if read_error is not None:
         print(f"ci-janitor: witness UNREADABLE — {read_error}", file=sys.stderr)
-    write_error = record_witness(witness_file, prior, fingerprint, now_epoch)
+    write_error = record_witness(witness_file, prior, fingerprint, now_epoch if idle_runner_seen else None)
     if write_error is not None:
         print(f"ci-janitor: witness UNWRITABLE — {write_error}", file=sys.stderr)
     return confirm(prior, fingerprint, now_epoch, window_seconds)
@@ -304,9 +307,11 @@ def decide_or_indeterminate(
     # The witness is READ before the verdict and WRITTEN after it, always —
     # including when the verdict is ALIVE. Recording only on a near-miss would
     # mean the confirming observation never exists, and the arm could never
-    # fire at all.
+    # fire at all. Only a measured idle runner starts its clock: a wait for a
+    # full pool looks the same on every tick until the pool frees.
     confirmation = _confirmation_for(
-        jobs, now_epoch, witness_file, windows.witness_window_seconds
+        jobs, now_epoch, witness_file, windows.witness_window_seconds,
+        idle_runner_seen=_capacity_is_available(jobs, payload.get("runners")) is True,
     )
     try:
         return decide(
@@ -374,7 +379,7 @@ def main(argv: list[str]) -> int:
         return 0
     now_epoch = args.now_epoch
     if now_epoch is None:
-        now_epoch = int(dt.datetime.now(dt.UTC).timestamp())
+        now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())  # noqa: UP017 - runs under Python 3.9 too
     witness = Path(args.witness_file) if args.witness_file else None
     windows = Windows(
         args.settle_grace_seconds, args.wedge_idle_seconds, args.witness_window_seconds

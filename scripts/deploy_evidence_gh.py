@@ -17,8 +17,11 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from deploy_evidence_deadline import run
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_deadline import run  # noqa: E402
 
 
 class GhCredentialError(RuntimeError):

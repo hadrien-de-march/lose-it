@@ -47,12 +47,14 @@ _preserve_list_entry() {
 }
 
 # NUL-separated list of the files to save into LIST; sets PRESERVE_FILE_COUNT. 1 refused (a directory), 2 failed.
+# The submodule option is the one _worktree_diff_reports_changes asks with: a configured diff.ignoreSubmodules would
+# leave a staged pin out of the copy that the check had counted as work.
 _preserve_file_list() {
   local wt_path="$1" list="$2" raw="$2.raw" rel rc
   PRESERVE_FILE_COUNT=0
   : > "$list"
   git -C "$wt_path" ls-files -z -m -o --exclude-standard > "$raw" || return 2
-  git -C "$wt_path" diff --cached --name-only -z --diff-filter=d >> "$raw" || return 2
+  git -C "$wt_path" diff --cached --name-only -z --diff-filter=d --ignore-submodules=dirty >> "$raw" || return 2
   _preserve_ignored_files "$wt_path" "$list.entries" >> "$raw" || return 2
   sort -zu "$raw" > "$raw.sorted" || return 2
   while IFS= read -r -d '' rel; do
@@ -98,12 +100,12 @@ _preserve_bundle() {
 # A patch `git apply` takes back whatever the repository or user config says (#3348 review): no external diff
 # or textconv driver (diff.external, GIT_EXTERNAL_DIFF, a diff= attribute), no colour, standard a/ b/
 # prefixes (diff.noprefix, diff.mnemonicPrefix), 3 lines of context (diff.context 0 needs --unidiff-zero),
-# no renames, paths from the top.
+# no renames, paths from the top, a moved submodule pin included (diff.ignoreSubmodules, submodule.<name>.ignore).
 _preserve_git_diff() {
   local wt_path="$1"
   shift
   git -C "$wt_path" -c diff.suppressBlankEmpty=false diff --no-ext-diff --no-textconv --no-color --no-relative \
-    --no-renames --binary --unified=3 --src-prefix=a/ --dst-prefix=b/ "$@"
+    --no-renames --binary --unified=3 --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=dirty "$@"
 }
 
 # tracked.patch (working tree vs HEAD) and staged.patch (index vs HEAD), written BEFORE the cap check and
@@ -156,7 +158,26 @@ _preserve_refuse_unsaveable_state() {
       return 1
     fi
   done <<< "$markers"
-  _preserve_refuse_hidden_entries "$wt_path" "$sname"
+  _preserve_refuse_hidden_entries "$wt_path" "$sname" || return $?
+  # Asked here again, for a slot that an edit of its own sends to the copy: tests/test_worktree_claim_preserve_repositories.py,
+  # test_an_edited_slot_with_a_repository_in_its_build_environment_is_not_copied (an edited README.md beside .venv/src/package).
+  _preserve_refuse_nested_repository "$wt_path" "$sname"
+}
+
+# A git repository inside the slot, also one in an ignored build environment that the file list leaves out: its
+# commits and edits are in no copy made here. 0 none; 1 the slot is KEPT, naming it; 2 the tree cannot be searched.
+_preserve_refuse_nested_repository() {
+  local wt_path="$1" sname="$2" rc=0
+  _probe_nested_git_entry "$wt_path" || rc=$?
+  [[ "$rc" -ne 1 ]] || return 0
+  if [[ "$rc" -eq 0 ]]; then
+    printf '%s %s\n' "WARNING: worktree-claim preserve: slot '$sname' KEPT: '$wt_path' holds a nested git repository" \
+      "($WORKTREE_NESTED_GIT_HIT), which no copy here can carry. Save its work and remove it." >&2
+    return 1
+  fi
+  printf '%s %s\n' "ERROR: worktree-claim preserve: slot '$sname' KEPT: cannot search '$wt_path' for nested git" \
+    "repositories: ${WORKTREE_NESTED_GIT_ERROR:-unknown probe error}." >&2
+  return 2
 }
 
 # Index entries whose working-tree content git does not report, so neither the file list nor the patches carry

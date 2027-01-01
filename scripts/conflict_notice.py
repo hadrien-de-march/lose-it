@@ -32,6 +32,8 @@ ROOM_POSTED: Final = "posted"
 ROOM_PENDING: Final = "pending"
 ROOM_OFF: Final = "off"
 NO_RUNS: Final = "no CI, quality or Agent Review runs until resolved"
+#: Ends the basis of a conflict that only GitHub sees; the notice and the room post then ask for the merge alone.
+MOVED: Final = "; git follows the moved files, GitHub does not: this merge needs no edits by hand"
 #: The room's readability lint refuses a line over 200 characters; a post line is cut below it.
 ROOM_LINE_LIMIT: Final = 190
 _FIELDS: Final = ("state", "head", "base", "since", "since_basis", "owner", "member", "room", "resolved_at")
@@ -114,13 +116,16 @@ def render(notice: Notice, tz: str) -> str:
                 f"\n\n{FOOTER}")
     files = "\n".join(f"- `{name}`" for name in notice.files) or "- (git named no file)"
     room = _ROOM_TEXT.get(notice.room, "")
+    read, repair = f"`git merge-tree` of this head with `origin/{notice.base}`", "fix these files"
+    if notice.since_basis.endswith(MOVED):
+        read, repair = "moved on one side, edited on the other", "no file needs an edit by hand"
     return (f"{marker(notice)}\n**Merge conflict with `{notice.base}`: {NO_RUNS}.**\n\n"
             f"GitHub runs no `pull_request` workflow on a conflicting PR, so head `{notice.head[:8]}` gets no CI, "
             "no `quality` and no Agent Review verdict. A missing review here is this conflict, not a review stall.\n\n"
             f"- **Conflicting since:** {local(notice.since, tz)} ({notice.since_basis})\n"
             f"- **Owner:** {notice.owner} (room member `{notice.member}`){room}\n"
-            f"- **Conflicting files** (`git merge-tree` of this head with `origin/{notice.base}`):\n{files}\n\n"
-            f"Resolve: in the owner's worktree, merge `origin/{notice.base}` into the branch, fix these files, "
+            f"- **Conflicting files** ({read}):\n{files}\n\n"
+            f"Resolve: in the owner's worktree, merge `origin/{notice.base}` into the branch, {repair}, "
             f"push once.\n\n{FOOTER}")
 
 
@@ -129,11 +134,14 @@ def _cut(line: str) -> str:
 
 
 def room_text(notice: Notice, pr: int, url: str, now: datetime, tz: str) -> str:
-    """The room post to the owner's member: a headline plus four short lines, each under the room's line limit."""
+    """The room post to the owner's member: a headline plus four short lines, each under the room's line limit; a fifth
+    says so when the merge alone is enough."""
     age = age_text((now - datetime.fromisoformat(notice.since)).total_seconds())
     more = f" and {len(notice.files) - 5} more" if len(notice.files) > 5 else ""
     shown = ", ".join(notice.files[:5]) + more
+    enough = notice.since_basis.endswith(MOVED)
+    remedy = (f"Merging {notice.base} into the branch is enough: no file needs an edit by hand",) if enough else ()
     lines = (f"@{notice.member} PR #{pr} conflicts with {notice.base}: {NO_RUNS}",
-             f"Since {local(notice.since, tz)} ({age})", f"Files: {shown or '(git named no file)'}",
+             f"Since {local(notice.since, tz)} ({age})", *remedy, f"Files: {shown or '(git named no file)'}",
              f"Owner: {notice.owner}", url)
     return "\n".join(_cut(line) for line in lines)

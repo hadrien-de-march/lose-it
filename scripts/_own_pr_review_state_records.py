@@ -16,7 +16,9 @@ classifier both load this file, so the rule cannot drift between them.
 
 from __future__ import annotations
 
+import hashlib
 import re
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 # The finding citation is the bracketed token that OPENS a finding line: an
@@ -169,6 +171,40 @@ def verdict_body_sha256(body: str) -> str | None:
     """The PR-body hash a verdict records, or ``None`` for a legacy verdict without one."""
     match = BODY_SHA256_RE.search(body)
     return match.group(1) if match else None
+
+
+#: How long a changed pull request text holds a deferral. The re-review it starts takes a few minutes; past this the
+#: deferral is filed as before, so a repository where an edit starts no review never waits for one.
+REREVIEW_WAIT = timedelta(minutes=15)
+
+
+def rereview_due(verdict: str, text: str, edited_at: str | None, now: datetime) -> bool:
+    """Whether a re-review of the same head is coming, because *text* changed after *verdict* read it.
+
+    ``agent-review-on-body-edit.yml`` reviews the head again for an edited text, and the same finding comes back in
+    other words. A tracker filed in between carries the old words, so the merge gate refuses it until someone repairs it
+    by hand: TravelVibeManager#450 was edited 14 s before its tracker was filed, and waited 24 min.
+    """
+    judged = verdict_body_sha256(verdict)
+    if judged is None or edited_at is None or judged == hashlib.sha256(text.encode("utf-8")).hexdigest():
+        return False
+    return now - datetime.fromisoformat(edited_at) < REREVIEW_WAIT
+
+
+#: How many rounds a tracker may gain at ONE head. ``defer_round`` counts only earlier heads, so without this every
+#: edit of a pull request's text could add one more.
+MAX_ROUNDS_AT_ONE_HEAD = 2
+
+
+def rounds_at(body: str, head: str) -> int:
+    """How many ``## Round <k> — <head>`` sections a tracker's *body* carries for *head*."""
+    return len(re.findall(rf"(?m)^## Round \d+ — {re.escape(head)}$", body))
+
+
+def last_round_is(body: str, head: str, block: str) -> bool:
+    """Whether the LAST round section of a tracker's *body* is *block*, recorded for *head*."""
+    rounds = len(re.findall(r"(?m)^## Round ", body))
+    return rounds > 0 and body.rstrip().endswith(f"## Round {rounds + 1} — {head}\n\n{block.strip()}")
 
 
 def same_head_findings_survive(

@@ -25,7 +25,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -75,13 +75,20 @@ def message(owner: str, new: Sequence[OpenRow], open_count: int, board: Board, t
                         f"The whole list: scripts/check-platform --open --owner {owner}"))
 
 
+def _day(text: str) -> str:
+    """``text``, a calendar day as :func:`_tell` writes it: any other one would never equal today."""
+    if date.fromisoformat(text).isoformat() != text:
+        raise ValueError(f"{text!r} is no day written YYYY-MM-DD")
+    return text
+
+
 def load_told(path: Path) -> dict[str, Told]:
     """Each owner's last notice; no file yet is empty, an unreadable one is a :class:`PingError`."""
     if not path.exists():
         return {}
     try:
         owners = json.loads(path.read_text(encoding="utf-8"))["owners"]
-        return {str(owner): Told(str(entry["day"]), {str(row): parse_instant(at) for row, at in entry["rows"].items()})
+        return {str(owner): Told(_day(entry["day"]), {str(row): parse_instant(at) for row, at in entry["rows"].items()})
                 for owner, entry in owners.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise PingError(f"{path}: unreadable notice state ({type(exc).__name__}: {exc}); repair it by hand, or delete "

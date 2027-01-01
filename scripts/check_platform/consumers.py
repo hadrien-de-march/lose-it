@@ -85,12 +85,16 @@ def contents_answer(ctx: Context, repo: str) -> object:
                       runner=owner_runner(ctx.repo.split("/", 1)[0], repo))
 
 
-def github_pin(ctx: Context, repo: str) -> Version:
-    """The consumer's pin: ONE counted contents read of its default branch's ``.hstack.yaml``."""
+def settings_text(ctx: Context, repo: str) -> str:
+    """The text of the consumer's ``.hstack.yaml`` on its default branch: ONE counted contents read, cached."""
     answer = contents_answer(ctx, repo)
     if not isinstance(answer, dict) or answer.get("encoding") != "base64" or not isinstance(answer.get("content"), str):
         raise MeasureError(f"gh api repos/{repo}/contents/.hstack.yaml", f"expected base64 content, got {answer!r}")
-    return parse_pin(base64.b64decode(answer["content"]).decode("utf-8", "replace"), f"{repo}:.hstack.yaml")
+    return base64.b64decode(answer["content"]).decode("utf-8", "replace")
+
+
+def github_pin(ctx: Context, repo: str) -> Version:
+    return parse_pin(settings_text(ctx, repo), f"{repo}:.hstack.yaml")
 
 
 def local_pin(repo_root: Path) -> Version:

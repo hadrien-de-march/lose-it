@@ -40,11 +40,13 @@ import argparse
 import importlib.util
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
 from _own_pr_review_state_manifest import ManifestError, Original, add_round, parse_manifest, verdict_originals
+from _own_pr_review_state_records import MAX_ROUNDS_AT_ONE_HEAD, extract_finding_records, last_round_is, rounds_at
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 
@@ -294,27 +296,24 @@ def rewrite_tracker_body(*, body: str, issue_number: int, head: str, block: str)
     return f"{stamped.rstrip()}\n\n## Round {k} — {head}\n\n{block.strip()}\n"
 
 
-def recorded_round(body: str, *, issue_number: int, head: str, block: str) -> int | None:
-    """The round *body* ALREADY records for *head* with exactly *block*, ``None`` when it records none.
+def recorded_round(body: str, *, issue_number: int, head: str, block: str, verdict: str) -> int | None:
+    """The round *body* ALREADY records for *head* with exactly these findings, ``None`` when they are a new round.
 
-    #4704: a re-stamp whose issue edit landed and whose cross-link
-    post failed is retried; counting headings again would add the SAME head and
-    findings as one more round. A body stamped at *head* whose last round is not
-    this block refuses: the head alone never proves the findings match.
-
-    A FIRST filing at *head* (no round heading) is round 1, so a retry
-    after its cross-link post failed can post the cross-link; the caller proves
-    its findings are this verdict's (:func:`restamped_body`).
+    #4704: a re-stamp whose issue edit landed and whose cross-link post failed is retried; that retry adds nothing.
+    Only the LAST round answers, as for the watchdog (``restamped_findings_block``). A re-review of the same head that
+    changed the findings is a new round: nothing is removed, so the earlier findings stay owed. Past
+    ``MAX_ROUNDS_AT_ONE_HEAD`` this refuses, and the janitor reports the parent stuck.
     """
-    stamps = [m.group(1).lower() for m in _SOURCE_SHA_RE.finditer(body)]
-    if stamps != [head.lower()]:
+    if [m.group(1).lower() for m in _SOURCE_SHA_RE.finditer(body)] != [head.lower()]:
         return None
     k = round_number(body) - 1
-    if k == 1 or body.rstrip().endswith(f"## Round {k} — {head}\n\n{block.strip()}"):
+    if last_round_is(body, head, block) or (k == 1 and _first_filing_is(body, block=block, verdict=verdict)):
         return k
+    if rounds_at(body, head) < MAX_ROUNDS_AT_ONE_HEAD:
+        return None
     raise RestampError(
-        f"tracker #{issue_number} is already stamped at {head}, but its last round section is not this "
-        "verdict's findings; refusing to add a duplicate round. Read the tracker and the parent's cross-links."
+        f"tracker #{issue_number} already gained {MAX_ROUNDS_AT_ONE_HEAD} rounds at {head} and the findings changed "
+        "again; push a new head (fix in place)"
     )
 
 
@@ -350,15 +349,21 @@ def checked_manifest(body: str, *, grades_originals: bool) -> list[Original] | N
     return listed
 
 
-def _first_filing_matches(body: str, *, issue_number: int, verdict: str) -> None:
-    """#4704: a first filing WITHOUT a manifest is this verdict only if it carries every MEDIUM line."""
-    from codex_own_pr.deferral_tracker_key import missing_verbatim_lines, verdict_medium_record_lines
+def _first_filing_is(body: str, *, block: str, verdict: str) -> bool:
+    """#4704: whether a tracker without a round section carries this verdict's findings, all of them and no other.
 
-    if missing_verbatim_lines(verdict_medium_record_lines(verdict), body):
-        raise RestampError(
-            f"tracker #{issue_number} was filed at this head, but it does not carry every MEDIUM line of this "
-            "verdict verbatim; refusing to reuse it. Read the tracker and the parent's cross-links."
-        )
+    Whole records are compared: a shortened finding is still contained in its old text, and its citation is the same.
+    """
+    from codex_own_pr.deferral_tracker_key import verdict_medium_record_lines
+
+    listed = parse_manifest(body)
+    if listed is not None:
+        return listed == verdict_originals(verdict, 1)
+    lines, before = verdict_medium_record_lines(verdict), verdict_medium_record_lines(body)
+    if lines != before and any(re.match(r"\s*\d+[.)]\s", line) for line in (*lines, *before)):
+        return False  # a numbered finding without a bracket is no record below, so its lines must be the same
+    filed, wanted, owed = (Counter(extract_finding_records(t)) for t in (body, block, "\n".join(lines)))
+    return not filed - wanted and not owed - filed
 
 
 def restamped_body(
@@ -370,21 +375,19 @@ def restamped_body(
     wrote, once its manifest entries are this verdict's MEDIUM rows; the
     cross-link is then posted without editing the tracker again.
     """
-    done = recorded_round(body, issue_number=issue_number, head=head, block=block)
-    if done is None:
-        return with_manifest_round(
-            rewrite_tracker_body(body=body, issue_number=issue_number, head=head, block=block),
-            round_no=round_number(body), verdict=verdict, issue_number=issue_number,
-            grades_originals=grades_originals,
-        )
     try:
+        done = recorded_round(body, issue_number=issue_number, head=head, block=block, verdict=verdict)
+        if done is None:
+            return with_manifest_round(
+                rewrite_tracker_body(body=body, issue_number=issue_number, head=head, block=block),
+                round_no=round_number(body), verdict=verdict, issue_number=issue_number,
+                grades_originals=grades_originals,
+            )
         listed = checked_manifest(body, grades_originals=grades_originals)
         wanted = verdict_originals(verdict, done) if listed is not None else []
     except ManifestError as exc:
         raise RestampError(f"tracker #{issue_number}: originals manifest: {exc}") from exc
     mine = [entry for entry in listed or [] if entry["id"].split(".")[0] == str(done)]
-    if listed is None and done == 1:
-        _first_filing_matches(body, issue_number=issue_number, verdict=verdict)
     if listed is not None and mine != wanted:
         raise RestampError(
             f"tracker #{issue_number} records round {done} at {head}, but its manifest entries for that round are "

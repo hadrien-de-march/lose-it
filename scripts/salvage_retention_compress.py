@@ -185,7 +185,8 @@ def remove_dead_temps(entry: Path) -> list[str]:
 
 
 def _recorded(note: Path) -> list[dict[str, object]]:
-    """The files an earlier run recorded; LookFailedError on a note that is not this tool's (a link, a path name)."""
+    """The files an earlier run recorded; LookFailedError on a note that is not this tool's (a link, a path name, a size
+    that is no whole number)."""
     if not note.exists() and not note.is_symlink():
         return []
     if note.is_symlink():
@@ -197,6 +198,10 @@ def _recorded(note: Path) -> list[dict[str, object]]:
     rows = body.get("files", []) if isinstance(body, dict) else None
     if not isinstance(rows, list) or not all(isinstance(r, dict) and _plain(r.get("gz")) for r in rows):
         raise LookFailedError(f"{note} names a file that is not a plain name in the entry; nothing recorded")
+    for row in rows:
+        size = row.get("bytes")
+        if type(size) is not int or size < 0:
+            raise LookFailedError(f"{note}: invalid recorded size for {row.get('name')}: {size!r}; nothing recorded")
     return rows
 
 
@@ -249,5 +254,16 @@ def record(entry: Path, done: list[Compressed]) -> None:
     try:
         tmp.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, note)
-    finally:
+    except BaseException as exc:
+        _drop(tmp, exc)
+        raise
+
+
+def _drop(tmp: Path, why: BaseException) -> None:
+    """Remove ``tmp`` after ``why`` stopped its write; when that fails too, the error raised names both. An interrupt
+    goes on as it is, and the next run removes the file."""
+    try:
         tmp.unlink(missing_ok=True)
+    except OSError as left:
+        if isinstance(why, OSError):
+            raise OSError(f"{why}; and its temporary file stays: {left}") from why

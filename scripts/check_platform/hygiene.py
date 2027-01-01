@@ -6,7 +6,7 @@ the rows never prune, release, move or delete; each one that is not PASS names t
 * ``hygiene_shared_checkout_on_main``: FAIL when the checkout every worktree shares is on another branch than the
   deploy branch or on none; WARN when it is more than one commit behind the remote branch it last fetched;
 * ``hygiene_worktrees_missing``: WARN on a registered worktree whose folder is gone, the locked ones counted apart
-  (``git worktree prune`` skips those);
+  (``git worktree prune`` skips those). One that a running claim is still making is not gone, it has yet to arrive;
 * ``hygiene_untracked_in_shared_checkout``: WARN on an untracked file whose NAME looks like a secret's. Names only: no
   file is opened;
 * ``hygiene_git_config_entries``: WARN over 5,000 ``[branch]`` sections in the shared ``.git/config``, FAIL over
@@ -29,7 +29,7 @@ from typing import Final
 
 from check_platform.context import Context, guarded
 from check_platform.rows import VALUE_CHARS, MeasureError, Row, Status
-from check_platform.shared_checkout import git, listed, main_root, registered
+from check_platform.shared_checkout import being_made, git, listed, main_root, registered
 
 SECTION: Final = "host"
 PLACE: Final = 220
@@ -78,7 +78,9 @@ def checkout_row(ctx: Context) -> Row:
 
 
 def missing_row(ctx: Context) -> Row:
-    gone = [entry for entry in registered(ctx.repo_root) if not Path(entry["worktree"]).exists()]
+    # The claim first, then the folder: a claim that ends in between has moved its folder in.
+    gone = [entry for entry in registered(ctx.repo_root)
+            if not being_made(entry) and not Path(entry["worktree"]).exists()]
     if not gone:
         return Row(MISSING_ROW, SECTION, Status.PASS, "0 missing", MISSING_TARGET)
     paths, locked = [entry["worktree"] for entry in gone], sum("locked" in entry for entry in gone)

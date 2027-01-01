@@ -187,7 +187,8 @@ def last_attempt(path: Path) -> dict[str, object] | None:
 def _require_fresh(remote: RemoteConfig, host: RemoteHost, lines: list[dict[str, object]],
                    now: datetime.datetime) -> None:
     """Refuse to grade a host whose newest attempt failed or whose newest measure is over 24 h old, whatever the
-    window asked for: an older within-budget sample is no reading of the host now."""
+    window asked for: an older within-budget sample is no reading of the host now. A measure dated in the future is
+    refused too: it sorts last, so it would hide every later measure until its time came."""
     attempt = last_attempt(remote.last(host.name))
     if attempt is not None and attempt.get("ok") is not True:
         raise report.ReportError(f"{host.name} ({host.target}): newest attempt failed: "
@@ -200,6 +201,9 @@ def _require_fresh(remote: RemoteConfig, host: RemoteHost, lines: list[dict[str,
     if newest is None or now - newest > datetime.timedelta(hours=limit):
         raise report.ReportError(f"{host.name}: newest measure at {newest}{source} is outside the {limit:g} h "
                                  "freshness limit")
+    if newest > now:
+        raise report.ReportError(f"{host.name}: newest measure at {newest}{source} is dated in the future of {now}: "
+                                 f"check the clock, then remove that line from {remote.history(host.name)}")
 
 
 def build_report(remote: RemoteConfig, host: RemoteHost, window: str,

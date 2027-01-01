@@ -28,8 +28,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from deploy_evidence_deadline import remaining
-from deploy_evidence_etag import Response
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deploy_evidence_deadline import remaining  # noqa: E402
+from deploy_evidence_etag import Response  # noqa: E402
 
 #: Most waits one read makes on a rate limit; the next limited answer raises.
 RATE_LIMIT_ATTEMPTS = 2

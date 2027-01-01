@@ -265,7 +265,7 @@ consider_worktree() {  # called by ``consider`` (gc_worktree_read_bound.sh), whi
   # volume may be unmounted, so this sweep cannot see that checkout at all.
   # Reported as a problem, which makes the sweep INCOMPLETE -- under --quiet --json
   # a log line is no surface at all and the run would exit 0 having looked away.
-  if [ ! -d "$path" ]; then
+  if [ ! -d "$path" ] && ! claim_is_making "$path" "$lock"; then
     warn worktree-missing "$path" \
       "git has this worktree registered but the directory is not there (an unmounted volume, or a directory moved outside git), so its contents could not be examined and this sweep did not see everything"
     return 0

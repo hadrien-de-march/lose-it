@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Shared launchd plumbing for the CI-host backstops that fill gaps GitHub leaves in its schedules.
+"""Shared launchd plumbing for the jobs of a CI host that call GitHub on a tick.
 
-Two backstops use it: ``freshness_watchdog_backstop.py`` (hstack#3915: dispatches the freshness watchdog when GitHub
-drops its cron) and ``schedule_catchup_backstop.py`` (runs one ``schedule_catchup.py`` pass when no GitHub event
-triggers the catch-up workflow). Each owns WHAT it does on a tick; this module owns HOW it runs: the pinned ``gh``
-account, the values its entry of ``launchd_jobs.py`` leaves open, and the install that (re)loads it.
+Two jobs use it: ``schedule_catchup_backstop.py`` (runs one ``schedule_catchup.py`` pass when no GitHub event triggers
+the catch-up workflow) and ``session_review_audit.py`` (compares each session review with the reviewer's own log). Each
+owns WHAT it does on a tick; this module owns HOW it runs: the pinned ``gh`` account, the values its entry of
+``launchd_jobs.py`` leaves open, and the install that (re)loads it.
 
 The plist carries the interpreter, the script, ``HOME`` and ``PATH`` only. A token is resolved at run time and held
 in the tick's own process environment, so it never reaches the plist, argv or the log.

@@ -242,7 +242,7 @@ class GhReader:
         return self.remember(json_key(path, jq), ttl, produce)
 
     def _scoped(self, key: str) -> str:
-        return f"{self.scope}|{key}"
+        return answer_cache.scoped_key(self.scope, key)
 
     def serves_legacy(self, path: str, jq: str | None, legacy_jq: str | None) -> bool:
         """Whether :meth:`json` answers this read from ``legacy_jq``: offline, with nothing cached under ``jq``."""

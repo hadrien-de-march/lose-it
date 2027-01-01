@@ -1,20 +1,17 @@
 """The ``reviews`` section's merged-PR listing (hstack#5237) and the GraphQL connection readers its reader shares.
 
-Until hstack#5237 the window was ONE GitHub search (``is:merged merged:>=<day>``), and a search serves at most 1,000
-results: a consumer merging more than 1,000 PRs a week (QTP merged 967 in the week to 2026-11-27) could never list
-its window. The listing now pages ``repository.pullRequests(states: MERGED)`` by update time, newest first, which has
-no such cap, until a page reaches a PR last updated before the window opened: a PR's merge updates it, so every PR
-merged since then was updated since then too.
+The window is asked by MERGE time. Asked by update time, as until January 2027, anything that touches old PRs fills it:
+deleting a PR's head branch updates the PR, so a clean-up of 2,564 dead branches put 5,113 PRs into one week's window.
 
-A walk over several pages is no snapshot: a PR updated while it runs moves above the cursor and is never served. So a
-walk of more than one page is followed by another from the top, down to the newest update its own first page served,
-until one walk fits in a single page, which is one consistent answer. Every walk counts against one budget of
-:data:`LISTING_MAX_PAGES` pages, and a listing that would pass it is refused naming the cap, never cut.
+One GitHub search serves at most 1,000 results and says how many there are (hstack#5237), so a span that holds more is
+halved until each half fits: no cap on the merges of a window, and one call while they fit in one page. The window has
+an end, so a merge during the walk moves no page, and a later update moves none either. A search that serves fewer PRs
+than it counts is refused, never taken as whole.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from check_platform.context import TTL_SETTLED_SECONDS, Context, parse_instant
@@ -24,18 +21,19 @@ COMMAND = "gh api graphql"
 WINDOW_DAYS = 7
 #: Pages followed per PR's comments (100 each); more is refused as partial.
 MAX_PAGES = 10
-#: Pages of 100 PRs one listing may read, every walk included: 5,000 PRs updated in the window, at 1 point each.
-LISTING_MAX_PAGES = 50
+#: What one GitHub search serves, whatever it counts.
+SEARCH_SERVES = 1_000
+#: A span this short is not halved again: a search knows whole seconds.
+SHORTEST = timedelta(seconds=2)
 #: The listing's cache key: the window's merged PRs with their merge and update times, kept
 #: :data:`TTL_SETTLED_SECONDS`. v1 carried no update time, which a PR's kept record is keyed by (hstack#6447).
 LISTING_KEY = f"reviews-merged:v2:{WINDOW_DAYS}d"
 LISTING = """
-query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: MERGED, orderBy: {field: UPDATED_AT, direction: DESC}, first: 100, after: $after) {
-      nodes { number mergedAt updatedAt }
-      pageInfo { hasNextPage endCursor }
-    }
+query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $after) {
+    issueCount
+    nodes { ... on PullRequest { number mergedAt updatedAt } }
+    pageInfo { hasNextPage endCursor }
   }
 }
 """
@@ -97,37 +95,49 @@ def _listed(node: dict[str, object]) -> tuple[int, str, str]:
     return number, merged, updated
 
 
-def _walk(ctx: Context, floor: datetime, budget: int) -> tuple[dict[int, tuple[str, str]], datetime | None, int]:
-    """One walk down to the first page reaching a PR updated before ``floor``: every PR it served with its merge and
-    update times, the newest update its first page served (None when nothing is merged), and the pages it read."""
-    owner, _, name = ctx.repo.partition("/")
-    variables: dict[str, str | bool] = {"owner": owner, "name": name}
-    merged: dict[int, tuple[str, str]] = {}
-    top: datetime | None = None
-    for page in range(1, budget + 1):
-        answer = as_object(ctx.gh.graphql_uncached(LISTING, variables), "answer")
-        repo = as_object(as_object(answer.get("data"), "data").get("repository"), "repository")
-        nodes, cursor = nodes_and_cursor(repo.get("pullRequests"), "merged pullRequests")
-        listed = [_listed(node) for node in nodes]
-        merged.update((number, (at, updated)) for number, at, updated in listed)
-        times = [parse_instant(updated) for _, _, updated in listed]
-        top = top or max(times, default=None)
-        if cursor is None or any(at < floor for at in times):
-            return merged, top, page
-        variables["after"] = cursor
-    raise fail(f"the merged-PR listing reached its cap of {LISTING_MAX_PAGES} pages ({LISTING_MAX_PAGES * 100} PRs) "
-               f"before the PRs last updated before {floor:%Y-%m-%dT%H:%M:%SZ}; it would be partial")
+def _page(ctx: Context, asked: str, after: str | None) -> tuple[int, dict[int, tuple[str, str]], str | None]:
+    """One page: how many PRs the search counts, those it serves with their merge and update times, the next cursor."""
+    variables: dict[str, str | bool] = {"q": asked, **({"after": after} if after else {})}
+    answer = as_object(ctx.gh.graphql_uncached(LISTING, variables), "answer")
+    found = as_object(as_object(answer.get("data"), "data").get("search"), "merged-PR search")
+    count = found.get("issueCount")
+    if type(count) is not int:
+        raise fail(f"the merged-PR search carries no integer issueCount ({count!r})")
+    nodes, cursor = nodes_and_cursor(found, "merged-PR search")
+    return count, {number: (at, updated) for number, at, updated in map(_listed, nodes)}, cursor
+
+
+def _span(ctx: Context, start: datetime, end: datetime) -> dict[int, tuple[str, str]]:
+    """Every PR merged from ``start`` to ``end``, both included, with its merge and update times."""
+    first, last = (f"{at:%Y-%m-%dT%H:%M:%SZ}" for at in (start, end))
+    asked = f"repo:{ctx.repo} is:pr is:merged merged:{first}..{last} sort:created-asc"
+    count, merged, cursor = _page(ctx, asked, None)
+    if count > SEARCH_SERVES:
+        if end - start <= SHORTEST:
+            raise fail(f"{count:,} PRs merged from {first} to {last}, over the {SEARCH_SERVES:,} "
+                       "that one search serves")
+        middle = start + (end - start) / 2
+        halves = _span(ctx, start, middle) | _span(ctx, middle, end)
+        if len(halves) < count:  # the PRs, not the two counts: the middle second is in both halves
+            raise fail(f"the search counts {count:,} PRs merged from {first} to {last} and its halves served "
+                       f"{len(halves):,}; the listing would be partial")
+        return halves
+    for _ in range(SEARCH_SERVES // 100):
+        if cursor is None:
+            break
+        counted, more, cursor = _page(ctx, asked, cursor)
+        count = max(count, counted)
+        merged |= more
+    if cursor is not None or len(merged) < count:
+        raise fail(f"the search counts {count:,} PRs merged from {first} to {last} and served {len(merged):,}"
+                   f"{'' if cursor is None else ' without an end'}; the listing would be partial")
+    return merged
 
 
 def _listing(ctx: Context, since: datetime) -> list[list[object]]:
     """Every PR merged since ``since`` as ``[number, mergedAt, updatedAt]``, newest merge first, as JSON the cache
-    keeps; a PR two walks served keeps the later walk's update time."""
-    merged, top, pages = _walk(ctx, since, LISTING_MAX_PAGES)
-    spent = pages
-    while pages > 1 and top is not None:  # a PR updated during that walk sits above its newest update
-        more, newer, pages = _walk(ctx, top, LISTING_MAX_PAGES - spent)
-        merged.update(more)
-        spent, top = spent + pages, newer or top
+    keeps."""
+    merged = _span(ctx, since.astimezone(UTC), ctx.now.astimezone(UTC))
     return [[number, *times] for number, times in sorted(merged.items(), key=lambda item: item[1], reverse=True)]
 
 

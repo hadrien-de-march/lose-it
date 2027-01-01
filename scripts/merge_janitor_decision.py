@@ -47,7 +47,7 @@ row   condition                                              prepare      action
 12    medium_only_defer, deferral fact not gathered yet      none         lookup_deferral
 13    medium_only_defer, deferral lookup failed              none         error
 14    medium_only_defer, another session files or writes it  none         wait
-23    medium_only_defer, a newer verdict on this head        none         blocked
+23    medium_only_defer, newer findings, no round left       none         blocked
       changed the findings after the cross-link (#6591)
 15    required check unreadable                              (deferral)   error
 16    required check failed                                  (deferral)   blocked

@@ -209,6 +209,28 @@ _claim_stage_put_back() {
   fi
 }
 
+# In _claim_skip_cross_pool_collision's scope, after the prune and the second add: 1, said, when the home branch is held
+# by a registration that is LOCKED and whose folder is gone. No prune drops a locked one. A killed claim leaves one
+# (_claim_stage_hide), and it is released only once no process has that claim's number, which another process can have
+# by now: each claim of this agent then failed on it and stopped. The registration, its branch and the killed claim's
+# staging dir are left as they are; the slot is skipped like one something holds, and the walk goes on.
+_claim_skip_locked_registration() {
+  local listing="" locked="" why=""
+  [[ "$stale_metadata_recovered" -eq 0 && -n "$conflict_holder" && ! -e "$conflict_holder" ]] || return 0
+  listing="$(git -C "$REPO" worktree list --porcelain)" || return 0  # git said why; the failed add is reported next
+  locked="$(HOLDER="worktree $conflict_holder" awk '$0 == ENVIRON["HOLDER"] { hit = 1 } /^$/ { hit = 0 }
+    hit && /^locked/ { print }' <<< "$listing")"
+  [[ -n "$locked" ]] || return 0
+  rm -f "$wt_add_err"
+  why="its branch 'worktree-home/${sname}' is held by the registration of '${conflict_holder}', gone from disk"
+  why+=" but ${locked}. Once no claim runs for it, this frees the index:"
+  why+=" git -C '${REPO}' worktree unlock '${conflict_holder}'"
+  echo "NOTE: skipping slot '${sname}' and going on to the next slot index: ${why}" >&2
+  slot_skip_reasons+=("  - ${sname}: ${why}")
+  [[ "$reused_existing_claim" -ne 0 ]] || rm -rf "$ld"
+  return 1
+}
+
 # Under the mutex: lock the slot's pre-existing worktree and rename it to staging path $1, its Gitfile first pinned to
 # admin dir $2. A worktree git refuses to lock (one already locked) or that cannot be renamed is left as it is and
 # skipped, its claim lock released.

@@ -17,9 +17,9 @@ janitor_outcome_summary hung
 #                runner carrying its labels sits free.
 # The oracle is PURE and unit-tested; what it guarantees is re-stated because
 # this sweep cancels runs: a run with NO jobs is the VICTIM shape (legitimately
-# queued behind the held slot) and is never reaped; a WEDGE needs a measured
-# idle runner AND the same job state confirmed by a second, spaced observation
-# (the witness file below); the wedge idle line is THIS run's own sweep-4 stale
+# queued behind the held slot) and is never reaped; a WEDGE needs the same job
+# state beside a measured idle runner in TWO observations, spaced apart (the
+# witness file below); the wedge idle line is THIS run's own sweep-4 stale
 # line, so the two sweeps can never disagree about how long a job may sit.
 #
 # The cancel goes through janitor_cancel_run with held="held" (readback, then
@@ -125,17 +125,26 @@ zombie_decide() {
   python3 "${SWEEPS_DIR}/ci_janitor_zombie_run.py" "${args[@]}" <<< "${payload}"
 }
 
-# zombie_still_same_attempt <run_id> <attempt> — 0 while the run is still the
-# exact non-completed attempt the oracle judged; 1 when it moved (a rerun under
-# the reused id, or it closed on its own); 2 when the re-read itself failed.
+# zombie_still_same_attempt <run_id> <attempt> <judged_jobs> — 0 while the run is
+# still the exact non-completed attempt the oracle judged, every job included (a
+# queued job that STARTS changes neither attempt nor status, as in sweep 4); 1
+# when it moved (a rerun, a close, a job); 2 when a re-read itself failed.
 zombie_still_same_attempt() {
-  local run_id="$1" attempt="$2" state
+  local run_id="$1" attempt="$2" judged_jobs="$3" state jobs
   if ! state="$(gh api "repos/${REPO}/actions/runs/${run_id}" \
       --jq '"\(.run_attempt) \(.status)"' 2>"${probe_err}")"; then
     return 2
   fi
   if [[ "${state%% *}" != "${attempt}" || "${state##* }" == "completed" ]]; then
     echo "skip: sweep-4b run ${run_id} changed since it was judged (attempt ${attempt} -> ${state%% *}, status ${state##* }) — NOT cancelling"
+    return 1
+  fi
+  if ! jobs="$(gh_api_slurp_jq "${probe_err}" "${ZOMBIE_JOBS_JQ}" \
+      "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100")"; then
+    return 2
+  fi
+  if [[ "${jobs}" != "${judged_jobs}" ]]; then
+    echo "skip: sweep-4b run ${run_id} has a job that moved since it was judged — NOT cancelling a run that is alive"
     return 1
   fi
 }
@@ -160,6 +169,8 @@ zombie_prune_witnesses() {
 }
 
 zombie_reaped=0
+# The job rows the oracle reads; sorted, because GitHub promises no job order and a reorder is not movement.
+ZOMBIE_JOBS_JQ='[.[].jobs[] | {status, conclusion, started_at, completed_at, labels}] | sort'
 zombie_settle_seconds="$(positive_int_or_default CI_JANITOR_ZOMBIE_SETTLE_SECONDS \
   "${CI_JANITOR_ZOMBIE_SETTLE_SECONDS:-300}" 300 18)"
 zombie_witness_seconds="$(positive_int_or_default CI_JANITOR_ZOMBIE_WITNESS_SECONDS \
@@ -209,8 +220,7 @@ while IFS=$'\t' read -r run_id run_name run_started run_attempt; do
   [[ -z "${run_id}" ]] && continue
   zombie_stale="${zombie_stale_lines#* "${run_id}"=}"
   zombie_stale="${zombie_stale%% *}"
-  if ! zombie_jobs="$(gh_api_slurp_jq "${probe_err}" \
-      '[.[].jobs[] | {status, conclusion, started_at, completed_at, labels}]' \
+  if ! zombie_jobs="$(gh_api_slurp_jq "${probe_err}" "${ZOMBIE_JOBS_JQ}" \
       "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100")"; then
     echo "ci-janitor: sweep-4b jobs probe FAILED for ${run_name} run ${run_id}: $(tr '\n' ' ' < "${probe_err}") — not decided this tick; the next run still is" >&2
     probe_indeterminate=$((probe_indeterminate + 1))
@@ -232,7 +242,7 @@ while IFS=$'\t' read -r run_id run_name run_started run_attempt; do
       probe_indeterminate=$((probe_indeterminate + 1)) ;;
     "reap|"*)
       zombie_same=0
-      zombie_still_same_attempt "${run_id}" "${run_attempt}" || zombie_same=$?
+      zombie_still_same_attempt "${run_id}" "${run_attempt}" "${zombie_jobs}" || zombie_same=$?
       if [[ "${zombie_same}" -eq 2 ]]; then
         echo "ci-janitor: sweep-4b pre-cancel revalidation FAILED for ${run_name} run ${run_id}: $(tr '\n' ' ' < "${probe_err}")" >&2
         probe_indeterminate=$((probe_indeterminate + 1))

@@ -10,6 +10,7 @@ default::
       artifact_storage_mb: 500     # the account's artifact storage, 500 on GitHub's Free plan
       dead_branches_warn: 500      # github_branches WARNs at this many branches no work hangs on
       watched_thread: 1234         # an issue or PR whose comments are paced to GitHub's cap; absent: none
+      kept_branches: [release/*]   # branches ``scripts/dead_branches.py`` never deletes: names or shell patterns
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Final
 
 KEY: Final = "github_growth"
-KEYS: Final = frozenset({"enabled", "artifact_storage_mb", "dead_branches_warn", "watched_thread"})
+KEYS: Final = frozenset({"enabled", "artifact_storage_mb", "dead_branches_warn", "watched_thread", "kept_branches"})
 
 
 class GithubGrowthConfigError(ValueError):
@@ -35,6 +36,7 @@ class Settings:
     #: UNVALIDATED: a board choice, no ruling.
     dead_branches_warn: int = 500
     watched_thread: int | None = None
+    kept_branches: tuple[str, ...] = ()
 
 
 def _positive(path: Path, block: Mapping[object, object], key: str, default: int | None) -> int | None:
@@ -44,6 +46,13 @@ def _positive(path: Path, block: Mapping[object, object], key: str, default: int
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise GithubGrowthConfigError(f"{path}: {KEY}.{key} must be a whole number >= 1, got {value!r}")
     return value
+
+
+def _names(path: Path, block: Mapping[object, object], key: str) -> tuple[str, ...]:
+    value = block.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(name, str) and name.strip() for name in value):
+        raise GithubGrowthConfigError(f"{path}: {KEY}.{key} must be a list of branch names, got {value!r}")
+    return tuple(value)
 
 
 def parse(path: Path, config: Mapping[object, object]) -> Settings:
@@ -60,7 +69,8 @@ def parse(path: Path, config: Mapping[object, object]) -> Settings:
     storage = _positive(path, block, "artifact_storage_mb", Settings.artifact_storage_mb)
     dead = _positive(path, block, "dead_branches_warn", Settings.dead_branches_warn)
     assert storage is not None and dead is not None  # their defaults are numbers
-    return Settings(enabled, storage, dead, _positive(path, block, "watched_thread", None))
+    return Settings(enabled, storage, dead, _positive(path, block, "watched_thread", None),
+                    _names(path, block, "kept_branches"))
 
 
 def load(path: Path) -> Settings:

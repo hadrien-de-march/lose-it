@@ -31,8 +31,9 @@ SECTION: Final = "ci"
 PLACE: Final = 60
 ROW: Final = "ci_secrets_box"
 BLOCK: Final = "ci_secrets_box"
-#: The block's key as YAML may write it, bare, quoted or in a flow mapping. What else matches is settled by ``read``.
-KEY: Final = re.compile(BLOCK + r"""["']?\s*:""")
+#: The block's key as YAML may write it: bare, quoted, in a flow mapping, or after ``?`` with comments before its colon.
+#: What else matches is settled by ``read``.
+KEY: Final = re.compile(BLOCK + r"""["']?\s*(?:#[^\n]*\n\s*)*:""")
 CONFIG_NAME: Final = ".hstack.yaml"
 COMMAND: Final = "python3 scripts/ci_secrets_box.py show"
 TARGET: Final = "the declared secrets box is online with exactly its labels, and no other runner carries its label"

@@ -176,6 +176,9 @@ Rendered by `hstack sync` from hstack's `templates/agent-rules/CLAUDE.md.j2`. Ch
 | "bulk ci N", temporarily scaling CI runner capacity | [`.claude/commands/bulk-ci.md`](.claude/commands/bulk-ci.md) |
 | "bulk incidents N", triaging recent runtime errors | [`.claude/commands/bulk-incidents.md`](.claude/commands/bulk-incidents.md) |
 | "bulk security N", a parallel vulnerability audit | [`.claude/commands/bulk-security.md`](.claude/commands/bulk-security.md) |
+| "bulk reliability N", a parallel audit of production risks | [`.claude/commands/bulk-reliability.md`](.claude/commands/bulk-reliability.md) |
+| "bulk architecture N", a parallel clean-up of module boundaries, tests and dead code | [`.claude/commands/bulk-architecture.md`](.claude/commands/bulk-architecture.md) |
+| "bulk design N", a parallel clean-up of the frontend's pages | [`.claude/commands/bulk-design.md`](.claude/commands/bulk-design.md) |
 | the host is low on disk, ENOSPC, "what is filling the disk" | [`.claude/commands/clean-disk.md`](.claude/commands/clean-disk.md) |
 | "check platform cost", "what does CI cost", "what does AI cost", "can I close a server" | [`.claude/commands/check-platform-cost.md`](.claude/commands/check-platform-cost.md) |
 | "check platform", "platform kpi", "CI speed", "deploy speed", "shard speed" | [`.claude/commands/check-platform.md`](.claude/commands/check-platform.md) |

@@ -143,6 +143,15 @@ single-call bound; every cut is counted in it. When the runner cannot read what
 the stubs would hide, it stubs nothing. While it lists lines, the `hstack-sync` label cannot turn
 an oversize sync into a PASS without a review.
 
+**Unchanged lines of a large file.** In a long file with many changes git's
+default comparison gives up its search early and shows unchanged lines as
+removed and added again. When the input is over what one reviewer call can
+carry, the runner draws each file section of 20,000 bytes or more again with
+git's histogram comparison, between the same two contents: the reviewed file and
+that file with the section taken back, each proven by the blob id the diff
+names. A section that cannot be proven, or would not get shorter, stays in full,
+and the job's log names it with the reason. Nothing has to be set.
+
 **Structured verdict, not prose.** The reviewer is required to return JSON
 matching a fixed schema with `additionalProperties: false` at every level: a
 top-level `verdict`, a `findings` array, and an optional `redirect_to_hstack`

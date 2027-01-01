@@ -11,6 +11,7 @@ loads the config, so a typo stops the sync::
       close_cap: 3                    # the most issues one `close --apply` closes (default 3)
       hourly_apply: false             # true lets the hourly job close and open pull requests (default false)
       verify_on_review: true          # Agent Review verifies a ledger pull request's lines again (default true)
+      past_date_grade: warn           # warn | fail: the board's grade of an open issue past the date it states
       sources:                        # the first source an issue matches owns it, so order matters
         - id: alarm-main-red          # lower-case words joined by dashes, unique
           kind: alarm                 # alarm | outage | tracker | finding | task
@@ -30,6 +31,7 @@ loads the config, so a typo stops the sync::
             evaluator: board_row      # board_row | fixing_pr_merged | tracker_sealed
             board_row: main_shards    # required by board_row, refused by the others
           max_silence_hours: 6        # optional, only if the opener rewrites the text each run: longer is a WARN
+          silent_after: "<!-- over"   # optional, beside it: with this text in the body the hours count no more
           cap: 1                      # required; null when no bound is ruled
           basis: "one rolling issue"  # required: where the cap, or its absence, comes from
           ruling: "..."               # optional
@@ -51,9 +53,10 @@ from .model import Clears, ClosePath, Evaluator, Kind, Match, Source
 
 SECTION: Final = "issue_flow"
 KEYS: Final = frozenset({"window_days", "remaining_scope_days", "timezone", "close_cap", "hourly_apply",
-                         "verify_on_review", "sources"})
+                         "verify_on_review", "past_date_grade", "sources"})
 SOURCE_REQUIRED: Final = frozenset({"id", "kind", "owner", "match", "close", "condition", "cap", "basis"})
-SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears", "max_silence_hours"}
+SOURCE_KEYS: Final = SOURCE_REQUIRED | {"dedup", "openers", "ruling", "clears", "max_silence_hours",
+                                           "silent_after"}
 MATCH_KEYS: Final = frozenset({"marker", "title", "labels", "authors", "not_authors"})
 CLEARS_KEYS: Final = frozenset({"evaluator", "board_row"})
 DEFAULT_DAYS: Final = 7
@@ -75,6 +78,13 @@ class IssueFlowConfigError(ValueError):
     """`.hstack.yaml` cannot give the issue flow its settings; the message names the file and the key."""
 
 
+class PastDateGrade(Enum):
+    """What the board says of an open issue past the date its own text states."""
+
+    WARN = "warn"
+    FAIL = "fail"
+
+
 @dataclass(frozen=True)
 class Settings:
     sources: tuple[Source, ...]
@@ -84,6 +94,7 @@ class Settings:
     close_cap: int = DEFAULT_CLOSE_CAP
     hourly_apply: bool = False
     verify_on_review: bool = True
+    past_date_grade: PastDateGrade = PastDateGrade.WARN
 
 
 def _mapping(where: str, raw: object, allowed: frozenset[str],
@@ -170,6 +181,8 @@ def _source(where: str, raw: object) -> Source:
     if not _ID.fullmatch(identifier):
         raise IssueFlowConfigError(f"{where}.id: {identifier!r} is not lower-case words joined by dashes")
     where = f"{where} (`{identifier}`)"
+    if "silent_after" in row and "max_silence_hours" not in row:
+        raise IssueFlowConfigError(f"{where}.silent_after ends the hours of `max_silence_hours`: set both")
     return Source(
         id=identifier, kind=_choice(f"{where}.kind", row["kind"], Kind), owner=_text(f"{where}.owner", row["owner"]),
         match=_match(f"{where}.match", row["match"]), close=_choice(f"{where}.close", row["close"], ClosePath),
@@ -182,6 +195,7 @@ def _source(where: str, raw: object) -> Source:
         clears=_clears(f"{where}.clears", row["clears"]) if "clears" in row else None,
         max_silence_hours=(_count(f"{where}.max_silence_hours", row["max_silence_hours"])
                            if "max_silence_hours" in row else None),
+        silent_after=_text(f"{where}.silent_after", row["silent_after"]) if "silent_after" in row else "",
     )
 
 
@@ -220,6 +234,7 @@ def parse(path: str, config: Mapping[object, object]) -> Settings | None:
         close_cap=_count(f"{where}.close_cap", block.get("close_cap", DEFAULT_CLOSE_CAP)),
         hourly_apply=_flag(f"{where}.hourly_apply", block.get("hourly_apply", False)),
         verify_on_review=_flag(f"{where}.verify_on_review", block.get("verify_on_review", True)),
+        past_date_grade=_choice(f"{where}.past_date_grade", block.get("past_date_grade", "warn"), PastDateGrade),
     )
 
 

@@ -240,6 +240,7 @@ _claim_skip_cross_pool_collision() {
     slot_skip_reasons+=("  - $sname: cross-pool branch collision (branch ``worktree-home/${sname}`` held by ``${conflict_holder}`` outside this pool's root ``${WORKTREE_ROOT}``); the claim continues with the next slot index")
     { __r__claim_skip_cross_pool_collision=0; return 0; }
   fi
+  _claim_skip_locked_registration || __r__claim_skip_cross_pool_collision=0
   return 0
 }
 

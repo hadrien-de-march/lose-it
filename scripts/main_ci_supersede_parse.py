@@ -23,12 +23,12 @@ from main_ci_supersede_decide import (  # sibling split of main_ci_supersede (#1
     _DEFAULT_MAX_CANCELS,
     _DEFAULT_PROTECT_AGE_MIN,
     _SHA_RE,
-    CancelAction,
-    MainCiRun,
     _log,
     _parse_iso_epoch,
     _require_str,
 )
+from main_ci_supersede_model import CancelAction, MainCiRun
+from main_ci_verdict_clock import DEFAULT_OVERDUE_MIN
 
 # Re-exported so callers and tests reach the breaker through this module.
 from main_ci_verdict_starvation import (
@@ -333,7 +333,7 @@ def _now_arg(args: Sequence[str], i: int) -> int:
         raise SystemExit(f"main_ci_supersede: --now requires an integer epoch, got {args[i]!r}") from None
 
 
-def _runs_from_stdin() -> list[MainCiRun]:
+def _payload_from_stdin() -> object:
     raw = sys.stdin.read()
     if not raw.strip():
         raise SystemExit("main_ci_supersede: no run-list JSON on stdin")
@@ -341,7 +341,7 @@ def _runs_from_stdin() -> list[MainCiRun]:
         payload: object = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise SystemExit(f"main_ci_supersede: stdin is not valid JSON: {exc}")
-    return _parse_runs(payload)
+    return payload
 
 
 def _resolve_main_branch(runs: Sequence[MainCiRun], main_branch: str) -> str:
@@ -363,8 +363,8 @@ def _require_main_sha(main_sha: str) -> None:
         raise SystemExit(f"main_ci_supersede: --main-sha must be a lowercase 40-hex commit SHA, got {main_sha!r}")
 
 
-def _decision_knobs() -> tuple[int, int, int]:
-    """``(K, protect age in seconds, verdict-starvation threshold)`` from the environment."""
+def _decision_knobs() -> tuple[int, int, int, int]:
+    """``(K, protect age in seconds, verdict-starvation threshold, overdue bound in seconds)`` from the environment."""
     max_cancels = _env_int("MAIN_CI_SUPERSEDE_MAX_CANCELS", _DEFAULT_MAX_CANCELS)
     protect_age_sec = _env_int("MAIN_CI_SUPERSEDE_PROTECT_AGE_MIN", _DEFAULT_PROTECT_AGE_MIN) * 60
     verdict_starvation_runs = _env_int("MAIN_CI_VERDICT_STARVATION_RUNS", DEFAULT_VERDICT_STARVATION_RUNS)
@@ -373,7 +373,8 @@ def _decision_knobs() -> tuple[int, int, int]:
             f"main_ci_supersede: MAIN_CI_VERDICT_STARVATION_RUNS={verdict_starvation_runs} must be at least 1 "
             "(0 would declare every tick a drought and disable supersede-cancel entirely)"
         )
-    return max_cancels, protect_age_sec, verdict_starvation_runs
+    overdue_sec = _env_int("MAIN_CI_VERDICT_OVERDUE_MIN", DEFAULT_OVERDUE_MIN) * 60
+    return max_cancels, protect_age_sec, verdict_starvation_runs, overdue_sec
 
 
 def _write_actions(actions: Sequence[CancelAction], include_status: bool) -> None:
@@ -381,15 +382,15 @@ def _write_actions(actions: Sequence[CancelAction], include_status: bool) -> Non
         # Preserve the original two-column contract for the push-triggered
         # caller. The janitor opts into the decision-time status + attempt +
         # did_start preconditions that it revalidates at its final mutation
-        # boundary. did_start is emitted as lowercase true/false (the shell
-        # readback compares it against the literal "false"). A dispatch
+        # boundary. did_start is emitted as true, false (the shell readback
+        # compares it against that literal) or cancelled (start_state). A dispatch
         # candidate appends its superseder's run id as a LAST column, so a push
         # row keeps the exact five-column shape.
         if include_status:
             superseder_col = "" if action.superseded_by is None else f"\t{action.superseded_by}"
             sys.stdout.write(
                 f"{action.run_id}\t{action.expected_status}\t{action.expected_attempt}\t"
-                f"{str(action.expected_did_start).lower()}\t{action.reason}{superseder_col}\n"
+                f"{action.start_state}\t{action.reason}{superseder_col}\n"
             )
         else:
             sys.stdout.write(f"{action.run_id}\t{action.reason}\n")

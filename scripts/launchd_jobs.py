@@ -87,16 +87,6 @@ PLAIN_JOBS = (
 )
 #: Jobs whose own command gives values to the plist and installs it.
 OTHER_JOBS = (
-    LaunchdJob("freshness-watchdog-backstop", "Dispatches the freshness watchdog when GitHub drops its cron.", {
-        "Label": "com.hstack.freshness-watchdog-backstop.{repo_name}",
-        "ProgramArguments": ["{python}", "{script}", "run"],
-        "EnvironmentVariables": {"HOME": "{home}", "PATH": "{path}"},
-        "StartInterval": 900,
-        "RunAtLoad": True,
-        # launchd's default class runs a job below user work; on a loaded host its gh calls then stall (hstack#3789).
-        "ProcessType": "Interactive",
-        **_LOGS,
-    }, installer="scripts/freshness_watchdog_backstop.py install"),
     LaunchdJob("schedule-catchup-backstop", "Runs one schedule catch-up pass when no GitHub event starts it.", {
         "Label": "com.hstack.schedule-catchup-backstop.{owner_and_repo}",
         "ProgramArguments": ["{python}", "{script}", "run"],

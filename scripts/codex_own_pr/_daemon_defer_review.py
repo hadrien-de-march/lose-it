@@ -112,30 +112,6 @@ def _latest_review_body(
     return raw.strip()
 
 
-def _existing_defer_count(*, pr_number: int, repo: str, current_head: str) -> int:
-    """Return number of canonical defer comments for the current head SHA.
-
-    Matches all three severity shapes in BOTH the canonical issue form
-    (``MEDIUMs deferred to issue #N``) and the legacy PR form
-    (``MEDIUMs deferred to #N``) the recovery script still recognizes —
-    the ``(issue )?`` group makes it additive/backward-compatible.
-    """
-    raw = _run_gh([
-        "pr", "view", str(pr_number), "--repo", repo,
-        "--json", "comments",
-        "--jq",
-        '[.comments[] | select(.body | test('
-        '"^(MEDIUMs deferred to (issue )?#|'
-        'HIGHs deferred \\\\(ultramerge\\\\) to (issue )?#|'
-        'findings deferred \\\\(ultramerge\\\\) to (issue )?#)")) '
-        f'| select(.body | contains("{current_head}"))] | length',
-    ]).strip()
-    try:
-        return int(raw)
-    except ValueError:
-        return 0
-
-
 def _section_block_or_none(verdict_body: str, section: str) -> str | None:
     """Extract the section block (e.g. ``### HIGH (N)``) from the verdict.
 

@@ -22,18 +22,19 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from main_red_evidence import UNREADABLE
-from pytest_freshness_gh import GhRunner, WatchdogInputError, read_json
 
 #: main's existing red alarm label, declared in ``ci_alert_labels.py``.
 LABEL = "pytest-freshness"
 MARKER = "<!-- main-red-issue -->"
 TITLE = "main is red: the jobs red on main now (rolling issue)"
 STATE = re.compile(r"<!-- main-red-state ([A-Za-z0-9+/=]+) -->")
-#: GitHub refuses an issue body over 65,536 characters.
+#: GitHub refuses an issue body or a comment over 65,536 characters.
 BODY_LIMIT = 60_000
 #: Failures named per job; past this they are only counted, and named by the next run of main that has room. The line
 #: of a run whose log could not be read takes no place of theirs: nothing else would remember that run.
 KEPT_FAILURES = 40
+#: How many of them a text shows per job: the first number with which it fits :data:`BODY_LIMIT`.
+SHOWN_FAILURES = (KEPT_FAILURES, 5, 1)
 #: Digests kept per job of the failures only counted; past this the section cannot tell a new failure from an old one.
 KEPT_COUNTED = 100
 KEPT_CLEARED = 20
@@ -128,6 +129,20 @@ class Entry:
             failures = [Failure(text, over[0]) for text in texts[:KEPT_FAILURES]]
             self.count(digest_of(key_of(text)) for text in texts[KEPT_FAILURES:])
         self.failures = [*failures, *(failure for failure in self.unread if failure.first not in over)]
+
+    def lacks(self, text: str) -> bool:
+        """Whether the section neither names nor counted this failure."""
+        known = {*(failure.key for failure in self.failures), *self.counted}
+        return known.isdisjoint((key_of(text), digest_of(key_of(text))))
+
+    def shorter(self, kept: int) -> Entry:
+        """At most ``kept`` failures of each run that first showed some, the others only counted, and no digest. Each
+        commit keeps a failure: a green must hold them all before it ends the section."""
+        by_run: dict[Where, list[Failure]] = {}
+        for failure in self.failures:
+            by_run.setdefault(failure.first, []).append(failure)
+        failures = [failure for group in by_run.values() for failure in group[:kept]]
+        return replace(self, failures=failures, more=self.more + len(self.failures) - len(failures), counted=())
 
     @property
     def brought(self) -> set[str]:
@@ -269,37 +284,6 @@ def unpack(body: str) -> Ledger:
 
 
 @dataclass(frozen=True)
-class Rolling:
-    """The newest rolling issue: its number while it is open, and its record."""
-
-    number: int | None
-    ledger: Ledger
-
-
-def _issues(repo: str, state: str, gh: GhRunner) -> list[dict[str, object]]:
-    path = f"repos/{repo}/issues?labels={LABEL}&state={state}&per_page=100"
-    rows = read_json(gh(["api", path]), f"`gh api {path}`")
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise WatchdogInputError(f"`gh api {path}` returned {rows!r:.200}, not a list of issues")
-    return [row for row in rows if str(row.get("body") or "").startswith(MARKER)]
-
-
-def load(repo: str, gh: GhRunner) -> Rolling:
-    """The open rolling issue; else a fresh one that remembers only what the last closed one cleared."""
-    for state in ("open", "closed"):
-        for row in _issues(repo, state, gh)[:1]:
-            try:
-                ledger = unpack(str(row["body"]))
-            except StateError as exc:
-                raise WatchdogInputError(
-                    f"issue #{row['number']}: {exc}. Restore its body from the edit history, or take the `{LABEL}` "
-                    "label off it: the next red run then opens a new one") from exc
-            number = int(str(row["number"]))
-            return Rolling(number, ledger) if state == "open" else Rolling(None, Ledger({}, ledger.cleared))
-    return Rolling(None, Ledger())
-
-
-@dataclass(frozen=True)
 class Texts:
     """The rendered texts, times in one zone."""
 
@@ -342,13 +326,15 @@ class Texts:
                         f"{self.when(entry.still.at)}", ""]
 
     def body(self, ledger: Ledger) -> str:
-        """The most that fits: fewer failures shown first, then no digests (a section without them stays quiet)."""
-        bare = replace(ledger, entries={job: replace(entry, counted=()) for job, entry in ledger.entries.items()})
-        for kept, shown in ((ledger, KEPT_FAILURES), (ledger, 5), (ledger, 1), (bare, 1)):
-            text = "\n".join(self._lines(kept, shown))
+        """The most that fits: fewer failures shown first, then no digests (a section without them stays quiet), then
+        fewer failures on record."""
+        bare = [replace(ledger, entries={job: entry.shorter(kept) for job, entry in ledger.entries.items()})
+                for kept in SHOWN_FAILURES]
+        for record, shown in (*((ledger, shown) for shown in SHOWN_FAILURES), *((short, 1) for short in bare)):
+            text = "\n".join(self._lines(record, shown))
             if len(text) <= BODY_LIMIT:
                 return text
-        return f"{MARKER}\nToo many red jobs to list ({len(ledger.entries)}): read main's runs.\n{pack(bare)}"
+        return f"{MARKER}\nToo many red jobs to list ({len(ledger.entries)}): read main's runs.\n{pack(bare[-1])}"
 
     def _lines(self, ledger: Ledger, shown: int) -> list[str]:
         entries = [ledger.entries[job] for job in sorted(ledger.entries)]
@@ -364,29 +350,43 @@ class Texts:
         what += "" if item.whole else ", others still red,"
         return f"{item.job}: {what} on `{item.sha[:9]}`, [run]({item.url}) of {self.when(item.at)}"
 
-    def news_lines(self, failures: Sequence[Failure]) -> list[str]:
+    def news_lines(self, failures: Sequence[Failure], shown: int) -> list[str]:
         """One job's part of a comment. Several steps of one run can each bring new failures, so the limit is here."""
-        more = ["- and more: the open issue counts them"] if len(failures) > KEPT_FAILURES else []
-        return [*self.failure_lines(failures[:KEPT_FAILURES]), *more, ""]
+        more = ["- and more: the open issue counts them"] if len(failures) > shown else []
+        return [*self.failure_lines(failures[:shown]), *more, ""]
 
-    def news(self, news: Mapping[str, Sequence[Failure]], cleared: Iterable[Cleared],
+    @staticmethod
+    def fitted(render: Callable[[int], Sequence[str]]) -> str:
+        """The comment with as many failures per job as GitHub takes, else its start. GitHub refuses a longer one, and
+        the update stops there: the issue of a merge that broke every shard was never opened."""
+        text = ""
+        for shown in SHOWN_FAILURES:
+            text = "\n".join(render(shown)).strip()
+            if len(text) <= BODY_LIMIT:
+                return text
+        return f"{text[:BODY_LIMIT].rpartition(chr(10))[0]}\n\nThis comment is cut here: main's runs show the rest."
+
+    def news(self, news: Mapping[str, Sequence[Failure]], cleared: Sequence[Cleared],
              retired: Sequence[str] = ()) -> str:
         """The comment that notifies: every failure new since the last one, every job cleared or judged no more."""
+        return self.fitted(lambda shown: self._news(news, cleared, retired, shown))
+
+    def _news(self, news: Mapping[str, Sequence[Failure]], cleared: Sequence[Cleared], retired: Sequence[str],
+              shown: int) -> list[str]:
         lines: list[str] = []
         for job, failures in news.items():
-            lines += [f"**New red on `main`: {job}**", *self.news_lines(failures)]
+            lines += [f"**New red on `main`: {job}**", *self.news_lines(failures, shown)]
         green = [f"- {self.cleared_line(item)}" for item in cleared]
         if green:
             lines += ["**Green again on `main`:**", *green, ""]
         if retired:
             lines += ["**No longer judged** (they left `main_red.judged` while red, and no green run ended them):",
                       *(f"- {job}" for job in retired)]
-        return "\n".join(lines).strip()
+        return lines
 
     def for_pr(self, news: Mapping[str, Sequence[Failure]]) -> str:
         """What the pull request that first shows a red reads."""
-        lines = ["**`main` is red, and this pull request is the first merge that shows it.** The open issue "
-                 f"\"{TITLE}\" follows it until a green run on `main`.", ""]
-        for job, failures in news.items():
-            lines += [f"**{job}**", *self.news_lines(failures)]
-        return "\n".join(lines).strip()
+        head = ["**`main` is red, and this pull request is the first merge that shows it.** The open issue "
+                f"\"{TITLE}\" follows it until a green run on `main`.", ""]
+        return self.fitted(lambda shown: [*head, *(
+            line for job, failures in news.items() for line in (f"**{job}**", *self.news_lines(failures, shown)))])

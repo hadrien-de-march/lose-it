@@ -239,8 +239,9 @@ decision derives from live listings, so two ticks converge.
    lists, so right after the reap, each awaiting box whose only registrations
    are OFFLINE leftovers of an earlier config has them released, through the
    reap's own release rule (a busy refusal, HTTP 422, is logged and the box
-   reads busy; any other refusal fails the tick), and is reused in the same
-   tick. A box whose leftover is not released (a held box, whose member was
+   reads busy; a passing failure of a box's first removal, for one box of the
+   tick, is that box's failure: "Each box's failure is that box's" below names
+   them; any other refusal fails the tick), and is reused in the same tick. A box whose leftover is not released (a held box, whose member was
    skipped this tick, or a refused release) is not counted as awaiting supply,
    so its kind's job buys a box instead of waiting for that box's billing edge
    (hstack#4688).
@@ -431,7 +432,8 @@ box served early in the window used to stand idle until the next tick. A box han
 either loop, is a candidate again once that config is proven spent: the box awaits a config, its own count of jobs
 served moved since the hand-out, and its registration left GitHub's list. So a box is never handed a second config
 while one is pending, and it awaits none before its stored ones are used up.
-A box whose delivery is uncertain leaves the loop for the next tick. In a pool the window also grows, slot by slot,
+A box whose delivery is uncertain leaves the loop for the next tick. In a pool, and only when no loop goes on between
+two ticks (`scaler_service.run_seconds: 0`, see below), the window also grows, slot by slot,
 up to `--refeed-max-seconds` (default 180, `--refeed-seconds` or less = never) while the last queue read left jobs
 a box of the loop could take: the rest of a tick serves no box, so 45 s of service left the pool idle most of the
 time. Those jobs are handed out from that read for 120 s before the queue is read again, since a read of 14
@@ -445,8 +447,10 @@ runs tick after tick for `scaler_service.run_seconds` (default 900, `0` = one ti
 pause the timer would have made between two ticks, and the last tick's loop goes on looking every 15 s meanwhile. It
 stops once the next tick has listed the queue, and that tick lists the runners and reads the boxes only then, at least
 10 s after the last hand-out. So the loop and a tick never decide at the same time. A scaler with no pool stops its
-loop before that listing. The loop keeps every rule above, buys and deletes nothing, and asks the pace of GitHub's
-calls before each look (see [When the GitHub quota runs out](#when-the-github-quota-runs-out)).
+loop before that listing. Beside this loop the window of a tick keeps its `--refeed-seconds` and never grows: the loop
+serves the boxes after it by the same rules, and only a tick buys a box or lets one listen in another repository. The
+loop keeps every rule above, buys and deletes nothing, and asks the pace of GitHub's calls before each look (see [When
+the GitHub quota runs out](#when-the-github-quota-runs-out)).
 
 The process holds the tick lock from its first tick to its end; the lock file names its process, its parent and its
 script, and a second scaler process ends at it. It ends after `run_seconds`, when a script of the scaler, its launchd
@@ -463,16 +467,18 @@ no change: a process's next tick starts 60 s after the last one started, or at o
 `--run-seconds` in `<PREFIX>_HCLOUD_SCALER_ARGS` to change how long it runs.
 
 **Each box's failure is that box's (hstack#5753).** Every JIT mint goes through
-`hcloud_ci_scaler_box_jit.RetryingMints`: a transient HTTP 500/502/503/504 is
-retried after 2 s, then 4 s, at most 3 failed attempts per runner name a tick
+`hcloud_ci_scaler_box_jit.RetryingMints`: a passing failure (HTTP 500, 502, 503
+or 504, a TLS handshake timeout or a failed TCP dial) is retried after 2 s, then 4 s, at most 3 failed attempts per runner name a tick
 (an aimed mint is re-aimed before each retry, so it lands in the same member and
 claims no job); a 409 or 422 for the name is not retried. Its last failure, a
-failed or uncertain delivery, an unreadable probe and a release that could not
-be armed are each recorded against the box, one
+failed or uncertain delivery, an unreadable probe, a release that could not
+be armed and a passing failure of the removal of a box's first registration (for
+one box of the tick) are each recorded against the box, one
 `BOX FAILURE box=<name> stage=<mint|delivery|probe|release>: ...` line in the
 log and in the summary's `box_failures`, and retried (by the follow loop, else
 the next tick). They never stop the tick nor fail its exit. A failure common to
-every box still does: a credential or quota refusal, an unreadable answer, or
+every box still does: a credential or quota refusal, an unreadable answer, a
+second box whose registration GitHub could not remove in the same tick, or
 4 failed mint attempts in one tick with none succeeding (`MintsFailingError`,
 the API failing for every mint, so no retry storm runs on a sustained 5xx).
 
@@ -676,6 +682,11 @@ be created. A box deleted after three minutes still counts its hour. Every
 delete is journaled in the ledger BEFORE it happens
 (`<PREFIX>_HCLOUD_BILLING_LEDGER`); a malformed ledger row refuses the tick.
 
+A box that is already gone when its delete is asked, as after a deletion by
+hand, counts as deleted: one line says so and the tick goes on. Only the
+provider's "Server not found" for that very server id counts; any other failed
+delete still ends the tick.
+
 ## Before the first real tick
 
 ### 1. The golden snapshot
@@ -692,7 +703,8 @@ hcloud server create-image --type snapshot \
   --label <slug>-ci-golden=1 <source-box>
 ```
 
-The newest image carrying the label wins, so rebuild and re-label whenever the
+The newest image carrying the label wins once the provider reads it `available`
+(one still being created is passed over), so rebuild and re-label whenever the
 runner version or the preinstalled tooling changes. Restart the source box's
 runner afterwards.
 
@@ -1369,7 +1381,7 @@ failure (the reason is on stderr), `2` a usage error, `3` a BLIND tick: the GitH
 | `--grace-minutes` | 10 |
 | `--billing-retain-minute` | 55 |
 | `--follow-seconds` | 45 (0 = no follow loop; hstack#5753) |
-| `--refeed-max-seconds` | 180 (the re-feed window's longest, while queued jobs a present box could take are left) |
+| `--refeed-max-seconds` | 180 (the re-feed window's longest, while queued jobs a present box could take are left; with `--run-seconds` above 0 it never grows) |
 | `--run-seconds` | `scaler_service.run_seconds`, else 900 (one process ticks that long; 0 = one tick) |
 | `--locations`, `--server-types` | the configured placement |
 | `--price TYPE=EUR` | `price_table_eur_per_hour`; repeatable |
@@ -1402,7 +1414,8 @@ not a ceiling.
 | `no scaler SSH key` | the reuse key is missing | create it (see [Box reuse](#box-reuse)) |
 | boxes reaped as `unreachable` | port 22 blocked, sshd missing from the snapshot, or a host key the scaler did not pin | open port 22 from the control box; rebuild the snapshot with `sshd` |
 | `DELIVERY FAILED` / `DELIVERY UNCERTAIN` (a `BOX FAILURE ... stage=delivery` line, exit 0) | the handoff refused or lost the config | read the named cause; a proven failure already replaced the box |
-| `BOX FAILURE box=<name> stage=mint` | GitHub answered that box's JIT mint with a 5xx three times, or a 409/422 for its name | nothing to do for one: the follow loop or the next tick retries it; the same box every tick means a leftover registration of its name (the tick releases it) |
+| `BOX FAILURE box=<name> stage=mint` | that box's JIT mint failed three times with a passing failure (HTTP 500, 502, 503 or 504, a TLS handshake timeout or a failed TCP dial), or once with a 409/422 for its name | nothing to do for one: the follow loop or the next tick retries it; the same box every tick means a leftover registration of its name (the tick releases it) |
+| `BOX FAILURE box=<name> stage=release: GitHub could not remove its registration just then` | the removal of that box's first registration got HTTP 500, 502, 503 or 504, a TLS handshake timeout or a failed TCP dial (a busy refusal, HTTP 422, is a plain log line; any other refusal, and any refusal once one of the box's registrations was removed, is a `FATAL handoff failure`) | nothing to do for one: the box is kept and the next tick removes it; a second box in the same tick is a `FATAL handoff failure` |
 | `FATAL MintsFailingError` | every JIT mint of the tick failed | GitHub's runner API is down for this login: check githubstatus.com; the next tick tries again |
 | boxes reaped as `cleanup_failed` | the between-job wipe failed or wedged | read the box log before the reap (`/var/log/cloud-init-output.log`); it names what survived |
 | boxes reaped as `finished` early | the box ended its own loop | the delete line names its exit reason (`runner-failed <rc>`, `cleanup-failed <step>`, `no-config <seconds>`, `fatal <what>`); a line that lists the three causes instead means no tick read the box's `exiting` phase within its exit grace |

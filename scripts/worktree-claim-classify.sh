@@ -156,15 +156,15 @@ _worktree_has_tracked_or_staged_changes() {
   return "$diff_status"
 }
 
-# ``git diff [--cached] --quiet`` in WT_PATH: 0 = changes, 1 = none, 2 = git failed (stderr shown). The
-# unstaged and staged probes of _worktree_has_tracked_or_staged_changes, stated once (#1489).
+# ``git diff [--cached] --quiet`` in WT_PATH: 0 = changes, 1 = none, 2 = git failed (stderr shown). ``dirty`` leaves
+# out edits inside a submodule, but a moved pin counts: a bare --ignore-submodules hides a staged one too.
 _worktree_diff_reports_changes() {
   local wt_path="$1"
   shift
   local git_err git_rc
   git_err="${TMPDIR:-/tmp}/hstack-wt-dirty-$$.err"
   : > "$git_err"
-  if git -C "$wt_path" diff "$@" --quiet --ignore-submodules --exit-code 2>"$git_err"; then
+  if git -C "$wt_path" diff "$@" --quiet --ignore-submodules=dirty --exit-code 2>"$git_err"; then
     git_rc=0
   else
     git_rc=$?

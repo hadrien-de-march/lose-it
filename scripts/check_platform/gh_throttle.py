@@ -2,7 +2,7 @@
 
 GitHub's secondary rate limit comes in bursts: a call it refuses with ``You have exceeded a secondary rate limit`` or
 HTTP 429 usually answers a few seconds later. Such a call is read again after a backoff (:data:`BACKOFF_SECONDS`), at
-most :data:`RETRIES_PER_CALL` times per call and :data:`RETRIES_PER_RUN` times per board run, whichever door the call
+most once per wait of that list for one call and :data:`RETRIES_PER_RUN` times per board run, whichever door the call
 takes: the board's own reader (:func:`throttled_runner`, wrapped once in ``cli.build_context``) and an owner's runner
 (``owner_reader``) draw on the SAME :class:`ThrottleBudget`, registered against the run's reader (:func:`share`,
 :func:`budget_of`). Past either bound the refused answer is returned as it is, so its row reads UNKNOWN naming it, and
@@ -45,7 +45,6 @@ _SERVER_ERROR_RE = re.compile(r"\bhttp(?:/[\d.]+)? 5\d\d\b")
 _JOB_PAGES_RE = re.compile(r"/attempts/\d+/jobs\?per_page=\d+&page=")  # ``pool_tier_jobs.jobs_path``
 #: The waits before each retry of one call; their count is the per-call bound.
 BACKOFF_SECONDS = (5.0, 20.0)
-RETRIES_PER_CALL = len(BACKOFF_SECONDS)
 RETRIES_PER_RUN = 6
 
 Proc = subprocess.CompletedProcess[str]
@@ -80,9 +79,10 @@ def is_throttled(proc: Proc) -> bool:
 
 def transient_cause(proc: Proc) -> str | None:
     """The transport failure a failed read names (a :data:`TRANSIENT_MARKERS` entry, or the text a
-    :data:`TRANSPORT_PATTERNS` entry matched), else ``None``."""
+    :data:`TRANSPORT_PATTERNS` entry matched), else ``None``. A 5xx that quotes such words is GitHub's answer:
+    :func:`server_error` decides it, and leaves the job pages to their own reader."""
     text = (proc.stderr or "").lower()
-    if proc.returncode == 0 or NOT_TRANSPORT_RE.search(text):
+    if proc.returncode == 0 or NOT_TRANSPORT_RE.search(text) or _SERVER_ERROR_RE.search(text):
         return None
     matches = (re.search(pattern, text, re.M) for pattern in (*map(re.escape, TRANSIENT_MARKERS), *TRANSPORT_PATTERNS))
     return next((found.group(0).strip(": \t\r\n") for found in matches if found), None)

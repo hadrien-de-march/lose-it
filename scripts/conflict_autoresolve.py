@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Resolve a PR's conflicts with ``main`` when they are ONLY in registered append-only files, and push the merge.
+"""Resolve a PR's conflicts with ``main`` when they are ONLY in registered append-only files, and keep the
+merge commit locally for its owner to push.
 
 Ported from lose-it ``scripts/conflict_autoresolve.py`` (origin/main d793aac), where three PRs sat DIRTY
 for hours on 2026-12-07, each because both sides appended a block to the same append-only file. The registry of
@@ -13,12 +14,16 @@ validator); every other case is REFUSED with the file and the reason.
 
 ``--apply <pr>`` first runs that exact dry-run plan, then plans again in this checkout (its throwaway worktree needs
 the objects) and refuses unless both plans are EQUAL (same heads, files, rules and texts). It then refuses while a
-live writer lease holds the PR or its owner was active within the last hour, and otherwise pushes ONE merge commit
-by sha, never forced, under the writer lease: see ``conflict_autoresolve_apply.py`` (plan row b3b). When the
-base sets ``conflict_autoresolve.alembic_check: true``, both modes also refuse a merge that leaves the chain of
-``alembic.versions_dir`` with more than one head, and ``--apply`` re-reads the merge commit before the push (b3c).
+live writer lease holds the PR or its owner was active within the last hour, and otherwise keeps ONE merge commit
+under ``refs/conflict-autoresolve/pr-<pr>``: see ``conflict_autoresolve_apply.py``. When the base sets
+``conflict_autoresolve.alembic_check: true``, both modes also refuse a merge that leaves the chain of
+``alembic.versions_dir`` with more than one head, and ``--apply`` re-reads the merge commit before it is kept (b3c).
 
-Exit codes: 0 pushed, nothing to do, or a resolvable dry run; 3 refused (left to the owner, reasons printed); 2
+This tool never pushes. ``--apply`` prints one command for the PR's own worktree: it stops unless origin's branch still
+holds the planned head, fast-forwards the PR's branch to the kept commit, stops when HEAD is then any other commit, and
+pushes with ``scripts/pr-push.sh``, whose checks then judge that exact commit.
+
+Exit codes: 0 kept, nothing to do, or a resolvable dry run; 3 refused (left to the owner, reasons printed); 2
 unreadable (a git, gh, lease or registry read failed: unknown, never clean).
 """
 
@@ -38,7 +43,7 @@ from typing import Final, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from conflict_autoresolve_apply import ApplyRefusedError, owner_refusal, push_merge
+from conflict_autoresolve_apply import ApplyRefusedError, keep_merge, kept_ref, owner_refusal, take_command
 from conflict_autoresolve_git import GitUnreadableError, git
 from conflict_autoresolve_plan import Plan, build_plan, render_plan
 from conflict_autoresolve_registry import RegistryError
@@ -48,7 +53,7 @@ EXIT_UNREADABLE: Final = 2
 EXIT_REFUSED: Final = 3
 
 Runner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
-Status = Literal["clean", "planned", "pushed", "refused"]
+Status = Literal["clean", "planned", "kept", "refused"]
 
 
 def run_command(argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -69,6 +74,10 @@ class Outcome:
     reasons: tuple[str, ...]
     plan: Plan | None = None
     merge_sha: str | None = None
+    #: What the PR's kept ref held before this run: ``merge_sha`` itself when it was already there.
+    previous: str | None = None
+    #: The one command that brings ``merge_sha`` to GitHub, for the PR's own worktree.
+    command: str | None = None
 
 
 def pr_facts(pr: int, repo: Path, runner: Runner) -> PrFacts | str:
@@ -161,7 +170,7 @@ def plan_differences(dry: Plan, applied: Plan) -> list[str]:
 
 
 def apply_plan(pr: int, repo: Path, facts: PrFacts, dry: Plan, runner: Runner) -> Outcome:
-    """Re-plan in ``repo`` and push only when that plan EQUALS the dry run's and the owner is provably away."""
+    """Re-plan in ``repo``; keep the merge only when that plan EQUALS the dry run's and the owner is provably away."""
     try:
         main = fetch_shas(repo, facts)
     except HeadMovedError as exc:  # only the moved head refuses; any other unreadable git read stays exit 2
@@ -170,21 +179,22 @@ def apply_plan(pr: int, repo: Path, facts: PrFacts, dry: Plan, runner: Runner) -
     differences = plan_differences(dry, applied)
     if differences:
         return Outcome(pr, "refused", (f"PR #{pr}: the apply plan differs from the dry-run plan ("
-                                       f"{'; '.join(differences)}); nothing is pushed, re-run",), dry)
+                                       f"{'; '.join(differences)}); nothing is kept, re-run",), dry)
     refusal = owner_refusal(repo, pr, runner)
     if refusal is not None:
         return Outcome(pr, "refused", (refusal,), dry)
     try:
-        sha = push_merge(repo, pr, facts.branch, dry, runner)
-    except ApplyRefusedError as exc:  # a branch that moved after the plan: the owner's, exit 3, cleanup notes kept
+        kept = keep_merge(repo, pr, facts.branch, dry)
+    except ApplyRefusedError as exc:  # two alembic heads: the owner's, exit 3, with any cleanup note
         return Outcome(pr, "refused", (str(exc), *getattr(exc, "__notes__", ())), dry)
-    return Outcome(pr, "pushed", (), dry, sha)
+    command = take_command(repo, pr, facts.branch, dry.head, kept.sha)
+    return Outcome(pr, "kept", (), dry, kept.sha, kept.previous, command)
 
 
 def autoresolve(pr: int, *, repo: Path, apply: bool = False, runner: Runner = run_command) -> Outcome:
-    """Plan one PR in a scratch bare repository; with ``apply``, push the planned merge. Raises
+    """Plan one PR in a scratch bare repository; with ``apply``, keep the planned merge. Raises
     :class:`GitUnreadableError` or ``RegistryError``."""
-    repo = repo.resolve()  # the leased push runs with cwd=repo AND passes it again: one absolute path
+    repo = repo.resolve()  # the helpers run with cwd=repo and get it again as an argument: one absolute path
     facts = pr_facts(pr, repo, runner)
     if isinstance(facts, str):
         return Outcome(pr, "refused", (facts,))
@@ -197,11 +207,22 @@ def autoresolve(pr: int, *, repo: Path, apply: bool = False, runner: Runner = ru
     return apply_plan(pr, repo, facts, plan, runner) if apply else Outcome(pr, "planned", (), plan)
 
 
+def render_kept(outcome: Outcome) -> str:
+    """What ``--apply`` kept, that nothing was pushed, and the command that brings it to GitHub."""
+    if outcome.previous == outcome.merge_sha:
+        state = "ALREADY THERE"
+    else:
+        state = "KEPT" if outcome.previous is None else f"KEPT (instead of {outcome.previous})"
+    return (f"  {state}: merge commit {outcome.merge_sha} under {kept_ref(outcome.pr)}; nothing was pushed\n"
+            f"  To push it, run this at the root of the PR's own worktree:\n{outcome.command}")
+
+
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", type=int, metavar="PR", help="print the plan; change nothing")
-    mode.add_argument("--apply", type=int, metavar="PR", help="re-check the plan, then push one merge commit")
+    mode.add_argument("--apply", type=int, metavar="PR",
+                      help="re-check the plan, then keep one merge commit locally; never pushes")
     parser.add_argument("--repo", type=Path, default=None, help="repository root (default: this checkout)")
     return parser.parse_args(argv)
 
@@ -225,8 +246,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"conflict-autoresolve: PR #{pr}: REFUSED {reason}", file=sys.stderr)
         elif reason not in shown:
             print(f"  REFUSED {reason}")
-    if outcome.merge_sha:
-        print(f"  PUSHED merge commit {outcome.merge_sha} to PR #{pr}")
+    if outcome.status == "kept":
+        print(render_kept(outcome))
     return EXIT_REFUSED if outcome.status == "refused" else EXIT_OK
 
 

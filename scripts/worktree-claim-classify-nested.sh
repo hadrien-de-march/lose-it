@@ -74,7 +74,8 @@ _probe_nested_git_entry() {
           fi
         done
   )" || nested_find_rc=$?
-  if [[ "$nested_find_rc" -ne 0 ]]; then
+  # 141 beside a hit is the loop's own stop (``find`` lost its reader), so the hit answers. Any other failure is told.
+  if [[ "$nested_find_rc" -ne 0 && ! ( "$nested_find_rc" -eq 141 && -n "$WORKTREE_NESTED_GIT_HIT" ) ]]; then
     WORKTREE_NESTED_GIT_ERROR="$(cat "$nested_find_err" 2>/dev/null | _compact_diag)"
     rm -f "$nested_find_err"
     return 2

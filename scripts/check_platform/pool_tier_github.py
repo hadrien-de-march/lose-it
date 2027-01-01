@@ -4,8 +4,8 @@ The served ledger only holds jobs the scaler minted a box for, so a job a listen
 appears there and the row overstated the wait (2026-12-10: p90 208 s on the ledger against 115 s on GitHub's timings).
 Here every job of each sampled run counts, whoever served it.
 
-The tier of a GitHub job comes from the ledger, as before: the tier its records give the same ``(repository, job
-name)``. A job whose name the ledger never recorded in the window has no tier and is not counted.
+The tier of a GitHub job comes from the ledger: the last one its records gave the same ``(repository, job name)``,
+kept past the window by ``pool_tier_names``. A job whose name it never recorded has no tier and is not counted.
 
 THE SAMPLE IS DESIGNED (hstack#5711; the plan is in ``pool_tier_sample``): every run of the window is LISTED, the jobs
 of some are READ, within :data:`MAX_LIVE_CALLS` GitHub calls and half the section's deadline (``open_budget``). One that
@@ -42,7 +42,6 @@ and a run whose job pages it cannot finish is dropped whole, never graded from a
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -54,8 +53,9 @@ from typing import NoReturn
 
 from check_platform.context import CACHE_RETENTION_SECONDS, Context, as_list
 from check_platform.gh_immutable_cache import immutable_pages
-from check_platform.owner_reader import owner_json, owner_json_key, owner_json_uncached, owner_runner
+from check_platform.owner_reader import owner_json, owner_json_uncached, owner_runner
 from check_platform.pool_tier_bulk import BulkRun, bulk_run, is_bulk, job_wait, started_jobs
+from check_platform.pool_tier_files import bulk_files, marked
 from check_platform.pool_tier_jobs import (
     JOB_PAGE_SIZES,
     JOBS_JQ,
@@ -76,6 +76,7 @@ from check_platform.pool_tier_jobs import (
 )
 from check_platform.pool_tier_parts import read_slices
 from check_platform.pool_tier_sample import (
+    CANDIDATES,
     Run,
     Stratum,
     Weighted,
@@ -94,8 +95,11 @@ from check_platform.pool_tier_settle import (
     ListingMoved,
     Pages,
     Unsettled,
+    kept_page,
     listing_horizon,
+    page_key,
     part_ttl,
+    receipt_key,
     receipt_ttl,
     run_is_gone,
 )
@@ -111,7 +115,7 @@ JOBS_TTL_SECONDS = CACHE_RETENTION_SECONDS
 #: make up a member's ~2,600 weekly runs carry a few jobs each, and a scheduled bulk workflow is a bulk CANDIDATE.
 UNREAD_BULK_EVENTS = ("workflow_dispatch",)
 RUNS_JQ = "{total_count, runs: [.workflow_runs[]|{id,run_attempt,event,created_at,status,path}]}"
-#: ``(repository lowercased, job name)`` -> tier, from the ledger's tiered records.
+#: ``(repository lowercased, job name)`` -> tier, from the ledger's tiered records (``pool_tier_names``).
 TierOf = dict[tuple[str, str], str]
 
 
@@ -132,9 +136,9 @@ class Sample:
     dropped: list[str] = field(default_factory=list)
     #: Job-page failures the reading met (a retry, a smaller page size, a dropped run): named, never a truncation.
     recovered: list[str] = field(default_factory=list)
-    #: Dispatched runs whose jobs were not read, a bulk candidate's failed read included: a bulk run could hide there.
+    #: Dispatched runs that could be bulk runs (``pool_tier_files``) and whose jobs were not read.
     unread_bulk_eligible: int = 0
-    #: Sampled runs read per stratum, and every sampled tiered job as ``(stratum, tier, wait)``.
+    #: Runs read per stratum, and every tiered job of them, bulk runs left out, as ``(stratum, tier, wait)``.
     read_by_stratum: Counter[Stratum] = field(default_factory=Counter)
     raw: list[tuple[Stratum, str, float]] = field(default_factory=list)
 
@@ -162,7 +166,8 @@ def _page(ctx: Context, member: str, created: str, page: int, ttl: float, limit:
     """One listing page: the listing's ``total_count`` and its runs; ``fresh`` reads GitHub now, never the cache."""
     path = runs_path(member, created, page)
     with listing_step(ctx, member, f"verify {path}" if fresh else path):
-        answer = _answer(ctx, member, path, RUNS_JQ, ttl, limit, fresh=fresh)
+        live = partial(_answer, ctx, member, path, RUNS_JQ, ttl, limit, fresh=True)
+        answer = live() if fresh else kept_page(ctx, page_key(ctx, member, path, RUNS_JQ), ttl, live)
     if not isinstance(answer, dict) or type(answer.get("total_count")) is not int:
         raise MeasureError(f"gh api {path}", "expected a listing with an integer total_count")
     entries = as_list(answer.get("runs"), f"gh api {path}")
@@ -171,8 +176,7 @@ def _page(ctx: Context, member: str, created: str, page: int, ttl: float, limit:
 
 def _listing_changed(ctx: Context, member: str, paths: list[str], page: int, detail: str) -> NoReturn:
     """Evict every cached page of the rejected listing, then raise: a settled slice would serve them for days."""
-    owned = owner_runner(ctx.repo.split("/", 1)[0], member) is not None
-    ctx.gh.discard([owner_json_key(path, RUNS_JQ, owned=owned) for path in paths])
+    ctx.gh.discard([page_key(ctx, member, path, RUNS_JQ) for path in paths])
     raise ListingMoved(f"gh api {paths[page - 1]}", f"completed listing changed during pagination: {detail}")
 
 
@@ -182,7 +186,7 @@ def _verify_listing(ctx: Context, member: str, created: str, ttl: float, limit: 
     the total and repeats no run, yet shifts every later page (hstack#5711). Only the runs are compared: a rerun
     changes a run's attempt and status, never its place. The pass is kept as a RECEIPT keyed by the whole listing. It
     stands in online for a settled slice only (:func:`receipt_ttl`), offline always: a replay makes no live call."""
-    key = f"tier-wait:verified:{member}:{created}:{hashlib.sha256(repr(list(pages.runs)).encode()).hexdigest()[:16]}"
+    key = receipt_key(ctx, member, created, pages.runs)
 
     def verify() -> None:
         again, runs = _page(ctx, member, created, 1, 0.0, limit, fresh=True)
@@ -264,15 +268,14 @@ def _fetcher(ctx: Context, member: str, limit: int) -> Callable[[str], object]:
                            scope=jobs_scope(member))
 
 
-def _grade_run(sample: Sample, member: str, run: Run, tier_of: TierOf, jobs: list[dict[str, object]],
-               *, sampled: bool) -> None:
-    """A bulk run feeds the bulk row, sampled or not. Any other run feeds the tier rows only when the sample picked
-    it: a bulk candidate read besides must not tilt the stratified sample."""
+def _grade_run(sample: Sample, member: str, run: Run, tier_of: TierOf, jobs: list[dict[str, object]]) -> None:
+    """A bulk run feeds the bulk row, any other run the tier rows. A bulk candidate that is no bulk run does not tilt
+    the sample: the candidates are a stratum of their own (``pool_tier_sample``)."""
     tiered = [job for job in jobs if (member, str(job.get("name"))) in tier_of]
     if is_bulk(run, len(started_jobs(tiered))):  # a skipped or never-started job never counts toward bulk
         sample.bulk.append(bulk_run(member, run, tiered))
         return
-    for job in tiered if sampled else []:
+    for job in tiered:
         try:
             wait = job_wait(job)
         except ValueError as exc:
@@ -314,31 +317,30 @@ def _read_one(ctx: Context, sample: Sample, member: str, run: Run, limit: int) -
 
 
 def _read_runs(ctx: Context, sample: Sample, tier_of: TierOf, limit: int,
-               order: list[tuple[str, Run, bool]], unread: Unread) -> set[tuple[str, Run]]:
-    """Read the jobs of ``order`` (member, run, picked by the sample) and grade them. A run that answers 404 (deleted
+               order: list[tuple[str, Run]], unread: Unread) -> set[tuple[str, Run]]:
+    """Read the jobs of ``order`` (member, run) and grade them. A run that answers 404 (deleted
     since it was listed) is skipped and truncates the sample. A run the call budget refuses is skipped too, and the
     reading goes on: a later run whose pages are cached needs no call. A run whose pages stay a server error at every
     page size is dropped by name (:func:`_account`). Any other failure, a malformed answer included, raises (every
     row UNKNOWN). ``unread`` is the caller's, so what was met before such a failure is not lost with it. Offline, a run
     the recorded board run could not read is named again (``Unread.replay``). Returns the runs whose jobs were read."""
     read: set[tuple[str, Run]] = set()
-    for member, run, sampled in order:
+    for member, run in order:
         met = len(sample.recovered)
         try:
             jobs = _read_one(ctx, sample, member, run, limit)
         except UNREAD_ERRORS as exc:
-            unread.add(member, run, sampled, exc, sample.recovered[met:])
+            unread.add(member, run, exc, sample.recovered[met:])
             if isinstance(exc, GitHubNotFound):
                 run_is_gone(ctx, member, run)
             continue
         except OfflineMiss as exc:
-            sample.recovered.extend(unread.replay(ctx.gh, member, run, sampled, exc))
+            sample.recovered.extend(unread.replay(ctx.gh, member, run, exc))
             continue
         sample.read += 1
         read.add((member, run))
-        if sampled:
-            sample.read_by_stratum[member, part_of(run)] += 1
-        _grade_run(sample, member, run, tier_of, jobs, sampled=sampled)
+        sample.read_by_stratum[member, part_of(run)] += 1
+        _grade_run(sample, member, run, tier_of, jobs)
     _account(sample, unread, budget_text(ctx, MAX_LIVE_CALLS))
     return read
 
@@ -351,11 +353,11 @@ def _account(sample: Sample, unread: Unread, budget: str) -> None:
         sample.truncated.append(f"{len(unread.refused)} run(s) unread: {budget}, first: {unread.refused[0]}")
     if unread.missing:
         sample.truncated.append(f"{len(unread.missing)} run(s) unread after a read error, first: {unread.missing[0]}")
-    for member, run, sampled, why in unread.dropped:
+    for member, run, why in unread.dropped:
         sample.dropped.append(f"{member} {why}")
         if is_bulk_candidate(run):
             sample.truncated.append(f"bulk candidate dropped, {member} {why}")
-        elif sampled and not sample.read_by_stratum[member, part_of(run)]:
+        elif not sample.read_by_stratum[member, part_of(run)]:
             sample.truncated.append(f"no run read in the {part_text(part_of(run))} of {member}, {why}")
 
 
@@ -376,20 +378,20 @@ def github_waits(ctx: Context, tier_of: TierOf, since: datetime) -> Sample:
     strata: dict[Stratum, list[Run]] = {}
     candidates: list[tuple[str, Run]] = []
     every: list[tuple[str, Run]] = []
-    for member in sorted({repo for repo, _name in tier_of}):
-        runs, notes = list_runs(ctx, member, since, limit, sample.unsettled)
+    files = bulk_files(ctx, {repo for repo, _name in tier_of}, since)
+    for member in files:
+        listed, notes = list_runs(ctx, member, since, limit, sample.unsettled)
+        runs = marked(listed, files[member])
         sample.truncated.extend(notes)
         sample.listed += len(runs)
         strata.update({(member, part): group for part, group in by_part(runs).items()})
         candidates.extend((member, run) for run in runs if is_bulk_candidate(run))
-        every.extend((member, run) for run in runs)
+        every.extend((member, run) for run in runs if run.workflow not in files[member].small)
     sample.unsettled.note(sample.listed, sample.truncated)
-    picks = recorded_picks(ctx.gh, strata, candidates, is_kept, reads_left(ctx, limit), sample.truncated)
-    picked, known = set(picks), set(candidates)
-    order = [(member, run, (member, run) in picked) for member, run in candidates]
-    order += [(member, run, True) for member, run in picks if (member, run) not in known]
+    drawn_from = {(member, part): group for (member, part), group in strata.items() if part[1] != CANDIDATES}
+    picks = recorded_picks(ctx.gh, drawn_from, candidates, is_kept, reads_left(ctx, limit), sample.truncated)
     with _naming_met_errors(sample, unread):
-        read = _read_runs(ctx, sample, tier_of, limit, order, unread)
+        read = _read_runs(ctx, sample, tier_of, limit, [*candidates, *picks], unread)
     unread.finish(ctx)
     sample.unread_bulk_eligible = sum(1 for item in every if item[1].event in UNREAD_BULK_EVENTS and item not in read)
     weigh(sample, strata)

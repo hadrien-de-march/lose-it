@@ -40,8 +40,13 @@ _PRIOR_HEAD_RE = re.compile(r"(?m)^### PREVIOUS ROUND \(\d+\)[ \t]*$")
 _PRIOR_SHA_RE = re.compile(r"against the verdict on (`?)(?P<sha>[0-9a-f]{7,40})\1(?![\w`])")
 _PRIOR_ROW_RE = re.compile(r"(?m)^- item (\d+) \(MEDIUM\): (resolved|withdrawn);")
 
-#: (Source SHA of the section that first recorded it, its 1-based position there).
-Key = Tuple[str, int]  # noqa: UP006
+#: The heading under which a writer posts the description-only MEDIUMs already fixed (``_theme_description_fixed``):
+#: they left their place in the verdict's order, so a verdict's item number names no position of such a section.
+_MOVED_OUT_RE = re.compile(r"(?m)^### Fixed in the description[ \t\r]*$")
+
+#: (Position in posting order of the section that first recorded it, its 1-based position there): two sections of one
+#: verdict share its SHA, never a position.
+Key = Tuple[int, int]  # noqa: UP006
 #: One section's originals as ``(file, line, text)``, in record order (``section_originals``, re-shaped).
 OriginalsOf = Callable[[Section], Sequence[Tuple[str, Optional[int], str]]]  # noqa: UP006, UP045
 
@@ -65,24 +70,26 @@ def _same_sha(a: str, b: str) -> bool:
     return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
 
 
-def _earlier_with(placed: Sequence[Placed], before: int, sha: str) -> Section | None:
-    """The newest section before position *before* (in *placed*) whose Source SHA is *sha*."""
-    hits = [p.section for p in placed[:before] if _same_sha(p.section.source_sha, sha)]
-    return hits[-1] if hits else None
+def _earlier_with(placed: Sequence[Placed], before: int, sha: str) -> int | None:
+    """The position of the section before position *before* (in *placed*) whose Source SHA is *sha*; ``None`` too when
+    two sections share that verdict, or it holds records moved out of the verdict's order: an item number could then
+    name the wrong original."""
+    hits = [at for at, p in enumerate(placed[:before]) if _same_sha(p.section.source_sha, sha)]
+    return hits[0] if len(hits) == 1 and _MOVED_OUT_RE.search(placed[hits[0]].section.body) is None else None
 
 
 def original_roots(placed: Sequence[Placed], originals_of: OriginalsOf) -> dict[Key, Key]:
     """Every record of one parent's sections (*placed*, posting order) mapped to the original it carries, through
     any chain: a carried line whose verdict has a section of the parent maps to that section's record's root; any
-    other record (its own round's finding, or a carry of a verdict never deferred) is its own root."""
+    other record (its own round's finding, or a carry of a verdict :func:`_earlier_with` finds no section for) is its
+    own root."""
     roots: dict[Key, Key] = {}
     for at, item in enumerate(placed):
         for n, (_file, _line, text) in enumerate(originals_of(item.section), start=1):
             ref = carry_ref(text)
             source = _earlier_with(placed, at, ref[1]) if ref else None
-            own = (item.section.source_sha, n)
-            key = (source.source_sha, ref[0]) if source is not None and ref is not None else None
-            roots[own] = roots[key] if key is not None and key in roots else own
+            key = (source, ref[0]) if source is not None and ref is not None else None
+            roots[(at, n)] = roots[key] if key is not None and key in roots else (at, n)
     return roots
 
 
@@ -109,7 +116,7 @@ def _graded_roots(placed: Sequence[Placed], roots: Mapping[Key, Key], grades: tu
     source = _earlier_with(placed, before, grades[0])
     if source is None:
         return set()
-    return {roots[(source.source_sha, n)] for n in grades[1] if (source.source_sha, n) in roots}
+    return {roots[(source, n)] for n in grades[1] if (source, n) in roots}
 
 
 @dataclass(frozen=True)
@@ -126,13 +133,14 @@ def superseded_by(placed: Sequence[Placed], new_at: int, originals_of: Originals
     or withdrawn by its verdict. Any original neither carried nor graded keeps that section open."""
     roots = original_roots(placed, originals_of)
     new = placed[new_at].section
-    carried = {roots[(new.source_sha, k)]: k for k in range(1, len(originals_of(new)) + 1)}
+    carried = {roots[(new_at, k)]: k for k in range(1, len(originals_of(new)) + 1)}
     graded = _graded_roots(placed, roots, grades, new_at)
     out: list[Supersede] = []
-    for earlier in placed[:new_at]:
-        if not earlier.open or earlier.section.parent != new.parent:
+    for at, earlier in enumerate(placed[:new_at]):
+        if not earlier.open or earlier.section.parent != new.parent or _same_sha(
+                earlier.section.source_sha, new.source_sha):  # two sections of one verdict hold different records
             continue
-        own = [roots[(earlier.section.source_sha, n)] for n in range(1, len(originals_of(earlier.section)) + 1)]
+        own = [roots[(at, n)] for n in range(1, len(originals_of(earlier.section)) + 1)]
         if own and all(root in carried or root in graded for root in own):
             out.append(Supersede(earlier, tuple(
                 f"carried as record {carried[root]}" if root in carried else "graded resolved or withdrawn"

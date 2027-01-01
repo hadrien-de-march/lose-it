@@ -16,6 +16,14 @@ saw and reaps only when a LATER tick sees byte-identical state after a
 confirmation window: a transient cause cannot survive two spaced samples, and
 a wedge cannot fail to.
 
+ONE transient cause does survive them: a pool that stays full for longer than
+the window. The job state stands still all that time, and the first runner to
+go idle is about to take the job. So the clock starts only at a tick that
+measured an idle runner for a queued job: both samples must have seen one. A
+tick with a full or unread pool records the job state WITHOUT a time. It starts
+no clock and stops none, so a wedge on a busy pool is still confirmed by two
+idle moments a window apart; but a job that moved meanwhile is not forgotten.
+
 The cost is deliberate and small: the first sighting never reaps, so a genuine
 wedge is cleared one window later than before. A wedged run is already
 permanent by definition, and the alternative is force-cancelling healthy runs.
@@ -29,8 +37,9 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 #: How long the SAME job state must persist across two observations. Well
-#: above a pool-capacity or concurrency wait's turnover, well below the 75m
-#: idle line it sits inside, so it never becomes the dominant delay.
+#: above a concurrency wait's turnover (a full pool can last longer, see
+#: above), well below the 75m idle line it sits inside, so it never becomes
+#: the dominant delay.
 DEFAULT_WITNESS_WINDOW_SECONDS = 900
 
 
@@ -86,7 +95,7 @@ def record_witness(
     path: Path,
     prior: dict[str, Any] | None,
     fingerprint: str,
-    now_epoch: int,
+    now_epoch: int | None,
 ) -> str | None:
     """Record this tick's observation. Returns why, if it could not be written.
 
@@ -98,9 +107,12 @@ def record_witness(
 
     So an unchanged fingerprint is left ALONE, and only a new or changed one
     starts a fresh clock.
+
+    `now_epoch` is None when this tick saw no idle runner: the state is then
+    written without a time, which `confirm` never accepts as an observation.
     """
     if prior is not None and prior.get("fingerprint") == fingerprint:
-        if isinstance(prior.get("observed_epoch"), int):
+        if now_epoch is None or isinstance(prior.get("observed_epoch"), int):
             return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +142,7 @@ def confirm(
         )
     observed = prior.get("observed_epoch")
     if not isinstance(observed, int):
-        return Confirmation(False, "the earlier observation carries no usable timestamp")
+        return Confirmation(False, "no earlier observation beside an idle runner carries a usable timestamp")
     held = now_epoch - observed
     if held < window_seconds:
         return Confirmation(

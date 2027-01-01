@@ -37,12 +37,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import deploy_evidence_listing as listing
-from deploy_evidence_config import DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS, EvidenceConfig
-from deploy_evidence_deadline import CallStalled, ask_twice, pause
-from deploy_evidence_etag import CachedResponse, EtagCache, Response, immutable, parse_response, valid_etag
-from deploy_evidence_gh import gh, token_identity
-from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, Limit, RateLimitRefused, met_limit, plan_wait
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import deploy_evidence_listing as listing  # noqa: E402
+from deploy_evidence_config import DEFAULT_RATE_LIMIT_MAX_WAIT_SECONDS, EvidenceConfig  # noqa: E402
+from deploy_evidence_deadline import CallStalled, ask_twice, pause  # noqa: E402
+from deploy_evidence_etag import CachedResponse, EtagCache, Response, immutable, parse_response, valid_etag  # noqa: E402
+from deploy_evidence_gh import gh, token_identity  # noqa: E402
+from deploy_evidence_ratelimit import RATE_LIMIT_ATTEMPTS, Limit, RateLimitRefused, met_limit, plan_wait  # noqa: E402
 
 #: The pause before each retry of a read (seconds); one attempt more than there are pauses. The last pause is
 #: long on purpose: on 2026-11-10 a run's jobs listing answered HTTP 502 three times within the 7 s that

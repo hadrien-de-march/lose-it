@@ -61,8 +61,11 @@ janitor_fetch_workflow_revision() {
 
 # Split out of derive_job_stale_seconds for the size cap (#1489): its Python program that reads the largest
 # job timeout-minutes of a workflow (following local reusable workflows), loaded once here and run with
-# ``python3 -I -c`` instead of from a heredoc inside the function.
+# ``python3 -I -c`` instead of from a heredoc inside the function. It prints the largest of all jobs, then the
+# largest of the jobs the long-job list (argument 6) does not cover, and that job's key. With a grace as argument 7
+# it prints the listed jobs of this very file that need no entry instead.
 IFS= read -r -d '' JANITOR_WORKFLOW_TIMEOUTS_PY <<'PY' || [[ -n "${JANITOR_WORKFLOW_TIMEOUTS_PY}" ]]
+import json
 import re
 import subprocess
 import sys
@@ -73,6 +76,7 @@ source = sys.argv[2]
 repo = sys.argv[3]
 sha = sys.argv[4]
 local_root = Path(sys.argv[5]).resolve() if sys.argv[5] else None
+long_jobs = json.loads(Path(sys.argv[6]).read_text(encoding="utf-8")) if sys.argv[6:] and sys.argv[6] else {}
 
 values = []
 invalid = []
@@ -108,6 +112,12 @@ def parse_workflow(text, workflow_source, identity):
         invalid.append(f"reusable-workflow cycle at {workflow_source}")
         return
     active.add(identity)
+    # The workflow's file by its WHOLE name: neither other@ci.yml nor ci.yml@other.yml is ci.yml. Only a revision read
+    # from GitHub carries a ref after an @, such as refs/pull/9/merge; a path on this disk never does.
+    own_path = workflow_source if identity == "<root>" else identity
+    if identity == "<root>" and workflow_source != sys.argv[1]:
+        own_path = workflow_source.partition("@")[0]
+    file_name = Path(own_path).name
     try:
         lines = text.splitlines()
         jobs_headers = [
@@ -245,7 +255,7 @@ def parse_workflow(text, workflow_source, identity):
             if not re.fullmatch(r"[1-9][0-9]*", raw):
                 invalid.append(f"{job_source}, line {lineno}: {raw!r}")
             else:
-                values.append(int(raw))
+                values.append((int(raw), job_name, file_name))
     finally:
         active.remove(identity)
 
@@ -263,33 +273,13 @@ if invalid:
 if not values:
     print("workflow has no executable job timeout-minutes", file=sys.stderr)
     raise SystemExit(1)
-print(max(values))
-PY
-
-# Split out of derive_job_stale_seconds for the size cap (#1489): its Python program that turns the max
-# timeout and the grace into a dead-runner threshold bounded by the fleet's one hour, loaded once here.
-IFS= read -r -d '' JANITOR_STALE_SECONDS_PY <<'PY' || [[ -n "${JANITOR_STALE_SECONDS_PY}" ]]
-import re
-import sys
-
-max_raw, grace_raw = sys.argv[1:]
-if not re.fullmatch(r"[1-9][0-9]*", max_raw) or not re.fullmatch(
-    r"[1-9][0-9]*", grace_raw
-):
-    print("timeout and grace must be positive decimal integers", file=sys.stderr)
-    raise SystemExit(1)
-max_minutes = int(max_raw)
-grace = int(grace_raw)
-stale_seconds = max_minutes * 60 + grace
-if stale_seconds > 3600:
-    print(
-        "derived dead-runner threshold "
-        f"{stale_seconds}s exceeds the canonical fleet bound of 3600s "
-        f"(max timeout {max_minutes}m + grace {grace}s)",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-print(stale_seconds)
+if sys.argv[7:]:
+    own = Path(source).name
+    needed = {job for minutes, job, name in values if name == own and minutes * 60 + int(sys.argv[7]) > 3600}
+    print("\n".join(sorted(set(long_jobs.get(own, {})) - needed)))
+    raise SystemExit(0)
+unlisted = [row for row in values if row[0] > long_jobs.get(row[2], {}).get(row[1], 0)]
+print(max(values)[0], *max(unlisted, default=(0, "-"))[:2])
 PY
 
 # Compute the dead-runner stale line from the workflow content at the Actions
@@ -297,7 +287,8 @@ PY
 # apply later timeout edits retroactively to an older live run. A consumer that
 # raises a job beyond the one-hour fleet bound
 # creates an impossible choice: cancelling earlier risks a healthy job, while
-# waiting breaches the recovery SLO. Refuse that configuration, plus missing,
+# waiting breaches the recovery SLO. Refuse that configuration unless
+# `ci_janitor_long_jobs` names the job (long-jobs part), plus missing,
 # dynamic, or malformed declarations, rather than silently inheriting GitHub's
 # six-hour default or guessing a destructive threshold.
 derive_job_stale_seconds() {
@@ -308,11 +299,11 @@ derive_job_stale_seconds() {
   local __r__stale_budget_workflow_source=''
   _stale_budget_workflow_source
   [[ -z "$__r__stale_budget_workflow_source" ]] || return "$__r__stale_budget_workflow_source"
-  local grace max_minutes stale_seconds
+  local grace measured stale_seconds
   grace="$(positive_int_or_default CI_JANITOR_JOB_STALE_GRACE_SECONDS \
     "${CI_JANITOR_JOB_STALE_GRACE_SECONDS:-900}" 900)"
-  if max_minutes="$(python3 -I -c "${JANITOR_WORKFLOW_TIMEOUTS_PY}" "${workflow_path}" \
-      "${workflow_display}" "${REPO:-}" "${run_workflow_sha}" "${workflow_local_root}")"; then
+  if measured="$(python3 -I -c "${JANITOR_WORKFLOW_TIMEOUTS_PY}" "${workflow_path}" "${workflow_display}" \
+      "${REPO:-}" "${run_workflow_sha}" "${workflow_local_root}" "${JANITOR_LONG_JOBS_FILE:-}")"; then
     parse_ok=1
   fi
   if [[ -n "${workflow_temp}" ]]; then
@@ -326,9 +317,9 @@ derive_job_stale_seconds() {
   # Do the complete threshold calculation with arbitrary-precision Python.
   # Bash signed arithmetic wraps on unbounded digit-string overrides, which can
   # turn a value above the fleet maximum negative and bypass the safety check.
-  if ! stale_seconds="$(python3 -I -c "${JANITOR_STALE_SECONDS_PY}" "${max_minutes}" "${grace}")"; then
+  if ! stale_seconds="$(python3 -I -c "${JANITOR_STALE_SECONDS_PY}" "${measured}" "${grace}")"; then
     printf 'ci-janitor: FATAL: cannot derive a bounded dead-runner threshold from max timeout %sm + grace %ss\n' \
-      "${max_minutes}" "${grace}" >&2
+      "${measured%% *}" "${grace}" >&2
     return 1
   fi
   printf '%s\n' "${stale_seconds}"

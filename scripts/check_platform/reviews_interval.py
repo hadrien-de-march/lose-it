@@ -8,6 +8,7 @@ tail = (1 - confidence) / 2. At 95 %, 7 findings over 25 reviews give 0.113..0.5
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 _STEPS = 200
@@ -35,8 +36,17 @@ class RateInterval:
         """The whole interval lies over ``bound``."""
         return self.low > bound
 
-    def text(self) -> str:
-        return f"{self.confidence * 100:g} % interval {self.low:.3f}..{self.high:.3f}"
+    def text(self, *bounds: float) -> str:
+        """The interval in words; ``bounds`` are the values it is graded against."""
+        return f"{self.confidence * 100:g} % interval {_shown(self.low, bounds)}..{_shown(self.high, bounds)}"
+
+
+def _shown(value: float, bounds: Sequence[float]) -> str:
+    """``value`` with three decimals, or with as many as show on which side of a bound it lies."""
+    digits = 3
+    while digits < 12 and any(value != bound and round(value, digits) == bound for bound in bounds):
+        digits += 1
+    return f"{value:.{digits}f}"
 
 
 def _poisson_cdf(count: int, mean: float) -> float:

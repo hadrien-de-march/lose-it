@@ -34,13 +34,13 @@ from check_platform import (
     review_mirror,
     runner_version,
 )
-from check_platform.context import TTL_LIVE_SECONDS, TTL_SETTLED_SECONDS, Context, as_list, guarded, parse_instant
+from check_platform.context import TTL_SETTLED_SECONDS, Context, as_list, guarded, parse_instant
+from check_platform.merged_sample import MAX_PR_SAMPLE, Heads, merged_heads
 from check_platform.rows import BOARD_COMMAND, MeasureError, Row, Status
 from check_platform.windows import rule_active
 
 SECTION = "ci"
 PLACE = 10
-MAX_PR_SAMPLE = 15
 LANE_ROW = "ci_pr_lane_wall"
 REVIEW_ROW = "ci_agent_review_latency"
 TARGET_REVIEW = "informational: no ruled latency target"
@@ -51,7 +51,6 @@ MEASURING = frozenset({"success", "failure", "timed_out"})
 #: Only if it RAN: a job cancelled while still queued has a check-run ``started_at`` at its creation, so
 #: its "wall" is queue time (hstack#3598). The check-run id is the Actions job id; the job says.
 OBSERVED = MEASURING | {"cancelled"}
-PULLS_JQ = "[.[]|select(.merged_at!=null)|{number,merged_at,sha:.head.sha}]"
 CHECKS_JQ = "[.check_runs[]|{id,name,status,conclusion,started_at,completed_at}]"
 #: The PR jobs that gate a merge under the base rule, by their canonical ``ci.yml`` check names: the never-waived
 #: static gate (named ``quality`` under the rule; it also runs the PR-time tests unless the base sets
@@ -79,7 +78,6 @@ COMPLETE_STEP = "Complete job"
 #: wall in the sample reaches the bound.
 OVERLOAD_FACTOR = 5.0
 OVERLOAD_FLOOR_SECONDS = 30.0
-Heads = list[dict[str, object]]
 
 
 @dataclass(frozen=True)
@@ -97,16 +95,6 @@ class Lane:
 def target_lanes(ctx: Context) -> str:
     return (f"every merge-gating PR job ({', '.join(GATE_CHECKS)}) < {ctx.board.pr_lane_bound_seconds} s job wall "
             "under the base fast_platform rule")
-
-
-def _merged_heads(ctx: Context) -> Heads:
-    """The ``--prs`` most recently merged PRs, newest merge first."""
-    listing = ctx.gh.json(
-        f"repos/{ctx.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=40",
-        jq=PULLS_JQ, ttl=TTL_LIVE_SECONDS,
-    )
-    merged = sorted(as_list(listing, "merged PR listing"), key=lambda pr: str(pr["merged_at"]), reverse=True)
-    return merged[: max(1, min(ctx.pr_sample, MAX_PR_SAMPLE))]
 
 
 def _lanes(ctx: Context, heads: Heads) -> list[Lane]:
@@ -369,7 +357,7 @@ def collect(ctx: Context) -> list[Row]:
 
     def read() -> tuple[Heads, list[Lane]]:
         if "s" not in sample:
-            heads = _merged_heads(ctx)
+            heads = merged_heads(ctx)
             sample["s"] = (heads, _lanes(ctx, heads))
         return sample["s"]
 

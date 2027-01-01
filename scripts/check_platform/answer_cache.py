@@ -10,6 +10,8 @@ wrote 66 GB, and on a loaded host one save took 20 s. Two rules bound that cost:
 - **Retention.** An answer is only ever served to the configuration that measured it (the ``<scope>|`` prefix of its
   key), so the entries of another configuration are kept one day, for a second checkout on the same host, and this
   configuration's seven. Before, each configuration change left a full copy behind for a week: 120 of those 132 MB.
+  An answer that no setting changes is kept under :func:`lasting_key` instead: every configuration of the same login is
+  served it, for seven days.
 
 - **Size.** Each save leaves out the answers over :data:`ANSWER_MAX_BYTES`, those it found in the file too, and names
   them on stderr; the run keeps them in memory. On 2026-12-27 a
@@ -44,7 +46,22 @@ RUN_SAVE_GAP: Final = 50.0
 #: UNVALIDATED: judged. The largest answer of hstack's own board was 0.42 MB on 2026-12-27, over 7,644 of them.
 ANSWER_MAX_BYTES: Final = 1_000_000
 
+#: How the key of an answer that no setting of the board changes starts.
+LASTING: Final = "any-setting|"
+
 Entry = dict[str, object]
+
+
+def lasting_key(login: str, key: str) -> str:
+    """The key of an answer that depends on the ``login`` that asked and on the question ``key`` alone, so a changed or
+    a new setting of the board does not have it read again. The CALLER vouches for that: ``key`` names the whole
+    question, and nothing the board's settings choose went into the answer."""
+    return f"{LASTING}{login}|{key}"
+
+
+def scoped_key(scope: str, key: str) -> str:
+    """``key`` as the file holds it: under the configuration ``scope``, a :func:`lasting_key` as it is."""
+    return key if key.startswith(LASTING) else f"{scope}|{key}"
 
 
 def cache_entries(raw: object, path: Path) -> dict[str, Entry]:
@@ -166,7 +183,7 @@ class AnswerCache:
             self.flush()
 
     def _kept(self, key: str, entry: Entry) -> bool:
-        own = key.startswith(f"{self.scope}|")
+        own = key.startswith((f"{self.scope}|", LASTING))
         age = self._now - float(str(entry["at"]))
         return age <= (CACHE_RETENTION_SECONDS if own else OTHER_SCOPE_RETENTION_SECONDS)
 

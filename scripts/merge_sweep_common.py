@@ -10,6 +10,7 @@ a dropped READ again and sends a write once.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import threading
@@ -18,9 +19,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import gh_read_retry
+from _deferral_theme_sections import is_theme_tracker
+from _own_pr_review_state_records import MAX_ROUNDS_AT_ONE_HEAD, last_round_is, rounds_at
 from gh_quota_deferral import SPENT_EXIT, met_spent_bucket
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_TEXT_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+               "{pullRequest(number:$number){body lastEditedAt}}}")
 
 #: A 40-hex commit. Anything else is a bug in a caller, not a SHA.
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -48,6 +54,47 @@ def _run(args: list[str], *, check: bool = False, timeout: float | None = None) 
     done = subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True, check=check, timeout=timeout)
     _last_call.spent = met_spent_bucket(done)
     return done
+
+
+def _answer(
+    args: list[str], what: str, gh: Callable[[list[str]], subprocess.CompletedProcess[str]]
+) -> dict[str, object]:
+    """The JSON object one ``gh`` read printed. A failed read raises and names itself."""
+    done = gh(args)
+    if done.returncode != 0:
+        raise RuntimeError(f"{what} failed (exit {done.returncode}): {done.stderr.strip()[:120]}")
+    answer: dict[str, object] = json.loads(done.stdout)
+    return answer
+
+
+def pull_text(pr: int, gh: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> tuple[str, str | None]:
+    """The current text of pull request *pr*, and when it was last edited (``None``: never). A failed read raises."""
+    pull = _answer(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"number={pr}",
+                    "-f", f"query={_TEXT_QUERY}", "--jq", ".data.repository.pullRequest"], f"text read of PR #{pr}", gh)
+    edited = pull["lastEditedAt"]
+    return str(pull["body"]), None if edited is None else str(edited)
+
+
+def takes_another_round(
+    pr: int, issue: int, head: str, state: str, gh: Callable[[list[str]], subprocess.CompletedProcess[str]]
+) -> bool:
+    """Whether tracker *issue* can record the newest findings of *pr* at *head*. A failed read raises.
+
+    A theme tracker never rewrites a section, and a per-parent one stops at ``MAX_ROUNDS_AT_ONE_HEAD``. The TRACKER
+    decides, not the repository's mode: the re-stamp refuses a theme tracker under a ``per_parent`` base.
+    At the limit a retry still passes: its last round is this verdict, and only the cross-link post failed. That
+    block is read with the re-stamp's own parser, so the two never disagree about what is recorded.
+    """
+    tracker = _answer(["issue", "view", str(issue), "--json", "title,body"], f"read of tracker #{issue}", gh)
+    title, body = str(tracker["title"]), str(tracker["body"])
+    if is_theme_tracker(title, body):
+        return False
+    if rounds_at(body, head) < MAX_ROUNDS_AT_ONE_HEAD:
+        return True
+    from deferral_restamp_verdict import PR_DATA_FIELDS, deferrable_payload, findings_block
+
+    pull = _answer(["pr", "view", str(pr), "--json", PR_DATA_FIELDS], f"review read of PR #{pr}", gh)
+    return last_round_is(body, head, findings_block(deferrable_payload(pull, state, pr), parent_pr=pr, head=head))
 
 
 def stopped_by_spent_bucket() -> bool:

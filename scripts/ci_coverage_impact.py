@@ -124,8 +124,9 @@ def _borrowers(
     return {path for path in reached if main_ci_policy.selects(policy.test_paths, path)}
 
 
-def _policies(config_path: Path) -> tuple[covmap.CoveragePolicy | None, main_ci_policy.MainCIPolicy]:
-    return covmap.load_coverage_policy(config_path), main_ci_policy.load_policy(config_path)
+def _policies(config_path: Path, root: Path) -> tuple[covmap.CoveragePolicy | None, main_ci_policy.MainCIPolicy]:
+    docs = main_ci_policy.with_read_documents(main_ci_policy.load_policy(config_path), root)
+    return covmap.load_coverage_policy(config_path), docs
 
 
 def select(repo_root: Path, changed: Sequence[str], config_path: Path | None = None) -> Selection:
@@ -133,7 +134,7 @@ def select(repo_root: Path, changed: Sequence[str], config_path: Path | None = N
 
     log: list[str] = []
     try:
-        policy, docs = _policies(config_path or _config_path(repo_root))
+        policy, docs = _policies(config_path or _config_path(repo_root), repo_root)
     except main_ci_policy.PolicyError as exc:
         return _full(log, f"the coverage policy is unreadable ({exc})")
     if policy is None:

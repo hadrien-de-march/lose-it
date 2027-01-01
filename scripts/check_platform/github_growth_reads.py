@@ -138,14 +138,21 @@ def _part(value: object, key: str) -> object:
     return value.get(key) if isinstance(value, dict) else None
 
 
-def read_refs(ctx: Context, _settings: Settings) -> Reading:
+def list_dead(ctx: Context) -> tuple[Refs, dict[str, str], frozenset[str]]:
+    """Every ref of origin, the dead branches among them with why, and every branch an open PR comes from or goes to:
+    what the row counts, and what ``dead_branches.py`` may delete."""
     require_origin(ctx)
     # Before the branches, so a PR opened since is above ``newest``.
     open_prs, newest = open_listing.open_prs_and_newest(ctx, OPEN_PAGES)
     refs = parse_refs(git(ctx, "ls-remote", "--symref", "origin"))
     # A clone behind origin counts fewer dead branches, never more.
     commits = frozenset(git(ctx, "rev-list", f"origin/{refs.default}").split())
-    dead = dead_branches(refs, open_prs, newest, commits)
+    in_use = frozenset(str(pr[key]) for pr in open_prs for key in ("headRefName", "baseRefName"))
+    return refs, dead_branches(refs, open_prs, newest, commits), in_use
+
+
+def read_refs(ctx: Context, _settings: Settings) -> Reading:
+    refs, dead, _ = list_dead(ctx)
     prefixes = Counter(branch.split("/")[0] for branch in dead)
     return {"branches": len(refs.heads), "dead": len(dead), "top": prefixes.most_common(TOP),
             "merged": sum(why == "merged" for why in dead.values()),

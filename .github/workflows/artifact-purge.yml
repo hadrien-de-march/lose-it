@@ -291,7 +291,7 @@ jobs:
             '($3 "") < (cutoff "") && index($5, "revert-proof-") != 1' "${listing}" > "${candidates}"
           # Revert proof verdicts stay for the days their own upload asks for (``retention-days`` in revert-proof.yml):
           # the board row ``ci_revert_proof`` reads a week of them, and GitHub drops them after. Past the byte guard the
-          # oldest ones fall back to the cutoff above, so they never fill the storage quota of the account.
+          # oldest ones fall back to the cutoff above; a younger one stays, so this is no hard limit on their size.
           LC_ALL=C sort -k3,3r "${listing}" | LC_ALL=C awk -v cutoff="${cutoff}" -v max_bytes="${VERDICT_KEEP_MAX_BYTES}" '
             index($5, "revert-proof-") != 1 { next }
             { held += $4 }

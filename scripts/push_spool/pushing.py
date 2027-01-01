@@ -222,11 +222,17 @@ def _base_in_environment(request: Request) -> list[str]:
             f"GIT_CONFIG_VALUE_{count}={request.base}"]
 
 
+#: Where ``main_put_back.py`` finds the text that the push brings: GitHub gets it only after the push landed.
+BODY_FILE_ENV: Final = "PR_PUSH_BODY_FILE"
+
+
 def push_command(request: Request, pr: int | None, scripts: Path) -> list[str]:
     push = ["bash", str(scripts / "pr-push.sh"), "origin", f"{request.expected_head}:refs/heads/{request.branch}"]
+    brought = [f"{BODY_FILE_ENV}={request.body_file}"] if request.body_file else []
     if pr is None:
-        return [*_base_in_environment(request), *push]
-    return ["python3", str(scripts / "pr-writer-lease.py"), "run", "--owner", LEASE_OWNER, str(pr), "--", *push]
+        return [*_base_in_environment(request), *brought, *push]
+    return ["python3", str(scripts / "pr-writer-lease.py"), "run", "--owner", LEASE_OWNER, str(pr), "--",
+            *(["env", *brought] if brought else []), *push]
 
 
 #: What a line that explains a refusal holds; the last three such lines are the reason a person reads. ``pr-push.sh``
@@ -234,6 +240,10 @@ def push_command(request: Request, pr: int | None, scripts: Path) -> list[str]:
 #: base nobody could read, the open session review with its two ways out).
 _REASONS: Final = (*rate_limit.FAILURE_MARKERS, "hstack/pr-writer-lease:", "NO-ANSWER ", "NOT JUDGED",
                    " has no result on GitHub yet")
+#: What ``pr-push.sh`` ends with when the push landed but is not recorded (``pr_push.record_failure: fail``), and how
+#: the line that says why begins. Both are the push recorder's (``pr_push_cli.py``); a test holds them equal.
+LANDED_UNRECORDED: Final = 6
+_UNRECORDED: Final = "pr-push-record: FAILED"
 #: How the pre-push hook allows a push for one purpose only. An agent that pushes reads it; here its session is told.
 _ONE_PURPOSE: Final = ("push ONLY", "EXCEPTION SANCTIONED")
 
@@ -249,6 +259,7 @@ def remark(request: Request, printed: str, run: Runner) -> str:
     limits = [line.strip() for line in printed.splitlines()
               if line.startswith("hstack/pre-push:") and any(mark in line for mark in _ONE_PURPOSE)]
     said = [f"it landed, but the pre-push hook allowed it for one purpose only: {limits[0][:400]}"] if limits else []
+    said += [line.strip()[:600] for line in printed.splitlines() if line.startswith(_UNRECORDED)][:1]
     try:
         check_worktree(request, run)
     except (Refused, NoResult) as exc:
@@ -298,11 +309,11 @@ def push(request: Request, pr: int | None, tools: Tools, log: Path) -> str:
     before = log.stat().st_size if log.exists() else 0
     done = tools.run(push_command(request, pr, tools.scripts), worktree, log)
     printed = log.read_bytes()[before:].decode("utf-8", errors="replace") if log.exists() else ""
-    if done.code != 0:
+    if done.code not in (0, LANDED_UNRECORDED):
         _judge_failure(done.code, f"{printed}\n{done.out}", tools.clock())
     landed = origin_head(tools.run, worktree, request.branch)
     if landed != request.expected_head:
-        raise Refused(f"the push exited 0 but origin's {request.branch} holds {landed or 'nothing'}, not "
+        raise Refused(f"the push exited {done.code} but origin's {request.branch} holds {landed or 'nothing'}, not "
                       f"{request.expected_head}")
     return _said(request, printed, tools.run)
 

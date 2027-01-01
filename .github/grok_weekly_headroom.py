@@ -19,7 +19,9 @@ called, nothing is bought. Measured 2026-12-24: 4.5 to 6.0 s, and once no answer
 * the read has its own time limit (:data:`READ_TIMEOUT_SECONDS`);
 * a good reading is kept in a state file, and a later call within :data:`FRESH_SECONDS` reuses it unasked;
 * when the meter gives no answer, the kept reading decides for up to :data:`KEPT_SECONDS`, and the summary states its
-  age. A kept reading at or under the reserve decides until its week ends, since a week's usage only rises.
+  age. A kept reading at or under the reserve decides until its week ends, since a week's usage only rises;
+* the meter leaves the percentage out at the start of a week (measured 2026-12-30: from the reset on, and after one
+  short question still). A running week without it reads 0, unless a kept reading saw that week used.
 
 The state file holds the percentage, the week's bounds and the time of the reading: no login, token or account name.
 No text of the Grok CLI's own error output is printed: the summary reaches a pull request comment.
@@ -182,11 +184,11 @@ def weekly_reading(result: dict[str, object], at: float) -> Reading:
     period = period if isinstance(period, dict) else {}
     if period.get("type") != WEEKLY:
         raise ValueError(f"billing period type {str(period.get('type'))[:80]!r} is not {WEEKLY}; no weekly reading")
-    used = _percent(config.get("creditUsagePercent"), "billing creditUsagePercent")
+    used = _percent(config.get("creditUsagePercent", 0), "billing creditUsagePercent")
     reset = _instant(period.get("end"), "currentPeriod.end")
     start = _instant(period.get("start"), "currentPeriod.start")
-    if reset <= at or abs((reset - start) - WEEK_SECONDS) > 3600:
-        raise ValueError("billing currentPeriod is not a week ending in the future")
+    if not start <= at < reset or abs((reset - start) - WEEK_SECONDS) > 3600:
+        raise ValueError("billing currentPeriod is not a running week")
     return Reading(used, int(reset), start, at)
 
 
@@ -281,13 +283,20 @@ def _why(exc: Exception) -> str:
     return str(exc)
 
 
+def _believed(reading: Reading, kept: Reading | None) -> Reading:
+    """``reading``, unless it says 0 of a week that ``kept`` saw used: usage only rises, so that is no reading."""
+    if kept is not None and kept.resets_at == reading.resets_at and reading.used_percent == 0 < kept.used_percent:
+        raise ValueError(f"the meter names no use of a week that had {_pct(kept.used_percent)}% used")
+    return reading
+
+
 def evaluate(reserve: float, state_file: Path, read: Callable[[], dict[str, object]], now: float) -> Verdict:
     """The verdict: a fresh kept reading, else a new one, else the kept one while it may stand in; never raises."""
     kept, unread = kept_reading(state_file, now)
     if kept is not None and now - kept.read_at <= FRESH_SECONDS:
         return _judged(kept, reserve, now, "")
     try:
-        reading = weekly_reading(read(), now)
+        reading = _believed(weekly_reading(read(), now), kept)
     except (OSError, ValueError) as exc:
         why = _why(exc)
         if kept is None:

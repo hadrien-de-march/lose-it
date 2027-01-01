@@ -246,6 +246,26 @@ warn() {
     >>"$GC_PROBLEMS_FILE"
 }
 
+# claim_is_making <path> <git lock reason>: 0 when the folder of this registration is not on disk only because the claim
+# that makes it still runs. ``worktree-claim-stage.sh`` registers a slot at its final place, locks it with its own process
+# number and moves the folder there at the end, minutes later. The caller then keeps the tree by that lock. A killed claim
+# leaves the same mark and no process: 1, so what it left behind is still reported. A process list that cannot be read is
+# no proof of a dead claim: 0, with the failed look recorded as a problem. The claim is the script that bash runs, its
+# first argument: ps joins the arguments with spaces, so a claim started by a path with a space in it is not recognised.
+claim_is_making() {
+  local path="$1" pid="${2#worktree-claim staging pid }" now rc=0
+  local program='^([^ ]*/)?bash ([^- ][^ ]*/)?worktree-claim\.sh( |$)'
+  [ "$pid" != "$2" ] || return 1
+  pid="${pid%%:*}"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  now="$(ps -ww -o command= -p "$pid" 2>&1)" || rc=$?
+  if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && [ -n "$now" ]; }; then
+    warn claim-unread "$path" "ps -p $pid, the claim that marked it, ended with $rc: ${now:-no output}; kept"
+    return 0
+  fi
+  [[ "$now" =~ $program ]] || [ -d "$path" ]  # The claim may have moved the folder in and ended since the listing.
+}
+
 # Every recorded problem as the BODY of a JSON array, so the --json surface
 # carries the cause per item instead of only how many there were.
 problems_json() {

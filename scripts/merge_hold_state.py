@@ -79,12 +79,13 @@ class Reading:
 
 
 def paris(moment: datetime) -> str:
-    """``moment`` in Paris time; in UTC, said so, on a host without time zone data."""
+    """``moment`` in Paris time; in UTC, said so, on a host without time zone data. With its year: the hold's issue
+    carries this text, and the board judges no stated date without one (``issues_dated_due``)."""
     try:
         from zoneinfo import ZoneInfo
-        return moment.astimezone(ZoneInfo("Europe/Paris")).strftime("%d %b %H:%M Paris")
-    except (ImportError, KeyError):  # ZoneInfoNotFoundError is a KeyError
-        return moment.astimezone(timezone.utc).strftime("%d %b %H:%M UTC")
+        return moment.astimezone(ZoneInfo("Europe/Paris")).strftime("%d %b %Y %H:%M Paris")
+    except (ImportError, KeyError):  # why: no time zone data (ZoneInfoNotFoundError is a KeyError); the text says UTC
+        return moment.astimezone(timezone.utc).strftime("%d %b %Y %H:%M UTC")
 
 
 def endpoint(repo: str) -> str:

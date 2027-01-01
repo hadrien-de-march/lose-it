@@ -258,7 +258,7 @@ janitor_force_cancel_still_eligible() {
   esac
 }
 
-# janitor_force_cancel_run <run_id> <context> [refusal_policy] — the
+# janitor_force_cancel_run <run_id> <context> [refusal_policy] [run_facts] — the
 # ESCALATION path for a run a plain cancel cannot kill: a concurrency-HELD
 # (pending) run that absorbed the accepted POST as a silent no-op, or the 409
 # 'has not yet queued' GitHub-side phantom. force-cancel bypasses
@@ -275,6 +275,9 @@ janitor_force_cancel_still_eligible() {
 #         precedent for genuinely immortal GitHub-side zombies. Auth, network,
 #         rate-limit, and 5xx force failures remain fatal even after a plain
 #         cancel identified the run as a phantom.
+#       - refusal_policy=phantom AND sweep 1's run_facts show an old queued
+#         run that no job started: return 4, the run is listed
+#         (_force_cancel_listed).
 #       - default (held/no-op caller): FATAL exit 1 — identical to
 #         janitor_cancel_run's "every other still-live cancel failure stays
 #         fatal": a permission/auth/API failure that leaves a superseded run
@@ -284,7 +287,7 @@ janitor_force_cancel_still_eligible() {
 #     async); the 180s tick re-verifies, and a false red on normal async lag
 #     would be an outage of its own.
 janitor_force_cancel_run() {
-  local run_id="$1" context="$2" refusal_policy="${3:-fatal}"
+  local run_id="$1" context="$2" refusal_policy="${3:-fatal}" run_facts="${4:-}"
   local fc_err fc_state force_refusal
   if [[ -n "${DRY_RUN}" ]]; then
     echo "DRY-RUN: would force-cancel run ${run_id} (${context})"
@@ -347,6 +350,8 @@ _force_cancel_refused() {
       rm -f "${fc_err}"
       { __r__force_cancel_refused=1; return 0; }
     fi
+    _force_cancel_listed
+    [[ -z "${__r__force_cancel_refused}" ]] || return 0
     if [[ "${refusal_policy}" == "phantom" ]] \
         && grep -Eiq "${JANITOR_NOT_QUEUED_PATTERN}" <<<"${force_refusal}"; then
       echo "tolerated: force-cancel REFUSED for run ${run_id} (${context}), run stuck '${fc_state}': $(tr '\n' ' ' < "${fc_err}") — GitHub-side phantom class; NOT counted as reaped, next tick retries"

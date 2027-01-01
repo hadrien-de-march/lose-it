@@ -125,34 +125,47 @@ _worktree_claim_postcondition_violation() {
     "${why:+$why; }" "${tree:-tree clean}" "$head" "$expected"
 }
 
+# Does a directory hold files but no ``.git``? Every git probe answers "nothing to lose" there, because git cannot
+# look inside. 0 = yes, 1 = no (an empty or absent directory loses nothing), 2 = it cannot be listed (reported).
+_worktree_lost_its_git_link() {
+  local wt_path="${1:-}" first first_diag
+  [[ -n "$wt_path" && -d "$wt_path" && ! -d "$wt_path/.git" && ! -f "$wt_path/.git" ]] || return 1
+  if ! _worktree_capture first first_diag find "$wt_path/" -mindepth 1 -maxdepth 1 -print -quit; then
+    echo "worktree-claim: refusing to auto-reclaim '$wt_path': it has no .git and cannot be listed: $first_diag" >&2
+    return 2
+  fi
+  [[ -n "$first" ]]
+}
+
+# Is a tracked file marked assume-unchanged (a lowercase ``ls-files -v`` tag) or skip-worktree (S)? git then reports
+# no edit of it. A skip-worktree file that is not on disk is one a sparse checkout left out: it hides nothing. A name
+# git prints in quotes cannot be looked up, so it counts as present. 0 = yes, 1 = no, 2 = git failed (reported).
+_worktree_has_flag_hidden_files() {
+  local wt_path="${1:-}" flagged entry
+  [[ -n "$wt_path" && ( -d "$wt_path/.git" || -f "$wt_path/.git" ) ]] || return 1
+  if ! flagged="$(set -o pipefail; git -C "$wt_path" -c core.quotePath=false ls-files -v | awk '/^([a-z]|S) /')"; then
+    echo "worktree-claim: refusing to auto-reclaim '$wt_path': its index entries cannot be listed." >&2
+    return 2
+  fi
+  while IFS= read -r entry; do
+    case "$entry" in
+      "") ;;
+      "S \""*) return 0 ;;
+      "S "*) [[ ! -e "$wt_path/${entry#S }" && ! -L "$wt_path/${entry#S }" ]] || return 0 ;;
+      *) return 0 ;;
+    esac
+  done <<< "$flagged"
+  return 1
+}
+
+# May the slot be deleted? Only when every probe answers a clean "no"; one that cannot tell keeps the slot.
+# ``sweep-orphans`` asks the same probes, with words for each (_sweep_orphan_skip_reason): keep the two lists equal.
 _worktree_lock_is_safe_to_reclaim() {
-  local wt_path="${1:-}"
-  local live_cwd_status dirty_status
-  if _has_live_cwd_in_worktree "$wt_path"; then
-    return 1
-  else
-    live_cwd_status=$?
-  fi
-  if [[ "$live_cwd_status" -ne 1 ]]; then
-    return 1
-  fi
-  if _worktree_has_uncommitted_changes "$wt_path"; then
-    return 1
-  else
-    dirty_status=$?
-  fi
-  if [[ "$dirty_status" -ne 1 ]]; then
-    return 1
-  fi
-  local unpublished_status
-  if _worktree_has_unpublished_commits "$wt_path"; then
-    return 1
-  else
-    unpublished_status=$?
-  fi
-  if [[ "$unpublished_status" -ne 1 ]]; then
-    return 1
-  fi
+  local probe
+  for probe in _has_live_cwd_in_worktree _worktree_lost_its_git_link _worktree_has_uncommitted_changes \
+      _worktree_has_flag_hidden_files _worktree_has_unpublished_commits _probe_nested_git_entry; do
+    _worktree_probe_answers_no "$probe" "${1:-}" || return 1
+  done
   return 0
 }
 

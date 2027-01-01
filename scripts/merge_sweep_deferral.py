@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import merge_janitor_decision as mjd
@@ -40,7 +41,8 @@ from _deferral_anchor import (
 from _deferral_theme_map import read_policy
 from _deferral_theme_sections import TEST_ONLY_HIGH_DUE, holds_test_only_high
 from _own_pr_review_state_locate import latest_review_at_head, trusted_publications
-from merge_sweep_common import REPO_ROOT, Outcome, _gh, _last_nonempty_line, _run
+from _own_pr_review_state_records import rereview_due, verdict_body_sha256
+from merge_sweep_common import REPO_ROOT, Outcome, _gh, _last_nonempty_line, _run, pull_text, takes_another_round
 
 #: The verdict line the review comment opens with.
 _VERDICT_SHA_RE = re.compile(r"^\*\*SHA:\*\* `([0-9a-f]{40})`", re.MULTILINE)
@@ -72,22 +74,6 @@ def reading_of(pr: int, review_state: str, gh: GhCall | None = None) -> Reading 
     return deferrable_reading(json.loads(_gh_text(argv, "base ref read", gh or _gh)))
 
 
-def latest_review_body(pr: int) -> str:
-    """The most recent Agent Review comment body, or ``""`` if there is none.
-
-    A ``gh`` FAILURE raises: a token outage must never read as "no review".
-    """
-    proc = _gh([
-        "pr", "view", str(pr), "--json", "comments", "--jq",
-        '[.comments[]|select(.body|startswith("## Agent Review"))]|last|.body',
-    ])
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"gh pr view --json comments failed for PR #{pr} (exit {proc.returncode}): {proc.stderr.strip()[:200]}"
-        )
-    return proc.stdout
-
-
 def findings_section(body: str) -> str:
     """The MEDIUM section onward, MEDIUM *and* LOW (a LOW-only verdict also defers)."""
     out: list[str] = []
@@ -102,15 +88,21 @@ def findings_section(body: str) -> str:
     return "\n".join(out)
 
 
-def _routed_verdict(pr: int, sha: str, gh: GhCall) -> str:
-    """The verdict the classifier routed at *sha*, comment or submitted review; ``""`` when there is none."""
+def latest_review_body(pr: int, sha: str, gh: GhCall) -> str:
+    """The verdict the classifier routed at *sha*, comment or submitted review; ``""`` when there is none.
+
+    Never simply the newest ``## Agent Review`` comment: that can be a clean re-review under which the findings still
+    stand, or a comment the review bot did not write. A ``gh`` failure raises: an outage is not "no review".
+    """
     published = _gh_text(["pr", "view", str(pr), "--json", "comments,reviews"], "review read", gh)
     return latest_review_at_head(trusted_publications(json.loads(published)), sha) or ""
 
 
 def _verdict_head(pr: int, sha: str, reading: Reading | None, gh: GhCall) -> tuple[str, Outcome | None]:
     """The review body, if its verdict names THIS head. Else the refusal, before anything is filed."""
-    printed = latest_review_body(pr) if reading is None else _routed_verdict(pr, sha, gh)
+    printed = latest_review_body(pr, sha, gh)
+    if not printed:
+        return "", Outcome(pr, "skipped", f"no Agent Review verdict names the head {sha[:8]} yet")
     body = printed if reading is None else reading(printed)
     if reading is not None and printed and body == printed:
         return "", Outcome(pr, "skipped", f"the newest verdict on {sha[:8]} no longer defers as test-only")
@@ -119,6 +111,8 @@ def _verdict_head(pr: int, sha: str, reading: Reading | None, gh: GhCall) -> tup
         return "", Outcome(pr, "skipped", "no parseable Agent Review verdict")
     if match.group(1) != sha:
         return "", Outcome(pr, "skipped", f"verdict names {match.group(1)[:8]}, head is {sha[:8]} — re-review pending")
+    if verdict_body_sha256(printed) and rereview_due(printed, *pull_text(pr, gh), datetime.now(UTC)):
+        return "", Outcome(pr, "skipped", "the PR text changed after the verdict — re-review pending")
     return body, None
 
 
@@ -147,7 +141,8 @@ def lookup_deferral(pr: int, sha: str, reading: Reading | None = None) -> mjd.De
     RE-STAMP CANDIDATE -> STALE; DUPLICATE -> CURRENT (the artifacts exist, so
     the PR is merge-READY); CLAIMED -> CLAIMED; exit 0 -> ABSENT (this process
     now holds the dedup claim); any other failure -> UNREADABLE, never a benign
-    stand-down.
+    stand-down. A cross-link older than the newest findings of this head -> STALE
+    while its tracker takes a round, else SUPERSEDED.
     """
     dup = _run([sys.executable, "scripts/check_deferral_duplicate.py", "--pr", str(pr), "--head", sha,
                 "--owner-pid", str(os.getpid())])
@@ -156,11 +151,14 @@ def lookup_deferral(pr: int, sha: str, reading: Reading | None = None) -> mjd.De
         return fact
     try:
         refusal = anchor_refusal(pr, sha) if reading is None else anchor_refusal(pr, sha, reading)
+        state = mjd.MEDIUM_ONLY_DEFER if reading is None else mjd.TEST_ONLY_HIGH_DEFER
+        again = refusal is not None and fact.issue is not None and takes_another_round(pr, fact.issue, sha, state, _gh)
     except (RuntimeError, ValueError) as exc:
         return mjd.DeferralFact(mjd.DeferralStatus.UNREADABLE, detail=f"deferral anchor read failed: {exc}")
     if refusal is None:
         return fact
-    return mjd.DeferralFact(mjd.DeferralStatus.SUPERSEDED, issue=fact.issue, detail=refusal)
+    status = mjd.DeferralStatus.STALE if again else mjd.DeferralStatus.SUPERSEDED
+    return mjd.DeferralFact(status, issue=fact.issue, detail=refusal)
 
 
 def _api_rows(pr: int, what: str, path: str, jq: str) -> list[list[str]]:

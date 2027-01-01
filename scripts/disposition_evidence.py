@@ -25,10 +25,13 @@ class DispositionError(RuntimeError):
     """Disposition evidence could not be read; never treat this as absence."""
 
 
+#: The folder of the records, as a field of a question's ``repository``.
+RECORDS_FIELD = 'object(expression:"HEAD:docs/dispositions") { ... on Tree { entries { name type oid } } }'
+
 _QUERY = """query DispositionEvidence($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
     defaultBranchRef { name target { oid } }
-    object(expression:"HEAD:docs/dispositions") { ... on Tree { entries { name type oid } } }
+    """ + RECORDS_FIELD + """
     issue(number:$number) {
       number title body state
       timelineItems(last:1, itemTypes:[REOPENED_EVENT]) { nodes { ... on ReopenedEvent { createdAt } } }
@@ -118,6 +121,11 @@ def _records(snapshot: dict[str, object], number: int) -> list[dict[str, object]
         for row in _rows(_object(tree)["entries"])
         if row["type"] == "blob" and re.fullmatch(rf"{number}-.+\.md", _text(row, "name"))
     ]
+
+
+def has_record(repository: dict[str, object], number: int) -> bool:
+    """Whether an answer that holds ``RECORDS_FIELD`` names a record of this tracker; without one nothing is proven."""
+    return bool(_records(repository, number))
 
 
 def digest_tool(*copies: Path) -> Path:

@@ -134,9 +134,10 @@ def branches_row(seen: Seen, row_id: str, target: str) -> Row:
              f"by a tip in the default branch; {number(seen.num('pull_refs'))} pull refs, which GitHub keeps"
              f"{seen.age()}")
     return make(row_id, status, value, target, ("git ls-remote --symref origin", REPOSITORY_LIMITS),
-                "delete the branches of closed PRs (their commits stay under refs/pull/<N>/head) and turn on the "
-                f"repository's automatic head-branch deletion, then rerun `{BOARD_COMMAND} --section {SECTION}`; no "
-                "hstack command deletes them")
+                "list what would go with `python3 scripts/dead_branches.py --check` (it deletes nothing), give its "
+                "figures to the repository's owner, and only after their recorded yes run it with `--apply --decided "
+                "<address of the comment>`; turn on the repository's automatic head-branch deletion, then rerun "
+                f"`{BOARD_COMMAND} --section {SECTION}`")
 
 
 def artifacts_row(seen: Seen, row_id: str, target: str) -> Row:

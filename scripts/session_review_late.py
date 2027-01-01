@@ -259,9 +259,16 @@ def open_repair(api: Api, repo: str, runs: Sequence[Verdict], server: Payload,
     lines = [line for line in dict.fromkeys(map(_line, missed)) if line not in told]
     still_open = [item for item in ours if item.get("state") == "open"]
     if lines and still_open:
-        more = "\n".join(("```text", *lines, "```"))
-        text = f"{still_open[0]['body']}\n\nFound by [a repeated comparison]({job_url}):\n\n{more}"
-        api("PATCH", f"repos/{repo}/issues/{still_open[0]['number']}", {"body": text})
+        target = f"repos/{repo}/issues/{still_open[0]['number']}"
+        # Read again right before the write, which replaces the whole text: a person may have edited it since the list.
+        issue = api("GET", target, None)
+        if not isinstance(issue, Mapping) or issue.get("state") != "open":
+            raise NotCompared(f"{target} is not open any more, so nobody would see what is added to it")
+        text = str(issue.get("body") or "")
+        more = "\n".join(line for line in lines if line not in text.splitlines())  # another comparison may add it too
+        if more:
+            added = f"Found by [a repeated comparison]({job_url}):\n\n```text\n{more}\n```"
+            api("PATCH", target, {"body": f"{text}\n\n{added}"})
     elif lines:
         api("POST", f"repos/{repo}/issues", repair_issue(runs, server, lines, job_url))
 

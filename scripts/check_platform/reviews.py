@@ -124,6 +124,7 @@ def _rounds_row(reviews: Sequence[Review]) -> Row:
 def _rate_value(rows: Sequence[Review], severity: str, rules: reviews_rates.Policy) -> tuple[RateInterval, str]:
     """The rate per review with its interval, and its value text: the PR that contributes most, the rate without it."""
     rate = rules.interval([own_count(r, severity) for r in rows])
+    bounds = HIGH_BAND if severity == "high" else (MEDIUM_MAX,)
     total, n = rate.count, rate.reviews
     by_pr: dict[int, list[int]] = defaultdict(list)
     for review in rows:
@@ -132,7 +133,7 @@ def _rate_value(rows: Sequence[Review], severity: str, rules: reviews_rates.Poli
     top_sum, top_n = sum(by_pr[top]), len(by_pr[top])
     rest = "nothing else" if top_n == n else f"{(total - top_sum) / (n - top_n):.2f} without it"
     return rate, (f"{rate.rate:.2f} {severity.upper()} per review (n={n}); most from #{top} ({top_sum} over {top_n} "
-                  f"reviews), {rest}; {rate.text()}{reviews_rates.by_rule_note(rows, severity)}")
+                  f"reviews), {rest}; {rate.text(*bounds)}{reviews_rates.by_rule_note(rows, severity)}")
 
 
 def synced_paths(repo_root: Path) -> frozenset[str]:
@@ -186,7 +187,7 @@ def _high_row(row_id: str, rows: Sequence[Review], large_lines: int, synced: fro
     if len(large) >= MIN_REVIEWS:  # rule A (DECIDED on #5472): BOTH rates under the band
         on_large = rules.interval(large)
         under = high.below(HIGH_BAND[0]) and on_large.below(HIGH_BAND[0])
-        value += f"; {on_large.rate:.2f} on PRs of >= {large_lines} lines (n={len(large)}), {on_large.text()}"
+        value += f"; {on_large.rate:.2f} on PRs of >= {large_lines} lines (n={len(large)}), {on_large.text(*HIGH_BAND)}"
     else:
         value += f"; {len(large)} on PRs of >= {large_lines} lines, under {MIN_REVIEWS}: low side not graded"
     value += left_out

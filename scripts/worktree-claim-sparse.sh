@@ -231,6 +231,14 @@ _sparse_slot_mode() {
   if [[ "$current" == "true" ]]; then echo sparse; else echo full; fi
 }
 
+# In _claim_try_slot's scope: 0 when the slot must be brought to origin/main before it is handed out. Always for a slot
+# this session did not hold yet. A slot it held keeps its work, except when its directory was gone and a sparse claim
+# added it again (it is still at its staging path): that add is --no-checkout, and only this reset sets the cone and
+# writes the files. Without it the slot was handed out empty, with every file staged as deleted.
+_claim_slot_needs_reset() {
+  [[ "$reused_existing_claim" -eq 0 || ( "$SPARSE_ENABLED" -eq 1 && "$wt_path" != "$slot_path" ) ]]
+}
+
 # The slot's checkout mode as _claim_read_checkout_mode last read it, and whether a read of it FAILED.
 CLAIM_CHECKOUT_MODE=""
 CLAIM_MODE_READ_FAILED=0

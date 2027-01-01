@@ -73,8 +73,8 @@ TRANSIENT_BACKOFF_SECONDS = (2.0, 5.0, 15.0)
 #: one throttled account. A transient wait is not: its 2/5/15 s schedule is its bound (hstack#6720 review).
 JITTER = 0.2
 #: ``gh <group> <verb>`` reads, gh's own groups only (an extension's ``list`` is a write): safe to replay.
-_READ_GROUPS = frozenset({"issue", "pr", "run", "repo", "label", "release", "workflow"})
-_READ_VERBS = frozenset({"view", "list", "status", "checks", "diff"})
+_READ_GROUPS = frozenset({"issue", "pr", "run", "repo", "label", "release", "workflow", "variable"})
+_READ_VERBS = frozenset({"view", "list", "status", "checks", "diff", "get"})
 #: ``gh api`` short flags taking a value; another cluster letter (``-i``) is a boolean: ``-ifbody=x`` is ``-f body=x``.
 _VALUE_SHORTS = "XHfFpqt"
 _FIELD_LONGS = ("--field", "--raw-field", "--input")

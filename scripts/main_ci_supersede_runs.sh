@@ -20,8 +20,13 @@
 # later gate-held in waiting/requested must be proven started or it is wrongly
 # free-reaped past K) — and leaves the cheap, provably-ran rows to jq.
 #
+# A job a machine TOOK has a ``runner_id`` above 0. ``started_at`` alone proves
+# nothing: GitHub stamps it on a job that is still queued, and leaves it on one
+# that was cancelled before any machine took it (``runner_id`` null or 0).
+#
 # It also stamps each live dispatch run the decision may supersede with a
-# compare-API ``ancestry`` proof (see the ANCESTRY block below).
+# compare-API ``ancestry`` proof (see the ANCESTRY block below), and adds the
+# ``verdict_clock`` object the bound in time is decided on.
 #
 # Shared by BOTH callers (the push-triggered Main CI Supersede Cancel workflow
 # and ci-janitor-sweeps.sh sweep 3) so their did_start signal can never diverge.
@@ -123,6 +128,14 @@ if ! all_rows="$(main_ci_history_jq "${err}" \
   echo "main_ci_supersede_runs: exhaustive Main CI run-list probe FAILED for ${REPO}: $(tr '\n' ' ' < "${err}")" >&2
   exit 1
 fi
+# THE VERDICT CLOCK (main_ci_verdict_clock.py) is measured on the WHOLE history,
+# before the trim below: the newest completed run may be of the other waiting
+# line, and it would hide since when this one waits.
+if ! verdict_clock="$(jq -c '{workflow_runs: .}' <<<"${all_rows}" \
+    | python3 "${SCRIPT_DIR}/main_ci_verdict_clock_read.py" "${REPO}" "${DEFAULT_BRANCH}" 2>"${err}")"; then
+  echo "main_ci_supersede_runs: the verdict clock could not be measured for ${REPO}: $(tr '\n' ' ' < "${err}")" >&2
+  exit 1
+fi
 boundary_found=0
 if [[ "$(jq '[.[] | select(.status == "completed" and .conclusion != null and .conclusion != "cancelled")] | length' <<<"${all_rows}")" -gt 0 ]]; then
   boundary_found=1
@@ -148,13 +161,13 @@ if ! ambiguous_ids="$(printf '%s' "${runs_json}" | python3 "${MODULE}" --ambiguo
 fi
 
 # Probe jobs for each ambiguous run; collect the ids that actually RAN so we can
-# flip their did_start to true. Any run with >=1 job that has a non-null
-# started_at occupied a runner.
+# flip their did_start to true. Any run with >=1 job a machine took occupied a
+# runner.
 ran_ids=()
 while IFS= read -r run_id; do
   [[ -z "${run_id}" ]] && continue
   if started_jobs="$(gh_api_slurp_jq "${err}" \
-      '[.[].jobs[] | select(.started_at != null)] | length' \
+      '[.[].jobs[] | select(.started_at != null and ((has("runner_id") | not) or (.runner_id // 0) > 0))] | length' \
       "repos/${REPO}/actions/runs/${run_id}/jobs?filter=all&per_page=100")"; then
     if [[ "${started_jobs}" -gt 0 ]]; then
       ran_ids+=("${run_id}")
@@ -216,6 +229,7 @@ while IFS=$'\t' read -r run_id base_sha head_sha; do
 done <<< "${pairs}"
 
 printf '%s' "${runs_json}" \
-  | jq --argjson rows "${ancestry_rows}" \
+  | jq --argjson rows "${ancestry_rows}" --argjson clock "${verdict_clock}" \
       '.workflow_runs |= map(. as $r | ($rows | map(select(.id == $r.id)) | first) as $hit
-                                | if $hit then .ancestry = $hit.ancestry else . end)'
+                                | if $hit then .ancestry = $hit.ancestry else . end)
+       | .verdict_clock = $clock'

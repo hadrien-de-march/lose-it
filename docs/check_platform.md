@@ -104,8 +104,9 @@ Rows: [`guide/cost`](../scripts/check_platform/guide/cost/).
 Rows: [`guide/ci`](../scripts/check_platform/guide/ci/).
 
 `ci_pool_tier_wait_bulk` grades apart the runs that queue 20 or more tiered jobs at once (dispatched or scheduled).
-PASS while the last job of the worst run starts within 1.25 times the time its size needs (`bulk_bound` in
-`pool_tier_wait.py`). WARN past that, or when a run that was not read could be worse. UNMEASURED when no such run was
+PASS while no job of the worst run waits longer than 1.25 times the time its size needs (`bulk_bound` in
+`pool_tier_wait.py`). WARN past that, or when a run that was not read could be worse: one whose workflow file can start
+20 jobs or more, or is not readable in a checkout here (`pool_tier_files.py`). UNMEASURED when no such run was
 read but an unread one could exist. No row means that a complete sample found none. `ci_pool_tier_wait_untiered` is
 NA: it counts the runs whose ledger records name no tier. A repository whose list of runs keeps changing while it is
 read is left out and named on the rows: the other repositories are graded, WARN at best (`pool_tier_settle.py`).
@@ -153,7 +154,7 @@ key is validated strictly and an unknown key is refused.
 | `pool_idle_beside_queue_warn_hours` | 2 | Runner-hours idle beside a queued job of their kind over 24 hours; past it `ci_pool_idle_beside_queue` WARNs. A positive integer. UNVALIDATED: the retrospective's own bound. |
 | `pool_mirror_stamp` | none | Rendered only while `linux_runners.pool_mirror.enabled` is true: `hstack-pool-mirror.json` in `~/.<slug>`, the stage stamp `ci_pool_mirror_tag` reads; absent, that row is NA. |
 | `pool_mirror_image_record` | none | Rendered only while `linux_runners.pool_mirror.build_image` is true: `hstack-pool-mirror-image.json` in `~/.<slug>`, the image builder's record, which `ci_pool_mirror_tag` grades beside the stamp (hstack#4711 row 5); absent, the row grades the stamp alone. |
-| `disk_runway_ledger` | none | The ledger `scripts/disk_runway_record.py` appends (its default `--ledger` is `~/.hstack/disk-runway.jsonl`), absolute or `~/`, without a `..` segment; any other value is refused. Unset, `host_disk_runway` is NA. |
+| `disk_runway_ledger` | none | The ledger `scripts/disk_runway_record.py` appends (its default `--ledger` is `~/.hstack/disk-runway.jsonl`), absolute or `~/`, without a `..` segment; any other value is refused. Unset, `host_disk_runway` and `host_session_folders` are NA. |
 | `disk_runway_warn_hours` | `24` | A runway to the floor under this many hours (1 to 8760) makes `host_disk_runway` WARN. |
 | `disk_runway_fail_hours` | `6` | A runway under this many hours (1 to 8760) makes it FAIL. It must be under `disk_runway_warn_hours`, or `.hstack.yaml` is refused. |
 | `trusted_source_max_age_hours` | 24 | The `consumers` section's trusted hstack source (its tags and `origin/main` code) whose last fetch is older than this many hours, or unrecorded, makes the rows WARN naming the age (hstack#4393). A positive integer; a render older than this key reads 24. |
@@ -264,7 +265,7 @@ One row per unit of `check_platform.daemons`, read-only: the only program it run
 
 Rows: [`guide/daemons`](../scripts/check_platform/guide/daemons/).
 
-A scheduled job is this repository's when it starts in its checkout, or its program or an argument names the checkout or a path under it. launchd keeps no date of a last success, so each board run compares the job's run count and exit code with those the one before kept (`scheduled-jobs.json` in the state folder); exit 75 is a deferral and changes nothing. The optional `scheduled_jobs` block of `.hstack.yaml` holds what a plist does not say: `required` (labels that must be installed here), `ok_exits` (label to the exit codes that mean the job did its work, default `[0]`; 75 stays a deferral even when it is named) and `period_hours` (label to its real period, for a job launchd starts more often than it works). Two keys are for `host_launchd_background` alone: `label_prefix` (such as `com.example.`: each job named so is this repository's, also when it runs from a folder outside the checkout) and `background_by_design` (labels of jobs that must yield to all other work). A malformed block is UNKNOWN, naming the key.
+A scheduled job is this repository's when it starts in its checkout, or its program or an argument names the checkout or a path under it. launchd keeps no date of a last success, so each board run compares the job's run count and exit code with those the one before kept (`scheduled-jobs.json` in the state folder); exit 75 is a deferral and changes nothing. A job that is late only because its run in progress is not over PASSes, as long as that run began inside the limit and is no older than the limit. The optional `scheduled_jobs` block of `.hstack.yaml` holds what a plist does not say: `required` (labels that must be installed here), `ok_exits` (label to the exit codes that mean the job did its work, default `[0]`; 75 stays a deferral even when it is named) and `period_hours` (label to its real period, for a job launchd starts more often than it works). Two keys are for `host_launchd_background` alone: `label_prefix` (such as `com.example.`: each job named so is this repository's, also when it runs from a folder outside the checkout) and `background_by_design` (labels of jobs that must yield to all other work). A malformed block is UNKNOWN, naming the key.
 
 A log that cannot be read, or a janitor log with no finished tick, is UNKNOWN. So is a `kind: unit` row on a host without `launchctl`, for a unit that is not loaded, or without a parseable `last exit code`; janitor rows need no `launchctl`. A failed read is never green.
 
@@ -279,11 +280,11 @@ The review targets: median rounds to merge at most 2, reviewer wait p90 at most 
 - Severities come from the canonical `_review_counts`.
 
 **What it reads.**
-- One listing of the window's merged PRs, cached an hour, at most 50 pages of 100 (`reviews_listing.py`).
+- One listing of the window's merged PRs by merge time, cached an hour, however many they are (`reviews_listing.py`). A later update of an old PR, such as the deletion of its branch, changes nothing in it.
 - One reduced record per merged PR, kept in the host's shared `gh_immutable_cache` until the PR is updated, whatever changes in the board's config (`reviews_read.py`). Its definition is versioned (`reviews-pr:v11`): a record of an older one is read again once. It never holds a verdict body.
 - The PRs that have no record are read 40 per GraphQL call, plus one call per batch for their check suites. A head whose suites do not settle its first run costs one REST listing, as in a repository that deletes branches on merge. Each batch is stored before the next is read, so a run cut by its deadline loses at most one (`reviews_batch.py`).
 
-**What makes the rows UNKNOWN**: an unreadable or partial answer, a listing past its 50 pages, a trusted verdict without its `**SHA:**` line, more than 1,000 comments or 100 reviews on one PR or 50 check suites on one head, or an unreadable `.hstack-rendered-hashes.json`. The value names which; nothing is guessed.
+**What makes the rows UNKNOWN**: an unreadable or partial answer, a search that serves fewer PRs than it counts, a trusted verdict without its `**SHA:**` line, more than 1,000 comments or 100 reviews on one PR or 50 check suites on one head, or an unreadable `.hstack-rendered-hashes.json`. The value names which; nothing is guessed.
 
 Rows: [`guide/reviews`](../scripts/check_platform/guide/reviews/).
 
@@ -315,7 +316,7 @@ From `Audited at` until just before `Valid until`, the WARN of `review_rung_medi
 
 **The `medium_inflow` knob.** Every key is optional, and class ids are those of `review.medium_classes`.
 - `target_from` (no default: until it is set, the inflow row never reads FAIL), `first_after_days` and `first_per_review` (28, 0.80), `second_after_days` and `second_per_review` (56, 0.70): the bars of the inflow and the days after `target_from` they start.
-- `fixes` (class id to `pr`, `merged`, `baseline_week_count`), `graded_after_days` (7), `recurrence_pass_at_most` (0.5), `recurrence_fail_at_least` (1.0) and `fixed_share_at_most` (0.10): the recurrence row.
+- `fixes` (class id to `pr`, `merged`, `baseline_week_count`, `baseline_week_merges`), `graded_after_days` (7), `recurrence_pass_at_most` (0.5), `recurrence_fail_at_least` (1.0) and `fixed_share_at_most` (0.10): the recurrence row. It compares MEDIUMs of the class per merged change, so that a week with more changes does not read as a fix that failed. Copy the class's count and the number of merged changes from this row on the day the fix merges; both are needed.
 - `checks` (class id to one question; `null` drops a default one). A default check applies only to a class that keeps its default definition.
 
 **The week's class checks.** `python3 scripts/medium_classes.py top --block` prints, out of the classes that have a check, the five that gave the most MEDIUMs in the same window, as a stamped `Class checks:` block to paste in a builder's brief; where no class has a check, the stamped line says so. When over half of the MEDIUMs were not asked for a class, 100 with a class still rank the classes and the first line says what was counted; with fewer, it says so and the block holds the first five checks of the list instead. Without `--block` it prints JSON; `--offline` answers from the caches, stamped with the time they were read. It exits 2, naming the cause, when the window cannot be read. The brief lint warns about a `Changes: code` brief without a block stamped in the last 7 days, and never refuses it.
@@ -410,7 +411,20 @@ github_growth:
   artifact_storage_mb: 500   # the account's artifact storage; 500 is the Free plan's
   dead_branches_warn: 500
   watched_thread: 1234       # optional: an issue or PR number whose comments are paced; absent: none
+  kept_branches: []          # branches the command below never deletes: names, or patterns such as release/*
 ```
+
+**Deleting the dead branches (`scripts/dead_branches.py`).** It lists them by the row's own rule and deletes nothing by default; `--check` also asks GitHub about each one, and counts the branches with a merged pull request apart from those whose pull requests were all closed without a merge. `--apply` needs `--decided <address>`, the address of a comment in this repository. Its whole first line is exactly this, with a plain number for `<N>`:
+
+```text
+DECIDED: delete the dead branches, at most <N>
+```
+
+Any other first line is refused, and so is a comment that was edited or that an account outside the repository wrote. `<N>` covers every delete under that comment together, by whatever run, folder or computer; a branch made again and deleted again counts twice. The count is kept on GitHub: the tags `dead-branches/c<comment id>/began` and `dead-branches/c<comment id>/<count>` stay there, and the count moves in the same all-or-nothing call as the deletes. A run that would pass `<N>` is refused before its first delete, and when two computers delete at once, GitHub refuses the call of the one that read an older count, and that run stops. On one computer only one `--apply` runs at a time.
+
+The command asks again just before each delete. It keeps the default branch, the branches of `kept_branches`, and one whose tip moved, that holds commits which neither a pull request nor the default branch has, that an open pull request uses, that GitHub protects or that a work folder of this clone has checked out. Each branch is written to a record in the board's state directory (`dead-branches/`) before it goes, and the first refusal ends the run. `--restore <record>` makes the branches again: a dry run too, until `--apply` with the address of the comment the record was made under. A closed pull request whose branch is gone cannot be reopened until its branch is made again.
+
+No job, hook or other command starts it.
 
 ### `api_budget`
 

@@ -11,13 +11,14 @@
 # before..after — so a superseded run's files are still seen.
 #
 # WHICH paths affect the leg is the consumer's policy: the `paths` of the lane
-# named <lane-name> under `.hstack.yaml` `ci_lanes`, read by main_ci_policy.py
-# in the ci_lanes dialect (last match wins). Nothing about a `frontend/` tree is
+# named <lane-name> under `.hstack.yaml` `ci_lanes`, or the leg of that name in
+# `main_ci.gated_legs` (for a leg that is no lane), read by main_ci_policy.py in
+# the ci_lanes dialect (last match wins). Nothing about a `frontend/` tree is
 # written here. The skip is sound only when the lane's patterns cover every
 # input of the leg; that is the consumer's declaration to keep true.
 #
 # Always leg-affecting, whatever the lane declares: the workflow that runs the
-# leg, this gate, the policy reader, and the policy file the gate read —
+# leg, this gate, the policy reader, its rendered copy of the settings, and the policy file the gate read —
 # `.hstack.yaml`, or wherever MAIN_CI_HSTACK_CONFIG points inside the checkout
 # (it IS the declaration — editing the patterns must re-run the leg once).
 #
@@ -28,7 +29,8 @@
 # unreadable policy or an undeclared lane is a real defect: exit 2, named.
 #
 #   MAIN_CI_HSTACK_CONFIG  the .hstack.yaml to read (default: the checkout's)
-#   MAIN_CI_PYTHON         interpreter with PyYAML (default: python3)
+#   MAIN_CI_PYTHON         the interpreter (default: python3); without PyYAML it
+#                          reads scripts/main_ci_gate_policy.json, rendered by hstack sync
 #
 # --no-renames for the same reason as the docs-only gate: a rename across the
 # lane boundary would otherwise collapse to the side the patterns ignore.
@@ -65,7 +67,8 @@ is_gate_infra() {
   case "$1" in
     .github/workflows/main-ci.yml) return 0 ;;
     scripts/main-ci-frontend-gate.sh) return 0 ;;
-    scripts/main_ci_policy.py) return 0 ;;
+    scripts/main_ci_policy.py | scripts/main_ci_policy_files.py) return 0 ;;
+    scripts/main_ci_gate_policy.json) return 0 ;;
     .hstack.yaml) return 0 ;;
     *) return 1 ;;
   esac

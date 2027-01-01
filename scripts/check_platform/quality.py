@@ -3,8 +3,8 @@
 ``exact``: among the newest ``quality_commit_limit`` first-parent commits, the newest whose exact-SHA quality is
 green by the evidence gate's own rule: a run of one of ``quality_run_events`` named ``quality_run_title`` whose
 quality job ``ensure_exact_quality_decide.decide`` accepts. The ``deploy`` section grades it, and the ``main``
-section grades whether it sits on the tip. It is read from one listing of commits and one listing of runs, both
-through the board's counted reader.
+section grades whether it sits on the tip. It is read from one listing of commits and one of runs, plus one of the
+tip's own runs when that list shows none on it, all through the board's counted reader.
 
 The proof-window walk (``check_platform.proof_walk``) is cached apart, so its failed status read never discards
 this one; both take :func:`branch_commits`, one ``/commits`` listing per board run.
@@ -267,7 +267,8 @@ def _attempt_start(run: dict[str, object], attempt: int) -> tuple[int | None, st
 
 
 def _measure(ctx: Context) -> dict[str, object]:
-    chain, runs = branch_commits(ctx)[:ctx.board.quality_commit_limit], runs_by_sha(ctx)
+    chain = branch_commits(ctx)[:ctx.board.quality_commit_limit]
+    runs = runs_by_sha(ctx, str(chain[0]["sha"]))
     tip_run, rejected, unclocked, unlinked = _tip_in_flight(str(chain[0]["sha"]), runs)
     return {"tip": chain[0]["sha"], "examined": len(chain),
             "exact": _exact(ctx, chain, runs), "tip_run": tip_run, "tip_rejected": rejected,

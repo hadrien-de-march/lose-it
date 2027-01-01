@@ -59,7 +59,11 @@ Further guards:
     that counts every consecutive verdictless run, including the ones this
     module never touched. K is shard accounting and cannot see a GitHub-native
     pending-slot eviction; past ``MAIN_CI_VERDICT_STARVATION_RUNS`` (default 5)
-    this module cancels nothing and logs LOUD.
+    this module cancels no run that can still give a verdict, and logs LOUD.
+  * THE VERDICT CLOCK (``main_ci_verdict_clock``): the same drought in TIME. Once
+    a line has asked for a verdict for ``MAIN_CI_VERDICT_OVERDUE_MIN`` (default
+    45), its oldest begun run is kept; a run GitHub says was cancelled, and whose
+    last job only waits for a machine, is ended so that it stops holding the line.
   * SCHEDULE-event runs (the nightly full-run <=24h backstop, the only routine
     stamp advancer) are NEVER cancelled here.
   * DISPATCH runs (OPERATOR RULING 2026-09-28, ``main_ci_dispatch_supersede``):
@@ -95,25 +99,25 @@ from main_ci_dispatch_supersede import (
 # The decision and the run-list parsing live in two sibling modules (#1489 size cap). Every name a caller or
 # test reads through this module is re-exported here, alongside the breaker below.
 from main_ci_supersede_decide import (
-    CancelAction,
-    MainCiRun,
     _cancels_since_last_completion,  # noqa: F401 — re-exported for callers and tests
     _log,
     _parse_iso_epoch,  # noqa: F401 — re-exported for callers and tests
     decide,
 )
+from main_ci_supersede_model import CancelAction, MainCiRun
 from main_ci_supersede_parse import (
     _decision_knobs,
     _parse_cli,
-    _parse_runs,  # noqa: F401 — re-exported for callers and tests
+    _parse_runs,
+    _payload_from_stdin,
     _print_ambiguous_ids,
     _print_ancestry_pairs,
     _require_main_sha,
     _resolve_main_branch,
-    _runs_from_stdin,
     _write_actions,
     run_needs_jobs_probe,  # noqa: F401 — re-exported for callers and tests
 )
+from main_ci_verdict_clock import clock_from_payload
 
 # Re-exported so callers and tests reach the breaker through this module.
 from main_ci_verdict_starvation import (
@@ -140,11 +144,12 @@ def main(argv: Sequence[str]) -> int:
 
     Required: ``--main-sha <sha>`` (the current main tip). Optional: ``--now``
     (epoch seconds, defaults to wall clock — supplied by tests for determinism).
-    K, PROTECT_AGE and the verdict-starvation threshold come from the
-    environment so both bash callers share one source of truth.
+    K, PROTECT_AGE, the verdict-starvation threshold and the overdue bound come
+    from the environment so both bash callers share one source of truth.
     """
     cli = _parse_cli(argv)
-    runs = _runs_from_stdin()
+    payload = _payload_from_stdin()
+    runs = _parse_runs(payload)
     main_branch = _resolve_main_branch(runs, cli.main_branch)
     if cli.ambiguous_ids_mode:
         return _print_ambiguous_ids(runs, main_branch)
@@ -152,7 +157,7 @@ def main(argv: Sequence[str]) -> int:
         return _print_ancestry_pairs(runs, main_branch)
     _require_main_sha(cli.main_sha)
     now_epoch = cli.now_epoch if cli.now_epoch is not None else int(dt.datetime.now(dt.UTC).timestamp())
-    max_cancels, protect_age_sec, verdict_starvation_runs = _decision_knobs()
+    max_cancels, protect_age_sec, verdict_starvation_runs, overdue_sec = _decision_knobs()
     actions = decide(
         runs,
         main_head_sha=cli.main_sha,
@@ -161,6 +166,7 @@ def main(argv: Sequence[str]) -> int:
         max_cancels=max_cancels,
         protect_age_sec=protect_age_sec,
         verdict_starvation_runs=verdict_starvation_runs,
+        clock=clock_from_payload(payload, overdue_sec),
     )
     _write_actions(actions, cli.include_status)
     _log(

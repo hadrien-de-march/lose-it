@@ -85,6 +85,11 @@
             "type": "command",
             "command": "input=\"$(cat)\"; case \"$input\" in *ssh*) ;; *) exit 0 ;; esac; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; a stop in production is not told\" >&2; exit 1; }; hook=\"$repo_root/scripts/ask_first_report.py\"; [ -f \"$hook\" ] || { echo \"hstack/ask-first: $hook is missing, so a stop in production is not told; run hstack sync\" >&2; exit 1; }; printf '%s' \"$input\" | python3 -I \"$hook\"",
             "timeout": 180
+          },
+          {
+            "type": "command",
+            "command": "list=\"$HOME/.hstack/guards-kept/list\"; [ -f \"$list\" ] || exit 0; gone=; tab=\"$(printf '\\t')\"; while IFS=\"$tab\" read -r guard root; do [ -s \"$guard\" ] || gone=1; done < \"$list\"; [ -n \"$gone\" ] || exit 0; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: live guards are gone, and the repo root was not found via LOSEIT_REPO or git rev-parse --show-toplevel; their copies are in ~/.hstack/guards-kept/files\" >&2; exit 1; }; hook=\"$HOME/.hstack/guards-kept/files$repo_root/scripts/ask_first_kept.py\"; [ -s \"$hook\" ] || hook=\"$repo_root/scripts/ask_first_kept.py\"; [ -s \"$hook\" ] || { echo \"hstack/ask-first: live guards are gone, and so is $hook; their copies are in ~/.hstack/guards-kept/files\" >&2; exit 1; }; exec python3 -I \"$hook\"",
+            "timeout": 180
           }
         ]
       },
@@ -106,6 +111,11 @@
           {
             "type": "command",
             "command": "input=\"$(cat)\"; case \"$input\" in *ssh*) ;; *) exit 0 ;; esac; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: failed to resolve repo root via LOSEIT_REPO or git rev-parse --show-toplevel; a stop in production is not told\" >&2; exit 1; }; hook=\"$repo_root/scripts/ask_first_report.py\"; [ -f \"$hook\" ] || { echo \"hstack/ask-first: $hook is missing, so a stop in production is not told; run hstack sync\" >&2; exit 1; }; printf '%s' \"$input\" | python3 -I \"$hook\"",
+            "timeout": 180
+          },
+          {
+            "type": "command",
+            "command": "list=\"$HOME/.hstack/guards-kept/list\"; [ -f \"$list\" ] || exit 0; gone=; tab=\"$(printf '\\t')\"; while IFS=\"$tab\" read -r guard root; do [ -s \"$guard\" ] || gone=1; done < \"$list\"; [ -n \"$gone\" ] || exit 0; repo_root=\"${LOSEIT_REPO:-}\"; [ -n \"$repo_root\" ] || repo_root=\"$(git rev-parse --show-toplevel)\" || { echo \"hstack/ask-first: live guards are gone, and the repo root was not found via LOSEIT_REPO or git rev-parse --show-toplevel; their copies are in ~/.hstack/guards-kept/files\" >&2; exit 1; }; hook=\"$HOME/.hstack/guards-kept/files$repo_root/scripts/ask_first_kept.py\"; [ -s \"$hook\" ] || hook=\"$repo_root/scripts/ask_first_kept.py\"; [ -s \"$hook\" ] || { echo \"hstack/ask-first: live guards are gone, and so is $hook; their copies are in ~/.hstack/guards-kept/files\" >&2; exit 1; }; exec python3 -I \"$hook\"",
             "timeout": 180
           }
         ]

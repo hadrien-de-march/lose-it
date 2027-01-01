@@ -171,7 +171,8 @@ def find_landed(split: Split) -> list[int]:
     differs from the moved text refuses. The trackers a ``Split into`` comment names are read too, the old tracker
     open or closed: a run can crash between that comment and the close, and a named tracker a PR closed meanwhile
     keeps its moves (never posted twice). Returns the trackers read."""
-    texts = {(s.parent, s.source_sha): text for s, text in split.moves}
+    wanted = {_key(s, text) for s, text in split.moves}  # one round can have two sections, each with its own text
+    rounds = {key[:2] for key in wanted}
     numbers = [n for n in dtt.open_numbers(split.run_gh, repo=split.repo, title=split.title) if n != split.old]
     numbers += [n for n in split.named() or () if n != split.old and n not in numbers]
     for number in numbers:
@@ -183,14 +184,13 @@ def find_landed(split: Split) -> list[int]:
         if marked and not here and not dtt.is_sealed(row, bodies):
             split.pending.append(number)
         for counted in here:
-            if (moved_from(counted.body) != (split.old, counted.parent)
-                    or (counted.parent, counted.source_sha) not in texts):
+            key = _key(counted, counted.body)
+            if moved_from(counted.body) != (split.old, counted.parent) or key[:2] not in rounds:
                 continue
-            expected = texts[(counted.parent, counted.source_sha)]
-            if _key(counted, counted.body) != _key(counted, expected):
+            if key not in wanted:
                 raise SplitError(f"#{number} holds a moved section of #{counted.parent} at {counted.source_sha[:12]} "
                                  f"from #{split.old} whose text differs from the source; nothing was posted")
-            split.landed.setdefault(_key(counted, expected), number)
+            split.landed.setdefault(key, number)
     return numbers
 
 

@@ -124,8 +124,8 @@ cmd_sweep_orphans() {
   # Safety: a worktree is only swept when ALL of these hold:
   #   - no live claim lock points at its path
   #   - the path is gone from disk OR ``_worktree_lock_is_safe_to_reclaim``
-  #     returns true (no live CWD, no uncommitted state, no
-  #     unpublished commits)
+  #     returns true (no live CWD, no uncommitted state or state git
+  #     cannot see, no unpublished commits, no nested repository)
   # This means a stray Codex worktree with WIP that was never
   # committed stays put; the operator has to clear it explicitly.
   #
@@ -229,8 +229,8 @@ _sweep_orphan_dispose() {
   return 0
 }
 
-# Set why_skip when a worktree may not be swept: a live CWD, uncommitted changes or unpublished commits, or a
-# probe that failed
+# Set why_skip when a worktree may not be swept: a probe of _worktree_lock_is_safe_to_reclaim's list said yes, or
+# failed
 # Split out of cmd_sweep_orphans for the size cap (#1489) and called in place, so it runs in
 # cmd_sweep_orphans's scope.
 _sweep_orphan_skip_reason() {
@@ -248,8 +248,11 @@ _sweep_orphan_skip_reason() {
   local entry probe_status
   for entry in \
     "_has_live_cwd_in_worktree|live CWD inside|live-CWD" \
+    "_worktree_lost_its_git_link|files but no .git, so git cannot tell what is unsaved|git-link" \
     "_worktree_has_uncommitted_changes|uncommitted changes|uncommitted-changes" \
-    "_worktree_has_unpublished_commits|unpublished commits|unpublished-commits"; do
+    "_worktree_has_flag_hidden_files|a tracked file marked assume-unchanged or skip-worktree|hidden-file" \
+    "_worktree_has_unpublished_commits|unpublished commits|unpublished-commits" \
+    "_probe_nested_git_entry|a nested git repository|nested-git"; do
     local probe="${entry%%|*}" rest="${entry#*|}"
     if "$probe" "$wt_path"; then
       probe_status=0

@@ -14,8 +14,8 @@ ALSO checked with its quotes dropped, so a heredoc body line that reads as a who
 read joined, and a redirection into a process substitution (``&> >(tee run.log)``) is also read removed. A segment
 whose LEADING assignment words carry ``<PREFIX>_FULL_RUN_REASON="<why>"`` (any prefix, e.g. ``HSTACK_FULL_RUN_REASON``
 or ``MY_APP_FULL_RUN_REASON``, a non-empty reason) passes and the override is logged, once per run; the same text in a
-comment or an argument authorizes nothing. Targeted runs (a file list, ``--fails``, ``--row``) match no rule. The guard
-never raises: a bad rule is skipped with a note.
+comment or an argument authorizes nothing. Targeted runs (a file list, ``--fails``, ``--row``, ``--for-hold`` without
+``--whole-shards``) match no rule. The guard never raises: a bad rule is skipped with a note.
 """
 
 from __future__ import annotations
@@ -48,11 +48,13 @@ _SPACE_MARK = "\u2423"  # stands in for a space INSIDE one argument of `gh workf
 _SHELL_WORDS = r"(?:(?:time|exec|env|command|bash|sh|zsh)\s+)*"
 DEFAULT_RULES: tuple[tuple[str, str], ...] = (
     # No file list after the script: remote_tests.py then runs every shard of the suite.
-    # Options that take a value are skipped with it; `--fails` and `--row` select failures, so they never read as a
-    # whole run.
+    # Options that take a value are skipped with it; `--fails` and `--row` select failures and `--for-hold` the files
+    # a merge hold asks for, so they never read as a whole run.
     (rf"^{_SHELL_WORDS}(?:\S*/)?remote-tests\.sh"
-     r"(?:\s+(?:--(?:poll-seconds|timeout-minutes)(?:=|\s+)\S+|-(?!-(?:fails|row)(?:=|\s|$))\S*))*\s*$",
+     r"(?:\s+(?:--(?:poll-seconds|timeout-minutes)(?:=|\s+)\S+|-(?!-(?:fails|row|for-hold)(?:=|\s|$))\S*))*\s*$",
      "runs the whole suite on every shard (no test file named)"),
+    (rf"^{_SHELL_WORDS}(?:\S*/)?remote-tests\.sh(?=.*\s--whole-shards(?:\s|$))(?=.*\s--for-hold(?:\s|$))",
+     "runs every shard that holds a test a merge hold asks for, which can be nearly the whole suite"),
     # Leading options (`--ref X`, `-R owner/repo`, `-f k=v`) may stand before the workflow name.
     (rf"^{_SHELL_WORDS}gh\s+workflow\s+run\s+"
      r"(?:(?:--(?:ref|repo|field|raw-field)(?:=|\s+)|-[RrfF]\s*)\S+\s+|--json\s+)*"

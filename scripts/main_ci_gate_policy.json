@@ -1,0 +1,11 @@
+{
+  "main_ci": {
+    "docs_inert_paths": [
+      "docs/**/*.md",
+      "coordination/**/*.md"
+    ],
+    "docs_read_file": null,
+    "gated_legs": {},
+    "mode_select": false
+  }
+}

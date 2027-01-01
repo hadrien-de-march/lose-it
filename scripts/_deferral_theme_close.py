@@ -288,11 +288,6 @@ def has_sections_line(pr_body: str) -> bool:
     return any(_ANY_SECTIONS_LINE_RE.match(line) for line in body_prose(pr_body or "").splitlines())
 
 
-def unknown_sections(state: SectionState, declared: Iterable[int]) -> tuple[int, ...]:
-    """Declared parents with no counted section on the tracker (a typo, or a section after the seal)."""
-    return tuple(sorted(set(declared) - set(state.parents)))
-
-
 def _trackers_text(trackers: Iterable[int]) -> str:
     return ", ".join(f"#{t}" for t in sorted(trackers))
 

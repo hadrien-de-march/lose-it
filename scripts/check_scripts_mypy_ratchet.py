@@ -25,7 +25,7 @@ file stops it. The error counts like any other: a new one is refused, one the ba
 out is named on stdout. Any other stop of mypy is a failure of this gate.
 
 STRICTNESS is the consumers': strict, ``disallow_any_explicit``, ``warn_unused_ignores``, Python 3.12; the config
-file is empty, or holds only ``follow_imports = skip`` for the files mypy cannot read;
+file is empty, or only skips the imports of the files mypy cannot read;
 sibling imports resolve through ``MYPYPATH=templates/scripts`` (the scripts bootstrap
 ``sys.path`` the same way).
 
@@ -130,7 +130,9 @@ def unreadable(errors: Iterable[Key]) -> list[str]:
 def _run_mypy(root: Path, files: list[str], skipped: list[str], python: str) -> subprocess.CompletedProcess[str]:
     """Strict mypy in ``root`` over ``files``; an import of a ``skipped`` file is not followed."""
     config = root / "mypy-ratchet.ini"
-    sections = [f"[mypy-{Path(file).stem}]\nfollow_imports = skip\n" for file in skipped]
+    # Without the second setting mypy follows a ``.pyi`` all the same.
+    sections = [f"[mypy-{Path(file).stem}]\nfollow_imports = skip\nfollow_imports_for_stubs = True\n"
+                for file in skipped]
     config.write_text("".join(["[mypy]\n", *sections]), encoding="utf-8")
     env = {**os.environ, "MYPYPATH": SCRIPTS_DIR, "MYPY_CACHE_DIR": str(root / ".mypy_cache")}
     command = [python, "-m", "mypy", *MYPY_FLAGS, "--config-file", str(config) if skipped else "", *files]

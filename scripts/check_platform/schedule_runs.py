@@ -19,6 +19,8 @@ RUN_PAGE: Final = 100
 RUN_PAGES: Final = 3
 #: One page of a workflow's own runs, every branch's included.
 OWN_RUNS: Final = 100
+#: The name of that page beside the events of the shared listings (:meth:`Listing.cuts`).
+OWN: Final = "own"
 WORKFLOW_PAGE: Final = 100
 WORKFLOWS_JQ = "{total_count, workflows: [.workflows[] | {path, state, created_at}]}"
 RUNS_JQ = ("{workflow_runs: [.workflow_runs[] | {id, path, event, status, conclusion, created_at, "
@@ -72,11 +74,15 @@ class Listing:
     own: tuple[Run, ...] = ()
 
     def cuts(self, target: bool) -> dict[str, list[datetime]]:
-        """The creation times each cut event listing holds, among those that can serve the workflow (dispatches serve
-        only a ``target``). Kept apart: an old dispatch says nothing about how far the schedule runs reach."""
+        """The creation times each cut listing holds, among those that can serve the workflow. Dispatches serve only a
+        ``target``, and so do the runs of its other triggers, which no listing but its own holds (:data:`OWN`). Kept
+        apart: an old dispatch says nothing about how far the schedule runs reach."""
         streams = {"schedule": self.complete, **({"workflow_dispatch": self.dispatch_complete} if target else {})}
-        return {event: [run.created_at for run in self.runs if run.event == event]
-                for event, complete in streams.items() if not complete}
+        cut = {event: [run.created_at for run in self.runs if run.event == event]
+               for event, complete in streams.items() if not complete}
+        if target and len(self.own) >= OWN_RUNS:
+            cut[OWN] = [run.created_at for run in self.own]
+        return cut
 
 
 def _read_states(ctx: Context) -> dict[str, tuple[str, datetime]]:
@@ -143,6 +149,11 @@ def with_own_runs(ctx: Context, file: str, listing: Listing) -> Listing:
     items = raw["workflow_runs"] if isinstance(raw, dict) else []
     here = [run for run, item in zip(own, items, strict=True) if item.get("head_branch") == ctx.evidence.branch]
     return replace(listing, runs=tuple(dict.fromkeys((*listing.runs, *here))), own=tuple(own))
+
+
+def own_fall_short(listing: Listing, since: datetime) -> bool:
+    """Whether the own runs are a full page that ends after ``since``: they cannot show a run of before their end."""
+    return len(listing.own) >= OWN_RUNS and min(run.created_at for run in listing.own) > since
 
 
 def with_own_scheduled(ctx: Context, file: str, listing: Listing) -> Listing:
